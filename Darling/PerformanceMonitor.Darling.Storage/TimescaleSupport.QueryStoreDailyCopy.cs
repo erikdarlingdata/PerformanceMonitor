@@ -476,11 +476,22 @@ WHERE ca.user_view_schema = 'collect' AND ca.user_view_name = '{QueryStoreStatsC
     /// values. That is intended: as in the heal, a whole day gets corrected values and only a partial day keeps the legacy copy.</para>
     /// </summary>
     public static async Task<DateTime?> ReadQueryStoreDailyRefreshFloorAsync(
-        NpgsqlConnection connection, DateTime fromUtc, CancellationToken cancellationToken, DateTime? utcNow = null, DateTime? toUtc = null)
+        NpgsqlConnection connection, DateTime fromUtc, CancellationToken cancellationToken, DateTime? utcNow = null, DateTime? toUtc = null,
+        Func<Task>? betweenChunkAndBucketReads = null)
     {
         if (await ReadQueryStoreDailyCopyMarkerAsync(connection, cancellationToken) is not { } marker)
         {
             return null;
+        }
+
+        /* #10830: the droppable-chunk bound is read before the oldest bucket. The retention job takes no lock here, so a chunk dropped
+           between the two reads shows in the oldest-bucket read that follows (its rows are gone). With the reads the other way round,
+           the oldest bucket read inside the chunk and a chunk read after the drop left the floor on days whose source rows were gone. A
+           drop before or after both reads is seen by both. */
+        var droppable = await ReadDroppableSourceChunkEndAsync(connection, QueryStoreStatsIntervalHourlyView, IntervalRetentionSpan, utcNow, cancellationToken);
+        if (betweenChunkAndBucketReads is not null)
+        {
+            await betweenChunkAndBucketReads();
         }
 
         /* The interval hourly's oldest bucket, read the way ReadCorrectedHourlyOldestBucketAsync reads the corrected hourly's: the
@@ -496,12 +507,16 @@ WHERE ca.user_view_schema = 'collect' AND ca.user_view_name = '{QueryStoreStatsC
         oldestSource ??= await ReadOldestBucketAsync(connection, QueryStoreStatsIntervalHourlyView, cancellationToken);
         if (oldestSource is not DateTime source)
         {
-            /* #10692: with no source row at all, a refresh recomputes every day it covers from nothing and deletes the rows the corrected
-               daily holds there. Days at or above F are held whole by the corrected daily (the source's retention aged them out, or the
-               interval hourly was rebuilt and is empty), so the floor moves past the newest day it holds and a forced repair leaves them. */
-            return await ReadQueryStoreCorrectedDailyNewestBucketAsync(connection, cancellationToken) is DateTime newest && newest.Date.AddDays(1) > marker.Floor
-                ? newest.Date.AddDays(1)
-                : marker.Floor;
+            /* #10720 and #10692 item 1: an interval hourly that holds no row (a collection outage longer than its 7-day retention, or a
+               rebuild that has not refilled) gives a refresh of the corrected daily nothing to read, and a refresh over a range its source
+               holds no row in deletes the rows the corrected daily holds there. The marker's F as the floor would let a forced repair
+               empty every retained day at or above F, days nothing can put back. The floor is past every range, so nothing runs, the
+               answer ReadIntervalDailyRefreshFloorAsync gives an aggregate whose source is empty. This is the stricter of the two floors
+               the two issues gave this path, so it runs first: #10692 item 1 moved the floor past the newest day the corrected daily
+               holds, which still lets a range past that day run from an empty source. The floor here is past those days too and does not
+               read the corrected daily, so the newest-day floor has no case left on this path. A corrected daily that holds no row has
+               nothing to lose, and the refresh of an empty source over it changes nothing, so the answer does not look at it. */
+            return DateTime.MaxValue;
         }
 
         /* The heal's rule (see "The heal's upper edge" in CopyUnderLockAsync): a day the source or raw holds only in part, the day the
@@ -541,8 +556,7 @@ WHERE ca.user_view_schema = 'collect' AND ca.user_view_name = '{QueryStoreStatsC
            corrected daily keeps what it holds over the days of a chunk the retention can drop, and the floor moves past them. The rule,
            its one-day margin and its condition are in RaiseFloorPastDroppableSourceChunksAsync. */
         return await RaiseFloorPastDroppableSourceChunksAsync(
-            connection, QueryStoreStatsIntervalHourlyView, IntervalRetentionSpan, QueryStoreStatsCorrectedDailyView,
-            floor, fromUtc, toUtc, utcNow, cancellationToken);
+            connection, droppable, QueryStoreStatsCorrectedDailyView, floor, fromUtc, toUtc, cancellationToken);
     }
 
     /// <summary>
@@ -564,13 +578,11 @@ WHERE ca.user_view_schema = 'collect' AND ca.user_view_name = '{QueryStoreStatsC
     /// the source until the retention takes them. One catalog read for the chunks, no chunk is opened.</para>
     /// </summary>
     internal static async Task<DateTime> RaiseFloorPastDroppableSourceChunksAsync(
-        NpgsqlConnection connection, string sourceView, TimeSpan sourceRetention, string aggregateView,
-        DateTime floor, DateTime fromUtc, DateTime? toUtc, DateTime? utcNow, CancellationToken cancellationToken)
+        NpgsqlConnection connection, DateTime? droppable, string aggregateView,
+        DateTime floor, DateTime fromUtc, DateTime? toUtc, CancellationToken cancellationToken)
     {
-        var cutoff = (utcNow ?? DateTime.UtcNow) - sourceRetention + RetentionEligibleMargin;
-        if (await ReadMaterializationFromCatalogAsync(connection, sourceView, cancellationToken) is { } retained
-            && await ScalarAsync(connection, MaterializationNewestEligibleChunkEndSql, cancellationToken, retained.Schema, retained.Name, DateTime.SpecifyKind(cutoff, DateTimeKind.Unspecified)) is DateTime droppable
-            && CeilDay(droppable) is var droppableTo
+        if (droppable is DateTime droppableEnd
+            && CeilDay(droppableEnd) is var droppableTo
             && (fromUtc > floor ? fromUtc : floor) is var coveredFrom
             && (toUtc is DateTime refreshTo && refreshTo < droppableTo ? refreshTo : droppableTo) is var coveredTo
             && droppableTo > coveredFrom
@@ -581,6 +593,18 @@ WHERE ca.user_view_schema = 'collect' AND ca.user_view_name = '{QueryStoreStatsC
         }
 
         return floor;
+    }
+
+    /// <summary>The range end of the newest chunk of <paramref name="sourceView"/>'s materialization that its retention job can drop within
+    /// <see cref="RetentionEligibleMargin"/>, or null when none is eligible (#10692, #10830). The caller reads it BEFORE the source's oldest
+    /// bucket: a chunk dropped after this read is then seen in the oldest-bucket read, and one dropped before both is seen by both.</summary>
+    internal static async Task<DateTime?> ReadDroppableSourceChunkEndAsync(
+        NpgsqlConnection connection, string sourceView, TimeSpan sourceRetention, DateTime? utcNow, CancellationToken cancellationToken)
+    {
+        var cutoff = (utcNow ?? DateTime.UtcNow) - sourceRetention + RetentionEligibleMargin;
+        return await ReadMaterializationFromCatalogAsync(connection, sourceView, cancellationToken) is { } retained
+            ? await ScalarAsync(connection, MaterializationNewestEligibleChunkEndSql, cancellationToken, retained.Schema, retained.Name, DateTime.SpecifyKind(cutoff, DateTimeKind.Unspecified)) as DateTime?
+            : null;
     }
 
     /// <summary>How far ahead of its policy a source chunk counts as eligible for the retention job's drop (#10720 item 6): a forced repair
@@ -595,16 +619,6 @@ SELECT max(c.range_end::timestamp)
 FROM timescaledb_information.chunks AS c
 WHERE c.hypertable_schema = $1 AND c.hypertable_name = $2
 AND   c.range_end::timestamp <= $3";
-
-    /// <summary>The newest bucket the corrected daily holds, null when it holds none (#10692). Read from the catalog's materialization the
-    /// way <see cref="QueryStoreCorrectedDailyHoldsDayAsync"/> reads it, and the view itself when it is not a continuous aggregate.</summary>
-    private static async Task<DateTime?> ReadQueryStoreCorrectedDailyNewestBucketAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
-    {
-        var relation = await ReadMaterializationFromCatalogAsync(connection, QueryStoreStatsCorrectedDailyView, cancellationToken) is { } mat
-            ? $"\"{mat.Schema}\".\"{mat.Name}\""
-            : $"collect.{QueryStoreStatsCorrectedDailyView}";
-        return await ScalarAsync(connection, $"SELECT max(bucket) FROM {relation}", cancellationToken) as DateTime?;
-    }
 
     /// <summary>Does <paramref name="view"/> hold a row in [<paramref name="from"/>, <paramref name="to"/>) (#10692)? Read from the catalog's
     /// materialization, and the view itself when it is not a continuous aggregate. The bounds are written into the statement as literals,
@@ -1431,6 +1445,7 @@ LIMIT 1";
         var boundaryInHeal = marker.IsDone && healUpper > marker.Floor && boundaryDay >= marker.Floor;
         var oneTimeDay = boundaryDay;
         var cutRan = false;
+        var draining = false;
 
         /* #10637: the day the one-time rewrite repairs is the boundary day of the older build's last cut, and retention can move the
            boundary between that pass and this first one (the daily copy runs hourly, source retention on its own schedule). A pending
@@ -1485,7 +1500,7 @@ LIMIT 1";
                    after the cut finds the day and the digest it was cut from. A day the cut did not change reads the same digest after
                    it (cleared below, or by the pass that moves it into the first slot), so an intact day is never rewritten. A day
                    the legacy daily lacks is cleared by the owed-day path with no rewrite. */
-                if (!boundaryKept)
+                if (boundaryInHeal && !boundaryKept)
                 {
                     newBeforeCut = await QueryStoreDailyCopyDayDigestAsync(connection, materialization, boundaryDay, cancellationToken);
                     owing = owing with
@@ -1493,6 +1508,43 @@ LIMIT 1";
                         NewBoundaryRewrite = boundaryDay, NewBoundaryDigest = newBeforeCut,
                         NewBoundaryMaterialization = newBeforeCut is null ? null : identity,
                     };
+                }
+            }
+            else if (boundaryInHeal && !boundaryKept && marker.BoundaryRewrite is DateTime heldDayOwed && heldDayOwed != boundaryDay)
+            {
+                /* #10779: the first slot already owes another day, the one-time day an earlier pass that stopped after its owing write and
+                   before its settle left there. That pass's detection does not run again while the first slot is set, so this pass reads
+                   the boundary day as the one-time day, and writing the boundary day into the first slot would drop the owed day: nothing
+                   would rewrite it from the legacy daily. The boundary day is owed in the second slot instead, as the branch above owes
+                   it, with the digest it holds before this cut, and the first slot keeps its day for the owed-day step below. A second
+                   slot that already holds this day keeps it, and the digest the stopped pass read before its cut is this cut's before
+                   digest (when it was read from this materialization). A second slot that holds a different day leaves no slot for the
+                   boundary day (one stop and a move of the source floor is enough to get here: the stopped pass owed two days, and the
+                   boundary then moved to a third). #10803: that pass drains instead of cutting: it skips the cut and the copy of missing
+                   days (a missing day copied with no cut after it would be deleted by a later cut) and ends once the first slot's day is
+                   rewritten from the legacy daily (not cleared on its stored digest: the cut that owed it may never have run) or, when
+                   that day cannot be rewritten, cleared, and the clear is written, before the pass ends. A slice cursor under way on another day is
+                   finished first (the held branch below runs before the first slot's day), so that day's slices run on the draining
+                   pass with no cut before them, and when the first slot's day is the cursor's own day the drain moves one slice per
+                   pass. The pass after the drain moves the second slot into the first and owes the boundary day in the second, as
+                   above. Neither day is dropped and no day is cut without being owed. */
+                if (marker.NewBoundaryRewrite is null)
+                {
+                    newBeforeCut = await QueryStoreDailyCopyDayDigestAsync(connection, materialization, boundaryDay, cancellationToken);
+                    owing = owing with
+                    {
+                        NewBoundaryRewrite = boundaryDay, NewBoundaryDigest = newBeforeCut,
+                        NewBoundaryMaterialization = newBeforeCut is null ? null : identity,
+                    };
+                }
+                else if (marker.NewBoundaryRewrite == boundaryDay && marker.NewBoundaryDigest is not null
+                    && string.Equals(marker.NewBoundaryMaterialization, identity, StringComparison.Ordinal))
+                {
+                    newBeforeCut = marker.NewBoundaryDigest;
+                }
+                else if (marker.NewBoundaryRewrite != boundaryDay)
+                {
+                    draining = true;
                 }
             }
             else if (boundaryInHeal && !boundaryKept && marker.BoundaryRewrite != boundaryDay)
@@ -1518,7 +1570,7 @@ LIMIT 1";
                the cursor is put back after the cut only when the digest did not change. */
             string? heldBeforeCut = null;
             var heldNext = marker.SliceNext;
-            if (marker.SliceDay is DateTime heldDay && heldDay >= healFirst && heldDay < healUpper && marker.SliceNext > 0)
+            if (!draining && marker.SliceDay is DateTime heldDay && heldDay >= healFirst && heldDay < healUpper && marker.SliceNext > 0)
             {
                 heldBeforeCut = await QueryStoreDailyCopyDayDigestAsync(connection, materialization, heldDay, cancellationToken);
                 owing = owing with { SliceNext = 0 };
@@ -1533,7 +1585,7 @@ LIMIT 1";
             /* The ranges are whole days (bucket starts), so each covers at least one bucket. A day missing above F is one the legacy
                daily holds, so at least one range is not empty. */
             var cutFrom = healFirst;
-            foreach (var kept in correctedOnly)
+            foreach (var kept in draining ? new List<DateTime>() : correctedOnly)
             {
                 if (kept > cutFrom)
                 {
@@ -1543,12 +1595,12 @@ LIMIT 1";
                 cutFrom = kept.AddDays(1);
             }
 
-            if (cutFrom < healUpper)
+            if (!draining && cutFrom < healUpper)
             {
                 await RefreshCorrectedDailyRangeAsync(connection, cutFrom, healUpper, cancellationToken);
             }
 
-            cutRan = true;
+            cutRan = !draining;
             var settled = marker;
             if (beforeCut is not null
                 && await QueryStoreDailyCopyDayDigestAsync(connection, materialization, boundaryDay, cancellationToken) == beforeCut)
@@ -1582,12 +1634,19 @@ LIMIT 1";
            that still reads the digest its cut read before it ran (same materialization) was never changed by that cut, so it is cleared
            with no rewrite: one digest of that one day. A pass that cut compared its digest after the cut above. */
         DateTime? shortDay = null;
+
+        /* #10803: every write above assigns the marker, so this is the marker as the store holds it. The owed-day step below clears
+           the first slot in memory only when its day cannot be rewritten (the range has left it, or the legacy daily lacks it), and a
+           draining pass that then has no day to rewrite must write that clear. */
+        var persisted = marker;
         if (marker.BoundaryRewrite is DateTime owed)
         {
             if (marker.IsDone && owed >= marker.Floor && owed < healUpper
                 && await ScalarAsync(connection, $"SELECT EXISTS (SELECT 1 FROM collect.{QueryStoreStatsDailyView} WHERE bucket = $1)", cancellationToken, owed) is true)
             {
-                if (!cutRan && marker.BoundaryDigest is string stored
+                /* #10803: a draining pass never cut, so the day reading its stored digest says nothing about the cut that owed it: that
+                   cut may never have run. The first slot's day is rewritten from the legacy daily instead. */
+                if (!cutRan && !draining && marker.BoundaryDigest is string stored
                     && string.Equals(marker.BoundaryMaterialization, identity, StringComparison.Ordinal)
                     && await QueryStoreDailyCopyDayDigestAsync(connection, materialization, owed, cancellationToken) == stored)
                 {
@@ -1612,7 +1671,10 @@ LIMIT 1";
 
         /* #10581: an owed day cleared above with no rewrite does not settle the boundary day, so this runs after it, not instead of it. */
         var legacyHoldsBoundary = false;
-        if (shortDay is null && boundaryInHeal && marker.BoundaryRewritten is null)
+        /* #10803: a draining pass leaves the boundary day alone (it is owed in the second slot by the pass after the drain), so the
+           one-time rewrite and the short-day check below do not run on it: a first slot cleared with no key would otherwise fall into
+           the one-time rewrite and rewrite an intact, uncut boundary day from the legacy daily. */
+        if (!draining && shortDay is null && boundaryInHeal && marker.BoundaryRewritten is null)
         {
             /* The rewrite works on a day inside the heal's range only: a day outside it is named in the key with no rewrite. */
             legacyHoldsBoundary = oneTimeDay >= marker.Floor && oneTimeDay < healUpper
@@ -1660,7 +1722,7 @@ LIMIT 1";
                when it completes (the done commit below), so its first boundary day is not rewritten: no older-build cut ever ran on it. */
             shortDay = oneTimeDay;
         }
-        else if (shortDay is null && boundaryInHeal && marker.BoundaryRewrite is null && await QueryStoreDailyCopyDayIsShortAsync(connection, materialization, boundaryDay, cancellationToken))
+        else if (!draining && shortDay is null && boundaryInHeal && marker.BoundaryRewrite is null && await QueryStoreDailyCopyDayIsShortAsync(connection, materialization, boundaryDay, cancellationToken))
         {
             shortDay = boundaryDay;
         }
@@ -1711,6 +1773,18 @@ LIMIT 1";
            needs it): it runs no ordinary batch. */
         while (batches < maxBatches && (!longBatch || marker.LongDay is not null))
         {
+            /* #10803: a draining pass (see the cut above) ends once the first slot's day is rewritten or cleared. A clear that no
+               rewrite follows is written here, or the next pass reads the same two held slots and drains again. */
+            if (draining && shortDay is null)
+            {
+                if (commits == 0 && marker != persisted)
+                {
+                    await WriteQueryStoreDailyCopyStateAsync(connection, null, QueryStoreDailyCopyKey, marker.Serialize(), cancellationToken);
+                }
+
+                break;
+            }
+
             /* The cap stops new batches only: the first batch of a pass always runs, so a pass always moves the copy on. */
             if (commits > 0 && capSpent?.Invoke() == true)
             {

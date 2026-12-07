@@ -2,10 +2,11 @@ name: Nightly Build
 
 on:
   schedule:
-    # 6:00 AM UTC (1:00 AM EST / 2:00 AM EDT)
-    - cron: '0 6 * * *'
+    # 10:00 AM UTC (5:00 AM EST / 6:00 AM EDT): the full nightly. It moved from 06:00 (#10785): pull request runs queued behind the
+    # account's job limit in the 06 to 08 UTC hours, and 10:00 was the quietest hour measured.
+    - cron: '0 10 * * *'
     # 2:00 PM UTC (9:00 AM EST / 10:00 AM EDT): the map-only build (#5945). It re-dispatches with map_only=true, which
-    # skips every job but the test map, so pull requests read a map at most about 12 hours old.
+    # skips every job but the test map, so pull requests read a map at most about 20 hours old.
     - cron: '0 14 * * *'
   workflow_dispatch: # manual trigger — and the vehicle the scheduled re-dispatch below rides
     inputs:
@@ -67,7 +68,7 @@ jobs:
       - name: Re-dispatch this workflow onto the dev ref
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # The 14:00 UTC cron builds the test map only (#5945); the 06:00 cron is the full nightly.
+          # The 14:00 UTC cron builds the test map only (#5945); the 10:00 cron is the full nightly.
           MAP_ONLY: ${{ github.event.schedule == '0 14 * * *' }}
         run: gh workflow run nightly.yml --repo "${GITHUB_REPOSITORY}" --ref dev -f from_schedule=true -f map_only="${MAP_ONLY}"
 

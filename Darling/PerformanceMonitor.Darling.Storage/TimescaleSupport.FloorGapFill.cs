@@ -67,6 +67,9 @@ public static partial class TimescaleSupport
 
         /// <summary>The probe or the refresh threw something other than a lock timeout.</summary>
         Failed,
+
+        /// <summary>The consumer's own refresh floor left the gap's range empty, so nothing was refreshed (#10720).</summary>
+        BelowRefreshFloor,
     }
 
     /// <summary>One short consumer's fill result, with the range and row count the INFORMATION line names.</summary>
@@ -210,10 +213,20 @@ public static partial class TimescaleSupport
         /* One attempt: on the hourly pass a refresh that meets another one is skipped (55P03 reaches the caller),
            not waited out for the backfill verb's fifty seconds. Plain, never forced: a forced refresh would re-batch
            every bucket in the range and this fill's contract is "the buckets the invalidation log owes". */
-        await RollupBackfill.RunSliceAsync(connection, consumer, from, to, disclosure, cancellationToken, concurrentRefreshAttempts: 1, dataSource: dataSource);
+        var consumerRefresh = await RollupBackfill.RunSliceResultAsync(connection, consumer, from, to, disclosure, cancellationToken, concurrentRefreshAttempts: 1, dataSource: dataSource);
+        if (consumerRefresh.SkippedBelowFloor is DateTime consumerSkippedAt)
+        {
+            /* #10720: the consumer's refresh floor left the whole gap out, so nothing was filled. The fill is neither reported as done
+               nor chained on to the dailies above it, and the consumer stays short for the operator verb. */
+            logger?.LogInformation(
+                "Floor-gap fill (#6081): {Consumer} was not refreshed over {From} to {To} because {Reason}, so the gap is not filled.",
+                consumer, from.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture), to.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture),
+                RollupBackfill.FloorSkipReason(consumerSkippedAt));
+            return new FloorGapFill(consumer, FloorGapOutcome.BelowRefreshFloor, rows, from, to);
+        }
 
         var dailies = new List<string>();
-        await RefreshDailiesAboveAsync(connection, consumer, from, to, disclosure, dailies, cancellationToken, dataSource);
+        await RefreshDailiesAboveAsync(connection, logger, consumer, from, to, disclosure, dailies, cancellationToken, dataSource);
 
         logger?.LogInformation(
             "Floor-gap fill (#6081): {Relation} held {Rows} row(s) below {Consumer}'s oldest bucket ({Floor}) that the hourly refresh never reached; refreshed {Consumer} over {From} to {To}{Dailies}. The next pass measures it again and arms the purge once every consumer covers raw.",
@@ -226,16 +239,26 @@ public static partial class TimescaleSupport
     /// <summary>The dailies above <paramref name="view"/>, nearest first (a daily before the daily that reads it), each
     /// refreshed plain over the whole days <c>[from, to)</c> touches.</summary>
     private static async Task RefreshDailiesAboveAsync(
-        NpgsqlConnection connection, string view, DateTime from, DateTime to, RefreshDisclosure disclosure,
+        NpgsqlConnection connection, ILogger? logger, string view, DateTime from, DateTime to, RefreshDisclosure disclosure,
         List<string> refreshed, CancellationToken cancellationToken, NpgsqlDataSource? dataSource = null)
     {
         var dayFrom = AlignDown(from, DailyBucket);
         var dayTo = AlignUp(to, DailyBucket);
         foreach (var daily in DependentDailiesOf(view))
         {
-            await RollupBackfill.RunSliceAsync(connection, daily, dayFrom, dayTo, disclosure, cancellationToken, concurrentRefreshAttempts: 1, dataSource: dataSource);
+            var result = await RollupBackfill.RunSliceResultAsync(connection, daily, dayFrom, dayTo, disclosure, cancellationToken, concurrentRefreshAttempts: 1, dataSource: dataSource);
+            if (result.SkippedBelowFloor is DateTime skippedAt)
+            {
+                /* #10720: the daily's refresh floor left its days out, so it is not reported as refreshed and what reads it is not chased. */
+                logger?.LogInformation(
+                    "Floor-gap fill (#6081): {Daily} was not refreshed over {From} to {To} because {Reason}.",
+                    daily, dayFrom.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), dayTo.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                    RollupBackfill.FloorSkipReason(skippedAt));
+                continue;
+            }
+
             refreshed.Add(daily);
-            await RefreshDailiesAboveAsync(connection, daily, from, to, disclosure, refreshed, cancellationToken, dataSource);
+            await RefreshDailiesAboveAsync(connection, logger, daily, from, to, disclosure, refreshed, cancellationToken, dataSource);
         }
     }
 
@@ -269,6 +292,8 @@ public static partial class TimescaleSupport
                     $"{consumer} - it is short inside its own range, not below its floor, so the service's own fill does not apply: run {verb}",
                 FloorGapOutcome.Failed =>
                     $"{consumer} - the service's own fill failed this pass (see its warning): run {verb}",
+                FloorGapOutcome.BelowRefreshFloor =>
+                    $"{consumer} - its refresh floor left the gap out, so the service's own fill did not run: run {verb}",
                 _ =>
                     $"{consumer} - the service fills a gap of at most {bound} on its hourly pass; for a larger gap run {verb}",
             });

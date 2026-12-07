@@ -8,10 +8,10 @@
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
   </PropertyGroup>
   <ItemGroup>
-    <PackageVersion Include="AWSSDK.PI" Version="4.1.0.2" />
-    <PackageVersion Include="AWSSDK.RDS" Version="4.1.2" />
-    <PackageVersion Include="AWSSDK.S3" Version="4.1.3" />
-    <PackageVersion Include="AWSSDK.SecurityToken" Version="4.1.1.1" />
+    <PackageVersion Include="AWSSDK.PI" Version="4.1.0.3" />
+    <PackageVersion Include="AWSSDK.RDS" Version="4.1.3" />
+    <PackageVersion Include="AWSSDK.S3" Version="4.1.4" />
+    <PackageVersion Include="AWSSDK.SecurityToken" Version="4.1.2" />
     <PackageVersion Include="BlackwellSystems.Gcf" Version="1.1.0" />
     <PackageVersion Include="Azure.Storage.Blobs" Version="12.30.2" />
     <PackageVersion Include="CredentialManagement" Version="1.0.2" />
@@ -34,8 +34,8 @@
     <PackageVersion Include="Microsoft.SqlServer.TransactSql.ScriptDom" Version="180.154.0" />
     <!-- #5943: the test projects (see BannedSymbols.txt beside each test csproj). #10270: the product projects that open PostgreSQL (Darling/BannedSymbols.txt). -->
     <PackageVersion Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" Version="5.6.0" />
-    <PackageVersion Include="ModelContextProtocol" Version="2.4.0" />
-    <PackageVersion Include="ModelContextProtocol.AspNetCore" Version="2.4.0" />
+    <PackageVersion Include="ModelContextProtocol" Version="2.4.1" />
+    <PackageVersion Include="ModelContextProtocol.AspNetCore" Version="2.4.1" />
     <PackageVersion Include="Npgsql" Version="11.0.0" />
     <PackageVersion Include="ScottPlot.WPF" Version="5.1.59" />
     <PackageVersion Include="System.IO.FileSystem.AccessControl" Version="5.0.0" />
@@ -54,9 +54,9 @@
     <!-- #6480: the Darling MSI (Darling/msi). The WixToolset.Sdk version is in the wixproj's Sdk attribute and moves with this one. The MSI stays on WiX 5 (2026-11-16, #8859), so Dependabot ignores WiX majors. -->
     <PackageVersion Include="WixToolset.Util.wixext" Version="5.0.2" />
     <PackageVersion Include="WixToolset.UI.wixext" Version="5.0.2" />
-    <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.1" />
-    <PackageVersion Include="xunit.v3" Version="4.0.3" />
+    <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.2" />
+    <PackageVersion Include="xunit.v3" Version="4.0.4" />
     <!-- The exporter tests only: xunit.v3 with Microsoft.Testing.Platform off, so the .NET 10 SDK accepts a VSTest-style `dotnet test`. -->
-    <PackageVersion Include="xunit.v3.mtp-off" Version="4.0.3" />
+    <PackageVersion Include="xunit.v3.mtp-off" Version="4.0.4" />
   </ItemGroup>
 </Project>
