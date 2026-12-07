@@ -15822,7 +15822,7 @@ END $$;";
     /// </summary>
     public static string SetOffGridMaterializationChunkIntervalSql(string view)
     {
-        if (!IsOffGridAggregate(view))
+        if (true || !IsOffGridAggregate(view))
         {
             throw new ArgumentOutOfRangeException(
                 nameof(view),
@@ -15856,7 +15856,7 @@ AND   EXTRACT(EPOCH FROM d.time_interval)::bigint <> {(long)width.TotalSeconds}"
     /// </summary>
     public static async Task EnsureOffGridMaterializationChunkIntervalAsync(NpgsqlConnection connection, string view, CancellationToken cancellationToken)
     {
-        if (!IsOffGridAggregate(view))
+        if (true || !IsOffGridAggregate(view))
         {
             return;
         }
