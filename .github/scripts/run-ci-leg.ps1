@@ -77,9 +77,6 @@ param(
     # than about 980 Darling classes does not fit the 32,767 characters of a Windows environment variable; a file has no limit.
     [string] $OnlyDarlingClassesFile = '',
     [string] $OnlyLiteClassesFile = '',
-    # #10424: the plan's script-tests.txt (one Python test path a line), run on leg 1. A plan of every area has no class list file
-    # to sit beside, so the workflow names it.
-    [string] $ScriptTestsFile = '',
     # #10400: the plan's CI quarantine decision (JSON). Empty: nothing is quarantined.
     [string] $QuarantineJson = '',
     [string] $RunAttempt = '1',
@@ -156,12 +153,11 @@ function Read-ClassListFile([string] $path, [string] $csv, [string] $what) {
     return (@(Get-Content -LiteralPath $path | ForEach-Object { $_.Trim() } | Where-Object { $_ }) -join ',')
 }
 # #7743: a CI scripts change. The plan writes these files beside the class lists: self-test.txt (the note) with
-# self-test-darling-classes.txt and self-test-lite-classes.txt, when it added a self-test leg. The Python tests leg 1 runs are
-# named by -ScriptTestsFile (script-tests.txt, #10424), whatever the plan's areas. With self-test.txt the LAST leg runs the
+# self-test-darling-classes.txt and self-test-lite-classes.txt, when it added a self-test leg. The Python script tests (script-tests.txt, #10424) are not a leg's work:
+# the script-tests job of pr.yml runs them (#10698). With self-test.txt the LAST leg runs the
 # self-test lists as a leg of its own (one leg, the lists read from files and checked against the listing as any plan's are, #6734), and the other legs cut the class lists over one leg fewer.
 $listDir = ''
 foreach ($f in @($OnlyDarlingClassesFile, $OnlyLiteClassesFile)) { if ($f -and -not $listDir) { $listDir = Split-Path -Parent $f } }
-$scriptTestsFile = $ScriptTestsFile
 $selfTestNote = if ($listDir -and -not $AllLegs) { Join-Path $listDir 'self-test.txt' } else { '' }
 $isSelfTestLeg = $false
 if ($selfTestNote -and (Test-Path -LiteralPath $selfTestNote)) {
@@ -553,10 +549,6 @@ if ($DryRun) {
             }
         }
         if ($i -eq 1 -and $runDarling -and $Areas -notin 'lite', 'classes' -and -not $NoTreeGuards) { Write-Host 'leg 1 would also run the whole-tree guards (no DARLING_TEST_PG*)' }
-        if ($i -eq 1 -and -not $isSelfTestLeg -and $scriptTestsFile) {
-            if (Test-Path -LiteralPath $scriptTestsFile) { Write-Host "leg 1 would also run the script tests listed in $scriptTestsFile" }
-            else { Write-Host "leg 1 would fail: the script tests file $scriptTestsFile is missing" }
-        }
     }
     if ($AllLegs) {
         $expected = $darlingClasses.Count * [int]$runDarling + $liteClasses.Count * [int]$runLite
@@ -631,22 +623,6 @@ function Invoke-Piece([string] $name, [scriptblock] $body) {
         Write-Host "::error title=$name::$($_.Exception.Message)"
     }
     Write-Host '::endgroup::'
-}
-
-# #7743: the Python script tests of a CI scripts change, on leg 1 (not the self-test leg, which is also numbered 1 after the swap
-# above). Each file is its own piece, so one failing test file does not hide the others. The workflow names the file only when the
-# plan says the tests run, so a named file that is missing is broken plumbing and fails the leg: a quiet skip would run no script
-# test on a change that needs them (#10424).
-if ($Leg -eq 1 -and -not $isSelfTestLeg -and $scriptTestsFile) {
-    if (-not (Test-Path -LiteralPath $scriptTestsFile)) {
-        Invoke-Piece 'Script tests' { throw "the script tests file $scriptTestsFile is missing" }
-    }
-    else {
-        foreach ($scriptTest in @(Get-Content -LiteralPath $scriptTestsFile | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
-            $scriptTestPath = $scriptTest
-            Invoke-Piece "Script test $scriptTestPath" { python -I $scriptTestPath }
-        }
-    }
 }
 
 # #10625: the first test process is next, so the clusters must be up. A failed start fails the leg here.
