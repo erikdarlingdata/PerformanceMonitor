@@ -129,6 +129,13 @@ function Wait-PostgresStart([bool] $quiet = $false) {
 # A trap covers its whole scope, the parameter checks and the dry run included, so the functions it calls come first in the script.
 trap { Wait-PostgresStart $true; break }
 
+# #10662: the attempt is part of the timing file names, and Invoke-Parts removes a part's earlier files by a filter built from it, so
+# a wildcard in it would match other attempts' files. A number (the workflow's run attempt) or a pinned-hour pass name
+# (run-pinned-hour.ps1 -Label late or early) is taken, anything else fails the leg before a file is removed.
+function Assert-RunAttempt([string] $value) {
+    if ($value -cnotmatch '\A(?:[0-9]+|late|early)\z') { throw "-RunAttempt must be a number or late or early, got '$value'" }
+}
+Assert-RunAttempt $RunAttempt
 if ($LegCount -lt 1) { throw "-LegCount must be at least 1, got $LegCount" }
 if ($AllLegs -and -not $DryRun) { throw '-AllLegs is only for -DryRun' }
 if (-not $AllLegs -and ($Leg -lt 1 -or $Leg -gt $LegCount)) { throw "-Leg must be 1..$LegCount, got $Leg" }
@@ -759,6 +766,7 @@ function Invoke-Parts([string] $phase, [object[]] $specs) {
     # this run's: an extra chunk's timing xml counted as its tests (a run with more chunks, or a chunk that writes no file this time),
     # and the appended runner log judged by the quarantine verdict. They go before the part starts.
     foreach ($spec in $specs) {
+        Assert-RunAttempt $spec.RunAttempt
         $old = @(Get-ChildItem -LiteralPath TestResults -File -Filter "$($spec.Suite)-timing-$($spec.Tag)-*-a$($spec.RunAttempt).xml" -ErrorAction SilentlyContinue)
         $old += @(Get-ChildItem -LiteralPath TestResults -File -Filter "$($spec.Suite)-runner-$($spec.Tag).log" -ErrorAction SilentlyContinue)
         foreach ($file in $old) { Remove-Item -LiteralPath $file.FullName -Force }

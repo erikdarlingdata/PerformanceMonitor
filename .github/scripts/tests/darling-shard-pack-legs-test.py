@@ -173,6 +173,10 @@ with tempfile.TemporaryDirectory() as tmp:
     both = subprocess.run(pack_args("--shard", "0", "--all-shards"), capture_output=True, text=True)
     check("pack-legs refuses --shard with --all-shards", both.returncode == 2 and "not both" in both.stderr and not both.stdout.strip(),
           f"exit {both.returncode}, stdout {both.stdout[:120]!r}, stderr {both.stderr.strip()[:200]!r}")
+    # --shard with no K before --all-shards: the same refusal, not a traceback from reading '--all-shards' as K.
+    bare = subprocess.run(pack_args("--shard", "--all-shards"), capture_output=True, text=True)
+    check("pack-legs refuses a bare --shard with --all-shards", bare.returncode == 2 and "not both" in bare.stderr and "Traceback" not in bare.stderr,
+          f"exit {bare.returncode}, stderr {bare.stderr.strip()[:200]!r}")
 
 # #10636: the exact placement the command gives two legs. Darling main 300 s (one class, 0.85 * 300 = 255 s of concurrent time) against
 # Lite main 200 s, Lite P 100 s and Lite M 60 s (Lite runs its main and P classes in one process, so each adds its whole weight).

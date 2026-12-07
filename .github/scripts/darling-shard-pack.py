@@ -404,12 +404,16 @@ def main(argv):
         # `class<TAB>P|M` a line, a class it lacks runs in the main process).
         # #10636: --all-shards in place of --shard K prints every shard as `<suite><TAB><K><TAB><class>`, so a dry run of every leg
         # cuts once and not once a leg (the cut is the same on every leg, and each cut scans both test trees).
-        shards, shard = int(arg(args, "--shards", "0")), int(arg(args, "--shard", "-1"))
         all_shards = "--all-shards" in args
         if all_shards and "--shard" in args:
-            # #10662: the two output modes are refused together, not one of them taken in silence.
+            # #10662: the two output modes are refused together, not one of them taken in silence, and before a number is read, so
+            # `--shard --all-shards` (no K) gets this answer and not a traceback.
             print("pack-legs: give --shard K or --all-shards, not both", file=sys.stderr)
             return 2
+        try:
+            shards, shard = int(arg(args, "--shards", "0")), int(arg(args, "--shard", "-1"))
+        except ValueError:
+            shards, shard = 0, -1
         if shards < 1 or not (all_shards or 0 <= shard < shards):
             print("pack-legs: --shards N and --shard K (0 <= K < N) or --all-shards are required", file=sys.stderr)
             return 2

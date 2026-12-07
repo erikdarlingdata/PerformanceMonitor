@@ -6,10 +6,13 @@
     them all. The dry run prints what the real leg does with that slice, once (#10662), and the partition check still passes;
   - every run writes its class, parts and quarantine files in a temp folder of its own, so two runs at once on one machine (two dry
     runs from different worktrees) do not overwrite each other's files. #10662: two runs of the same leg at once, so a folder named
-    by the leg and not by the run fails.
-Every run here has a temp root the test owns, and each wait is bounded: a run that stalls is stopped and fails its check (#10662).
+    by the leg and not by the run fails. Both runs hold at a rendezvous before and after the leg (bounded-children-test.py), and the
+    folders are counted while both still run, so a serial run of the two fails the check.
+Every run here has a temp root the test owns, and each wait is bounded from the run's launch: a run that stalls is stopped with every
+process it started, and fails its check (#10662).
 The dry run reads the class lists from the weights files when no test assembly is built, so these need no build.
 CI's scripts leg runs every .py file of this folder when a change touches only .github/scripts/."""
+import importlib.util
 import json
 import os
 import re
@@ -17,9 +20,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
 
 here = os.path.dirname(os.path.abspath(__file__))
+_spec = importlib.util.spec_from_file_location("bounded_children", os.path.join(here, "bounded-children-test.py"))
+bounded = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(bounded)
 scripts = os.path.normpath(os.path.join(here, ".."))
 repo = os.path.normpath(os.path.join(scripts, "..", ".."))
 leg_script = os.path.join(scripts, "run-ci-leg.ps1")
@@ -63,9 +68,10 @@ def temp_env():
 
 
 def start(name, argv, env):
-    """Starts a process with its output in a file of its own, so the runs below go at once and none blocks on a full pipe."""
+    """Starts a process with its output in a file of its own, so the runs below go at once and none blocks on a full pipe. Its wait
+    is bounded from here."""
     log = open(os.path.join(out_dir.name, name + ".log"), "w", encoding="utf-8")
-    p = subprocess.Popen(argv, cwd=repo, env=env, stdout=log, stderr=subprocess.STDOUT, text=True)
+    p = bounded.launch(argv, WAIT_SECONDS, cwd=repo, env=env, stdout=log, stderr=subprocess.STDOUT, text=True)
     log.close()
     return p
 
@@ -74,14 +80,16 @@ def dry_run(name, args, env):
     return start(name, [pwsh, "-NoProfile", "-File", leg_script, "-DryRun", "-CollectionScanDir", scan_dir.name] + args, env)
 
 
-def finish(name, p, seconds=WAIT_SECONDS):
-    """(exit code, the run's output). A run still going after `seconds` is stopped, and its code is 'timeout'."""
-    try:
-        code = p.wait(timeout=seconds)
-    except subprocess.TimeoutExpired:
-        p.kill()
-        p.wait(timeout=60)
-        code = "timeout"
+def held_dry_run(name, args, env, rendezvous, me):
+    """A dry run that holds at the rendezvous before and after the leg (bounded-children-test.py held_command)."""
+    env = dict(env, LEG_SCRIPT=leg_script, SCAN_DIR=scan_dir.name, HOLD_DIR=rendezvous, HOLD_ME=str(me))
+    call = "& $env:LEG_SCRIPT -DryRun -CollectionScanDir $env:SCAN_DIR " + " ".join(args)
+    return start(name, [pwsh, "-NoProfile", "-Command", bounded.held_command(call, 2)], env)
+
+
+def finish(name, p):
+    """(exit code, the run's output). A run still going at its bound is stopped with its descendants, and its code is 'timeout'."""
+    code, _ = bounded.finish(p)
     with open(os.path.join(out_dir.name, name + ".log"), encoding="utf-8", errors="replace") as f:
         return code, f.read()
 
@@ -99,19 +107,11 @@ def note_count(out):
     return zero, notes
 
 
-# The bounded wait: a child that sleeps past the bound is stopped, and the wait returns.
-stub_root, stub_env = temp_env()
-stub = start("sleeping-stub", [sys.executable, "-I", "-c", "import time; time.sleep(300)"], stub_env)
-began = time.monotonic()
-code, _ = finish("sleeping-stub", stub, seconds=2)
-waited = time.monotonic() - began
-check("a run that stalls is stopped at the bound", code == "timeout" and stub.poll() is not None and waited < 60,
-      f"code {code}, child still running {stub.poll() is None}, waited {waited:.1f} s")
-
 # The same leg twice at once, sharing a temp root the test owns: each run leaves its own folder of class lists. They start first and
 # run while the checks below read their leg counts and start their runs.
 temp, env = temp_env()
-same = {i: dry_run(f"leg1-run{i}", ["-Leg", "1", "-LegCount", "2", "-Areas", "darling"], env) for i in (1, 2)}
+rendezvous = bounded.new_rendezvous(os.path.join(out_dir.name, "rendezvous"))
+same = {i: held_dry_run(f"leg1-run{i}", ["-Leg", "1", "-LegCount", "2", "-Areas", "darling"], env, rendezvous, i) for i in (1, 2)}
 
 # The Lite classes that read a Darling file are few (the -Areas darling scope). With more legs than there are such classes, some
 # leg gets none of them, whatever the cut is.
@@ -133,10 +133,14 @@ named_legs = sum(1 for n in lite_names if re.split(r"[.+/]", n)[-1] == named) + 
 classes_temp, classes_env = temp_env()
 classes_run = dry_run("classes-plan", ["-LegCount", str(named_legs), "-Areas", "classes", "-OnlyLiteClasses", named, "-AllLegs"], classes_env)
 
+# Both runs ran their leg and wait at the rendezvous: the folders are counted while both are still alive.
+met = bounded.held_at_rendezvous(rendezvous, list(same.values()))
+folders = run_folders(temp.name)
+bounded.release(rendezvous)
+check("two runs of the same leg reach the rendezvous while both run", met, f"marks: {sorted(os.listdir(rendezvous))}")
 for i, p in same.items():
     code, out = finish(f"leg1-run{i}", p)
     check(f"dry run {i} of leg 1 exits 0", code == 0, f"exit {code}; output tail: {out[-300:]!r}")
-folders = run_folders(temp.name)
 check("two runs of the same leg at once each write their class lists in a folder of their own", len(folders) == 2, f"folders with class lists: {folders}")
 
 if every is not None:
