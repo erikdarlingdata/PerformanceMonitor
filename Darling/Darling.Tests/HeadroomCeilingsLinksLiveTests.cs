@@ -1,0 +1,395 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Analysis.PerfCast;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #10533: each listed ceilings consumer's links to the findings the store holds for it, on a live scratch store through the tool. A query
+/// with a forced plan, an automatic tuning recommendation and a spill in the lookback gets all three, newest first, as the tool and
+/// arguments that read each. A query with none, a finding whose Query Store text has no hash, one outside the lookback and a row that did
+/// not run give no link. A links read that fails or times out lists the consumers with null links and a note. Links count in the
+/// section's bytes and never change the order.
+/// </summary>
+[Collection("live-postgres")]
+public sealed class HeadroomCeilingsLinksLiveTests
+{
+    private static readonly int BoxId = HeadroomCeilingsReadLiveTests.BoxId;
+    private const string BoxServer = HeadroomCeilingsReadLiveTests.BoxServer;
+    private static readonly DateTime AsOf = HeadroomCeilingsReadLiveTests.AsOf;
+
+    /// <summary>The newest crossing-hour row of query 0x02 (Wednesday 11-25 14:30) is the spill.</summary>
+    private static readonly DateTime SpillRow = new(2026, 11, 25, 14, 30, 0, DateTimeKind.Utc);
+
+    private static async Task SeedAsync(NpgsqlConnection c, CancellationToken ct)
+    {
+        await HeadroomCeilingsReadLiveTests.CpuAsync(c, ct, BoxId, BoxServer, 95);
+        await HeadroomCeilingsReadLiveTests.ConsumersAsync(c, ct, HeadroomCeilingsReadLiveTests.CoveringScale);
+
+        /* Query Store statements: 101 is 0x02, 102 is 0x01, 103 has no hash yet, 104 is a hash the section does not list. */
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.query_store_text (server_id, database_name, query_id, query_sql_text, query_hash, last_seen)
+VALUES ($1, 'db', 101, 'SELECT 2', '0x02', $2), ($1, 'db', 102, 'SELECT 1', '0x01', $2), ($1, 'db', 103, 'SELECT 3', NULL, $2), ($1, 'db', 104, 'SELECT 7', '0x77', $2)",
+            BoxId, DarlingMcpTestData.Naive(AsOf));
+
+        /* Forced plans: 0x02's an hour before as_of, 0x01's a day before the lookback starts, and one each for 103 and 104. */
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.query_store_forced_plans (collection_id, collection_time, server_id, server_name, database_name, plan_id, query_id)
+VALUES (1, $3::timestamp - interval '1 hour', $1, $2, 'db', 11, 101),
+       (2, $3::timestamp - interval '22 days', $1, $2, 'db', 12, 102),
+       (3, $3::timestamp - interval '1 hour', $1, $2, 'db', 13, 103),
+       (4, $3::timestamp - interval '1 hour', $1, $2, 'db', 14, 104)",
+            BoxId, BoxServer, DarlingMcpTestData.Naive(AsOf));
+
+        /* An automatic tuning recommendation for 0x02 two hours before as_of, and a database state row with no query or recommendation. */
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.plan_correction (collection_id, collection_time, server_id, server_name, database_name, query_id, recommendation_name)
+VALUES (1, $3::timestamp - interval '2 hours', $1, $2, 'db', 101, 'PR_101'), (2, $3::timestamp - interval '2 hours', $1, $2, 'db', NULL, NULL)",
+            BoxId, BoxServer, DarlingMcpTestData.Naive(AsOf));
+
+        /* 0x02 spilled on its newest crossing-hour row. 0x01 spilled on a row that ran nothing, which QUERY_SPILLS does not count. */
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            @"UPDATE collect.query_stats SET delta_spills = 8 WHERE server_id = $1 AND query_hash = '0x02' AND collection_time = $2",
+            BoxId, DarlingMcpTestData.Naive(SpillRow));
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, delta_spills, sample_interval_seconds)
+VALUES (987654321, $3::timestamp - interval '3 hours', $1, $2, 'db', '0x01', '0x0F', NULL, NULL, 0, 16, 3600)",
+            BoxId, BoxServer, DarlingMcpTestData.Naive(AsOf));
+    }
+
+    private static List<JsonElement> Consumers(JsonElement ceilings) => ceilings.GetProperty("consumers").EnumerateArray().ToList();
+
+    private static string Iso(DateTime utc) => DateTime.SpecifyKind(utc, DateTimeKind.Utc).ToString("o", CultureInfo.InvariantCulture);
+
+    /// <summary>Whether any object under <paramref name="node"/> carries query_id <paramref name="queryId"/>.</summary>
+    private static bool HoldsQueryId(JsonElement node, long queryId) => node.ValueKind switch
+    {
+        JsonValueKind.Object => node.EnumerateObject().Any(p =>
+            (p.Name == "query_id" && p.Value.ValueKind == JsonValueKind.Number && p.Value.GetInt64() == queryId) || HoldsQueryId(p.Value, queryId)),
+        JsonValueKind.Array => node.EnumerateArray().Any(e => HoldsQueryId(e, queryId)),
+        _ => false,
+    };
+
+    /// <summary>Whether any object under <paramref name="node"/> carries <paramref name="name"/> as a number above zero.</summary>
+    private static bool HoldsPositive(JsonElement node, string name) => node.ValueKind switch
+    {
+        JsonValueKind.Object => node.EnumerateObject().Any(p =>
+            (p.Name == name && p.Value.ValueKind == JsonValueKind.Number && p.Value.GetDouble() > 0) || HoldsPositive(p.Value, name)),
+        JsonValueKind.Array => node.EnumerateArray().Any(e => HoldsPositive(e, name)),
+        _ => false,
+    };
+
+    /// <summary>Calls the link's tool with exactly the link's args, through the tool's public entry point.</summary>
+    private static Task<string> CallAsync(NpgsqlDataSource postgres, JsonElement link, CancellationToken ct)
+    {
+        var a = link.GetProperty("args");
+        string? Text(string name) => a.TryGetProperty(name, out var v) ? v.GetString() : null;
+        int Int(string name) => a.GetProperty(name).GetInt32();
+        return link.GetProperty("tool").GetString() switch
+        {
+            "get_forced_plans" => DarlingMcpForcedPlanTools.GetForcedPlans(postgres, Text("server_name"), hours_back: Int("hours_back"), as_of: Text("as_of"),
+                database_name: Text("database_name"), query_id: a.GetProperty("query_id").GetInt64(), cancellationToken: ct),
+            "get_plan_corrections" => DarlingMcpPlanCorrectionTools.GetPlanCorrections(postgres, Text("server_name"), hours_back: Int("hours_back"),
+                limit: a.TryGetProperty("limit", out var limit) ? limit.GetInt32() : 25, as_of: Text("as_of"), database_name: Text("database_name"), cancellationToken: ct),
+            "get_query_trend" => DarlingMcpTrendTools.GetQueryTrend(postgres, Text("query_hash")!, Text("database_name")!, Text("server_name"),
+                hours_back: Int("hours_back"), as_of: Text("as_of"), cancellationToken: ct),
+            var other => throw new InvalidOperationException($"no tool {other}"),
+        };
+    }
+
+    /// <summary>The bot's r1 thread and review-bot's four should-fixes: on a store with two targets, every link of every source is a call its
+    /// tool accepts, and the tool's answer holds the finding the link names. 0x01's force and recommendation sit 10 days back, inside the
+    /// 21-day lookback but past the 168 hours get_forced_plans and get_plan_corrections accept, and 30 other open recommendations with higher
+    /// scores are re-captured around it, more than the tool's default page of 25. Two query ids of 0x01 (other SET options) hold
+    /// recommendations, and they give one link. 0x02's spill 105.5 hours back is read through get_query_trend.</summary>
+    [Fact]
+    public async Task OnATwoTargetStore_EveryLinkIsACallItsToolAccepts_WhoseAnswerHoldsTheFinding()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
+        {
+            await SeedAsync(c, ct);
+            await DarlingMcpTestData.RegisterServerAsync(c, BoxId + 101, "second-target", ct);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.query_store_text (server_id, database_name, query_id, query_sql_text, query_hash, last_seen)
+VALUES ($1, 'db', 105, 'SELECT 1 /* other SET options */', '0x01', $2)",
+                BoxId, DarlingMcpTestData.Naive(AsOf));
+            /* Query 102 (0x01): a force with its capture's marker row, 10 days before as_of, and the marker of 101's capture an hour before
+               as_of, as the collector writes one with every capture. */
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.query_store_forced_plans (collection_id, collection_time, server_id, server_name, database_name, plan_id, query_id)
+VALUES (5, $3::timestamp - interval '10 days', $1, $2, 'db', 15, 102), (6, $3::timestamp - interval '10 days', $1, $2, 'db', NULL, NULL),
+       (7, $3::timestamp - interval '1 hour', $1, $2, 'db', NULL, NULL)",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(AsOf));
+            /* Recommendations for 102 and 105 (score 1), and 30 others (score 90) re-captured at three captures up to the same instant. */
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.plan_correction (collection_id, collection_time, server_id, server_name, database_name, query_id, recommendation_name, score)
+SELECT 100 + q, $3::timestamp - interval '10 days', $1, $2, 'db', q, 'PR_' || q, 1 FROM unnest(ARRAY[102, 105]) AS q
+UNION ALL
+SELECT 1000 + q * 10 + k, $3::timestamp - interval '10 days' - k * interval '15 minutes', $1, $2, 'db', q, 'PR_' || q, 90
+FROM generate_series(201, 230) AS q CROSS JOIN generate_series(0, 2) AS k",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(AsOf));
+        }, async (postgres, ct) =>
+        {
+            var ceilings = (await HeadroomCeilingsReadLiveTests.ProjectAsync(postgres, BoxServer, ct)).GetProperty("ceilings");
+            Assert.Equal(JsonValueKind.Null, ceilings.GetProperty("links_note").ValueKind);
+            var consumers = Consumers(ceilings);
+            var small = Assert.Single(consumers, x => x.GetProperty("key").GetString() == "0x01");
+            var smallLinks = small.GetProperty("links").EnumerateArray().ToList();
+            Assert.Equal(new[] { "forced_plan", "plan_correction" }, smallLinks.Select(l => l.GetProperty("source").GetString()).ToArray());
+            var big = Assert.Single(consumers, x => x.GetProperty("key").GetString() == "0x02");
+            var bigLinks = big.GetProperty("links").EnumerateArray().ToList();
+            Assert.Equal(new[] { "forced_plan", "plan_correction", "spill" }, bigLinks.Select(l => l.GetProperty("source").GetString()).ToArray());
+
+            foreach (var (link, queryId) in new[] { (smallLinks[0], 102L), (smallLinks[1], 102L), (bigLinks[0], 101L), (bigLinks[1], 101L) })
+            {
+                var json = await CallAsync(postgres, link, ct);
+                using var doc = JsonDocument.Parse(json);
+                Assert.False(doc.RootElement.TryGetProperty("error", out _), json);
+                var holder = link.GetProperty("tool").GetString() == "get_plan_corrections" ? doc.RootElement.GetProperty("recommendations") : doc.RootElement;
+                Assert.True(HoldsQueryId(holder, queryId), json);
+            }
+
+            var trendJson = await CallAsync(postgres, bigLinks[2], ct);
+            using var trend = JsonDocument.Parse(trendJson);
+            Assert.False(trend.RootElement.TryGetProperty("error", out _), trendJson);
+            Assert.True(HoldsPositive(trend.RootElement, "spills"), trendJson);
+        });
+    }
+
+    /// <summary>The bot's r1 coverage gap and review-bot's spill-tier finding: spills read raw query_stats only, and get_query_trend serves a
+    /// window older than its raw boundary from the hourly tier, which carries no spills. On a store with rollups links_note names the spill
+    /// reach once for the section, and a spill past it is not linked. A plain store gives no note (the first test).</summary>
+    [Fact]
+    public async Task AStoreWhoseRawQueryTierIsShorterThanTheLookback_NamesTheSpillReachInLinksNote()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(SeedAsync, async (postgres, ct) =>
+        {
+            var coverage = new RollupCoverage(
+                new Dictionary<string, DateTime>(StringComparer.Ordinal),
+                new Dictionary<string, DateTime>(StringComparer.Ordinal) { ["query_stats"] = DarlingMcpTestData.Naive(AsOf.AddDays(-4)) },
+                RollupAvailability.All);
+            DarlingMcpHeadroomCeilings.TestOnlyRollupsOf.Value = (_, _) => ValueTask.FromResult((RollupAvailability.All, coverage));
+            try
+            {
+                var ceilings = (await HeadroomCeilingsReadLiveTests.ProjectAsync(postgres, BoxServer, ct)).GetProperty("ceilings");
+                Assert.Equal("ceilings", ceilings.GetProperty("state").GetString());
+                /* as_of is fixed in the past, more than four days before any clock this test runs on, so the trend's raw boundary is past
+                   the section's end and the reach covers none of it. */
+                var note = ceilings.GetProperty("links_note").GetString();
+                Assert.StartsWith("Spill links reach back only to ", note);
+                Assert.EndsWith(", the oldest raw query_stats row get_query_trend still shows a spill from on this store, so they cover the last 0 of the section's 504 hours. A consumer's empty links then means no spill in that reach, and no forced plan or plan correction in the whole lookback.", note);
+                var big = Assert.Single(Consumers(ceilings), x => x.GetProperty("key").GetString() == "0x02");
+                Assert.Equal(new[] { "forced_plan", "plan_correction" },
+                    big.GetProperty("links").EnumerateArray().Select(l => l.GetProperty("source").GetString()).ToArray());
+            }
+            finally
+            {
+                DarlingMcpHeadroomCeilings.TestOnlyRollupsOf.Value = null;
+            }
+        });
+    }
+
+    /// <summary>The spill reach on its own clock: the measured raw floor decides when the trend's raw boundary is older, the boundary
+    /// decides when a paused purge kept raw rows past it, and a store with no rollups has no floor.</summary>
+    [Fact]
+    public void TheSpillReachIsTheLaterOfTheRawRowsAndTheTrendsRawBoundary()
+    {
+        var now = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
+        var start = now.AddDays(-21);
+        RollupCoverage Raw(DateTime oldest) => new(
+            new Dictionary<string, DateTime>(StringComparer.Ordinal),
+            new Dictionary<string, DateTime>(StringComparer.Ordinal) { ["query_stats"] = DarlingMcpTestData.Naive(oldest) },
+            RollupAvailability.All);
+        var boundary = now - TimescaleSupport.RawRetentionSpan + DurationTrendRouting.RawTierMargin + TimeSpan.FromHours(1);
+
+        Assert.Equal(now.AddHours(-30), DarlingHeadroomReader.SpillReachFloor(RollupAvailability.All, Raw(now.AddHours(-30)), start, now));
+        Assert.Equal(boundary, DarlingHeadroomReader.SpillReachFloor(RollupAvailability.All, Raw(now.AddDays(-20)), start, now));
+        Assert.Null(DarlingHeadroomReader.SpillReachFloor(RollupAvailability.None, Raw(now.AddHours(-30)), start, now));
+        Assert.Equal(94, (int)(now - boundary).TotalHours);
+    }
+
+    [Fact]
+    public async Task AListedQueryGetsItsFindingsNewestFirst_AndOneWithNoneGetsAnEmptyArray()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(SeedAsync, async (postgres, ct) =>
+        {
+            var ceilings = (await HeadroomCeilingsReadLiveTests.ProjectAsync(postgres, BoxServer, ct)).GetProperty("ceilings");
+            Assert.Equal("ceilings", ceilings.GetProperty("state").GetString());
+            Assert.Equal(JsonValueKind.Null, ceilings.GetProperty("links_note").ValueKind);
+            var consumers = Consumers(ceilings);
+
+            var big = Assert.Single(consumers, x => x.GetProperty("key").GetString() == "0x02");
+            var links = big.GetProperty("links").EnumerateArray().ToList();
+            Assert.Equal(new[] { "forced_plan", "plan_correction", "spill" }, links.Select(l => l.GetProperty("source").GetString()).ToArray());
+            Assert.Equal(new[] { "get_forced_plans", "get_plan_corrections", "get_query_trend" }, links.Select(l => l.GetProperty("tool").GetString()).ToArray());
+            Assert.Equal(0, big.GetProperty("links_left_off").GetInt32());
+
+            var forced = links[0].GetProperty("args");
+            Assert.Equal("db", forced.GetProperty("database_name").GetString());
+            Assert.Equal(101, forced.GetProperty("query_id").GetInt64());
+            /* The two capture reads end at the sighting itself, one hour back. */
+            Assert.Equal(1, forced.GetProperty("hours_back").GetInt32());
+            Assert.Equal(Iso(AsOf.AddHours(-1)), forced.GetProperty("as_of").GetString());
+            var correction = links[1].GetProperty("args");
+            Assert.Equal("db", correction.GetProperty("database_name").GetString());
+            Assert.Equal(1, correction.GetProperty("hours_back").GetInt32());
+            Assert.Equal(Iso(AsOf.AddHours(-2)), correction.GetProperty("as_of").GetString());
+            Assert.False(correction.TryGetProperty("query_id", out _));
+            var spill = links[2].GetProperty("args");
+            Assert.Equal("0x02", spill.GetProperty("query_hash").GetString());
+            Assert.Equal("db", spill.GetProperty("database_name").GetString());
+            /* 11-25 14:30 is 105.5 hours before as_of: 105 whole hours and one more, so a window that leaves its start out holds it. */
+            Assert.Equal(106, spill.GetProperty("hours_back").GetInt32());
+            /* The trend ends at the section's end, so an as_of replay reads the window the section read. */
+            Assert.Equal(HeadroomCeilingsReadLiveTests.AsOfText, spill.GetProperty("as_of").GetString());
+            /* Every link names its server, and the plan correction link asks for the tool's largest page. */
+            Assert.All(links, l => Assert.Equal(BoxServer, l.GetProperty("args").GetProperty("server_name").GetString()));
+            Assert.Equal(McpHelpers.MaxTop, correction.GetProperty("limit").GetInt32());
+
+            var small = Assert.Single(consumers, x => x.GetProperty("key").GetString() == "0x01");
+            Assert.Equal(0, small.GetProperty("links").GetArrayLength());
+            Assert.Equal(0, small.GetProperty("links_left_off").GetInt32());
+            foreach (var procedure in consumers.Where(x => x.GetProperty("kind").GetString() == "procedure"))
+            {
+                Assert.Equal(0, procedure.GetProperty("links").GetArrayLength());
+            }
+        });
+    }
+
+    [Fact]
+    public async Task AFailedLinksReadListsTheConsumersWithNullLinksAndANote()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
+        {
+            await SeedAsync(c, ct);
+            await DarlingMcpTestData.ExecAsync(c, ct, "ALTER TABLE collect.plan_correction RENAME TO plan_correction_gone");
+        }, async (postgres, ct) =>
+        {
+            var ceilings = (await HeadroomCeilingsReadLiveTests.ProjectAsync(postgres, BoxServer, ct)).GetProperty("ceilings");
+            Assert.Equal("ceilings", ceilings.GetProperty("state").GetString());
+            var consumers = Consumers(ceilings);
+            Assert.Equal(4, consumers.Count);
+            Assert.All(consumers, x =>
+            {
+                Assert.Equal(JsonValueKind.Null, x.GetProperty("links").ValueKind);
+                Assert.Equal(JsonValueKind.Null, x.GetProperty("links_left_off").ValueKind);
+            });
+            Assert.Equal("The findings read failed (PostgresException), so links is null on every consumer. The consumers are complete.",
+                ceilings.GetProperty("links_note").GetString());
+        });
+    }
+
+    [Fact]
+    public async Task ATimedOutLinksReadListsTheConsumersWithNullLinks_AndACancelPropagates()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(SeedAsync, async (postgres, ct) =>
+        {
+            var answer = await DarlingMcpHeadroomTools.ComputeProjectionAsync(postgres, BoxServer, 21, 28, 1.0, null, HeadroomCeilingsReadLiveTests.AsOfText, NameClash.StoredNameWins, ct);
+            var computed = Assert.IsType<DarlingMcpHeadroomTools.HeadroomComputation>(answer.Computation);
+
+            /* The links read waits past the section's deadline, which cancels it. */
+            DarlingMcpHeadroomCeilings.TestOnlyBeforeLinksRead.Value = token => Task.Delay(Timeout.Infinite, token);
+            try
+            {
+                var node = JsonSerializer.SerializeToElement(await DarlingMcpHeadroomCeilings.ReadAsync(
+                    postgres, BoxId, BoxServer, computed.WindowEnd, 21, 28, computed.Projection, 5, null, ct), McpHelpers.JsonOptions);
+                Assert.Equal("ceilings", node.GetProperty("state").GetString());
+                Assert.Equal(4, node.GetProperty("consumers").GetArrayLength());
+                Assert.All(node.GetProperty("consumers").EnumerateArray(), x => Assert.Equal(JsonValueKind.Null, x.GetProperty("links").ValueKind));
+                Assert.Equal("The findings read timed out inside the section's 5 s, so links is null on every consumer. The consumers are complete.",
+                    node.GetProperty("links_note").GetString());
+
+                using var cancelled = new CancellationTokenSource();
+                DarlingMcpHeadroomCeilings.TestOnlyBeforeLinksRead.Value = async token =>
+                {
+                    await cancelled.CancelAsync();
+                    await Task.Delay(Timeout.Infinite, token);
+                };
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => DarlingMcpHeadroomCeilings.ReadAsync(
+                    postgres, BoxId, BoxServer, computed.WindowEnd, 21, 28, computed.Projection, 30, null, cancelled.Token));
+            }
+            finally
+            {
+                DarlingMcpHeadroomCeilings.TestOnlyBeforeLinksRead.Value = null;
+            }
+        });
+    }
+
+    private static CeilingsResult TenQueries(out List<ConsumerCeiling> consumers)
+    {
+        var label = new string('é', DarlingHeadroomReader.CeilingsLabelLength);
+        consumers = Enumerable.Range(0, 10)
+            .Select(i => new ConsumerCeiling(
+                "query", "0x" + i.ToString("X16", CultureInfo.InvariantCulture), label, 1000.0 - i, 10.0, null, true,
+                "If this query cost nothing and the rest of the hour kept its shape, the limit is not reached within 4 weeks, from 12-02 14:00 UTC."))
+            .ToList();
+        return new CeilingsResult("ceilings", false, HeadroomCeilingsReadLiveTests.AsOf, 3, 0, "The limit is first reached at 12-02 14:00 UTC.", null, consumers, 2);
+    }
+
+    /// <summary>Five links per consumer, the later consumers' sighted later, with a long database name.</summary>
+    private static Dictionary<string, IReadOnlyList<CeilingConsumerLink>> FiveLinksEach(IEnumerable<ConsumerCeiling> consumers) =>
+        consumers.Select((c, i) => (c.Key, Links: (IReadOnlyList<CeilingConsumerLink>)Enumerable.Range(0, 5)
+                .Select(n => new CeilingConsumerLink(DarlingHeadroomReader.ForcedPlanLinkSource, new string('d', 64), 1000 + n, AsOf.AddHours(i - n), n + 1))
+                .ToList()))
+            .ToDictionary(p => p.Key, p => p.Links, StringComparer.Ordinal);
+
+    [Fact]
+    public void LinksCountInTheSectionsBytes_TheCutCountsRight_AndListsFewerDownToTheFloor()
+    {
+        var result = TenQueries(out var consumers);
+        var fit = new DarlingMcpHeadroomCeilings.CeilingsFit(result, FiveLinksEach(consumers));
+
+        var withLinks = JsonSerializer.SerializeToElement(DarlingMcpHeadroomCeilings.Fitted(fit, DarlingMcpHeadroomCeilings.SectionBytes), McpHelpers.JsonOptions);
+        Assert.True(JsonSerializer.SerializeToUtf8Bytes(withLinks, McpHelpers.JsonOptions).Length <= DarlingMcpHeadroomCeilings.SectionBytes);
+        int shown = withLinks.GetProperty("consumers").GetArrayLength();
+        int shownWithout = JsonSerializer.SerializeToElement(DarlingMcpHeadroomCeilings.Fitted(result, DarlingMcpHeadroomCeilings.SectionBytes), McpHelpers.JsonOptions)
+            .GetProperty("consumers").GetArrayLength();
+        Assert.InRange(shown, 1, shownWithout - 1);
+        Assert.Equal(2 + 10 - shown, withLinks.GetProperty("consumers_left_off").GetInt32());
+        Assert.Contains(FormattableString.Invariant($"listed {shown} of the 10 consumers"), withLinks.GetProperty("consumers_note").GetString(), StringComparison.Ordinal);
+        Assert.All(withLinks.GetProperty("consumers").EnumerateArray(), x =>
+        {
+            Assert.Equal(DarlingMcpHeadroomCeilings.LinksPerConsumer, x.GetProperty("links").GetArrayLength());
+            Assert.Equal(5 - DarlingMcpHeadroomCeilings.LinksPerConsumer, x.GetProperty("links_left_off").GetInt32());
+        });
+
+        var floor = JsonSerializer.SerializeToElement(DarlingMcpHeadroomCeilings.Fitted(fit, 0), McpHelpers.JsonOptions);
+        Assert.Equal(1, floor.GetProperty("consumers").GetArrayLength());
+        Assert.Equal(2 + 9, floor.GetProperty("consumers_left_off").GetInt32());
+        var none = JsonSerializer.SerializeToElement(DarlingMcpHeadroomCeilings.Fitted(fit, 0, floor: 0), McpHelpers.JsonOptions);
+        Assert.Equal(0, none.GetProperty("consumers").GetArrayLength());
+        Assert.Equal(12, none.GetProperty("consumers_left_off").GetInt32());
+    }
+
+    [Fact]
+    public void LinksNeverChangeTheOrder_WhichStaysByCeiling()
+    {
+        var result = TenQueries(out var consumers);
+        var fit = new DarlingMcpHeadroomCeilings.CeilingsFit(result, FiveLinksEach(consumers));
+        var node = JsonSerializer.SerializeToElement(DarlingMcpHeadroomCeilings.Fitted(fit, int.MaxValue), McpHelpers.JsonOptions);
+        Assert.Equal(consumers.Select(c => c.Key).ToArray(),
+            node.GetProperty("consumers").EnumerateArray().Select(x => x.GetProperty("key").GetString()).ToArray());
+
+        /* Each consumer's links are its own, newest sighting first as the read gave them. */
+        var first = node.GetProperty("consumers")[0].GetProperty("links").EnumerateArray().Select(l => l.GetProperty("args").GetProperty("query_id").GetInt64()).ToArray();
+        Assert.Equal(new long[] { 1000, 1001, 1002 }, first);
+    }
+}
