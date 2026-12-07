@@ -6648,12 +6648,12 @@ public static partial class DarlingCliCommands
                     /* #10692: the rollup's refresh floor left the whole range out, so nothing was re-materialized. It is not a failure to
                        retry: a re-run clamps the same way. */
                     floorSkipped++;
-                    output.WriteLine(RepairSkipLine(target.View, from, to, skippedFloor, repair.PartialDaySkipReason));
+                    output.WriteLine(RepairSkipLine(target.View, from, to, skippedFloor, PartialDayReason(repair)));
                     continue;
                 }
 
                 refreshed++;
-                output.WriteLine(RepairOkLine(target.View, from, to, repair.RefreshedFrom, repair.LeftAloneRanges));
+                output.WriteLine(RepairOkLine(target.View, from, to, repair.RefreshedFrom, repair.LeftAloneDays));
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -6673,7 +6673,7 @@ public static partial class DarlingCliCommands
     /// below its floor: the corrected daily holds days copied from the legacy daily, and the interval daily and the day-grain daily hold days
     /// their source's retention has dropped or is about to drop. A floor of <see cref="DateTime.MaxValue"/> is a source that holds no
     /// row, which is said as that and not as a date. <paramref name="partialDayReason"/> is the skip's own reason when the range was only
-    /// the partial day (<see cref="RefreshResult.PartialDaySkipReason"/>, #10809), and replaces the floor's reason, which is not what
+    /// the partial day (<see cref="PartialDayReason"/>, #10809), and replaces the floor's reason, which is not what
     /// stopped the refresh. A floor on an hour (the corrected hourly's) prints with its hour.</summary>
     internal static string RepairSkipLine(string view, DateTime from, DateTime to, DateTime floor, string? partialDayReason = null)
     {
@@ -6691,14 +6691,14 @@ public static partial class DarlingCliCommands
         var holds = string.Equals(view, TimescaleSupport.QueryStoreStatsCorrectedDailyView, StringComparison.Ordinal)
             ? "it holds the days copied from the legacy daily and the days its source's retention drops, and a refresh would delete them"
             : "its source's retention has dropped or is about to drop the hours behind its days, and a refresh would delete them";
-        return $"  [SKIP] {view}: not re-materialized. {span} lies below this rollup's refresh floor of {RollupBackfill.FloorText(floor)}, where {holds}.";
+        return $"  [SKIP] {view}: not re-materialized. {span} lies below this rollup's refresh floor of {FloorText(floor)}, where {holds}.";
     }
 
     /// <summary>The slice repair's line for a rollup that was re-materialized (#10692): the bounds the refresh ran over. When the refresh
     /// floor moved the start up, <paramref name="refreshedFrom"/> is that start and the line says the part below it was left as it is.
-    /// <paramref name="leftAlone"/> (#10809) are the ranges inside the window a day-grain split did not refresh (the partial day, and a part
-    /// a lock retry's floor read left nothing of), named after the bounds so the line does not claim a day that was not rebuilt.</summary>
-    internal static string RepairOkLine(string view, DateTime from, DateTime to, DateTime? refreshedFrom, IReadOnlyList<(DateTime From, DateTime To)>? leftAlone = null)
+    /// <paramref name="leftAloneDays"/> (#10809) are the days of the window a day-grain split left as they were, because the interval daily
+    /// holds them in part. They are named after the bounds, so the line does not claim a day that was not rebuilt.</summary>
+    internal static string RepairOkLine(string view, DateTime from, DateTime to, DateTime? refreshedFrom, IReadOnlyList<DateTime>? leftAloneDays = null)
     {
         var start = refreshedFrom is DateTime clamped && clamped > from ? clamped : from;
         var line = $"  [OK]   {view}: re-materialized {start:yyyy-MM-dd HH:mm} .. {to:yyyy-MM-dd HH:mm} UTC";
@@ -6707,15 +6707,28 @@ public static partial class DarlingCliCommands
             line += $" ({from:yyyy-MM-dd HH:mm} .. {start:yyyy-MM-dd HH:mm} UTC lies below its refresh floor and was left as it is)";
         }
 
-        var inside = (leftAlone ?? Array.Empty<(DateTime From, DateTime To)>())
-            .Where(range => range.To > start && range.From < to)
-            .Select(range => (From: range.From < start ? start : range.From, To: range.To > to ? to : range.To))
-            .Select(range => range.To - range.From == TimeSpan.FromDays(1) && range.From.TimeOfDay == TimeSpan.Zero
-                ? $"{range.From:yyyy-MM-dd}"
-                : $"{range.From:yyyy-MM-dd HH:mm} .. {range.To:yyyy-MM-dd HH:mm} UTC")
-            .ToList();
-        return inside.Count > 0 ? line + $" (left as it was: {string.Join(", ", inside)})" : line;
+        var inside = (leftAloneDays ?? Array.Empty<DateTime>()).Where(day => day >= start && day < to).OrderBy(day => day).ToList();
+        return inside.Count > 0
+            ? line + $" (left as it was: {string.Join(", ", inside.Select(day => day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)))})"
+            : line;
     }
+
+    /// <summary>The skip's own cause when the range was only the partial day the interval daily holds in part (#10809), which
+    /// <see cref="RefreshResult.SkipReason"/> says, and null when the cause is the refresh floor, which the caller words per view and per
+    /// hour. The skip's floor is the day after the partial day, so naming it as a refresh floor blames the wrong thing.</summary>
+    internal static string? PartialDayReason(RefreshResult skipped)
+        => skipped.SkippedBelowFloor is DateTime floor && !string.Equals(skipped.SkipReason, RollupBackfill.FloorSkipReason(floor), StringComparison.Ordinal)
+            ? skipped.SkipReason
+            : null;
+
+    /// <summary>A refresh floor as text: the day for a midnight, which every daily's floor is, and the day with its hour for the corrected
+    /// hourly's floor, which is the interval hourly's oldest bucket and can fall on any hour (#10809).</summary>
+    internal static string FloorText(DateTime floor)
+        => floor.ToString(floor.TimeOfDay == TimeSpan.Zero ? "yyyy-MM-dd" : "yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+
+    /// <summary>The reason text for a skip at the refresh floor: <see cref="RollupBackfill.FloorSkipReason"/>, with an hourly floor's hour.</summary>
+    internal static string FloorReason(DateTime floor)
+        => floor == DateTime.MaxValue ? RollupBackfill.FloorSkipReason(floor) : "it lies below its refresh floor of " + FloorText(floor);
 
     /// <summary>The <c>--backfill-rollups</c> slice line's skip text (#10692), with no date for a source that holds no rows. A skip that was
     /// only the partial day says so through <paramref name="partialDayReason"/> (#10809).</summary>
@@ -6724,12 +6737,12 @@ public static partial class DarlingCliCommands
             ? $", skipped: {partialDayReason}"
             : floor == DateTime.MaxValue
                 ? ", skipped: its source holds no rows"
-                : $", skipped: below this rollup's refresh floor of {RollupBackfill.FloorText(floor)}";
+                : $", skipped: below this rollup's refresh floor of {FloorText(floor)}";
 
     /// <summary>The <c>--backfill-rollups</c> line for the forced whole-range refresh the floor left out entirely (#10720): it says the
     /// refresh was skipped and why, so the shortfall that follows is not read as a refresh that ran and reached nothing.</summary>
     internal static string EscalationSkipLine(string view, DateTime floor, string? partialDayReason = null)
-        => $"    {view}: the forced refresh did not run, {partialDayReason ?? RollupBackfill.FloorSkipReason(floor)}.";
+        => $"    {view}: the forced refresh did not run, {partialDayReason ?? FloorReason(floor)}.";
 
     /// <summary>Why a <c>--backfill-rollups</c> rollup is still short after its slices (#10809). A failed slice is named first. Slices the
     /// refresh floor skipped are counted apart from the batch cap, with the reason each gave, because a skipped slice added no coverage
@@ -10588,7 +10601,7 @@ AND   cst.collector_name = ANY($2)", connection) { CommandTimeout = ServiceComma
                     completed++;
                     output.WriteLine(string.Create(
                         CultureInfo.InvariantCulture,
-                        $"    [{completed:N0}/{plan.Slices:N0}] {from:yyyy-MM-dd} -> {to:yyyy-MM-dd}{(force ? ", forced" : "")}{(slice.SkippedBelowFloor is DateTime skippedAt ? SliceSkipText(skippedAt, slice.PartialDaySkipReason) : "")}; coverage now starts {floor:yyyy-MM-dd HH:mm}"));
+                        $"    [{completed:N0}/{plan.Slices:N0}] {from:yyyy-MM-dd} -> {to:yyyy-MM-dd}{(force ? ", forced" : "")}{(slice.SkippedBelowFloor is DateTime skippedAt ? SliceSkipText(skippedAt, PartialDayReason(slice)) : "")}; coverage now starts {floor:yyyy-MM-dd HH:mm}"));
                     if (slice.SkippedBelowFloor is not null)
                     {
                         floorSkippedSlices++;
@@ -10631,7 +10644,7 @@ AND   cst.collector_name = ANY($2)", connection) { CommandTimeout = ServiceComma
                     {
                         /* #10720: the rollup's refresh floor left the whole range out, so the forced refresh ran nothing and the floor below is
                            the one the slices left, not one it reached. Said as skipped, with the floor. */
-                        output.WriteLine(EscalationSkipLine(plan.View, escalationSkippedAt, escalation.PartialDaySkipReason));
+                        output.WriteLine(EscalationSkipLine(plan.View, escalationSkippedAt, PartialDayReason(escalation)));
                     }
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)

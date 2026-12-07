@@ -101,50 +101,43 @@ public sealed class RepairCommandFloorLineTests
     {
         var result = new RefreshResult(null, null, From, new[] { PartialDay });
 
-        var line = DarlingCliCommands.RepairOkLine(TimescaleSupport.QueryStoreStatsDayGrainDailyView, From, To, result.RefreshedFrom, result.LeftAloneRanges);
+        var line = DarlingCliCommands.RepairOkLine(TimescaleSupport.QueryStoreStatsDayGrainDailyView, From, To, result.RefreshedFrom, result.LeftAloneDays);
 
         Assert.Contains("re-materialized 2026-05-01 00:00 .. 2026-05-08 00:00 UTC", line);
         Assert.Contains("left as it was: 2026-05-04", line);
     }
 
-    /// <summary>#10809: the newer part of the split was left by a lock retry's floor read, and the older part ran. The refresh's start is the
-    /// older part's start, so the old line claimed the window to its end. The line names the part that did not run.</summary>
-    [Fact]
-    public void TheOkLine_WhenALockRetrySkippedAPartOfTheSplit_NamesTheRangeThatDidNotRun()
-    {
-        var result = new RefreshResult(
-            null, null, From, new[] { PartialDay }, new[] { (PartialDay.AddDays(1), To) });
-
-        var line = DarlingCliCommands.RepairOkLine(TimescaleSupport.QueryStoreStatsDayGrainDailyView, From, To, result.RefreshedFrom, result.LeftAloneRanges);
-
-        Assert.Contains("left as it was: 2026-05-04 00:00 .. 2026-05-08 00:00 UTC", line);
-    }
-
     [Fact]
     public void TheOkLine_WhenTheWholeWindowRan_NamesNothingAsLeftAlone()
     {
-        var line = DarlingCliCommands.RepairOkLine(TimescaleSupport.QueryStoreStatsDayGrainDailyView, From, To, From, new RefreshResult(null, null, From).LeftAloneRanges);
+        var line = DarlingCliCommands.RepairOkLine(TimescaleSupport.QueryStoreStatsDayGrainDailyView, From, To, From, new RefreshResult(null, null, From).LeftAloneDays);
 
         Assert.DoesNotContain("left as it was", line);
     }
 
+    /// <summary>#10809: a partial day below the refresh's start is already said by the floor clause, and a day at or past the end is not in
+    /// the window, so only the days inside the bounds that ran are named.</summary>
     [Fact]
-    public void ThePartsALockRetrySkipped_AndThePartialDay_AreOneRangeWhenTheyTouch()
+    public void TheOkLine_NamesOnlyTheLeftAloneDaysInsideTheBoundsThatRan()
     {
-        var result = new RefreshResult(null, null, From, new[] { PartialDay }, new[] { (From, PartialDay), (PartialDay.AddDays(1), To) });
+        var days = new[] { From.AddDays(1), PartialDay, To };
 
-        Assert.Equal(new[] { (From, To) }, result.LeftAloneRanges.ToArray());
+        var line = DarlingCliCommands.RepairOkLine(TimescaleSupport.QueryStoreStatsDayGrainDailyView, From, To, From.AddDays(2), days);
+
+        Assert.Contains("left as it was: 2026-05-04)", line);
+        Assert.DoesNotContain("2026-05-02", line.Substring(line.IndexOf("left as it was", StringComparison.Ordinal)));
+        Assert.DoesNotContain("2026-05-08)", line);
     }
 
     /// <summary>#10809: a range that was only the partial day is blamed on the partial day, not on the refresh floor the skip's date
     /// happens to equal and not on the view's retention.</summary>
     [Fact]
-    public void TheSkipLine_ForARangeInsideThePartialDay_GivesThePartialDayAsTheReason()
+    public void TheRepairSkipLine_ForARangeInsideThePartialDay_GivesThePartialDayAsTheReason()
     {
         var skipped = new RefreshResult(null, PartialDay.AddDays(1), null, new[] { PartialDay });
 
         var line = DarlingCliCommands.RepairSkipLine(
-            TimescaleSupport.QueryStoreStatsDayGrainDailyView, PartialDay, PartialDay.AddDays(1), skipped.SkippedBelowFloor!.Value, skipped.PartialDaySkipReason);
+            TimescaleSupport.QueryStoreStatsDayGrainDailyView, PartialDay, PartialDay.AddDays(1), skipped.SkippedBelowFloor!.Value, DarlingCliCommands.PartialDayReason(skipped));
 
         Assert.Contains("holds only part of 2026-05-04", line);
         Assert.DoesNotContain("refresh floor", line);
@@ -152,12 +145,13 @@ public sealed class RepairCommandFloorLineTests
     }
 
     [Fact]
-    public void ASkipAtTheRefreshFloor_HasNoPartialDayReason()
+    public void ASkipAtTheRefreshFloor_HasNoPartialDayReason_AndTheLineNamesTheFloor()
     {
         var skipped = new RefreshResult(null, Floor, null, new[] { PartialDay });
 
-        Assert.Null(skipped.PartialDaySkipReason);
-        Assert.Contains("refresh floor of 2026-05-09", skipped.SkipReason);
+        Assert.Null(DarlingCliCommands.PartialDayReason(skipped));
+        Assert.Contains("refresh floor of 2026-05-09", DarlingCliCommands.RepairSkipLine(TimescaleSupport.QueryStoreStatsDayGrainDailyView, From, To, Floor, DarlingCliCommands.PartialDayReason(skipped)));
+        Assert.Contains("refresh floor of 2026-05-09", DarlingCliCommands.SliceSkipText(Floor, DarlingCliCommands.PartialDayReason(skipped)));
     }
 
     /// <summary>#10809: the corrected hourly's floor is an hour, and a date alone put it up to 23 hours early.</summary>
@@ -178,12 +172,12 @@ public sealed class RepairCommandFloorLineTests
     {
         var view = TimescaleSupport.QueryStoreStatsDayGrainDailyView;
 
-        Assert.Equal("    query_store_stats_day_grain_daily: the forced refresh did not run, it lies below its refresh floor of 2026-05-09.", DarlingCliCommands.EscalationSkipLine(view, Floor));
+        Assert.Equal("    query_store_stats_daygrain_daily: the forced refresh did not run, it lies below its refresh floor of 2026-05-09.", DarlingCliCommands.EscalationSkipLine(view, Floor));
         Assert.Contains("its source holds no rows", DarlingCliCommands.EscalationSkipLine(view, DateTime.MaxValue));
         Assert.DoesNotContain("9999", DarlingCliCommands.EscalationSkipLine(view, DateTime.MaxValue));
 
         var partial = new RefreshResult(null, PartialDay.AddDays(1), null, new[] { PartialDay });
-        var line = DarlingCliCommands.EscalationSkipLine(view, partial.SkippedBelowFloor!.Value, partial.PartialDaySkipReason);
+        var line = DarlingCliCommands.EscalationSkipLine(view, partial.SkippedBelowFloor!.Value, DarlingCliCommands.PartialDayReason(partial));
         Assert.Contains("holds only part of 2026-05-04", line);
         Assert.DoesNotContain("refresh floor", line);
     }
@@ -193,7 +187,7 @@ public sealed class RepairCommandFloorLineTests
     {
         var partial = new RefreshResult(null, PartialDay.AddDays(1), null, new[] { PartialDay });
 
-        var text = DarlingCliCommands.SliceSkipText(partial.SkippedBelowFloor!.Value, partial.PartialDaySkipReason);
+        var text = DarlingCliCommands.SliceSkipText(partial.SkippedBelowFloor!.Value, DarlingCliCommands.PartialDayReason(partial));
 
         Assert.Contains("holds only part of 2026-05-04", text);
         Assert.DoesNotContain("refresh floor", text);
