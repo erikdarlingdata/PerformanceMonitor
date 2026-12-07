@@ -96,11 +96,20 @@ export function timeRangePicker(opts = {}) {
   /* The start box's prefilled value and the held start instant it came from. The box shows whole minutes and cannot say which pass of
      a repeated hour it means, so a start left at it keeps that instant, seconds and pass included (#10688). */
   let prefilledStart = null;
+  /* The end box's prefilled value and the held end instant it came from, kept the way the start's is: a fixed range's end left at it
+     keeps that instant, seconds and pass included (#10715). */
+  let prefilledEnd = null;
+  /* Whether the end box was ever moved off the value the popup filled in. A live range's end is "now" only while it never was: moved away
+     and back to the opening minute it is a typed end, a fixed one (#10715). */
+  let endEdited = false;
   /* The text the date boxes last wrote into the text box, so clearing a box clears that text and its preview, not a range typed since,
-     and the held start instant that text's start stands for (null when the start box was moved). While the text box still holds that
-     text, every read of it (the preview, Enter, Apply) takes its start as that instant; text typed over it is read as typed. */
+     and the held start and end instants that text's bounds stand for (null when that box was moved, or the end is "now"). While the text
+     box still holds that text, every read of it (the preview, Enter, Apply) takes its bounds as those instants. Typing or pasting into
+     the text box hands the range back to the text, so text typed over it, or pasted back as it was, is read as typed and a cleared box
+     leaves it alone (#10715). */
   let pickedText = null;
   let pickedStartMs = null;
+  let pickedEndMs = null;
   let removeDocumentListeners = null;
 
   const button = el("button", { type: "button", class: "trp-button", "aria-haspopup": "dialog", "aria-expanded": "false" });
@@ -194,9 +203,13 @@ export function timeRangePicker(opts = {}) {
     }
     const nowMs = now();
     let r = parseRange(text, nowMs, zone);
-    const keptStartMs = pickedText !== null && text === pickedText ? pickedStartMs : null;
-    if (r.ok && keptStartMs !== null && (r.spec.kind === "fixed" || r.spec.kind === "since")) {
-      const kept = { ...r.spec, startMs: keptStartMs };
+    const fromBoxes = pickedText !== null && text === pickedText;
+    const keptStartMs = fromBoxes ? pickedStartMs : null;
+    const keptEndMs = fromBoxes && r.ok && r.spec.kind === "fixed" ? pickedEndMs : null;
+    if (r.ok && (keptStartMs !== null || keptEndMs !== null) && (r.spec.kind === "fixed" || r.spec.kind === "since")) {
+      const kept = { ...r.spec };
+      if (keptStartMs !== null) kept.startMs = keptStartMs;
+      if (keptEndMs !== null) kept.endMs = keptEndMs;
       const k = resolveSpec(kept, nowMs, zone);
       r = k.ok ? { ok: true, range: k.range, spec: kept, error: null } : { ok: false, error: k.error.message };
     }
@@ -223,27 +236,40 @@ export function timeRangePicker(opts = {}) {
       showPreview();
       if (!pending) return;
     }
-    choose(pending.spec);
+    /* A draft can age between its preview and Apply (a since range grows with the clock, so it can pass the page's reach): the refusal shows in
+       the preview and Apply goes off, so the click never does nothing without saying why (#10715). */
+    const refused = choose(pending.spec);
+    if (refused) {
+      pending = null;
+      preview.textContent = refused;
+      preview.className = "trp-preview trp-error";
+      applyButton.disabled = true;
+    }
   }
 
   /* The date and time boxes write the typed form (in the picker's zone), so one path parses, previews and applies. */
-  function pickChanged() {
+  function pickChanged(fromEndBox) {
+    if (fromEndBox && (prefilledEnd === null || toBox.value !== prefilledEnd.value)) endEdited = true;
     if (!fromBox.value || !toBox.value) {
       /* A cleared box names no range: the text it wrote, the preview of that text and Apply go with it (#10688). */
       if (pickedText !== null && textBox.value === pickedText) textBox.value = "";
       pickedText = null;
       pickedStartMs = null;
+      pickedEndMs = null;
       showPreview();
       return;
     }
     /* A live range stays live when only the start moves: the end box still holding the value the popup filled in is "now", not a typed end,
        so the text reads "<start> - now" (a since-range, kept refreshing by the page's poll) instead of freezing at the popup-open minute. */
-    const endText = prefilledLiveEnd !== null && toBox.value === prefilledLiveEnd ? "now" : toBox.value.replace("T", " ");
+    const endIsNow = prefilledLiveEnd !== null && !endEdited && toBox.value === prefilledLiveEnd;
+    const endKept = !endIsNow && prefilledLiveEnd === null && prefilledEnd !== null && toBox.value === prefilledEnd.value;
+    const endText = endIsNow ? "now" : endKept ? wallText(prefilledEnd.ms, zone) : toBox.value.replace("T", " ");
     const startKept = prefilledStart !== null && fromBox.value === prefilledStart.value;
     const startText = startKept ? wallText(prefilledStart.ms, zone) : fromBox.value.replace("T", " ");
     textBox.value = startText + " - " + endText;
     pickedText = textBox.value;
     pickedStartMs = startKept ? prefilledStart.ms : null;
+    pickedEndMs = endKept ? prefilledEnd.ms : null;
     showPreview();
   }
 
@@ -260,13 +286,22 @@ export function timeRangePicker(opts = {}) {
       toBox.value = wallText(r.range.endMs, zone).replace(" ", "T").slice(0, 16);
       prefilledLiveEnd = r.range.live ? toBox.value : null;
       prefilledStart = { value: fromBox.value, ms: r.range.startMs };
+      prefilledEnd = { value: toBox.value, ms: r.range.endMs };
     } else {
       prefilledLiveEnd = null;
       prefilledStart = null;
+      prefilledEnd = null;
     }
+    endEdited = false;
     pickedText = null;
     pickedStartMs = null;
-    textBox.addEventListener("input", showPreview);
+    pickedEndMs = null;
+    textBox.addEventListener("input", () => {
+      pickedText = null;
+      pickedStartMs = null;
+      pickedEndMs = null;
+      showPreview();
+    });
     textBox.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
         e.preventDefault();
@@ -274,8 +309,8 @@ export function timeRangePicker(opts = {}) {
       }
     });
     applyButton.addEventListener("click", apply);
-    fromBox.addEventListener("change", pickChanged);
-    toBox.addEventListener("change", pickChanged);
+    fromBox.addEventListener("change", () => pickChanged(false));
+    toBox.addEventListener("change", () => pickChanged(true));
 
     const quick = el("div", { class: "trp-column" }, [
       el("div", { class: "trp-heading", text: "Quick ranges" }),
