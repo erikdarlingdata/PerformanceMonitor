@@ -61,7 +61,8 @@ internal static class DarlingMcpHeadroomCeilings
     internal sealed record CeilingsSection(object Node, CeilingsFit? Result);
 
     /// <summary>The engine's answer and the findings read for its listed query consumers (#10533), keyed by query hash. A null
-    /// <paramref name="Links"/> is a links read that failed or timed out, and <paramref name="LinksNote"/> says so. On a read that
+    /// <paramref name="Links"/> is no links read: one that failed or timed out, or a saved projection's section, which reads none
+    /// (<see cref="DarlingMcpSavedCeilings"/>), and <paramref name="LinksNote"/> says which. On a read that
     /// succeeded, <paramref name="LinksNote"/> names the spill source's shorter reach when it has one (<see cref="SpillReachNote"/>).
     /// <paramref name="AsOfUtc"/> is the section's window end, which a spill link passes as its as_of (<see cref="LinkWindow"/>).</summary>
     internal sealed record CeilingsFit(
@@ -213,8 +214,9 @@ internal static class DarlingMcpHeadroomCeilings
         }
     }
 
-    /// <summary>A section the engine did not answer, in <see cref="Node"/>'s shape: nothing judged, so no crossing, split or consumer.</summary>
-    private static object Status(string state, string sentence) => new
+    /// <summary>A section the engine did not answer, in <see cref="Node"/>'s shape: nothing judged, so no crossing, split or consumer. The
+    /// saved projection's section (<see cref="DarlingMcpSavedCeilings"/>) answers its own states in this shape too.</summary>
+    internal static object Status(string state, string sentence) => new
     {
         state,
         nothing_to_recommend = false,
@@ -259,7 +261,8 @@ internal static class DarlingMcpHeadroomCeilings
     internal static object Node(CeilingsResult result) => Node(new CeilingsFit(result, NoLinks), result.Consumers.Count);
 
     /// <summary>One consumer's links, newest sighting first and at most <see cref="LinksPerConsumer"/>, each the tool that reads the
-    /// finding and its arguments. Null when the links read failed, empty when no source holds a finding for the consumer in its reach.</summary>
+    /// finding and its arguments. Null when no links were read (the read failed, or the section is a saved projection's), empty when no
+    /// source holds a finding for the consumer in its reach.</summary>
     private static List<object>? LinksOf(CeilingsFit fit, ConsumerCeiling consumer)
     {
         if (fit.Links is null)
