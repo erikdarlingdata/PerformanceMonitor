@@ -264,11 +264,17 @@ ORDER BY 1, 3, 2";
                    PerfCastConsumerReader.Hourly reads it, so a crossing hour past raw retention still lists its consumers. Its whole
                    hours are those PlanHourly gives with no floor or ceiling, [the first whole hour at or after start, end's hour), and
                    the raw rows read only the partial hours at the edges, [start, that first hour) and [end's hour, end], so the hours
-                   match the split's window. */
+                   match the split's window. A window with no whole hour (inside one clock hour) reads the raw rows alone, so the
+                   upper raw arm never starts before the window start. */
                 var startHour = new DateTime(start.Year, start.Month, start.Day, start.Hour, 0, 0, DateTimeKind.Unspecified);
-                relation = "collect." + ioHourly + " AS f";
-                rollupFrom = startHour == DateTime.SpecifyKind(start, DateTimeKind.Unspecified) ? startHour : startHour.AddHours(1);
-                rollupTo = new DateTime(end.Year, end.Month, end.Day, end.Hour, 0, 0, DateTimeKind.Unspecified);
+                var from = startHour == DateTime.SpecifyKind(start, DateTimeKind.Unspecified) ? startHour : startHour.AddHours(1);
+                var to = new DateTime(end.Year, end.Month, end.Day, end.Hour, 0, 0, DateTimeKind.Unspecified);
+                if (to > from)
+                {
+                    relation = "collect." + ioHourly + " AS f";
+                    rollupFrom = from;
+                    rollupTo = to;
+                }
             }
 
             var sql = relation is null ? rawSql : stitchedSql.Replace(CeilingsRollupPlaceholder, relation, StringComparison.Ordinal);
