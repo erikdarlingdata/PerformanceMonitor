@@ -35,6 +35,7 @@ each side came from (--classes-source says which class listing the file holds, #
 """
 import collections
 import contextlib
+import errno
 import glob
 import hashlib
 import io
@@ -117,17 +118,44 @@ def load_collections(dirs):
 _SERIAL_DEF = re.compile(r"\[\s*(?:Xunit\.)?CollectionDefinition\(\s*([^,)]+?)\s*,\s*DisableParallelization\s*=\s*true\b")
 
 
+def _raise_walk_error(err):
+    """os.walk's onerror: a folder it cannot list stops the scan and names the folder (#10667). glob.glob drops such a folder
+    without a word, so the scan would report success without the sources under it."""
+    raise err
+
+
+def source_files(root, top_only=False):
+    """The .cs paths under root, sorted, in the one walk every pass of these packers reads sources through (#10667): a bin or obj
+    folder is build output (a build writes there while the scan runs, and obj holds generated declarations), so the walk does not
+    enter one, and a folder it cannot list raises the OSError, which names the folder. A path that ends in .cs is returned whether it
+    is a file or not, as glob's pattern did, so open() names one that cannot be read. top_only lists root's own files. A folder that
+    does not exist holds none."""
+    if not os.path.isdir(root):
+        return []
+    found = []
+    for here, dirs, files in os.walk(root, onerror=_raise_walk_error):
+        found.extend(os.path.join(here, n) for n in files + dirs if n.lower().endswith(".cs"))
+        if top_only:
+            break
+        dirs[:] = [d for d in dirs if d not in ("bin", "obj")]
+    return sorted(found)
+
+
+def read_source(path, errors="strict"):
+    """The text of a .cs source. A source that cannot be read, or is not valid UTF-8, raises an OSError that names the file (#10667):
+    UnicodeDecodeError is not an OSError, and its own text names no file, so a caller's `except OSError` would miss it and the run
+    would stop on a traceback that does not say which source it was reading."""
+    try:
+        with open(path, encoding="utf-8-sig", errors=errors) as f:
+            return f.read()
+    except UnicodeDecodeError as e:
+        raise OSError(errno.EILSEQ, f"not valid UTF-8 (byte {e.start})", path) from e
+
+
 def linked_texts():
     """The Darling.Tests sources: Lite.Tests compiles some of them in (ApplicationThemeGuard.cs), so a collection name a
     Lite.Tests declaration takes from a constant there is declared in this tree, not under Lite.Tests."""
-    out = []
-    for p in sorted(glob.glob(os.path.join(REPO_ROOT, "Darling", "Darling.Tests", "*.cs"))):
-        try:
-            with open(p, encoding="utf-8-sig") as f:
-                out.append(f.read())
-        except OSError:
-            continue
-    return out
+    return [read_source(p) for p in source_files(os.path.join(REPO_ROOT, "Darling", "Darling.Tests"), top_only=True)]
 
 
 def serial_collection_names(tests_dir):
@@ -135,14 +163,8 @@ def serial_collection_names(tests_dir):
     `[Xunit.CollectionDefinition(...)]`) under tests_dir, plus the declarations it could not resolve to a name.
     `name` is a string literal, a `Holder.Member` constant, found as `const string Member = "..."` in a class
     Holder, or a bare `Member` constant, found as `const string Member = "..."` in the class the attribute sits on."""
-    texts = []
-    for p in sorted(glob.glob(os.path.join(tests_dir, "**", "*.cs"), recursive=True)) if os.path.isdir(tests_dir) else []:
-        try:
-            with open(p, encoding="utf-8-sig") as f:
-                texts.append(f.read())
-        except OSError:
-            continue
-    names, unresolved = set(), []
+    texts = [read_source(p) for p in source_files(tests_dir)]
+    names, unresolved, linked = set(), [], None
     for text in texts:
         for m in _SERIAL_DEF.finditer(text):
             expr = m.group(1).strip()
@@ -161,7 +183,9 @@ def serial_collection_names(tests_dir):
             if holder:
                 pat = re.compile(r"\bclass\s+" + re.escape(holder.rpartition(".")[2]) + r"\b[\s\S]{0,400}?const\s+string\s+"
                                  + re.escape(member) + r'\s*=\s*"([^"]*)"')
-                for t in texts + linked_texts():
+                if linked is None:
+                    linked = linked_texts()
+                for t in texts + linked:
                     mm = pat.search(t)
                     if mm:
                         found = mm.group(1)
@@ -183,15 +207,9 @@ def declared_class_names(dirs=TEST_SOURCE_DIRS):
     are read, because each compiles some of the other's files in. Empty when no DIR exists."""
     names = set()
     for d in dirs:
-        for p in glob.glob(os.path.join(d, "**", "*.cs"), recursive=True) if os.path.isdir(d) else []:
-            parts = set(os.path.relpath(p, d).replace("\\", "/").split("/"))
-            if "bin" in parts or "obj" in parts:
-                continue
-            try:
-                with open(p, encoding="utf-8-sig", errors="replace") as f:
-                    names.update(_DECLARATION.findall(f.read()))
-            except OSError:
-                continue
+        for p in source_files(d):
+            # A name is all this pass wants, so a byte that is not UTF-8 is replaced and does not stop the scan.
+            names.update(_DECLARATION.findall(read_source(p, errors="replace")))
     return names
 
 
@@ -714,4 +732,9 @@ def self_test():
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except OSError as e:
+        # #10667: a source the scan cannot read is named on one line, not left to a traceback.
+        print(f"lite-shard-pack: cannot read {e.filename}: {e.strerror or e}", file=sys.stderr)
+        sys.exit(1)
