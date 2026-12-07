@@ -119,8 +119,15 @@ WHERE s.server_id = $1";
                 "The projection crosses the limit, but it was saved with no query or procedure consumers, so no ceilings are given. A new save reads them again."), null);
         }
 
-        return new(DarlingMcpHeadroomCeilings.Fitted(result, DarlingMcpHeadroomCeilings.SectionBytes), NoteOf(failed));
+        /* A saved projection reads and keeps no findings, so its consumers' links are null (not read), never empty (none found). */
+        var fit = new DarlingMcpHeadroomCeilings.CeilingsFit(result, null, result.Consumers.Count > 0 ? LinksNote : null);
+        return new(DarlingMcpHeadroomCeilings.Fitted(fit, DarlingMcpHeadroomCeilings.SectionBytes), NoteOf(failed));
     }
+
+    /// <summary>The saved section's links_note when it lists a consumer: the save keeps no findings, so every consumer's links and
+    /// links_left_off are null.</summary>
+    internal const string LinksNote =
+        "A saved projection saves no findings, so links is null on every consumer. get_headroom_projection links today's consumers to the findings the store holds.";
 
     /// <summary>The engine's request from the saved rows, or null when no <c>cpu</c> headroom row was saved. Each saved slot is one UTC hour
     /// the engine matches on: a query or procedure row is a sample at its slot, and the kind's CPU outside the slot's top 5 is one Rest sample,

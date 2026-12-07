@@ -86,7 +86,10 @@ public sealed class PerfCastSavedCeilingsTests
             ],
             1.0, 14));
         Assert.Equal(CeilingsEngine.StateCeilings, expected.State);
-        Assert.Equal(Json(DarlingMcpHeadroomCeilings.Fitted(expected, DarlingMcpHeadroomCeilings.SectionBytes)), Json(saved.Node));
+        /* A saved projection keeps no findings: links null on every consumer, with the saved links_note. */
+        Assert.Equal(
+            Json(DarlingMcpHeadroomCeilings.Fitted(new DarlingMcpHeadroomCeilings.CeilingsFit(expected, null, DarlingMcpSavedCeilings.LinksNote), DarlingMcpHeadroomCeilings.SectionBytes)),
+            Json(saved.Node));
 
         var node = Parse(saved.Node);
         Assert.Equal(Crossing, node.GetProperty("crossing_utc").GetDateTime().ToUniversalTime());
@@ -265,6 +268,14 @@ FROM generate_series($3::timestamp, $4::timestamp, interval '1 hour') AS t",
         var ceilings = root.GetProperty("ceilings");
         Assert.Equal(CeilingsEngine.StateCeilings, ceilings.GetProperty("state").GetString());
         Assert.Equal("0xSavedTop,0xSavedSecond", string.Join(",", ceilings.GetProperty("consumers").EnumerateArray().Select(c => c.GetProperty("key").GetString())));
+        /* The save read no findings: each query consumer's links is null, not an empty list that would say none was found. */
+        foreach (var c in ceilings.GetProperty("consumers").EnumerateArray())
+        {
+            Assert.Equal(JsonValueKind.Null, c.GetProperty("links").ValueKind);
+            Assert.Equal(JsonValueKind.Null, c.GetProperty("links_left_off").ValueKind);
+        }
+
+        Assert.Equal(DarlingMcpSavedCeilings.LinksNote, ceilings.GetProperty("links_note").GetString());
         Assert.Contains("not today's data", root.GetProperty("ceilings_note").GetString(), StringComparison.Ordinal);
         Assert.True(root.GetProperty("hours_total").GetInt32() > 0);
     });
