@@ -51,11 +51,14 @@ def run(areas, *extra, scan=True):
                           cwd=repo, capture_output=True, text=True, timeout=900)
 
 
+# One pool for the whole script, so the three -Areas passes below overlap and at most WORKERS pwsh processes run at once.
+pool = ThreadPoolExecutor(max_workers=WORKERS)
+
+
 def run_together(jobs):
-    """Each (areas, extra args, scan) job as its own process, WORKERS at a time, results in the order given."""
-    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-        futures = [pool.submit(run, areas, *extra, scan=scan) for areas, extra, scan in jobs]
-        return [f.result() for f in futures]
+    """Each (areas, extra args, scan) job as its own process on the shared pool, results in the order given."""
+    futures = [pool.submit(run, areas, *extra, scan=scan) for areas, extra, scan in jobs]
+    return [f.result() for f in futures]
 
 
 def make_scan(folder):
@@ -108,12 +111,11 @@ def exercise(areas):
     """One -Areas value: the plan, each leg's own cut against the plan's, a class the plan does not know, and the refused plans."""
     with tempfile.TemporaryDirectory() as folder:
         plan_path = os.path.join(folder, "ci-class-lists", "leg-plan.json")
-        made = run(areas, "-AllLegs", "-WriteLegPlan", plan_path)
+        made = run_together([(areas, ("-AllLegs", "-WriteLegPlan", plan_path), True)])[0]
         check(f"[{areas}] the plan run exits 0", made.returncode == 0, f"exit {made.returncode}: {(made.stdout + made.stderr)[-500:]}")
         check(f"[{areas}] the plan run writes the plan file", os.path.isfile(plan_path), made.stdout[-300:])
         if not os.path.isfile(plan_path):
-            print("\n".join(failures))
-            sys.exit(1)
+            return
         with open(plan_path, encoding="utf-8") as f:
             plan = json.load(f)
         check(f"[{areas}] the plan names the leg count and the areas", plan.get("legCount") == LEGS and plan.get("areas") == areas, str({k: plan.get(k) for k in ("legCount", "areas")}))
@@ -157,8 +159,6 @@ def exercise(areas):
                     json.dump({**plan, **change}, f)
                 extra_jobs.append((areas, ("-Leg", "1", "-LegPlanFile", bad_path), True))
             extra_jobs.append((areas, ("-Leg", "1", "-LegPlanFile", os.path.join(folder, "no-such-plan.json")), True))
-            # The leg's own scan of the test sources (no scan folder) cuts leg 1 as the build job's scan does.
-            extra_jobs.append((areas, ("-Leg", "1"), False))
         results = run_together(jobs + extra_jobs)
 
         # Each leg's own cut equals the plan's leg, and reading the plan gives the same slice and parts as that cut.
@@ -187,7 +187,8 @@ def exercise(areas):
         if areas != "all":
             return
         later = results[len(jobs):]
-        thin_runs, refused_runs, missing, direct = later[:LEGS], later[LEGS:LEGS + 3], later[LEGS + 3], later[LEGS + 4]
+        thin_runs, refused_runs, missing = later[:LEGS], later[LEGS:LEGS + 3], later[LEGS + 3]
+        direct = direct_run.result()
         seen = {"darling": [], "lite": []}
         for k, read in enumerate(thin_runs, 1):
             check(f"[{areas}] leg {k} reads a plan with a class missing", read.returncode == 0, f"exit {read.returncode}: {(read.stdout + read.stderr)[-400:]}")
@@ -209,9 +210,12 @@ def exercise(areas):
 
 scan_holder = tempfile.TemporaryDirectory()
 scan_dir = scan_holder.name
+# The leg's own scan of the test sources (no scan folder) is the slowest single run, so it starts first and overlaps the scan below.
+direct_run = pool.submit(run, "all", "-Leg", "1", scan=False)
 make_scan(scan_dir)
-for areas in ("all", "lite", "darling"):
-    exercise(areas)
+with ThreadPoolExecutor(max_workers=3) as passes:
+    for future in [passes.submit(exercise, areas) for areas in ("all", "lite", "darling")]:
+        future.result()
 
 # A pull request that only adds a Darling test class: the weights table does not know it, so the plan has no Darling class to cut. The
 # plan must still be written (the Lite side is cut, and the leg places the new class by name hash), not fail the plan step.

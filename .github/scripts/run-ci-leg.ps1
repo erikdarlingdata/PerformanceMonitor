@@ -226,8 +226,13 @@ if ($QuarantineJson) {
 }
 
 function Get-WeightedNames([string] $weightsFile, [string] $prefix) {
-    $table = Get-Content -Raw -LiteralPath $weightsFile | ConvertFrom-Json
-    return @($table.classes.PSObject.Properties.Name | Where-Object { $_.StartsWith($prefix, [System.StringComparison]::Ordinal) })
+    # #10859: the keys of `classes` in file order, read with System.Text.Json. ConvertFrom-Json builds an object with one property per
+    # class (about 4,400 for Darling), which took 2 s of every dry run that has no built assembly. Same names, same order.
+    $doc = [System.Text.Json.JsonDocument]::Parse([System.IO.File]::ReadAllText((Resolve-Path -LiteralPath $weightsFile).ProviderPath))
+    try {
+        return @($doc.RootElement.GetProperty('classes').EnumerateObject() | ForEach-Object { $_.Name } | Where-Object { $_.StartsWith($prefix, [System.StringComparison]::Ordinal) })
+    }
+    finally { $doc.Dispose() }
 }
 
 # One test host listing: the same `-list classes/json` call the shard scripts make (see run-darling-pg-shard.ps1).
