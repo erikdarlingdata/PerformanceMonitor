@@ -526,9 +526,12 @@ FROM generate_series(-27, -1) AS k",
                 int Size(JsonElement e) => System.Text.Encoding.UTF8.GetByteCount(e.GetRawText());
                 var ceilings = root.GetProperty("ceilings");
                 var size = string.Create(CultureInfo.InvariantCulture,
-                    $"page at offset {offset}: {bytes} bytes, cpu {Size(root.GetProperty("cpu"))}, storage {Size(root.GetProperty("storage"))}, limits {Size(root.GetProperty("limits"))}, maintenance {Size(root.GetProperty("maintenance"))}, ceilings {Size(ceilings)}, days {root.GetProperty("cpu").GetProperty("days").GetArrayLength()}");
+                    $"page at offset {offset}: {bytes} bytes, cpu {Size(root.GetProperty("cpu"))}, storage {Size(root.GetProperty("storage"))}, limits {Size(root.GetProperty("limits"))}, maintenance {Size(root.GetProperty("maintenance"))}, ceilings {Size(ceilings)}, resize {Size(root.GetProperty("resize"))}, days {root.GetProperty("cpu").GetProperty("days").GetArrayLength()}");
                 TestContext.Current.TestOutputHelper?.WriteLine(size);
                 Assert.True(bytes <= McpResponseBudget.DefaultBytes, size + $", over the {McpResponseBudget.DefaultBytes}-byte reply budget");
+                // #10534: the resize section rides in every page inside its own cap.
+                Assert.False(string.IsNullOrEmpty(root.GetProperty("resize").GetProperty("state").GetString()), size);
+                Assert.True(Size(root.GetProperty("resize")) <= DarlingMcpHeadroomResizeSection.SectionBytes, size);
 
                 Assert.Equal("ceilings", ceilings.GetProperty("state").GetString());
                 Assert.InRange(Size(ceilings), 3072, DarlingMcpHeadroomCeilings.SectionBytes);

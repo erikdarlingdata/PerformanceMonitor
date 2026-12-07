@@ -83,6 +83,7 @@ public sealed class DarlingMcpHeadroomTools
         "maintenance projects the Agent jobs tagged with set_maintenance_job (the tags as stored now) over the same lookback_days ending at as_of as the CPU section, at today's data, as get_maintenance_jobs does: a run counts by its start, (start, as_of], and only job history collected by as_of is read. Each job has job_name, kind, must_finish_by, status (crosses_window, fits_up_to, past_window_today, not_growing_with_size, weak_fit, no_growth_number, too_few_runs or no_size_spread), crossing_growth, crossing_beyond_measured_size, fitted_runs, r_squared (2 decimals, null with no fit), fit_quality and summary, and the section has assumptions and untested, true until a lab window scores the duration fit. It lists at most 5 jobs, past the window today first, then crossing it by the lowest growth, then fitting up to 10x, then the rest by name, and jobs_total and jobs_note count the rest. It is the same in every page and takes at most 5,120 bytes, listing fewer jobs while it would pass them, which jobs_note says. maintenance_status is ok, empty (no job tagged), not_collected (the engine has no Agent job history, as on an Azure SQL Database, tagged or not) or failed (a read threw or the section's reads passed their 20 s deadline), and maintenance is null with maintenance_note saying why on all but ok, while the CPU, storage and limits sections still return. With no counted CPU hour the whole answer is unavailable and maintenance is not read. " +
         "storage and limits are the same in every page and together take at most 20,480 bytes, and less while a page of one day beside the cpu, maintenance and ceilings sections would pass the reply budget: while they would pass their share, the larger of the two lists one fewer file, database or identity column (the farthest from its limit), and once storage lists no file, storage.left_out names one fewer file for each reason, down to none of each, and storage.files_note and limits.findings_note say so and count the rest. A storage section cut to no file keeps its state and low_confidence, and its sentence names the byte budget. Only when storage and limits list nothing and the page still passes the reply budget does the ceilings section list fewer consumers, down to none, which consumers_note says. With no counted CPU hour the storage section is cut the same way at 20,480 bytes on its own. " +
         "ceilings says which work is behind a CPU crossing and the most removing it could buy, judged on the hours cpu.headroom judged, so ceilings.crossing_utc is cpu.headroom.reached_at_utc: the query_stats CPU by query hash and the procedure_stats CPU by database.schema.name in the lookback's UTC hours at the crossing hours of the week (the same clock as the projection) that also hold a cpu_utilization_stats sample, the 25 of each kind with the most CPU there by name and the rest of each kind counted. A consumer's share is of its own kind's CPU, because query CPU already holds the statements inside procedures. Each listed consumer's crossing_utc is the first hour still at or over the limit with its share of each crossing hour removed, a proportional scenario and not a bound, null when it clears (clears true), and at most 10 are listed, clearing first, then the latest crossing, then the most CPU, with consumers_left_off counting the rest. ceilings.split is SQL Server's and the other processes' mean percent of the box over those hours, context only, and the sentence says the box is busier than the projection shows when other processes hold 25% of it or more. ceilings.state is ceilings, nothing_to_recommend (no hour reaches the limit, the store is not read), consumers_not_collected (no consumer CPU in an hour with a CPU sample at the crossing hours of the week), consumers_measured_zero (collected and all zero), projection_unavailable, not_collected (a PostgreSQL target) or failed (the read threw or ran past its own 15 s deadline, and the rest of the answer is complete). Every state carries the same fields. The section takes at most 6,144 bytes, listing fewer consumers when it would pass it, and consumers_note then counts every consumer left off, and the sentence gives no count of its own. split.cpu_scope is database_quota on an Azure SQL Database, where the percent is of the database's CPU quota and no other-process CPU is shown, else box. attribution_unknown_hours_of_week counts the crossing hours of the week no consumer CPU above zero explains, which no ceiling lowers. " +
+        "resize, from the same projection and the query_stats hours and CPU counts of the lookback, gives what the newest CPU count change bought (resize_measured: each side's CPU count, window, executions per hour, SQL Server CPU as a percent of its own box and query CPU seconds per hour, from its own hours only), else the capacity gap in cores at gap_asked_at_multiplier at today's CPU per batch, a best case (cores_gap or no_gap), or cannot_be_sized when the load check or the 95th percentile fit does not back that multiplier, with today's gap at 1x in today_gap, never as that multiplier's, and hours_left_out by reason, no cost, its state else projection_unavailable, not_collected (a PostgreSQL target) or failed (the read threw or passed its own 15 s deadline, the rest of the answer complete), in at most 4,096 bytes, listing fewer older CPU count changes past that and after the ceilings cut. " +
         "Problems and marks of resolved: a problem is a limit crossed or projected to be crossed inside the lookahead at today's queries. The CPU section raises cpu:crossed when its state is reached_at_today, and each listed data file at or projected to reach its limit raises storage:database:file (its database and logical file name, escaped as mark_perfcast_problem_resolved takes them). The key holds no date or number, so the same problem has the same key on every read. cpu.problem_key and each file's problem_key name it (null where nothing is raised), and highlighted is false while the problem's mark is hidden or dismissed_again and true when it came back or has no mark (null with no problem). mark carries mark_id, state, text (for came_back, marked resolved on MM-DD, still in the data since MM-DD), marked_at, marked_by and the reason's first 80 characters (get_saved_perfcast_projections has it whole), the state as of as_of (now by default). When the reply with every reason would list fewer files, left_out names, limits findings or ceilings consumers than without them, or would pass its budget, the reasons are left out and marks_note says so. A mark never changes a number: a marked problem keeps every figure. When the marks read fails or times out every problem is highlighted, mark is null and marks_note says why. A file whose database or logical file name was collected empty raises no problem. The SQL Server limits raise no problem yet. " +
         "Status words: unavailable (no counted CPU hour in the window, storage still answered with its problem keys and marks), not_collected (the engine has no such data, as on a PostgreSQL target).")]
     public static async Task<string> GetHeadroomProjection(
@@ -114,6 +115,10 @@ public sealed class DarlingMcpHeadroomTools
             var limits = await DarlingMcpHeadroomLimits.ReadAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, computed.Request, projection, database_name, logger, cancellationToken);
             var ceilingsSection = await DarlingMcpHeadroomCeilings.ReadSectionAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, lookahead_days, projection, DarlingMcpHeadroomCeilings.ReadSeconds, logger, cancellationToken, read.EngineEdition);
             var ceilingsNode = ceilingsSection.Node;
+            /* #10534: the resize section reuses the live projection: nothing the adapter reads is removed by a quiet answer, so a quiet
+               server still gets it. */
+            var resizeSection = await DarlingMcpHeadroomResizeSection.ReadSectionAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, computed.Request, projection, DarlingMcpHeadroomResizeSection.ReadSeconds, logger, cancellationToken);
+            var resizeNode = resizeSection.Node;
 
             /* #10531: the guardrail over the server's saved projection checks, read as of the window's end before the projection. Tripped, the
                answer is low confidence, never quiet, and shows its hours with the 95% band only, or with no band when the band was not
@@ -260,6 +265,7 @@ public sealed class DarlingMcpHeadroomTools
                     maintenance = maintenance.Maintenance,
                     maintenance_note = maintenance.Note,
                     ceilings = ceilingsNode,
+                    resize = resizeNode,
                     offset = first,
                     truncated = cut,
                     next_offset = cut ? end : (int?)null,
@@ -272,17 +278,19 @@ public sealed class DarlingMcpHeadroomTools
                 }, McpHelpers.JsonOptions);
             }
 
-            /* The storage, limits, maintenance and ceilings sections and the CPU node without its days are the same in every page. Storage
-               and limits are cut to SectionsBytes together, then, while the page of one day or hour passes the reply budget beside the
-               maintenance and ceilings sections as measured, cut again to their bytes less what the page passes (#10686), down to no file,
-               database, identity column or left_out name (#10677). Only then does the ceilings section list fewer consumers, down to none.
-               A page lists fewer days before storage and limits list fewer. */
+            /* The storage, limits, maintenance, ceilings and resize sections and the CPU node without its days are the same in every page.
+               Storage and limits are cut to SectionsBytes together, then, while the page of one day or hour passes the reply budget beside
+               the maintenance, ceilings and resize sections as measured, cut again to their bytes less what the page passes (#10686), down
+               to no file, database, identity column or left_out name (#10677). Only then does the ceilings section list fewer consumers,
+               down to none, and after it the resize section fewer older CPU count changes, down to none (#10534). A page lists fewer days
+               before storage and limits list fewer. */
             int sectionsBytes = SectionsBytes;
             int storageShown = storage.Shown;
             void FitToReply()
             {
                 sectionsBytes = SectionsBytes;
                 ceilingsNode = ceilingsSection.Node;
+                resizeNode = resizeSection.Node;
                 (storageNode, limitsNode, storageShown) = FitSections(storage, limits, sectionsBytes);
                 int shortest = Math.Min(1, left);
                 for (int over = Encoding.UTF8.GetByteCount(Reply(shortest)) - McpResponseBudget.DefaultBytes; over > 0;
@@ -297,23 +305,33 @@ public sealed class DarlingMcpHeadroomTools
                     }
 
                     int ceilingsBefore = Bytes(ceilingsNode);
-                    if (ceilingsSection.Result is not { } ceilingsResult)
+                    if (ceilingsSection.Result is { } ceilingsResult)
+                    {
+                        ceilingsNode = DarlingMcpHeadroomCeilings.Fitted(ceilingsResult, ceilingsBefore - over, floor: 0);
+                        if (Bytes(ceilingsNode) < ceilingsBefore)
+                        {
+                            continue;
+                        }
+                    }
+
+                    int resizeBefore = Bytes(resizeNode);
+                    if (resizeSection.Result is not { } resizeResult)
                     {
                         break;
                     }
 
-                    ceilingsNode = DarlingMcpHeadroomCeilings.Fitted(ceilingsResult, ceilingsBefore - over, floor: 0);
-                    if (Bytes(ceilingsNode) >= ceilingsBefore)
+                    resizeNode = DarlingMcpHeadroomResizeSection.Fitted(resizeResult, resizeSection.GapAskedAt, resizeBefore - over);
+                    if (Bytes(resizeNode) >= resizeBefore)
                     {
                         break;
                     }
                 }
             }
 
-            /* What the fitted reply lists: the storage cut's step (its files, then its left_out names) and the limits and ceilings nodes,
-               which carry no reason, so the same text is the same findings and consumers. */
+            /* What the fitted reply lists: the storage cut's step (its files, then its left_out names) and the limits, ceilings and resize
+               nodes, which carry no reason, so the same text is the same findings, consumers and older CPU count changes. */
             string Listed() => string.Create(CultureInfo.InvariantCulture,
-                $"{storageShown}|{JsonSerializer.Serialize(limitsNode, McpHelpers.JsonOptions)}|{JsonSerializer.Serialize(ceilingsNode, McpHelpers.JsonOptions)}");
+                $"{storageShown}|{JsonSerializer.Serialize(limitsNode, McpHelpers.JsonOptions)}|{JsonSerializer.Serialize(ceilingsNode, McpHelpers.JsonOptions)}|{JsonSerializer.Serialize(resizeNode, McpHelpers.JsonOptions)}");
 
             /* #10531: a reason shows up to MarkReasonShown characters, and a non-ASCII one serializes at up to 6 bytes a character. The reply
                is fitted with every mark's reason and again without them, and the reasons stay only when both fits list the same files,
@@ -353,9 +371,11 @@ public sealed class DarlingMcpHeadroomTools
     /// <summary>
     /// The most the storage and limits sections take together, in bytes. Both are the same in every page, and so are the maintenance
     /// section, which takes at most <see cref="DarlingMcpHeadroomMaintenance.SectionBytes"/>, the ceilings section, which takes at most
-    /// <see cref="DarlingMcpHeadroomCeilings.SectionBytes"/>, and the CPU node without its days. Beside the other two at their caps this
-    /// share passes the reply budget, so get_headroom_projection cuts storage and limits further, by what the page of one day or hour
-    /// passes it, until that page fits. The CPU days and hours page in what is left.
+    /// <see cref="DarlingMcpHeadroomCeilings.SectionBytes"/>, the resize section, which takes at most
+    /// <see cref="DarlingMcpHeadroomResizeSection.SectionBytes"/>, and the CPU node without its days. The three at their caps take 15,360
+    /// bytes, so beside them this share (20,480 + 15,360 = 35,840) passes the 32,768-byte reply budget, and get_headroom_projection cuts
+    /// storage and limits further, by what the page of one day or hour passes it, down to no entry, until that page fits: the fixed caps
+    /// leave 17,408 bytes for the CPU node, storage and limits at their floor and one day. The CPU days and hours page in what is left.
     /// </summary>
     internal const int SectionsBytes = McpResponseBudget.DefaultBytes - (12 * 1024);
 

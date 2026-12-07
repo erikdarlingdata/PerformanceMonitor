@@ -1,0 +1,221 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
+using Npgsql;
+using PerformanceMonitor.Analysis.PerfCast;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Darling.Storage.FinOps;
+
+namespace PerformanceMonitor.Darling.Service.Mcp;
+
+/// <summary>
+/// #10534: the resize section of <c>get_headroom_projection</c>. The live CPU projection and its request, with the query hours and CPU
+/// count samples <see cref="DarlingPerfCastResizeReader.ReadAsync"/> reads over the projection's window, go through
+/// <see cref="DarlingMcpHeadroomResize.BuildRequest"/> to the pure <see cref="ResizeEngine"/>: what the newest CPU count change in the
+/// lookback bought, else the capacity gap in cores, a best case. Capacity only, never cost. A quiet projection still gets the section:
+/// nothing the adapter reads is removed by a quiet answer.
+/// </summary>
+internal static class DarlingMcpHeadroomResizeSection
+{
+    /// <summary>A PostgreSQL target: no SQL Server query CPU is collected, and the engine is not called.</summary>
+    internal const string StateNotCollected = "not_collected";
+
+    /// <summary>The resize read threw or ran past its own deadline. The rest of the answer is complete.</summary>
+    internal const string StateFailed = "failed";
+
+    /// <summary>The resize read's own deadline in seconds, one bound over every statement the section runs, as the ceilings section's.</summary>
+    internal const int ReadSeconds = DarlingMcpHeadroomCeilings.ReadSeconds;
+
+    /// <summary>The most the resize section takes in the reply, in bytes. Two sides, both gaps and the engine's sentence fit in it, and only
+    /// the older CPU count changes grow with the history, so while the section would pass it, older_changes lists one fewer (the oldest)
+    /// and the sentence names their count only.</summary>
+    internal const int SectionBytes = 4 * 1024;
+
+    private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+
+    private static string? Format(DateTime? t) =>
+        t is { } v ? DateTime.SpecifyKind(v, DateTimeKind.Utc).ToString("o", Inv) : null;
+
+    /// <summary>The section as the reply carries it, the engine's answer it was fitted from (null on a state the engine did not answer),
+    /// and the multiplier the gap was asked at (null on a measured resize), so the reply can cut it again.</summary>
+    internal sealed record ResizeSection(object Node, ResizeResult? Result, double? GapAskedAt);
+
+    /// <summary>
+    /// The section for one live projection. A PostgreSQL target answers <see cref="StateNotCollected"/>, a read that throws or runs past
+    /// <paramref name="commandTimeoutSeconds"/> (one deadline over all of the section's statements) answers <see cref="StateFailed"/>, and
+    /// only the caller's own cancellation propagates. <paramref name="projectionRequest"/> is the request <paramref name="projection"/> was
+    /// run on, the read covers its lookback ending at <paramref name="windowEnd"/>.
+    /// </summary>
+    internal static async Task<ResizeSection> ReadSectionAsync(
+        NpgsqlDataSource postgres, int serverId, string serverName, DateTime windowEnd, int lookbackDays,
+        CpuProjectionRequest projectionRequest, CpuProjection projection, int commandTimeoutSeconds, ILogger? logger, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(projectionRequest);
+        ArgumentNullException.ThrowIfNull(projection);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(commandTimeoutSeconds));
+        var token = deadline.Token;
+        try
+        {
+            string? engineKind;
+            await using (var command = postgres.CreateCommand(DarlingSqlLimitsReader.EngineKindSql))
+            {
+                command.CommandTimeout = commandTimeoutSeconds;
+                command.Parameters.AddWithValue(serverId);
+                var value = await command.ExecuteScalarAsync(token);
+                engineKind = value is null or DBNull ? null : (string)value;
+            }
+
+            if (MonitoredEngineKind.IsPostgres(engineKind))
+            {
+                return new(Status(StateNotCollected,
+                    $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}, which collects no SQL Server query CPU or executions, so no resize is measured. This is a permanent engine gap, not a collection outage."), null, null);
+            }
+
+            var read = await DarlingPerfCastResizeReader.ReadAsync(
+                postgres, serverId, DateTime.SpecifyKind(windowEnd, DateTimeKind.Utc), TimeSpan.FromDays(lookbackDays), TimeSpan.FromSeconds(commandTimeoutSeconds), token);
+            return Build(projectionRequest, projection, read);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            logger?.LogWarning(ex, "get_headroom_projection: the resize read for server {ServerId} failed; the answer goes without its resize section.", serverId);
+            var timedOut = ex is TimeoutException || ex.InnerException is TimeoutException || ex is OperationCanceledException;
+            return new(Status(StateFailed, timedOut
+                ? string.Create(Inv, $"The resize read timed out after {commandTimeoutSeconds} s, so no resize or cores gap is given. The CPU answer is complete.")
+                : $"The resize read failed ({ex.GetType().Name}), so no resize or cores gap is given. The CPU answer is complete."), null, null);
+        }
+    }
+
+    /// <summary>The section from the live projection, its request and the resize read, pure, cut to <paramref name="maxBytes"/>.</summary>
+    internal static ResizeSection Build(CpuProjectionRequest projectionRequest, CpuProjection projection, PerfCastResizeRead read, int maxBytes = SectionBytes)
+    {
+        var request = DarlingMcpHeadroomResize.BuildRequest(projectionRequest, projection, read);
+        var result = ResizeEngine.Compute(request);
+        double? askedAt = result.Resize is null ? request.QueriesMultiplier : null;
+        return new(Fitted(result, askedAt, maxBytes), result, askedAt);
+    }
+
+    /// <summary>A section the engine did not answer, in <see cref="Node"/>'s shape: nothing measured or sized.</summary>
+    private static object Status(string state, string sentence) => new
+    {
+        state,
+        sentence,
+        low_confidence = false,
+        gap_asked_at_multiplier = (double?)null,
+        resize = (object?)null,
+        gap = (object?)null,
+        today_gap = (object?)null,
+        counted_hours = (int?)null,
+        hours_left_out = (object?)null,
+    };
+
+    /// <summary><paramref name="result"/>'s node cut to <paramref name="maxBytes"/>: while it passes them, older_changes lists one fewer, the
+    /// oldest first, down to none, and once any is left off the sentence names their count only and older_changes_note counts the ones the
+    /// cut left off. <paramref name="gapAskedAt"/> is the multiplier the gap was asked at, null on a measured resize.</summary>
+    internal static object Fitted(ResizeResult result, double? gapAskedAt, int maxBytes)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        int shown = result.Resize?.OlderChanges.Count ?? 0;
+        var node = Node(result, gapAskedAt, shown);
+        while (shown > 0 && JsonSerializer.SerializeToUtf8Bytes(node, McpHelpers.JsonOptions).Length > maxBytes)
+        {
+            shown--;
+            node = Node(result, gapAskedAt, shown);
+        }
+
+        return node;
+    }
+
+    /// <summary>The engine's answer with the newest <paramref name="olderShown"/> older CPU count changes listed.</summary>
+    private static object Node(ResizeResult result, double? gapAskedAt, int olderShown)
+    {
+        var older = result.Resize?.OlderChanges ?? Array.Empty<CpuCountChange>();
+        int leftOff = older.Count - olderShown;
+        return new
+        {
+            state = result.State,
+            sentence = leftOff > 0 ? WithoutOlderList(result.Sentence, older) : result.Sentence,
+            low_confidence = result.LowConfidence,
+            gap_asked_at_multiplier = gapAskedAt,
+            resize = result.Resize is not { } r ? null : new
+            {
+                changed_at_utc = Format(r.ChangedAtUtc),
+                before = SideNode(r.Before),
+                after = SideNode(r.After),
+                older_changes = older.Skip(leftOff).Select(c => new { changed_at_utc = Format(c.ChangedAtUtc), from = c.From, to = c.To }).ToList(),
+                older_changes_left_off = leftOff,
+                older_changes_note = leftOff > 0
+                    ? string.Create(Inv, $"The reply budget listed the newest {olderShown} of the {older.Count} older CPU count changes, so older_changes_left_off counts {leftOff} left off the list.")
+                    : null,
+            },
+            gap = GapNode(result.Gap),
+            today_gap = GapNode(result.TodayGap),
+            counted_hours = (int?)result.CountedHours,
+            hours_left_out = (object?)new
+            {
+                total = result.HoursLeftOut.Total,
+                cpu_not_counted = result.HoursLeftOut.CpuNotCounted,
+                no_cpu_count = result.HoursLeftOut.NoCpuCount,
+                cpu_count_change = result.HoursLeftOut.CpuCountChange,
+            },
+        };
+    }
+
+    /// <summary>One side of a CPU count change, its window and load beside every figure: CPU percent is of the side's own box.</summary>
+    private static object SideNode(ResizeSide s) => new
+    {
+        cpu_count = s.CpuCount,
+        window_start_utc = Format(s.FirstHourUtc),
+        window_end_utc = Format(s.LastHourUtc.AddHours(1)),
+        hours = s.Hours,
+        executions_per_hour = s.ExecutionsPerHour,
+        sqlserver_cpu_p95_percent_of_box = s.P95Percent,
+        sqlserver_cpu_mean_percent_of_box = s.MeanPercent,
+        query_cpu_seconds_per_hour = s.QueryCpuSecondsPerHour,
+        cpu_ms_per_execution = s.CpuMsPerExecution,
+        query_hours = s.QueryHours,
+        query_collected_minutes = Math.Round(s.QueryMinutes, 2),
+        query_cpu_only_hours = s.QueryCpuOnlyHours,
+        query_cpu_only_seconds_per_hour = s.QueryCpuOnlySecondsPerHour,
+        executions_only_hours = s.ExecutionsOnlyHours,
+        executions_only_per_hour = s.ExecutionsOnlyPerHour,
+    };
+
+    /// <summary>A sized gap, a best case: CPU rarely scales linearly with cores.</summary>
+    private static object? GapNode(CoresGap? gap) => gap is null ? null : new
+    {
+        queries_multiplier = gap.QueriesMultiplier,
+        today_cpu_count = gap.TodayCpuCount,
+        projected_peak_percent = gap.ProjectedPeakPercent,
+        cores_needed = gap.CoresNeeded,
+        gap_cores = gap.GapCores,
+        best_case = true,
+    };
+
+    /// <summary>The engine's sentence with its list of older CPU count changes replaced by their count, for a node that lists fewer. The
+    /// clause is rebuilt from the same changes in the engine's words, so a sentence that does not hold it is kept whole.</summary>
+    private static string WithoutOlderList(string sentence, IReadOnlyList<CpuCountChange> older)
+    {
+        string counts = string.Join(", ", older.Select(c => string.Create(Inv, $"{c.From} to {c.To} by {c.ChangedAtUtc:MM-dd HH:mm} UTC")));
+        string plural = older.Count == 1 ? "" : "s";
+        string verb = older.Count == 1 ? "is" : "are";
+        string listed = string.Create(Inv, $" {older.Count} older CPU count change{plural} ({counts}) {verb} not compared: only the newest is.");
+        string bare = string.Create(Inv, $" {older.Count} older CPU count change{plural} {verb} not compared: only the newest is.");
+        return sentence.Replace(listed, bare, StringComparison.Ordinal);
+    }
+}
