@@ -36,8 +36,10 @@ internal static class DarlingQueryStoreAbortsReader
         string DatabaseName, long QueryId, string QueryHash, long RegularRuns, long AbortedRuns, long ExceptionRuns, long TotalRuns,
         double? AvgAbortedDurationMs, DateTime? LastFailedTime, string? QueryText);
 
-    /// <summary>The rows, the interval-table plan when that table served them (null when the raw tier did).</summary>
-    internal readonly record struct AbortsRead(List<AbortRow> Rows, QueryStoreIntervalWide.WideReadPlan? Table);
+    /// <summary>The rows, the interval-table plan when that table served them (null when the raw tier did), and whether the raw tier
+    /// answered in place of a table read that faulted (#10687): the gate failed, or it chose the table and the table read faulted, a
+    /// timeout included. Raw then holds only what it still retains, so its empty page is not a measured zero.</summary>
+    internal readonly record struct AbortsRead(List<AbortRow> Rows, QueryStoreIntervalWide.WideReadPlan? Table, bool TableFaulted = false);
 
     /// <summary>The raw window both steps of <see cref="RawPrefix"/> read: the server, the interval's start placed in the window, the
     /// collection_time slack and ceiling, and the database list. Columns are unqualified, so the join's own columns carry other names.</summary>
@@ -249,21 +251,25 @@ internal static class DarlingQueryStoreAbortsReader
     /// The interval table is tried first under <c>get_query_store_top</c>'s own gate (<see cref="DarlingDataReader.QueryStoreTopMayReadTableFor"/>
     /// and <see cref="QueryStoreIntervalWide.ResolveReadAsync"/> with no literal end and <see cref="DarlingDataReader.QueryStoreTopTableMinWindow"/>),
     /// so this page and its measured-zero probe (<see cref="DarlingDataReader.QueryStoreWindowHasRowsAsync"/>) read the same tier for one window;
-    /// a gate that says raw, or any fault before the rows are read, reads the raw tier.
+    /// a gate that says raw, or any fault before the rows are read, reads the raw tier. After a fault the read says so
+    /// (<see cref="AbortsRead.TableFaulted"/>), because the probe re-runs the gate and can find the table's rows that this read did not count.
     /// </summary>
     internal static async Task<AbortsRead> ReadAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit, DatabaseFilter databases,
         CancellationToken cancellationToken)
     {
+        var tableFaulted = false;
         if (DarlingDataReader.QueryStoreTopMayReadTableFor(startUtc, endUtc, databases))
         {
-            var table = await TryReadTableAsync(postgres, serverId, startUtc, endUtc, limit, databases, cancellationToken);
+            var (table, faulted) = await TryReadTableAsync(postgres, serverId, startUtc, endUtc, limit, databases, cancellationToken);
             if (table is { } served)
             {
                 ReadScope.NoteSource(ReadScope.SourceIntervalTable);
                 ReadScope.NoteRows(served.Rows.Count);
                 return served;
             }
+
+            tableFaulted = faulted;
         }
 
         List<AbortRow> rows;
@@ -280,10 +286,12 @@ internal static class DarlingQueryStoreAbortsReader
 
         ReadScope.NoteSource(ReadScope.SourceRaw);
         ReadScope.NoteRows(rows.Count);
-        return new AbortsRead(rows, null);
+        return new AbortsRead(rows, null, tableFaulted);
     }
 
-    private static async Task<AbortsRead?> TryReadTableAsync(
+    /// <summary>The table read, or a null read when raw answers instead. <c>Faulted</c> is true when the gate failed or the read
+    /// faulted after it chose the table, false when the gate chose raw.</summary>
+    private static async Task<(AbortsRead? Read, bool Faulted)> TryReadTableAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit, DatabaseFilter databases,
         CancellationToken cancellationToken)
     {
@@ -310,7 +318,7 @@ internal static class DarlingQueryStoreAbortsReader
                     ReadScope.Note(ReadFallback.GateFailed);
                 }
 
-                return null;
+                return (null, plan.DecisionFailed);
             }
 
             gateDecided = true;
@@ -333,12 +341,12 @@ internal static class DarlingQueryStoreAbortsReader
                 rows = await ReadRowsAsync(reader, cancellationToken);
             }
 
-            return new AbortsRead(rows, plan);
+            return (new AbortsRead(rows, plan), false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             ReadScope.NoteFallback(gateDecided ? ReadFallback.FallbackRaw : ReadFallback.GateFailed, "#6073 Query Store aborts table read", ex);
-            return null;
+            return (null, true);
         }
     }
 

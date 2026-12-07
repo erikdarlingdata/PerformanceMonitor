@@ -319,46 +319,127 @@ VALUES ($1, $2, $3, $4, 'SQLServer:SQL Statistics', 'Batch Requests/sec', '', $5
        schema, table and column names are 128 characters and the volume mount point 256 (sys.dm_os_volume_stats's nvarchar(256)). The
        two sections together stay inside SectionsBytes, so every page stays inside the MCP reply budget, and the CPU days still all
        read once across the pages. */
-    [Fact]
-    public async Task AllThreeSectionsAtTheirListingCapsWithTheLongestNamesFitTheReplyBudget()
+    private const int CapsDatabaseCount = 30;
+    private const int CapsIdentityCount = 8;
+
+    private static async Task SeedAtCapsAsync(NpgsqlConnection c, CancellationToken ct)
     {
-        const int databaseCount = 30;
-        const int identityCount = 8;
         var from = AsOf.AddDays(-28);
         var volume = "D:\\" + new string('v', 252) + "\\";
-        await WithStoreAsync(async (c, ct) =>
+        await FlatMinutesAsync(c, ct, BoxId, BoxServer, from, AsOf, Busy);
+        await CountsAsync(c, ct, BoxId, BoxServer, from, AsOf, 4);
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            "INSERT INTO collect.server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, engine_edition, cpu_count, socket_count, cores_per_socket) VALUES ($1, $2, $3, $4, 'Express Edition (64-bit)', '16.0.4135.4', 4, 4, 1, 4)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddDays(-1)), BoxId, BoxServer);
+        for (var n = 1; n <= CapsDatabaseCount; n++)
         {
-            await FlatMinutesAsync(c, ct, BoxId, BoxServer, from, AsOf, Busy);
-            await CountsAsync(c, ct, BoxId, BoxServer, from, AsOf, 4);
+            /* One size row a day at 18:00 for 60 days, growing 10 MB a day to 1,000 MB with 150 + n MB free: full in about 15 days. */
             await DarlingMcpTestData.ExecAsync(c, ct,
-                "INSERT INTO collect.server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, engine_edition, cpu_count, socket_count, cores_per_socket) VALUES ($1, $2, $3, $4, 'Express Edition (64-bit)', '16.0.4135.4', 4, 4, 1, 4)",
-                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddDays(-1)), BoxId, BoxServer);
-            for (var n = 1; n <= databaseCount; n++)
-            {
-                /* One size row a day at 18:00 for 60 days, growing 10 MB a day to 1,000 MB with 150 + n MB free: full in about 15 days. */
-                await DarlingMcpTestData.ExecAsync(c, ct,
-                    @"INSERT INTO collect.database_size_stats
+                @"INSERT INTO collect.database_size_stats
     (collection_id, collection_time, server_id, server_name, database_name, file_id, file_name, file_type_desc,
      used_size_mb, total_size_mb, max_size_mb, volume_mount_point, volume_free_mb, auto_growth_mb)
 SELECT 8000000000000 + $1::bigint * 1000 + 500 + d, $2::timestamp + d * interval '1 day', $3, $4, $5, 1, $6, 'ROWS',
        1000 + 10 * d, 1000 + 10 * d, -1, $7, $8, 64
 FROM generate_series(-59, 0) AS d",
-                    n, DarlingMcpTestData.Naive(AsOf.AddHours(-6)), BoxId, BoxServer, Longest('d', n), Longest('f', n), volume, 150m + n);
-            }
+                n, DarlingMcpTestData.Naive(AsOf.AddHours(-6)), BoxId, BoxServer, Longest('d', n), Longest('f', n), volume, 150m + n);
+        }
 
-            for (var n = 1; n <= identityCount; n++)
-            {
-                await DarlingMcpTestData.ExecAsync(c, ct,
-                    "INSERT INTO collect.identity_capacity (collection_id, collection_time, server_id, server_name, database_name) VALUES ($1, $2, $3, $4, $5)",
-                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddDays(-1)), BoxId, BoxServer, Longest('d', n));
-                await DarlingMcpTestData.ExecAsync(c, ct, @"
+        for (var n = 1; n <= CapsIdentityCount; n++)
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO collect.identity_capacity (collection_id, collection_time, server_id, server_name, database_name) VALUES ($1, $2, $3, $4, $5)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddDays(-1)), BoxId, BoxServer, Longest('d', n));
+            await DarlingMcpTestData.ExecAsync(c, ct, @"
 INSERT INTO collect.identity_capacity
 (collection_id, collection_time, server_id, server_name, database_name, schema_name, table_name, column_name, data_type, type_precision, last_value, seed_value, increment_value, percent_used)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'int', 10, $9::numeric, 1::numeric, 1::numeric, $10)",
-                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddDays(-1)), BoxId, BoxServer, Longest('d', n), Longest('s', n), Longest('t', n), Longest('c', n),
-                    (int.MaxValue / 100L * (50 + n)).ToString(CultureInfo.InvariantCulture), 50.0 + n);
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddDays(-1)), BoxId, BoxServer, Longest('d', n), Longest('s', n), Longest('t', n), Longest('c', n),
+                (int.MaxValue / 100L * (50 + n)).ToString(CultureInfo.InvariantCulture), 50.0 + n);
+        }
+    }
+
+    /// <summary>A 128-character job name of 2-byte characters, which the reply escapes to 6 bytes each, distinct by <paramref name="n"/>.</summary>
+    private static string LongestNonAscii(int n) => n.ToString("00", CultureInfo.InvariantCulture) + new string('\u0436', 126);
+
+    /* #10527: the same reply at every listing cap, with 5 tagged index jobs whose names are 128 non-ASCII characters. Each runs daily at
+       01:00 for the 27 days before as_of, its duration growing with the server's total data size, so each has a fitted crossing and a
+       full summary, and the server has no clock, no backup job and no job history beside them, so the section carries those assumptions
+       too. The maintenance section stays inside its own share and every page stays inside the MCP reply budget. */
+    [Fact]
+    public async Task TaggedJobsWithTheLongestNamesBesideAllThreeSectionsAtTheirCapsFitTheReplyBudget()
+    {
+        const int jobs = DarlingMcpHeadroomMaintenance.JobsListed;
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await SeedAtCapsAsync(c, ct);
+            /* A tag references the control plane's server row. */
+            await DarlingMcpTestData.ExecAsync(c, ct, "INSERT INTO config.config_monitored_servers (server_id, name, host) VALUES ($1, $2, 'h1')", BoxId, BoxServer);
+            for (var n = 1; n <= jobs; n++)
+            {
+                await DarlingMcpTestData.ExecAsync(c, ct,
+                    @"INSERT INTO job_history (job_history_id, collection_time, server_id, server_name, instance_id,
+                                               job_id, job_name, job_enabled, category_name, step_id, step_name, run_status,
+                                               run_status_desc, run_datetime, run_duration_seconds, retries_attempted, message)
+SELECT 7000000000 + $1::bigint * 100 + 50 + k, $2::timestamp, $3, $4, 7000000000 + $1::bigint * 100 + 50 + k,
+       $5, $6, true, 'Database Maintenance', 0, '(Job outcome)', 1, 'Succeeded', $7::timestamp + k * interval '1 day',
+       9000 + 60 * k + $1::integer, 0, 'The job succeeded.'
+FROM generate_series(-27, -1) AS k",
+                    n, DarlingMcpTestData.Naive(AsOf), BoxId, BoxServer, "job-" + n.ToString(CultureInfo.InvariantCulture), LongestNonAscii(n),
+                    DarlingMcpTestData.Naive(AsOf.AddHours(1)));
             }
         }, async (postgres, ct) =>
+        {
+            for (var n = 1; n <= jobs; n++)
+            {
+                await PerfCastMaintenanceJobStore.SetAsync(postgres, BoxId, LongestNonAscii(n), PerformanceMonitor.Analysis.PerfCast.MaintenanceJobKind.IndexMaintenance, new TimeOnly(6, 0), "test", 30, ct);
+            }
+
+            int offset = 0;
+            int pages = 0;
+            while (true)
+            {
+                var json = await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, as_of: AsOfText, offset: offset, cancellationToken: ct);
+                var bytes = System.Text.Encoding.UTF8.GetByteCount(json);
+                var root = Parse(json);
+                Assert.False(root.TryGetProperty("status", out _), root.ToString());
+                int Size(JsonElement e) => System.Text.Encoding.UTF8.GetByteCount(e.GetRawText());
+                var maintenance = root.GetProperty("maintenance");
+                var size = string.Create(CultureInfo.InvariantCulture,
+                    $"page at offset {offset}: {bytes} bytes, cpu {Size(root.GetProperty("cpu"))}, storage {Size(root.GetProperty("storage"))}, limits {Size(root.GetProperty("limits"))}, maintenance {Size(maintenance)}");
+                TestContext.Current.TestOutputHelper?.WriteLine(size);
+                Assert.True(bytes <= McpResponseBudget.DefaultBytes, size + $", over the {McpResponseBudget.DefaultBytes}-byte reply budget");
+
+                Assert.Equal("ok", root.GetProperty("maintenance_status").GetString());
+                Assert.True(Size(maintenance) <= DarlingMcpHeadroomMaintenance.SectionBytes, size);
+                Assert.Equal(jobs, maintenance.GetProperty("jobs_total").GetInt32());
+                var listed = maintenance.GetProperty("jobs").EnumerateArray().ToList();
+                Assert.InRange(listed.Count, 1, jobs);
+                Assert.All(listed, j => Assert.Equal(128, j.GetProperty("job_name").GetString()!.Length));
+                Assert.All(listed, j => Assert.Equal("crosses_window", j.GetProperty("status").GetString()));
+                Assert.Contains(PerformanceMonitor.Analysis.PerfCast.MaintenanceWindowProjection.NoServerClockAssumption,
+                    maintenance.GetProperty("assumptions").EnumerateArray().Select(a => a.GetString()));
+                if (listed.Count < jobs)
+                {
+                    Assert.Contains("and fewer here, because the section would pass", maintenance.GetProperty("jobs_note").GetString(), StringComparison.Ordinal);
+                }
+
+                pages++;
+                if (!root.GetProperty("truncated").GetBoolean())
+                {
+                    break;
+                }
+
+                offset = root.GetProperty("next_offset").GetInt32();
+                Assert.True(pages < 30, "paging does not end");
+            }
+        });
+    }
+
+    [Fact]
+    public async Task AllThreeSectionsAtTheirListingCapsWithTheLongestNamesFitTheReplyBudget()
+    {
+        const int databaseCount = CapsDatabaseCount;
+        await WithStoreAsync(SeedAtCapsAsync, async (postgres, ct) =>
         {
             var days = new List<string>();
             int offset = 0;
