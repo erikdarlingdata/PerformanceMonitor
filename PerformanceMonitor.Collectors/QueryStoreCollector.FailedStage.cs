@@ -75,6 +75,12 @@ public sealed partial class QueryStoreCollector
         }
 
         var target = bodyStart + lineNumber - 1;
+        if (target >= lines.Length)
+        {
+            /* A line past the batch's end is not one of its lines (an error raised inside a procedure the batch calls). */
+            return null;
+        }
+
         var stage = "setup";
         for (var i = 0; i < lines.Length && i <= target; i++)
         {

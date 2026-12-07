@@ -1171,7 +1171,7 @@ public partial class RemoteCollectorService
 
                             await ReadInShapeAsync(onReplica, divideByZeroTolerant: true);
                             _logger?.LogWarning(
-                                "query_store on '{Server}' database [{Database}]: shipped {Rows} row(s) on the retry; each average is the mean of the slices Query Store could compute, and 0 where it could compute none.",
+                                "query_store on '{Server}' database [{Database}]: read {Rows} row(s) on the retry, before the store write; each average is the mean of the slices Query Store could compute, and 0 where it could compute none.",
                                 server.DisplayName, item, batch.Count);
                         }
 

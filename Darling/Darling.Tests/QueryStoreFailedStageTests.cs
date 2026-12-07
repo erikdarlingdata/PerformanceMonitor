@@ -77,6 +77,16 @@ public sealed class QueryStoreFailedStageTests
         Assert.Null(QueryStoreCollector.FailedStage(query.Text, [(8134, 0)]));
     }
 
+    /// <summary>A line past the batch's last line is none of its lines (an error inside a procedure it calls), so it names no stage.</summary>
+    [Fact]
+    public void ALinePastTheBatchsEnd_NamesNoStage()
+    {
+        var query = QueryStoreCollector.Instance.BuildPerItemQuery("Sales", Context(false));
+
+        Assert.Null(QueryStoreCollector.StageAtLine(query.Text, 9999));
+        Assert.Null(QueryStoreCollector.FailedStage(query.Text, [(208, 9999)]));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

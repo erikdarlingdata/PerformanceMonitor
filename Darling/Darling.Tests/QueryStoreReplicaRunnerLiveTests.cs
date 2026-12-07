@@ -683,7 +683,7 @@ public sealed class QueryStoreReplicaRunnerLiveTests
         Assert.True(IsRetryShape(target.PrimaryReadTexts[1]));
         Assert.Equal(new Dictionary<long, long> { [1] = 1 }, await StoredAsync(rig, token));
         Assert.Contains("database [" + Db + "]: the slice stage raised a divide by zero inside a Query Store view", rig.Log.Text, StringComparison.Ordinal);
-        Assert.Contains("database [" + Db + "]: shipped 1 row(s) on the retry", rig.Log.Text, StringComparison.Ordinal);
+        Assert.Contains("database [" + Db + "]: read 1 row(s) on the retry", rig.Log.Text, StringComparison.Ordinal);
     }
 
     /// <summary>#10800: a divide by zero on the retry too fails the database after exactly two reads, and the failure line names the stage.</summary>
