@@ -737,7 +737,7 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 minute', interva
         {
             var id = await SaveAsync(postgres, ct, DecisionDetail(crosses: false, S.AddDays(20)), CpuHours(5));
             await using (var insert = postgres.CreateCommand(
-                "INSERT INTO config.perfcast_projection_checks (projection_id, metric, period_start, actual, missed, checked_at) SELECT $1, 'cpu_p95', $2::timestamptz + g * interval '1 hour', 50, g < $3, $2 FROM generate_series(0, 4) AS g"))
+                "INSERT INTO config.perfcast_projection_checks (projection_id, metric, period_start, actual, missed, checked_at) SELECT $1, 'cpu_p95', $2::timestamptz + g * interval '1 hour', CASE WHEN g < $3 THEN 90 ELSE 50 END, g < $3, $2 FROM generate_series(0, 4) AS g"))
             {
                 insert.Parameters.AddWithValue(id);
                 insert.Parameters.AddWithValue(S);
