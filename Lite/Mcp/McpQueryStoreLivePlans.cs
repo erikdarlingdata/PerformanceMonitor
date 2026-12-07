@@ -105,12 +105,12 @@ internal static class McpQueryStoreLivePlans
         if (rowsWithout == 0)
             return null;
 
-        return string.Create(CultureInfo.InvariantCulture,
-            $"compiled_parameters is null on {rowsWithout} row(s): Lite keeps no Query Store plan text, and the live fetch from the monitored instance " +
+        return
+            "compiled_parameters is null on " + rowsWithout.ToString(CultureInfo.InvariantCulture) + " row(s): Lite keeps no Query Store plan text, and the live fetch from the monitored instance " +
             $"(one {BudgetWords(budget)} budget for the whole call) did not return those plans: " +
             string.Join("; ", unfetched.Take(5).Select(kv => $"{kv.Key}: {kv.Value}")) +
-            (unfetched.Count > 5 ? $"; and {unfetched.Count - 5} more database(s)" : "") +
-            ". compiled_parameters_plan_id still names the plan each row's values belong to.");
+            (unfetched.Count > 5 ? "; and " + (unfetched.Count - 5).ToString(CultureInfo.InvariantCulture) + " more database(s)" : "") +
+            ". compiled_parameters_plan_id still names the plan each row's values belong to.";
     }
 
     /// <summary>The note for a call that did no live fetch because <c>mcp.dataDetail</c> is <c>metadataOnly</c>, which withholds the values.</summary>
