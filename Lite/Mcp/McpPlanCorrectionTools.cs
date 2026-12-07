@@ -32,8 +32,12 @@ public sealed class McpPlanCorrectionTools
     /// </summary>
     private const int QueryTextPreviewLength = 150;
 
+    /// <summary>#10845: the answer's sentence when a query_id matched no recommendation row in the window, the words of Darling's twin.</summary>
+    internal static string NoQueryIdRowsMessage(long queryId, string? database) =>
+        FormattableString.Invariant($"No plan correction rows matched query_id {queryId}{(database == null ? "" : McpBlockingTools.ForChosenDatabase(database))} in the window.");
+
     [McpServerTool(Name = "get_plan_corrections"), Description(
-        "Automatic plan correction (APC): FORCE_LAST_GOOD_PLAN recommendations/actions in the window ending at as_of, newest capture first, plus each database's tuning state. Rows recur per capture, not per distinct recommendation. THE PAGE IS BOUNDED BY limit, NOT hours_back: truncated means more rows existed; oldest/newest_returned_collection_time bound the page. budget_truncated: the 32 KB budget cut the page. automatic_tuning ignores the window: the latest snapshot; each row's as_of says when. All timestamps are UTC. No rows and no automatic_tuning: empty (not_collected checked first). <<GUIDE>> Gets SQL Server automatic plan correction (APC) activity: the engine's FORCE_LAST_GOOD_PLAN recommendations and actions over the window, NEWEST CAPTURE FIRST, plus each database's current automatic-tuning enablement state. Use when a query's plan changed suddenly - APC forcing or unforcing a plan is a first-class explanation - or to check whether automatic tuning is on and actually working (desired vs actual state). Rows come from sys.dm_db_tuning_recommendations captured on a schedule, and the collector RE-CAPTURES every open recommendation on every cycle, so the same recommendation appears once per capture and a few open recommendations fill a page fast. THE PAGE IS BOUNDED BY limit, NOT BY hours_back: recommendations_returned is how many rows you got, truncated says the window held more than limit, and oldest_returned_collection_time / newest_returned_collection_time bound the page - under newest-first ordering the oldest stamp IS how far back this read reached, and on a server with open recommendations a week-long request at the default limit reaches back hours, not days. Raise limit or narrow hours_back when truncated is true. automatic_tuning is a latest-snapshot read that ignores the window entirely; its as_of stamps say when. A recommendation's state moves through Active/Verifying/Success/Reverted as the engine acts. query_text is a preview by default, capped at 150 characters with query_text_truncated marking whichever rows were actually cut - pass full_text=true for the whole regressed statement on every row instead, the same opt-in get_query_store_top uses. Every timestamp here is UTC, including valid_since / last_refresh / execute_action_initiated_time / revert_action_initiated_time - sys.dm_db_tuning_recommendations reports those four in UTC and they are stored and returned unconverted - so they order correctly against collection_time and against get_query_store_regressions.")]
+        "Automatic plan correction (APC): FORCE_LAST_GOOD_PLAN recommendations/actions in the window ending at as_of, newest capture first, plus each database's tuning state. Rows recur per capture, not per distinct recommendation. THE PAGE IS BOUNDED BY limit, NOT hours_back: truncated means more rows existed; oldest/newest_returned_collection_time bound the page. budget_truncated: the 32 KB budget cut the page. automatic_tuning ignores the window: the latest snapshot; each row's as_of says when. All timestamps are UTC. No rows and no automatic_tuning: empty (not_collected checked first). <<GUIDE>> Gets SQL Server automatic plan correction (APC) activity: the engine's FORCE_LAST_GOOD_PLAN recommendations and actions over the window, NEWEST CAPTURE FIRST, plus each database's current automatic-tuning enablement state. Use when a query's plan changed suddenly - APC forcing or unforcing a plan is a first-class explanation - or to check whether automatic tuning is on and actually working (desired vs actual state). Rows come from sys.dm_db_tuning_recommendations captured on a schedule, and the collector RE-CAPTURES every open recommendation on every cycle, so the same recommendation appears once per capture and a few open recommendations fill a page fast. THE PAGE IS BOUNDED BY limit, NOT BY hours_back: recommendations_returned is how many rows you got, truncated says the window held more than limit, and oldest_returned_collection_time / newest_returned_collection_time bound the page - under newest-first ordering the oldest stamp IS how far back this read reached, and on a server with open recommendations a week-long request at the default limit reaches back hours, not days. Raise limit or narrow hours_back when truncated is true. query_id narrows the rows to one Query Store query before limit and the budget cut, and the payload echoes it. A query_id is per database, so pass database_name with it: without it the rows of every database that uses that id come back, each naming its database_name. automatic_tuning is a latest-snapshot read that ignores the window entirely; its as_of stamps say when. A recommendation's state moves through Active/Verifying/Success/Reverted as the engine acts. query_text is a preview by default, capped at 150 characters with query_text_truncated marking whichever rows were actually cut - pass full_text=true for the whole regressed statement on every row instead, the same opt-in get_query_store_top uses. Every timestamp here is UTC, including valid_since / last_refresh / execute_action_initiated_time / revert_action_initiated_time - sys.dm_db_tuning_recommendations reports those four in UTC and they are stored and returned unconverted - so they order correctly against collection_time and against get_query_store_regressions.")]
     public static async Task<string> GetPlanCorrections(
         LocalDataService dataService,
         ServerManager serverManager,
@@ -42,6 +46,7 @@ public sealed class McpPlanCorrectionTools
         [Description("Maximum recommendation rows to return, newest capture first. Default 25. This is what bounds the page - read truncated to know whether the window held more.")] int limit = 25,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         [Description("Return each row's full query_text instead of a 150-character preview. Default false.")] bool full_text = false,
+        [Description("Only the recommendations of this Query Store query_id. Omit for all. A query_id is per database: pass database_name with it, or every database using it answers. automatic_tuning stays per database.")] long? query_id = null,
         [Description("Limit to one database. Omit for all databases.")] string? database_name = null,
         McpCollectorRunTimes? runTimes = null)
     {
@@ -56,6 +61,9 @@ public sealed class McpPlanCorrectionTools
             var limitError = McpHelpers.ValidateTop(limit);
             if (limitError != null) return limitError;
 
+            var queryIdError = McpHelpers.ValidateQueryId(query_id);
+            if (queryIdError != null) return queryIdError;
+
             /* #5244: database_name appended LAST (H1); blank or whitespace is every database. BOTH layers narrow to it, as Darling's
                twin does: the recommendation rows before the page cut (so limit counts the chosen database's rows) and the
                automatic-tuning snapshot, whose MAX(collection_time) anchor stays whole in the reader. */
@@ -65,7 +73,9 @@ public sealed class McpPlanCorrectionTools
             /* #3541 A3: the caller's limit + 1 as the fetch, the extra row as the observed truncation
                signal. The reader's LIMIT 200 over per-cycle re-captures gave every window the same ~16-hour
                reach, and `total_recommendations` published that page as the window's count. */
-            var rows = await dataService.GetPlanCorrectionsAsync(resolved.ServerId, hours_back, asOfUtc: windowEnd, limit: limit + 1, databaseNames: databaseNames);
+            /* #10845: query_id narrows the recommendation rows in the reader, before the cap and the budget cut; the snapshot above
+               stays per database. */
+            var rows = await dataService.GetPlanCorrectionsAsync(resolved.ServerId, hours_back, asOfUtc: windowEnd, limit: limit + 1, databaseNames: databaseNames, queryId: query_id);
             var truncated = rows.Count > limit;
             var page = truncated ? rows.Take(limit).ToList() : rows;
 
@@ -78,7 +88,13 @@ public sealed class McpPlanCorrectionTools
                            database)
                     ?? await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, McpHelpers.StatusForDatabase("empty",
                         /* #5244: a filtered empty is a verdict about the chosen database only, the same words as Darling's twin. */
-                        database != null
+                        /* #10845: under a query_id the empty answer names the filter, whatever the tuning snapshot holds, as on Darling's twin. */
+                        query_id is long emptyQueryId
+                            ? database != null
+                                ? NoQueryIdRowsMessage(emptyQueryId, database)
+                                /* With every database chosen the server-wide sentence follows, as it does without a query_id. */
+                                : NoQueryIdRowsMessage(emptyQueryId, database) + " " + McpEngineCapability.PlanCorrectionNoRowsMessage(serverManager, resolved.ServerId)
+                        : database != null
                             ? $"No plan correction data found{McpBlockingTools.ForChosenDatabase(database)}."
                             : McpEngineCapability.PlanCorrectionNoRowsMessage(serverManager, resolved.ServerId),
                         database, /* #5244 review L2: the echo rides on an empty answer too */
@@ -165,6 +181,10 @@ public sealed class McpPlanCorrectionTools
                     truncation_note = notice.TruncationNote,
                     /* #5244: which database the page is limited to: the name for one, null for all (the twin of Darling's database_name echo). */
                     database_name = database,
+                    /* #10845: the Query Store query id the recommendation rows are limited to, null for every query, as on Darling's twin. */
+                    query_id,
+                    /* #10845: null unless a query_id matched no recommendation row, so an empty list under the filter says so, as on Darling's twin. */
+                    query_id_note = query_id is long noteQueryId && rows.Count == 0 ? NoQueryIdRowsMessage(noteQueryId, database) : null,
                     automatic_tuning = tuning.Select(t => new
                     {
                         database_name = t.DatabaseName,
@@ -183,7 +203,9 @@ public sealed class McpPlanCorrectionTools
                     budget_truncated = kept < page.Count,
                     budget_note = kept < page.Count
                         ? McpResponseBudget.PageCutNote(page.Count, kept, "newest capture first", "recommendation rows",
-                            "Pass as_of at oldest_returned_collection_time to read on from there, or narrow the page with database_name.")
+                            query_id is null
+                                ? "Pass as_of at oldest_returned_collection_time to read on from there, or narrow the page with database_name or query_id."
+                                : FormattableString.Invariant($"Pass as_of at oldest_returned_collection_time to read on from there, or narrow the page with database_name (the page holds query_id {query_id} only)."))
                         : null,
                     /* #4966: where the page's rows stop describes the window it covers, so it prints like effective_start (UTC, with the Z), and so does the newest bound (#5015); the rows' own times stay as the store holds them. */
                     oldest_returned_collection_time = kept == 0 ? null : McpHelpers.FormatEffectiveStart(page.Take(kept).Min(r => r.CollectionTime)),

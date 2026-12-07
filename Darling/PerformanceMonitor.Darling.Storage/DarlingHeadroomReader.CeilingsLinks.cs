@@ -38,9 +38,9 @@ public static partial class DarlingHeadroomReader
     /// (database, query_id), so each reaches a hash through collect.query_store_text, whose query_hash the Query Store collector fills in
     /// the same CONVERT(varchar(64), ..., 1) form query_stats keys its query_hash by. A text row whose hash is NULL is not filled yet and
     /// names no consumer. Spills read collect.query_stats by its own query_hash. One row per source, database and query id, newest
-    /// sighting first, except plan corrections, whose tool takes no query id: one row per database, so two query ids of one hash (other SET
-    /// options) give one link. A plan correction row without a recommendation name is a database state row get_plan_corrections does not
-    /// list, so it links nothing. A row without a database names no tool argument and is left out.
+    /// sighting first: forced plans and plan corrections each give one link per query id, since their tools take one, and spills one per
+    /// database. A plan correction row without a recommendation name is a database state row get_plan_corrections does not list, so it
+    /// links nothing. A row without a database names no tool argument and is left out.
     /// </summary>
     internal const string CeilingsLinksSql = @"
 SELECT t.query_hash, 'forced_plan' AS source, f.database_name, f.query_id, max(f.collection_time) AS seen
@@ -55,7 +55,7 @@ AND   f.collection_time < $4
 AND   t.query_hash = ANY($2::text[])
 GROUP BY t.query_hash, f.database_name, f.query_id
 UNION ALL
-SELECT t.query_hash, 'plan_correction', p.database_name, NULL::bigint, max(p.collection_time)
+SELECT t.query_hash, 'plan_correction', p.database_name, p.query_id, max(p.collection_time)
 FROM collect.plan_correction AS p
 JOIN collect.query_store_text AS t
   ON  t.server_id = p.server_id
@@ -66,7 +66,7 @@ AND   p.collection_time >= $3
 AND   p.collection_time < $4
 AND   p.recommendation_name IS NOT NULL
 AND   t.query_hash = ANY($2::text[])
-GROUP BY t.query_hash, p.database_name
+GROUP BY t.query_hash, p.database_name, p.query_id
 UNION ALL
 SELECT s.query_hash, 'spill', s.database_name, NULL::bigint, max(s.collection_time)
 FROM collect.query_stats AS s

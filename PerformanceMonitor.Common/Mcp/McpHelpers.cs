@@ -944,6 +944,15 @@ internal static class McpHelpers
     }
 
     /// <summary>
+    /// Validates an optional Query Store <c>query_id</c> filter (#10845). Returns null when it is omitted or 1 or more, the
+    /// <see cref="Refusal"/> envelope for a smaller one: Query Store numbers its queries from 1, so no row matches 0 or below.
+    /// </summary>
+    public static string? ValidateQueryId(long? queryId, string paramName = "query_id") =>
+        queryId is { } id && id < 1
+            ? Refusal(paramName, $"Invalid {paramName} value '{id}'. Must be a positive integer (a Query Store query_id).")
+            : null;
+
+    /// <summary>
     /// Turns a read fetched at <c>limit + 1</c> into the page the caller asked for and the truncation the extra
     /// row PROVES — the one place the page-contract rule "bound the page, not the request" (#3541 A3, #3594)
     /// is spelled in code rather than re-derived at every tool.

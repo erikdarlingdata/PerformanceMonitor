@@ -210,6 +210,9 @@ LIMIT $4";
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = end, NpgsqlDbType = NpgsqlDbType.Timestamp });
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = cap });
         command.Parameters.Add(new NpgsqlParameter { Value = (object?)databases ?? DBNull.Value, NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text });
+        /* #10845: the reader takes the Query Store query id as $6, NULL for every query. The old statement has no $6. */
+        if (command.CommandText.Contains("$6", StringComparison.Ordinal))
+            command.Parameters.Add(new NpgsqlParameter { Value = DBNull.Value, NpgsqlDbType = NpgsqlDbType.Bigint });
     }
 
     private static async Task PlantAsync(

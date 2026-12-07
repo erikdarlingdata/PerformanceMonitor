@@ -155,9 +155,11 @@ public static partial class DarlingWebEndpoints
                keeps a busy production server's default call under the shared response budget), but the
                web viewer has always shown the whole query text. The row pins its OWN default to true so
                #4198's MCP-side budget cut does not silently truncate what the viewer renders. */
-            ["get_plan_corrections"] = (c, pg, an) => DatabaseNames(c) is { } databases
-                ? DarlingMcpPlanCorrectionTools.GetPlanCorrections(pg, Server(c), Hours(c, 24), Rows(c, "limit", 50), AsOf(c), QueryBool(c, "full_text", true), databases, null, c.RequestAborted, collapse: true, responseByteBudget: null)
-                : DatabaseNamesRefusal(c),
+            /* #10845: query_id narrows the rows as on the MCP tool, so the web mirror and the tool stay one read. */
+            ["get_plan_corrections"] = (c, pg, an) => DatabaseNames(c) is not { } databases
+                ? DatabaseNamesRefusal(c)
+                : !OptionalLong(c, "query_id", out var pcQueryId) ? UnparseableParam("query_id")
+                : DarlingMcpPlanCorrectionTools.GetPlanCorrections(pg, Server(c), Hours(c, 24), Rows(c, "limit", 50), AsOf(c), QueryBool(c, "full_text", true), databases, null, c.RequestAborted, collapse: true, responseByteBudget: null, queryId: pcQueryId),
 
             /* ── config (current + history) ── */
             ["get_database_config"] = (c, pg, an) => DatabaseNames(c) is { } databases

@@ -8,6 +8,7 @@
 
 using System;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Tasks;
@@ -142,6 +143,111 @@ public sealed class PlanCorrectionBudgetTests : IClassFixture<SharedDuckDbFixtur
         Assert.Equal(0.1, row.GetProperty("last_good_plan_cpu_time_average_ms").GetDouble(), 2);
         Assert.Contains("\"regressed_plan_cpu_time_average_ms\":448.66,", answer, StringComparison.Ordinal);
         Assert.Contains("\"estimated_gain_seconds\":380.83,", answer, StringComparison.Ordinal);
+    }
+
+    /// <summary>#10845, the twin of Darling's: query_id narrows the recommendation rows in the read, before the row limit, so an old row
+    /// past the default page is the whole answer, and the payload echoes it. An id that matches no row lists no recommendation beside the
+    /// per-database automatic tuning state, which ignores it, and an id below 1 is refused.</summary>
+    [Fact]
+    public async Task QueryId_NarrowsTheRowsBeforeTheLimit_AnUnmatchedIdListsNone_AndZeroIsRefused()
+    {
+        await SeedAsync();
+
+        /* Row 3 is the fourth oldest of 51, so the default page of 25 newest rows does not hold it. */
+        const long oldQueryId = 1_000_000_003L;
+        var narrowed = await McpPlanCorrectionTools.GetPlanCorrections(_dataService, _serverManager, ServerName, query_id: oldQueryId);
+        Assert.False(McpHelpers.IsErrorEnvelope(narrowed), narrowed);
+        using (var doc = JsonDocument.Parse(narrowed))
+        {
+            var root = doc.RootElement;
+            var row = Assert.Single(root.GetProperty("recommendations").EnumerateArray());
+            Assert.Equal(oldQueryId, row.GetProperty("query_id").GetInt64());
+            Assert.Equal(1, root.GetProperty("recommendations_returned").GetInt32());
+            Assert.False(root.GetProperty("truncated").GetBoolean());
+            Assert.Equal(oldQueryId, root.GetProperty("query_id").GetInt64());
+            Assert.Equal(4, root.GetProperty("automatic_tuning").GetArrayLength());
+        }
+
+        var unmatched = await McpPlanCorrectionTools.GetPlanCorrections(_dataService, _serverManager, ServerName, query_id: 42);
+        Assert.False(McpHelpers.IsErrorEnvelope(unmatched), unmatched);
+        using (var doc = JsonDocument.Parse(unmatched))
+        {
+            var root = doc.RootElement;
+            Assert.Equal(0, root.GetProperty("recommendations").GetArrayLength());
+            Assert.Equal(0, root.GetProperty("recommendations_returned").GetInt32());
+            Assert.Equal(4, root.GetProperty("automatic_tuning").GetArrayLength());
+        }
+
+        var refused = await McpPlanCorrectionTools.GetPlanCorrections(_dataService, _serverManager, ServerName, query_id: 0);
+        using (var doc = JsonDocument.Parse(refused))
+        {
+            Assert.Equal("invalid", doc.RootElement.GetProperty("status").GetString());
+            Assert.Equal("query_id", doc.RootElement.GetProperty("hints").GetProperty("parameter").GetString());
+        }
+
+        /* Without query_id the echo is null and the default page is the newest 25. */
+        using (var doc = JsonDocument.Parse(await McpPlanCorrectionTools.GetPlanCorrections(_dataService, _serverManager, ServerName)))
+        {
+            Assert.Equal(JsonValueKind.Null, doc.RootElement.GetProperty("query_id").ValueKind);
+            Assert.Equal(25, doc.RootElement.GetProperty("recommendations_returned").GetInt32());
+        }
+    }
+
+    /// <summary>#10845: query_id and database_name together. Query 1000000003 is row 3's in db_3 and also a row in db_0 (Query Store ids
+    /// are per database). The id alone answers from both databases, each row naming its own, and with db_3 it answers with db_3's row
+    /// only, which binds the database list after the id. An id that matches nothing in a database says so, and so does the empty answer
+    /// for a database with no tuning state either.</summary>
+    [Fact]
+    public async Task QueryIdAndDatabaseName_Together_ReturnTheOneDatabasesRow_AndAnUnmatchedPairSaysSo()
+    {
+        await SeedAsync();
+        const long sharedQueryId = 1_000_000_003L;
+        await ExecAsync(
+            """
+            INSERT INTO plan_correction
+                (collection_id, collection_time, server_id, server_name, database_name, recommendation_name, recommendation_state, score, query_id, query_text)
+            VALUES ($1, $2, $3, $4, $5, $6, 'Active', 7, $7, 'SELECT 3')
+            """,
+            _nextId--, Naive(TruncateToSeconds(DateTime.UtcNow.AddMinutes(-90))), _serverId, ServerName, "plan_correction_budget_db_0",
+            "PlanRegression_budget_probe_shared", sharedQueryId);
+
+        using (var doc = JsonDocument.Parse(await McpPlanCorrectionTools.GetPlanCorrections(_dataService, _serverManager, ServerName, query_id: sharedQueryId)))
+        {
+            Assert.Equal(new[] { "plan_correction_budget_db_0", "plan_correction_budget_db_3" }, doc.RootElement.GetProperty("recommendations").EnumerateArray()
+                .Select(r => r.GetProperty("database_name").GetString()!).Order().ToArray());
+        }
+
+        var both = await McpPlanCorrectionTools.GetPlanCorrections(_dataService, _serverManager, ServerName, query_id: sharedQueryId, database_name: "plan_correction_budget_db_3");
+        Assert.False(McpHelpers.IsErrorEnvelope(both), both);
+        using (var doc = JsonDocument.Parse(both))
+        {
+            var row = Assert.Single(doc.RootElement.GetProperty("recommendations").EnumerateArray());
+            Assert.Equal("plan_correction_budget_db_3", row.GetProperty("database_name").GetString());
+            Assert.Equal(sharedQueryId, row.GetProperty("query_id").GetInt64());
+            Assert.Equal(JsonValueKind.Null, doc.RootElement.GetProperty("query_id_note").ValueKind);
+        }
+
+        using (var doc = JsonDocument.Parse(await McpPlanCorrectionTools.GetPlanCorrections(_dataService, _serverManager, ServerName, query_id: sharedQueryId, database_name: "plan_correction_budget_db_1")))
+        {
+            Assert.Equal(0, doc.RootElement.GetProperty("recommendations").GetArrayLength());
+            Assert.Equal("No plan correction rows matched query_id 1000000003 for the database plan_correction_budget_db_1 in the window.",
+                doc.RootElement.GetProperty("query_id_note").GetString());
+        }
+
+        using (var doc = JsonDocument.Parse(await McpPlanCorrectionTools.GetPlanCorrections(_dataService, _serverManager, ServerName, query_id: 42, database_name: "no_such_db")))
+        {
+            Assert.Equal("empty", doc.RootElement.GetProperty("status").GetString());
+            Assert.Equal("No plan correction rows matched query_id 42 for the database no_such_db in the window.", doc.RootElement.GetProperty("message").GetString());
+        }
+
+        /* With no plan correction row left for the server, a query_id over every database is the empty answer: the query_id sentence,
+           then the server-wide sentence the same call without a query_id gives. */
+        await ExecAsync("DELETE FROM plan_correction WHERE server_id = $1", _serverId);
+        var serverWide = JsonDocument.Parse(await McpPlanCorrectionTools.GetPlanCorrections(_dataService, _serverManager, ServerName)).RootElement;
+        Assert.Equal("empty", serverWide.GetProperty("status").GetString());
+        var noRows = JsonDocument.Parse(await McpPlanCorrectionTools.GetPlanCorrections(_dataService, _serverManager, ServerName, query_id: 42)).RootElement;
+        Assert.Equal("empty", noRows.GetProperty("status").GetString());
+        Assert.Equal("No plan correction rows matched query_id 42 in the window. " + serverWide.GetProperty("message").GetString(), noRows.GetProperty("message").GetString());
     }
 
     private async Task<string> SeedAsync()
