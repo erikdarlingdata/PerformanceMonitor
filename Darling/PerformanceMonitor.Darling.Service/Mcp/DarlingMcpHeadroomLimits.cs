@@ -83,7 +83,7 @@ internal static class DarlingMcpHeadroomLimits
         try
         {
             var facts = await DarlingSqlLimitsReader.ReadAsync(
-                postgres, serverId, serverName, windowEnd, lookbackDays * 24, McpCommandDeadlines.ReadSeconds, cancellationToken);
+                postgres, serverId, serverName, windowEnd, lookbackDays * 24, McpCommandDeadlines.ReadSeconds, logger, cancellationToken);
             return Build(facts, cpuRequest, projection, databaseName);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)

@@ -12,6 +12,7 @@ using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 using PerformanceMonitor.Analysis.PerfCast;
 using PerformanceMonitor.Collectors;
@@ -249,11 +250,14 @@ ORDER BY d.database_name, d.file_name";
     /// <summary>
     /// The facts for one server, with every window ending at <paramref name="asOf"/>: worker threads and memory over the
     /// <paramref name="hoursBack"/> hours before it, the newest file size snapshot in the <see cref="FileSizeDaysBack"/> days before it,
-    /// and the identity columns over the <see cref="IdentityHoursBack"/> hours before it.
+    /// and the identity columns over the <see cref="IdentityHoursBack"/> hours before it. <paramref name="logger"/> gets the WARNING when
+    /// a database_states lookup fails open: the inventory behind the databases per instance count (which falls back to a lower bound), and
+    /// the identity read's current and not-online database lookups.
     /// </summary>
     public static async Task<SqlLimitsStoreFacts> ReadAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, DateTime asOf, int hoursBack,
         int commandTimeoutSeconds = StorageCommandDeadlines.McpReadSeconds,
+        ILogger? logger = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(postgres);
@@ -391,7 +395,7 @@ ORDER BY d.database_name, d.file_name";
         var names = new HashSet<string>(files.Select(f => f.DatabaseName), StringComparer.Ordinal);
         var inventory = platform == PerfCastPlatform.AzureSqlDatabase
             ? null
-            : await CurrentDatabaseScope.ReadSnapshotAsync(postgres, serverId, asOfUtc: end, cancellationToken: cancellationToken);
+            : await CurrentDatabaseScope.ReadSnapshotAsync(postgres, serverId, asOfUtc: end, logger: logger, cancellationToken: cancellationToken);
         if (inventory is not null)
         {
             names.UnionWith(inventory.Databases);
@@ -401,7 +405,7 @@ ORDER BY d.database_name, d.file_name";
 
         var identity = await DarlingIdentityCapacityReader.ReadNewestScansAsync(
             postgres, serverId, DatabaseFilter.All, end.AddHours(-IdentityHoursBack), end, commandTimeoutSeconds,
-            cancellationToken: cancellationToken);
+            logger: logger, cancellationToken: cancellationToken);
 
         return new SqlLimitsStoreFacts(
             StatusOk,
