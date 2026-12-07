@@ -484,7 +484,9 @@ public sealed class DarlingComposeTests
        is nothing to rank. */
     [InlineData("{\"source\":\"wait_stats\",\"measure\":\"wait_time_ms\",\"aggregate\":\"sum\",\"timeBucket\":\"minute\",\"topN\":5,\"viz\":\"line\"}", "add 'groupBy'")]
     /* like on a non-likeable dimension (query_hash). */
-    [InlineData("{\"source\":\"query_stats\",\"measure\":\"query_worker_us\",\"aggregate\":\"sum\",\"viz\":\"table\",\"filters\":[{\"dimension\":\"query_hash\",\"op\":\"like\",\"value\":\"x\"}]}", "not allowed on dimension")]
+    [InlineData("{\"source\":\"query_stats\",\"measure\":\"query_worker_us\",\"aggregate\":\"sum\",\"viz\":\"table\",\"filters\":[{\"dimension\":\"query_hash\",\"op\":\"like\",\"value\":\"x\"}]}", "op 'like' is not allowed on dimension")]
+    /* #10165: not_like is gated the same way, and the refusal names it. */
+    [InlineData("{\"source\":\"query_stats\",\"measure\":\"query_worker_us\",\"aggregate\":\"sum\",\"viz\":\"table\",\"filters\":[{\"dimension\":\"query_hash\",\"op\":\"not_like\",\"value\":\"x\"}]}", "op 'not_like' is not allowed on dimension")]
     /* a dimension the measure does not allow. */
     [InlineData("{\"source\":\"wait_stats\",\"measure\":\"wait_time_ms\",\"aggregate\":\"sum\",\"viz\":\"table\",\"groupBy\":[\"database_name\"]}", "not allowed for measure")]
     public void TryParsePanel_RejectsOffCatalog_NamingTheReason(string json, string expectedFragment)
@@ -841,6 +843,7 @@ public sealed class DarlingComposeTests
     [Theory]
     [InlineData("neq", @"f\.wait_type <> ALL\(\$\d+\)")]
     [InlineData("like", @"\(f\.wait_type LIKE (\$\d+) OR f\.wait_type LIKE \1 \|\| ' '\)")]
+    [InlineData("not_like", @"NOT \(f\.wait_type LIKE (\$\d+) OR f\.wait_type LIKE \1 \|\| ' '\)")]
     [InlineData("gt", @"\(f\.wait_type > (\$\d+) AND f\.wait_type <> \1 \|\| ' '\)")]
     [InlineData("gte", @"f\.wait_type >= \$\d+")]
     [InlineData("lt", @"f\.wait_type < \$\d+")]
@@ -4448,6 +4451,62 @@ VALUES (1, $1, $2, $3, 'ComposeDb', '0xHASHP', '0xH1', 100, 1),
             Assert.Equal(200.0, ValueOf(byStatement, "0xHASHA"), 3);
             Assert.Equal(300.0, ValueOf(byStatement, "0xHASHB"), 3);
             Assert.Equal(3, byStatement.Count);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>#10165: <c>not_like</c> keeps the rows <c>like</c> drops and drops the rows <c>like</c> keeps,
+    /// run for real. The NULL-database row is in neither answer: <c>NULL LIKE x</c> and <c>NULL NOT LIKE x</c>
+    /// are both NULL, the same way <c>neq</c>'s <c>&lt;&gt; ALL</c> drops it.</summary>
+    [Fact]
+    public async Task NotLikeFilter_KeepsTheRowsLikeDrops_AndDropsTheNullRow()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live not_like test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteAsync(connection, ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+
+        var end = new DateTime(DateTime.UtcNow.Ticks / TimeSpan.TicksPerSecond * TimeSpan.TicksPerSecond, DateTimeKind.Utc);
+        var collectionTime = end.AddHours(-1);
+
+        var bodySucceeded = false;
+        try
+        {
+            await using (var insertQueries = new NpgsqlCommand(@"
+INSERT INTO collect.query_stats
+    (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, delta_worker_time, delta_execution_count)
+VALUES (1, $1, $2, $3, 'KeepDb', '0xKEEP', '0xH1', 100, 1),
+       (1, $1, $2, $3, 'SkipDb_one', '0xSKIP1', '0xH2', 200, 1),
+       (1, $1, $2, $3, 'SkipDb_two', '0xSKIP2', '0xH3', 300, 1),
+       (1, $1, $2, $3, NULL, '0xNULLDB', '0xH4', 400, 1)", connection))
+            {
+                insertQueries.Parameters.AddWithValue(DateTime.SpecifyKind(collectionTime, DateTimeKind.Unspecified));
+                insertQueries.Parameters.AddWithValue(ServerId);
+                insertQueries.Parameters.AddWithValue(ServerName);
+                await insertQueries.ExecuteNonQueryAsync(ct);
+            }
+
+            static string Panel(string op) =>
+                "{\"source\":\"query_stats\",\"measure\":\"query_worker_us\",\"aggregate\":\"sum\",\"unit\":\"us\",\"topN\":10,\"groupBy\":[\"query_hash\"],\"viz\":\"table\"," +
+                "\"filters\":[{\"dimension\":\"database_name\",\"op\":\"" + op + "\",\"value\":\"SkipDb%\"}]}";
+
+            var like = await RunGroupedAsync(connection, end, Panel("like"), "query_hash", ct);
+            Assert.Equal(new[] { "0xSKIP1", "0xSKIP2" }, like.Keys.OrderBy(k => k, StringComparer.Ordinal).ToArray());
+
+            var notLike = await RunGroupedAsync(connection, end, Panel("not_like"), "query_hash", ct);
+            Assert.Equal(new[] { "0xKEEP" }, notLike.Keys.ToArray());
+            Assert.Equal(100.0, ValueOf(notLike, "0xKEEP"), 3);
 
             bodySucceeded = true;
         }
