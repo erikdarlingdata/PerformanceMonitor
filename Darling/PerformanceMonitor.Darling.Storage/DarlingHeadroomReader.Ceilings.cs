@@ -59,6 +59,19 @@ ORDER BY hour_utc";
     private const string CeilingsRollupPlaceholder = "$ROLLUP$";
 
     /// <summary>
+    /// A raw row's CPU in milliseconds inside the window (#10892). A row holds the CPU of its sample interval, [collection_time minus
+    /// sample_interval_seconds, collection_time], so a row collected just after the window start ($2) holds CPU from before it: only the
+    /// part of the interval at or after $2 counts, its delta times that part over the interval. A row whose interval starts at or after $2,
+    /// and a row with a NULL or negative interval, counts whole. The window end needs no cut, as a row collected at or before as_of holds
+    /// no CPU after it.
+    /// </summary>
+    private const string CeilingsRawCpuMs = @"sum(s.delta_worker_time * CASE
+            WHEN s.sample_interval_seconds > 0 AND s.collection_time - make_interval(secs => s.sample_interval_seconds) < $2
+            THEN extract(epoch FROM s.collection_time - $2) / s.sample_interval_seconds
+            ELSE 1
+        END)::double precision / 1000.0";
+
+    /// <summary>
     /// One kind's CPU per UTC hour (worker time in microseconds summed and turned to milliseconds) at the hours in $4 inside [$2, $3], from
     /// <paramref name="per"/>'s (hour_utc, consumer_key, cpu_ms) rows. Consumers are grouped by their whole key. The $5 consumers with the most
     /// CPU over those hours are listed per hour with the key and its first <see cref="CeilingsLabelLength"/> characters as the label, and
@@ -96,13 +109,14 @@ ORDER BY 1, 3, 2";
     /// the read stays on the crossing hours' rows. A row collected at as_of ($3) is in and one after it is out (#10677): rows are instants,
     /// read to as_of inclusive. A row at $2 stays in, as the rollup's bucket holds it at an on-the-hour start. The raw filters are the hourly
     /// rollups' own (#10686): a NULL delta or a zero sample interval is left out and a negative delta counts, as the io hourlies sum it, so
-    /// an hour reads the same CPU from raw and from the rollup. A zero is a measured zero.
+    /// an hour reads the same CPU from raw and from the rollup. A zero is a measured zero. A row whose sample interval starts before $2
+    /// counts only its part inside the window (<see cref="CeilingsRawCpuMs"/>).
     /// </summary>
     private static string CeilingsRawPerHour(string relation, string key, string filter) => $@"
     SELECT
         h.hour_utc,
         {key} AS consumer_key,
-        sum(s.delta_worker_time)::double precision / 1000.0 AS cpu_ms
+        {CeilingsRawCpuMs} AS cpu_ms
     FROM hours AS h
     JOIN {relation} AS s
       ON  s.server_id = $1
@@ -117,13 +131,14 @@ ORDER BY 1, 3, 2";
 
     /// <summary>
     /// The raw rows of one kind in one time range (<paramref name="time"/>), at the hours in $4: one range scan, its rows keyed by
-    /// collection_time's hour. The edges of a stitched read, never one raw scan per edge hour.
+    /// collection_time's hour. The edges of a stitched read, never one raw scan per edge hour. A row whose sample interval starts before
+    /// the window start $2 counts only its part inside the window (<see cref="CeilingsRawCpuMs"/>).
     /// </summary>
     private static string CeilingsRawRange(string relation, string key, string filter, string time) => $@"
     SELECT
         date_trunc('hour', s.collection_time) AS hour_utc,
         {key} AS consumer_key,
-        sum(s.delta_worker_time)::double precision / 1000.0 AS cpu_ms
+        {CeilingsRawCpuMs} AS cpu_ms
     FROM {relation} AS s
     WHERE s.server_id = $1
     AND   {time}
@@ -137,7 +152,9 @@ ORDER BY 1, 3, 2";
     /// A stitched read of one kind (#10686): the hours in $4 inside the rollup's whole hours [$6, $7) from the stitched hourly
     /// (<see cref="CeilingsRollupPlaceholder"/>, alias f) by bucket, and the raw rows at the edges as two ranges, [$2, $6) below and
     /// [$7, $3] above, a row collected at as_of in (#10677). Raw retention keeps 4 days, so the rollup is what answers a crossing hour older than that. Each hour is read from
-    /// one arm only.
+    /// one arm only. The raw arms count a row's CPU only from $2 on (<see cref="CeilingsRawCpuMs"/>). The rollup sums its bucket's rows
+    /// with no interval each, so it counts every row in its first whole hour whole: a row there reaches before $2 only when its sample
+    /// interval is longer than the time from $2 to its collection time, at least the minutes from $2 to $6 (#10892).
     /// </summary>
     private static string CeilingsStitched(string relation, string rawKey, string rawFilter, string rollupKey, string rollupFilter) => $@"
 {CeilingsRawRange(relation, rawKey, rawFilter, "s.collection_time >= $2 AND s.collection_time < $6")}

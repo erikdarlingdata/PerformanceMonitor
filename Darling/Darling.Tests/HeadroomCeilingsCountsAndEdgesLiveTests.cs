@@ -23,7 +23,8 @@ namespace Darling.Tests;
 /// CPUs inside the lookback has its old hours' SQL Server CPU time bounded at 4. More than 25 queries at the crossing list 10, the rest of
 /// the 25 counted as left off and every query past 25 counted in each share. A crossing reached only with growth gives ceilings at the
 /// multiplier applied. An as_of read takes a consumer row collected at as_of and leaves out every row after it. A mid-hour as_of bounds
-/// the last hour's SQL Server CPU time at the part of it inside the window (#10885).
+/// the last hour's SQL Server CPU time at the part of it inside the window (#10885). A consumer row collected just after the window start
+/// counts only the part of its sample interval inside the window (#10892).
 /// </summary>
 [Collection("live-postgres")]
 public sealed class HeadroomCeilingsCountsAndEdgesLiveTests
@@ -248,6 +249,56 @@ VALUES (978001, $3::timestamp - interval '30 minutes', $1, $2, 'db', '0xF1', '0x
             Assert.Equal("0xF1", query.GetProperty("key").GetString());
             Assert.True(query.GetProperty("clears").GetBoolean(), ceilings.ToString());
             Assert.Equal(JsonValueKind.Null, query.GetProperty("crossing_utc").ValueKind);
+        });
+    }
+
+    [Theory]
+    [InlineData(1, 900, 16.7, false)]
+    [InlineData(15, 900, 75.0, true)]
+    [InlineData(1, null, 75.0, true)]
+    public async Task AConsumerRowCollectedJustAfterTheWindowStart_CountsOnlyThePartOfItsIntervalInsideTheWindow(
+        int minutesAfterStart, int? intervalSeconds, double sharePercent, bool clears)
+    {
+        /* A Wednesday at 14:40, so the lookback's first hour is the 20 minutes [14:40, 15:00) of the 11-04 14:00 crossing hour (#10892). */
+        var asOf = new DateTime(2026, 11, 25, 14, 40, 0, DateTimeKind.Utc);
+        var start = asOf.AddDays(-21);
+        var seedFrom = new DateTime(2026, 11, 4, 0, 0, 0, DateTimeKind.Utc);
+        var seedTo = new DateTime(2026, 11, 26, 0, 0, 0, DateTimeKind.Utc);
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
+        {
+            /* 95% at each Wednesday 14:00, 40% elsewhere, 8 CPUs. The only query CPU is in the first hour: 0xF3's 600 s collected at 14:55
+               over 600 s, inside the window, and 0xF2's 1,800 s collected minutesAfterStart after 14:40 over intervalSeconds. SQL Server's CPU
+               time in those 20 minutes is 95% of 8 CPUs, 9,120 s. Collected at 14:41 over 900 s, 0xF2's interval starts at 14:26, so 60 of
+               its 900 s are inside the window and 120 s of CPU counts: 16.7% of the queries' 720 s, and removing it leaves 95 x 9,000 / 9,120
+               = 93.8%, over the 80% limit. Counted whole it would be 75.0% of 2,400 s, leaving 95 x 7,320 / 9,120 = 76.3%, which clears.
+               Collected at 14:55 over 900 s its interval starts at 14:40, inside, and it counts whole. A NULL interval counts whole. */
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization)
+SELECT (extract(epoch FROM t)::bigint / 60) * 1000 + ($1::bigint % 1000 + 1000) % 1000, t, $1, $2, t,
+       CASE WHEN extract(dow FROM t) = 3 AND extract(hour FROM t) = 14 THEN 95 ELSE 40 END, 5
+FROM generate_series($3::timestamp, $4::timestamp - interval '1 minute', interval '1 minute') AS t",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(seedFrom), DarlingMcpTestData.Naive(seedTo));
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.cpu_scheduler_stats
+    (collection_id, collection_time, server_id, server_name, max_workers_count, scheduler_count, cpu_count,
+     total_runnable_tasks_count, total_work_queue_count, total_current_workers_count, avg_runnable_tasks_count, runnable_percent)
+SELECT extract(epoch FROM t)::bigint * 10 + ($1::bigint % 10 + 10) % 10, t, $1, $2, 960, 8, 8, 0, 0, 20, 0, 0
+FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval '1 hour') AS t",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(seedFrom), DarlingMcpTestData.Naive(seedTo));
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
+VALUES (979001, $3::timestamp + interval '15 minutes', $1, $2, 'db', '0xF3', '0xF3', 600000000, 600000000, 10, 600),
+       (979002, $3::timestamp + make_interval(mins => $4), $1, $2, 'db', '0xF2', '0xF2', 1800000000, 1800000000, 10, $5::integer)",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(start), minutesAfterStart, intervalSeconds);
+        }, async (postgres, ct) =>
+        {
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 21, as_of: asOf.ToString("o", CultureInfo.InvariantCulture), cancellationToken: ct));
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            var ceilings = root.GetProperty("ceilings");
+            Assert.Equal("ceilings", ceilings.GetProperty("state").GetString());
+            var straddling = Assert.Single(ceilings.GetProperty("consumers").EnumerateArray(), x => x.GetProperty("key").GetString() == "0xF2");
+            Assert.True(sharePercent == straddling.GetProperty("share_of_kind_cpu_percent").GetDouble(), ceilings.ToString());
+            Assert.True(clears == straddling.GetProperty("clears").GetBoolean(), ceilings.ToString());
         });
     }
 }
