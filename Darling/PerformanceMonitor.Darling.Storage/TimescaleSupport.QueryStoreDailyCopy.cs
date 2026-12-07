@@ -1508,7 +1508,8 @@ LIMIT 1";
                    boundary day (one stop and a move of the source floor is enough to get here: the stopped pass owed two days, and the
                    boundary then moved to a third). #10803: that pass drains instead of cutting: it skips the cut and the copy of missing
                    days (a missing day copied with no cut after it would be deleted by a later cut) and ends once the first slot's day is
-                   rewritten or cleared, and the clear is written, before the pass ends. A slice cursor under way on another day is
+                   rewritten from the legacy daily (not cleared on its stored digest: the cut that owed it may never have run) or, when
+                   that day cannot be rewritten, cleared, and the clear is written, before the pass ends. A slice cursor under way on another day is
                    finished first (the held branch below runs before the first slot's day), so that day's slices run on the draining
                    pass with no cut before them, and when the first slot's day is the cursor's own day the drain moves one slice per
                    pass. The pass after the drain moves the second slot into the first and owes the boundary day in the second, as
@@ -1620,15 +1621,18 @@ LIMIT 1";
            with no rewrite: one digest of that one day. A pass that cut compared its digest after the cut above. */
         DateTime? shortDay = null;
 
-        /* #10803: every write above assigns the marker, so this is the marker as the store holds it. The owed-day step below can clear
-           the first slot in memory only, and a draining pass that then ends with no rewrite must write that clear. */
+        /* #10803: every write above assigns the marker, so this is the marker as the store holds it. The owed-day step below clears
+           the first slot in memory only when its day cannot be rewritten (the range has left it, or the legacy daily lacks it), and a
+           draining pass that then has no day to rewrite must write that clear. */
         var persisted = marker;
         if (marker.BoundaryRewrite is DateTime owed)
         {
             if (marker.IsDone && owed >= marker.Floor && owed < healUpper
                 && await ScalarAsync(connection, $"SELECT EXISTS (SELECT 1 FROM collect.{QueryStoreStatsDailyView} WHERE bucket = $1)", cancellationToken, owed) is true)
             {
-                if (!cutRan && marker.BoundaryDigest is string stored
+                /* #10803: a draining pass never cut, so the day reading its stored digest says nothing about the cut that owed it: that
+                   cut may never have run. The first slot's day is rewritten from the legacy daily instead. */
+                if (!cutRan && !draining && marker.BoundaryDigest is string stored
                     && string.Equals(marker.BoundaryMaterialization, identity, StringComparison.Ordinal)
                     && await QueryStoreDailyCopyDayDigestAsync(connection, materialization, owed, cancellationToken) == stored)
                 {
@@ -1653,7 +1657,10 @@ LIMIT 1";
 
         /* #10581: an owed day cleared above with no rewrite does not settle the boundary day, so this runs after it, not instead of it. */
         var legacyHoldsBoundary = false;
-        if (shortDay is null && boundaryInHeal && marker.BoundaryRewritten is null)
+        /* #10803: a draining pass leaves the boundary day alone (it is owed in the second slot by the pass after the drain), so the
+           one-time rewrite and the short-day check below do not run on it: a first slot cleared with no key would otherwise fall into
+           the one-time rewrite and rewrite an intact, uncut boundary day from the legacy daily. */
+        if (!draining && shortDay is null && boundaryInHeal && marker.BoundaryRewritten is null)
         {
             /* The rewrite works on a day inside the heal's range only: a day outside it is named in the key with no rewrite. */
             legacyHoldsBoundary = oneTimeDay >= marker.Floor && oneTimeDay < healUpper
@@ -1701,7 +1708,7 @@ LIMIT 1";
                when it completes (the done commit below), so its first boundary day is not rewritten: no older-build cut ever ran on it. */
             shortDay = oneTimeDay;
         }
-        else if (shortDay is null && boundaryInHeal && marker.BoundaryRewrite is null && await QueryStoreDailyCopyDayIsShortAsync(connection, materialization, boundaryDay, cancellationToken))
+        else if (!draining && shortDay is null && boundaryInHeal && marker.BoundaryRewrite is null && await QueryStoreDailyCopyDayIsShortAsync(connection, materialization, boundaryDay, cancellationToken))
         {
             shortDay = boundaryDay;
         }

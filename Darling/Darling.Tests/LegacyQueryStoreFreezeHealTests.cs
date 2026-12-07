@@ -1940,43 +1940,27 @@ FROM (SELECT 'mat' AS src, g.lowest_modified_value AS lo, g.greatest_modified_va
         });
 
     /// <summary>
-    /// #10803 (a drain that clears the first slot and rewrites nothing): the key is set, the first slot holds an ordinary owed day
-    /// whose stored digest still matches the day, the second slot holds another day, and the source floor moved up a day. The drain
-    /// pass clears the first slot with no rewrite (a pass that did not cut finds the day as the stopped cut read it) and has no day to
-    /// rewrite, so nothing else commits. It must write that clear, or the next pass reads the same two held slots and drains again
-    /// for ever: the second slot never moves up, the boundary day is never owed and the heal never stamps. Within two passes the
-    /// second slot's day (day 15) is in the first slot and rewritten, and the boundary day (day 17) is owed and rewritten.
+    /// #10803 (the drain rewrites the first slot's day): the key is set, the first slot holds an ordinary owed day (day 16) whose stored
+    /// digest still matches it, the second slot holds another day (day 15), and the source floor moved up a day. A drain pass did no cut,
+    /// so the day reading its stored digest does not say the cut that owed it ran: the pass rewrites day 16 from the legacy daily
+    /// (clearing it on the digest would drop it, and with no write after it the next pass would drain again for ever). Day 15 moves
+    /// into the first slot on the next pass and is rewritten, and the boundary day (day 17) is owed and rewritten after it.
     /// </summary>
     [Fact]
-    public Task ADrainPassThatOnlyClearsTheFirstSlot_WritesTheClear_SoTheSecondSlotMovesUpOnTheNextPass()
-        => RunLiveAsync("drain pass clears the first slot only", async (connection, connectionString, ct) =>
+    public Task ADrainPass_RewritesTheFirstSlotDay_AndTheSecondSlotMovesUpOnTheNextPass()
+        => RunLiveAsync("drain pass rewrites the first slot day", async (connection, connectionString, ct) =>
         {
-            var (legacy15, legacy16, stopped) = await StopAPassOwingBothDaysAsync(connection, connectionString, ct, earlyRowDays: [16, 17]);
+            var (legacy15, legacy16, legacy17) = await HoldDay16WithItsDigestAndDay15InTheSecondSlotAsync(connection, connectionString, keyed: true, ct);
             var day15 = D0.AddDays(15);
             var day16 = D0.AddDays(16);
             var day17 = D0.AddDays(17);
-            var legacy17 = await DailyHashAsync(connection, LegacyDaily, day17, day17.AddDays(1), ct);
-            Assert.Equal(legacy17, await DailyHashAsync(connection, CorrectedDaily, day17, day17.AddDays(1), ct));
-            Assert.Equal(day16, stopped.NewBoundaryRewrite);
-            Assert.NotNull(stopped.NewBoundaryDigest);
-
-            /* Day 16 as the first slot's owed day, with the digest the stopped pass read for it (the day has not changed since), and
-               day 15 in the second slot. The key names a day, so the one-time block has nothing to write. */
-            await WriteMarkerAsync(
-                connection,
-                stopped with
-                {
-                    BoundaryRewritten = day15,
-                    BoundaryRewrite = day16, BoundaryDigest = stopped.NewBoundaryDigest, BoundaryMaterialization = stopped.NewBoundaryMaterialization,
-                    NewBoundaryRewrite = day15, NewBoundaryDigest = null, NewBoundaryMaterialization = null,
-                },
-                ct);
-            await DropSourceBelowAsync(connection, day17.AddHours(5), ct);
+            Assert.NotEqual(legacy16, await DailyHashAsync(connection, CorrectedDaily, day16, day16.AddDays(1), ct));
 
             await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct, maxBatches: 1000);
             var afterDrain = (await MarkerAsync(connection, ct))!;
             Assert.Null(afterDrain.BoundaryRewrite);
             Assert.Equal(day15, afterDrain.NewBoundaryRewrite);
+            Assert.Equal(legacy16, await DailyHashAsync(connection, CorrectedDaily, day16, day16.AddDays(1), ct));
             Assert.Equal(legacy17, await DailyHashAsync(connection, CorrectedDaily, day17, day17.AddDays(1), ct));
 
             await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(2), ct, maxBatches: 1000);
@@ -1994,6 +1978,83 @@ FROM (SELECT 'mat' AS src, g.lowest_modified_value AS lo, g.greatest_modified_va
             Assert.Null(done.BoundaryRewrite);
             Assert.Null(done.NewBoundaryRewrite);
         });
+
+    /// <summary>
+    /// #10803 (a drain with no key leaves the boundary day alone): the same two held slots with the key unset, and day 17 (the boundary
+    /// day) holding what a cut leaves of it (modelled by a refresh over it, so it differs from the legacy daily). The first slot is
+    /// rewritten and nothing else: the one-time rewrite must not run on a draining pass, or it would rewrite the boundary day from the
+    /// legacy daily, which counts a twice-seen interval twice.
+    /// </summary>
+    [Fact]
+    public Task ADrainPassWithNoKey_LeavesTheBoundaryDayAsItIs()
+        => RunLiveAsync("drain pass with no key", async (connection, connectionString, ct) =>
+        {
+            var (_, legacy16, legacy17) = await HoldDay16WithItsDigestAndDay15InTheSecondSlotAsync(connection, connectionString, keyed: false, ct);
+            var day16 = D0.AddDays(16);
+            var day17 = D0.AddDays(17);
+            await RefreshAsync(connection, CorrectedDaily, day17, day17.AddDays(1), ct);
+            var cut17 = await DailyHashAsync(connection, CorrectedDaily, day17, day17.AddDays(1), ct);
+            Assert.NotEqual(legacy17, cut17);
+
+            await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct, maxBatches: 1000);
+
+            Assert.Equal(legacy16, await DailyHashAsync(connection, CorrectedDaily, day16, day16.AddDays(1), ct));
+            Assert.Equal(cut17, await DailyHashAsync(connection, CorrectedDaily, day17, day17.AddDays(1), ct));
+        });
+
+    /// <summary>
+    /// #10803 (a drain that clears a first slot it cannot rewrite): the first slot holds a day above the heal's upper edge, which no
+    /// rewrite can reach, so the pass clears it and has no day to rewrite. It writes that clear, so the second slot (day 15) moves into
+    /// the first on the next pass and is rewritten. With no write the next pass reads the same two held slots and drains again.
+    /// </summary>
+    [Fact]
+    public Task ADrainPassThatClearsAFirstSlotItCannotRewrite_WritesTheClear()
+        => RunLiveAsync("drain pass clears an unreachable first slot", async (connection, connectionString, ct) =>
+        {
+            var (legacy15, _, _) = await HoldDay16WithItsDigestAndDay15InTheSecondSlotAsync(connection, connectionString, keyed: true, ct);
+            var day15 = D0.AddDays(15);
+            var held = (await MarkerAsync(connection, ct))!;
+            await WriteMarkerAsync(connection, held with { BoundaryRewrite = D0.AddDays(30), BoundaryDigest = null, BoundaryMaterialization = null }, ct);
+
+            await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct, maxBatches: 1000);
+            var afterDrain = (await MarkerAsync(connection, ct))!;
+            Assert.Null(afterDrain.BoundaryRewrite);
+            Assert.Equal(day15, afterDrain.NewBoundaryRewrite);
+
+            await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(2), ct, maxBatches: 1000);
+            Assert.Equal(legacy15, await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct));
+        });
+
+    /// <summary>
+    /// #10803: the state of both slots held with the source floor moved up a day. The pass of <see cref="StopAPassOwingBothDaysAsync"/>
+    /// stopped owing day 15 and day 16, and the marker is rewritten so the first slot holds day 16 with the digest the stopped pass read
+    /// for it (the day has not changed since) and the second slot holds day 15. The key is set to day 15 (or left unset) and the floor
+    /// moves to day 17, so the boundary day is neither slot's. Returns the legacy day 15, 16 and 17.
+    /// </summary>
+    private static async Task<((long Rows, string Hash) Legacy15, (long Rows, string Hash) Legacy16, (long Rows, string Hash) Legacy17)> HoldDay16WithItsDigestAndDay15InTheSecondSlotAsync(
+        NpgsqlConnection connection, string connectionString, bool keyed, CancellationToken ct)
+    {
+        var (legacy15, legacy16, stopped) = await StopAPassOwingBothDaysAsync(connection, connectionString, ct, earlyRowDays: [16, 17]);
+        var day15 = D0.AddDays(15);
+        var day16 = D0.AddDays(16);
+        var day17 = D0.AddDays(17);
+        var legacy17 = await DailyHashAsync(connection, LegacyDaily, day17, day17.AddDays(1), ct);
+        Assert.Equal(legacy17, await DailyHashAsync(connection, CorrectedDaily, day17, day17.AddDays(1), ct));
+        Assert.Equal(day16, stopped.NewBoundaryRewrite);
+        Assert.NotNull(stopped.NewBoundaryDigest);
+        Assert.Null(stopped.BoundaryRewritten);
+        await WriteMarkerAsync(
+            connection,
+            stopped with
+            {
+                BoundaryRewritten = keyed ? day15 : null,
+                BoundaryRewrite = day16, BoundaryDigest = stopped.NewBoundaryDigest, BoundaryMaterialization = stopped.NewBoundaryMaterialization,
+                NewBoundaryRewrite = day15, NewBoundaryDigest = null, NewBoundaryMaterialization = null,
+            },
+            ct);
+        await DropSourceBelowAsync(connection, day17.AddHours(5), ct);
+        return (legacy15, legacy16, legacy17);
+    }
 
     /// <summary>The marker keeps the second owed day and its digest through a write and a read, and drops the digest when it has no
     /// materialization to go with it (a marker an earlier build wrote carries neither).</summary>
