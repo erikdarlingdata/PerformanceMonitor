@@ -131,6 +131,11 @@ def _usable_weights(classes, table):
 
 
 def pack_legs(suites, shards):
+    """pack_legs_timed's cut without the modelled leg times: {name: (assignment, method, loads)}."""
+    return pack_legs_timed(suites, shards)[0]
+
+
+def pack_legs_timed(suites, shards):
     """#10623: cuts the suites of a leg together, by the time a leg takes, not by one sum of weights.
 
     run-ci-leg.ps1 runs a leg's slice as processes (#10541): the Darling classes in no sorted collection (`main`), the Darling
@@ -144,7 +149,11 @@ def pack_legs(suites, shards):
     suites: [{name, classes, table, parts, merge_p}]. `parts` maps a class to 'main', 'P' or 'M' (a class it lacks is main).
     merge_p: the suite runs its main and P classes in one process (Lite). Returns {name: (assignment, method, loads)}, the
     assignment a list of shards of sorted classes. A suite with an unusable table is cut by the class-name hash, as `pack`
-    does, and takes no part in the balance. Every leg derives this from the same lists, so it is the same cut on every leg."""
+    does, and takes no part in the balance. Every leg derives this from the same lists, so it is the same cut on every leg.
+
+    Returns (that dict, the modelled seconds of each leg), #10636: `loads` sums weights, which is not what a leg takes (a leg with
+    100 s of Darling main and 90 s of Lite takes about 90 s of the concurrent phase, not 190). The leg times cover the suites
+    cut by duration, and are one list for both suites because the suites share the legs."""
     out, items = {}, []
     state = [dict() for _ in range(shards)]
     for s in suites:
@@ -185,7 +194,7 @@ def pack_legs(suites, shards):
         state[i][key] = state[i].get(key, 0.0) + eff
         out[name][0][i].append(c)
         out[name][2][i] += w
-    return {n: ([sorted(sh) for sh in a], m, l) for n, (a, m, l) in out.items()}
+    return {n: ([sorted(sh) for sh in a], m, l) for n, (a, m, l) in out.items()}, [leg_time(st) for st in state]
 
 
 def reconcile(classes, assignment):
@@ -377,7 +386,7 @@ def main(argv):
             print(c)
         return 0
     if cmd == "pack-legs":
-        # #10623: `# <suite> method=... classes=... shard_loads=...` for each suite, then `<suite><TAB><class>` for every class
+        # #10623: `# <suite> method=... classes=... shard_loads=... leg_secs=...` (#10636: the modelled seconds of each leg) for each suite, then `<suite><TAB><class>` for every class
         # of shard K. A suite is given by --<suite>-classes FILE with --<suite>-weights FILE and --<suite>-parts FILE (one
         # `class<TAB>P|M` a line, a class it lacks runs in the main process).
         shards, shard = int(arg(args, "--shards", "0")), int(arg(args, "--shard", "-1"))
@@ -405,14 +414,14 @@ def main(argv):
         if not suites:
             print("pack-legs: --darling-classes FILE and/or --lite-classes FILE are required", file=sys.stderr)
             return 2
-        result = pack_legs(suites, shards)
+        result, leg_secs = pack_legs_timed(suites, shards)
         for s in suites:
             assignment, method, loads = result[s["name"]]
             problem = reconcile(listed[s["name"]], assignment)
             if problem:
                 print(f"pack-legs: the {s['name']} assignment lost or repeated a class ({problem})", file=sys.stderr)
                 return 1
-            print(f"# {s['name']} method={method} classes={len(set(listed[s['name']]))} shard_loads={','.join(format(x, '.0f') for x in loads)}")
+            print(f"# {s['name']} method={method} classes={len(set(listed[s['name']]))} shard_loads={','.join(format(x, '.0f') for x in loads)} leg_secs={','.join(format(x, '.0f') for x in leg_secs)}")
         for s in suites:
             for c in result[s["name"]][0][shard]:
                 print(f"{s['name']}\t{c}")
