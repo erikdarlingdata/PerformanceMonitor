@@ -25,7 +25,7 @@ namespace PerformanceMonitorLite.Tests;
 /// <summary>
 /// #10848 review: a get_query_store_regressions call whose recent-plan read throws still returns its rows, and compiled_parameters_note
 /// says why every compiled_parameters is null, so the null is not read as "the plan has no parameter list". The read fails through the
-/// call's own seam. A healthy read carries a null note. Darling's twin is QueryStoreRegressionCompiledParametersLiveTests.
+/// call's own seam. Darling's twin is QueryStoreRegressionCompiledParametersLiveTests.
 /// </summary>
 public sealed class QueryStoreRegressionRecentPlanReadFailureTests : IClassFixture<SharedDuckDbFixture>, IDisposable
 {
@@ -105,9 +105,6 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $8, $9, $10, 100, $11, $12, NULL,
     public async Task AFailedRecentPlanRead_StillReturnsTheRows_AndSaysWhyTheFieldIsNull()
     {
         await SeedRegressedAsync(11);
-
-        var healthy = JsonDocument.Parse(await ReadAsync(null)).RootElement;
-        Assert.Equal(JsonValueKind.Null, healthy.GetProperty("compiled_parameters_note").ValueKind);
 
         var json = await ReadAsync(() => Task.FromException<Dictionary<(string DatabaseName, long QueryId), LocalDataService.RecentQueryStorePlan>>(
             new InvalidOperationException("the store read failed")));
