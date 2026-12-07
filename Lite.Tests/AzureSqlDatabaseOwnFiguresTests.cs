@@ -576,6 +576,20 @@ public sealed class AzureSqlDatabaseOwnFiguresReadTests : IClassFixture<SharedDu
         Assert.False(hardware.Metadata.ContainsKey("vcore_count"));
     }
 
+    /* #10566: a Managed Instance with its vCores recorded keeps the cpu_count its ring buffer CPU percent is a share of, 64, never the 16
+       recorded vCores a COALESCE would take. */
+    [Fact]
+    public async Task Collector_OnAManagedInstanceWithItsVcoresRecorded_EmitsItsCpuCount_NotTheVcores()
+    {
+        using var seeder = new TestDataSeeder(_fixture.DuckDb);
+        await seeder.SeedServerPropertiesAsync(
+            cpuCount: 64, htRatio: 2, physicalMemMb: 65_536, socketCount: 2, coresPerSocket: 4, engineEdition: 8, vcoreCount: 16);
+
+        var facts = await new DuckDbFactCollector(_fixture.DuckDb).CollectFactsAsync(TestDataSeeder.CreateTestContext());
+
+        Assert.Equal(64, Assert.Single(facts, f => f.Key == "SERVER_HARDWARE").Value);
+    }
+
     // ── 1. plan Server Context metadata: the two DuckDB readers ──
 
     private async Task<DuckDBConnection> SeedConnectionAsync()
