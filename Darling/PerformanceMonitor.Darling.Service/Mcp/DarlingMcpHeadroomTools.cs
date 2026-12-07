@@ -361,6 +361,7 @@ public sealed class DarlingMcpHeadroomTools
 
     /// <summary>#10525: the storage section of <c>get_headroom_projection</c> over the files it lists, each file that reaches its limit with
     /// its problem key and its mark (#10531).</summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1859:Use concrete types when possible for improved performance", Justification = "An anonymous type the reply serializes as it is.")]
     private static object StorageNode(
         StorageHeadroomResult result, List<StorageFileProjection> shown, Func<string?, PerfCastProblemMark?> markOf, DateTime marksNow)
     {
