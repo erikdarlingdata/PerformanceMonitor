@@ -158,7 +158,8 @@ public sealed class ZzResetDiagLiveTests(PostgresKillLiveTests.ScramTlsCluster c
         }
         catch (Exception e)
         {
-            return "ERR:" + Chain(e);
+            var frames = string.Join("<", System.Text.RegularExpressions.Regex.Matches(e.ToString(), @"at Npgsql\.[\w\.]*?(\w+\.\w+)\(").Select(m => m.Groups[1].Value).Distinct().Take(4));
+            return "ERR:" + Chain(e) + "@" + frames;
         }
     }
 
@@ -216,50 +217,26 @@ public sealed class ZzResetDiagLiveTests(PostgresKillLiveTests.ScramTlsCluster c
         try
         {
             const int N = 60;
-            foreach (var (flavour, product) in new[] { ("check", false), ("check", true), ("checknogss", false), ("plain", false), ("tls", false) })
+            foreach (var (flavour, product) in new[] { ("check", false), ("plain", false), ("tls12", false) })
             {
                 var tally = new SortedDictionary<string, int>();
+                if (flavour == "tls12")
+                {
+                    await ExecAsync(cluster.SuperuserConnectionString, "ALTER SYSTEM SET ssl_max_protocol_version = 'TLSv1.2'", ct);
+                    await ExecAsync(cluster.SuperuserConnectionString, "SELECT pg_reload_conf()", ct);
+                    await Task.Delay(2000, ct);
+                }
+
                 var sw = Stopwatch.StartNew();
                 for (var i = 0; i < N; i++)
                 {
-                    var r = await OnceAsync(Check(cluster.Port, flavour), product, ct);
+                    var r = await OnceAsync(Check(cluster.Port, flavour == "tls12" ? "check" : flavour), product, ct);
                     tally[r] = tally.GetValueOrDefault(r) + 1;
                 }
 
                 Say($"LOADED {flavour} product={product} N={N} {sw.ElapsedMilliseconds / N}ms/open :: " + string.Join(" | ", tally.Select(kv => $"{kv.Value}x {kv.Key}")));
             }
 
-            using var relay = new Relay(cluster.Port);
-            foreach (var flavour in new[] { "check", "plain" })
-            {
-                var tally = new SortedDictionary<string, int>();
-                var shownBad = false;
-                var conns = new SortedDictionary<int, int>();
-                for (var i = 0; i < 30; i++)
-                {
-                    while (relay.Events.TryDequeue(out _))
-                    {
-                    }
-
-                    var before = relay.Connections;
-                    var r = await OnceAsync(Check(relay.Port, flavour), false, ct);
-                    await Task.Delay(300, ct);
-                    tally[r] = tally.GetValueOrDefault(r) + 1;
-                    var n = relay.Connections - before;
-                    conns[n] = conns.GetValueOrDefault(n) + 1;
-                    if (!shownBad && !r.StartsWith("PG", StringComparison.Ordinal))
-                    {
-                        shownBad = true;
-                        var ev = relay.Events.ToArray().OrderBy(e => e.Us).ToArray();
-                        var t0 = ev.Length > 0 ? ev[0].Us : 0;
-                        var line = $"RELAYBAD {flavour} -> {r} conns={n} :: " + string.Join("; ", ev.Select(e => $"c{e.Conn - before} +{e.Us - t0}us {e.What}"));
-                        for (var o = 0; o < line.Length; o += 200)
-                            Say("  " + line.Substring(o, Math.Min(200, line.Length - o)));
-                    }
-                }
-
-                Say($"RELAYLOADED {flavour} N=30 conns/open {string.Join(",", conns.Select(kv => $"{kv.Value}x{kv.Key}"))} :: " + string.Join(" | ", tally.Select(kv => $"{kv.Value}x {kv.Key}")));
-            }
         }
         finally
         {
