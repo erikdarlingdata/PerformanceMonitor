@@ -175,7 +175,110 @@ public sealed class RetentionCleanupAllowanceTests
 
             Assert.Single(told);
             Assert.Equal(System.Data.ConnectionState.Closed, holder.State);
-            Assert.True(await TryLockAsync(other, ct), "the lock stayed held after the failed release");
+            await LockFreedForAsync(other, ct);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>
+    /// The server ends the session after the client's Terminate, not before <c>CloseAsync</c> returns, so a probe right after the
+    /// release can still see the lock held. Polls every 50 ms for up to 5 s and fails with a message when the lock never frees.
+    /// </summary>
+    private static Task LockFreedForAsync(NpgsqlConnection other, CancellationToken ct)
+        => TestWait.UntilAsync(
+            async () => await TryLockAsync(other, ct),
+            "the copy lock to be free for another session after the failed release",
+            TimeSpan.FromSeconds(5), ct);
+
+    /// <summary>
+    /// The same failed release on a connection leased from an <see cref="NpgsqlDataSource"/>, which is how the service opens its
+    /// pass connection. <c>NpgsqlConnection.ClearPool</c> clears only the pools of connection strings, so clearing through it left
+    /// the session in the data source's pool still holding the copy lock, and every copy pass answered Busy until that session was
+    /// leased again or pruned. The release clears the owning data source, so the lock is free for another lease of it.
+    /// </summary>
+    [Fact]
+    public async Task AFailedCopyLockRelease_OnADataSourceConnection_ClearsTheDataSource_AndFreesTheLock()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live #10645 release test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        var bodySucceeded = false;
+        try
+        {
+            await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+            await using var holder = await dataSource.OpenConnectionAsync(ct);
+            await ExecAsync(holder, "BEGIN", ct);
+            Assert.True(await TryLockAsync(holder, ct), "the holder did not get the lock");
+            await Assert.ThrowsAsync<PostgresException>(() => ExecAsync(holder, "SELECT 1 / 0", ct));
+
+            await using var other = await dataSource.OpenConnectionAsync(ct);
+            Assert.False(await TryLockAsync(other, ct), "the lock was free before the release");
+
+            var told = new System.Collections.Generic.List<string>();
+            var failure = await RollupBackfill.ReleaseCopyLockAsync(holder, new RefreshDisclosure(told.Add), dataSource);
+
+            Assert.IsType<PostgresException>(failure);
+            var notice = Assert.Single(told);
+            Assert.Contains(nameof(PostgresException), notice, StringComparison.Ordinal);
+            Assert.Equal(System.Data.ConnectionState.Closed, holder.State);
+            await LockFreedForAsync(other, ct);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>
+    /// A refresh that completes and then cannot release the copy lock throws the release's own exception. The release closes the
+    /// session, so before this the caller's next statement (the coverage floor read of the repair and the slice, and so of the hole
+    /// repair, the partial-daily heal and the CLI backfill) failed with "Connection is not open" and hid the cause. The release fails
+    /// here because a function named <c>public.pg_advisory_unlock</c> shadows the catalog's for the session, so the lock the refresh
+    /// took stays held until the release closes the session. The range is empty, so the refresh itself runs nothing.
+    /// </summary>
+    [Fact]
+    public async Task ARefreshOutsideRetention_WhoseCopyLockReleaseFails_SurfacesTheReleasesException_NotAClosedConnection()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live #10645 release test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+            await using var connection = await dataSource.OpenConnectionAsync(ct);
+            var told = new System.Collections.Generic.List<string>();
+            var day = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+            var thrown = await Record.ExceptionAsync(() => RollupBackfill.RepairWithCopyLockHookAsync(
+                connection, TimescaleSupport.QueryStoreStatsCorrectedDailyView, day, day, new RefreshDisclosure(told.Add),
+                async hookCt =>
+                {
+                    await ExecAsync(connection, "CREATE FUNCTION public.pg_advisory_unlock(bigint) RETURNS boolean LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'the release failed'; END $$", hookCt);
+                    await ExecAsync(connection, "SET search_path = public, pg_catalog", hookCt);
+                },
+                ct, dataSource));
+
+            var release = Assert.IsType<PostgresException>(thrown);
+            Assert.Contains("the release failed", release.MessageText, StringComparison.Ordinal);
+            Assert.Single(told);
+            Assert.Equal(System.Data.ConnectionState.Closed, connection.State);
+
+            await using var other = await dataSource.OpenConnectionAsync(ct);
+            await LockFreedForAsync(other, ct);
 
             bodySucceeded = true;
         }

@@ -281,6 +281,36 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
         }
     }
 
+    /// <summary>
+    /// What <see cref="TryReadByAsync"/> says when the pass's last instant ended its read. Worded like the failed read's
+    /// reason, so each target's <c>state_note</c> reads the same way for both.
+    /// </summary>
+    public const string LeftOutForTimeReason =
+        "the forcing and automatic-plan-correction state read was left out for time (this call's last instant ended it); eligible reflects only the finding's own evidence";
+
+    /// <summary>
+    /// #10446: <see cref="TryReadAsync"/> for an on-demand pass's reply, which runs after the drill-downs and so ends at the
+    /// pass's last instant (<paramref name="passEnd"/>). The third element is true when that instant ended the read: the
+    /// states are then null and the reason is <see cref="LeftOutForTimeReason"/>, and the caller names the read in the
+    /// reply's <c>reads_left_out</c>. A read that failed for another reason keeps <see cref="TryReadAsync"/>'s answer.
+    /// </summary>
+    public static async Task<(IReadOnlyDictionary<ForcePlanTargetKey, ForcePlanTargetState>? States, string? UnavailableReason, bool LeftOutForTime)> TryReadByAsync(
+        NpgsqlDataSource postgres, int serverId, IEnumerable<AnalysisFinding> findings, int commandTimeoutSeconds,
+        CancellationToken passEnd, ILogger? logger = null)
+    {
+        try
+        {
+            var (states, reason) = await TryReadAsync(postgres, serverId, findings, commandTimeoutSeconds, logger: logger, cancellationToken: passEnd);
+            return states is null && passEnd.IsCancellationRequested
+                ? (null, LeftOutForTimeReason, true)
+                : (states, reason, false);
+        }
+        catch (OperationCanceledException) when (passEnd.IsCancellationRequested)
+        {
+            return (null, LeftOutForTimeReason, true);
+        }
+    }
+
     /// <summary>Runs the statement. Distinct targets only (a finding can carry one key twice across
     /// replicas, #1882).</summary>
     /// <param name="commandTimeoutSeconds">The deadline regime of the CALLER, not of this file, so it is

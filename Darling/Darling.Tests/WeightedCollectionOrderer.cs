@@ -33,7 +33,7 @@ namespace Darling.Tests;
 /// collection's kind, and a collection ranks by the sum of the seconds of the classes this process runs: with a <c>-class</c>
 /// or <c>--filter-class</c> value on the command line only the classes that filter matches count, and with none every class
 /// does. A class the table lacks weighs the mean of its kind (a name ending in <c>LiveTests</c>, or any other), the fill
-/// <c>darling-shard-pack.py</c> gives it, converted the same way. The table is read from the file named by
+/// <c>darling-shard-pack.py</c> gives it, converted the same way, and a collection that holds such a class starts before every collection of timed classes (#10748). The table is read from the file named by
 /// <see cref="WeightsVariable"/>. With the variable unset the order is the default one, so a local run does not change. A
 /// table that cannot be read leaves the default order too, and one line says why: the orderer must never throw, because
 /// xunit answers an orderer that throws by running no collection at all.</para>
@@ -100,17 +100,39 @@ public sealed class WeightedCollectionOrderer : ITestCollectionOrderer
             var classes = classesByCollection();
             var filters = ClassFilters(commandLine);
             var weight = new Dictionary<T, double>(collections.Count);
+            var untimed = new HashSet<T>();
             foreach (var c in collections)
             {
                 var name = displayName(c);
-                var weightSum = classes.TryGetValue(name, out var names)
-                    ? names.Where(n => filters.Count == 0 || filters.Any(f => MatchesClassFilter(f, n))).Sum(table.WeightOf)
-                    : table.WeightOf(string.Empty);
+                double weightSum;
+                if (classes.TryGetValue(name, out var names))
+                {
+                    var running = names.Where(n => filters.Count == 0 || filters.Any(f => MatchesClassFilter(f, n))).ToList();
+                    weightSum = running.Sum(table.WeightOf);
+                    if (running.Any(n => !table.HasWeight(n)))
+                    {
+                        untimed.Add(c);
+                    }
+                }
+                else
+                {
+                    // No class was found for the name, so the collection weighs the fill and is untimed too.
+                    weightSum = table.WeightOf(string.Empty);
+                    untimed.Add(c);
+                }
+
                 weight[c] = weightSum / WeightPerSecond(name, isSerial?.Invoke(name) ?? false);
             }
 
-            // The default order first, so equal weights keep the order they have today. OrderByDescending is stable.
-            var ordered = DefaultOrder(collections).OrderByDescending(c => weight[c]).ToList();
+            // #10748: a collection that holds a class the table lacks starts before every collection of timed classes. Its
+            // fill weight is only a guess, so a long new class that ranked in the middle started late and ran alone at the
+            // end of the process, and a short one costs nothing up front. The fill still counts in the weight above. Within each
+            // group the order is by weight, longest first, over the default order so equal weights keep the order they have
+            // today. OrderBy and OrderByDescending are stable.
+            var ordered = DefaultOrder(collections)
+                .OrderBy(c => untimed.Contains(c) ? 0 : 1)
+                .ThenByDescending(c => weight[c])
+                .ToList();
             log("test collection orderer (#10674): " + ordered.Count + " collections, longest first, from " + weightsPath);
             return ordered;
         }
@@ -311,6 +333,9 @@ public sealed class WeightedCollectionOrderer : ITestCollectionOrderer
         {
             return _weights.TryGetValue(className, out var w) ? w : IsLive(className) ? _liveFill : _otherFill;
         }
+
+        /// <summary>Whether the table holds a weight for this class (#10748). A class it lacks weighs a fill, which is a guess, not a timing.</summary>
+        internal bool HasWeight(string className) => _weights.ContainsKey(className);
 
         // The kind of a class from its name alone, as lite-shard-pack.py's class_kind: the simple name ends in LiveTests.
         static bool IsLive(string name)

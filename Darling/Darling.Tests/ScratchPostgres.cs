@@ -66,6 +66,10 @@ internal sealed class ScratchPostgres : IAsyncDisposable
     /// </summary>
     public bool TimescaleEnabled { get; private set; }
 
+    /// <summary>True for a clone of the store template whose scheduler was never started (#10745): no job worker can run in it, so
+    /// the drop skips <see cref="QuiesceTimescaleJobsAsync"/>.</summary>
+    private bool _noScheduler;
+
     private ScratchPostgres(string adminConnectionString, string databaseName, string connectionString, string unpinnedConnectionString)
     {
         UnpinnedConnectionString = unpinnedConnectionString;
@@ -119,12 +123,17 @@ internal sealed class ScratchPostgres : IAsyncDisposable
     /// this process migrated once (see <see cref="GetTemplateAsync"/>), so the test's own <c>MigrateAsync</c> is a no-op:
     /// the same schema, journal and jobs at about half the cost. Pass this when the test applies part of the ladder,
     /// stages a store shape before migrating, asserts what <c>MigrateAsync</c> applied or never migrates at all.</param>
+    /// <param name="scheduler">Start TimescaleDB's scheduler in a clone of the template (#10745). Off by default: a clone's scheduler
+    /// ran the store's policy jobs against the test's own seeded rows (the interference <c>stop_background_workers()</c> exists
+    /// to end), and starting it and quiescing it at the drop cost about 240 ms of a store's measured 1.9 s. Pass this when the test needs
+    /// a job to run on its own: a job the scheduler must launch, a worker it must see, a run the scheduler must write to
+    /// <c>job_stats</c>. A store made with <paramref name="emptyStore"/> always has a scheduler, because its <c>CREATE EXTENSION</c> starts one.</param>
     /// <param name="cCollation">Create the database with <c>LC_COLLATE</c> and <c>LC_CTYPE</c> <c>C</c>, the collation a managed store is
     /// initialised with (<c>--locale=C</c>), so a test of text order sees byte order wherever the cluster's own default is a
     /// locale (#7550). The database is unmigrated, as with <paramref name="emptyStore"/>.</param>
     public static async Task<ScratchPostgres> CreateAsync(
         string baseConnectionString, CancellationToken cancellationToken, bool plainPostgres = false, bool emptyStore = false,
-        bool cCollation = false)
+        bool cCollation = false, bool scheduler = false)
     {
         HookExitDrain();
         await SweepOncePerClusterAsync(baseConnectionString, cancellationToken);
@@ -151,7 +160,8 @@ internal sealed class ScratchPostgres : IAsyncDisposable
         }
 
         clone.TimescaleEnabled = template.TimescaleEnabled;
-        if (template.TimescaleEnabled)
+        clone._noScheduler = template.TimescaleEnabled && !scheduler;
+        if (template.TimescaleEnabled && scheduler)
         {
             try
             {
@@ -220,7 +230,10 @@ internal sealed class ScratchPostgres : IAsyncDisposable
         {
             await using var admin = await LeaseAdminAsync(UnpooledAdminConnectionString(baseConnectionString), cancellationToken);
             await using var create = new NpgsqlCommand(
-                template is not null ? $"CREATE DATABASE \"{databaseName}\" TEMPLATE \"{template}\""
+                /* STRATEGY = FILE_COPY (#10745): PostgreSQL 15 and later default to WAL_LOG, which writes every page of the template
+                   to WAL. On the CI configuration (fsync off) a file copy plus its two checkpoints measured 25 to 30% faster per
+                   clone, and the drop that follows is cheaper too, because the checkpoint already flushed the clone's pages. */
+                template is not null ? $"CREATE DATABASE \"{databaseName}\" TEMPLATE \"{template}\" STRATEGY = FILE_COPY"
                 : cCollation ? $"CREATE DATABASE \"{databaseName}\" TEMPLATE template0 ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C'"
                 : plainPostgres ? $"CREATE DATABASE \"{databaseName}\" TEMPLATE template0"
                 : $"CREATE DATABASE \"{databaseName}\"",
@@ -641,7 +654,7 @@ internal sealed class ScratchPostgres : IAsyncDisposable
         {
             try
             {
-                await DropAsync(_adminConnectionString, DatabaseName);
+                await DropAsync(_adminConnectionString, DatabaseName, quiesce: !_noScheduler);
                 return;
             }
             catch (Exception ex) when (attempt < DropAttempts)
@@ -809,9 +822,13 @@ internal sealed class ScratchPostgres : IAsyncDisposable
         return (long)(await count.ExecuteScalarAsync(cancellationToken))!;
     }
 
-    private static async Task DropAsync(string adminConnectionString, string databaseName)
+    private static async Task DropAsync(string adminConnectionString, string databaseName, bool quiesce = true)
     {
-        await QuiesceTimescaleJobsAsync(adminConnectionString, databaseName);
+        if (quiesce)
+        {
+            await QuiesceTimescaleJobsAsync(adminConnectionString, databaseName);
+        }
+
         await using var admin = await LeaseAdminAsync(UnpooledAdminConnectionString(adminConnectionString), CancellationToken.None);
         await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{databaseName}\" WITH (FORCE)", admin.Connection);
         await drop.ExecuteNonQueryAsync();
