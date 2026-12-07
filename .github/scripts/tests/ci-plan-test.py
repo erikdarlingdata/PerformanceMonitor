@@ -207,8 +207,11 @@ check("big suite: capped legs", (r["legs"], r["legs_json"]), ("16", json.dumps(l
 full = {"classes": {"darling": classes([f"F{i}" for i in range(131)]), "lite": l_cls},
         "darling_weights": {f"F{i}": 60 for i in range(131)}, "lite_weights": {"L1": 0, "L2": 0, "L3": 0}}
 check("full all-areas PR run: 16 legs", run(["unknown/odd.txt"], cat=full)["legs"], "16")
-check("same change as a dev push: 12 legs", run(["unknown/odd.txt"], event="push", cat=full)["legs"], "12")
-check("a dev push's legs_json", run(["README.md"], event="push", cat=full)["legs_json"], json.dumps(list(range(1, 13)), separators=(",", ":")))
+# #10785: the same all-areas change plans no legs as a dev push, and 12 as the hourly dispatch (a dispatch has no file list).
+check("same change as a dev push: no legs (#10785)", run(["unknown/odd.txt"], event="push", cat=full)["legs"], "0")
+check("a dev push's legs_json is empty (#10785)", run(["README.md"], event="push", cat=full)["legs_json"], "[]")
+check("the hourly dispatch still plans 12 legs", run([], event="workflow_dispatch", cat=full)["legs"], "12")
+check("the hourly dispatch's legs_json", run([], event="workflow_dispatch", cat=full)["legs_json"], json.dumps(list(range(1, 13)), separators=(",", ":")))
 
 # an unknown class weighs the mean; a missing Lite table falls back to the stand-in constants
 mean_cat = {"classes": {"darling": classes(["D1", "D2", "New"]), "lite": {}},
@@ -916,24 +919,34 @@ with tempfile.TemporaryDirectory() as groot:
     check("compiled: a same-named const of another type derives nothing, so the classes that read that type's `All` do not run (#10608)",
           _kgot["named"], {"lite": {"KindsTests", "ListedTests", "JoinedTests"}})
 
-# A dev push and a base other than dev run everything, docs-only and test-only are as before (a draft is planned as a ready pull request, #10387).
-# #7819, rule 10: a dev push with the map picks its classes as a ready pull request does; without the map, or as the hourly
-# workflow_dispatch run, it runs every area. full_suite says which runs set the `CI full suite` status.
+# A dev push plans its areas and no legs (#10785), a base other than dev runs everything, docs-only and test-only are as before (a draft is planned as a ready pull request, #10387).
+# #7819, rule 10: a dev push with the map picks its areas as a ready pull request does, and plans no test legs whatever it picks
+# (#10785); without the map it plans every area. The hourly workflow_dispatch run plans every area and its legs. full_suite says
+# which runs set the `CI full suite` status.
 r = ready_run([SERVICE], event="push")
-check("map: a dev push with the map picks its classes", (r.get("areas"), r.get("darling_classes"), r.get("lite_scope")), ("classes", "D1,D2", "none"))
-check("map: a dev push with the map: the pull request leg count, not the push floor", (r.get("legs"), r.get("full_suite")), ("1", "false"))
-check("map: a dev push's why line names the push", "a dev push runs the classes the nightly test map selects" in r.get("why", ""), True)
+# #10785: it still builds and picks its areas, but plans no legs, no class list and no `CI full suite`.
+check("map: a dev push with the map still picks its areas, and builds", (r.get("areas"), r.get("lite_scope"), r.get("build")), ("classes", "none", "true"))
+check("map: a dev push with the map plans no legs and no class list (#10785)",
+      (r.get("legs"), r.get("legs_json"), r.get("darling_classes"), r.get("lite_classes"), r.get("test_minutes"), r.get("full_suite")),
+      ("0", "[]", "", "", "0", "false"))
+_push_lists = os.path.join(tmp, "push-lists")
+check("map: a dev push's class_lists is false, and it writes no list file (#10785)",
+      (cp.write_class_lists(_push_lists, r)[0], os.path.exists(_push_lists)), ("class_lists=false", False))
+check("map: the pull request of the same file still plans its leg and its classes", (ready_run([SERVICE]).get("legs"), ready_run([SERVICE]).get("darling_classes")), ("1", "D1,D2"))
+check("map: a dev push's why line names the push", "a dev push picks the classes the nightly test map selects" in r.get("why", ""), True)
+check("map: a dev push's why line says no legs run (#10785)", "plans no test legs" in r.get("why", ""), True)
 r = ready_run([SERVICE], event="push", selection={"map": None, "error": "no nightly run has a test-map artifact", "now": NOW})
-check("map: a dev push without a readable map runs its areas in full, as rule 5 says", (r.get("areas"), r.get("darling_scope"), r.get("legs"), r.get("full_suite")), ("darling", "full", "6", "false"))
+check("map: a dev push without a readable map plans its areas in full, as rule 5 says, and no legs (#10785)", (r.get("areas"), r.get("darling_scope"), r.get("legs"), r.get("full_suite")), ("darling", "full", "0", "false"))
 check("map: a dev push without a readable map: the why line", "A dev push picks its classes from the nightly test map, but no nightly run has a test-map artifact" in r.get("why", ""), True)
 r = ready_run(["unknown/odd.txt"], event="push", selection={"map": None, "error": "no nightly run has a test-map artifact", "now": NOW}, cat=full)
-check("map: a dev push of a path the workflow marked unknown, without a map, is the full suite", (r.get("areas"), r.get("legs"), r.get("full_suite")), ("all", "12", "true"))
+check("map: a dev push of a path the workflow marked unknown, without a map, plans every area but no legs and no full suite (#10785)", (r.get("areas"), r.get("legs"), r.get("full_suite")), ("all", "0", "false"))
 r = ready_run([SERVICE, "global.json"], event="push")
-check("map: a dev push of a keep-full file is FULL", (r.get("areas"), r.get("full_suite")), ("all", "true"))
+check("map: a dev push of a keep-full file plans every area but is not the full suite (#10785)", (r.get("areas"), r.get("legs"), r.get("full_suite")), ("all", "0", "false"))
 check("map: a dev push of documentation only builds nothing", (ready_run(["README.md"], event="push").get("areas"), ready_run(["README.md"], event="push").get("build")), ("docs-only", "false"))
 check("map: a dev push of a path the workflow marked unknown is FULL", ready_run(["unknown/push-was-forced"], event="push").get("areas"), "all")
 check("map: a dev push with an empty file list is FULL", ready_run([], event="push").get("areas"), "all")
-check("map: a dev push without the map input is FULL", (run([SERVICE], event="push").get("areas"), run([SERVICE], event="push").get("full_suite")), ("all", "true"))
+check("map: a dev push without the map input plans every area, no legs and no full suite (#10785)",
+      (run([SERVICE], event="push").get("areas"), run([SERVICE], event="push").get("legs"), run([SERVICE], event="push").get("full_suite")), ("all", "0", "false"))
 r = run([SERVICE], event="workflow_dispatch", cat=full)
 check("map: the hourly dispatch runs every area", (r.get("outcome"), r.get("areas"), r.get("legs"), r.get("full_suite")), ("run", "all", "12", "true"))
 check("map: a dispatch given the map still runs every area", ready_run([SERVICE], event="workflow_dispatch").get("areas"), "all")
@@ -1579,10 +1592,12 @@ check("misses: a Lite file leaves the exporter job and the harness restore off",
 check("misses: a change to build.yml keeps the exporter job on (a root file)",
       getattr(cs, "exporter_run", lambda *a: None)("pull_request", "dev", "classes", [BUILD_YML]), True)
 
-# A dev push with a workflow or a plan script runs every class and marks `CI full suite`, as before the narrowing.
+# #10785: a dev push with a workflow or a plan script still plans every area (and the script tests), but plans no leg and sets no `CI full
+# suite`, so the next hourly run is the first full suite on that tip.
 for f in (PR_YML, BUILD_YML, ".github/scripts/ci-plan.py"):
     r = ci_only_plan([f], event="push")
-    check(f"misses: a dev push of {f} runs the full suite", (r["areas"], r["full_suite"]), ("all", "true"))
+    check(f"misses: a dev push of {f} plans no legs and no full suite", (r["areas"], r["legs"], r["legs_json"], r["full_suite"], r["script_tests"]), ("all", "0", "[]", "false", "true"))
+    check(f"misses: a dev push of {f} plans no self-test leg", (r["self_test_darling"], r["self_test_lite"]), ("", ""))
 r = ci_only_plan([".github/scripts/ci-map-helper.py"], event="push")
 check("misses: a dev push of a script that decides no selection still takes the scripts rule", (r["areas"], r["full_suite"]), ("classes", "false"))
 r = ci_only_plan([PR_YML])
