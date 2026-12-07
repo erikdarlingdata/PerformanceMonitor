@@ -67,7 +67,7 @@ ORDER BY hour_utc";
     /// </summary>
     private const string CeilingsRawCpuMs = @"sum(s.delta_worker_time * CASE
             WHEN s.sample_interval_seconds > 0 AND s.collection_time - make_interval(secs => s.sample_interval_seconds) < $2
-            THEN extract(epoch FROM s.collection_time - $2) / s.sample_interval_seconds
+            THEN extract(epoch FROM s.collection_time - $2) / NULLIF(s.sample_interval_seconds, 0)
             ELSE 1
         END)::double precision / 1000.0";
 
