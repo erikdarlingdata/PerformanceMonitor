@@ -632,7 +632,8 @@ AND   ca.user_view_name = '{view}'";
                 fromUtc = sourceFloor;
                 if (fromUtc >= toUtc)
                 {
-                    return;
+                    /* #10692: reported as skipped, so a caller does not read the range as refreshed. */
+                    return sourceFloor;
                 }
             }
 
