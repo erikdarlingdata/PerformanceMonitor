@@ -85,14 +85,11 @@ VALUES ($1, $2, $3, $4, $5, 5, $6, $7, 't', $8, $9, $10, 0, 0)",
             new Dictionary<string, DateTime>(StringComparer.Ordinal), new Dictionary<string, DateTime>(StringComparer.Ordinal),
             RollupAvailability.None, new Dictionary<string, DateTime>(StringComparer.Ordinal)));
 
+    /// <summary>Coverage for the procedure rollups alone: the statement CPU read finds no query stats rollup in it and reads raw, so the
+    /// store needs only the procedure io hourly the test builds.</summary>
     private static Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> Measured(DateTime floor, DateTime ceiling)
     {
-        string[] views =
-        [
-            TimescaleSupport.QueryStatsIntervalHourlyView, TimescaleSupport.QueryStatsIoHourlyView,
-            TimescaleSupport.ProcedureStatsIntervalHourlyView, TimescaleSupport.ProcedureStatsIoHourlyView,
-            TimescaleSupport.QueryStatsDbIntervalHourlyView,
-        ];
+        string[] views = [TimescaleSupport.ProcedureStatsIntervalHourlyView, TimescaleSupport.ProcedureStatsIoHourlyView];
         var coverage = new RollupCoverage(
             views.ToDictionary(v => v, _ => DarlingMcpTestData.Naive(floor), StringComparer.Ordinal),
             new Dictionary<string, DateTime>(StringComparer.Ordinal),
