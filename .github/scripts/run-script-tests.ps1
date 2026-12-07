@@ -43,9 +43,9 @@ if (Test-Path -LiteralPath $WeightsFile) {
         foreach ($entry in $table.tests.PSObject.Properties) { $weights[$entry.Name] = [double] $entry.Value }
     }
 }
-# A missing file or one with no tests key weighs every test the same, so the cut is still a cut but no longer balanced (#10908).
+# A missing file, or one with no tests key or an empty one, weighs every test the same, so the cut is still a cut but no longer balanced (#10908).
 if ($weights.Count -eq 0) {
-    Write-Host "::warning title=Script tests::the weights file $WeightsFile is missing or has no tests key: every test weighs $unknownWeight s, so the shards are cut by count"
+    Write-Host "::warning title=Script tests::the weights file $WeightsFile is missing or lists no test weights: every test weighs $unknownWeight s, so the shards are cut by count"
 }
 
 # Place the heaviest first on the shard with the least total so far. Name, then list position, break weight ties, so the cut
