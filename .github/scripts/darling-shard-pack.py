@@ -30,6 +30,8 @@ A weight is the wall-clock cost of a class in one shard, in seconds, not its raw
     so a second there costs CHAIN_WEIGHT of a wall second;
   - a class in a collection declared `DisableParallelization = true` runs alone, so a second costs a whole one;
   - any other class overlaps about PARALLEL_CONCURRENCY deep (the assembly runs 4 collection threads).
+`refresh` also writes a `collections` block (#10699): the classes in a named collection that is not DisableParallelization, which
+pack-legs reads to floor a leg's main process at the run seconds of its longest collection.
 The hash cut left the chain at 95 to 375 s per shard, which is what made one shard 4 to 6 minutes slower than the mean.
 
 `refresh` rebuilds the table from the per-test timings the Darling PG shards upload on every run
@@ -71,7 +73,7 @@ MIN_WEIGHT = 0.001
 CHAIN_COLLECTION = "live-postgres"
 CHAIN_WEIGHT = 0.8
 PARALLEL_CONCURRENCY = 4.0
-# #10623: the Darling main process's wall over its summed weights (the weights already divide by PARALLEL_CONCURRENCY).
+# #10623: the Darling main process's wall over its summed weights (#10699: or its longest collection's run seconds, if more) (the weights already divide by PARALLEL_CONCURRENCY).
 MAIN_SCALE = 0.85
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.normpath(os.path.join(HERE, "..", ".."))
@@ -96,6 +98,18 @@ def load_table(path):
         if isinstance(w, (int, float)) and not isinstance(w, bool) and math.isfinite(w) and w >= 0:
             out[name] = float(w)
     return out
+
+
+def load_collections(path):
+    """{class: collection name} from the `collections` block of the committed table (#10699), or {} when it is missing or malformed.
+    The block names the classes that sit in a named collection that is not DisableParallelization: the chain and the other collections
+    that run their classes one after another inside the Darling main process. A class it lacks runs as a collection of its own."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            raw = json.load(f).get("collections", {})
+    except (OSError, ValueError, AttributeError):
+        return {}
+    return {c: n for c, n in raw.items() if isinstance(c, str) and isinstance(n, str) and n} if isinstance(raw, dict) else {}
 
 
 def pack(classes, shards, table):
@@ -140,8 +154,13 @@ def pack_legs_timed(suites, shards):
 
     run-ci-leg.ps1 runs a leg's slice as processes (#10541): the Darling classes in no sorted collection (`main`), the Darling
     P collections (`P`) and the Lite slice run at once, then the M classes of both run alone. A leg takes about
-        max(MAIN_SCALE * darling_main, darling_P, lite) + M
-    where every term is a sum of table weights (wall seconds). The weight tables already divide a parallel class by
+        max(darling_main, darling_P, lite) + M
+    where P and Lite are sums of table weights (wall seconds) and darling_main is max(MAIN_SCALE * the summed weights, the run seconds
+    of its longest collection) (#10699): a process cannot end before its longest collection does, and a collection runs its classes
+    one after another. The run seconds come back out of the weights by kind: a class in no named collection is a collection of its
+    own (weight * PARALLEL_CONCURRENCY), a class of the chain collection weighs CHAIN_WEIGHT of its seconds (the chain's classes sum
+    to their weights / CHAIN_WEIGHT), and another named collection sums the run seconds of its classes. A suite's `collections` maps
+    a class to its named collection (load_collections reads it from the weights file). The leg seconds returned use the same model. The weight tables already divide a parallel class by
     PARALLEL_CONCURRENCY, so MAIN_SCALE is what the table leaves: the measured main process wall over its summed weights
     (median 0.86 over 36 legs of three dev runs). One sum counted the P classes as if they ran in series with the rest, and
     the legs that held the most P ran shortest.
@@ -166,20 +185,36 @@ def pack_legs_timed(suites, shards):
             continue
         out[s["name"]] = ([[] for _ in range(shards)], "duration", [0.0] * shards)
         scale = MAIN_SCALE if not s.get("merge_p") else 1.0
+        colls = s.get("collections") or {}
         for c in unique:
             part = s["parts"].get(c, "main")
             lane = "m" if part == "M" else ("proc" if s.get("merge_p") else ("p" if part == "P" else "main"))
-            items.append((s["name"], c, lane, weight[c], weight[c] * (scale if lane in ("main", "proc") else 1.0)))
+            run = None  # (collection key, the seconds the class runs inside it), the floor of the main process (#10699)
+            if lane == "main":
+                coll = colls.get(c)
+                run = (coll, weight[c] / CHAIN_WEIGHT) if coll == CHAIN_COLLECTION else (coll or c, weight[c] * PARALLEL_CONCURRENCY)
+            items.append((s["name"], c, lane, weight[c], weight[c] * (scale if lane in ("main", "proc") else 1.0), run))
     # Longest first by the seconds the class adds to its leg, as `pack` orders them, but the M classes last: each adds its whole
     # weight to its leg, so they are the pieces that level the legs the concurrent classes left uneven (replay of three dev runs
     # in #10623: the slowest leg 738 s against 760 s with one order).
     items.sort(key=lambda it: (it[2] == "m", -it[4], it[0], it[1]))
 
-    def leg_time(st):
-        conc = max([v for (lane, v) in st.items() if lane[1] != "m"] or [0.0])
-        return conc + sum(v for lane, v in st.items() if lane[1] == "m")
+    # #10699: the Darling main process cannot end before its longest collection does, however light the sum of its weights is: a
+    # collection runs its classes one after another (the chain, or any named collection), and a class in none runs alone as a
+    # collection of its own. `floors` is that run time per suite, `coll_secs` the run time so far of each collection on a leg.
+    floors = [dict() for _ in range(shards)]
+    coll_secs = [dict() for _ in range(shards)]
 
-    for name, c, lane, w, eff in items:
+    def leg_time(st, fl):
+        conc, solo = 0.0, 0.0
+        for (n, lane), v in st.items():
+            if lane == "m":
+                solo += v
+            else:
+                conc = max(conc, max(v, fl.get(n, 0.0)) if lane == "main" else v)
+        return conc + solo
+
+    for name, c, lane, w, eff, run in items:
         key = (name, lane)
         best = None
         # #10636: a concurrent class goes where it keeps the slowest leg of all where it is, then where its own lane is lightest,
@@ -188,20 +223,28 @@ def pack_legs_timed(suites, shards):
         # main class and no Lite class ran 52 s of concurrent phase against 232 s on a leg of 194 main classes, CI run 47718357489),
         # and the model is least sure of exactly those legs. An M class adds its whole weight to its leg, so it keeps the leg whose
         # own time grows least.
-        cur_max = max(leg_time(st) for st in state)
+        cur_max = max(leg_time(state[j], floors[j]) for j in range(shards))
         for i in range(shards):
-            st = state[i]
+            st, fl = state[i], floors[i]
             grown = dict(st)
             grown[key] = grown.get(key, 0.0) + eff
-            now = leg_time(grown)
-            cand = (now, leg_time(st), grown[key], i) if lane == "m" else (max(cur_max, now), grown[key], now, i)
+            grown_fl, run_now = fl, 0.0
+            if run is not None:
+                run_now = coll_secs[i].get((name, run[0]), 0.0) + run[1]
+                grown_fl = dict(fl, **{name: max(fl.get(name, 0.0), run_now)})
+            now = leg_time(grown, grown_fl)
+            own = max(grown[key], grown_fl.get(name, 0.0)) if lane == "main" else grown[key]
+            cand = (now, leg_time(st, fl), own, grown[key], i) if lane == "m" else (max(cur_max, now), own, now, grown[key], i)
             if best is None or cand < best[0]:
-                best = (cand, i)
+                best = (cand, i, run_now)
         i = best[1]
         state[i][key] = state[i].get(key, 0.0) + eff
+        if run is not None:
+            coll_secs[i][(name, run[0])] = best[2]
+            floors[i][name] = max(floors[i].get(name, 0.0), best[2])
         out[name][0][i].append(c)
         out[name][2][i] += w
-    return {n: ([sorted(sh) for sh in a], m, l) for n, (a, m, l) in out.items()}, [leg_time(st) for st in state]
+    return {n: ([sorted(sh) for sh in a], m, l) for n, (a, m, l) in out.items()}, [leg_time(state[j], floors[j]) for j in range(shards)]
 
 
 def reconcile(classes, assignment):
@@ -243,8 +286,9 @@ def _serial_names(tests_dir):
     return names
 
 
-def class_weights(timing_dirs, serial):
-    """{class: mean weight over the runs} from every *.xml under each dir; one dir is one run."""
+def class_weights(timing_dirs, serial, named=None):
+    """{class: mean weight over the runs} from every *.xml under each dir; one dir is one run. A dict given as `named` is filled with
+    {class: collection name} for each class that sits in a named collection that is not DisableParallelization (#10699)."""
     per_run = []
     for d in timing_dirs:
         secs = collections.defaultdict(float)
@@ -268,6 +312,8 @@ def class_weights(timing_dirs, serial):
                     if not math.isfinite(s) or s < 0:
                         continue
                     secs[cls] += s
+                    if named is not None and name and name not in serial and not name.startswith("Test collection for "):
+                        named[cls] = name
                     kind[cls] = CHAIN_WEIGHT if name == CHAIN_COLLECTION else (1.0 if name in serial else 1.0 / PARALLEL_CONCURRENCY)
         if secs:
             per_run.append({c: s * kind[c] for c, s in secs.items()})
@@ -441,7 +487,11 @@ def main(argv):
             if declared is None:
                 declared = _lite_pack().declared_class_names()
             table = without_missing_classes(load_table(weights_file), source=os.path.basename(weights_file), declared=declared)
-            suites.append({"name": name, "classes": classes, "table": table, "parts": parts, "merge_p": merge_p})
+            suite = {"name": name, "classes": classes, "table": table, "parts": parts, "merge_p": merge_p}
+            if name == "darling":
+                # #10699: the collection of each class the main process runs, from the weights file (refresh writes it).
+                suite["collections"] = load_collections(weights_file)
+            suites.append(suite)
             listed[name] = classes
         if not suites:
             print("pack-legs: --darling-classes FILE and/or --lite-classes FILE are required", file=sys.stderr)
@@ -485,11 +535,12 @@ def main(argv):
         if not dirs or not out_path:
             print("refresh: --timings DIR [DIR ...] --out FILE are required", file=sys.stderr)
             return 2
-        weights, runs = class_weights(dirs, _serial_names(arg(args, "--tests-dir", DEFAULT_TESTS_DIR)))
+        named = {}
+        weights, runs = class_weights(dirs, _serial_names(arg(args, "--tests-dir", DEFAULT_TESTS_DIR)), named)
         if not weights:
             print("refresh: no usable timings under the given directories", file=sys.stderr)
             return 1
-        write_table(out_path, weights, runs)
+        write_table(out_path, weights, runs, named)
         print(f"wrote {len(weights)} classes from {runs} run(s) to {out_path}")
         return 0
     print(__doc__)
