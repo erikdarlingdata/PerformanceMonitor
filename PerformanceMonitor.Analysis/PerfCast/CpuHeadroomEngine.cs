@@ -492,6 +492,10 @@ public static class CpuHeadroomEngine
         // A lookahead under a week has no weekly peak: its peak is over the days asked.
         string peakName = lookaheadDays >= 7 ? "projected weekly CPU peak" : string.Create(CultureInfo.InvariantCulture, $"projected CPU peak within {lookaheadWords}");
         string atApplied = multiplier == 1.0 ? "at today's queries" : string.Create(CultureInfo.InvariantCulture, $"at {multiplier:0.0#}x queries");
+        // The multiplier whose drop is not known, in full when 2 places show 1.0 (0.999x), so it never reads as today's queries.
+        string dropAt = multiplier.ToString("0.0#", CultureInfo.InvariantCulture) == "1.0"
+            ? string.Create(CultureInfo.InvariantCulture, $"at {multiplier:R}x queries")
+            : atApplied;
         double? reachedAt = null;
         DateTime? reachedAtUtc = null;
         // A reach with growth, its date and a quiet past today's queries need both fits to hold, the mean's and the 95th
@@ -506,7 +510,7 @@ public static class CpuHeadroomEngine
             headroomSentence = multiplier == 1.0
                 ? string.Create(CultureInfo.InvariantCulture, $"The {peakName} ({peakAtMultiplier:0.#}%) already reaches the {limitPercent:0.#}% limit at today's queries{first}.")
                 : dropNotKnown
-                    ? string.Create(CultureInfo.InvariantCulture, $"The {peakName} ({peakToday:0.#}%) already reaches the {limitPercent:0.#}% limit at today's queries{first}. Its drop {atApplied} is not known, because the hourly 95th percentile's own fit against batch requests misses the busiest 20%, so today's peak is shown.")
+                    ? string.Create(CultureInfo.InvariantCulture, $"The {peakName} ({peakToday:0.#}%) already reaches the {limitPercent:0.#}% limit at today's queries{first}. Its drop {dropAt} is not known, because the hourly 95th percentile's own fit against batch requests misses the busiest 20%, so today's peak is shown.")
                     : string.Create(CultureInfo.InvariantCulture, $"The {peakName} is {peakAtMultiplier:0.#}% {atApplied}. It already reaches the {limitPercent:0.#}% limit at today's queries{first}.");
         }
         else if (growthHolds)
@@ -551,7 +555,7 @@ public static class CpuHeadroomEngine
             headroomSentence = multiplier == 1.0
                 ? string.Create(CultureInfo.InvariantCulture, $"The {peakName} is {peakToday:0.#}%, under the {limitPercent:0.#}% limit at today's queries. No reach with growth is given, because the hourly 95th percentile's own fit against batch requests misses the busiest 20%.")
                 : dropNotKnown
-                    ? string.Create(CultureInfo.InvariantCulture, $"The {peakName} is {peakToday:0.#}%, under the {limitPercent:0.#}% limit at today's queries. Its drop {atApplied} is not known, so today's peak is shown, and no reach with growth is given, because the hourly 95th percentile's own fit against batch requests misses the busiest 20%.")
+                    ? string.Create(CultureInfo.InvariantCulture, $"The {peakName} is {peakToday:0.#}%, under the {limitPercent:0.#}% limit at today's queries. Its drop {dropAt} is not known, so today's peak is shown, and no reach with growth is given, because the hourly 95th percentile's own fit against batch requests misses the busiest 20%.")
                     : string.Create(CultureInfo.InvariantCulture, $"The {peakName} is {peakToday:0.#}%, under the {limitPercent:0.#}% limit at today's queries, and {peakAtMultiplier:0.#}% {atApplied} on the larger of the two slopes. No reach with growth or date is given, because the hourly 95th percentile's own fit against batch requests misses the busiest 20%.");
         }
         else

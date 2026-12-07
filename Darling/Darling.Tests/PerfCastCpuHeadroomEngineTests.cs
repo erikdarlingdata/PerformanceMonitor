@@ -934,6 +934,9 @@ public sealed class PerfCastCpuHeadroomEngineTests
             StringComparison.Ordinal);
         // The SQL Server limits judge the cores the CPU slice needs on the same unmoved peak.
         Assert.Equal(today.ProjectedWeeklyPeak * 4 / 100d, PerformanceMonitor.Darling.Storage.SqlLimitsJudge.CoresNeeded(half));
+        // A multiplier that 2 places show as 1.0 is named in full, so the sentence never reads as today's queries.
+        var nearOne = Project(cpu, load: LoadHours(), multiplier: 0.999);
+        Assert.Contains("Its drop at 0.999x queries is not known", nearOne.Summary.Headroom.Sentence, StringComparison.Ordinal);
 
         // A peak already over the limit today: at 0.5x the shown peak is still today's and the sentence says the drop is not known.
         var overCpu = WeakNinetyFifthPercentileFitHours(p95Base: 20.0);
