@@ -4971,6 +4971,11 @@ public sealed class DarlingManagedPostgresTests
 
             child = Process.GetProcessById(int.Parse(File.ReadAllText(pidFile).Trim(), CultureInfo.InvariantCulture));
 
+            /* GetProcessById keeps only the id. Holding a handle from here on means the exit wait and the cleanup
+               below look at this child, never at another process that is given the same id once the child is gone
+               and the runner has let go of its own handle (#10880). */
+            _ = child.SafeHandle;
+
             cts.Cancel();
 
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
@@ -5004,6 +5009,54 @@ public sealed class DarlingManagedPostgresTests
                 /* A leftover temp tree is not a test failure. */
             }
         }
+    }
+
+    /// <summary>
+    /// A tree kill that falls short after a cancelled or timed-out wait (<see cref="Process.Kill(bool)"/> throws
+    /// <see cref="AggregateException"/> when it cannot end every process in the tree) never replaces what the runner
+    /// throws: the caller still gets the cancellation, or the <see cref="TimeoutException"/> naming the kill that fell
+    /// short (#10880). The held kill ends the child for real and then throws as a kill that fell short does. The run
+    /// call returns once the child has started and the wait on it is pending, so the cancel always lands on a running
+    /// child, and the child sleeps far past the 200 ms timeout, so the timeout always fires first.
+    /// </summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task ARunner_WhoseTreeKillFallsShort_StillThrowsTheCancellationOrTheTimeout(bool detaching, bool timedOut)
+    {
+        var (exe, arguments) = OperatingSystem.IsWindows()
+            ? (Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe"),
+                "-NoProfile -NonInteractive -Command \"Start-Sleep -Seconds 600\"")
+            : ("/bin/sleep", "600");
+
+        var killCalls = 0;
+        void KillThatFallsShort(Process process)
+        {
+            Interlocked.Increment(ref killCalls);
+            process.Kill(entireProcessTree: true);
+            throw new AggregateException("held kill", new InvalidOperationException("one process in the tree could not be ended"));
+        }
+
+        using var cts = new CancellationTokenSource();
+        var timeout = timedOut ? TimeSpan.FromMilliseconds(200) : TimeSpan.FromMinutes(10);
+        Task run = detaching
+            ? DarlingManagedPostgres.RunDetachingToolAsync(exe, arguments, timeout, cts.Token, killTree: KillThatFallsShort)
+            : DarlingManagedPostgres.RunToolAsync(exe, arguments, timeout, cts.Token, killTree: KillThatFallsShort);
+
+        if (timedOut)
+        {
+            var thrown = await Assert.ThrowsAsync<TimeoutException>(() => run);
+            Assert.Contains("Ending its process tree fell short: held kill", thrown.Message, StringComparison.Ordinal);
+        }
+        else
+        {
+            cts.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
+        }
+
+        Assert.Equal(1, killCalls);
     }
 
     /// <summary>
