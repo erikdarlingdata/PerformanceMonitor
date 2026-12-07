@@ -1290,6 +1290,49 @@ public sealed class LegacyQueryStoreFreezeHealTests
             Assert.Equal(corrected16, await DailyHashAsync(connection, CorrectedDaily, day16, day16.AddDays(1), ct));
         });
 
+    /// <summary>
+    /// #10692: the heal cut keeps a day that holds a key the legacy daily lacks, not only a day the legacy daily has no row on. Day 13
+    /// (F) is gone from the corrected daily, so the cut runs. Day 14 is a mixed day below the heal's upper edge: its legacy key is in
+    /// both dailies and a second key, onlyC, only in the corrected daily. The source lost its rows below day 15 05:00, so a cut that
+    /// refreshed day 14 would recompute it from nothing and delete onlyC, and the heal only copies the legacy daily's keys back. The
+    /// pass keeps onlyC with its values unchanged, and the legacy daily's key on day 14 and the day 13 the heal copied are intact.
+    /// </summary>
+    [Fact]
+    public Task TheCut_KeepsAMixedDay_ThatHoldsAKeyTheLegacyDailyLacks()
+        => RunLiveAsync("cut keeps a mixed day", async (connection, ct) =>
+        {
+            await FreezeWithBoundaryDay15Async(connection, ct);
+            var day13 = D0.AddDays(13);
+            var day14 = D0.AddDays(14);
+            await AddCorrectedKeyAsync(connection, day14, ct, "onlyC");
+            Assert.Equal(2L, (await DailyHashAsync(connection, CorrectedDaily, day14, day14.AddDays(1), ct)).Rows);
+            Assert.Equal(1L, (await DailyHashAsync(connection, LegacyDaily, day14, day14.AddDays(1), ct)).Rows);
+            var legacy13 = await DailyHashAsync(connection, LegacyDaily, day13, day14, ct);
+            var onlyC = await CorrectedKeyValuesAsync(connection, day14, "onlyC", ct);
+            Assert.NotNull(onlyC);
+            await DropCorrectedDayAsync(connection, day13, ct);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct));
+
+            Assert.Equal(onlyC, await CorrectedKeyValuesAsync(connection, day14, "onlyC", ct));
+            Assert.Equal(legacy13, await DailyHashAsync(connection, CorrectedDaily, day13, day14, ct));
+            Assert.Equal(1, await TakeCorrectedKeyAsync(connection, day14, "onlyC", ct));
+            Assert.Equal(
+                await DailyHashAsync(connection, LegacyDaily, day14, day14.AddDays(1), ct),
+                await DailyHashAsync(connection, CorrectedDaily, day14, day14.AddDays(1), ct));
+        });
+
+    /// <summary>The columns of the corrected daily's row of <paramref name="day"/> whose query hash is md5(<paramref name="seed"/>), as one string, or null for no such row.</summary>
+    private static async Task<string?> CorrectedKeyValuesAsync(NpgsqlConnection connection, DateTime day, string seed, CancellationToken ct)
+    {
+        await using var read = new NpgsqlCommand(
+            "SELECT concat_ws('|', f.server_id, f.server_name, f.database_name, f.module_name, f.query_hash, f.bucket, f.execution_count_sum, f.duration_us_weighted_sum, "
+            + $"f.cpu_us_weighted_sum, f.max_duration_us_max, f.max_cpu_time_us_max, f.sample_count) FROM collect.{CorrectedDaily} AS f WHERE f.bucket = $1 AND f.query_hash = md5('{seed}')",
+            connection);
+        read.Parameters.AddWithValue(day);
+        return await read.ExecuteScalarAsync(ct) as string;
+    }
+
     /// <summary>Deletes the day <paramref name="day"/> from the legacy daily's materialization, a day the legacy daily never got.</summary>
 
     private static async Task DropLegacyDayAsync(NpgsqlConnection connection, DateTime day, CancellationToken ct)
