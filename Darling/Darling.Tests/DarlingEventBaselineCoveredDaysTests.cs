@@ -631,11 +631,7 @@ public sealed class DarlingEventBaselineCoveredDaysLiveTests
     private static async Task TearDownAsync(NpgsqlConnection cleanup, int serverId, CancellationToken ct)
     {
         await CleanupAsync(cleanup, serverId, ct);
-        foreach (var (_, view) in TimescaleSupport.BaselineAggregates.Concat(TimescaleSupport.PlainBaselineViews))
-        {
-            using var drop = new NpgsqlCommand(TimescaleSupport.DropBaselineFallbackViewSql(view), cleanup);
-            await drop.ExecuteNonQueryAsync(ct);
-        }
+        await LiveStoreBaselineViews.DropBaselineFallbackViewsAsync(cleanup, ct);
 
     }
 
