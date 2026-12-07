@@ -69,6 +69,7 @@ class Case:
 
     def __init__(self, run_id, jobs, artifacts, blobs):
         self.run_id = run_id
+        CASES[run_id] = self
         self.jobs = jobs
         self.artifacts = artifacts
         self.blobs = blobs
