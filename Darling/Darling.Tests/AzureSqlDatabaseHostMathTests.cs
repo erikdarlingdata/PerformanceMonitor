@@ -143,7 +143,7 @@ public sealed class AzureSqlDatabaseHostMathTests
     /// <summary>The CASE the Viewer read uses, as one line. Lite's read carries the same line, so the two apps resolve the
     /// count the same way.</summary>
     private static readonly string s_cpuCountCase =
-        $"SELECT CASE WHEN engine_edition = {ServerHardwareScope.AzureSqlDatabaseEngineEdition} THEN vcore_count ELSE COALESCE(vcore_count, cpu_count) END AS cpu_count, engine_edition";
+        $"SELECT CASE WHEN engine_edition = {ServerHardwareScope.AzureSqlDatabaseEngineEdition} THEN vcore_count WHEN engine_edition = 8 THEN cpu_count ELSE COALESCE(vcore_count, cpu_count) END AS cpu_count, engine_edition";
 
     [Fact]
     public void UtilizationRead_ResolvesTheCpuCountThroughTheEdition_NeverFallingBackToTheStoredSchedulerCount()

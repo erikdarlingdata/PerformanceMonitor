@@ -52,10 +52,26 @@ public static class SqlLimitsEngine
         var assumptions = new List<SqlLimitAssumption>();
         var e = request.Edition;
         PlatformLimitRow? row = null;
-        if (e.Platform == PerfCastPlatform.AzureSqlManagedInstance)
+        if (e.Platform == PerfCastPlatform.AzureSqlManagedInstance && string.IsNullOrWhiteSpace(e.Edition))
         {
+            // #10566: the collector reads the tier from sys.server_resource_stats. A row collected before that, or on an instance whose
+            // view could not be read, still has no tier.
             assumptions.Add(new("managed_instance_tier_not_recorded",
                 "The limits of this Azure SQL Managed Instance's service tier are not checked yet, because the store does not record its tier."));
+        }
+        else if (e.Platform == PerfCastPlatform.AzureSqlManagedInstance)
+        {
+            row = PlatformLimitReference.Find(e.Platform, null, e.Edition);
+            if (row is null)
+            {
+                assumptions.Add(new("edition_not_in_reference",
+                    $"The reference table has no row for {Describe(e)}, so no edition or tier limit is stated."));
+            }
+            else
+            {
+                assumptions.Add(new("managed_instance_tier_scale_up",
+                    $"The vCore and instance storage limits are the most {row.ProductName} allows on scale-up, not the vCores and reserved storage this instance has today."));
+            }
         }
         else
         {
@@ -116,7 +132,16 @@ public static class SqlLimitsEngine
         }
         EditionCores(request, row, findings, assumptions);
         EditionMemory(request, row, findings, assumptions);
-        DatabasesPerInstance(request, findings, assumptions);
+        if (e.Platform == PerfCastPlatform.AzureSqlManagedInstance)
+        {
+            ManagedInstanceUserDatabases(request, row, findings, assumptions);
+            ManagedInstanceStorage(request, row, findings, assumptions);
+        }
+        else
+        {
+            DatabasesPerInstance(request, findings, assumptions);
+        }
+
         IdentityColumns(request.IdentityColumns, findings);
 
         return new(row, findings, assumptions);
@@ -1243,6 +1268,100 @@ public static class SqlLimitsEngine
             $"The instance has {count.ToString("N0", Inv)} databases of the {cap.ToString("N0", Inv)} SQL Server allows.",
             engine.SourceUrl,
             engine.CheckedOn,
+            null));
+    }
+
+    /// <summary>
+    /// #10566: a Managed Instance's user databases against its tier's cap. <see cref="SqlLimitsRequest.DatabaseCount"/> is the user
+    /// databases on a Managed Instance (the reader leaves master, model, msdb and tempdb out), the count the resource limits page caps.
+    /// With no tier row nothing is stated, as for every other tier limit.
+    /// </summary>
+    private static void ManagedInstanceUserDatabases(
+        SqlLimitsRequest r, PlatformLimitRow? row, List<SqlLimitFinding> findings, List<SqlLimitAssumption> assumptions)
+    {
+        if (row?.MaxUserDatabases is not { } cap)
+        {
+            return;
+        }
+
+        if (r.DatabaseCount is not { } count)
+        {
+            assumptions.Add(new("databases_not_counted",
+                $"No database count was collected, so the instance's user databases are not compared with the {N(cap)} {row.ProductName} allows."));
+            return;
+        }
+
+        if (r.DatabaseCountIsLowerBound)
+        {
+            assumptions.Add(new("databases_count_lower_bound",
+                $"At least {(count == 1 ? "1 user database is" : N(count) + " user databases are")} on the instance: the count is of the databases with collected file sizes, and the store holds no recent database states snapshot to count the offline and excluded ones, so the instance's user databases are not compared with the {N(cap)} {row.ProductName} allows."));
+            return;
+        }
+
+        findings.Add(new(
+            SqlLimitKind.DatabasesPerInstance,
+            "databases",
+            count,
+            new("user databases per instance", cap, "databases", $"the most user databases per instance {row.ProductName} allows"),
+            count >= cap,
+            Untested: false,
+            $"The instance has {(count == 1 ? "1 user database" : N(count) + " user databases")} of the {N(cap)} {row.ProductName} allows. System databases and tempdb are not counted.",
+            row.SourceUrl,
+            row.CheckedOn,
+            null));
+    }
+
+    /// <summary>The system databases a Managed Instance's user database cap leaves out, as the store names them (#10566).</summary>
+    private static readonly HashSet<string> ManagedInstanceSystemDatabases = new(StringComparer.Ordinal) { "master", "model", "msdb", "tempdb" };
+
+    /// <summary>
+    /// #10566: a Managed Instance's storage against the most its tier allows on scale-up. The resource limits page counts the data and log
+    /// files of the user and system databases in the instance storage size, so every collected data and log file is summed, tempdb's only
+    /// where the tier keeps it on the instance storage (<see cref="PlatformLimitRow.TempdbInInstanceStorage"/>). FILESTREAM containers are
+    /// left out, as a Managed Instance has no FILESTREAM. The files are the whole instance's (<see cref="SqlLimitsRequest.InstanceFiles"/>)
+    /// even when the request is narrowed to one database. When some user databases have no collected size (the user database count is
+    /// unknown, a lower bound, or above the user databases with files), the sum is a floor: it can cross the cap but never clears it, so
+    /// under the cap it is stated as an assumption, not as a finding. With no tier row, or no files, nothing is stated.
+    /// </summary>
+    private static void ManagedInstanceStorage(
+        SqlLimitsRequest r, PlatformLimitRow? row, List<SqlLimitFinding> findings, List<SqlLimitAssumption> assumptions)
+    {
+        var instanceFiles = r.InstanceFiles ?? r.Files;
+        if (row?.MaxInstanceStorageMb is not { } cap || instanceFiles.Count == 0)
+        {
+            return;
+        }
+
+        var files = instanceFiles.Where(f => !f.IsFilestream
+            && (row.TempdbInInstanceStorage || !string.Equals(f.DatabaseName, "tempdb", StringComparison.Ordinal))).ToList();
+        if (files.Count == 0)
+        {
+            return;
+        }
+
+        var size = Settled(files.Sum(f => f.SizeMb));
+        var databases = files.Select(f => f.DatabaseName).Distinct(StringComparer.Ordinal).Count();
+        var userDatabasesWithFiles = files.Select(f => f.DatabaseName).Where(n => !ManagedInstanceSystemDatabases.Contains(n))
+            .Distinct(StringComparer.Ordinal).Count();
+        var partial = r.DatabaseCount is not { } userDatabases || r.DatabaseCountIsLowerBound || userDatabasesWithFiles < userDatabases;
+        var (sizeShown, capShown) = MbShown(size, cap);
+        if (partial && size < cap)
+        {
+            assumptions.Add(new("instance_storage_partial",
+                $"The data and log files of the {(databases == 1 ? "1 database" : N(databases) + " databases")} with collected sizes total {sizeShown}, but not every user database's size was collected, so {sizeShown} is a floor of the instance's storage and it is not compared with the {capShown} {row.ProductName} allows on scale-up."));
+            return;
+        }
+
+        findings.Add(new(
+            SqlLimitKind.DatabaseSize,
+            "instance",
+            size,
+            new("instance storage", cap, "MB", $"the most instance storage {row.ProductName} allows on scale-up"),
+            size >= cap,
+            Untested: false,
+            $"The data and log files of the {(databases == 1 ? "1 database" : N(databases) + " databases")} with collected sizes total {sizeShown}, and {capShown} is the most instance storage this tier, {row.ProductName}, allows on scale-up.",
+            row.SourceUrl,
+            row.CheckedOn,
             null));
     }
 

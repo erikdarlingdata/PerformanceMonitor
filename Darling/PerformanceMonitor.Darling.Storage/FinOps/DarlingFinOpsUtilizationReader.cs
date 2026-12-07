@@ -117,9 +117,11 @@ mem_latest AS (
 /* cpu_count is the count CPU percent is measured against. On an Azure SQL Database (engine_edition 5) the stored cpu_count
    is the number of schedulers the database can see (a 1-vCore serverless database read 2), not what it is given, so there it
    is the vcore_count parsed from the service objective, and NULL for an objective that names no vCores (a DTU-model objective
-   or an elastic pool): never the scheduler count. Every other edition reads as it always did. The same CASE is in the Lite read. */
+   or an elastic pool): never the scheduler count. A Managed Instance (8) keeps cpu_count with its vCores recorded (#10566): its CPU
+   percent is the ring buffer's, a share of the logical CPUs cpu_count counts. Every other edition reads as it always did. The same
+   CASE is in the Lite read. */
 server_info AS (
-    SELECT CASE WHEN engine_edition = 5 THEN vcore_count ELSE COALESCE(vcore_count, cpu_count) END AS cpu_count, engine_edition, edition, ag_replica_role
+    SELECT CASE WHEN engine_edition = 5 THEN vcore_count WHEN engine_edition = 8 THEN cpu_count ELSE COALESCE(vcore_count, cpu_count) END AS cpu_count, engine_edition, edition, ag_replica_role
     FROM server_properties
     WHERE server_id = $1
     ORDER BY collection_time DESC
