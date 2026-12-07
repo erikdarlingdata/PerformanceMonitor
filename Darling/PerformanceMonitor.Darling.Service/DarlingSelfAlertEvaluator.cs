@@ -6496,8 +6496,8 @@ internal sealed class DarlingSelfAlertEvaluator
     /// Edge-applies the fleet-level Store Growth condition (#9000) from one reading. Each line an alert names (the store line, and every object
     /// that crossed) keeps its own mark (#10871). An alert is sent when a crossed line is new (no mark) or, after its
     /// <see cref="StoreGrowthSettleWindow"/>, has grown to <see cref="StoreGrowthWorseningFactor"/> times its mark, and the shared cooldown has
-    /// run out. Inside a line's window its growth only raises its mark, so one step pages once while an object the alert did not name still
-    /// pages. The first reading with the store line judged against a typical day and no line crossed or held clears the state and, when the
+    /// run out. Only the store line and the objects the text lists (<see cref="StoreGrowthVerdict.Listed"/>) can send it. Inside a line's
+    /// window its growth only raises its mark, so one step pages once while a listed object the alert did not name still pages. The first reading with the store line judged against a typical day and no line crossed or held clears the state and, when the
     /// alert had fired, writes ONE "Store Growth Resolved" row. A null reading is a read that failed, a reading whose store line cannot be
     /// judged (the last 24 hours or the 24 hours before have too few hourly samples) is a missing day, a store line with no typical day is an
     /// unknown rate, and a line held for a day before with no growth value is an unknown rate: nothing changes. Internal so it pins directly
@@ -6551,16 +6551,18 @@ internal sealed class DarlingSelfAlertEvaluator
         _activeStoreGrowth[GrowthKey] = true;
         var headline = verdict.Store is { Crossed: true } storeLine ? storeLine : verdict.Objects[0];
         /* The store line is named by every alert's text, crossed or not, and every crossed object is marked, the ones past the listed five
-           too, so an object the text leaves out does not count as new at every cooldown. */
+           too, so an object the text leaves out does not count as new at every cooldown. Only the store line and the listed objects can
+           make a page: the text lists no object past the five, so a page one of them set off would show no cause. */
         var named = new List<StoreGrowthLine> { verdict.Store };
         named.AddRange(verdict.Objects);
+        var listed = new HashSet<string>(verdict.Listed.Select(StoreGrowthMarkKey)) { StoreGrowthMarkKey(verdict.Store) };
         var fresh = false;
         foreach (var line in named)
         {
             var key = StoreGrowthMarkKey(line);
             if (!_storeGrowthMarks.TryGetValue(key, out var mark))
             {
-                fresh |= line.Crossed;
+                fresh |= line.Crossed && listed.Contains(key);
                 continue;
             }
 
@@ -6576,7 +6578,7 @@ internal sealed class DarlingSelfAlertEvaluator
                 continue;
             }
 
-            fresh |= line.Crossed && line.GrowthBytes >= mark.GrowthBytes * StoreGrowthWorseningFactor;
+            fresh |= line.Crossed && listed.Contains(key) && line.GrowthBytes >= mark.GrowthBytes * StoreGrowthWorseningFactor;
         }
 
         if (!fresh)
