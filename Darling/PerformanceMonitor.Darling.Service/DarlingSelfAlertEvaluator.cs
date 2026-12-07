@@ -6517,7 +6517,7 @@ internal sealed class DarlingSelfAlertEvaluator
         {
             /* The store line has no growth value for the last day: the last 24 hours or the 24 hours before have fewer than
                StoreGrowthJudge.MinDaySamples hourly samples (a restart, skipped sweeps). That is a missing reading, not a recovery.
-               No resolution, no alert, and the worsening marker stays. */
+               No resolution, no alert, and every mark stays. */
             return;
         }
 

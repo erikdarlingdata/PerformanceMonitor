@@ -27,9 +27,10 @@ internal sealed record StoreGrowthReading(IReadOnlyList<StoreGrowthSeries> Serie
 
 /// <summary>One line the Store Growth alert judged: the last day's growth and the object's own typical day, both in bytes.
 /// <see cref="BaselineBytes"/> is null when fewer than <see cref="StoreGrowthJudge.MinBaselineDays"/> daily values exist. <see cref="TakingIn"/>
-/// is true when the line crossed and its growth is not shown to be a daily rate yet: the day before did not grow by at least half the last
-/// day's growth (a usual day, or a smaller unrelated one), or it has no growth value (#10868, #10871). A day mean takes a change in over the
-/// 24 hours after it, so the last day's mean then may hold only part of the change. <see cref="Held"/> is true when the line did not cross
+/// is true when the line crossed and its growth is not shown to be a daily rate yet: unless the day before grew too (see
+/// <see cref="StoreGrowthJudge.GrewTheDayBefore"/>) and by at least half the last day's growth. A usual day before, a smaller unrelated one,
+/// or one with no growth value leaves it taking in (#10868, #10871). A day mean takes a change in over the 24 hours after it, so the last
+/// day's mean then may hold only part of the change. <see cref="Held"/> is true when the line did not cross
 /// but would have on every test except the day before, and that day has no growth value: the rate is unknown, not usual (#10871).</summary>
 internal sealed record StoreGrowthLine(string Name, bool IsStore, long GrowthBytes, long? BaselineBytes, bool Crossed, bool TakingIn = false, bool Held = false);
 
