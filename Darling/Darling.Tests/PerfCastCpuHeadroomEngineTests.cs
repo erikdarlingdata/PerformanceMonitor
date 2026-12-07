@@ -207,6 +207,31 @@ public sealed class PerfCastCpuHeadroomEngineTests
         Assert.Null(result.Summary.TodayUse);
     }
 
+    /// <summary>#10640: a CPU count that changes every hour for 10 days (240 changes) lists the first change and the newest
+    /// MaxCpuCountChangesListed - 1, counts the changes between them as left out, and the sentence names the second listed change's
+    /// from count (it follows a gap) and ends with how many it leaves out.</summary>
+    [Fact]
+    public void ACpuCountThatKeepsChanging_ListsTheFirstAndTheNewestChanges_AndCountsTheRestLeftOut()
+    {
+        var counts = new List<CpuCountSample> { new(LookbackStart, 4) };
+        for (int i = 1; i <= 240; i++)
+        {
+            counts.Add(new CpuCountSample(LookbackStart.AddHours(i), i % 2 == 1 ? 8 : 4));
+        }
+
+        var result = Project(Cpu((h, i) => Pattern(h) + Noise(i)), counts);
+
+        const int listed = CpuHeadroomEngine.MaxCpuCountChangesListed;
+        Assert.Equal(4, result.TodayCpuCount);
+        Assert.Equal(listed, result.CpuCountChanges.Count);
+        Assert.Equal(240 - listed, result.CpuCountChangesLeftOut);
+        Assert.Equal(new CpuCountChange(LookbackStart.AddHours(1), 4, 8), result.CpuCountChanges[0]);
+        Assert.Equal(new CpuCountChange(LookbackStart.AddHours(240 - listed + 2), 8, 4), result.CpuCountChanges[1]);
+        Assert.Equal(new CpuCountChange(LookbackStart.AddHours(240), 8, 4), result.CpuCountChanges[^1]);
+        Assert.StartsWith("CPU count went from 4 to 8 on 11-02 01:00, then from 8 to 4 on 11-11 06:00 and back on 11-11 07:00", result.CpuCountSentence, StringComparison.Ordinal);
+        Assert.EndsWith(" and back on 11-12 00:00. History is shown in today's 4 CPUs. 220 CPU count changes between the first and the newest 19 are left out.", result.CpuCountSentence, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void WeekAtTwiceTheCpuCountDoesNotMoveTheProjectionInTodaysBox()
     {
