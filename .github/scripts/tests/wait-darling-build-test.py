@@ -12,12 +12,16 @@ run id of its own, and each case's artifacts and job state change on a timeline 
              wait fails, and with a new one listed too the new one is unpacked
   no digest  an artifact listed with a null digest is not taken until its digest is there
   origin     a build made for another workspace or commit fails the wait
+  transient  a 5xx, a 429 or a rate-limit 403 from the API is logged and polled through (a Retry-After is waited, capped), the wait gives
+             up after -MaxTransient in a row or -GiveUpSeconds of them with the last error in the message, and a 404 fails at once
+  download   a 500 on the download is tried again with a fresh file, a zip that never matches its digest fails after 3 tries
 
 Each check fails on a script without it (the change's own proof was run by hand, with the check taken out of a copy of the script).
 WAIT_DARLING_SCRIPT points the test at such a copy.
 """
 import hashlib
 import io
+import itertools
 import json
 import os
 import shutil
@@ -73,6 +77,7 @@ class Case:
         self.jobs = jobs
         self.artifacts = artifacts
         self.blobs = blobs
+        self.faults = {}  # kind -> iterator of an int status, or (status, headers): answered before the real answer, one per request
         self.t0 = None
         self.requests = []  # (kind, status)
         self.lock = threading.Lock()
@@ -108,6 +113,18 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def fault(self, case, kind):
+        """The next scripted failure for this kind of request, answered and recorded, or None."""
+        with case.lock:
+            nxt = next(case.faults.get(kind, iter(())), None)
+            if nxt is not None:
+                case.requests.append((kind, nxt[0] if isinstance(nxt, tuple) else nxt))
+        if nxt is None:
+            return False
+        status, headers = nxt if isinstance(nxt, tuple) else (nxt, {})
+        self.send(status, b'{"message":"scripted failure"}', headers)
+        return True
+
     def do_GET(self):
         path, _, query = self.path.partition("?")
         parts = path.strip("/").split("/")
@@ -116,6 +133,8 @@ class Handler(BaseHTTPRequestHandler):
         if parts[:2] == ["download", "run"]:
             case = CASES[int(parts[2])]
             blob = case.blobs[int(parts[3])]
+            if self.fault(case, "download"):
+                return
             with case.lock:
                 case.requests.append(("download", 200))
             return self.send(200, blob, {"Content-Type": "application/zip"})
@@ -129,10 +148,14 @@ class Handler(BaseHTTPRequestHandler):
             kind = "jobs-list"
         elif parts[4] == "jobs":
             case = CASES[int(parts[5]) // 10]
+            if self.fault(case, "job"):
+                return
             body = dict(Case.at(case.jobs, case.now()), id=case.run_id * 10, name="Build Darling.Tests")
             kind = "job"
         elif parts[4] == "runs" and parts[6] == "artifacts":
             case = CASES[int(parts[5])]
+            if self.fault(case, "artifacts"):
+                return
             listed = Case.at(case.artifacts, case.now())
             items = [
                 {
@@ -167,10 +190,11 @@ threading.Thread(target=server.serve_forever, daemon=True).start()
 failures = []
 
 
-def run(case, root, workspace=WORKSPACE, timeout=45):
+def run(case, root, workspace=WORKSPACE, timeout=45, extra=""):
     cmd = (
         f"& '{script}' -ApiUrl '{BASE}' -Repository o/r -RunId {case.run_id} -RunAttempt 1 -Token '{TOKEN}' -Root '{root}' "
         f"-ThisWorkspace '{workspace}' -ThisSha '{SHA}' -PollSeconds 0.3 -JobCheckSeconds 1 -GraceSeconds 3 "
+        f"-DownloadPauseSeconds 0.2 {extra} "
         "-OnPoll { Write-Host 'ONPOLL' }; $c = $LASTEXITCODE; if ($null -eq $c) { $c = 99 }; exit $c"
     )
     try:
@@ -268,6 +292,73 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     code, text = run(case, root)
     check("origin: nonzero exit", code is not None and code != 0, f"exit {code}: {text[-300:]}")
     check("origin: the error says another workspace", "workspace" in text and "C:/elsewhere" in text, text[-400:])
+
+    # transient: the artifact list answers 502 twice, then the artifact. The wait goes on and succeeds, and says how many it saw.
+    case = Case(108, [(0, job("completed", "success"))], [(0, [(1, FRESH, digest_of(new_zip))])], {1: new_zip})
+    case.faults["artifacts"] = iter([502, 502])
+    root = os.path.join(tmp, "transient-artifacts")
+    os.makedirs(root)
+    code, text = run(case, root)
+    check("transient artifacts: exit code", code == 0, f"exit {code}: {text[-500:]}")
+    check("transient artifacts: unpacked", unpacked(root) and read(root, REQUIRED[3]) == "new build", text[-300:])
+    check("transient artifacts: the count is logged", "2 transient errors" in text and "in place" in text, [l for l in text.splitlines() if "transient" in l])
+
+    # transient: a rate-limit 403 with a Retry-After far over the cap is waited only up to the cap. Without the cap the wait is 30 s.
+    case = Case(109, [(0, job("completed", "success"))], [(0, [(1, FRESH, digest_of(new_zip))])], {1: new_zip})
+    case.faults["artifacts"] = iter([(403, {"Retry-After": "30"}), (429, {})])
+    root = os.path.join(tmp, "transient-retry-after")
+    os.makedirs(root)
+    started = time.monotonic()
+    code, text = run(case, root, timeout=20, extra="-MaxRetryAfterSeconds 0.5")
+    check("transient retry-after: exit code", code == 0, f"exit {code}: {text[-500:]}")
+    check("transient retry-after: capped", time.monotonic() - started < 15, f"took {time.monotonic() - started:.1f} s")
+    check("transient retry-after: both failures seen", "2 transient errors" in text, [l for l in text.splitlines() if "transient" in l])
+
+    # transient: the job check answers 503 every time. The wait gives up after the limit with the error in the message.
+    case = Case(110, [(0, job("in_progress"))], [(0, [])], {})
+    case.faults["job"] = itertools.repeat(503)
+    root = os.path.join(tmp, "transient-job")
+    os.makedirs(root)
+    code, text = run(case, root, timeout=30)
+    check("transient job: nonzero exit", code is not None and code != 0, f"exit {code}: {text[-300:]}")
+    check("transient job: the error names the 503 and the give-up", "::error" in text and "answered 503" in text and "gave up after 6 transient failures" in text, text[-500:])
+    check("transient job: six answers, no more", sum(1 for r in case.requests if r == ("job", 503)) == 6, case.requests[-8:])
+
+    # transient: nothing but failures for -GiveUpSeconds ends the wait before -MaxTransient does.
+    case = Case(111, [(0, job("in_progress"))], [(0, [])], {})
+    case.faults["job"] = itertools.repeat(503)
+    root = os.path.join(tmp, "transient-time")
+    os.makedirs(root)
+    code, text = run(case, root, timeout=30, extra="-MaxTransient 1000 -GiveUpSeconds 1.5")
+    check("transient time: nonzero exit and the error", code is not None and code != 0 and "gave up after" in text and "answered 503" in text, f"exit {code}: {text[-400:]}")
+
+    # a 404 is not transient: the wait fails at once on the first answer.
+    case = Case(112, [(0, job("completed", "success"))], [(0, [])], {})
+    case.faults["artifacts"] = itertools.repeat(404)
+    root = os.path.join(tmp, "hard-404")
+    os.makedirs(root)
+    code, text = run(case, root, timeout=30)
+    check("404: nonzero exit", code is not None and code != 0 and "answered 404" in text, f"exit {code}: {text[-300:]}")
+    check("404: asked once", sum(1 for r in case.requests if r[0] == "artifacts") == 1, case.requests)
+
+    # download: a 500, then the right zip. A fresh try succeeds and unpacks.
+    case = Case(113, [(0, job("completed", "success"))], [(0, [(1, FRESH, digest_of(new_zip))])], {1: new_zip})
+    case.faults["download"] = iter([500])
+    root = os.path.join(tmp, "download-500")
+    os.makedirs(root)
+    code, text = run(case, root)
+    check("download 500: exit code", code == 0, f"exit {code}: {text[-500:]}")
+    check("download 500: unpacked", unpacked(root) and read(root, REQUIRED[3]) == "new build", text[-300:])
+    check("download 500: two download requests", [r for r in case.requests if r[0] == "download"] == [("download", 500), ("download", 200)], case.requests)
+
+    # download: the zip never matches its digest. Three tries, then the wait fails and nothing is unpacked.
+    case = Case(114, [(0, job("completed", "success"))], [(0, [(1, FRESH, digest_of(new_zip))])], {1: bad_zip})
+    root = os.path.join(tmp, "download-mismatch")
+    os.makedirs(root)
+    code, text = run(case, root)
+    check("download mismatch: nonzero exit", code is not None and code != 0, f"exit {code}: {text[-300:]}")
+    check("download mismatch: three tries and the SHA-256 error", sum(1 for r in case.requests if r[0] == "download") == 3 and "SHA-256" in text and "3 download attempts" in text, text[-500:])
+    check("download mismatch: nothing unpacked", not unpacked(root), "files were unpacked")
 
 server.shutdown()
 if failures:
