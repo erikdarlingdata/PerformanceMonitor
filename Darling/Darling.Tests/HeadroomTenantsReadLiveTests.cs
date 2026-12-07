@@ -320,6 +320,36 @@ CROSS JOIN (VALUES (1, 'alpha', 1000, 10), (2, 'bravo', 2000, 20), (3, 'charlie'
     }
 
     [Fact]
+    public async Task A_template_on_a_server_with_no_tenant_database_answers_empty_like_no_template()
+    {
+        // #10787: the request is not wrong, the server has no tenant database, so the answer is empty as it is without a template.
+        await WithStoreAsync((c, ct) => CpuAsync(c, ct, BoxId, BoxServer), async (postgres, ct) =>
+        {
+            var root = await AnswerAsync(postgres, 2, "alpha", ct);
+            Assert.Equal("empty", Text(root, "tenants_status"));
+            Assert.Contains("No database statement CPU and no database file size were read", Text(root, "tenants_note"), StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public async Task A_failing_check_with_database_cpu_and_no_sizes_says_storage_does_not_use_the_tenants_either()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await CpuAsync(c, ct, BoxId, BoxServer);
+            await DatabaseCpuAsync(c, ct, against: true);
+        }, async (postgres, ct) =>
+        {
+            var root = await AnswerAsync(postgres, 2, null, ct);
+            Assert.Equal("ok", Text(root, "tenants_status"));
+            Assert.False(root.GetProperty("tenants").GetProperty("check").GetProperty("passed").GetBoolean());
+            var note = Assumption(root, "tenants_not_applied");
+            Assert.Contains("Storage does not use the tenants either", note, StringComparison.Ordinal);
+            Assert.DoesNotContain("Storage still uses the tenants", note, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
     public async Task With_no_counted_cpu_hour_storage_still_takes_the_tenants()
     {
         await WithStoreAsync(async (c, ct) =>
