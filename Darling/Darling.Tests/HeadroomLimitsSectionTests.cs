@@ -96,6 +96,37 @@ public sealed class HeadroomLimitsSectionTests
         Assert.DoesNotContain("files_not_listed", quiet.GetProperty("assumptions").EnumerateArray().Select(a => a.GetProperty("key").GetString()));
     }
 
+    private static string UnmeasuredSentence(JsonElement section) =>
+        section.GetProperty("assumptions").EnumerateArray()
+            .Single(a => a.GetProperty("key").GetString() == "file_used_not_collected").GetProperty("sentence").GetString()!;
+
+    [Fact]
+    public void TheUnmeasuredFileSentenceMatchesWhatTheListingShows()
+    {
+        /* #10651: 10 measured files fill the 10 file slots, and a growth-disabled file with no used space ranks after them, so the cap
+           cuts it. Its assumption must not say it is listed, and the findings note counts it. */
+        var measured = Enumerable.Range(1, DarlingMcpHeadroomLimits.FilesListed).Select(i => new DatabaseFileSize("db1", "half_" + i, false, 50, 100)).ToList();
+        var unmeasured = new DatabaseFileSize("db1", "fixed", false, 100, -1, null, GrowthDisabled: true);
+
+        var cut = Section(DarlingMcpHeadroomLimits.Build(Facts([.. measured, unmeasured]), CpuRequest, Projection(), null));
+        var cutFiles = Findings(cut, "file_size");
+        var cutSentence = UnmeasuredSentence(cut);
+        Assert.Equal(DarlingMcpHeadroomLimits.FilesListed, cutFiles.Count);
+        Assert.DoesNotContain(cutFiles, f => f.GetProperty("subject").GetString() == "db1 fixed");
+        Assert.DoesNotContain("listed", cutSentence, StringComparison.Ordinal);
+        Assert.EndsWith("it is ranked after the measured files.", cutSentence, StringComparison.Ordinal);
+        Assert.Contains("Not listed: 1 more file (0 crossed).", cut.GetProperty("findings_note").GetString(), StringComparison.Ordinal);
+
+        /* With one measured file fewer it fits, and the listing shows it after every measured file, the rank the same sentence gives. */
+        var fits = Section(DarlingMcpHeadroomLimits.Build(Facts([.. measured.Skip(1), unmeasured]), CpuRequest, Projection(), null));
+        var fitFiles = Findings(fits, "file_size");
+        Assert.Equal(DarlingMcpHeadroomLimits.FilesListed, fitFiles.Count);
+        Assert.Equal("db1 fixed", fitFiles[^1].GetProperty("subject").GetString());
+        Assert.Equal(JsonValueKind.Null, fitFiles[^1].GetProperty("used").ValueKind);
+        Assert.All(fitFiles.Take(fitFiles.Count - 1), f => Assert.Equal(JsonValueKind.Number, f.GetProperty("used").ValueKind));
+        Assert.Equal(cutSentence, UnmeasuredSentence(fits));
+    }
+
     [Fact]
     public void TheStorageFilesNoteReadsRightForOneFile()
     {
