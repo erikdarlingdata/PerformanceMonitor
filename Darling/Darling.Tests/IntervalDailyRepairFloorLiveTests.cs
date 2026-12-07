@@ -97,11 +97,9 @@ public sealed class IntervalDailyRepairFloorLiveTests
             await RollupBackfill.RepairAsync(connection, Parent, D0, D0.AddDays(Days), Silent(), ct);
 
             var after = await SnapshotAsync(connection, Parent, ct);
+            var rebuilt = after.Where(day => day.Key != D0.AddDays(5)).ToDictionary(day => day.Key, day => day.Value);
+            AssertSame(before, rebuilt, "a repair that builds the day the aggregate lacked");
             Assert.Equal(28L, after[D0.AddDays(5)].Rows);   // hours 10 to 23, two queries an hour
-            foreach (var day in before.Keys)
-            {
-                Assert.Equal(before[day], after[day]);
-            }
         }, parentWithoutDay: D0.AddDays(5));
     }
 
