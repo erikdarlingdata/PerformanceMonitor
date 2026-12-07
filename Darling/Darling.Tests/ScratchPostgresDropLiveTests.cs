@@ -46,7 +46,7 @@ public sealed class ScratchPostgresDropLiveTests
                 }
 
                 await using (var make = new NpgsqlCommand(
-                    "CREATE PROCEDURE public.sleep_10745(job_id int, config jsonb) LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_catalog.pg_sleep(5); END $$", connection))
+                    "CREATE PROCEDURE public.sleep_10745(job_id int, config jsonb) LANGUAGE plpgsql AS $$ BEGIN FOR i IN 1..50 LOOP BEGIN PERFORM pg_catalog.pg_sleep(0.1); EXCEPTION WHEN query_canceled THEN RAISE WARNING 'DBG10745 cancel caught'; END; END LOOP; END $$", connection))
                 {
                     await make.ExecuteNonQueryAsync(ct);
                 }
