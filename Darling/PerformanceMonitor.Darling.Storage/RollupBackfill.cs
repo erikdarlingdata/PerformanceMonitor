@@ -601,19 +601,8 @@ AND   ca.user_view_name = '{view}'";
 
         if (!string.Equals(view, TimescaleSupport.QueryStoreStatsCorrectedDailyView, StringComparison.Ordinal))
         {
-            /* #10684: the interval daily and the day-grain daily outlive their source, so the range starts no lower than the first day
-               the source holds whole (a range wholly below it runs nothing). Every other view has no such floor. */
-            if (await TimescaleSupport.ReadIntervalDailyRefreshFloorAsync(connection, view, fromUtc, cancellationToken) is DateTime sourceFloor)
-            {
-                fromUtc = sourceFloor;
-                if (fromUtc >= toUtc)
-                {
-                    return;
-                }
-            }
-
-            await RefreshUnclampedAsync(
-                connection, view, fromUtc, toUtc, force, disclosure, cancellationToken, concurrentRefreshAttempts, budgetLeft, concurrentWait);
+            await RefreshAboveSourceFloorAsync(
+                connection, view, fromUtc, toUtc, force, disclosure, concurrentRefreshAttempts, budgetLeft, concurrentWait, cancellationToken);
             return;
         }
 
@@ -635,7 +624,28 @@ AND   ca.user_view_name = '{view}'";
         var bodyCompleted = false;
         try
         {
-            if (await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, fromUtc, cancellationToken) is DateTime floor && fromUtc < floor)
+            var copyFloor = await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, fromUtc, cancellationToken);
+            Func<DateTime, CancellationToken, Task<DateTime>>? floorFrom = null;
+            if (copyFloor is null)
+            {
+                /* #10720: no copy marker, so nothing below the interval hourly's oldest day was copied in, and the corrected daily keeps
+                   the days its 7-day source has since lost. The interval hourly's floor keeps a forced repair from emptying them. */
+                copyFloor = await TimescaleSupport.ReadIntervalDailyRefreshFloorAsync(connection, view, fromUtc, cancellationToken);
+                floorFrom = (from, token) => ReadIntervalFloorFromAsync(connection, view, from, token);
+            }
+
+            else
+            {
+                /* #10720: the marker's floor rises with the interval hourly's oldest row (#10626), and the wait before a lock retry can
+                   be long enough for retention to move that row. A retry reads the floor again, from the range's own start. */
+                var rangeStart = fromUtc;
+                floorFrom = async (from, token) =>
+                    await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, rangeStart, token) is DateTime markedFloor && from < markedFloor
+                        ? markedFloor
+                        : from;
+            }
+
+            if (copyFloor is DateTime floor && fromUtc < floor)
             {
                 fromUtc = floor;
             }
@@ -643,7 +653,8 @@ AND   ca.user_view_name = '{view}'";
             if (fromUtc < toUtc)
             {
                 await RefreshUnclampedAsync(
-                    connection, view, fromUtc, toUtc, force, disclosure, cancellationToken, concurrentRefreshAttempts, budgetLeft, concurrentWait);
+                    connection, view, fromUtc, toUtc, force, disclosure, cancellationToken, concurrentRefreshAttempts, budgetLeft, concurrentWait,
+                    floorFrom);
             }
 
             bodyCompleted = true;
@@ -737,14 +748,76 @@ AND   ca.user_view_name = '{view}'";
         }
     }
 
+    private static async Task<DateTime> ReadIntervalFloorFromAsync(
+        NpgsqlConnection connection, string view, DateTime fromUtc, CancellationToken cancellationToken)
+        => await TimescaleSupport.ReadIntervalDailyRefreshFloorAsync(connection, view, fromUtc, cancellationToken) ?? fromUtc;
+
+    /// <summary>
+    /// The refresh of every view but the Query Store corrected daily with a copy marker. #10684: the interval daily, the day-grain daily,
+    /// the corrected hourly and an unmarked corrected daily outlive their source, so the range starts no lower than the first day (the
+    /// first bucket, for the corrected hourly) the source holds whole, and a range wholly below it runs nothing. Every other view has
+    /// no such floor: its source is raw or a view that keeps as much as it does.
+    /// <para>#10720: the day-grain daily also skips the day the interval hourly holds in part when it already holds that day, so the range
+    /// is split around it (the shape the corrected daily's heal cut uses). A lock retry reads the floor again, see
+    /// <see cref="RefreshUnclampedAsync"/>.</para>
+    /// </summary>
+    private static async Task RefreshAboveSourceFloorAsync(
+        NpgsqlConnection connection, string view, DateTime fromUtc, DateTime toUtc, bool force,
+        RefreshDisclosure disclosure, int concurrentRefreshAttempts, Func<TimeSpan>? budgetLeft, Action<TimeSpan>? concurrentWait,
+        CancellationToken cancellationToken)
+    {
+        if (await TimescaleSupport.ReadIntervalDailyRefreshFloorAsync(connection, view, fromUtc, cancellationToken) is DateTime sourceFloor)
+        {
+            fromUtc = sourceFloor;
+            if (fromUtc >= toUtc)
+            {
+                return;
+            }
+        }
+
+        Func<DateTime, CancellationToken, Task<DateTime>> floorFrom = (from, token) => ReadIntervalFloorFromAsync(connection, view, from, token);
+        if (await TimescaleSupport.ReadDayGrainDailyPartialDayAsync(connection, view, cancellationToken) is DateTime partialDay
+            && fromUtc < partialDay.AddDays(1) && toUtc > partialDay)
+        {
+            if (fromUtc < partialDay)
+            {
+                await RefreshUnclampedAsync(
+                    connection, view, fromUtc, partialDay, force, disclosure, cancellationToken, concurrentRefreshAttempts, budgetLeft, concurrentWait, floorFrom);
+            }
+
+            var after = partialDay.AddDays(1);
+            if (after < toUtc)
+            {
+                await RefreshUnclampedAsync(
+                    connection, view, after, toUtc, force, disclosure, cancellationToken, concurrentRefreshAttempts, budgetLeft, concurrentWait, floorFrom);
+            }
+
+            return;
+        }
+
+        await RefreshUnclampedAsync(
+            connection, view, fromUtc, toUtc, force, disclosure, cancellationToken, concurrentRefreshAttempts, budgetLeft, concurrentWait, floorFrom);
+    }
+
     private static async Task RefreshUnclampedAsync(
         NpgsqlConnection connection, string view, DateTime fromUtc, DateTime toUtc, bool force,
         RefreshDisclosure disclosure, CancellationToken cancellationToken,
         int concurrentRefreshAttempts = ConcurrentRefreshAttempts, Func<TimeSpan>? budgetLeft = null,
-        Action<TimeSpan>? concurrentWait = null)
+        Action<TimeSpan>? concurrentWait = null, Func<DateTime, CancellationToken, Task<DateTime>>? floorFrom = null)
     {
         for (var attempt = 1; ; attempt++)
         {
+            /* #10720: a retry after a concurrent refresh reads the floor again. The wait can be 50 seconds, long enough for the interval
+               hourly's retention to drop the days the first read counted as held, and a forced refresh from the old floor would empty them. */
+            if (attempt > 1 && floorFrom is not null)
+            {
+                fromUtc = await floorFrom(fromUtc, cancellationToken);
+                if (fromUtc >= toUtc)
+                {
+                    return;
+                }
+            }
+
             var attemptClock = Stopwatch.StartNew();
             try
             {

@@ -431,6 +431,126 @@ public sealed class PerfCastMaintenanceJobToolsLiveTests
         });
     }
 
+    /// <summary>#10750: an untagged server whose engine has no Agent job history answers not_collected with the engine's reason,
+    /// never empty with a hint to tag a job it cannot have.</summary>
+    [Theory]
+    [InlineData("UPDATE servers SET sql_engine_edition = 5 WHERE server_id = $1", "Azure SQL Database")]
+    [InlineData("UPDATE servers SET engine_kind = 'postgres' WHERE server_id = $1", "PostgreSQL")]
+    public async Task AnUntaggedServer_WhoseEngineHasNoAgentJobHistory_AnswersNotCollected(string engine, string named)
+    {
+        await WithStoreAsync(async (postgres, ct) =>
+        {
+            await AlterServerAsync(postgres, ct, engine);
+
+            var root = Parse(await DarlingMcpPerfCastMaintenanceTools.GetMaintenanceJobsAsync(postgres, ServerName, AsOf, ct));
+            Assert.Equal("not_collected", root.GetProperty("status").GetString());
+            var message = root.GetProperty("message").GetString();
+            Assert.Contains(named, message, StringComparison.Ordinal);
+            Assert.EndsWith(DarlingMcpHeadroomMaintenance.NotProjectedSentence, message, StringComparison.Ordinal);
+            Assert.DoesNotContain("set_maintenance_job", message, StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#10750: an untagged Azure SQL Database whose registry read fails makes no claim, so the list keeps its empty
+    /// answer. The hook throws before the read is sent.</summary>
+    [Fact]
+    public async Task AnUntaggedServer_WhoseEngineReadFails_AnswersEmpty()
+    {
+        await WithStoreAsync(async (postgres, ct) =>
+        {
+            await AlterServerAsync(postgres, ct, "UPDATE servers SET sql_engine_edition = 5 WHERE server_id = $1");
+            string json;
+            DarlingEngineCapability.ReasonsReadSeam.Value = static (_, _) => throw new InvalidOperationException("The registry read failed.");
+            try
+            {
+                json = await DarlingMcpPerfCastMaintenanceTools.GetMaintenanceJobsAsync(postgres, ServerName, AsOf, ct);
+            }
+            finally
+            {
+                DarlingEngineCapability.ReasonsReadSeam.Value = null;
+            }
+
+            Assert.Equal("empty", Status(json));
+        });
+    }
+
+    /// <summary>#10750: a set on an engine with no Agent job history answers invalid with the engine's reason and writes no
+    /// row, since the tag could never be projected.</summary>
+    [Fact]
+    public async Task ASetOnAnAzureSqlDatabase_IsInvalid_AndWritesNothing()
+    {
+        await WithStoreAsync(async (postgres, ct) =>
+        {
+            await AlterServerAsync(postgres, ct, "UPDATE servers SET sql_engine_edition = 5 WHERE server_id = $1");
+
+            var root = Parse(await AsCaller("named token ops", () =>
+                DarlingMcpPerfCastMaintenanceTools.SetMaintenanceJobAsync(postgres, ServerName, IndexJob, "index_maintenance", "06:00", AsOf, null, ct)));
+            Assert.Equal("invalid", root.GetProperty("status").GetString());
+            var message = root.GetProperty("message").GetString();
+            Assert.Contains(CollectorEngineCapability.DescribeEngineEdition(5), message, StringComparison.Ordinal);
+            Assert.EndsWith(DarlingMcpPerfCastMaintenanceTools.NotTaggedSentence, message, StringComparison.Ordinal);
+            Assert.Equal(0L, await TagRowsAsync(postgres, ct));
+        });
+    }
+
+    /// <summary>#10750: a Managed Instance and a SQL Server have SQL Agent, so a set on either is saved.</summary>
+    [Theory]
+    [InlineData(8)]
+    [InlineData(3)]
+    public async Task ASetOnAnEngineWithAgentJobHistory_IsSaved(int engineEdition)
+    {
+        await WithStoreAsync(async (postgres, ct) =>
+        {
+            await AlterServerAsync(postgres, ct, "UPDATE servers SET sql_engine_edition = " + engineEdition.ToString(System.Globalization.CultureInfo.InvariantCulture) + " WHERE server_id = $1");
+
+            var set = Parse(await AsCaller("named token ops", () =>
+                DarlingMcpPerfCastMaintenanceTools.SetMaintenanceJobAsync(postgres, ServerName, IndexJob, "index_maintenance", "06:00", AsOf, null, ct)));
+            Assert.Equal("set", set.GetProperty("status").GetString());
+            Assert.True(set.GetProperty("ran_in_last_7_days").GetBoolean());
+            Assert.Equal(1L, await TagRowsAsync(postgres, ct));
+        });
+    }
+
+    /// <summary>#10750: a set whose registry read fails makes no engine claim, so the tag is saved as today. The hook throws
+    /// before the read is sent.</summary>
+    [Fact]
+    public async Task ASetWhoseEngineReadFails_SavesTheTag()
+    {
+        await WithStoreAsync(async (postgres, ct) =>
+        {
+            await AlterServerAsync(postgres, ct, "UPDATE servers SET sql_engine_edition = 5 WHERE server_id = $1");
+            string json;
+            DarlingEngineCapability.ReasonsReadSeam.Value = static (_, _) => throw new InvalidOperationException("The registry read failed.");
+            try
+            {
+                json = await AsCaller("named token ops", () =>
+                    DarlingMcpPerfCastMaintenanceTools.SetMaintenanceJobAsync(postgres, ServerName, IndexJob, "index_maintenance", "06:00", AsOf, null, ct));
+            }
+            finally
+            {
+                DarlingEngineCapability.ReasonsReadSeam.Value = null;
+            }
+
+            Assert.Equal("set", Status(json));
+            Assert.Equal(1L, await TagRowsAsync(postgres, ct));
+        });
+    }
+
+    private static async Task AlterServerAsync(NpgsqlDataSource postgres, CancellationToken ct, string sql)
+    {
+        await using var command = postgres.CreateCommand(sql);
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = ServerId });
+        Assert.Equal(1, await command.ExecuteNonQueryAsync(ct));
+    }
+
+    /// <summary>The server's rows in <c>config.perfcast_maintenance_jobs</c>, counted in the table itself.</summary>
+    private static async Task<long> TagRowsAsync(NpgsqlDataSource postgres, CancellationToken ct)
+    {
+        await using var command = postgres.CreateCommand("SELECT count(*) FROM config.perfcast_maintenance_jobs WHERE server_id = $1");
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = ServerId });
+        return Convert.ToInt64(await command.ExecuteScalarAsync(ct), System.Globalization.CultureInfo.InvariantCulture);
+    }
+
     /// <summary>The start of the sentence a server gets when the job history collector ran on it and stored no row.</summary>
     private const string NoneFoundPrefix = "The job history collector runs on this server but stored no Agent job history";
 

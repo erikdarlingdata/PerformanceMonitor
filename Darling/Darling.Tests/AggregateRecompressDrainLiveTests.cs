@@ -610,7 +610,12 @@ WHERE ca.view_schema = 'collect' AND ca.view_name = '{View}' AND format('%I.%I',
                 scratch.ConnectionString, logger, holder: null, holds: _ => false, decompressed: new List<string>(), ct: ct,
                 readAggregateCandidates: (candidateConnection, candidateLogger, reach, token) => closed
                     ? Task.FromResult(new TimescaleSupport.PerfmonRegroupRead(TimescaleSupport.PerfmonRegroupReadStatus.Blocked, Array.Empty<TimescaleSupport.PerfmonRegroupCandidate>(), "closed"))
-                    : TimescaleSupport.ReadAggregateRecompressCandidatesAsync(candidateConnection, candidateLogger, reach, token));
+                    : TimescaleSupport.ReadAggregateRecompressCandidatesAsync(candidateConnection, candidateLogger, reach, token),
+                /* #10736: nothing in this test holds a chunk, so the only lock the compress can meet is a background autovacuum or analyze of the chunk the
+                   decompress just rewrote. The compress half gives up on a busy chunk after the lock timeout and leaves it uncompressed, and 300 ms is
+                   shorter than deadlock_timeout (1 s), which is how long a blocked autovacuum runs before PostgreSQL cancels it, so a collision failed
+                   the compressed-again assert at random. Five seconds outlasts the cancel and stays under the statement cap. */
+                lockTimeout: "5s");
 
             var gated = await drain.RunAggregatesDetailedAsync(ct);
             Assert.Equal(PerfmonRegroupRunEnd.Blocked, gated.End);
@@ -982,7 +987,8 @@ WHERE ca.view_schema = 'collect' AND ca.view_name = '{View}' AND format('%I.%I',
     private static PerfmonRegroupDrain NewHoldingDrain(
         string connectionString, CapturingTestLogger logger, NpgsqlConnection? holder, Func<string, bool> holds, List<string> decompressed, CancellationToken ct,
         TimeSpan? minPause = null, Func<TimeSpan, CancellationToken, Task>? delay = null,
-        Func<NpgsqlConnection, Microsoft.Extensions.Logging.ILogger?, int, CancellationToken, Task<TimescaleSupport.PerfmonRegroupRead>>? readAggregateCandidates = null)
+        Func<NpgsqlConnection, Microsoft.Extensions.Logging.ILogger?, int, CancellationToken, Task<TimescaleSupport.PerfmonRegroupRead>>? readAggregateCandidates = null,
+        string lockTimeout = "300ms")
         => new(
             openConnection: async token =>
             {
@@ -992,7 +998,7 @@ WHERE ca.view_schema = 'collect' AND ca.view_name = '{View}' AND format('%I.%I',
             },
             logger: logger, reachDays: TimescaleSupport.PerfmonRegroupReachDays, minPause: minPause ?? TimeSpan.Zero, delay: delay ?? ((_, _) => Task.CompletedTask),
             statementTimeoutSeconds: TimescaleSupport.PerfmonRegroupStatementTimeoutSeconds, readCandidates: null, lostWorkThreshold: null,
-            lockTimeoutOverride: "300ms", readAggregateCandidates: readAggregateCandidates,
+            lockTimeoutOverride: lockTimeout, readAggregateCandidates: readAggregateCandidates,
             afterDecompress: async chunk =>
             {
                 decompressed.Add(chunk);
