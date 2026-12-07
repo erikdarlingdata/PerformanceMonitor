@@ -246,7 +246,10 @@ function Get-SuiteClasses([string] $suite, [string] $exe, [string[]] $extra) {
                     $listed = @($listLines | Where-Object { $_ -like "$kind`t*" } | Select-Object -First 1)
                     if (-not $listed) { $why = "the file has no $kind line" }
                     else {
-                        $classes = @(($listed[0] -split "`t", 2)[1] | ConvertFrom-Json)
+                        $listedJson = ($listed[0] -split "`t", 2)[1]
+                        # ConvertFrom-Json accepts a cut-off array, so a half-written line is refused by its brackets first.
+                        if ($listedJson -notmatch '\A\s*\[.*\]\s*\z') { throw "its $kind line is not a JSON array" }
+                        $classes = @($listedJson | ConvertFrom-Json)
                         if ($classes.Count -eq 0) { $why = "its $kind listing is empty" }
                         else {
                             Write-Host "class listing ($suite $kind): $($classes.Count) classes read from $file, the build job's listing"
