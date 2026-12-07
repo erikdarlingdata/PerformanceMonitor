@@ -1799,23 +1799,64 @@ FROM (SELECT 'mat' AS src, g.lowest_modified_value AS lo, g.greatest_modified_va
         });
 
     /// <summary>
-    /// #10779: the contrast of <see cref="AResumedPassThatCuts_ClearsTheSecondSlot_WhenTheCutLeavesTheBoundaryDayAsItIs"/>. Day 16 holds a
-    /// row before the retention cut, so the resumed pass's cut changes it and it no longer reads the stored digest: the second slot stays
-    /// owed after that pass, and the pass after it rewrites day 16 from the legacy daily.
+    /// #10803 (a stop after the refresh changed the day): the pass that owed both days stopped after its cut, so day 16 already reads
+    /// the cut's result (modelled by the same refresh over day 16) and the second slot holds the digest read before that cut. The resumed
+    /// pass's cut changes nothing more, but the day no longer reads the stored digest, so the second slot stays owed and day 16 is
+    /// rewritten from the legacy daily. A before digest read now (instead of the stored one) would clear the slot and leave the day
+    /// short of the row the cut dropped, with every key present.
     /// </summary>
     [Fact]
-    public Task AResumedPassThatCuts_KeepsTheSecondSlotOwed_WhenTheCutChangesTheBoundaryDay()
-        => RunLiveAsync("resumed cut changes the boundary day", async (connection, connectionString, ct) =>
+    public Task AResumedPassAfterTheRefreshChangedTheBoundaryDay_KeepsTheSecondSlotOwed()
+        => RunLiveAsync("resume after the refresh changed the day", async (connection, connectionString, ct) =>
         {
-            var (_, legacy16, _) = await StopAPassOwingBothDaysAsync(connection, connectionString, ct);
+            var (legacy15, legacy16, _) = await StopAPassOwingBothDaysAsync(connection, connectionString, ct);
+            var day15 = D0.AddDays(15);
             var day16 = D0.AddDays(16);
+            await RefreshAsync(connection, CorrectedDaily, day16, day16.AddDays(1), ct);
+            Assert.NotEqual(legacy16, await DailyHashAsync(connection, CorrectedDaily, day16, day16.AddDays(1), ct));
 
             await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct, maxBatches: 1000);
-            Assert.NotEqual(legacy16, await DailyHashAsync(connection, CorrectedDaily, day16, day16.AddDays(1), ct));
-            Assert.Equal(day16, (await MarkerAsync(connection, ct))!.NewBoundaryRewrite);
+            var afterFirst = (await MarkerAsync(connection, ct))!;
+            Assert.Equal(day16, afterFirst.NewBoundaryRewrite);
+            Assert.Equal(day15, afterFirst.BoundaryRewritten);
 
             await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(2), ct, maxBatches: 1000);
+            Assert.Equal(legacy15, await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct));
             Assert.Equal(legacy16, await DailyHashAsync(connection, CorrectedDaily, day16, day16.AddDays(1), ct));
+            var done = (await MarkerAsync(connection, ct))!;
+            Assert.Null(done.BoundaryRewrite);
+            Assert.Null(done.NewBoundaryRewrite);
+        });
+
+    /// <summary>
+    /// #10803 (the trigger): a pass stops after it owes day 15 and day 16, and the source floor moves up a day before the next cutting
+    /// pass, so day 17 is the boundary day and neither slot holds it. Day 17 has a row before the new floor on the key its later row
+    /// uses, so a cut that recomputes it keeps every key and loses sums, which the row-count check cannot see. The pass drains a slot
+    /// before it cuts, day 17 is owed in the freed slot, and the passes after it rewrite days 15, 16 and 17 from the legacy daily.
+    /// </summary>
+    [Fact]
+    public Task APassWithBothSlotsHeldAndAMovedSourceFloor_OwesTheNewBoundaryDayBeforeItCuts()
+        => RunLiveAsync("both slots held, floor moved", async (connection, connectionString, ct) =>
+        {
+            var (legacy15, legacy16, _) = await StopAPassOwingBothDaysAsync(connection, connectionString, ct, earlyRowDays: [16, 17]);
+            var day15 = D0.AddDays(15);
+            var day16 = D0.AddDays(16);
+            var day17 = D0.AddDays(17);
+            var legacy17 = await DailyHashAsync(connection, LegacyDaily, day17, day17.AddDays(1), ct);
+            Assert.Equal(legacy17, await DailyHashAsync(connection, CorrectedDaily, day17, day17.AddDays(1), ct));
+            await DropSourceBelowAsync(connection, day17.AddHours(5), ct);
+
+            for (var pass = 1; pass <= 5; pass++)
+            {
+                await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(pass), ct, maxBatches: 1000);
+            }
+
+            Assert.Equal(legacy15, await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct));
+            Assert.Equal(legacy16, await DailyHashAsync(connection, CorrectedDaily, day16, day16.AddDays(1), ct));
+            Assert.Equal(legacy17, await DailyHashAsync(connection, CorrectedDaily, day17, day17.AddDays(1), ct));
+            var done = (await MarkerAsync(connection, ct))!;
+            Assert.Null(done.BoundaryRewrite);
+            Assert.Null(done.NewBoundaryRewrite);
         });
 
     /// <summary>The marker keeps the second owed day and its digest through a write and a read, and drops the digest when it has no
