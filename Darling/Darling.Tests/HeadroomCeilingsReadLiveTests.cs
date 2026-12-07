@@ -410,6 +410,37 @@ FROM (VALUES (1, '_a', 30000000::bigint), (2, '_b', 70000000::bigint)) AS p(n, s
         Assert.Equal(JsonValueKind.Null, whole.GetProperty("consumers_note").ValueKind);
     }
 
+    /// <summary>#10677: the engine listed 10 consumers and left 2 off, and the reply cuts the list to none. The sentence keeps its lead
+    /// consumer and drops the engine's count, so the section says one count of the consumers left off, and it is consumers_left_off. The
+    /// list the reply does not cut keeps the engine's sentence whole.</summary>
+    [Fact]
+    public void AListCutToNoConsumer_SaysOneLeftOffCount_AndItIsConsumersLeftOff()
+    {
+        var consumers = Enumerable.Range(0, 10)
+            .Select(i => new PerformanceMonitor.Analysis.PerfCast.ConsumerCeiling(
+                "procedure", "db.dbo.p" + i.ToString(CultureInfo.InvariantCulture), "db.dbo.p" + i.ToString(CultureInfo.InvariantCulture), 1000.0 - i, 10.0, null, true,
+                "If this procedure cost nothing and the rest of the hour kept its shape, the limit is not reached within 4 weeks, from 12-02 14:00 UTC."))
+            .ToList();
+        const string lead = "The limit is first reached at 12-02 14:00 UTC. If procedure db.dbo.p0 cost nothing and the rest of the hour kept its shape, the limit is not reached within 4 weeks.";
+        const string unknown = " 1 of the 3 crossing hours of the week has no hour with both a SQL Server CPU sample and consumer CPU above zero, so attribution there is unknown and no ceiling lowers it.";
+        var result = new PerformanceMonitor.Analysis.PerfCast.CeilingsResult("ceilings", false, Crossing, 3, 1,
+            lead + " 2 more were left off the list." + unknown, null, consumers, 2);
+
+        var cut = JsonSerializer.SerializeToElement(DarlingMcpHeadroomCeilings.Fitted(result, 0, floor: 0), McpHelpers.JsonOptions);
+        Assert.Equal(0, cut.GetProperty("consumers").GetArrayLength());
+        Assert.Equal(12, cut.GetProperty("consumers_left_off").GetInt32());
+        var sentence = cut.GetProperty("sentence").GetString()!;
+        var note = cut.GetProperty("consumers_note").GetString()!;
+        Assert.Equal(lead + unknown, sentence);
+        Assert.Equal(1, System.Text.RegularExpressions.Regex.Count(sentence + " " + note, "left off"));
+        Assert.Contains("so consumers_left_off counts 12 consumers left off the list.", note, StringComparison.Ordinal);
+
+        var whole = JsonSerializer.SerializeToElement(DarlingMcpHeadroomCeilings.Fitted(result, DarlingMcpHeadroomCeilings.SectionBytes, floor: 0), McpHelpers.JsonOptions);
+        Assert.Equal(10, whole.GetProperty("consumers").GetArrayLength());
+        Assert.Equal(result.Sentence, whole.GetProperty("sentence").GetString());
+        Assert.Equal(2, whole.GetProperty("consumers_left_off").GetInt32());
+    }
+
     [Fact]
     public async Task ATimedOutReadIsFailedAndACancelPropagates()
     {

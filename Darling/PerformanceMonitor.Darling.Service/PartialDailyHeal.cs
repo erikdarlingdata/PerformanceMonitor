@@ -80,7 +80,8 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
     /// the tally — always, including the run that found nothing to do.
     /// </summary>
     public static async Task<Summary> RunAsync(
-        NpgsqlConnection connection, ILogger? logger, DateTime utcNow, CancellationToken cancellationToken)
+        NpgsqlConnection connection, ILogger? logger, DateTime utcNow, CancellationToken cancellationToken,
+        NpgsqlDataSource? dataSource = null)
     {
         ArgumentNullException.ThrowIfNull(connection);
 
@@ -105,7 +106,7 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
                 continue;
             }
 
-            var outcome = await TimescaleSupport.HealPartialDailyAsync(connection, logger, disclosure, daily, source, utcNow, cancellationToken);
+            var outcome = await TimescaleSupport.HealPartialDailyAsync(connection, logger, disclosure, daily, source, utcNow, cancellationToken, dataSource);
             compared += outcome.DaysCompared;
             partial += outcome.DaysPartial;
             refreshed += outcome.DaysRefreshed;

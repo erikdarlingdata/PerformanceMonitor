@@ -426,6 +426,92 @@ public sealed class WebTimeRangeTests
         Assert.Equal(new[] { "fixed:2025-11-02T06:30:15Z/2025-11-02T09:00:00Z" }, Strings(k, "applied"));
     }
 
+    /// <summary>#10715: changing only the start of a fixed range keeps the untouched end's instant. An end at 01:30:15 on the first pass of
+    /// the fall-back hour stays that instant instead of being read back from the box's 01:30 as the second pass, 59 min 45 s later.</summary>
+    [Fact]
+    public void ChangingOnlyTheStart_KeepsTheUntouchedEndInstant()
+    {
+        if (!TryRunNode("time-range-picker-harness.mjs", out var r, s_jsDir)) return;
+
+        var k = r.GetProperty("keptEnd");
+        Assert.Equal("2025-11-02T00:00", k.GetProperty("opened").GetProperty("from").GetString());
+        Assert.Equal("2025-11-02T01:30", k.GetProperty("opened").GetProperty("to").GetString());
+        Assert.Equal("2025-11-02 00:30 - 2025-11-02 01:30:15", k.GetProperty("startOnly").GetProperty("text").GetString());
+        Assert.False(k.GetProperty("startOnly").GetProperty("applyDisabled").GetBoolean());
+        Assert.Equal(new[] { "fixed:2025-11-02T04:30:00Z/2025-11-02T05:30:15Z" }, Strings(k, "applied"));
+    }
+
+    /// <summary>#10715: pasting the text the date boxes wrote back into the text box hands the range to the text, so clearing a box
+    /// afterwards leaves the pasted range and its Apply alone.</summary>
+    [Fact]
+    public void APastedRange_SurvivesAClearedDateBox()
+    {
+        if (!TryRunNode("time-range-picker-harness.mjs", out var r, s_jsDir)) return;
+
+        var c = r.GetProperty("pastedRange");
+        Assert.Equal("2026-10-01 13:00 - 2026-10-01 15:00", c.GetProperty("written").GetString());
+        Assert.Equal("2026-10-01 13:00 - 2026-10-01 15:00", c.GetProperty("afterClear").GetProperty("text").GetString());
+        Assert.Equal("trp-preview trp-ok", c.GetProperty("afterClear").GetProperty("previewClass").GetString());
+        Assert.False(c.GetProperty("afterClear").GetProperty("applyDisabled").GetBoolean());
+        Assert.Equal(new[] { "fixed:2026-10-01T17:00:00Z/2026-10-01T19:00:00Z" }, Strings(c, "applied"));
+    }
+
+    /// <summary>#10715: a live range's end moved away and back to the opening minute is an edited end, so Apply holds a fixed range at that
+    /// minute, not a since-range that keeps sliding with the clock.</summary>
+    [Fact]
+    public void ALiveEnd_MovedAwayAndBack_IsAFixedRange()
+    {
+        if (!TryRunNode("time-range-picker-harness.mjs", out var r, s_jsDir)) return;
+
+        var e = r.GetProperty("restoredEnd");
+        Assert.Equal("2026-10-08T07:01", e.GetProperty("opening").GetString());
+        Assert.Equal("2026-10-08 03:01 - 2026-10-08 07:01", e.GetProperty("restored").GetProperty("text").GetString());
+        Assert.Equal(new[] { "fixed:2026-10-08T07:01:00Z/2026-10-08T11:01:00Z" }, Strings(e, "applied"));
+        Assert.False(e.GetProperty("live").GetBoolean());
+    }
+
+    /// <summary>#10715: a since draft inside a two-hour page's reach that has aged past it by Apply is refused with the reason in the
+    /// preview and Apply goes off, instead of Apply doing nothing and saying nothing.</summary>
+    [Fact]
+    public void ASinceDraft_ThatAgedPastTheReach_ShowsTheRefusalOnApply()
+    {
+        if (!TryRunNode("time-range-picker-harness.mjs", out var r, s_jsDir)) return;
+
+        var a = r.GetProperty("agedSince");
+        Assert.Equal("trp-preview trp-ok", a.GetProperty("drafted").GetProperty("previewClass").GetString());
+        Assert.False(a.GetProperty("drafted").GetProperty("applyDisabled").GetBoolean());
+        Assert.Equal("This page's reads reach at most 2 hours back.", a.GetProperty("afterApply").GetProperty("preview").GetString());
+        Assert.Equal("trp-preview trp-error", a.GetProperty("afterApply").GetProperty("previewClass").GetString());
+        Assert.True(a.GetProperty("afterApply").GetProperty("applyDisabled").GetBoolean());
+        Assert.Equal(0, a.GetProperty("changes").GetInt32());
+        Assert.True(a.GetProperty("open").GetBoolean());
+    }
+
+    /// <summary>#10715: with both date boxes picked, a range typed over their text stays when a box is then cleared. Only the boxes' own
+    /// text goes with a cleared box.</summary>
+    [Fact]
+    public void ARangeTypedOverThePick_StaysWhenABoxIsCleared()
+    {
+        if (!TryRunNode("time-range-picker-harness.mjs", out var r, s_jsDir)) return;
+
+        var t = r.GetProperty("typedOverPick");
+        Assert.Equal("45m", t.GetProperty("text").GetString());
+        Assert.Equal("45m  10/08 6:16 AM - 10/08 7:01 AM (UTC-04:00)", t.GetProperty("preview").GetString());
+        Assert.False(t.GetProperty("applyDisabled").GetBoolean());
+    }
+
+    /// <summary>#10715: with a picked start held, a different fixed range typed in is previewed with the start it was typed with, not the
+    /// held start instant.</summary>
+    [Fact]
+    public void AFixedRangeTypedOverAPickedStart_KeepsTheTypedStart()
+    {
+        if (!TryRunNode("time-range-picker-harness.mjs", out var r, s_jsDir)) return;
+
+        var t = r.GetProperty("typedOverKeptStart");
+        Assert.Equal("2h 29m  11/02/2025 1:30:15 AM -05:00 - 11/02/2025 4:00 AM (UTC-05:00)", t.GetProperty("held").GetProperty("preview").GetString());
+        Assert.Equal("3h 40m  11/02/2025 1:20 AM -04:00 - 11/02/2025 4:00 AM (UTC-04:00 to UTC-05:00)", t.GetProperty("typed").GetProperty("preview").GetString());
+    }
+
     /// <summary>On the server page a range under an hour is fetched as the whole hour that holds it (the reads take integer hours) with
     /// the range's end as <c>as_of</c>, then trimmed to the exact pair; the label says where the hour's totals begin.</summary>
     [Fact]
