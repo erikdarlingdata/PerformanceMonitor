@@ -90,6 +90,26 @@ FROM
 
     private static string At(DateTime value) => value.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
 
+    /// <summary>Every due hour built, tick by tick at <see cref="BuildNow"/>: the coverage floor sits more than a week back, so the first build takes more
+    /// ticks than the shared helper's guard allows.</summary>
+    private static async Task<int> BuildAllAsync(NpgsqlDataSource source, CancellationToken ct)
+    {
+        var total = 0;
+        for (var guard = 0; guard < 80; guard++)
+        {
+            var result = await ComposeStampLiveSupport.TickAtAsync(source, BuildNow, ct);
+            Assert.Equal(0, result.Failed);
+            if (result.Built == 0)
+            {
+                return total;
+            }
+
+            total += result.Built;
+        }
+
+        throw new InvalidOperationException("the builder never ran out of hours");
+    }
+
     private static async Task RunLiveAsync(Func<NpgsqlConnection, NpgsqlDataSource, CancellationToken, Task> body)
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), SkipText);
@@ -114,7 +134,7 @@ FROM
             }
 
             await ExecAsync(connection, "ANALYZE collect.query_store_interval_wide", ct);
-            Assert.True(await ComposeStampLiveSupport.BuildAllAsync(source, ct, BuildNow) > 40, "the tick built the seeded hours");
+            Assert.True(await BuildAllAsync(source, ct) > 40, "the tick built the seeded hours");
             await body(connection, source, ct);
             bodySucceeded = true;
         }
@@ -248,7 +268,7 @@ VALUES (TIMESTAMP '2026-01-13 20:50:00', 1, 'db0', 9901, 9901, 'Regular', TIMEST
             Assert.Contains(late.Rows, r => r.StartsWith("db0|9901|", StringComparison.Ordinal));
             Assert.NotEqual(before.Rows, late.Rows);
 
-            Assert.True(await ComposeStampLiveSupport.BuildAllAsync(source, ct, BuildNow) >= 3, "the tick rebuilt the stale hours");
+            Assert.True(await BuildAllAsync(source, ct) >= 3, "the tick rebuilt the stale hours");
             var rebuilt = await ReadAsync(connection, source, start, end, null, null, null, ct);
             Assert.Equal(SummaryHours(before), SummaryHours(rebuilt));
             Assert.Equal(rebuilt.Split, rebuilt.Rows);
@@ -308,7 +328,7 @@ WHERE hour = ANY(@hours);";
             Assert.Equal(older.OrderByDescending(h => h), planned.Select(b => b.Hour).OrderByDescending(h => h));
             Assert.All(planned, b => Assert.True(b.TopOnly, $"{b.Hour} is not top-only"));
 
-            Assert.Equal(older.Length, await ComposeStampLiveSupport.BuildAllAsync(source, ct, BuildNow));
+            Assert.Equal(older.Length, await BuildAllAsync(source, ct));
             Assert.Equal(0, await ScalarAsync(connection, "SELECT count(*) FROM collect.query_store_top_hourly WHERE start_hour IS NULL", ct));
             var rebuilt = await ReadAsync(connection, source, start, end, null, null, null, ct);
             Assert.Equal(SummaryHours(built), SummaryHours(rebuilt));
