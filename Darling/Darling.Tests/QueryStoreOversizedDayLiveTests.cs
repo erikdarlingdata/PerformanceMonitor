@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -265,5 +266,126 @@ public sealed class QueryStoreOversizedDayLiveTests
             var copied = (await MarkerAsync(connection, ct))!;
             Assert.Null(copied.LongDay);
             Assert.Equal(BigDay, copied.Low);
+        });
+
+    /// <summary>One run of the long-batch step that fails to copy: the budget is spent before the batch starts (<paramref name="budgetCut"/>),
+    /// or the batch throws inside its transaction, which the copy answers as a refused pass.</summary>
+    private static Task<QueryStoreDailyCopyOutcome> FailingLongRunAsync(
+        NpgsqlConnection connection, CapturingTestLogger log, DateTime utcNow, bool budgetCut, CancellationToken ct)
+        => TimescaleSupport.RunQueryStoreDailyCopyLongBatchAsync(
+            connection, log, utcNow, budgetCut ? TimeSpan.Zero : TimescaleSupport.QueryStoreDailyCopyLongBatchBudget, ct,
+            beforeCommit: budgetCut ? null : _ => throw new InvalidOperationException("simulated batch failure"));
+
+    private static int StepLines(CapturingTestLogger log, string level)
+        => log.Lines.Count(l => l.StartsWith(level + ":", StringComparison.Ordinal) && l.Contains("long-batch step", StringComparison.Ordinal));
+
+    /// <summary>
+    /// A long day the step can never copy was only ever a daily WARNING: each hourly pass that stops at the day records Copying, which
+    /// clears the pass failure count, so the ERROR after QueryStoreDailyCopyAlertAfter never came. The marker now counts the step's own
+    /// failed runs (a budget that runs out, a refused batch) on successive UTC days: WARNING until the QueryStoreDailyCopyAlertAfter-th
+    /// run, which logs ERROR naming the day and the count.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task FailedLongRuns_LogWarning_UntilTheAlertAfterthRun_ThenError(bool budgetCut)
+        => RunLiveAsync($"failed long runs, budget cut {budgetCut}", async (connection, ct) =>
+        {
+            await StartCopyAsync(connection, ct);
+            var done = 0;
+            Assert.Equal(0, await PassAsync(connection, new CapturingTestLogger(), () => done, () => done++, ct));
+            Assert.Equal(BigDay, (await MarkerAsync(connection, ct))!.LongDay);
+            Assert.Null((await MarkerAsync(connection, ct))!.LongDayFailures);
+
+            var log = new CapturingTestLogger();
+            for (var run = 1; run <= TimescaleSupport.QueryStoreDailyCopyAlertAfter; run++)
+            {
+                await FailingLongRunAsync(connection, log, Reached.AddDays(run), budgetCut, ct);
+                var owed = (await MarkerAsync(connection, ct))!;
+                Assert.Equal(BigDay, owed.LongDay);
+                Assert.Equal(run, owed.LongDayFailures);
+                var alert = run >= TimescaleSupport.QueryStoreDailyCopyAlertAfter;
+                Assert.Equal(alert ? 1 : 0, StepLines(log, "Error"));
+                Assert.Equal(alert ? run - 1 : run, StepLines(log, "Warning"));
+            }
+
+            var error = log.Lines.Single(l => l.StartsWith("Error:", StringComparison.Ordinal) && l.Contains("long-batch step", StringComparison.Ordinal));
+            Assert.Contains(BigDay.ToString("yyyy-MM-dd"), error, StringComparison.Ordinal);
+            Assert.Contains($"{TimescaleSupport.QueryStoreDailyCopyAlertAfter} runs in a row", error, StringComparison.Ordinal);
+        });
+
+    /// <summary>
+    /// The failed-run count is gone wherever the long day changes: a copy of the day (the step's commit), a clear with no copy (the day
+    /// is stale), and an hourly pass whose 1-day batch outruns the budget on another day, which owes that day instead.
+    /// </summary>
+    [Fact]
+    public Task TheFailedRunCount_ResetsWithTheLongDay_OnACopy_AClear_AndANewLongDay()
+        => RunLiveAsync("failed run count resets", async (connection, ct) =>
+        {
+            await StartCopyAsync(connection, ct);
+            var started = (await MarkerAsync(connection, ct))!;
+
+            await WriteMarkerAsync(connection, started with { LongDay = started.Low.AddDays(5), LongDayFailures = 2 }, ct);
+            await TimescaleSupport.RunQueryStoreDailyCopyLongBatchAsync(
+                connection, null, Reached, TimescaleSupport.QueryStoreDailyCopyLongBatchBudget, ct);
+            var cleared = (await MarkerAsync(connection, ct))!;
+            Assert.Null(cleared.LongDay);
+            Assert.Null(cleared.LongDayFailures);
+
+            var older = started.Low.AddDays(-8);
+            await WriteMarkerAsync(connection, started with { LongDay = older, LongDayFailures = 2 }, ct);
+            var done = 0;
+            Assert.Equal(0, await PassAsync(connection, new CapturingTestLogger(), () => done, () => done++, ct));
+            var replaced = (await MarkerAsync(connection, ct))!;
+            Assert.Equal(BigDay, replaced.LongDay);
+            Assert.Null(replaced.LongDayFailures);
+
+            var log = new CapturingTestLogger();
+            await FailingLongRunAsync(connection, log, Reached.AddDays(1), budgetCut: true, ct);
+            await FailingLongRunAsync(connection, log, Reached.AddDays(2), budgetCut: true, ct);
+            Assert.Equal(2, (await MarkerAsync(connection, ct))!.LongDayFailures);
+            await TimescaleSupport.RunQueryStoreDailyCopyLongBatchAsync(
+                connection, log, Reached.AddDays(3), TimescaleSupport.QueryStoreDailyCopyLongBatchBudget, ct);
+            var copied = (await MarkerAsync(connection, ct))!;
+            Assert.Null(copied.LongDay);
+            Assert.Null(copied.LongDayFailures);
+            Assert.Equal(BigDay, copied.Low);
+            Assert.Equal(0, StepLines(log, "Error"));
+        });
+
+    /// <summary>
+    /// "Copied" is logged only when a batch of the long day itself committed. The pass finishes another day's slice cursor first (an
+    /// ordinary batch, which commits), then the long day's own batch fails and the day is cleared from the marker by another writer (a
+    /// second service pass reading it as no longer needed). The step reads the marker without the day and must say it copied nothing.
+    /// </summary>
+    [Fact]
+    public Task APassThatFinishesAnotherDaysCursor_ThenClearsTheLongDayWithNoCopy_LogsCopiedNothing()
+        => RunLiveAsync("cursor finished then long day cleared", async (connection, connectionString, ct) =>
+        {
+            await StartCopyAsync(connection, ct);
+            var done = 0;
+            Assert.Equal(0, await PassAsync(connection, new CapturingTestLogger(), () => done, () => done++, ct));
+            var owed = (await MarkerAsync(connection, ct))!;
+            Assert.Equal(BigDay, owed.LongDay);
+            await WriteMarkerAsync(connection, owed with { Slices = 2, SliceDay = BigDay.AddDays(-1), SliceNext = 0 }, ct);
+
+            await using var other = new NpgsqlConnection(connectionString);
+            await other.OpenAsync(ct);
+            var log = new CapturingTestLogger();
+            var commits = 0;
+            await TimescaleSupport.RunQueryStoreDailyCopyLongBatchAsync(
+                connection, log, Reached, TimescaleSupport.QueryStoreDailyCopyLongBatchBudget, ct, beforeCommit: _ =>
+                {
+                    if (++commits == 2)
+                    {
+                        WriteMarkerAsync(other, owed with { LongDay = null }, ct).GetAwaiter().GetResult();
+                        throw new InvalidOperationException("simulated batch failure");
+                    }
+                });
+
+            Assert.Equal(2, commits);
+            Assert.Null((await MarkerAsync(connection, ct))!.LongDay);
+            Assert.Contains(log.Lines, l => l.Contains("copied nothing", StringComparison.Ordinal));
+            Assert.DoesNotContain(log.Lines, l => l.Contains("copied " + BigDay.ToString("yyyy-MM-dd"), StringComparison.Ordinal));
         });
 }

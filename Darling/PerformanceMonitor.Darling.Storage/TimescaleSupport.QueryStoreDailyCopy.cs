@@ -66,7 +66,10 @@ public enum QueryStoreDailyCopyOutcome
 /// them, or with another materialization (a rebuilt corrected daily), has no cut recorded. <paramref name="LongDay"/> is the day (#10580)
 /// of one server whose 1-day batch outran the copy's budget in the hourly pass: it cannot be cut into smaller slices, so the hourly pass
 /// leaves it to the long-batch step (<see cref="TimescaleSupport.RunQueryStoreDailyCopyLongBatchAsync"/>) and the commit that copies it
-/// clears it. A marker without it owes no long batch. <paramref name="BoundaryRewritten"/> is the
+/// clears it. A marker without it owes no long batch. <paramref name="LongDayFailures"/> is the count of runs of the long-batch step that
+/// failed to copy <paramref name="LongDay"/>, null when none has: it is null wherever <paramref name="LongDay"/> is set to a new day or
+/// cleared, and from <see cref="TimescaleSupport.QueryStoreDailyCopyAlertAfter"/> of them the step logs an error. It is a count of its own
+/// because the hourly pass that stops at the long day records Copying, which clears the pass failure count. <paramref name="BoundaryRewritten"/> is the
 /// heal's boundary day the last commit that wrote it from the legacy daily wrote (#10581). The commit that completes the first copy
 /// writes the marker's floor into it when it is null: the copy ran on this build, so no older build's heal cut can have damaged a
 /// boundary day and there is nothing to repair. A heal pass facing a done marker without it (a marker an older build wrote) rewrites
@@ -77,7 +80,7 @@ public sealed record QueryStoreDailyCopyMarker(
     string? HealedMaterialization = null, DateTime? HealedFloor = null, DateTime? HealedDay = null, DateTime? AnalyzeFrom = null,
     DateTime? AnalyzeCut = null, string? AnalyzeCutMaterialization = null, int Slices = 1, DateTime? SliceDay = null, int SliceNext = 0,
     string? SliceMaterialization = null, DateTime? BoundaryRewrite = null, string? BoundaryDigest = null, string? BoundaryMaterialization = null,
-    DateTime? LongDay = null, DateTime? BoundaryRewritten = null)
+    DateTime? LongDay = null, DateTime? BoundaryRewritten = null, int? LongDayFailures = null)
 {
     /// <summary>The marker is written and the creation-time invalidation below F is not cut yet.</summary>
     public const string CutPending = "cut";
@@ -137,6 +140,10 @@ public sealed record QueryStoreDailyCopyMarker(
         if (LongDay is DateTime longDay)
         {
             value += string.Create(CultureInfo.InvariantCulture, $";long_day={longDay:yyyy-MM-dd HH:mm:ss}");
+            if (LongDayFailures is int longFailures)
+            {
+                value += string.Create(CultureInfo.InvariantCulture, $";long_day_failures={longFailures}");
+            }
         }
 
         if (BoundaryRewritten is DateTime rewritten)
@@ -226,13 +233,15 @@ public sealed record QueryStoreDailyCopyMarker(
 
         DateTime? longDay = parts.TryGetValue("long_day", out var ld)
             && DateTime.TryParseExact(ld, Format, CultureInfo.InvariantCulture, DateTimeStyles.None, out var ldv) ? ldv : null;
+        int? longDayFailures = longDay is not null && parts.TryGetValue("long_day_failures", out var lf)
+            && int.TryParse(lf, NumberStyles.Integer, CultureInfo.InvariantCulture, out var lfv) && lfv >= 1 ? lfv : null;
         DateTime? boundaryRewritten = parts.TryGetValue("boundary_done", out var bd)
             && DateTime.TryParseExact(bd, Format, CultureInfo.InvariantCulture, DateTimeStyles.None, out var bdv) ? bdv : null;
 
         return new QueryStoreDailyCopyMarker(
             f, l, w, state, batch, string.IsNullOrEmpty(healedMat) ? null : healedMat, healedFloor, healedDay, analyzeFrom, analyzeCut, cutMat,
             slices, sliceDay, sliceNext, string.IsNullOrEmpty(sliceMat) ? null : sliceMat, boundaryRewrite, boundaryDigest, boundaryMat,
-            longDay, boundaryRewritten);
+            longDay, boundaryRewritten, longDayFailures);
     }
 }
 
@@ -617,9 +626,20 @@ LIMIT $3";
         {
             /* The batch rolled back with its transaction and the marker is as it was: the next UTC day tries again. */
             s_queryStoreDailyCopyLongBatchRan[store] = (day, utcNow.Date);
-            logger?.LogWarning(
-                "The Query Store corrected daily copy's long-batch step (#10580) could not copy {Day:yyyy-MM-dd} within {Minutes:F0} minutes ({Seconds:F1} s): the batch rolled back, and the next UTC day tries again.",
-                day, budget.TotalMinutes, clock.Elapsed.TotalSeconds);
+            var cutFailures = await CountLongDayFailureAsync(connection, logger, null, day, owing.LongDayFailures ?? 0, stoppingToken);
+            if (cutFailures >= QueryStoreDailyCopyAlertAfter)
+            {
+                logger?.LogError(
+                    "The Query Store corrected daily copy's long-batch step (#10580) has failed {Failures} runs in a row on {Day:yyyy-MM-dd}: the batch outran its {Minutes:F0} minutes and rolled back ({Seconds:F1} s). The copy cannot finish while that day is not copied, so the legacy Query Store hourly keeps refreshing. Check the store for lock waits, compression or refresh jobs and slow storage while the step runs: it tries again on the next UTC day.",
+                    cutFailures, day, budget.TotalMinutes, clock.Elapsed.TotalSeconds);
+            }
+            else
+            {
+                logger?.LogWarning(
+                    "The Query Store corrected daily copy's long-batch step (#10580) could not copy {Day:yyyy-MM-dd} within {Minutes:F0} minutes ({Seconds:F1} s): the batch rolled back, and the next UTC day tries again.",
+                    day, budget.TotalMinutes, clock.Elapsed.TotalSeconds);
+            }
+
             return QueryStoreDailyCopyOutcome.Copying;
         }
 
@@ -653,12 +673,49 @@ LIMIT $3";
         }
         else
         {
-            logger?.LogWarning(
-                "The Query Store corrected daily copy's long-batch step (#10580) did not copy {Day:yyyy-MM-dd} (outcome {Outcome}, {Seconds:F1} s): the next UTC day tries again.",
-                day, outcome, clock.Elapsed.TotalSeconds);
+            var failures = await CountLongDayFailureAsync(connection, logger, after, day, owing.LongDayFailures ?? 0, stoppingToken);
+            if (failures >= QueryStoreDailyCopyAlertAfter)
+            {
+                logger?.LogError(
+                    "The Query Store corrected daily copy's long-batch step (#10580) has failed {Failures} runs in a row on {Day:yyyy-MM-dd} (outcome {Outcome}, {Seconds:F1} s). The copy cannot finish while that day is not copied, so the legacy Query Store hourly keeps refreshing. Check the store for lock waits, compression or refresh jobs and slow storage while the step runs: it tries again on the next UTC day.",
+                    failures, day, outcome, clock.Elapsed.TotalSeconds);
+            }
+            else
+            {
+                logger?.LogWarning(
+                    "The Query Store corrected daily copy's long-batch step (#10580) did not copy {Day:yyyy-MM-dd} (outcome {Outcome}, {Seconds:F1} s): the next UTC day tries again.",
+                    day, outcome, clock.Elapsed.TotalSeconds);
+            }
         }
 
         return outcome;
+    }
+
+    /// <summary>#10580: counts one failed run of the long-batch step in the marker's <c>long_day_failures</c> and returns the count. The
+    /// write is outside any transaction, on a short timeout (<see cref="AfterCutTimeout"/>), and a read or write that fails is logged at
+    /// Debug and ignored: the returned count is then the prior count plus one. <paramref name="current"/> is the marker the caller read
+    /// after the run, or null to read it here. The count is written only while the marker still owes <paramref name="day"/>.</summary>
+    private static async Task<int> CountLongDayFailureAsync(
+        NpgsqlConnection connection, ILogger? logger, QueryStoreDailyCopyMarker? current, DateTime day, int priorFailures, CancellationToken pass)
+    {
+        var failures = priorFailures + 1;
+        using var shortWait = AfterCutTimeout(pass);
+        try
+        {
+            current ??= await ReadQueryStoreDailyCopyMarkerAsync(connection, shortWait.Token);
+            if (current?.LongDay == day)
+            {
+                failures = (current.LongDayFailures ?? 0) + 1;
+                await WriteQueryStoreDailyCopyStateAsync(
+                    connection, null, QueryStoreDailyCopyKey, (current with { LongDayFailures = failures }).Serialize(), shortWait.Token);
+            }
+        }
+        catch (Exception ex) when (!pass.IsCancellationRequested)
+        {
+            logger?.LogDebug("Could not count the long-batch step's failed run in the Query Store corrected daily copy's marker (#10580): {Message}", ex.Message);
+        }
+
+        return failures;
     }
 
     /// <summary>What one batch of <paramref name="marker"/> copies, for the budget line: "15 days", or "1 day in 4 slices".</summary>
@@ -746,7 +803,7 @@ LIMIT $3";
     /// holds the day count of the batch whose transaction is open, 0 between batches, so a caller that catches the budget's cancel knows
     /// whether a one-day batch outran it. <paramref name="longBatch"/> (#10580) is the long-batch step's pass
     /// (<see cref="RunQueryStoreDailyCopyLongBatchAsync"/>): it copies the marker's long day and ends with that commit, where every other
-    /// pass leaves that day alone.
+    /// pass leaves that day alone. In that pass <paramref name="afterBatch"/> is called only for the long day's own commit.
     /// </summary>
     public static async Task<QueryStoreDailyCopyOutcome> CopyLegacyQueryStoreDailyAsync(
         NpgsqlConnection connection, ILogger? logger, DateTime utcNow, CancellationToken cancellationToken,
@@ -1341,7 +1398,7 @@ LIMIT 1";
 
             if (!longNeeded)
             {
-                marker = marker with { LongDay = null };
+                marker = marker with { LongDay = null, LongDayFailures = null };
                 await WriteQueryStoreDailyCopyStateAsync(connection, null, QueryStoreDailyCopyKey, marker.Serialize(), cancellationToken);
                 logger?.LogInformation(
                     "The Query Store corrected daily copy (#10580) clears {Day:yyyy-MM-dd} from its long-batch marker with no copy: the copy no longer needs that day (the legacy daily lacks it, it lies outside the copy's range, or the corrected daily holds it).",
@@ -1558,6 +1615,7 @@ LIMIT 1";
                                 BoundaryRewritten = rewritten,
                                 HealedDay = healedDay,
                                 LongDay = isLongDay ? null : marker.LongDay,
+                                LongDayFailures = isLongDay ? null : marker.LongDayFailures,
                             };
                         await WriteQueryStoreDailyCopyStateAsync(connection, tx, QueryStoreDailyCopyKey, marker.Serialize(), cancellationToken);
                     }
@@ -1572,6 +1630,7 @@ LIMIT 1";
                             BoundaryDigest = owedDone ? null : marker.BoundaryDigest,
                             BoundaryMaterialization = owedDone ? null : marker.BoundaryMaterialization,
                             LongDay = isLongDay ? null : marker.LongDay,
+                            LongDayFailures = isLongDay ? null : marker.LongDayFailures,
                         };
                         await WriteQueryStoreDailyCopyStateAsync(connection, tx, QueryStoreDailyCopyKey, marker.Serialize(), cancellationToken);
                     }
@@ -1596,7 +1655,7 @@ LIMIT 1";
                         oneServer = (await QueryStoreDailyCopyServerIdsAsync(connection, days[0], shortWait.Token)).Count <= 1;
                         if (oneServer)
                         {
-                            marker = marker with { LongDay = days[0] };
+                            marker = marker with { LongDay = days[0], LongDayFailures = null };
                             await WriteQueryStoreDailyCopyStateAsync(connection, null, QueryStoreDailyCopyKey, marker.Serialize(), shortWait.Token);
                         }
                     }
@@ -1637,7 +1696,12 @@ LIMIT 1";
                 batches++;
             }
 
-            afterBatch?.Invoke(commits);
+            /* #10580: in the long-batch step's pass the callback answers only for the long day's own commit: a slice cursor finished on
+               another day first is an ordinary batch, and the step must not read it as the day copied. */
+            if (!longBatch || isLongDay)
+            {
+                afterBatch?.Invoke(commits);
+            }
 
             /* #10580: the long-batch step's pass ends with the long day's commit (a slice cursor under way on another day is finished
                first, an ordinary batch of the same pass). */
