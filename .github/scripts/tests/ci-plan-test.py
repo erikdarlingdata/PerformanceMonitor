@@ -124,7 +124,7 @@ def run(files, event="pull_request", base="dev", head="feature/x", labels=(), ca
 # --- the gate -------------------------------------------------------------------------------------------------
 check("gate: a PR without labels runs", run(["README.md"], labels=())["outcome"], "run")
 check("gate: an unrelated label runs", run(["README.md"], labels=("bug",))["outcome"], "run")
-check("gate: no label, tests planned", run([SERVICE], labels=())["legs"], "3")
+check("gate: no label, tests planned", run([SERVICE], labels=())["legs"], "4")
 check("gate: draft runs", run(["Darling/X.cs"])["outcome"], "run")
 check("gate: draft is run", run(["Darling/X.cs"])["run"], "true")
 check("gate: train label", run(["Darling/X.cs"], labels=("merge-train",))["outcome"], "train-blocked")
@@ -146,13 +146,13 @@ check("darling: areas", r["areas"], "darling")
 check("darling: scopes", (r["darling_scope"], r["lite_scope"]), ("full", "reads"))
 check("darling: build", r["build"], "true")
 check("darling: minutes (4 darling + the 10 min Lite reads class)", r["test_minutes"], "14.0")
-check("darling: legs", (r["legs"], r["legs_json"]), ("3", "[1,2,3]"))
+check("darling: legs", (r["legs"], r["legs_json"]), ("4", "[1,2,3,4]"))
 
 r = run(["Lite/Services/X.cs"])
 check("lite: areas", r["areas"], "lite")
 check("lite: scopes", (r["darling_scope"], r["lite_scope"]), ("reads-lite", "full"))
 check("lite: minutes (Guard + reads-lite Darling = 2, Lite 30)", r["test_minutes"], "32.0")
-check("lite: legs (32 minutes / 5)", r["legs"], "7")
+check("lite: legs (32 minutes / 3.5)", r["legs"], "10")
 
 r = run(["Lite/Controls/X.xaml", "README.md"])
 check("lite xaml with docs: scopes", (r["darling_scope"], r["lite_scope"]), ("reads-lite", "full"))
@@ -188,6 +188,12 @@ check("legs: 1 second", cp.leg_count(0.02), 1)
 check("legs: exactly one leg of minutes", cp.leg_count(cp.MINUTES_PER_LEG), 1)
 check("legs: just over one leg of minutes", cp.leg_count(cp.MINUTES_PER_LEG + 0.1), 2)
 check("legs: 131 weighted minutes, a full run, is 16", cp.leg_count(131), 16)
+# #10924: a pull request is cut for 3.5 weighted minutes a leg, so 20 weighted minutes are ceil(20 / 3.5) = 6 legs, where 5.0 planned 4.
+check("legs: 20 weighted minutes of a pull request are 6 (#10924)", cp.leg_count(20), 6)
+twenty = {"classes": {"darling": classes([f"T{i}" for i in range(20)]), "lite": {}},
+          "darling_weights": {f"T{i}": 60 for i in range(20)}, "lite_weights": {}}
+r = run(["Darling/X.cs"], cat=twenty)
+check("legs: a pull request planned at 20 weighted minutes has 6 legs (#10924)", (r["test_minutes"], r["legs"]), ("20.0", "6"))
 check("legs: capped at the PR maximum", cp.leg_count(500), cp.MAX_LEGS)
 check("legs: the PR maximum is 16", cp.MAX_LEGS, 16)
 check("legs: a small push gets the floor of 6", cp.leg_count(0.02, "push"), 6)
