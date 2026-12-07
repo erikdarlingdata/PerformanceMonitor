@@ -6721,6 +6721,11 @@ public static partial class DarlingCliCommands
             ? skipped.SkipReason
             : null;
 
+    /// <summary>The reason a skipped <c>--backfill-rollups</c> slice adds to the short-cause list (#10809 review): the partial day, or the
+    /// refresh floor worded through <see cref="FloorReason"/>, so the SHORT line names an hourly floor's hour the way the slice line does.</summary>
+    internal static string SliceSkipReason(RefreshResult slice)
+        => slice.SkipReason;
+
     /// <summary>A refresh floor as text: the day for a midnight, which every daily's floor is, and the day with its hour for the corrected
     /// hourly's floor, which is the interval hourly's oldest bucket and can fall on any hour (#10809).</summary>
     internal static string FloorText(DateTime floor)
@@ -10606,9 +10611,10 @@ AND   cst.collector_name = ANY($2)", connection) { CommandTimeout = ServiceComma
                     if (slice.SkippedBelowFloor is not null)
                     {
                         floorSkippedSlices++;
-                        if (!sliceSkipReasons.Contains(slice.SkipReason))
+                        var skipReason = SliceSkipReason(slice);
+                        if (!sliceSkipReasons.Contains(skipReason))
                         {
-                            sliceSkipReasons.Add(slice.SkipReason);
+                            sliceSkipReasons.Add(skipReason);
                         }
                     }
                 }

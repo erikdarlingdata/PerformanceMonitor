@@ -217,4 +217,27 @@ public sealed class RepairCommandFloorLineTests
         Assert.Contains("every slice reported success", DarlingCliCommands.SliceShortCause(false, 6, 0, new List<string>()));
         Assert.Equal(" (a slice failed above).", DarlingCliCommands.SliceShortCause(true, 6, 2, new List<string> { "x" }));
     }
+
+    /// <summary>#10809 review: the corrected hourly's floor can fall on any hour. The reason a floor-skipped slice adds to the SHORT line names
+    /// that hour, as the slice line does, and does not round the floor down to its day.</summary>
+    [Fact]
+    public void TheSliceSkipReason_ForAnHourlyFloor_NamesTheHour_AndSoDoesTheShortCause()
+    {
+        var hourlyFloor = new DateTime(2026, 5, 9, 13, 0, 0, DateTimeKind.Utc);
+        var skipped = new RefreshResult(null, hourlyFloor, null);
+
+        var reason = DarlingCliCommands.SliceSkipReason(skipped);
+
+        Assert.Contains("2026-05-09 13:00", reason);
+        Assert.Contains("2026-05-09 13:00", DarlingCliCommands.SliceShortCause(false, 4, 2, new List<string> { reason }));
+        Assert.Contains("2026-05-09 13:00", DarlingCliCommands.SliceSkipText(hourlyFloor, DarlingCliCommands.PartialDayReason(skipped)));
+    }
+
+    [Fact]
+    public void TheSliceSkipReason_ForADailyFloorAnEmptySourceAndThePartialDay_KeepsEachCause()
+    {
+        Assert.Contains("refresh floor of 2026-05-09", DarlingCliCommands.SliceSkipReason(new RefreshResult(null, Floor, null)));
+        Assert.Contains("source holds no rows", DarlingCliCommands.SliceSkipReason(new RefreshResult(null, DateTime.MaxValue, null)));
+        Assert.Contains("holds only part of 2026-05-04", DarlingCliCommands.SliceSkipReason(new RefreshResult(null, PartialDay.AddDays(1), null, new[] { PartialDay })));
+    }
 }
