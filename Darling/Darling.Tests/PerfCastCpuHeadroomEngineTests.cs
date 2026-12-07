@@ -879,6 +879,182 @@ public sealed class PerfCastCpuHeadroomEngineTests
         Assert.Equal(28 * 24, smallAtGrowth.Hours.Count);
     }
 
+    /// <summary>The weak 95th percentile fit of <see cref="WeakNinetyFifthPercentileFitGivesNoReachWithGrowthDateOrQuietPastToday"/>: the
+    /// mean rises 0.2 points per batch request/sec and holds, the hourly 95th percentile rises 0.6 up to 105/sec and stays flat above it, so
+    /// its own fit misses the busiest 20% and moves by the larger slope, 0.6. <paramref name="p95Base"/> is its level at no load.</summary>
+    private static List<CpuHourSample> WeakNinetyFifthPercentileFitHours(double p95Base = 10.0) =>
+        LookbackHours()
+            .Select(h => new CpuHourSample(
+                h.Hour,
+                60,
+                5.0 + 0.2 * LoadWithSpike(h.Hour) + Noise(h.Index),
+                p95Base + 0.6 * Math.Min(LoadWithSpike(h.Hour), 105.0) + Noise(h.Index)))
+            .ToList();
+
+    private static IEnumerable<(DateTime, double, double, double, double, double)> P95AndBand(CpuProjection projection) =>
+        projection.Hours.Select(h => (h.HourUtc, h.ProjectedP95, h.Lower80, h.Upper80, h.Lower95, h.Upper95));
+
+    private static double Present(double? value)
+    {
+        Assert.NotNull(value);
+        return value.Value;
+    }
+
+    [Fact]
+    public void WeakNinetyFifthPercentileFitBelowOneTimesKeepsTodaysPeakAndSaysTheDropIsNotKnown()
+    {
+        // #10796: at 0.5x the rejected 0.6 slope would drop the 73% peak by 0.6 x 0.5 x the hour's load, to about 35.5% at 125/sec. Below
+        // 1x on a weak fit the 95th percentile and its band stay at today's and the peak is today's. The mean moves along its own fit,
+        // which passed the check, and stays under the 95th percentile.
+        var cpu = WeakNinetyFifthPercentileFitHours();
+        var today = Project(cpu, load: LoadHours());
+        var half = Project(cpu, load: LoadHours(), multiplier: 0.5);
+
+        Assert.True(half.Multiplier!.Passed, half.Multiplier.Sentence);
+        Assert.False(half.Multiplier.P95FitHolds);
+        Assert.Equal(0.5, half.QueriesMultiplierApplied);
+        Assert.Equal(28 * 24, half.Hours.Count);
+        Assert.Equal(P95AndBand(today), P95AndBand(half));
+        Assert.InRange(half.ProjectedWeeklyPeak, 72.0, 74.0);
+        Assert.Equal(today.ProjectedWeeklyPeak, half.ProjectedWeeklyPeak);
+        Assert.Equal(Present(half.UnroundedTodayPeakPercent), Present(half.UnroundedPeakPercent));
+        Assert.Equal(Present(today.UnroundedPeakPercent), Present(half.UnroundedPeakPercent));
+        var lateToday = today.Hours.First(h => h.HourUtc.Hour == 23);
+        var lateHalf = half.Hours.First(h => h.HourUtc.Hour == 23);
+        Assert.True(lateHalf.ProjectedMean < lateToday.ProjectedMean - 5.0, $"mean {lateHalf.ProjectedMean} at 0.5x against {lateToday.ProjectedMean} at 1x");
+        Assert.All(half.Hours, h => Assert.True(h.ProjectedMean <= h.ProjectedP95, $"{h.HourUtc:MM-dd HH}: mean {h.ProjectedMean} over 95th percentile {h.ProjectedP95}"));
+        Assert.Equal(PerfCastHeadroomState.NotReached, half.Summary.Headroom.State);
+        Assert.Null(half.Summary.Headroom.ReachedAtMultiplier);
+        Assert.Null(half.Summary.Headroom.ReachedAtUtc);
+        Assert.Null(half.Summary.QuietSentence);
+        Assert.StartsWith("The projected weekly CPU peak is 7", half.Summary.Headroom.Sentence, StringComparison.Ordinal);
+        Assert.EndsWith(
+            "%, under the 80% limit at today's queries. Its drop at 0.5x queries is not known, so today's peak is shown, and no reach with growth is given, because the hourly 95th percentile's own fit against batch requests misses the busiest 20%.",
+            half.Summary.Headroom.Sentence,
+            StringComparison.Ordinal);
+        // The SQL Server limits judge the cores the CPU slice needs on the same unmoved peak.
+        Assert.Equal(today.ProjectedWeeklyPeak * 4 / 100d, PerformanceMonitor.Darling.Storage.SqlLimitsJudge.CoresNeeded(half));
+        // A multiplier that 2 places show as 1.0 is named in full, so the sentence never reads as today's queries.
+        var nearOne = Project(cpu, load: LoadHours(), multiplier: 0.999);
+        Assert.Contains("Its drop at 0.999x queries is not known", nearOne.Summary.Headroom.Sentence, StringComparison.Ordinal);
+
+        // A peak already over the limit today: at 0.5x the shown peak is still today's and the sentence says the drop is not known.
+        var overCpu = WeakNinetyFifthPercentileFitHours(p95Base: 20.0);
+        var overToday = Project(overCpu, load: LoadHours());
+        var overHalf = Project(overCpu, load: LoadHours(), multiplier: 0.5);
+
+        Assert.False(overHalf.Multiplier!.P95FitHolds);
+        Assert.Equal(0.5, overHalf.QueriesMultiplierApplied);
+        Assert.Equal(PerfCastHeadroomState.ReachedAtToday, overHalf.Summary.Headroom.State);
+        Assert.Equal(overToday.Summary.Headroom.ReachedAtUtc, overHalf.Summary.Headroom.ReachedAtUtc);
+        Assert.Equal(P95AndBand(overToday), P95AndBand(overHalf));
+        Assert.Equal(overToday.ProjectedWeeklyPeak, overHalf.ProjectedWeeklyPeak);
+        Assert.StartsWith("The projected weekly CPU peak (8", overHalf.Summary.Headroom.Sentence, StringComparison.Ordinal);
+        Assert.EndsWith(
+            " UTC. Its drop at 0.5x queries is not known, because the hourly 95th percentile's own fit against batch requests misses the busiest 20%, so today's peak is shown.",
+            overHalf.Summary.Headroom.Sentence,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WeakNinetyFifthPercentileFitBelowOneTimesLabelsTheCoresNeededAtTodaysQueries()
+    {
+        // #10796: at 0.5x on a weak fit the CPU slice's peak is today's 73.15% of 4 CPUs, so the limits section's cores needed (3) are
+        // today's need and are labeled at today's queries, not at 0.5x.
+        var request = new CpuProjectionRequest(WeakNinetyFifthPercentileFitHours(), FourCpus, LoadHours(), AsOf, QueriesMultiplier: 0.5);
+        var half = CpuHeadroomEngine.Project(request);
+        var facts = new PerformanceMonitor.Darling.Storage.SqlLimitsStoreFacts(
+            PerformanceMonitor.Darling.Storage.DarlingSqlLimitsReader.StatusOk, null,
+            new SqlServerEditionInfo(PerfCastPlatform.SqlServer, 16, "Standard Edition (64-bit)"), null, 4, null, null, [], [], [], null, null, null, null, null);
+
+        var judged = PerformanceMonitor.Darling.Storage.SqlLimitsJudge.Judge(facts, request, half, null);
+
+        Assert.False(half.Multiplier!.P95FitHolds);
+        Assert.Equal(0.5, half.QueriesMultiplierApplied);
+        var cores = Assert.Single(judged.Result!.Findings, f => f.Kind == SqlLimitKind.EditionCores && f.Subject == SqlLimitsEngine.CoresNeededSubject);
+        Assert.Equal("At today's queries, CPU needs 3 cores, within the 24 this edition can use.", cores.Sentence);
+    }
+
+    [Fact]
+    public void QuietWeakNinetyFifthPercentileFitBelowOneTimesKeepsTheDropNotKnownCaveat()
+    {
+        // #10796: a small server with a weak 95th percentile fit is quiet at today's queries. At 0.5x its quiet is judged at today's
+        // queries, and the quiet sentence keeps the caveat that the drop at 0.5x is not known.
+        var small = LookbackHours()
+            .Select(h => new CpuHourSample(
+                h.Hour,
+                60,
+                1.0 + 0.02 * LoadWithSpike(h.Hour) + Noise(h.Index) * 0.1,
+                2.0 + 0.06 * Math.Min(LoadWithSpike(h.Hour), 105.0) + Noise(h.Index) * 0.1))
+            .ToList();
+
+        var half = Project(small, load: LoadHours(), multiplier: 0.5);
+
+        Assert.True(half.Multiplier!.Passed, half.Multiplier.Sentence);
+        Assert.False(half.Multiplier.P95FitHolds);
+        Assert.Equal(0.5, half.QueriesMultiplierApplied);
+        Assert.Equal(PerfCastHeadroomState.Quiet, half.Summary.Headroom.State);
+        Assert.Equal("No CPU limit within 4 weeks at today's queries. The CPU drop at 0.5x queries is not known.", half.Summary.QuietSentence);
+        Assert.Equal(half.Summary.QuietSentence, half.Summary.Headroom.Sentence);
+    }
+
+    [Fact]
+    public void WeakNinetyFifthPercentileFitAtAndAboveOneTimesIsUnchanged()
+    {
+        // #10796 changes only a weak fit below 1x. These figures are from a run of the code before it: at 1x and at 1.5x (clamped to the
+        // 1.2x offered) the hours, the peaks and the sentence are as they were.
+        var cpu = WeakNinetyFifthPercentileFitHours();
+        var at1 = Project(cpu, load: LoadHours());
+        var at15 = Project(cpu, load: LoadHours(), multiplier: 1.5);
+
+        Assert.Equal(1.0, at1.QueriesMultiplierApplied);
+        Assert.Equal(73.15, at1.ProjectedWeeklyPeak);
+        Assert.Equal(73.15, Present(at1.UnroundedPeakPercent), 9);
+        Assert.Equal(33095.68, Math.Round(at1.Hours.Sum(h => h.ProjectedP95), 4));
+        Assert.Equal(132382.4, Math.Round(at1.Hours.Sum(h => h.Lower95 + h.Lower80 + h.Upper80 + h.Upper95), 4));
+        Assert.Equal(12432, Math.Round(at1.Hours.Sum(h => h.ProjectedMean), 4));
+        Assert.Equal(PerfCastHeadroomState.NotReached, at1.Summary.Headroom.State);
+        Assert.Equal(
+            "The projected weekly CPU peak is 73.2%, under the 80% limit at today's queries. No reach with growth is given, because the hourly 95th percentile's own fit against batch requests misses the busiest 20%.",
+            at1.Summary.Headroom.Sentence);
+
+        Assert.Equal(1.2, at15.QueriesMultiplierApplied);
+        Assert.Equal(88.15, at15.ProjectedWeeklyPeak);
+        Assert.Equal(88.15093665266423, Present(at15.UnroundedPeakPercent), 9);
+        Assert.Equal(38539.32, Math.Round(at15.Hours.Sum(h => h.ProjectedP95), 4));
+        Assert.Equal(154157.69, Math.Round(at15.Hours.Sum(h => h.Lower95 + h.Lower80 + h.Upper80 + h.Upper95), 4));
+        Assert.Equal(14246.92, Math.Round(at15.Hours.Sum(h => h.ProjectedMean), 4));
+        Assert.Equal(PerfCastHeadroomState.NotReached, at15.Summary.Headroom.State);
+        Assert.Null(at15.Summary.Headroom.ReachedAtUtc);
+        Assert.Equal(
+            "The projected weekly CPU peak is 73.2%, under the 80% limit at today's queries, and 88.2% at 1.2x queries on the larger of the two slopes. No reach with growth or date is given, because the hourly 95th percentile's own fit against batch requests misses the busiest 20%. The queries multiplier 1.5x is past the highest the server offers, so the projection is at 1.2x.",
+            at15.Summary.Headroom.Sentence);
+    }
+
+    [Fact]
+    public void HoldingNinetyFifthPercentileFitBelowOneTimesStillDropsAlongItsSlope()
+    {
+        // The series of SpikyWorkloadMovesTheNinetyFifthPercentileAlongItsOwnSlope at 0.5x. Its own fit holds, so the 23:00 hour drops from
+        // 72.5% to 72.5 - 0.5 x 0.5 x 125 = 41.25%, and the peak with it.
+        var cpu = LookbackHours()
+            .Select(h => new CpuHourSample(
+                h.Hour,
+                60,
+                5.0 + 0.2 * LoadWithSpike(h.Hour) + Noise(h.Index),
+                10.0 + 0.5 * LoadWithSpike(h.Hour) + Noise(h.Index)))
+            .ToList();
+        var today = Project(cpu, load: LoadHours());
+        var half = Project(cpu, load: LoadHours(), multiplier: 0.5);
+
+        Assert.True(half.Multiplier!.P95FitHolds);
+        Assert.Equal(0.5, half.QueriesMultiplierApplied);
+        var late = half.Hours.First(h => h.HourUtc.Hour == 23);
+        Assert.InRange(late.ProjectedP95, 40.0, 42.5);
+        Assert.True(half.ProjectedWeeklyPeak < today.ProjectedWeeklyPeak - 20.0, $"peak {half.ProjectedWeeklyPeak} at 0.5x against {today.ProjectedWeeklyPeak} at 1x");
+        Assert.True(Present(half.UnroundedPeakPercent) < Present(half.UnroundedTodayPeakPercent) - 20.0);
+        Assert.DoesNotContain("not known", half.Summary.Headroom.Sentence, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void CpuCountSamplesInLocalTimeAreReadAsUtc()
     {
