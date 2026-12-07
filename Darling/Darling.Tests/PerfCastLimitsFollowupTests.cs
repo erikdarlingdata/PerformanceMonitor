@@ -74,4 +74,32 @@ public sealed class PerfCastLimitsFollowupEngineTests
         var known = SqlLimitsEngine.Evaluate(Request(Standard2022, [], cpuCount: 16, coresNeeded: 6, sockets: 4, coresPerSocket: 4, virtualMachineType: "HYPERVISOR"));
         Assert.DoesNotContain("at most", Assert.Single(known.Findings, f => f.Subject == "cores needed").Limit.Basis, StringComparison.Ordinal);
     }
+
+    [Theory]
+    [InlineData(null, 6d)]
+    [InlineData(6, 5d)]
+    public void AVirtualMachineWithNoKnownSocketSize_NeedingMoreThanTheSocketsTheEditionCanUse_GetsNoVerdict(int? cpuCount, double need)
+    {
+        /* 8 sockets on Standard (24 cores, 4 sockets), with no logical CPU count or with 6 logical CPUs for the 8 sockets: the 4 sockets
+           the edition can use may hold as few as 4 logical CPUs, so a need over 4 may pass the limit and is not said to be within it. */
+        var result = SqlLimitsEngine.Evaluate(Request(Standard2022, [], cpuCount: cpuCount, coresNeeded: need, sockets: 8, coresPerSocket: 4, virtualMachineType: "HYPERVISOR"));
+        var cores = Assert.Single(result.Findings, f => f.Subject == "cores needed");
+        Assert.True(cores.UseUnknown);
+        Assert.False(cores.Crossed);
+        Assert.Equal(0d, cores.Used);
+        Assert.Contains("the 4 sockets this edition can use may hold as few as 4 logical CPUs and at most 24", cores.Sentence, StringComparison.Ordinal);
+        Assert.Contains(result.Assumptions, a => a.Key == "edition_cores_needed_vm_socket_size_unknown");
+    }
+
+    [Fact]
+    public void AVirtualMachineWithNoLogicalCpuCount_NeedingNoMoreThanTheSocketsTheEditionCanUse_IsWithinTheLimit()
+    {
+        /* Every socket holds at least one logical CPU, so a need of 4 on the 4 sockets Standard can use is surely within its limit. */
+        var result = SqlLimitsEngine.Evaluate(Request(Standard2022, [], cpuCount: null, coresNeeded: 4, sockets: 8, coresPerSocket: 4, virtualMachineType: "HYPERVISOR"));
+        var cores = Assert.Single(result.Findings, f => f.Subject == "cores needed");
+        Assert.False(cores.UseUnknown);
+        Assert.False(cores.Crossed);
+        Assert.Equal(4d, cores.Used);
+        Assert.DoesNotContain(result.Assumptions, a => a.Key == "edition_cores_needed_vm_socket_size_unknown");
+    }
 }

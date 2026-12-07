@@ -629,11 +629,10 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 minute', interva
     }
 
     /* #10793: a storage projection saved for SalesDb and OrdersDb, both dropped after the save: the newest database states snapshot, at
-       D+2 22:00, lists only KeptDb. SalesDb's saved days D and D+1 are judged on its samples from before the drop, not left unchecked. A
-       database created again as OrdersDb after the snapshot collects a far larger size on D+2, which is not the saved database's, so it
-       adds no sample: OrdersDb's D+2 gets no row and no miss. KeptDb's collections carry the server past the end of D+2. */
+       D+2 22:00, lists only KeptDb. Each one's saved days D and D+1 are judged on its samples from before the drop, not left unchecked,
+       and its D+2, with no sample, gets no row and no miss. KeptDb's collections carry the server past the end of D+2. */
     [Fact]
-    public async Task ADatabaseDroppedAfterTheSave_IsJudgedOnItsSamplesBeforeTheDrop_AndASameNameDatabaseCreatedAfterAddsNone()
+    public async Task ADatabaseDroppedAfterTheSave_IsJudgedOnItsSamplesBeforeTheDrop()
     {
         var day = S.Date;
         await WithStoreAsync(async (c, ct) =>
@@ -650,7 +649,6 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 minute', interva
             }
 
             await SnapshotAsync(c, ct, day.AddDays(2).AddHours(22), "KeptDb");
-            await SizeAsync(c, ct, "OrdersDb", 1, day.AddDays(2).AddHours(23), 5000m);
         }, async (postgres, ct) =>
         {
             var sales = PerfCastSavedMetricKeys.StorageUsedMb("SalesDb", 1);

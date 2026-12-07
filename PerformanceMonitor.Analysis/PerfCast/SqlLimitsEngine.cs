@@ -731,8 +731,8 @@ public static class SqlLimitsEngine
         {
             // A virtual machine's limit is in logical CPUs, the unit the need is in. With no logical CPU count, or fewer logical CPUs than
             // sockets, its socket size in logical CPUs is not known, so virtualCap is only the most the limit can be (virtualAtMost): a
-            // need over it crosses, a need over the logical CPUs the machine shows carries no verdict (UseUnknown), and any other need
-            // names virtualCap as an upper bound, never as a known cap.
+            // need over it crosses, a need over the logical CPUs the machine shows or over the sockets the edition can use carries no
+            // verdict (UseUnknown), and any other need names virtualCap as an upper bound, never as a known cap.
             used = neededCpus;
             crossed = neededCpus > virtualCap;
             neededLimit = virtualLimit;
@@ -751,9 +751,26 @@ public static class SqlLimitsEngine
             }
             else
             {
-                text = logical is { } shownVmCpus
-                    ? $"{at}, CPU needs {Cpus(neededCpus)}, within the {N(shownVmCpus)} logical CPUs this virtual machine shows. It shows them for its {Count(sockets!.Value, "socket")}, so its socket size in logical CPUs is not known, and {who} can use at most {N(virtualCap)} logical CPUs in it."
-                    : $"{at}, CPU needs {Cpus(neededCpus)}. The store has no logical CPU count for this virtual machine, so its socket size in logical CPUs is not known, and {who} can use at most {N(virtualCap)} logical CPUs in it.";
+                // Each socket the edition can use holds at least one logical CPU, and no more of them than the machine shows, so only a
+                // need at or under the lesser of the sockets it can use and the logical CPUs shown is surely within the limit. A larger
+                // need may pass the limit in logical CPUs, which is not known, so it carries no verdict (UseUnknown).
+                var usableSockets = Math.Min(sockets!.Value, row.MaxSockets!.Value);
+                var surelyWithin = Math.Min(usableSockets, logical ?? usableSockets);
+                if (neededCpus > surelyWithin)
+                {
+                    text = logical is { } shownVmCpus
+                        ? $"{at}, CPU needs {Cpus(neededCpus)}, within the {N(shownVmCpus)} logical CPUs this virtual machine shows for its {Count(sockets!.Value, "socket")}. Its socket size in logical CPUs is not known, so the {Count(usableSockets, "socket")} {who} can use may hold as few as {N(usableSockets)} logical CPUs and at most {N(virtualCap)}, and no crossing is claimed."
+                        : $"{at}, CPU needs {Cpus(neededCpus)}. The store has no logical CPU count for this virtual machine, so its socket size in logical CPUs is not known: the {Count(usableSockets, "socket")} {who} can use may hold as few as {N(usableSockets)} logical CPUs and at most {N(virtualCap)}, and no crossing is claimed.";
+                    assumptions.Add(new("edition_cores_needed_vm_socket_size_unknown",
+                        "The cores needed are more than the sockets the edition can use, and this virtual machine's socket size in logical CPUs is not known, so the edition's limit in it may be below the need, and no crossing is claimed."));
+                    useUnknown = true;
+                }
+                else
+                {
+                    text = logical is { } shownVmCpus
+                        ? $"{at}, CPU needs {Cpus(neededCpus)}, within the {N(shownVmCpus)} logical CPUs this virtual machine shows. It shows them for its {Count(sockets!.Value, "socket")}, so its socket size in logical CPUs is not known, and {who} can use at most {N(virtualCap)} logical CPUs in it."
+                        : $"{at}, CPU needs {Cpus(neededCpus)}. The store has no logical CPU count for this virtual machine, so its socket size in logical CPUs is not known, and {who} can use at most {N(virtualCap)} logical CPUs in it.";
+                }
             }
         }
         else if (isVirtual == false && cores is { } hc && logical is { } hl && hl >= hc)

@@ -597,8 +597,8 @@ ORDER BY c.metric, c.period_start
             return null;
         }
 
-        /* A database dropped after a projection was saved keeps its samples up to the drop, so its saved days are judged on them, and a
-           database created again under its name adds none (#10793). */
+        /* A database dropped after a projection was saved keeps its samples up to the newest database states snapshot, so its saved days
+           before the drop are judged on them (#10793). */
         var series = (await DarlingPerfCastStorageReader.ReadFileSeriesAsync(postgres, serverId, null, now, McpReadSeconds, token, logger, keepSamplesBeforeDrop: true)).Series;
         /* The server's latest size collection is its newest file row, read in the same statement as the samples, so it is never newer than
            the rows it is compared with. */

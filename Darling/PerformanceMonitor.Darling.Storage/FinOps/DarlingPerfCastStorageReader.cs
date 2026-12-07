@@ -126,8 +126,7 @@ ORDER BY s.database_name, s.file_id, s.collection_time DESC";
     /// <summary><see cref="GetFileSeriesAsync"/> with the databases its snapshot rule left out, so a caller whose series is empty
     /// because of that rule can say so rather than say no rows were collected (#10651). With <paramref name="keepSamplesBeforeDrop"/>
     /// (the saved projection check, #10793) a database the snapshot does not list keeps its files and its samples not newer than the
-    /// snapshot, the days before the drop, and loses every sample newer than it, so a database created again under the name adds none.
-    /// It is still named in <see cref="FileSeriesRead.DroppedDatabases"/> when the default rule would leave it out.</summary>
+    /// snapshot, the days before the drop, and loses every sample newer than it. It is still named in <see cref="FileSeriesRead.DroppedDatabases"/> when the default rule would leave it out.</summary>
     public static async Task<FileSeriesRead> ReadFileSeriesAsync(
         NpgsqlDataSource dataSource, int serverId, string? databaseName, DateTime asOfUtc, int commandTimeoutSeconds,
         CancellationToken cancellationToken, ILogger? logger = null, bool keepSamplesBeforeDrop = false)
@@ -225,6 +224,7 @@ ORDER BY s.database_name, s.file_id, s.collection_time DESC";
                 .Where(n => CurrentDatabaseScope.DroppedBeforeSnapshot(inventory, SnapshotName(n.Key), n.Value))
                 .Select(n => n.Key)
                 .OrderBy(n => n, StringComparer.Ordinal));
+            // The drop is judged by name against the newest snapshot only, so a database the snapshot lists keeps every sample.
             series = keepSamplesBeforeDrop
                 ? series.ConvertAll(s => CurrentDatabaseScope.IsDropped(inventory.Databases, SnapshotName(s.DatabaseName))
                     ? s with { Samples = s.Samples.Where(x => !(x.CollectionTimeUtc > inventory.TakenAt)).ToList() }
