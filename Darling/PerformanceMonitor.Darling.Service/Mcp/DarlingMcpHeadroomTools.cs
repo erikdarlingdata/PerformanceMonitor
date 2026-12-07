@@ -79,7 +79,7 @@ public sealed class DarlingMcpHeadroomTools
         "today_use_percent is the highest hourly 95th percentile of the counted hours in the 24 hours before as_of, null with an assumption when there are none. " +
         "cpu.days lists each projected day's peak hour. include_hours true adds every projected hour. days, then hours, are one sequence cut to the response budget: cpu.days_total and cpu.hours_total count them, offset is where the page starts, and when truncated is true next_offset and budget_note give the call that reads the rest. " +
         "storage projects each data file (ROWS, tempdb left out) from the database_size_stats rows of the 60 days ending at as_of, one sample per UTC day (the last with a used size), over lookahead_days: a least-squares line over the last 14 days and one over the last 60. The projection starts at the latest used size and follows the 14-day slope. Its 80% and 95% bands are the 14-day line's prediction interval, the Student t quantile at n - 2 degrees of freedom times the residual standard error, widened with days ahead, centered on the fitted line's value (fitted_used_mb), not on projected_used_mb. A file's limits are its allocated size when it cannot grow (max size 0 or autogrow off), its max size, the 16 TB data file cap and its allocated size plus its volume's free space, and the first reached is its limit. A date (reached_at_utc on reached_at_today) needs at least 7 samples in the 14-day line and the 60-day fitted line inside the 14-day fitted line's 95% band, or within 1% of the room left, at the day the projection reaches the limit or the lookahead's end. Otherwise the state is no_date, and a slope under 0.000001 MB a day is not growing. A file's state is judged at today's data. Its reached_at_multiplier is the data multiplier at which the projection, which scales used size and its growth together, reaches the file's limit by the lookahead's end, rounded up to the hundredth: at or below 1 on reached_at_today, 1.01 to 1000 on reached_with_growth (reached_at_utc null, since today's data does not reach the limit), and null on not_reached (over 1000) and no_date. A file that is not growing reaches its limit at its limit over today's used size, so it is reached_with_growth up to 1000 and not_reached above. headroom_multiplier is the file's limit over today's used size, with no growth. Each file is judged as if it were the only file growing on its volume, so headrooms on one volume must not be summed. storage.files lists every file reaching its limit inside the lookahead by date, up to 25, else 10: those first, then files that grow or cannot be dated by headroom, then files that are not growing by headroom. storage.low_confidence is the nearest file's, or true when no listed file reaches its limit and any listed file is low confidence. storage.left_out gives one entry per reason with a count and the first 5 files: log files, tempdb, FILESTREAM, full-text and unknown types, files with no used size, files with no sample in the 3 days before as_of (a dropped database), and files missing from their own database's latest size collection, read in the same statement as the samples. storage is null with storage_note when there are no file size rows or the storage read fails, and the CPU answer still returns. The storage section needs at least one counted CPU hour in the window: with none, the whole answer is unavailable and storage is not read. limits is null with its note. " +
-        "Problems and marks of resolved: a problem is a limit crossed or projected to be crossed inside the lookahead at today's queries. The CPU section raises cpu:crossed when its state is reached_at_today, and each listed data file at or projected to reach its limit raises storage:database:file (its database and logical file name, escaped as mark_perfcast_problem_resolved takes them). The key holds no date or number, so the same problem has the same key on every read. cpu.problem_key and each file's problem_key name it (null where nothing is raised), and highlighted is false while the problem's mark is hidden or dismissed_again and true when it came back or has no mark (null with no problem). mark carries mark_id, state, text (for came_back, marked resolved on MM-DD, still in the data since MM-DD), marked_at, marked_by and the reason's first 80 characters (get_saved_perfcast_projections has it whole), the state as of now. An answer over its budget with every reason leaves the reasons out and marks_note says so. A mark never changes a number: a marked problem keeps every figure. When the marks read fails or times out every problem is highlighted, mark is null and marks_note says why. The SQL Server limits are not projected yet and raise no problem. " +
+        "Problems and marks of resolved: a problem is a limit crossed or projected to be crossed inside the lookahead at today's queries. The CPU section raises cpu:crossed when its state is reached_at_today, and each listed data file at or projected to reach its limit raises storage:database:file (its database and logical file name, escaped as mark_perfcast_problem_resolved takes them). The key holds no date or number, so the same problem has the same key on every read. cpu.problem_key and each file's problem_key name it (null where nothing is raised), and highlighted is false while the problem's mark is hidden or dismissed_again and true when it came back or has no mark (null with no problem). mark carries mark_id, state, text (for came_back, marked resolved on MM-DD, still in the data since MM-DD), marked_at, marked_by and the reason's first 80 characters (get_saved_perfcast_projections has it whole), the state as of as_of (now by default). An answer over its budget with every reason leaves the reasons out and marks_note says so. A mark never changes a number: a marked problem keeps every figure. When the marks read fails or times out every problem is highlighted, mark is null and marks_note says why. The SQL Server limits are not projected yet and raise no problem. " +
         "Status words: unavailable (no counted CPU hour in the window), not_collected (the engine has no such data, as on a PostgreSQL target).")]
     public static async Task<string> GetHeadroomProjection(
         NpgsqlDataSource postgres,
@@ -140,11 +140,12 @@ public sealed class DarlingMcpHeadroomTools
             var shownFiles = storageResult is null ? [] : ShownFiles(storageResult);
 
             /* #10531: the server's marks of the problems this answer raises, joined by key. A mark changes only the highlight: every number
-               stays. A marks read that fails or times out leaves every problem highlighted and marks_note says so. */
+               stays. A marks read that fails or times out leaves every problem highlighted and marks_note says so. Each mark's state is as of
+               the answer's anchor (as_of, now by default), the only clock an anchored read uses. */
             var cpuKey = CpuProblemKey(projection);
             var raisedKeys = shownFiles.Select(StorageProblemKey).Prepend(cpuKey).OfType<string>().ToList();
             var (marks, marksNote) = await ReadMarksAsync(postgres, resolved.ServerId, raisedKeys, logger, cancellationToken);
-            var marksNow = DateTime.UtcNow;
+            var marksNow = windowEnd;
             PerfCastProblemMark? MarkOf(string? key) => key is not null && marks.TryGetValue(key, out var m) ? m : null;
             var cpuMark = MarkOf(cpuKey);
             bool withReasons = true;
@@ -511,8 +512,10 @@ public sealed class DarlingMcpHeadroomTools
 
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken, nameClash);
         if (error != null) return new(null, error);
+        var validation = DarlingReadWindow.Validate(lookback_days * 24, as_of, MaxLookbackDays * 24, out var windowEnd);
+        if (validation != null) return new(null, validation);
 
-        return await ComputeResolvedAsync(postgres, resolved, lookback_days, lookahead_days, queries_multiplier, choice, as_of, forSave, guardrailSetting, cancellationToken);
+        return await ComputeResolvedAsync(postgres, resolved, lookback_days, lookahead_days, queries_multiplier, choice, windowEnd, forSave, guardrailSetting, cancellationToken);
     }
 
     /// <summary>#10531: what the rule that raised each kind sees in one server's data as of <paramref name="nowUtc"/>, through the read's own path
@@ -523,9 +526,9 @@ public sealed class DarlingMcpHeadroomTools
         NpgsqlDataSource postgres, (int ServerId, string ServerName, string DisplayName) server, DateTime nowUtc, CancellationToken cancellationToken)
     {
         var keys = new HashSet<string>(StringComparer.Ordinal);
-        var asOf = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc).ToString("o", CultureInfo.InvariantCulture);
         var computed = await ComputeResolvedAsync(
-            postgres, server, MaxLookbackDays, MaxLookaheadDays, 1.0, LevelShiftChoice.Unresolved, asOf, forSave: false, null, cancellationToken);
+            postgres, server, MaxLookbackDays, MaxLookaheadDays, 1.0, LevelShiftChoice.Unresolved, DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc),
+            forSave: false, null, cancellationToken);
         var cpuChecked = computed.Computation is not null;
         if (computed.Computation is { } c && CpuProblemKey(c.Projection) is { } cpuKey)
             keys.Add(cpuKey);
@@ -547,11 +550,9 @@ public sealed class DarlingMcpHeadroomTools
 
     private static async Task<HeadroomComputeAnswer> ComputeResolvedAsync(
         NpgsqlDataSource postgres, (int ServerId, string ServerName, string DisplayName) resolved, int lookback_days, int lookahead_days,
-        double queries_multiplier, LevelShiftChoice choice, string? as_of, bool forSave, PerfCastGuardrailSetting? guardrailSetting,
+        double queries_multiplier, LevelShiftChoice choice, DateTime windowEnd, bool forSave, PerfCastGuardrailSetting? guardrailSetting,
         CancellationToken cancellationToken)
     {
-        var validation = DarlingReadWindow.Validate(lookback_days * 24, as_of, MaxLookbackDays * 24, out var windowEnd);
-        if (validation != null) return new(null, validation);
         var start = windowEnd.AddDays(-lookback_days);
 
         var read = await DarlingHeadroomReader.ReadAsync(postgres, resolved.ServerId, start, windowEnd, McpCommandDeadlines.ReadSeconds, cancellationToken);

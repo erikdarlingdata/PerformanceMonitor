@@ -46,6 +46,7 @@ public sealed class PerfCastMarkReasonShownTests
 /// #10531: the problem keys <c>get_headroom_projection</c> raises, the marks it joins by key, the rule pass that records sightings and
 /// checks, and <c>confirmed_by_data</c> answered from the stored rule. The pass runs as of the wall clock, so the data is laid out relative
 /// to it.
+/// #1776 own-store: each test mints its own scratch database through <see cref="ScratchPostgres"/>.
 /// </summary>
 public sealed class PerfCastMarksWiringLiveTests
 {
