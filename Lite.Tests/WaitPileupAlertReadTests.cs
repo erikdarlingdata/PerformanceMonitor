@@ -103,6 +103,57 @@ public sealed class WaitPileupAlertReadTests : IClassFixture<SharedDuckDbFixture
     }
 
     [Fact]
+    public async Task TheCardDetail_ListsTheCountedRequests_WhenLongerRequestsFromAnExcludedDatabaseFillTheCap()
+    {
+        var service = new LocalDataService(_duckDb);
+        var collected = DateTime.SpecifyKind(DateTime.UtcNow.AddSeconds(-30), DateTimeKind.Unspecified);
+        collected = new DateTime(collected.Ticks - collected.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Unspecified);
+
+        /* #10752: 500 longer requests on the wait from a database the alert excludes, and 12 counted ones from Billing. */
+        for (var s = 0; s < WaitPileupEvaluator.DetailMaxRows; s++)
+        {
+            await SnapshotAsync(ServerId, collected, 1000 + s, Clr, "Reporting", "BillingService", 2_000_000L + s);
+        }
+
+        for (var s = 0; s < 12; s++)
+        {
+            await SnapshotAsync(ServerId, collected, 100 + s, Clr, "Billing", "BillingService", (s + 1) * 60_000L);
+        }
+
+        var excluded = new[] { "Reporting" };
+        var requests = await service.GetWaitPileupRequestsAsync(ServerId, collected, new[] { Clr }, WaitPileupEvaluator.DetailMaxRows);
+        var detail = WaitPileupEvaluator.BuildDetail(Clr, requests, excluded);
+
+        Assert.NotNull(detail);
+        Assert.Equal(12, detail!.Requests);
+        Assert.Equal(("Billing", 12), detail.TopDatabases.Single());
+    }
+
+    [Fact]
+    public async Task TheCardDetail_GivesEachFiringWaitTypeItsOwnCap()
+    {
+        var service = new LocalDataService(_duckDb);
+        var collected = DateTime.SpecifyKind(DateTime.UtcNow.AddSeconds(-30), DateTimeKind.Unspecified);
+        collected = new DateTime(collected.Ticks - collected.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Unspecified);
+
+        /* #10752: one wait type holds 500 longer requests, the other 12 shorter ones. One shared cap left the second with no lists. */
+        for (var s = 0; s < WaitPileupEvaluator.DetailMaxRows; s++)
+        {
+            await SnapshotAsync(ServerId, collected, 1000 + s, Clr, "Billing", "BillingService", 2_000_000L + s);
+        }
+
+        for (var s = 0; s < 12; s++)
+        {
+            await SnapshotAsync(ServerId, collected, 100 + s, "PAGEIOLATCH_SH", "Billing", "BillingService", (s + 1) * 1_000L);
+        }
+
+        var requests = await service.GetWaitPileupRequestsAsync(ServerId, collected, new[] { Clr, "PAGEIOLATCH_SH" }, WaitPileupEvaluator.DetailMaxRows);
+
+        Assert.Equal(WaitPileupEvaluator.DetailMaxRows, WaitPileupEvaluator.BuildDetail(Clr, requests, null)!.Requests);
+        Assert.Equal(12, WaitPileupEvaluator.BuildDetail("PAGEIOLATCH_SH", requests, null)?.Requests);
+    }
+
+    [Fact]
     public async Task TheCountsRead_TakesOnlyTheCollectionsTheWindowJudges()
     {
         var service = new LocalDataService(_duckDb);

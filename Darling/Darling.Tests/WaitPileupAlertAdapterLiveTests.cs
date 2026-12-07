@@ -128,6 +128,99 @@ public sealed class WaitPileupAlertAdapterLiveTests
     }
 
     [Fact]
+    public async Task TheCardDetail_ListsTheCountedRequests_WhenLongerRequestsFromAnExcludedDatabaseFillTheCap()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), Skip);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var adapter = new DarlingAlertReadAdapter(dataSource);
+        var key = ServerId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+        var bodySucceeded = false;
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            var collected = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+
+            /* #10752: 500 longer requests on the wait from a database the alert excludes, and 12 counted ones from Billing. */
+            for (var s = 0; s < WaitPileupEvaluator.DetailMaxRows; s++)
+            {
+                await SnapshotAsync(connection, ct, ServerId, collected, 1000 + s, Clr, "BillingService", 2_000_000L + s, "Reporting");
+            }
+
+            for (var s = 0; s < 12; s++)
+            {
+                await SnapshotAsync(connection, ct, ServerId, collected, 100 + s, Clr, "BillingService", (s + 1) * 60_000L);
+            }
+
+            var excluded = new[] { "Reporting" };
+            var requests = await adapter.GetWaitPileupRequestsAsync(key, collected, new[] { Clr }, WaitPileupEvaluator.DetailMaxRows, ct);
+            var detail = WaitPileupEvaluator.BuildDetail(Clr, requests, excluded);
+
+            Assert.NotNull(detail);
+            Assert.Equal(12, detail!.Requests);
+            Assert.Equal(("Billing", 12), detail.TopDatabases.Single());
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    [Fact]
+    public async Task TheCardDetail_GivesEachFiringWaitTypeItsOwnCap()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), Skip);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var adapter = new DarlingAlertReadAdapter(dataSource);
+        var key = ServerId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+        var bodySucceeded = false;
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            var collected = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+
+            /* #10752: one wait type holds 500 longer requests, the other 12 shorter ones. One shared cap left the second with no lists. */
+            for (var s = 0; s < WaitPileupEvaluator.DetailMaxRows; s++)
+            {
+                await SnapshotAsync(connection, ct, ServerId, collected, 1000 + s, Clr, "BillingService", 2_000_000L + s);
+            }
+
+            for (var s = 0; s < 12; s++)
+            {
+                await SnapshotAsync(connection, ct, ServerId, collected, 100 + s, "PAGEIOLATCH_SH", "BillingService", (s + 1) * 1_000L);
+            }
+
+            var requests = await adapter.GetWaitPileupRequestsAsync(key, collected, new[] { Clr, "PAGEIOLATCH_SH" }, WaitPileupEvaluator.DetailMaxRows, ct);
+
+            Assert.Equal(WaitPileupEvaluator.DetailMaxRows, WaitPileupEvaluator.BuildDetail(Clr, requests, null)!.Requests);
+            Assert.Equal(12, WaitPileupEvaluator.BuildDetail("PAGEIOLATCH_SH", requests, null)?.Requests);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    [Fact]
     public async Task TheCountsRead_TakesTheJudgedRunsRows_EvenStoredBeforeTheFloor_AndNoMore()
     {
         var cs = ConnectionString;
@@ -203,11 +296,11 @@ public sealed class WaitPileupAlertAdapterLiveTests
 VALUES ($1, $2, $3, $4, $5, $6, $7, 0)",
             CollectionIdGenerator.Next(), serverId, serverId == ServerId ? ServerName : OtherServerName, collector, DarlingMcpTestData.Naive(at), durationMs, status);
 
-    private static Task SnapshotAsync(NpgsqlConnection connection, CancellationToken ct, int serverId, DateTime at, int session, string? wait, string program, long elapsedMs) =>
+    private static Task SnapshotAsync(NpgsqlConnection connection, CancellationToken ct, int serverId, DateTime at, int session, string? wait, string program, long elapsedMs, string database = "Billing") =>
         DarlingMcpTestData.ExecAsync(connection, ct,
             @"INSERT INTO query_snapshots (collection_id, collection_time, server_id, server_name, session_id, database_name, elapsed_time_formatted, query_text, status, blocking_session_id, wait_type, wait_time_ms, cpu_time_ms, total_elapsed_time_ms, reads, writes, logical_reads, granted_query_memory_gb, transaction_isolation_level, dop, parallel_worker_count, login_name, host_name, program_name, open_transaction_count, request_id, query_hash)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27)",
-            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), serverId, serverId == ServerId ? ServerName : OtherServerName, session, "Billing", "00 00:10:00.000",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), serverId, serverId == ServerId ? ServerName : OtherServerName, session, database, "00 00:10:00.000",
             "EXEC dbo.usp_Calc", "suspended", 0, (object?)wait ?? DBNull.Value, 1_000L,
             10L, elapsedMs, 0L, 0L, 0L, 0m, "Read Committed", 1, 0, "app_user", "APP01", program, 0, 0, "0xAA");
 }
