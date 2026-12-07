@@ -577,8 +577,10 @@ public sealed class DarlingMcpCustomAlertTools
         "(and at which severity tier) right now - WITHOUT delivering a notification, writing history, or touching " +
         "any per-server streak state. Pass EXACTLY ONE of rule_id or definition (definition is validated but not " +
         "saved, same shape as validate_custom_alert_rule). Returns per-server {server, current_value, breaching, " +
-        "severity}. A rule with metric.labelBy that would fire also carries {label_by, label}: the dimension and its value on the row " +
-        "behind the max or min (absent when the read finds none). This is the INSTANTANEOUS predicate only - a real alert also requires the " +
+        "severity}. A rule with metric.labelBy that would fire also carries {label_status, label_by, label}: the dimension and its value on the row " +
+        "behind the max or min. label_status is 'found' (label_by and label are set), 'none' (the read found no row, so both are null) or " +
+        "'unavailable' (the read failed, so both are null and the label may exist). label_status, label_by and label are null on a row " +
+        "that would not fire or a rule without labelBy. This is the INSTANTANEOUS predicate only - a real alert also requires the " +
         "condition to persist across the rule's hysteresis (breachSamples/clearSamples) and per-server streak, " +
         "which a one-shot cannot reproduce, so breaching:true means 'true right now', not 'has fired'. A null " +
         "current_value is no-data (an empty window, or a measure that is NULL for that server) and never breaches. " +
@@ -680,19 +682,13 @@ public sealed class DarlingMcpCustomAlertTools
                 var (breaching, severity) = CustomAlertEvaluator.ClassifyTestValue(def, value);
 
                 // #10165: a labelBy rule that would fire names the dimension value behind its max or min, the one extra read a live fire makes.
-                // A failed or empty read leaves the answer without a label, as it leaves a live fire.
+                // A failed or empty read leaves the answer without a label, as it leaves a live fire, and label_status says which.
                 string? label = null;
+                string? labelStatus = null;
                 if (breaching && def.LabelBy is not null)
                 {
-                    try
-                    {
-                        label = await CustomAlertEvaluator.ReadExtremeLabelAsync(
-                            postgres, def, server.ServerName, now, rollups, coverage, composedSeconds, logger: null, CancellationToken.None);
-                    }
-                    catch (Exception)
-                    {
-                        label = null;
-                    }
+                    (label, labelStatus) = await ReadLabelWithStatusAsync(() => CustomAlertEvaluator.ReadExtremeLabelAsync(
+                        postgres, def, server.ServerName, now, rollups, coverage, composedSeconds, logger: null, CancellationToken.None));
                 }
 
                 results.Add(new
@@ -702,6 +698,7 @@ public sealed class DarlingMcpCustomAlertTools
                     breaching,
                     severity = severity?.ToString(),
                     no_data = value is null,
+                    label_status = labelStatus,
                     label_by = label is null ? null : def.LabelBy!.Name,
                     label = label is null ? null : CustomAlertEvaluator.SanitizeDisplayText(label, CustomAlertEvaluator.MaxLabelValueLength),
                 });
@@ -941,6 +938,21 @@ public sealed class DarlingMcpCustomAlertTools
     /// when nothing was replayed, the table is not one the probe reads by index, or every probe failed: a failed probe costs the
     /// notice, never the replay.
     /// </summary>
+    /// <summary>#10165: the label read behind a labelBy answer. A read that throws is "unavailable" and a read that finds no
+    /// row is "none", so a caller can tell a label that is not there from one that could not be read.</summary>
+    internal static async Task<(string? Label, string Status)> ReadLabelWithStatusAsync(Func<Task<string?>> read)
+    {
+        try
+        {
+            var label = await read();
+            return label is null ? (null, "none") : (label, "found");
+        }
+        catch (Exception)
+        {
+            return (null, "unavailable");
+        }
+    }
+
     internal static async Task<McpWindowNotice?> ReadBacktestNoticeAsync(
         NpgsqlDataSource postgres, string sourceTable, CustomAlertBacktest.Run run, DateTime start, DateTime end, CancellationToken cancellationToken)
     {

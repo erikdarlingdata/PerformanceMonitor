@@ -1556,6 +1556,8 @@ function buildComposedFiltersEditor(p, measure, compose, onLive) {
     opSel.value = f.op || "eq";
     opSel.addEventListener("change", () => {
       f.op = opSel.value;
+      /* #10165: the value box hint follows the operator at once, for like and not_like as for the rest. */
+      valInput.placeholder = valuePlaceholder(f.op);
       onLive();
     });
 

@@ -495,6 +495,31 @@ public sealed class DarlingComposeTests
         Assert.Contains(expectedFragment, reason, StringComparison.OrdinalIgnoreCase);
     }
 
+    /* #10165: PostgreSQL reads a trailing single backslash as a LIKE escape with nothing to escape and fails the run, so a
+       pattern that ends in one is refused when the definition is parsed. Two backslashes are a literal backslash and pass. */
+    [Theory]
+    [InlineData("like", "abc\\\\")]
+    [InlineData("not_like", "abc\\\\")]
+    [InlineData("like", "abc\\\\\\\\\\\\")]
+    public void TryParsePanel_RefusesALikePatternEndingInASingleBackslash(string op, string jsonEscapedPattern)
+    {
+        /* The InlineData string is JSON text: "abc\\" decodes to abc then ONE backslash, "abc\\\\\\" to three. */
+        var json = "{\"source\":\"wait_stats\",\"measure\":\"wait_time_ms\",\"aggregate\":\"sum\",\"viz\":\"table\",\"filters\":[{\"dimension\":\"wait_type\",\"op\":\"" + op + "\",\"value\":\"" + jsonEscapedPattern + "\"}]}";
+        var reason = RejectReason(json);
+        Assert.Contains("backslash", reason, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("like", "abc\\\\\\\\")]
+    [InlineData("not_like", "abc\\\\\\\\")]
+    [InlineData("not_like", "abc%")]
+    public void TryParsePanel_AcceptsALikePatternWithPairedOrNoTrailingBackslash(string op, string jsonEscapedPattern)
+    {
+        var json = "{\"source\":\"wait_stats\",\"measure\":\"wait_time_ms\",\"aggregate\":\"sum\",\"viz\":\"table\",\"filters\":[{\"dimension\":\"wait_type\",\"op\":\"" + op + "\",\"value\":\"" + jsonEscapedPattern + "\"}]}";
+        var plan = ValidPlan(json);
+        Assert.Single(plan.Filters);
+    }
+
     [Fact]
     public void TryParsePanel_RejectsAnUndeclaredVariable()
     {

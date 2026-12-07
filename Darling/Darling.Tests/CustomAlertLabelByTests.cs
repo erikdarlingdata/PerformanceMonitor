@@ -17,6 +17,7 @@ using Npgsql;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Notifications;
 using Xunit;
@@ -47,6 +48,36 @@ public sealed class CustomAlertLabelByTests
 
     private static CustomAlertRule Row(string json, string name = "Long job rule") =>
         new(10165, name, json, null, Enabled: true, Version: 1, CreatedAt: DateTime.UtcNow, UpdatedAt: DateTime.UtcNow, UpdatedBy: null);
+
+    // ---- test_custom_alert_rule label_status ---------------------------------------------------------------------
+
+    [Fact]
+    public async Task LabelStatus_AReadThatThrows_IsUnavailable_NotNone()
+    {
+        var (label, status) = await DarlingMcpCustomAlertTools.ReadLabelWithStatusAsync(
+            () => throw new InvalidOperationException("the label read failed"));
+
+        Assert.Null(label);
+        Assert.Equal("unavailable", status);
+    }
+
+    [Fact]
+    public async Task LabelStatus_AReadThatFindsNoRow_IsNone()
+    {
+        var (label, status) = await DarlingMcpCustomAlertTools.ReadLabelWithStatusAsync(() => Task.FromResult<string?>(null));
+
+        Assert.Null(label);
+        Assert.Equal("none", status);
+    }
+
+    [Fact]
+    public async Task LabelStatus_AReadThatFindsARow_IsFoundWithItsLabel()
+    {
+        var (label, status) = await DarlingMcpCustomAlertTools.ReadLabelWithStatusAsync(() => Task.FromResult<string?>("nightly-load"));
+
+        Assert.Equal("nightly-load", label);
+        Assert.Equal("found", status);
+    }
 
     // ---- validation ----------------------------------------------------------------------------------------------
 
