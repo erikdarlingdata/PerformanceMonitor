@@ -356,9 +356,18 @@ def _source_texts(dirs):
     out = []
     for d in dirs:
         for p in lite.source_files(d):
-            text = lite.read_source(p)
-            out.append("\n".join("" if ln.lstrip().startswith("//") else ln for ln in text.split("\n")))
+            out.append(_blank_comments(lite.read_source(p)))
     return out
+
+
+_LINE_OR_STRING = re.compile(r'@?"(?:[^"\\\n]|\\.)*"|//[^\n]*')
+
+
+def _blank_comments(text):
+    """The text with every comment line blanked, and the trailing `// ...` of a code line cut (#10820): `[Collection("timing")] // a clock; ...`
+    put the comment's `;` between the attribute and its class, and the scan took the attribute for one that belongs to no class."""
+    return "\n".join("" if ln.lstrip().startswith("//") else _LINE_OR_STRING.sub(lambda m: "" if m.group(0).startswith("//") else m.group(0), ln)
+                     for ln in text.split("\n"))
 
 
 def class_collections(tests_dir):
@@ -366,7 +375,9 @@ def class_collections(tests_dir):
     the set of collection expressions it could not resolve (each kept in the map as '?' + the expression). The name is a
     string literal, a `Holder.Member` constant (`const string Member = "..."` in a class Holder, in either test tree, as
     lite-shard-pack.py's serial_collection_names reads it) or a bare `Member` constant of the class the attribute sits on."""
-    texts = _source_texts([tests_dir])
+    lite = _lite_pack()
+    # #10820: the files the tests project compiles in from outside its folder are its classes too, so a linked [Collection] class gets its row.
+    texts = _source_texts([tests_dir]) + [_blank_comments(lite.read_source(p)) for p in lite.project_linked_sources(tests_dir)]
     every = texts + _source_texts([os.path.join(REPO_ROOT, "Darling", "Darling.Tests"), os.path.join(REPO_ROOT, "Lite.Tests")])
     consts = {}
     for text in every:
