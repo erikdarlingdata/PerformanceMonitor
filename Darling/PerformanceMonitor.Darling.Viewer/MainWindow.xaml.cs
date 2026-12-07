@@ -228,6 +228,7 @@ public partial class MainWindow : Window
         StoreHealthContent.StatusChanged += StatusWriterFor(StoreHealthTabItem);
         AgentAlertsContent.StatusChanged += StatusWriterFor(AgentAlertsTabItem);
         IdentityCapacityContent.StatusChanged += StatusWriterFor(IdentityCapacityTabItem);
+        PerfCastContent.StatusChanged += StatusWriterFor(PerfCastTabItem);
         AvailabilityGroupsContent.StatusChanged += StatusWriterFor(AvailabilityGroupsTabItem);
         FinOpsContent.StatusChanged += StatusWriterFor(FinOpsTab);
         /* #8221: a calm card's border is read from the theme when the card is bound, so a theme change binds the cards again. */
@@ -522,6 +523,7 @@ public partial class MainWindow : Window
         AgentAlertsContent.Initialize(_dataService);
         /* Identity Capacity (#6875): a self-loading read-only control over the identity column capacity scans. */
         IdentityCapacityContent.Initialize(_dataService);
+        PerfCastContent.Initialize(_dataService);
 
         /* Availability Groups (#991): a self-loading fleet-wide control. Its TabItem ships Collapsed and is
            revealed only once a load finds AG rows, so an Always-On-less fleet never carries a dead tab. */
@@ -1395,6 +1397,9 @@ public partial class MainWindow : Window
                     break;
                 case TabItem tab when ReferenceEquals(tab, IdentityCapacityTabItem):
                     await IdentityCapacityContent.RefreshAsync();
+                    break;
+                case TabItem tab when ReferenceEquals(tab, PerfCastTabItem):
+                    await PerfCastContent.RefreshAsync();
                     break;
                 case TabItem tab when ReferenceEquals(tab, AvailabilityGroupsTabItem):
                     await RefreshAvailabilityGroupsAsync();

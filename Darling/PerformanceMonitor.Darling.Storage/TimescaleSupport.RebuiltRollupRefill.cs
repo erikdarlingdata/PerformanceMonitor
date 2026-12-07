@@ -645,15 +645,23 @@ SELECT EXISTS (
                         continue;
                     }
 
+                    /* #10634: V337 creates the CPU hourly aggregates and marks them for this refill without a sweep before it, and the sweep's
+                       own width step may have failed for the view. The first slice would then make chunks at TimescaleDB's default width.
+                       Nothing happens when the width is set or the view is not off the grid. #10654: a width that cannot be set (a lock
+                       timeout on the dimension row) defers this rollup alone, like a disk refusal: no slice runs, the marker and the stored
+                       width stay, the remainder does not count against a later rollup's preflight (`cleared` is still false), and the other
+                       marked rollups still run this pass. */
+                    if (!await TryEnsureOffGridWidthBeforeFirstWriteAsync(connection, logger, target.View, "the rebuilt rollup refill", cancellationToken))
+                    {
+                        deferred++;
+                        continue;
+                    }
+
                     /* Only a rollup that passed its own preflight may write, so only its remainder counts against a later one. */
                     cleared = true;
                     var maxWidth = RebuiltRollupRefillMaxWidthBuckets(target.BucketWidth);
                     startWidth = widths[target.View];
                     width = Math.Clamp(startWidth, 1, maxWidth);
-                    /* #10634: V337 creates the CPU hourly aggregates and marks them for this refill without a sweep before it, and the sweep's
-                       own width step may have failed for the view. The first slice would then make chunks at TimescaleDB's default width.
-                       Nothing happens when the width is set or the view is not off the grid. */
-                    await EnsureOffGridMaterializationChunkIntervalAsync(connection, target.View, cancellationToken);
                     var floorAtStart = probe.CoverageOldestUtc;
                     var invalidations = await RollupBackfill.ReadInvalidationLogAsync(connection, target.View, cancellationToken);
                     var ranAll = true;

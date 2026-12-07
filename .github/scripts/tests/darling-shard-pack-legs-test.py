@@ -12,7 +12,8 @@ The checks pack small synthetic suites and time each leg with the model above:
   - the Lite process is not stacked on the legs that already hold the most Darling main load;
   - an unweighted class and an unusable table still put every class in exactly one leg, and the same lists give the same cut
     in any order (every leg derives the partition on its own);
-  - the pack-legs command prints, for every shard, a partition of the classes of both suites.
+  - the pack-legs command prints, for every shard, a partition of the classes of both suites;
+  - the command places four classes on two legs where the model says (#10636), and prints each leg's modelled seconds.
 CI's scripts leg runs every .py file of this folder when a change touches only .github/scripts/."""
 import importlib.util
 import json
@@ -97,6 +98,17 @@ heavy = max(range(2), key=lambda i: main_load[i])
 check("Lite is not stacked on the leg with the most Darling main", lite_load[heavy] <= lite_load[1 - heavy], f"main {main_load} lite {lite_load}")
 check("Lite and Darling both partitioned", M.reconcile(list(dw), both["darling"][0]) == "" and M.reconcile(list(lw), both["lite"][0]) == "")
 
+# #10636: each concurrent lane spreads over the legs while the makespan allows it. Three legs, Darling main of 300, 200 and 100 s
+# (255, 170 and 85 s of the main process) and three Lite classes of 20 s, so the Lite total (60 s) is under the lightest leg's
+# Darling time (85 s). Taking the leg whose own time grows least put all three Lite classes on that one leg, which left two legs
+# with no Lite class at all (the model is least sure of a leg that runs no Lite and no P class, CI run 47718357489).
+sw = {f"D.Main{i}": float(v) for i, v in enumerate([300, 200, 100])}
+sk = {c: "main" for c in sw}
+sl = {f"L.C{i}": 20.0 for i in range(3)}
+spread = cut_legs([darling_suite(sw, sk), {"name": "lite", "classes": list(sl), "table": sl, "parts": {}, "merge_p": True}], 3)
+check("every leg runs a Darling main class", all(len(s) >= 1 for s in spread["darling"][0]), f"{spread['darling'][0]}")
+check("every leg runs a Lite class while the Lite total is under the lightest leg", all(len(s) >= 1 for s in spread["lite"][0]), f"{spread['lite'][0]}")
+
 # An unweighted class still runs in exactly one leg, an unusable table is cut by the hash, and the order of the lists changes nothing.
 partial = dict(w)
 partial_classes = list(w) + ["D.Unweighted"]
@@ -134,6 +146,86 @@ with tempfile.TemporaryDirectory() as tmp:
             seen.setdefault(suite, []).append(cls)
     check("pack-legs covers the Darling classes once", sorted(seen["darling"]) == sorted(d_names), f"{len(seen['darling'])} lines for {len(d_names)} classes")
     check("pack-legs covers the Lite classes once", sorted(seen["lite"]) == sorted(l_names), f"{len(seen['lite'])} lines for {len(l_names)} classes")
+
+    # #10636: --all-shards cuts once for every leg of a dry run. Each shard K's lines in it are the lines `--shard K` prints, and the
+    # headers are the same.
+    def pack_args(*extra):
+        a = [sys.executable, "-I", os.path.join(scripts, "darling-shard-pack.py"), "pack-legs", "--shards", "3", *extra]
+        for suite in ("darling", "lite"):
+            a += [f"--{suite}-classes", files[suite], f"--{suite}-parts", os.path.join(tmp, f"{suite}-parts.txt")]
+        return a
+    every = subprocess.run(pack_args("--all-shards"), capture_output=True, text=True)
+    check("pack-legs --all-shards exit code", every.returncode == 0, every.stderr.strip()[:200])
+    by_shard, every_headers = {}, []
+    for line in every.stdout.splitlines():
+        if line.startswith("#"):
+            every_headers.append(line)
+            continue
+        suite, k, cls = line.split("\t")
+        by_shard.setdefault(int(k), []).append(f"{suite}\t{cls}")
+    for shard in range(3):
+        one = subprocess.run(pack_args("--shard", str(shard)), capture_output=True, text=True)
+        one_lines = [ln for ln in one.stdout.splitlines() if not ln.startswith("#")]
+        check(f"pack-legs --all-shards gives shard {shard} the classes --shard {shard} gives", by_shard.get(shard, []) == one_lines,
+              f"{by_shard.get(shard, [])[:3]} vs {one_lines[:3]}")
+    check("pack-legs --all-shards prints the same headers", every_headers == [ln for ln in one.stdout.splitlines() if ln.startswith("#")], str(every_headers)[:200])
+
+# #10636: the exact placement the command gives two legs. Darling main 300 s (one class, 0.85 * 300 = 255 s of concurrent time) against
+# Lite main 200 s, Lite P 100 s and Lite M 60 s (Lite runs its main and P classes in one process, so each adds its whole weight).
+# pack_legs places the classes longest-first by the seconds each adds, the M class last, each in the leg whose time grows least:
+#   Darling main (255)  both legs are empty, the tie goes to leg 0.
+#   Lite main (200)     leg 0 would stay at max(255, 200) = 255 (it grows 0), leg 1 would grow to 200: the key is the leg's time after
+#                       the class, so 200 < 255 and leg 1 takes it.
+#   Lite P (100)        leg 0 stays at max(255, 100) = 255, leg 1 would run its Lite process to 300: leg 0 takes it.
+#   Lite M (60)         leg 0 would end at 255 + 60 = 315, leg 1 at 200 + 60 = 260: leg 1 takes it, with Lite main.
+# So leg 0 runs Darling main and Lite P (255 s modelled), leg 1 runs Lite main and Lite M (260 s modelled). Without --lite-parts every
+# Lite class is a main class of the one Lite process: Lite M then joins Lite P on leg 0 (max(255, 160) = 255 against 200 + 60 = 260).
+# The names are real classes, because the packer drops a weight for a class the test sources no longer declare.
+declared = M._lite_pack().declared_class_names()
+with open(os.path.join(scripts, "darling-shard-weights.json"), encoding="utf-8") as f:
+    d_real = [c for c in sorted(json.load(f)["classes"]) if c.replace("+", ".").split(".")[-1].split("`")[0] in declared]
+with open(os.path.join(scripts, "lite-shard-weights.json"), encoding="utf-8") as f:
+    l_real = [c for c in sorted(json.load(f)["classes"]) if c.replace("+", ".").split(".")[-1].split("`")[0] in declared]
+D_MAIN, L_MAIN, L_P, L_M = d_real[0], l_real[0], l_real[1], l_real[2]
+
+
+def run_two_legs(tmp, with_lite_parts):
+    """(shard 0 lines, shard 1 lines, header lines of shard 0) of pack-legs over the four classes above."""
+    def write(name, text):
+        path = os.path.join(tmp, name)
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        return path
+    d_classes = write("d-classes.txt", D_MAIN + "\n")
+    l_classes = write("l-classes.txt", "\n".join([L_MAIN, L_P, L_M]) + "\n")
+    d_weights = write("d-weights.json", json.dumps({"classes": {D_MAIN: 300}}))
+    # A weight for a class no source declares is dropped with a warning that names the file it came from (#10636).
+    l_weights = write("l-weights.json", json.dumps({"classes": {L_MAIN: 200, L_P: 100, L_M: 60, "Lite.Tests.NoSuchStaleLiteClassTests": 5}}))
+    l_parts = write("l-parts.txt", f"{L_P}\tP\n{L_M}\tM\n")
+    shards = []
+    for shard in (0, 1):
+        args = [sys.executable, "-I", os.path.join(scripts, "darling-shard-pack.py"), "pack-legs", "--shards", "2", "--shard", str(shard),
+                "--darling-classes", d_classes, "--darling-weights", d_weights, "--lite-classes", l_classes, "--lite-weights", l_weights]
+        if with_lite_parts:
+            args += ["--lite-parts", l_parts]
+        r = subprocess.run(args, capture_output=True, text=True)
+        check(f"two-leg pack-legs shard {shard} exit code", r.returncode == 0, r.stderr.strip()[:200])
+        shards.append(r.stdout.splitlines())
+        if shard == 0:
+            warned = r.stderr
+    return [sorted(ln.split("\t", 1)[1] for ln in lines if not ln.startswith("#")) for lines in shards], [ln for ln in shards[0] if ln.startswith("#")], warned
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    placed, headers, warned = run_two_legs(tmp, True)
+    check("a stale Lite weight is named with the file it came from", "l-weights.json has a weight for Lite.Tests.NoSuchStaleLiteClassTests" in warned
+          and "darling-shard-weights.json has a weight for Lite" not in warned, warned[:300])
+    check("two legs: leg 0 runs Darling main and Lite P", placed[0] == sorted([D_MAIN, L_P]), f"leg 0 {placed[0]}")
+    check("two legs: leg 1 runs Lite main and Lite M together", placed[1] == sorted([L_MAIN, L_M]), f"leg 1 {placed[1]}")
+    by_suite = {h.split()[1]: h for h in headers}
+    check("the header names the weight sums per leg", "shard_loads=300,0" in by_suite.get("darling", "") and "shard_loads=100,260" in by_suite.get("lite", ""), str(headers))
+    check("the header names the modelled seconds per leg, apart from the weight sums", all("leg_secs=255,260" in h for h in headers) and len(headers) == 2, str(headers))
+    check("the two-leg cut is by duration", all("method=duration" in h for h in headers), str(headers))
 
 if failures:
     print("\n".join("FAIL " + f for f in failures))
