@@ -153,6 +153,32 @@ public sealed class WaitPileupAlertTests
     }
 
     [Fact]
+    public void Read_ARunWhoseNearestCollectionBelongsToItsNeighbour_TakesItsOwnNextNearestOne()
+    {
+        /* #10751: runs at T and T+200 ms (a tab opened beside a scheduled run), busy collections at T+20 ms and T+450 ms. T+20 ms is nearer to
+           T+200 ms (180 ms) than T+450 ms is (250 ms), but it belongs to T, its own nearest run. Run T+200 ms must still take T+450 ms, not
+           count zero, because a wait type has to be in every judged run. */
+        var scheduled = T0.AddSeconds(-70);
+        var times = new List<DateTime>
+        {
+            scheduled.AddMinutes(-10), scheduled.AddMinutes(-5), scheduled, scheduled.AddMilliseconds(200),
+        };
+        var counts = new List<WaitPileupCount>
+        {
+            new(scheduled.AddMinutes(-10), Clr, "Billing", 12),
+            new(scheduled.AddMinutes(-5), Clr, "Billing", 12),
+            new(scheduled.AddMilliseconds(20), Clr, "Billing", 12),
+            new(scheduled.AddMilliseconds(450), Clr, "Billing", 12),
+        };
+        var window = new WaitPileupWindow(times, counts);
+
+        var finding = Assert.Single(Grade(window, windowMinutes: 15));
+
+        Assert.Equal(4, finding.RunCount);
+        Assert.Equal(12, finding.FewestRequests);
+    }
+
+    [Fact]
     public void Read_ACollectionStampedBeforeItsRun_IsThatRuns_NotTheRunBeforeIt()
     {
         /* Runs a minute apart, each collection stamped 2 seconds before its run: the newest run's collection is nearer to it than to the run
