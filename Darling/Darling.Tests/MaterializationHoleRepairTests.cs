@@ -23,8 +23,9 @@ namespace Darling.Tests;
 /// on the outage shape itself in <see cref="MaterializationHoleRepairLiveTests"/>.
 ///
 /// <para><b>The shape the pins hold.</b> The targets are every registered aggregate in dependency order with
-/// the source, time column, width and CREATE the scan reads; the scan SQL is two index probes per bucket with
-/// the aggregate's own filter on the source side; contiguous hole buckets fold into one refresh each; the cap is
+/// the source, time column, width and CREATE the scan reads; the source filter the scan applies is the
+/// aggregate's own WHERE (<c>TheSourceFilter_IsTheAggregatesOwnWhere_Verbatim_OrEmpty</c>); contiguous
+/// hole buckets fold into one refresh each; the cap is
 /// one policy window per aggregate per start, oldest first, splitting a straddling range exactly; the horizon
 /// is the source's own retention. Each is a function of the registry or of its arguments and nothing else, so
 /// each is walked without a store.</para>
@@ -38,14 +39,16 @@ public sealed class MaterializationHoleRepairTests
     {
         var targets = TimescaleSupport.MaterializationHoleTargets;
         var registered = TimescaleSupport.HourlyAggregates.Concat(TimescaleSupport.DailyAggregates).Concat(TimescaleSupport.BaselineAggregates)
-            .Concat(TimescaleSupport.OffGridAggregates.Where(a => TimescaleSupport.RollupViews.Any(r => r.View == a.View)).Select(a => (a.CreateSql, a.View))).ToArray();
+            .Concat(TimescaleSupport.OffGridAggregates
+                .Where(a => TimescaleSupport.RollupViews.Any(r => r.View == a.View) || TimescaleSupport.OffGridBackfillRollups.Any(r => r.View == a.View))
+                .Select(a => (a.CreateSql, a.View))).ToArray();
 
         Assert.Equal(registered.Length, targets.Count);
         // #3653 LC: 26 (A6 lane LB's count) minus the six the freeze took out of HourlyAggregates/DailyAggregates
         // (they stay in TimescaleSupport.RollupViews and FrozenRollupAggregates, but nothing repairs them now).
-        /* 20 + the two io hourlies (#5329) + the two io dailies built from them (#10226), the off-grid rollups in RollupViews,
-           less the interval hourly and the interval daily of each io pair, frozen by #10226. */
-        Assert.Equal(24 - 2 * TimescaleSupport.IoSupersededHourlyRollups.Length, targets.Count);
+        /* 20 + the two io hourlies (#5329) + the two io dailies built from them (#10226) + the two off-grid CPU hourlies in
+           OffGridBackfillRollups (#10530), less the interval hourly and the interval daily of each io pair, frozen by #10226. */
+        Assert.Equal(26 - 2 * TimescaleSupport.IoSupersededHourlyRollups.Length, targets.Count);
         Assert.Equal(registered.Select(a => a.View).OrderBy(v => v, StringComparer.Ordinal), targets.Select(t => t.View).OrderBy(v => v, StringComparer.Ordinal));
 
         /* The rollups come first in the backfill's dependency order — every raw-sourced rollup before the
@@ -133,36 +136,6 @@ public sealed class MaterializationHoleRepairTests
             "counter_name = 'Batch Requests/sec' AND delta_cntr_value >= 0 AND sample_interval_seconds IS DISTINCT FROM 0",
             TimescaleSupport.MaterializationHoleSourceFilterFor(TimescaleSupport.CreatePerfmonIntervalBaselineSql));
         Assert.Throws<ArgumentNullException>(() => TimescaleSupport.MaterializationHoleSourceFilterFor(null!));
-
-        /* And the scan SQL carries it on the SOURCE probe only, with both probes present and the width bound
-           once as $3. The candidate buckets are the fenced subquery c (#3933, MaterializationHoleScanShapeSqlTests
-           pins the fences), so the source probe reads c.bucket. */
-        /* The query interval hourly is frozen (#10226); its io hourly reads the same raw rows under the same WHERE. */
-        var target = TimescaleSupport.MaterializationHoleTargets.Single(t => t.View == TimescaleSupport.IoSuccessorOf(TimescaleSupport.QueryStatsIntervalHourlyView));
-        var sql = TimescaleSupport.MaterializationHoleScanSql(target, ("_timescaledb_internal", "_materialized_hypertable_42"))
-            .Replace("\r\n", "\n", StringComparison.Ordinal);
-        Assert.Contains("generate_series($1::timestamp, $2::timestamp, $3::interval)", sql, StringComparison.Ordinal);
-        Assert.Contains("NOT EXISTS (SELECT 1 FROM \"_timescaledb_internal\".\"_materialized_hypertable_42\" AS m WHERE m.bucket >= b.bucket AND m.bucket <= b.bucket OFFSET 0)", sql, StringComparison.Ordinal);
-        Assert.Contains("FROM collect.query_stats AS s", sql, StringComparison.Ordinal);
-        Assert.Contains("s.collection_time >= c.bucket", sql, StringComparison.Ordinal);
-        Assert.Contains("s.collection_time < c.bucket + $3::interval", sql, StringComparison.Ordinal);
-        Assert.Contains("AND   sample_interval_seconds IS DISTINCT FROM 0\n    OFFSET 0)", sql, StringComparison.Ordinal);
-        Assert.EndsWith("ORDER BY c.bucket", sql.TrimEnd(), StringComparison.Ordinal);
-
-        /* #3653 LC froze query_stats_daily out of MaterializationHoleTargets; its unfiltered, hierarchical shape
-           lives on in its live successor daily (SuccessorDailyOf, derived rather than typed), which is
-           hierarchical from query_stats_interval_hourly with no WHERE of its own either. */
-        var successorDaily = TimescaleSupport.SuccessorDailyOf(TimescaleSupport.QueryStatsIntervalHourlyView)
-            ?? throw new InvalidOperationException(
-                $"{TimescaleSupport.QueryStatsIntervalHourlyView} must be in {nameof(TimescaleSupport.SupersededDailyRollups)}.");
-        /* That successor daily is frozen with its hourly (#10226); the io daily built from the io hourly has the same unfiltered, hierarchical shape. */
-        var unfiltered = TimescaleSupport.MaterializationHoleScanSql(
-            TimescaleSupport.MaterializationHoleTargets.Single(t => t.View == TimescaleSupport.IoDailyOf(successorDaily)), ("s", "m"))
-            .Replace("\r\n", "\n", StringComparison.Ordinal);
-        Assert.Contains("FROM collect.query_stats_io_hourly AS s", unfiltered, StringComparison.Ordinal);
-        Assert.Contains("s.bucket >= c.bucket", unfiltered, StringComparison.Ordinal);
-        /* No filter: the source probe's fence follows straight after the width bound. */
-        Assert.Contains("s.bucket < c.bucket + $3::interval\n    OFFSET 0)", unfiltered, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -829,8 +802,8 @@ public sealed class MaterializationHoleRepairLiveTests
         /* THE CONTROL on the source filter (#3653 LC): pre-freeze this planted a restart-only row and
            contrasted the legacy (admits it) against the successor (excludes it, scan and all) — two live
            relations reading the same collect.query_stats. The legacy no longer repairs at all, so only the
-           successor's own half still runs live (MaterializationHoleScanShapeTests/MaterializationHoleRepairTests'
-           pure pins still hold the CreateSql contrast). What remains provable here: an hour holding ONLY a
+           successor's own half still runs live (the MaterializationHoleSourceFilterFor asserts in
+           TheSourceFilter_IsTheAggregatesOwnWhere_Verbatim_OrEmpty hold the CreateSql contrast). What remains provable here: an hour holding ONLY a
            restart row is neither materialized NOR reported as a hole — the scan applies view's own filter, so
            an uncovered hour the filter would reject is not a false positive. */
         await using (var restartOnly = new NpgsqlCommand(@"

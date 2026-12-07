@@ -1835,12 +1835,13 @@ jobs:
     timeout-minutes: 70
     continue-on-error: true
     # Both images are pinned by digest, the way pr.yml pins ACTIONLINT_IMAGE. Each reference keeps the tag its digest came from: the SQL
-    # Server digest is 2022-latest as pulled on 2026-12-02 (16.0.4325.4, image created 2026-11-05), the TimescaleDB digest is 2.32.1-pg17
+    # Server digest is 2022-latest as the registry gave it on 2026-12-05 (#10479), the TimescaleDB digest is 2.32.1-pg17
     # (image created 2026-11-19). To move one, pull the new tag, read its repo digest with `docker image inspect`, and replace the digest.
+    # The registry drops a superseded SQL Server digest, so a Start SQL Server step that fails with "not found" means this pin has to move (#10479).
     # check-runtime-currency.ps1 reads the four store pins it names and not this file, so the store pin here moves with them by hand.
     env:
       STORE_IMAGE: timescale/timescaledb:2.32.1-pg17@sha256:2f5e6969faa5cd7f4b075d65f124e30dc50d456b7b807e5c1acd9d51ba7df51c
-      SQL_IMAGE: mcr.microsoft.com/mssql/server:2022-latest@sha256:4525e3efac9f3e241cb003bb2ff2a82818b502f37e12049d788b1a9fa7e13b7f
+      SQL_IMAGE: mcr.microsoft.com/mssql/server:2022-latest@sha256:11927f5edc5122658e90b3a80ee36e8aef779310bf771415c1d89271859c73fd
 
     steps:
       # The tests need no git access, so the checkout leaves no token in .git/config while they run.

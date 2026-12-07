@@ -1058,7 +1058,8 @@ AND   {SqlServerCollectedTargetSql}
 AND   c.column_name IS NOT NULL";
 
     /// <summary>The worst band and the count of columns at warning or critical per server, for the servers that have any (#6875). The band is
-    /// <see cref="IdentityColumnFact.Graded"/>: the worse of the percent grade and the days-left grade (#8818).</summary>
+    /// <see cref="IdentityColumnFact.Graded"/>: the worse of the percent grade and the days-left grade (#8818). A column an Identity Capacity exclusion
+    /// covers (#10154) is not counted.</summary>
     internal static async Task<Dictionary<int, FleetIdentityCapacity>> ReadIdentityCapacityAsync(
         NpgsqlDataSource postgres, DateTime nowUtc, CancellationToken cancellationToken, ILogger? logger = null)
     {
@@ -1096,6 +1097,15 @@ AND   c.column_name IS NOT NULL";
            scans it again, so its last scan would otherwise keep the server banded for the whole window. */
         rows = await CurrentDatabaseScope.OmitOfflineAsync(
             postgres, rows, r => r.ServerId, r => r.Column.DatabaseName, DatabaseFilter.All, nowUtc, r => r.ScannedAt, logger, cancellationToken);
+        /* #10154: and a column an Identity Capacity exclusion covers: it is managed by hand, so it bands no server. One read of the whole (small) table
+           for the fleet, and only when a column is at a band. */
+        if (rows.Count > 0)
+        {
+            var exclusions = await IdentityCapacityExclusionStore.ReadAsync(postgres, null, McpCommandDeadlines.ReadSeconds, cancellationToken);
+            rows = rows.Where(r => IdentityCapacityExclusionStore.Find(
+                exclusions, r.ServerId, r.Column.DatabaseName, r.Column.SchemaName, r.Column.TableName, r.Column.ColumnName) is null).ToList();
+        }
+
         foreach (var (serverId, percent, band, column, _) in rows)
         {
             counts.TryGetValue(serverId, out var seen);
@@ -2001,7 +2011,9 @@ FROM (
         return map;
     }
 
-    /// <summary>The newest capture per server and its facts, as stored (#8865: split from the banding so a test can see what the fleet read carries).</summary>
+    /// <summary>The newest capture per server and its facts, as stored (#8865: split from the banding so a test can see what the fleet read carries),
+    /// without the databases on each server's Excluded Databases list (#10465, <see cref="DarlingDatabaseProtectionReader.WithoutExcluded"/>, the
+    /// filter the one-server read applies). A server whose list leaves none of its databases keeps its entry with no facts.</summary>
     internal static async Task<Dictionary<int, (DateTime At, List<DatabaseProtectionFact> Facts)>> ReadDatabaseProtectionCapturesAsync(
         NpgsqlDataSource postgres, DateTime nowUtc, CancellationToken cancellationToken)
     {
@@ -2029,6 +2041,20 @@ FROM (
                     Text(2) ?? string.Empty, Text(3), Text(4), Time(5), Text(6), Text(7),
                     Time(8), Text(9), Time(10), Text(11), Time(12), Text(13),
                     Text(14), Text(15), Text(16), Flag(17), Text(18), Count(19), Time(20), Text(21), Count(22), Flag(23)));
+            }
+        }
+
+        if (captures.Count == 0)
+        {
+            return captures;
+        }
+
+        var excluded = await DarlingDatabaseProtectionReader.ReadFleetExcludedAsync(postgres, McpCommandDeadlines.ReadSeconds, cancellationToken);
+        foreach (var (serverId, list) in excluded)
+        {
+            if (captures.TryGetValue(serverId, out var capture))
+            {
+                captures[serverId] = (capture.At, DarlingDatabaseProtectionReader.WithoutExcluded(capture.Facts, list));
             }
         }
 

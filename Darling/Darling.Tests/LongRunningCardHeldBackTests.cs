@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
@@ -299,7 +300,7 @@ public sealed class LongRunningCardHeldBackTests
             Incidents = new[] { first, second }.Select(DarlingWorker.BuildPgLongRunningQueryIncident).ToList()
         };
 
-        DarlingWorker.AddPgLongRunningSessionItems(context, new[] { first, second }, McpDataDetail.Full, overThreshold: 2);
+        DarlingWorker.AddPgLongRunningSessionItems(context, new[] { first, second }, McpDataDetail.Full);
 
         var direct = IncidentDeliveryFilter.ForDelivery(context, null, new[] { "1002" });
         Assert.Equal("1 query on this card (2 running over threshold), longest 35m", direct.CurrentValue);
@@ -307,5 +308,165 @@ public sealed class LongRunningCardHeldBackTests
         var filtered = AlertStatementFilter.ApplyCore(context, SpentBudget())!;
         var viaFilter = IncidentDeliveryFilter.ForDelivery(filtered, null, new[] { "1002" });
         Assert.Equal("1 query on this card (2 running over threshold), longest 35m", viaFilter.CurrentValue);
+    }
+
+    private static DarlingPgSessionStatesReader.LongRunningSessionRow PgSession(long backendId, int pid, int minutes) =>
+        new(backendId, pid, "sales", "appuser", "myapp", "SELECT", minutes * 60_000L);
+
+    private static AlertContext PgLongRunningCard(params DarlingPgSessionStatesReader.LongRunningSessionRow[] sessions)
+    {
+        var context = new AlertContext();
+        DarlingWorker.AddPgLongRunningSessionItems(context, sessions, McpDataDetail.Full);
+        return context;
+    }
+
+    /// <summary>#10448: four sessions over threshold, the three on the card already delivered and inside their cooldown, and a
+    /// fourth newly over. The fourth is beyond the card's display cap, so no session block could name it. Were it an
+    /// incident, the cooldown would approve a card for it, the delivery filter would drop the three held-back blocks, and the
+    /// card would go out with no session block and the held-back longest session's duration as its headline.</summary>
+    [Fact]
+    public async Task ThePostgreSqlCard_NeverFiresForAFourthSession_ItDoesNotShow_WhenTheShownThreeAreInCooldown()
+    {
+        var cooldown = new IncidentCooldown("pg-lrq-10448", null);
+        var window = TimeSpan.FromMinutes(30);
+
+        var earlier = PgLongRunningCard(PgSession(1001, 100, 40), PgSession(1002, 101, 35), PgSession(1003, 102, 31));
+        var first = await cooldown.EvaluateAsync("pg1", "Long-Running Query", earlier.Incidents, window);
+        Assert.True(first.ShouldSend);
+        cooldown.Stamp(first);
+
+        var now = PgLongRunningCard(
+            PgSession(1001, 100, 45), PgSession(1002, 101, 40), PgSession(1003, 102, 36), PgSession(1004, 103, 31));
+        var decision = await cooldown.EvaluateAsync("pg1", "Long-Running Query", now.Incidents, window);
+
+        Assert.False(decision.ShouldSend);
+
+        /* The card a forced send would build (an escalation bypasses the cooldown, so every incident is deliverable) never holds an
+           incident that no session block names. The unforced decision above delivers no keys, so a loop over them would run zero times. */
+        var forced = await cooldown.EvaluateAsync("pg1", "Long-Running Query", now.Incidents, window, bypassCooldown: true);
+        Assert.Equal(now.Incidents!.Select(i => i.DedupKey), forced.DeliverableDedupKeys);
+        var render = IncidentDeliveryFilter.ForDelivery(now, null, forced.DeliverableDedupKeys);
+        foreach (var incident in now.Incidents!)
+        {
+            Assert.Contains(render.Context!.Details, d => d.OwnerDedupKey == incident.DedupKey);
+        }
+    }
+
+    /// <summary>#10448: the third session is newly over threshold while the top two are inside their cooldown. It is on the card,
+    /// so the card fires for it, shows its block, and the headline is taken from it.</summary>
+    [Fact]
+    public async Task ThePostgreSqlCard_FiresForANewShownSession_AndShowsIt_WhenTheOthersAreInCooldown()
+    {
+        var cooldown = new IncidentCooldown("pg-lrq-10448-shown", null);
+        var window = TimeSpan.FromMinutes(30);
+
+        var earlier = PgLongRunningCard(PgSession(1001, 100, 40), PgSession(1002, 101, 35));
+        var first = await cooldown.EvaluateAsync("pg1", "Long-Running Query", earlier.Incidents, window);
+        cooldown.Stamp(first);
+
+        var now = PgLongRunningCard(
+            PgSession(1001, 100, 45), PgSession(1002, 101, 40), PgSession(1003, 102, 31), PgSession(1004, 103, 30));
+        var decision = await cooldown.EvaluateAsync("pg1", "Long-Running Query", now.Incidents, window);
+        Assert.True(decision.ShouldSend);
+        Assert.Equal(new[] { "1003" }, decision.DeliverableDedupKeys);
+
+        var render = IncidentDeliveryFilter.ForDelivery(now, null, decision.DeliverableDedupKeys);
+
+        Assert.Contains(render.Context!.Details, d => d.Heading.StartsWith("Session pid 102:", StringComparison.Ordinal));
+        Assert.DoesNotContain(render.Context.Details, d => d.Heading.StartsWith("Session pid 100:", StringComparison.Ordinal));
+        Assert.Equal("1 query on this card (4 running over threshold), longest 31m", render.CurrentValue);
+    }
+
+    private static DarlingPgBlockingReader.PgBlockingChainRow PgRoot(long backendId, int waitMs = 25_000) => new(
+        CapturedAt: new DateTime(2026, 8, 31, 0, 0, 0, DateTimeKind.Utc),
+        RootBackendId: backendId,
+        RootPid: (int)(100 + backendId),
+        Databases: new[] { "sales" },
+        RootUsername: "app",
+        RootApplicationName: "webapi",
+        RootState: "active",
+        RootQuery: "UPDATE t SET x = " + backendId,
+        RootIsIdleInTransaction: false,
+        RootXactDurationMs: 5000,
+        RootQueryDurationMs: 5000,
+        TotalVictims: 1,
+        DirectVictims: 1,
+        MaxDepth: 1,
+        WorstVictimWaitMs: waitMs,
+        WorstVictimQuery: "SELECT " + backendId,
+        SamplesAsRoot: 1,
+        QueryTextMayBeTruncated: false,
+        ChainMayBeTruncated: false);
+
+    /// <summary>A blocking chain item names its incident by the Dedup Key fact, which is how the delivery filter matches it.</summary>
+    private static bool NamesKey(AlertDetailItem item, string key) =>
+        item.Fields.Any(f => f.Label == AlertIncidentRenderer.DedupKeyFactName && f.Value == key);
+
+    private static List<DarlingPgBlockingReader.PgBlockingChainRow> PgRoots(int count) =>
+        Enumerable.Range(1, count).Select(i => PgRoot(i)).ToList();
+
+    /// <summary>#10448: eleven roots over threshold, the ten the card shows already delivered and inside their cooldown, and an
+    /// eleventh that is new. The eleventh has no "Blocking chain n of N" item. Were it an incident, the cooldown would
+    /// approve a card for it, the delivery filter would drop the ten held-back items, and the card would say only "+1 more
+    /// distinct blocking chain".</summary>
+    [Fact]
+    public async Task ThePostgreSqlBlockingCard_NeverFiresForAnEleventhRoot_ItDoesNotShow_WhenTheShownTenAreInCooldown()
+    {
+        var cooldown = new IncidentCooldown("pg-blocking-10448", null);
+        var window = TimeSpan.FromMinutes(30);
+
+        var earlier = DarlingWorker.BuildPgBlockingContext(PgRoots(10));
+        var first = await cooldown.EvaluateAsync("pg1", "Blocking Detected", earlier.Incidents, window);
+        Assert.True(first.ShouldSend);
+        cooldown.Stamp(first);
+
+        var now = DarlingWorker.BuildPgBlockingContext(PgRoots(11));
+        var decision = await cooldown.EvaluateAsync("pg1", "Blocking Detected", now.Incidents, window);
+
+        Assert.False(decision.ShouldSend);
+
+        /* The card a forced send would build (every incident deliverable) never holds an incident that no chain item names. The unforced
+           decision above delivers no keys, so a loop over them would run zero times. */
+        var forced = await cooldown.EvaluateAsync("pg1", "Blocking Detected", now.Incidents, window, bypassCooldown: true);
+        Assert.Equal(now.Incidents!.Select(i => i.DedupKey), forced.DeliverableDedupKeys);
+        var render = IncidentDeliveryFilter.ForDelivery(now, null, forced.DeliverableDedupKeys);
+        foreach (var incident in now.Incidents!)
+        {
+            Assert.Contains(render.Context!.Details, d => NamesKey(d, incident.DedupKey));
+        }
+    }
+
+    /// <summary>#10448: the third root is new while the first two are inside their cooldown. It is on the card, so the card fires
+    /// for it and shows its chain item. The headline is the count of every root, not of the incidents, and the heading and the
+    /// "+N more" line keep counting every root.</summary>
+    [Fact]
+    public async Task ThePostgreSqlBlockingCard_FiresForAFreshShownRoot_ShowsIt_AndTheHeadlineIsTheFullChainCount()
+    {
+        var cooldown = new IncidentCooldown("pg-blocking-10448-shown", null);
+        var window = TimeSpan.FromMinutes(30);
+
+        var earlier = DarlingWorker.BuildPgBlockingContext(new[] { PgRoot(1), PgRoot(2) });
+        var first = await cooldown.EvaluateAsync("pg1", "Blocking Detected", earlier.Incidents, window);
+        cooldown.Stamp(first);
+
+        var roots = PgRoots(12);
+        var now = DarlingWorker.BuildPgBlockingContext(roots);
+        var decision = await cooldown.EvaluateAsync("pg1", "Blocking Detected", now.Incidents, window);
+        Assert.True(decision.ShouldSend);
+        /* Roots 3 to 10 are shown and fresh. Roots 11 and 12 are not incidents. */
+        Assert.Equal(Enumerable.Range(3, 8).Select(i => i.ToString()), decision.DeliverableDedupKeys);
+
+        var render = IncidentDeliveryFilter.ForDelivery(now, null, decision.DeliverableDedupKeys);
+
+        Assert.Contains(render.Context!.Details, d => d.Heading == "Blocking chain 3 of 12" && NamesKey(d, "3"));
+        Assert.DoesNotContain(render.Context.Details, d => NamesKey(d, "1") || NamesKey(d, "2"));
+        Assert.Contains(render.Context.Details, d => d.Heading == "+2 more distinct blocking chains");
+
+        /* The headline is the outcome's count of every root, which the filter does not override. */
+        Assert.Null(render.CurrentValue);
+        var outcome = DarlingWorker.PgBlockingHoldOutcome("pg1", "pg-target", roots, 3, new DateTime(2026, 8, 31, 0, 1, 0, DateTimeKind.Utc));
+        Assert.Equal("12", outcome.CurrentValue);
+        Assert.Equal(12, outcome.NumericCurrentValue);
+        Assert.Equal(10, outcome.Context!.Incidents!.Count);
     }
 }

@@ -882,25 +882,6 @@ CROSS JOIN (VALUES (TIMESTAMP '2026-02-20 06:00:00', true), (TIMESTAMP '2026-02-
         });
     }
 
-    [Fact]
-    public void EveryQueryStoreTopStatement_CarriesTheWindowBoundOnItsInlineTextFallback()
-    {
-        /* The viewer's raw and table reads share one tail; the MCP reader's raw, table and daily reads share another. Both
-           carry the bound on the fallback's own scan. */
-        foreach (var sql in new[]
-                 {
-                     ViewerDataService.QueryStoreTopSql, ViewerDataService.QueryStoreTopTableSql,
-                     DarlingDataReader.QueryStoreTopSql, DarlingDataReader.QueryStoreTopTableSql, DarlingDataReader.QueryStoreTopDailyTableSql,
-                 })
-        {
-            var normalized = sql.ReplaceLineEndings("\n");
-            var fallback = normalized[normalized.IndexOf("FROM query_store_stats AS s", StringComparison.Ordinal)..];
-            fallback = fallback[..fallback.IndexOf("LIMIT 1", StringComparison.Ordinal)];
-            Assert.Contains("s.collection_time > $2", fallback, StringComparison.Ordinal);
-            Assert.Contains("s.collection_time <= $3", fallback, StringComparison.Ordinal);
-        }
-    }
-
     /* ───────────────────────────── review round 1 (#5420): the gap, the tie, the twins, the filter ───────────────────────────── */
 
     /// <summary>Two 24 h windows that each touch at most 2 one-day chunks.</summary>

@@ -717,7 +717,7 @@ LIMIT 1";
         int SelfStoreGrowthObjectFloorGb,
         /* #8890 (V328): the Severe Error switch (boolean NOT NULL DEFAULT FALSE). APPENDED, same reason. */
         bool SevereErrorEnabled,
-        /* #10153 (V336): the Wait Pile-up switch, its two bars (active requests on one wait type in every collection of the window) and the
+        /* #10153 (V341): the Wait Pile-up switch, its two bars (active requests on one wait type in every collection of the window) and the
            window in minutes, NOT NULL in the store. APPENDED, same reason. Carried as stored: the payload reports them the way the engine reads them. */
         bool WaitPileupEnabled,
         int WaitPileupWarningRequests,
@@ -865,7 +865,7 @@ WHERE id = 1";
             reader.GetBoolean(104), reader.GetInt32(105), reader.GetInt32(106),
             /* #8890 (V328): the Severe Error switch at 107. */
             reader.GetBoolean(107),
-            /* #10153 (V336): the Wait Pile-up switch, bars and window at 108-111. */
+            /* #10153 (V341): the Wait Pile-up switch, bars and window at 108-111. */
             reader.GetBoolean(108), reader.GetInt32(109), reader.GetInt32(110), reader.GetInt32(111));
     }
 

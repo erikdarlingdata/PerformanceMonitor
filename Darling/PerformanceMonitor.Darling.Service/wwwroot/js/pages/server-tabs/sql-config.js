@@ -157,6 +157,16 @@ function identityLastScanned(r) {
   const at = r.scanned_at || r.last_scanned_at;
   return at ? localTime(at) : "—";
 }
+/* #10154: a column an Identity Capacity exclusion covers keeps its figures, says Excluded instead of its band and shows why. The service
+   does not count it toward the server's band. The row's band stays the column's own grade, so the Band column names the excluded word for
+   every path that reads it: the sort and the value list read the lower-case word beside critical, warning and ok, and Copy and Export CSV
+   read the word the cell shows. */
+function identityBandValue(r) {
+  return r.excluded === true ? "excluded" : r.band;
+}
+function identityBandText(r) {
+  return r.excluded === true ? "Excluded" : fmtStatusWord(r.band);
+}
 export const IDENTITY_COLUMNS = [
   { key: "database", label: "Database", name: true },
   { key: "table", label: "Table", render: (r) => el("span", { text: identityTable(r) }), sortValue: identityTable },
@@ -166,7 +176,8 @@ export const IDENTITY_COLUMNS = [
   { key: "values_remaining", label: "Values remaining", align: "right", render: (r) => el("span", { text: identityDigits(r.values_remaining) }), sortValue: (r) => (r.values_remaining == null ? -1 : Number(r.values_remaining)) },
   { key: "rate_per_day", label: "Rate per day", format: "num1" },
   { key: "days_to_exhaustion", label: "Days to exhaustion", format: "num1" },
-  { key: "band", label: "Band", format: "status", small: true },
+  { key: "band", label: "Band", format: "status", small: true, display: identityBandText, sortValue: identityBandValue, copyValue: identityBandText },
+  { key: "exclusion_reason", label: "Excluded because", hideWhenEmpty: true },
 ];
 const IDENTITY_SCAN_COLUMNS = [
   { key: "database", label: "Database", name: true },

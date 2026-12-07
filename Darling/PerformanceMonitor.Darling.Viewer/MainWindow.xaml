@@ -1352,6 +1352,12 @@
                     <local:IdentityCapacityTab x:Name="IdentityCapacityContent" Margin="0,8,0,0"/>
                 </TabItem>
 
+                <!-- PerfCast (#10529): one server's CPU headroom projection, the same read and engine as get_headroom_projection.
+                     Self-loading with its own server picker, beside Identity Capacity. -->
+                <TabItem x:Name="PerfCastTabItem" Header="PerfCast (projection)">
+                    <local:PerfCastTab x:Name="PerfCastContent" Margin="0,8,0,0"/>
+                </TabItem>
+
                 <!-- Availability Groups (#991): fleet-wide AG topology, one card per (reporting server, AG).
                      Collapsed until a load actually finds AG rows — Always On is opt-in and most fleets run
                      none, so a permanently visible tab that only ever says "nothing here" is noise. The reveal
@@ -1432,6 +1438,14 @@
                                     <TextBlock Text="{Binding AdviceText}" TextWrapping="Wrap"
                                                Visibility="{Binding HasAdvice, Converter={StaticResource RecoBoolToVis}}"
                                                Foreground="{DynamicResource ForegroundBrush}" Margin="0,0,0,4"/>
+
+                                    <!-- #10486: why this finding did not page, muted like Lite's line: a status about
+                                         delivery, not more advice. Collapsed for a delivered finding and for one
+                                         below the notify floor. -->
+                                    <TextBlock Text="{Binding NotPagedText}" TextWrapping="Wrap"
+                                               Visibility="{Binding ShowNotPaged, Converter={StaticResource RecoBoolToVis}}"
+                                               FontSize="11"
+                                               Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,0,0,4"/>
 
                                     <!-- Affordances (advise-only): Open in Active Queries (incidents), Copy
                                          fix (when derivable), Ask AI. -->

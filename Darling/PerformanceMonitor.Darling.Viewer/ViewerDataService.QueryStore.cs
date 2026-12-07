@@ -537,6 +537,34 @@ public sealed partial class ViewerDataService
 
     /// <summary>The page and its candidate count, from <c>page AS (</c> down, shared by the raw and the interval-table reads.</summary>
     private const string QueryStoreTopTail = $$"""
+        /* #10417: the text of every candidate key, resolved once for the whole set, not once for each row the page reaches.
+           txt is the collect.query_store_text row by key, and fb is the newest inline text collected inside the read's own window for the
+           keys txt has none for (see the #2150 note below for the two sources). Both are MATERIALIZED so each runs once. A key with neither
+           stays NULL. Twins the MCP reader's QueryStoreTopTail; keep them matching. */
+        txt AS MATERIALIZED (
+            SELECT k.database_name, k.query_id, x.query_sql_text AS t1
+            FROM (SELECT DISTINCT database_name, query_id FROM ranked) AS k
+            LEFT JOIN query_store_text AS x
+                   ON x.server_id = $1
+                  AND x.database_name = k.database_name
+                  AND x.query_id = k.query_id
+        ),
+        fb AS MATERIALIZED (
+            SELECT DISTINCT ON (s.database_name, s.query_id) s.database_name, s.query_id, s.query_text
+            FROM query_store_stats AS s
+            WHERE s.server_id = $1
+            /* #5420, #7776: bounded to the read's own window ($2 through $3). Without it a query with no inline text anywhere reads every
+               retained chunk of query_store_stats on the time index looking for one. A query whose only inline text is older than the
+               window shows none, as a query with no text at all does. The ceiling is the one the fact rows are read with
+               (CollectionCeilingSql), not the bare $3, because the fact rows are windowed by interval start and an interval started in the
+               window can be collected after $3. The floor stays $2: a fact row's collection is never before its interval's start. The
+               Darling MCP copy of this tail (DarlingDataReader) keeps the bare window with its own collection_time window (#7814 is the twin). */
+            AND   s.collection_time > $2
+            AND   ($3::timestamp IS NULL OR s.collection_time <= $3 + {{CollectionCeilingSql}})
+            AND   s.query_text IS NOT NULL
+            AND   (s.database_name, s.query_id) IN (SELECT database_name, query_id FROM txt WHERE t1 IS NULL)
+            ORDER BY s.database_name, s.query_id, s.collection_time DESC, s.collection_id DESC
+        ),
         page AS (
         SELECT
             p.database_name,
@@ -594,58 +622,32 @@ public sealed partial class ViewerDataService
             p.replica_role,
             ROW_NUMBER() OVER (ORDER BY p.sort_cost DESC, p.database_name, p.query_id, p.plan_id, p.query_hash, p.execution_type_desc, p.replica_role) AS page_ord
         FROM (
-            /* #5815: the candidates are sorted BEFORE the text lateral and the page keeps that order, so the
-               LIMIT $4 below stops the lateral at the row that fills the page, and one run at the fill's final
-               candidate limit (TopFill.FinalCandidates) looks up no more text than the first round did. The
-               order is page_ord's own, so the rows, their order and page_ord are unchanged. sort_cost is the
-               page_ord sort expression, projected so the outer ORDER BY matches the inner sort and the planner
-               adds no second sort above the lateral. Twins the MCP reader's QueryStoreTopTail; keep them matching. */
+            /* #5815: the candidates are sorted BEFORE the text join and the page keeps that order, so the LIMIT $4 below stops at the
+               row that fills the page, and one run at the fill's final candidate limit (TopFill.FinalCandidates) sorts no more than the first
+               round did. The order is page_ord's own, so the rows, their order and page_ord are unchanged. sort_cost is the page_ord sort
+               expression, projected so the outer ORDER BY matches the inner sort and the planner adds no second sort above the join.
+               Twins the MCP reader's QueryStoreTopTail; keep them matching. */
             SELECT r.*, t.query_text
             FROM (
                 SELECT k.*, k.total_executions * k.avg_duration_ms AS sort_cost
                 FROM ranked AS k
                 ORDER BY k.total_executions * k.avg_duration_ms DESC, k.database_name, k.query_id, k.plan_id, k.query_hash, k.execution_type_desc, k.replica_role
             ) AS r
-            /* #2150: resolve the text inside the lateral, so the projection above and the WAITFOR and self-statement
-               tests below all read one t.query_text without knowing where it came from.
-               First arm: collect.query_store_text, one row per (server, database, query_id), which is where the
-               collector lands text once the separate fetch is on. Second arm: the newest inline query_text on
-               the fact row, which is where text lived BEFORE the cutover. It stays because dropping it would
-               blank the text on all existing history. OFFSET 0 keeps the lookup a subquery of its own, run once
-               for each candidate the LIMIT reaches. Without it the planner copies the lookup into the projection
-               and into each text test, and runs every copy. */
-            LEFT JOIN LATERAL (
-                SELECT COALESCE(
-                           (
-                               SELECT x.query_sql_text
-                               FROM query_store_text AS x
-                               WHERE x.server_id = $1
-                               AND   x.database_name = r.database_name
-                               AND   x.query_id = r.query_id
-                           ),
-                           (
-                               SELECT s.query_text
-                               FROM query_store_stats AS s
-                               WHERE s.server_id = $1
-                               AND   s.query_id = r.query_id
-                               AND   s.database_name = r.database_name
-                               /* #5420: bounded to the read's own window ($2 through $3). Without it a query with no inline text anywhere walked every
-                                  retained chunk of query_store_stats on the time index looking for one. A query whose
-                                  only inline text is older than the window now shows none, as a query with no text
-                                  at all already did. #7776: the ceiling is the one the fact rows above are read with (CollectionCeilingSql), not the
-                                  bare $3, because the fact rows are windowed by interval start and an interval started in the window
-                                  can be collected after $3; a bare $3 left its inline-only text blank. The floor stays $2: a fact row's
-                                  collection is never before its interval's start, and text only older than the window shows none. The Darling MCP copy of this tail (DarlingDataReader) keeps the bare window with its own
-                                  collection_time window (#7814 is the twin). */
-                               AND   s.collection_time > $2
-                               AND   ($3::timestamp IS NULL OR s.collection_time <= $3 + {{CollectionCeilingSql}})
-                               AND   s.query_text IS NOT NULL
-                               ORDER BY s.collection_time DESC, s.collection_id DESC
-                               LIMIT 1
-                           )
-                       ) AS query_text
-                OFFSET 0
-            ) AS t ON TRUE
+            /* #2150, #10417: resolve the text in one place, so the projection above and the WAITFOR and self-statement tests below all
+               read one t.query_text without knowing where it came from. First source: collect.query_store_text, one row per
+               (server, database, query_id), which is where the collector lands text once the separate fetch is on (txt). Second source:
+               the newest inline query_text on the fact row, which is where text lived BEFORE the cutover (fb). It stays because dropping
+               it would blank the text on all existing history. A key with a NULL database or query id matches nothing in either, so its
+               text is NULL. */
+            LEFT JOIN (
+                SELECT txt.database_name, txt.query_id, COALESCE(txt.t1, fb.query_text) AS query_text
+                FROM txt
+                LEFT JOIN fb
+                       ON fb.database_name = txt.database_name
+                      AND fb.query_id = txt.query_id
+            ) AS t
+                   ON t.database_name = r.database_name
+                  AND t.query_id = r.query_id
             /* #6665: the monitor's own statement is left out here too, before the LIMIT, by the shared read-side predicate
                (QueryStoreSelfStatement): on Darling its row is stored, because the collector's drop tests an inline text column
                that the separate text fetch leaves empty, and the marker is only in the text resolved above. */

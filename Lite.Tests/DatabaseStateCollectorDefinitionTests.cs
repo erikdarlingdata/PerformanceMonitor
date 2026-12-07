@@ -145,9 +145,10 @@ public sealed class DatabaseStateCollectorDefinitionTests
                     Directory.Delete(tempDir, recursive: true);
                 }
             }
-            catch (IOException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                /* #10375: a file DuckDB still holds on Windows must not fail a test whose asserts passed. */
+                /* #10375, #10521: a file DuckDB still holds on Windows must not fail a test whose asserts passed. The delete
+                   reports a held file as an IOException or, for a read-only or locked one, an UnauthorizedAccessException. */
             }
         }
     }

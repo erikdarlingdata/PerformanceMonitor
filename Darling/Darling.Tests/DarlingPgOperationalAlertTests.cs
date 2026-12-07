@@ -585,7 +585,7 @@ public sealed class DarlingPgOperationalAlertTests
     }
 
     [Fact]
-    public void BuildPgBlockingContext_WithoutStatements_StillReportsTheWait_AndKeepsEveryRootAsAnIncident()
+    public void BuildPgBlockingContext_WithoutStatements_StillReportsTheWait_AndKeepsTheShownRootsAsIncidents()
     {
         var rows = new List<DarlingPgBlockingReader.PgBlockingChainRow>();
         for (var i = 1; i <= 12; i++)
@@ -599,7 +599,8 @@ public sealed class DarlingPgOperationalAlertTests
         Assert.DoesNotContain("Blocked Query", text, StringComparison.Ordinal);
         Assert.DoesNotContain("Blocking Query", text, StringComparison.Ordinal);
         Assert.Contains("Wait Range: 25.0s", text, StringComparison.Ordinal);
-        Assert.Equal(12, context.Incidents!.Count);
+        /* #10448: the incidents are the ten roots the card shows, not all twelve. The headings and the "+N more" line still count all twelve. */
+        Assert.Equal(10, context.Incidents!.Count);
         Assert.Contains("+2 more distinct blocking chains", text, StringComparison.Ordinal);
     }
 }

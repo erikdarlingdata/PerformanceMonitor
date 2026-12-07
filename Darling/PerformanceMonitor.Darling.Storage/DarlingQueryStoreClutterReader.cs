@@ -914,26 +914,35 @@ public static class DarlingQueryStoreClutterReader
 
     /// <summary>
     /// #9478: <see cref="GetPlanChurnAsync"/>'s <c>plans_per_query_p95</c> per (server, database) over every database, from the narrow
-    /// statements above, for the fleet median. It takes the same route (<see cref="ResolveClutterRouteAsync"/>) and drops the same dropped
-    /// databases, but reads only the key columns of each source and runs no collections statement, so on a large store it reads less and
-    /// stays inside the caller's token. The narrow rows carry no last sighting, so a database created after the newest
+    /// statements above, for the fleet median. It drops the same dropped databases, but reads only the key columns of each source and runs no
+    /// collections statement, so on a large store it reads less and stays inside the caller's token. Each server's statement resolves its own
+    /// route (<see cref="ResolveClutterRouteAsync"/> over that server alone) and reads only that server's rows. The rows are those of one shared
+    /// route wherever raw still holds the window. A covered server also keeps the rollup days whose raw rows retention already dropped (#9287),
+    /// as its own per-server read does. A shared route is the range every server holds, so one server the rollups do not cover (added
+    /// mid-window, or with no Query Store rows) sent the whole fleet to raw reads, and past raw retention every server lost those days (#10419).
+    /// The narrow rows carry no last sighting, so a database created after the newest
     /// <c>database_states</c> snapshot is not kept by it here and joins the median at the next snapshot. The per-server read keeps that rule.
     /// </summary>
     public static async Task<List<PlanChurnP95Row>> GetPlanChurnP95Async(
         NpgsqlDataSource postgres, int[] serverIds, DateTime startUtc, DateTime endUtc, DateTime? asOfUtc = null,
         ILogger? logger = null, CancellationToken cancellationToken = default)
     {
-        var closedDays = await ResolveClutterRouteAsync(postgres, serverIds, startUtc, endUtc, cancellationToken);
-
-        /* #9882: one statement per server on the route every server shares, FleetChurnParallelism at a time. The statement groups by
-           server first, so the rows are the ones a single statement over the whole fleet returns. One server's distinct sort fits in
-           memory where the fleet's spills to disk, and the statements read the index on several connections at once. */
+        /* #9882: one statement per server, FleetChurnParallelism at a time. The statement groups by server first, so the rows are the ones
+           a single statement over the whole fleet returns. One server's distinct sort fits in memory where the fleet's spills to disk, and
+           the statements read the index on several connections at once.
+           #10419: each statement resolves the route for its own server. The route one resolve gives a fleet is the range every server holds,
+           so a single server the rollups do not cover made every server's statement read raw rows. */
         var ids = serverIds.Distinct().Order().ToArray();
         var perServer = new List<PlanChurnP95Row>[ids.Length];
         await Parallel.ForEachAsync(
             Enumerable.Range(0, ids.Length),
             new ParallelOptions { MaxDegreeOfParallelism = FleetChurnParallelism, CancellationToken = cancellationToken },
-            async (i, token) => perServer[i] = await ReadPlanChurnP95StatementAsync(postgres, new[] { ids[i] }, startUtc, endUtc, closedDays, token));
+            async (i, token) =>
+            {
+                var own = new[] { ids[i] };
+                var route = await ResolveClutterRouteAsync(postgres, own, startUtc, endUtc, token);
+                perServer[i] = await ReadPlanChurnP95StatementAsync(postgres, own, startUtc, endUtc, route, token);
+            });
         var rows = perServer.SelectMany(r => r).ToList();
 
         return await CurrentDatabaseScope.OmitDroppedAsync(postgres, rows, r => r.ServerId, r => r.DatabaseName, DatabaseFilter.All, null, asOfUtc, null, logger, cancellationToken);
@@ -946,14 +955,20 @@ public static class DarlingQueryStoreClutterReader
     /// the statement's server ids and token, so a test can hold the statements in flight and count them. Unset in production.</summary>
     internal static readonly AsyncLocal<Func<int[], CancellationToken, Task>?> FleetChurnStatementSeam = new();
 
+    /// <summary>#10419: runs in each statement of <see cref="GetPlanChurnP95Async"/> with the statement's server ids and the route it reads,
+    /// so a test can see which route each server took. Unset in production.</summary>
+    internal static readonly AsyncLocal<Action<int[], ClutterRoute?>?> FleetChurnRouteSeam = new();
+
     /// <summary>#9882: one narrow plan-churn statement over <paramref name="serverIds"/> on a route already resolved
-    /// (<see cref="ResolveClutterRouteAsync"/>), with no dropped-database filter. <see cref="GetPlanChurnP95Async"/> runs it once per server.</summary>
+    /// (<see cref="ResolveClutterRouteAsync"/>), with no dropped-database filter. <see cref="GetPlanChurnP95Async"/> runs it once per server,
+    /// each on that server's own route (#10419).</summary>
     internal static async Task<List<PlanChurnP95Row>> ReadPlanChurnP95StatementAsync(
         NpgsqlDataSource postgres, int[] serverIds, DateTime startUtc, DateTime endUtc, ClutterRoute? closedDays, CancellationToken cancellationToken)
     {
         var rows = new List<PlanChurnP95Row>();
         await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
         if (FleetChurnStatementSeam.Value is { } seam) await seam(serverIds, cancellationToken);
+        FleetChurnRouteSeam.Value?.Invoke(serverIds, closedDays);
         await using var command = new NpgsqlCommand(closedDays switch { null => PlanChurnP95Sql, { Hours: true } => PlanChurnP95ClosedHoursSql, _ => PlanChurnP95ClosedDaysSql }, connection);
         command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
         AddServers(command, serverIds);

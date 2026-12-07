@@ -1,0 +1,1301 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
+using Npgsql;
+using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+using static Darling.Tests.LegacyQueryStoreHourlyFreezeTests;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #10227, split out of <see cref="LegacyQueryStoreHourlyFreezeTests"/> by #10583 so the CI packer can put it on another leg: a pending
+/// ANALYZE resumed by the next pass, the heal gate and the marker's cut, and how a frozen store heals or stays frozen. The fixed
+/// anchor, the store each test arranges and the helpers are the parent class's.
+/// </summary>
+/* #1776 own-store: deliberately NOT [Collection("live-postgres")]. Every live test here goes through ScratchPostgres.CreateAsync,
+   which reaches DARLING_TEST_PG only to CREATE and DROP its own database and then works entirely inside it. */
+public sealed class LegacyQueryStoreFreezeHealTests
+{
+    /// <summary>
+    /// A pending ANALYZE resumes where the pass before stopped. The pass analyzes the first chunk and is cut on the second (another
+    /// session holds it, so its ANALYZE waits out the copy's lock timeout, and the finish budget is far longer): the marker keeps the
+    /// second chunk's edge, and the pass is recorded (it moved the copy on), so the failure count clears. The next pass analyzes from that edge only (the first chunk is not analyzed
+    /// again), clears the pending edge and stamps the heal check.
+    /// </summary>
+    [Fact]
+    public Task APendingAnalyze_ResumesWhereThePassBeforeStopped_AndRecordsThePass()
+        => RunLiveAsync("pending analyze resume", async (connection, connectionString, ct) =>
+        {
+            var (_, _, chunks) = await PendingAnalyzeAsync(connection, ct);
+            await using (var failures = new NpgsqlCommand(TimescaleSupport.UpsertQueryStoreDailyCopyStateSql, connection))
+            {
+                failures.Parameters.AddWithValue(TimescaleSupport.QueryStoreDailyCopyFailuresKey);
+                failures.Parameters.AddWithValue("2");
+                await failures.ExecuteNonQueryAsync(ct);
+            }
+
+            Assert.Equal(2, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
+            await using (var holder = await HoldChunkAsync(connectionString, chunks[1].Name, ct))
+            {
+                Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
+                    connection, null, Reached, ct, finishBudget: TimeSpan.FromMinutes(10)));
+                var moved = (await MarkerAsync(connection, ct))!;
+                Assert.Equal(chunks[1].Start, moved.AnalyzeFrom);
+                Assert.Null(moved.HealedDay);
+                Assert.Equal(1L, await AnalyzeCountAsync(connection, chunks[0].Name, ct));
+                Assert.Equal(0, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
+            }
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
+                connection, null, Reached, ct, finishBudget: TimeSpan.FromMinutes(10)));
+            var finished = (await MarkerAsync(connection, ct))!;
+            Assert.Null(finished.AnalyzeFrom);
+            Assert.Equal(Reached.Date, finished.HealedDay);
+            Assert.Equal(1L, await AnalyzeCountAsync(connection, chunks[0].Name, ct));
+            Assert.Equal(1L, await AnalyzeCountAsync(connection, chunks[1].Name, ct));
+        });
+
+    /// <summary>The heal gate reads a rebuilt corrected daily (a new materialization at the same oldest bucket, the same day) as a reason
+    /// to check again.</summary>
+    [Fact]
+    public void TheHealGate_ChecksAgainWhenOnlyTheMaterializationChanged()
+    {
+        const string before = "_timescaledb_internal._materialized_hypertable_7";
+        var marker = new QueryStoreDailyCopyMarker(
+            D0.AddDays(13), D0.AddDays(-60), D0.AddDays(-60), QueryStoreDailyCopyMarker.Done,
+            HealedMaterialization: before, HealedFloor: D0.AddDays(-60), HealedDay: Reached.Date);
+        Assert.True(TimescaleSupport.QueryStoreDailyCopyHealIsCurrent(marker, before));
+        Assert.False(TimescaleSupport.QueryStoreDailyCopyHealIsCurrent(marker, "_timescaledb_internal._materialized_hypertable_9"));
+    }
+
+    /// <summary>A marker whose cut names no materialization reads no cut, and the rest of the marker reads as written.</summary>
+    [Fact]
+    public void AMarkerCut_WithoutItsMaterialization_ReadsAsNoCut()
+    {
+        const string mat = "_timescaledb_internal._materialized_hypertable_7";
+        var marker = new QueryStoreDailyCopyMarker(
+            D0.AddDays(13), D0.AddDays(-60), D0.AddDays(-60), QueryStoreDailyCopyMarker.Done,
+            AnalyzeFrom: D0.AddDays(-60), AnalyzeCut: D0.AddDays(-50), AnalyzeCutMaterialization: mat);
+        var written = marker.Serialize();
+        Assert.Equal(marker, QueryStoreDailyCopyMarker.Parse(written));
+
+        var noMat = QueryStoreDailyCopyMarker.Parse(written.Replace($";analyze_cut_mat={mat}", string.Empty, StringComparison.Ordinal))!;
+        Assert.Null(noMat.AnalyzeCut);
+        Assert.Null(noMat.AnalyzeCutMaterialization);
+        Assert.Equal(marker with { AnalyzeCut = null, AnalyzeCutMaterialization = null }, noMat);
+
+        var emptyMat = QueryStoreDailyCopyMarker.Parse(written.Replace($";analyze_cut_mat={mat}", ";analyze_cut_mat=", StringComparison.Ordinal))!;
+        Assert.Null(emptyMat.AnalyzeCut);
+        Assert.Null(emptyMat.AnalyzeCutMaterialization);
+    }
+
+    /// <summary>
+    /// The heal above F stops below the days the raw table can still rebuild. On a frozen store with a day above F where the two chains
+    /// differ (day 100: one interval seen twice), the interval hourly and the aggregates built on it are dropped and rebuilt empty by the
+    /// ensure sweep while the raw table keeps its rows, and the copy runs before the source refills: it heals below F only. No pass of the
+    /// service refills a rebuilt source below its refresh policy's window; once the source and then the corrected daily are refreshed from
+    /// the raw table, as --backfill-rollups does, every day from F on carries corrected values, never the legacy daily's.
+    /// </summary>
+    [Fact]
+    public Task OnAFrozenStore_AnEmptySource_LeavesTheDaysRawHoldsToBackfillRollups()
+        => RunLiveAsync("heal bound", async (connection, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            await InsertRowAsync(connection, D0.AddDays(100).AddHours(6).AddMinutes(45), 6000, ct, intervalN: 1100, firstExecution: D0.AddDays(100).AddHours(6).AddMinutes(30));
+            await RefreshLegacyAsync(connection, D0.AddDays(100), D0.AddDays(101), ct);
+            await RefreshCorrectedAsync(connection, D0.AddDays(100), D0.AddDays(101), ct);
+            Assert.Equal(new[] { (100, 20m) }, await ReadDaysAsync(connection, "collect." + LegacyDaily + " AS f", D0.AddDays(100), D0.AddDays(101), ct));
+            Assert.Equal(new[] { (100, 10m) }, await ReadDaysAsync(connection, "collect." + CorrectedDaily + " AS f", D0.AddDays(100), D0.AddDays(101), ct));
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct));
+            Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
+            var corrected = await ReadDaysAsync(connection, "collect." + CorrectedDaily + " AS f", D0.AddDays(13), D0.AddDays(129), ct);
+            Assert.Contains((100, 10m), corrected);
+
+            /* TimescaleDB does not cascade a drop through a hierarchical aggregate, so the interval hourly's aggregates go first, leaves
+               first: the day-grain daily reads the interval daily, and the interval daily, the corrected daily and the corrected hourly read
+               the interval hourly. */
+            foreach (var view in new[] { TimescaleSupport.QueryStoreStatsDayGrainDailyView, TimescaleSupport.QueryStoreStatsIntervalDailyView, CorrectedDaily, CorrectedHourly, IntervalHourly })
+            {
+                await using var drop = new NpgsqlCommand($"DROP MATERIALIZED VIEW collect.{view} CASCADE", connection);
+                await drop.ExecuteNonQueryAsync(ct);
+            }
+
+            await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
+            Assert.Equal(0L, await JobCountAsync(connection, LegacyHourly, ct));
+            Assert.Null(await FloorAsync(connection, IntervalHourly, ct));
+            Assert.Null(await FloorAsync(connection, CorrectedDaily, ct));
+            await using (var raw = new NpgsqlCommand("SELECT min(collection_time) FROM collect.query_store_stats", connection))
+            {
+                Assert.Equal(D0.AddDays(-60).AddHours(6).AddMinutes(30), await raw.ExecuteScalarAsync(ct));
+            }
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct));
+            Assert.Empty(await ReadDaysAsync(connection, "collect." + CorrectedDaily + " AS f", D0.AddDays(13), D0.AddDays(129), ct));
+
+            /* The refreshes --backfill-rollups runs, by hand: the source from the raw table, then the corrected daily from F on. */
+            await RefreshAsync(connection, IntervalHourly, D0.AddDays(-70), D0.AddDays(130), ct);
+            await RefreshAsync(connection, CorrectedHourly, D0.AddDays(-70), D0.AddDays(130), ct);
+            await RefreshAsync(connection, CorrectedDaily, D0.AddDays(13), D0.AddDays(129), ct);
+            Assert.Equal(corrected, await ReadDaysAsync(connection, "collect." + CorrectedDaily + " AS f", D0.AddDays(13), D0.AddDays(129), ct));
+        });
+
+    /// <summary>
+    /// The freeze is latched. Frozen, then the corrected hourly's oldest bucket moves an hour inside the hourly tier's horizon (an outage
+    /// that ages out at the edge): the store stays Frozen and the freeze attaches nothing. With the corrected hourly empty the milestone
+    /// fails at any clock, and the ensure sweep (on the real clock) still does not attach the legacy hourly's policy.
+    /// </summary>
+    [Fact]
+    public Task AFrozenStore_StaysFrozen_WhenTheMilestoneSlips()
+        => RunLiveAsync("freeze latch", async (connection, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct));
+            Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
+            Assert.Equal(0L, await JobCountAsync(connection, LegacyHourly, ct));
+
+            await RollAsync(connection, CorrectedHourly, D0.AddDays(40), ct);
+            var oldest = (await FloorAsync(connection, CorrectedHourly, ct))!.Value;
+            var slipped = oldest + TimescaleSupport.HourlyRetentionSpan - TimeSpan.FromHours(1);
+            Assert.False(TimescaleSupport.LegacyQueryStoreHourlyFreezes(oldest, slipped));
+            Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.ReadLegacyQueryStoreHourlyFreezeAsync(connection, slipped, ct));
+            Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, slipped, ct));
+            Assert.Equal(0L, await JobCountAsync(connection, LegacyHourly, ct));
+
+            await RollAsync(connection, CorrectedHourly, D0.AddDays(131), ct);
+            Assert.Null(await FloorAsync(connection, CorrectedHourly, ct));
+            Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.ReadLegacyQueryStoreHourlyFreezeAsync(connection, slipped, ct));
+            await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
+            Assert.Equal(0L, await JobCountAsync(connection, LegacyHourly, ct));
+        });
+
+    /// <summary>
+    /// After the freeze the corrected daily's source and the raw table age out below day 60, and the corrected daily is dropped and
+    /// rebuilt: it holds only days 60 on, and the rebuild's ensure sweep attaches nothing (the store is Frozen while the pair is short a
+    /// view). The next pass heals below F and also above it, from the legacy daily, for the days below the source's and the raw table's
+    /// floor (cutting the rebuilt daily's invalidation over them first, so a backfill after the heal keeps them), and the freeze step
+    /// leaves the policy detached, so a deep window reads the corrected daily alone and returns the legacy daily's days, as dev's router (which
+    /// reads the legacy daily alone for it) does.
+    /// </summary>
+    [Fact]
+    public Task OnAFrozenStore_ARebuiltCorrectedDaily_HealsAboveTheFloorFromTheLegacyDaily()
+        => RunLiveAsync("heal above the floor", async (connection, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            var legacyDays = await ReadDaysAsync(connection, "collect." + LegacyDaily + " AS f", D0.AddDays(-70), D0.AddDays(131), ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct));
+            Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
+
+            await RollAsync(connection, IntervalHourly, D0.AddDays(60), ct);
+            await using (var purge = new NpgsqlCommand("DELETE FROM collect.query_store_stats WHERE collection_time < $1", connection))
+            {
+                purge.Parameters.AddWithValue(D0.AddDays(60));
+                await purge.ExecuteNonQueryAsync(ct);
+            }
+
+            await using (var drop = new NpgsqlCommand($"DROP MATERIALIZED VIEW collect.{CorrectedDaily} CASCADE", connection))
+            {
+                await drop.ExecuteNonQueryAsync(ct);
+            }
+
+            await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
+            Assert.Equal(0L, await JobCountAsync(connection, LegacyHourly, ct));
+            await RefreshAsync(connection, CorrectedDaily, D0.AddDays(60), D0.AddDays(130), ct);
+            Assert.Equal(D0.AddDays(60), await FloorAsync(connection, CorrectedDaily, ct));
+
+            /* One pass, as the housekeeping pass runs it: the copy, then the freeze. */
+            Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct));
+            Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
+            Assert.Equal(0L, await JobCountAsync(connection, LegacyHourly, ct));
+            Assert.Equal(legacyDays, await ReadDaysAsync(connection, "collect." + CorrectedDaily + " AS f", D0.AddDays(-70), D0.AddDays(131), ct));
+            Assert.Equal(CorrectedDaily, await DeepRouteAsync(connection, ct));
+
+            /* A backfill over the healed days after the heal keeps them: the heal cut the rebuilt daily's creation-time invalidation
+               over them first, so the slice runner's plain refresh above F finds nothing to redo. */
+            await RollupBackfill.RunSliceAsync(connection, CorrectedDaily, D0.AddDays(-70), D0.AddDays(61), new RefreshDisclosure(_ => { }), ct);
+            Assert.Equal(legacyDays, await ReadDaysAsync(connection, "collect." + CorrectedDaily + " AS f", D0.AddDays(-70), D0.AddDays(131), ct));
+        });
+
+    /// <summary>
+    /// The cut and day D. The legacy daily lacks day 12, the corrected daily's first day, and the corrected daily's source has aged out
+    /// past it with an invalidation left over day 12 (the source's rows below day 13 deleted). The cut refresh stops below day 12, so
+    /// the corrected day 12 is kept, and the copy fills the legacy days below it.
+    /// </summary>
+    [Fact]
+    public Task TheCut_StopsBelowDayD_WhenTheLegacyDailyLacksIt_AndItsSourceHasAgedOut()
+        => RunLiveAsync("cut and day D", async (connection, ct) =>
+        {
+            for (var day = -40; day <= 129; day++)
+            {
+                await InsertRowAsync(connection, D0.AddDays(day).AddHours(6).AddMinutes(30), 2000 + day, ct);
+            }
+
+            await RefreshLegacyAsync(connection, D0.AddDays(-42), D0.AddDays(6), ct);
+            await RefreshLegacyAsync(connection, D0.AddDays(100), D0.AddDays(130), ct);
+            await RefreshCorrectedAsync(connection, D0.AddDays(12), D0.AddDays(130), ct);
+            var dayD = await ReadDaysAsync(connection, "collect." + CorrectedDaily + " AS f", D0.AddDays(12), D0.AddDays(13), ct);
+            Assert.Single(dayD);
+            Assert.Empty(await ReadDaysAsync(connection, "collect." + LegacyDaily + " AS f", D0.AddDays(12), D0.AddDays(13), ct));
+
+            await RollAsync(connection, IntervalHourly, D0.AddDays(13), ct);
+            Assert.Equal(D0.AddDays(13).AddHours(6), await FloorAsync(connection, IntervalHourly, ct));
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct));
+            Assert.Equal(D0.AddDays(13), (await MarkerAsync(connection, ct))!.Floor);
+            Assert.Equal(dayD, await ReadDaysAsync(connection, "collect." + CorrectedDaily + " AS f", D0.AddDays(12), D0.AddDays(13), ct));
+            Assert.Equal(D0.AddDays(-40), await FloorAsync(connection, CorrectedDaily, ct));
+            Assert.Equal(46 + 118, (await ReadDaysAsync(connection, "collect." + CorrectedDaily + " AS f", D0.AddDays(-70), D0.AddDays(131), ct)).Count);
+        });
+
+    /// <summary>
+    /// #10560: on a frozen store whose whole copy is intact, the corrected daily's source and the raw table lose their rows below
+    /// day 15 05:00 (as their retention drops them, which logs an invalidation over that range), so the heal reaches up to day 16 and day
+    /// 15 is held only in part by the source. The heal check refreshes nothing: no day above F is missing, so no refresh recomputes the
+    /// days the source no longer holds (13, 14) or holds in part (15), and the corrected daily below day 16 is unchanged. When day 15 is
+    /// then short (a row deleted from the materialization, as a refresh from the partial source left it), the next heal check writes the
+    /// legacy daily's day 15 back.
+    /// </summary>
+    [Fact]
+    public Task OnAFrozenStore_TheHealRefreshesNoDayTheSourceDropped_AndWritesAShortDayBack()
+        => RunLiveAsync("heal past the source floor", async (connection, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            await InsertServerRowAsync(connection, D0.AddDays(15).AddHours(2).AddMinutes(30), 30_015, ServerId - 1, ct);
+            await RefreshLegacyAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
+            await RefreshCorrectedAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
+            Assert.Equal(2L, (await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(15), D0.AddDays(16), ct)).Rows);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
+            Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
+
+            var cutoff = D0.AddDays(15).AddHours(5);
+            await using (var dropRaw = new NpgsqlCommand("DELETE FROM collect.query_store_stats WHERE collection_time < $1", connection))
+            {
+                dropRaw.Parameters.AddWithValue(cutoff);
+                await dropRaw.ExecuteNonQueryAsync(ct);
+            }
+
+            await using (var dropSource = new NpgsqlCommand($"DELETE FROM {await MaterializationAsync(connection, IntervalHourly, ct)} WHERE bucket < $1", connection))
+            {
+                dropSource.Parameters.AddWithValue(cutoff);
+                Assert.True(await dropSource.ExecuteNonQueryAsync(ct) > 0);
+            }
+
+            var intact = await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(-70), D0.AddDays(16), ct);
+            var log = new CapturingTestLogger();
+
+            /* #10581: the first copy ran on this build, so its marker names the boundary day and the first heal pass writes nothing (it
+               reads Done): the corrected daily is unchanged. */
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, log, Reached.AddDays(1), ct));
+            Assert.Equal(intact, await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(-70), D0.AddDays(16), ct));
+            Assert.Equal(0, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
+
+            /* Day 15 short by one row: the next day's heal check writes the legacy daily's day 15 back. */
+            await using (var shorten = new NpgsqlCommand($"DELETE FROM {await MaterializationAsync(connection, CorrectedDaily, ct)} WHERE bucket = $1 AND server_id = $2", connection))
+            {
+                shorten.Parameters.AddWithValue(D0.AddDays(15));
+                shorten.Parameters.AddWithValue(ServerId - 1);
+                Assert.Equal(1, await shorten.ExecuteNonQueryAsync(ct));
+            }
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(2), ct));
+            Assert.Equal(
+                await DailyHashAsync(connection, LegacyDaily, D0.AddDays(15), D0.AddDays(16), ct),
+                await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(15), D0.AddDays(16), ct));
+            Assert.Equal(intact.Rows, (await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(-70), D0.AddDays(16), ct)).Rows);
+        });
+
+    /// <summary>
+    /// #10560: a heal cut that recomputes the day the source holds in part is followed by that day's rewrite, even when the cut kept
+    /// every key of the day. Day 15 holds one row whose executions come from two intervals, one at 02:30 that the source then drops.
+    /// Day 14 is gone from the corrected daily, so the heal cuts, and the cut recomputes day 15 from its 06:30 interval alone: the same
+    /// row count with half the executions. The heal writes day 15 back from the legacy daily, so below day 16 the corrected daily holds
+    /// exactly the legacy daily's rows.
+    /// </summary>
+    [Fact]
+    public Task OnAFrozenStore_TheHealCut_IsFollowedByTheBoundaryDaysRewrite_WhenItsRowCountStillMatches()
+        => RunLiveAsync("heal cut keeps the row count", async (connection, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            await InsertRowAsync(connection, D0.AddDays(15).AddHours(2).AddMinutes(30), 30_015, ct);
+            await RefreshLegacyAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
+            await RefreshCorrectedAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
+            Assert.Equal(1L, (await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(15), D0.AddDays(16), ct)).Rows);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
+            Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
+
+            var cutoff = D0.AddDays(15).AddHours(5);
+            await using (var dropRaw = new NpgsqlCommand("DELETE FROM collect.query_store_stats WHERE collection_time < $1", connection))
+            {
+                dropRaw.Parameters.AddWithValue(cutoff);
+                await dropRaw.ExecuteNonQueryAsync(ct);
+            }
+
+            await using (var dropSource = new NpgsqlCommand($"DELETE FROM {await MaterializationAsync(connection, IntervalHourly, ct)} WHERE bucket < $1", connection))
+            {
+                dropSource.Parameters.AddWithValue(cutoff);
+                Assert.True(await dropSource.ExecuteNonQueryAsync(ct) > 0);
+            }
+
+            await DropCorrectedDayAsync(connection, D0.AddDays(14), ct);
+
+            /* #10581: the first copy ran on this build, so the marker already names a boundary day and the heal's unconditional rewrite
+               of an unnamed boundary day is not what writes day 15 below: the owed-day rewrite is under test. */
+            Assert.NotNull((await MarkerAsync(connection, ct))!.BoundaryRewritten);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct));
+            Assert.Equal(1L, (await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(15), D0.AddDays(16), ct)).Rows);
+            Assert.Equal(
+                await DailyHashAsync(connection, LegacyDaily, D0.AddDays(-70), D0.AddDays(16), ct),
+                await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(-70), D0.AddDays(16), ct));
+        });
+
+    /// <summary>
+    /// #10581: the heal rewrites the boundary day an older build damaged, once, when the marker carries no boundary_done key (a marker
+    /// an older build wrote). Day 15 is the boundary day (the source and the
+    /// raw table lose their rows below day 15 05:00, so the heal reaches up to day 16), no day is missing from the corrected daily, and
+    /// day 15 holds the legacy day's row count with smaller sums: neither the row-count compare nor a cut (none runs) finds it. One heal
+    /// pass writes it back from the legacy daily and the marker names day 15. A second pass on the next UTC day, with the boundary
+    /// where it was, rewrites nothing: day 15 is damaged again between the passes and the pass leaves it as it is.
+    /// </summary>
+    [Fact]
+    public Task ABoundaryDayWithTheRowCountAndSmallerSums_IsRewrittenOnce_WhileTheBoundaryStays()
+        => RunLiveAsync("boundary day with partial sums", async (connection, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            var day15 = D0.AddDays(15);
+            await InsertRowAsync(connection, day15.AddHours(2).AddMinutes(30), 30_015, ct);
+            await RefreshLegacyAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
+            await RefreshCorrectedAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
+            Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
+            await DropSourceBelowAsync(connection, day15.AddHours(5), ct);
+            await StripBoundaryDoneAsync(connection, ct);
+
+            await DamageDay15Async(connection, day15, ct);
+            var legacy15 = await DailyHashAsync(connection, LegacyDaily, day15, day15.AddDays(1), ct);
+            Assert.Equal(legacy15.Rows, (await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct)).Rows);
+            Assert.NotEqual(legacy15, await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct));
+            Assert.Null((await MarkerAsync(connection, ct))!.BoundaryRewritten);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct));
+            Assert.Equal(legacy15, await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct));
+            Assert.Equal(day15, (await MarkerAsync(connection, ct))!.BoundaryRewritten);
+
+            await DamageDay15Async(connection, day15, ct);
+            var damaged = await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(2), ct));
+            Assert.Equal(damaged, await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct));
+        });
+
+    /// <summary>
+    /// #10581: a frozen store whose marker has no boundary_done key does not take the done-today shortcut. An older build healed every
+    /// pass, so a store that upgrades after 00:00Z has a heal check stamped for today, and the shortcut would skip the one-time rewrite
+    /// until the next UTC day, when the boundary has usually moved. The store of
+    /// <see cref="ABoundaryDayWithTheRowCountAndSmallerSums_IsRewrittenOnce_WhileTheBoundaryStays"/>, with the pass on the same UTC day as
+    /// the heal check the marker already holds: the first pass writes day 15 from the legacy daily and names it in the marker, and the
+    /// next pass that day (the key is there now) takes the shortcut and reads Done.
+    /// </summary>
+    [Fact]
+    public Task AFrozenStoreWithNoBoundaryKey_RewritesItsBoundaryDay_OnTheDayItsHealCheckWasStamped()
+        => RunLiveAsync("no boundary key, heal stamped today", async (connection, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            var day15 = D0.AddDays(15);
+            await InsertRowAsync(connection, day15.AddHours(2).AddMinutes(30), 30_015, ct);
+            await RefreshLegacyAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
+            await RefreshCorrectedAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
+            Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
+            await DropSourceBelowAsync(connection, day15.AddHours(5), ct);
+            await StripBoundaryDoneAsync(connection, ct);
+            await DamageDay15Async(connection, day15, ct);
+
+            var legacy15 = await DailyHashAsync(connection, LegacyDaily, day15, day15.AddDays(1), ct);
+            var damaged = await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct);
+            Assert.Equal(legacy15.Rows, damaged.Rows);
+            Assert.NotEqual(legacy15, damaged);
+            var before = (await MarkerAsync(connection, ct))!;
+            Assert.Null(before.BoundaryRewritten);
+            Assert.Equal(Reached.Date, before.HealedDay);
+            Assert.True(before.IsDone);
+            Assert.Null(before.AnalyzeFrom);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct));
+            Assert.Equal(legacy15, await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct));
+            Assert.Equal(day15, (await MarkerAsync(connection, ct))!.BoundaryRewritten);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct));
+        });
+
+    /// <summary>
+    /// #10581: once the marker names a rewritten boundary day, a boundary day that moves is not rewritten from the legacy daily. The
+    /// first pass rewrites day 15 (the marker carries no key) and the marker names it. The source and the raw table then lose their
+    /// rows below day 16 05:00, so the boundary is day 16. Day 16's 06:30 interval is seen twice: the legacy daily counts its executions
+    /// twice and the corrected daily once, with the same row count. The next pass leaves day 16's corrected rows as they are, where a
+    /// rewrite on every move of the boundary would swap them for the legacy daily's double-counted totals (#10227's correction undone
+    /// for each day that passes the boundary of a frozen store).
+    /// </summary>
+    [Fact]
+    public Task AMovedBoundaryDay_KeepsItsCorrectedTotals_OnceTheMarkerNamesARewrittenDay()
+        => RunLiveAsync("moved boundary day keeps corrected totals", async (connection, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            var day15 = D0.AddDays(15);
+            var day16 = D0.AddDays(16);
+            await InsertRowAsync(connection, day16.AddHours(6).AddMinutes(45), 30_016, ct, intervalN: 1016, firstExecution: day16.AddHours(6).AddMinutes(30));
+            await RefreshLegacyAsync(connection, D0.AddDays(14), D0.AddDays(18), ct);
+            await RefreshCorrectedAsync(connection, D0.AddDays(14), D0.AddDays(18), ct);
+            var corrected16 = await DailyHashAsync(connection, CorrectedDaily, day16, day16.AddDays(1), ct);
+            Assert.Equal(1L, corrected16.Rows);
+            Assert.NotEqual(await DailyHashAsync(connection, LegacyDaily, day16, day16.AddDays(1), ct), corrected16);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
+            Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
+            await DropSourceBelowAsync(connection, day15.AddHours(5), ct);
+            await StripBoundaryDoneAsync(connection, ct);
+            Assert.Null((await MarkerAsync(connection, ct))!.BoundaryRewritten);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct));
+            Assert.Equal(day15, (await MarkerAsync(connection, ct))!.BoundaryRewritten);
+
+            await DropSourceBelowAsync(connection, day16.AddHours(5), ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(2), ct));
+            Assert.Equal(corrected16, await DailyHashAsync(connection, CorrectedDaily, day16, day16.AddDays(1), ct));
+            Assert.Equal(day15, (await MarkerAsync(connection, ct))!.BoundaryRewritten);
+        });
+
+    /// <summary>
+    /// #10581: a store whose whole first copy ran on this build has no older-build cut to repair, so its first heal on the frozen store
+    /// leaves an intact boundary day as it is. Day 15's 06:30 interval is seen twice (the legacy daily counts its executions twice, the
+    /// corrected daily once, the same row count). The copy completes, the store freezes, the source and the raw table lose their rows
+    /// below day 15 05:00, and the first heal pass must keep day 15's corrected rows. The completing commit names the marker's floor.
+    /// </summary>
+    [Fact]
+    public Task AFirstCopyThatRanOnThisBuild_LeavesAnIntactBoundaryDay_OnItsFirstHeal()
+        => RunLiveAsync("first copy on this build keeps boundary day", async (connection, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            var day15 = D0.AddDays(15);
+            await InsertRowAsync(connection, day15.AddHours(6).AddMinutes(45), 30_015, ct, intervalN: 1015, firstExecution: day15.AddHours(6).AddMinutes(30));
+            await RefreshLegacyAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
+            await RefreshCorrectedAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
+            var corrected15 = await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct);
+            Assert.Equal(1L, corrected15.Rows);
+            Assert.NotEqual(await DailyHashAsync(connection, LegacyDaily, day15, day15.AddDays(1), ct), corrected15);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
+            Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
+            await DropSourceBelowAsync(connection, day15.AddHours(5), ct);
+
+            await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct);
+            Assert.Equal(corrected15, await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct));
+        });
+
+    /// <summary>
+    /// #10581: a frozen store with no boundary_done key and a legacy daily that has no row for the boundary day (day 15, a legacy gap)
+    /// has nothing to rewrite that day from, so the first pass names it in the key and rewrites nothing. Retention then moves the
+    /// boundary onto day 16, whose 06:30 interval is seen twice (the legacy daily counts its executions twice, the corrected daily
+    /// once, the same row count). Day 16 keeps every key and every sum it held, where a key left null would have the one-time rewrite
+    /// land on it and swap its rows for the legacy daily's. A later pass reads Done.
+    /// </summary>
+    [Fact]
+    public Task AFrozenStoreWithNoKey_AndALegacyGapAtItsBoundaryDay_NamesTheKey_AndKeepsAMovedBoundaryDayIntact()
+        => RunLiveAsync("legacy gap at the boundary day names the key", async (connection, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            var day15 = D0.AddDays(15);
+            var day16 = D0.AddDays(16);
+            await InsertRowAsync(connection, day16.AddHours(6).AddMinutes(45), 30_016, ct, intervalN: 1016, firstExecution: day16.AddHours(6).AddMinutes(30));
+            await RefreshLegacyAsync(connection, D0.AddDays(14), D0.AddDays(18), ct);
+            await RefreshCorrectedAsync(connection, D0.AddDays(14), D0.AddDays(18), ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
+            Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
+            await DropLegacyDayAsync(connection, day15, ct);
+            await DropSourceBelowAsync(connection, day15.AddHours(5), ct);
+            await StripBoundaryDoneAsync(connection, ct);
+            var corrected15 = await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct);
+            Assert.Equal(1L, corrected15.Rows);
+            Assert.Null((await MarkerAsync(connection, ct))!.BoundaryRewritten);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct));
+            Assert.Equal(day15, (await MarkerAsync(connection, ct))!.BoundaryRewritten);
+            Assert.Equal(corrected15, await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct));
+
+            await DropSourceBelowAsync(connection, day16.AddHours(5), ct);
+            var corrected16 = await DailyHashAsync(connection, CorrectedDaily, day16, day16.AddDays(1), ct);
+            Assert.Equal(1L, corrected16.Rows);
+            Assert.NotEqual(await DailyHashAsync(connection, LegacyDaily, day16, day16.AddDays(1), ct), corrected16);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(2), ct));
+            Assert.Equal(corrected16, await DailyHashAsync(connection, CorrectedDaily, day16, day16.AddDays(1), ct));
+            Assert.Equal(day15, (await MarkerAsync(connection, ct))!.BoundaryRewritten);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(2), ct));
+        });
+
+    /// <summary>
+    /// #10581: a frozen store with no boundary_done key whose corrected daily holds a key on the boundary day that the legacy daily lacks
+    /// (a legacy refresh that missed a key the source captured) does not have that day rewritten, since the rewrite deletes the whole
+    /// day and puts back the legacy daily's rows only. Day 15 holds key A on both dailies and key B on the corrected daily alone, no day
+    /// is missing and no rewrite is owed. The pass names the key and leaves day 15 with both keys and every value it held.
+    /// </summary>
+    [Fact]
+    public Task AFrozenStoreWithNoKey_LeavesABoundaryDayAlone_WhenItHoldsAKeyTheLegacyDailyLacks()
+        => RunLiveAsync("boundary day holds a corrected-only key", async (connection, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            var day15 = D0.AddDays(15);
+            await InsertRowAsync(connection, day15.AddHours(2).AddMinutes(30), 30_015, ct);
+            await RefreshLegacyAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
+            await RefreshCorrectedAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
+            Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
+            await DropSourceBelowAsync(connection, day15.AddHours(5), ct);
+            await StripBoundaryDoneAsync(connection, ct);
+            await AddCorrectedKeyAsync(connection, day15, ct);
+
+            var legacy15 = await DailyHashAsync(connection, LegacyDaily, day15, day15.AddDays(1), ct);
+            var corrected15 = await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct);
+            Assert.Equal(1L, legacy15.Rows);
+            Assert.Equal(2L, corrected15.Rows);
+            Assert.Null((await MarkerAsync(connection, ct))!.BoundaryRewritten);
+            Assert.Null((await MarkerAsync(connection, ct))!.BoundaryRewrite);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct));
+            Assert.Equal(corrected15, await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct));
+            Assert.Equal(day15, (await MarkerAsync(connection, ct))!.BoundaryRewritten);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(2), ct));
+            Assert.Equal(corrected15, await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct));
+        });
+
+    /// <summary>Adds a second key (another query hash) to the corrected daily's <paramref name="day"/>, copied from its first row.</summary>
+    private static async Task AddCorrectedKeyAsync(NpgsqlConnection connection, DateTime day, CancellationToken ct, string seed = "extra")
+    {
+        await using var add = new NpgsqlCommand(
+            $"INSERT INTO {await MaterializationAsync(connection, CorrectedDaily, ct)} (server_id, server_name, database_name, module_name, query_hash, bucket, "
+            + $"execution_count_sum, duration_us_weighted_sum, cpu_us_weighted_sum, max_duration_us_max, max_cpu_time_us_max, sample_count) SELECT m.server_id, m.server_name, m.database_name, m.module_name, md5('{seed}'), m.bucket, "
+            + "m.execution_count_sum, m.duration_us_weighted_sum, m.cpu_us_weighted_sum, m.max_duration_us_max, m.max_cpu_time_us_max, m.sample_count "
+            + $"FROM {await MaterializationAsync(connection, CorrectedDaily, ct)} AS m WHERE m.bucket = $1 LIMIT 1", connection);
+        add.Parameters.AddWithValue(day);
+        Assert.Equal(1, await add.ExecuteNonQueryAsync(ct));
+    }
+
+    /// <summary>
+    /// #10581: a frozen, done store with no boundary_done key whose legacy daily is empty (a legacy hourly rebuilt with CASCADE) can
+    /// never rewrite a boundary day, so the first pass writes the key (the marker's floor). Without it the full heal check, the day
+    /// copy included, ran on every hourly pass for good. The second pass on the same UTC day takes the done shortcut: it writes
+    /// nothing, so the marker row keeps the time the first pass left it.
+    /// </summary>
+    [Fact]
+    public Task AFrozenStoreWithNoKey_AndAnEmptyLegacyDaily_NamesTheKey_AndTakesTheShortcutTheSameDay()
+        => RunLiveAsync("empty legacy daily names the key", async (connection, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
+            Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
+            await EmptyLegacyDailyAsync(connection, ct);
+            await StripBoundaryDoneAsync(connection, ct);
+            var before = (await MarkerAsync(connection, ct))!;
+            Assert.Null(before.BoundaryRewritten);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct));
+            var named = (await MarkerAsync(connection, ct))!;
+            Assert.Equal(before.Floor, named.BoundaryRewritten);
+            Assert.Equal(Reached.AddDays(1).Date, named.HealedDay);
+            var writtenAt = await MarkerWrittenAtAsync(connection, ct);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct));
+            Assert.Equal(writtenAt, await MarkerWrittenAtAsync(connection, ct));
+        });
+
+    /// <summary>
+    /// #10581: an unfrozen store names no key for either state. The legacy hourly still feeds the legacy daily there, so a day it lacks
+    /// can still fill, and the key waits for the freeze. The store of
+    /// <see cref="AFrozenStoreWithNoKey_AndALegacyGapAtItsBoundaryDay_NamesTheKey_AndKeepsAMovedBoundaryDayIntact"/> without its freeze, then the same
+    /// with an empty legacy daily: the marker keeps no key.
+    /// </summary>
+    [Fact]
+    public Task AnUnfrozenStoreWithNoKey_NamesNoKey_ForALegacyGapOrAnEmptyLegacyDaily()
+        => RunLiveAsync("unfrozen store names no key", async (connection, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            var day15 = D0.AddDays(15);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
+            await DropLegacyDayAsync(connection, day15, ct);
+            await DropSourceBelowAsync(connection, day15.AddHours(5), ct);
+            await StripBoundaryDoneAsync(connection, ct);
+
+            await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct);
+            Assert.Null((await MarkerAsync(connection, ct))!.BoundaryRewritten);
+
+            await EmptyLegacyDailyAsync(connection, ct);
+            await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(2), ct);
+            Assert.Null((await MarkerAsync(connection, ct))!.BoundaryRewritten);
+        });
+
+    /// <summary>
+    /// #10581: the commit that names the boundary day clears the heal stamp, so a pass the budget stops after it does not let the next
+    /// pass the same UTC day take the done shortcut. A frozen store with no key, a heal check stamped for today (an older build's, on
+    /// the day the store upgrades), a damaged boundary day 15 and day 14 missing from the corrected daily. The first pass is allowed
+    /// one batch: it commits day 15 first, names it in the key and stops. The second pass the same day must still fill day 14.
+    /// </summary>
+    [Fact]
+    public Task ACommitThatNamesTheKey_ClearsTheHealStamp_SoTheNextPassTheSameDayFillsWhatTheStoppedPassLeft()
+        => RunLiveAsync("naming commit clears the stamp", async (connection, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            var day14 = D0.AddDays(14);
+            var day15 = D0.AddDays(15);
+            await InsertRowAsync(connection, day15.AddHours(2).AddMinutes(30), 30_015, ct);
+            await RefreshLegacyAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
+            await RefreshCorrectedAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
+            Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
+            await DropSourceBelowAsync(connection, day15.AddHours(5), ct);
+            await StripBoundaryDoneAsync(connection, ct);
+            await DamageDay15Async(connection, day15, ct);
+            await DropCorrectedDayAsync(connection, day14, ct);
+            var legacy14 = await DailyHashAsync(connection, LegacyDaily, day14, day14.AddDays(1), ct);
+            Assert.Equal(1L, legacy14.Rows);
+            Assert.Equal(0L, (await DailyHashAsync(connection, CorrectedDaily, day14, day14.AddDays(1), ct)).Rows);
+            var before = (await MarkerAsync(connection, ct))!;
+            Assert.Null(before.BoundaryRewritten);
+            Assert.Equal(Reached.Date, before.HealedDay);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1));
+            Assert.Equal(day15, (await MarkerAsync(connection, ct))!.BoundaryRewritten);
+            Assert.Equal(0L, (await DailyHashAsync(connection, CorrectedDaily, day14, day14.AddDays(1), ct)).Rows);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
+            Assert.Equal(legacy14, await DailyHashAsync(connection, CorrectedDaily, day14, day14.AddDays(1), ct));
+        });
+
+    /// <summary>
+    /// #10581: the commit of a boundary day's last slice clears the heal stamp too, as <see cref="ACommitThatNamesTheKey_ClearsTheHealStamp_SoTheNextPassTheSameDayFillsWhatTheStoppedPassLeft"/>
+    /// shows for a whole-day batch. The same store with a second server on day 15 and a marker that cuts a day in 2 slices: the
+    /// first pass (one batch) commits day 15 in two slices, names it in the key and stops. The second pass the same day must still fill day 14.
+    /// </summary>
+    [Fact]
+    public Task ALastSliceThatNamesTheKey_ClearsTheHealStamp_SoTheNextPassTheSameDayFillsWhatTheStoppedPassLeft()
+        => RunLiveAsync("naming last slice clears the stamp", async (connection, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            var day14 = D0.AddDays(14);
+            var day15 = D0.AddDays(15);
+            await InsertRowAsync(connection, day15.AddHours(2).AddMinutes(30), 30_015, ct);
+            await InsertServerRowAsync(connection, day15.AddHours(6).AddMinutes(30), 30_101, ServerId - 1, ct);
+            await RefreshLegacyAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
+            await RefreshCorrectedAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
+            Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
+            await DropSourceBelowAsync(connection, day15.AddHours(5), ct);
+            await StripBoundaryDoneAsync(connection, ct);
+            await DamageDay15Async(connection, day15, ct);
+            await DropCorrectedDayAsync(connection, day14, ct);
+            await WriteMarkerAsync(connection, (await MarkerAsync(connection, ct))! with { BatchDays = 1, Slices = 2 }, ct);
+            var legacy14 = await DailyHashAsync(connection, LegacyDaily, day14, day14.AddDays(1), ct);
+            Assert.Equal(1L, legacy14.Rows);
+            Assert.Equal(2L, (await DailyHashAsync(connection, LegacyDaily, day15, day15.AddDays(1), ct)).Rows);
+            var before = (await MarkerAsync(connection, ct))!;
+            Assert.Null(before.BoundaryRewritten);
+            Assert.Equal(Reached.Date, before.HealedDay);
+
+            var commits = 0;
+            Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
+                connection, null, Reached, ct, maxBatches: 1, beforeCommit: _ => commits++));
+            Assert.Equal(2, commits);
+            Assert.Equal(day15, (await MarkerAsync(connection, ct))!.BoundaryRewritten);
+            Assert.Equal(0L, (await DailyHashAsync(connection, CorrectedDaily, day14, day14.AddDays(1), ct)).Rows);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
+            Assert.Equal(legacy14, await DailyHashAsync(connection, CorrectedDaily, day14, day14.AddDays(1), ct));
+        });
+
+    /// <summary>Deletes every day from the legacy daily's materialization: the legacy daily after its hourly was rebuilt with CASCADE.</summary>
+    private static async Task EmptyLegacyDailyAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await using var empty = new NpgsqlCommand($"DELETE FROM {await MaterializationAsync(connection, LegacyDaily, ct)}", connection);
+        Assert.True(await empty.ExecuteNonQueryAsync(ct) > 0);
+    }
+
+    /// <summary>When the marker row was last written: a pass that takes the done shortcut writes nothing, so this stays as it was.</summary>
+    private static async Task<object?> MarkerWrittenAtAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await using var read = new NpgsqlCommand(
+            "SELECT updated_at FROM collect.collector_state WHERE server_id = 0 AND collector_name = $1 AND state_key = $2", connection);
+        read.Parameters.AddWithValue(TimescaleSupport.QueryStoreDailyCopyOwner);
+        read.Parameters.AddWithValue(TimescaleSupport.QueryStoreDailyCopyKey);
+        return await read.ExecuteScalarAsync(ct);
+    }
+
+    /// <summary>Removes the boundary_done key from the marker: the marker an older build wrote, whose copy was done without it.</summary>
+    private static async Task StripBoundaryDoneAsync(NpgsqlConnection connection, CancellationToken ct)
+        => await WriteMarkerAsync(connection, (await MarkerAsync(connection, ct))! with { BoundaryRewritten = null }, ct);
+
+    /// <summary>Lowers the executions of the corrected daily's <paramref name="day"/> by one: the same rows with smaller sums.</summary>
+    private static async Task DamageDay15Async(NpgsqlConnection connection, DateTime day, CancellationToken ct)
+    {
+        await using var damage = new NpgsqlCommand(
+            $"UPDATE {await MaterializationAsync(connection, CorrectedDaily, ct)} SET execution_count_sum = execution_count_sum - 1 WHERE bucket = $1", connection);
+        damage.Parameters.AddWithValue(day);
+        Assert.True(await damage.ExecuteNonQueryAsync(ct) > 0);
+    }
+
+    /// <summary>
+    /// #10560: a heal cut leaves a boundary day it did not change with its corrected totals. Day 15's 06:30 interval is seen twice, so
+    /// the legacy daily counts its executions twice and the corrected daily once. On the frozen store the source and the raw table
+    /// lose their rows below day 15, so the source's floor is day 15 06:00, the heal reaches up to day 16, and no invalidation covers
+    /// day 15. Day 14 is gone from the corrected daily, so the heal cuts. The cut recomputes only the invalidated days below
+    /// day 15, so day 15 keeps its corrected rows and owes no rewrite, and every day below it equals the legacy day.
+    /// </summary>
+    [Fact]
+    public Task AHealCut_KeepsTheCorrectedTotalsOfABoundaryDayItDidNotChange()
+        => RunLiveAsync("heal cut leaves the boundary day", async (connection, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            var day15 = D0.AddDays(15);
+            await InsertRowAsync(connection, day15.AddHours(6).AddMinutes(45), 30_015, ct, intervalN: 1015, firstExecution: day15.AddHours(6).AddMinutes(30));
+            await RefreshLegacyAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
+            await RefreshCorrectedAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
+            var corrected15 = await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct);
+            Assert.Equal(1L, corrected15.Rows);
+            Assert.NotEqual(await DailyHashAsync(connection, LegacyDaily, day15, day15.AddDays(1), ct), corrected15);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
+            Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
+
+            var cutoff = day15;
+            await using (var dropRaw = new NpgsqlCommand("DELETE FROM collect.query_store_stats WHERE collection_time < $1", connection))
+            {
+                dropRaw.Parameters.AddWithValue(cutoff);
+                await dropRaw.ExecuteNonQueryAsync(ct);
+            }
+
+            await using (var dropSource = new NpgsqlCommand($"DELETE FROM {await MaterializationAsync(connection, IntervalHourly, ct)} WHERE bucket < $1", connection))
+            {
+                dropSource.Parameters.AddWithValue(cutoff);
+                Assert.True(await dropSource.ExecuteNonQueryAsync(ct) > 0);
+            }
+
+            await DropCorrectedDayAsync(connection, D0.AddDays(14), ct);
+
+            /* #10581: the marker already names day 15 as written from the legacy daily, so only the cut's own effect is under test. */
+            await WriteMarkerAsync(connection, (await MarkerAsync(connection, ct))! with { BoundaryRewritten = day15 }, ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct));
+            Assert.Equal(corrected15, await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct));
+            Assert.Equal(
+                await DailyHashAsync(connection, LegacyDaily, D0.AddDays(-70), day15, ct),
+                await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(-70), day15, ct));
+            Assert.Null((await MarkerAsync(connection, ct))!.BoundaryRewrite);
+        });
+
+    /// <summary>
+    /// #10560: a boundary day a heal cut changed is rewritten on the next pass when the budget stops its rewrite before the commit.
+    /// The store of <see cref="OnAFrozenStore_TheHealCut_IsFollowedByTheBoundaryDaysRewrite_WhenItsRowCountStillMatches"/>: the cut
+    /// recomputes day 15 from its 06:30 interval alone, the same row count with half the executions. The budget runs out inside the
+    /// rewrite, so day 15 stays as the cut left it and the marker owes its rewrite. The next pass's cut changes nothing more (no
+    /// invalidation is left) and day 15's row count still matches, and it rewrites day 15 from the marker, so below day 16 the
+    /// corrected daily holds exactly the legacy daily's rows.
+    /// </summary>
+    [Fact]
+    public Task ABoundaryRewriteACutOwes_IsDoneByTheNextPass_WhenTheBudgetStopsItsCommit()
+        => RunLiveAsync("owed boundary rewrite", async (connection, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            var day15 = D0.AddDays(15);
+            await InsertRowAsync(connection, day15.AddHours(2).AddMinutes(30), 30_015, ct);
+            await RefreshLegacyAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
+            await RefreshCorrectedAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
+            Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
+
+            var cutoff = day15.AddHours(5);
+            await using (var dropRaw = new NpgsqlCommand("DELETE FROM collect.query_store_stats WHERE collection_time < $1", connection))
+            {
+                dropRaw.Parameters.AddWithValue(cutoff);
+                await dropRaw.ExecuteNonQueryAsync(ct);
+            }
+
+            await using (var dropSource = new NpgsqlCommand($"DELETE FROM {await MaterializationAsync(connection, IntervalHourly, ct)} WHERE bucket < $1", connection))
+            {
+                dropSource.Parameters.AddWithValue(cutoff);
+                Assert.True(await dropSource.ExecuteNonQueryAsync(ct) > 0);
+            }
+
+            await DropCorrectedDayAsync(connection, D0.AddDays(14), ct);
+
+            /* #10581: the first copy ran on this build, so the marker already names a boundary day: the owed-day rewrite is under test,
+               not the unconditional rewrite of an unnamed boundary day. */
+            Assert.NotNull((await MarkerAsync(connection, ct))!.BoundaryRewritten);
+            var calls = 0;
+            using (var copyBudget = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                /* #10580: the pass stops at a one-server day it leaves to the long-batch step, on a whole copy: Done. */
+                Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.RunQueryStoreDailyCopyStepAsync(
+                    connection, null, Reached.AddDays(1), copyBudget, TimeSpan.FromHours(1), ct, beforeCommit: _ =>
+                    {
+                        if (++calls == 1)
+                        {
+                            copyBudget.Cancel();
+                        }
+                    }));
+            }
+
+            Assert.Equal(1, calls);
+            var owing = (await MarkerAsync(connection, ct))!;
+            Assert.Equal(day15, owing.BoundaryRewrite);
+            Assert.NotNull(owing.BoundaryDigest);
+            var cut15 = await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct);
+            Assert.Equal(1L, cut15.Rows);
+            Assert.NotEqual(await DailyHashAsync(connection, LegacyDaily, day15, day15.AddDays(1), ct), cut15);
+
+            /* #10580: the budget stop is a one-server day's batch outrunning the budget, so the hourly pass leaves that batch to the
+               long-batch step, which writes it on its own budget before the next hourly pass runs. */
+            Assert.NotNull(owing.LongDay);
+            await TimescaleSupport.RunQueryStoreDailyCopyLongBatchAsync(
+                connection, null, Reached.AddDays(1), TimescaleSupport.QueryStoreDailyCopyLongBatchBudget, ct);
+            Assert.Null((await MarkerAsync(connection, ct))!.LongDay);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct));
+            Assert.Equal(
+                await DailyHashAsync(connection, LegacyDaily, D0.AddDays(-70), D0.AddDays(16), ct),
+                await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(-70), D0.AddDays(16), ct));
+            Assert.Null((await MarkerAsync(connection, ct))!.BoundaryRewrite);
+        });
+
+    /// <summary>
+    /// #10560: the store of <see cref="AHealCut_KeepsTheCorrectedTotalsOfABoundaryDayItDidNotChange"/> (day 15 is the boundary day, its
+    /// 06:30 interval is seen twice and no invalidation covers it, day 14 is gone from the corrected daily), and a pass whose heal cut is
+    /// cancelled before it changes day 15: a second session holds a lock on the corrected daily's materialization that the cut's refresh
+    /// waits on, and the budget is cancelled once the copy's session waits for that lock. The marker owes day 15 with the digest the cut
+    /// read before it ran, and day 15 still holds its corrected totals. Returns those totals and the marker.
+    /// </summary>
+    private static async Task<((long Rows, string Hash) Corrected15, QueryStoreDailyCopyMarker Owing)> OweIntactDay15Async(
+        NpgsqlConnection connection, string connectionString, CancellationToken ct)
+    {
+        await SeedDeeperLegacyAsync(connection, ct);
+        var day15 = D0.AddDays(15);
+        await InsertRowAsync(connection, day15.AddHours(6).AddMinutes(45), 30_015, ct, intervalN: 1015, firstExecution: day15.AddHours(6).AddMinutes(30));
+        await RefreshLegacyAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
+        await RefreshCorrectedAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
+        var corrected15 = await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct);
+        Assert.NotEqual(await DailyHashAsync(connection, LegacyDaily, day15, day15.AddDays(1), ct), corrected15);
+        Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
+        Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
+        await DropSourceBelowAsync(connection, day15, ct);
+        await DropCorrectedDayAsync(connection, D0.AddDays(14), ct);
+
+        /* #10581: the first copy ran on this build, so the marker already names a boundary day and the passes of the tests that use this
+           store are not the unconditional rewrite of an unnamed one. */
+        Assert.NotNull((await MarkerAsync(connection, ct))!.BoundaryRewritten);
+        await using (var holder = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(connectionString) { Pooling = false }.ConnectionString))
+        {
+            await holder.OpenAsync(ct);
+            await using var hold = await holder.BeginTransactionAsync(ct);
+            await using (var lockMat = new NpgsqlCommand($"LOCK TABLE {await MaterializationAsync(connection, CorrectedDaily, ct)} IN SHARE MODE", holder, hold))
+            {
+                await lockMat.ExecuteNonQueryAsync(ct);
+            }
+
+            var pid = connection.ProcessID;
+            using (var copyBudget = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                var run = TimescaleSupport.RunQueryStoreDailyCopyStepAsync(connection, null, Reached.AddDays(1), copyBudget, TimeSpan.FromHours(1), ct);
+                Assert.True(await WaitUntilWaitsForALockAsync(connectionString, pid, run, ct), "the heal's cut never waited for the held lock");
+                copyBudget.Cancel();
+                Assert.Equal(QueryStoreDailyCopyOutcome.Copying, await run);
+            }
+
+            await hold.RollbackAsync(ct);
+        }
+
+        var owing = (await MarkerAsync(connection, ct))!;
+        Assert.Equal(day15, owing.BoundaryRewrite);
+        Assert.NotNull(owing.BoundaryDigest);
+        Assert.NotNull(owing.BoundaryMaterialization);
+        Assert.Equal(corrected15, await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct));
+        Assert.Equal(0L, (await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(14), day15, ct)).Rows);
+        return (corrected15, owing);
+    }
+
+    /// <summary>
+    /// #10560: an intact boundary day a cancelled heal cut left owed keeps its corrected totals when the next pass cuts. Day 15 is owed
+    /// with its pre-cut digest (<see cref="OweIntactDay15Async"/>) and day 14 is still missing, so the next pass cuts again. Its cut
+    /// compares day 15 with the stored digest, finds it unchanged and clears the owed day, so day 15 keeps its deduplicated totals (not
+    /// the legacy daily's, which count the twice-seen interval twice) and the heal writes day 14.
+    /// </summary>
+    [Fact]
+    public Task AnIntactBoundaryDayACancelledCutOwes_KeepsItsCorrectedTotals_WhenTheNextPassCuts()
+        => RunLiveAsync("cancelled cut, next pass cuts", async (connection, connectionString, ct) =>
+        {
+            var (corrected15, owing) = await OweIntactDay15Async(connection, connectionString, ct);
+            var day15 = D0.AddDays(15);
+
+            /* #10581: the marker already names day 15 as written from the legacy daily, so the digest compare alone decides. */
+            await WriteMarkerAsync(connection, owing with { BoundaryRewritten = day15 }, ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct));
+            Assert.Equal(corrected15, await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct));
+            Assert.Equal(
+                await DailyHashAsync(connection, LegacyDaily, D0.AddDays(-70), day15, ct),
+                await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(-70), day15, ct));
+            Assert.Null((await MarkerAsync(connection, ct))!.BoundaryRewrite);
+        });
+
+    /// <summary>
+    /// #10560: an intact boundary day a cancelled heal cut left owed is cleared with no rewrite by a pass that does not cut. Day 15 is
+    /// owed with its pre-cut digest (<see cref="OweIntactDay15Async"/>). A pass on the same marker with nothing owed heals day 14, so no
+    /// day is missing, and the owing marker is then written back. The next pass has no cut, finds day 15 with the stored digest and
+    /// clears it, so day 15 keeps its deduplicated totals.
+    /// </summary>
+    [Fact]
+    public Task AnIntactBoundaryDayACancelledCutOwes_IsClearedWithNoRewrite_WhenTheNextPassDoesNotCut()
+        => RunLiveAsync("cancelled cut, next pass no cut", async (connection, connectionString, ct) =>
+        {
+            var (corrected15, owing) = await OweIntactDay15Async(connection, connectionString, ct);
+            var day15 = D0.AddDays(15);
+            /* #10581: the marker names day 15 as written from the legacy daily, so no pass rewrites it for being unnamed. */
+            await WriteMarkerAsync(connection, owing with { BoundaryRewrite = null, BoundaryDigest = null, BoundaryMaterialization = null, BoundaryRewritten = day15 }, ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct));
+            Assert.Equal(
+                await DailyHashAsync(connection, LegacyDaily, D0.AddDays(-70), day15, ct),
+                await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(-70), day15, ct));
+
+            await WriteMarkerAsync(connection, owing with { BoundaryRewritten = day15 }, ct);
+            var outcome = await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct);
+            Assert.Equal(corrected15, await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct));
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, outcome);
+            Assert.Null((await MarkerAsync(connection, ct))!.BoundaryRewrite);
+        });
+
+    /// <summary>
+    /// #10581: a pass that clears an owed boundary day with no rewrite (the digest is unchanged, so no cut changed it) still rewrites
+    /// that day in the same pass when it holds fewer rows than the legacy day. The store of
+    /// <see cref="AnIntactBoundaryDayACancelledCutOwes_IsClearedWithNoRewrite_WhenTheNextPassDoesNotCut"/>, with day 14 healed first so
+    /// the next pass does not cut, and an extra key on the legacy daily's day 15 that the corrected day lacks. The pass clears the owed
+    /// day on its digest and then writes day 15 from the legacy daily, so the two days hold the same rows after that one pass.
+    /// </summary>
+    [Fact]
+    public Task AnOwedBoundaryDayClearedWithNoRewrite_IsStillRewritten_WhenItIsShortOfTheLegacyDay()
+        => RunLiveAsync("cleared owed day that is short", async (connection, connectionString, ct) =>
+        {
+            var (_, owing) = await OweIntactDay15Async(connection, connectionString, ct);
+            var day15 = D0.AddDays(15);
+            await WriteMarkerAsync(connection, owing with { BoundaryRewrite = null, BoundaryDigest = null, BoundaryMaterialization = null, BoundaryRewritten = day15 }, ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct));
+
+            await AddLegacyKeyAsync(connection, day15, ct);
+            Assert.True(
+                (await DailyHashAsync(connection, LegacyDaily, day15, day15.AddDays(1), ct)).Rows
+                > (await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct)).Rows);
+
+            await WriteMarkerAsync(connection, owing with { BoundaryRewritten = day15 }, ct);
+            await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct);
+            Assert.Equal(await DailyHashAsync(connection, LegacyDaily, day15, day15.AddDays(1), ct), await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct));
+            Assert.Null((await MarkerAsync(connection, ct))!.BoundaryRewrite);
+        });
+
+    /// <summary>Adds a second key (another query hash) to the legacy daily's <paramref name="day"/>, copied from its first row.</summary>
+    private static async Task AddLegacyKeyAsync(NpgsqlConnection connection, DateTime day, CancellationToken ct, string seed = "extra")
+    {
+        var mat = await MaterializationAsync(connection, LegacyDaily, ct);
+        await using var add = new NpgsqlCommand(
+            $"CREATE TEMP TABLE legacy_extra ON COMMIT DROP AS SELECT * FROM {mat} WHERE bucket = $1 LIMIT 1", connection);
+        await using var tx = await connection.BeginTransactionAsync(ct);
+        add.Transaction = tx;
+        add.Parameters.AddWithValue(day);
+        await add.ExecuteNonQueryAsync(ct);
+        await using (var change = new NpgsqlCommand($"UPDATE legacy_extra SET query_hash = md5('{seed}')", connection, tx))
+        {
+            await change.ExecuteNonQueryAsync(ct);
+        }
+
+        await using (var insert = new NpgsqlCommand($"INSERT INTO {mat} SELECT * FROM legacy_extra", connection, tx))
+        {
+            Assert.Equal(1, await insert.ExecuteNonQueryAsync(ct));
+        }
+
+        await tx.CommitAsync(ct);
+    }
+
+    /// <summary>
+    /// #10560: an owed boundary day with no stored digest, as a marker an earlier build wrote, is still rewritten. The store and the
+    /// passes of <see cref="AnIntactBoundaryDayACancelledCutOwes_IsClearedWithNoRewrite_WhenTheNextPassDoesNotCut"/>, with the owing
+    /// marker written back without its digest: the next pass rewrites day 15 from the legacy daily.
+    /// </summary>
+    [Fact]
+    public Task AnOwedBoundaryDayWithNoStoredDigest_IsRewrittenFromTheLegacyDaily()
+        => RunLiveAsync("owed day without a digest", async (connection, connectionString, ct) =>
+        {
+            var (_, owing) = await OweIntactDay15Async(connection, connectionString, ct);
+            var day15 = D0.AddDays(15);
+            await WriteMarkerAsync(connection, owing with { BoundaryRewrite = null, BoundaryDigest = null, BoundaryMaterialization = null }, ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct));
+
+            await WriteMarkerAsync(connection, owing with { BoundaryDigest = null, BoundaryMaterialization = null }, ct);
+            Assert.Equal(day15, (await MarkerAsync(connection, ct))!.BoundaryRewrite);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct));
+            Assert.Equal(await DailyHashAsync(connection, LegacyDaily, day15, day15.AddDays(1), ct), await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct));
+            Assert.Null((await MarkerAsync(connection, ct))!.BoundaryRewrite);
+        });
+
+    /// <summary>
+    /// #10560: a heal cut leaves a boundary day the legacy daily lacks as it was. Day 15 holds one row from two intervals (02:30 and
+    /// 06:30), and the legacy daily's day 15 is gone (a legacy gap). On the frozen store the source and the raw table lose their rows
+    /// below day 15 05:00, so the heal reaches up to day 16 and the source's drop logs an invalidation over day 15. Day 14 is gone from
+    /// the corrected daily, so the heal cuts. A cut over day 15 would recompute it from its 06:30 interval alone, and the legacy daily
+    /// has no day 15 to write back. The cut skips day 15, so it keeps its corrected totals and owes no rewrite, and the heal writes
+    /// day 14.
+    /// </summary>
+    [Fact]
+    public Task AHealCut_KeepsABoundaryDayTheLegacyDailyLacks()
+        => RunLiveAsync("heal cut keeps a corrected-only boundary day", async (connection, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            var day15 = D0.AddDays(15);
+            await InsertRowAsync(connection, day15.AddHours(2).AddMinutes(30), 30_015, ct);
+            await RefreshLegacyAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
+            await RefreshCorrectedAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
+            Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
+            await DropLegacyDayAsync(connection, day15, ct);
+            var corrected15 = await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct);
+            Assert.Equal(1L, corrected15.Rows);
+            await DropSourceBelowAsync(connection, day15.AddHours(5), ct);
+            await DropCorrectedDayAsync(connection, D0.AddDays(14), ct);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct));
+            Assert.Equal(corrected15, await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct));
+            Assert.Equal(
+                await DailyHashAsync(connection, LegacyDaily, D0.AddDays(-70), day15, ct),
+                await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(-70), day15, ct));
+            Assert.Null((await MarkerAsync(connection, ct))!.BoundaryRewrite);
+        });
+
+    /// <summary>
+    /// #10560: a heal cut leaves a day below the source floor that the legacy daily lacks as it was, and still cuts the days around it.
+    /// The legacy daily's day 13 is gone (a legacy gap). On the frozen store the source and the raw table lose their rows below day 15,
+    /// so the source's drop logs an invalidation over days 12 to 14 and the heal reaches up to day 16. Day 14 is gone from the corrected
+    /// daily, so the heal cuts. Day 12 (F is day 13, so the copy wrote day 12 from the legacy daily) has its corrected row changed, so
+    /// it equals the legacy day again only when a cut recomputes it. The cut skips day 13, which keeps its corrected row. It recomputes
+    /// day 12 from nothing, so the heal writes days 12 and 14 from the legacy daily.
+    /// </summary>
+    [Fact]
+    public Task AHealCut_KeepsADayBelowTheSourceFloorTheLegacyDailyLacks_AndCutsTheDaysAroundIt()
+        => RunLiveAsync("heal cut keeps a corrected-only day", async (connection, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
+            Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
+            var day12 = D0.AddDays(12);
+            var day13 = D0.AddDays(13);
+            await using (var change = new NpgsqlCommand(
+                $"UPDATE {await MaterializationAsync(connection, CorrectedDaily, ct)} SET execution_count_sum = execution_count_sum + 1 WHERE bucket = $1", connection))
+            {
+                change.Parameters.AddWithValue(day12);
+                Assert.Equal(1, await change.ExecuteNonQueryAsync(ct));
+            }
+
+            Assert.NotEqual(await DailyHashAsync(connection, LegacyDaily, day12, day13, ct), await DailyHashAsync(connection, CorrectedDaily, day12, day13, ct));
+            await DropLegacyDayAsync(connection, day13, ct);
+            var corrected13 = await DailyHashAsync(connection, CorrectedDaily, day13, day13.AddDays(1), ct);
+            Assert.Equal(1L, corrected13.Rows);
+            await DropSourceBelowAsync(connection, D0.AddDays(15), ct);
+            await DropCorrectedDayAsync(connection, D0.AddDays(14), ct);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct));
+            Assert.Equal(corrected13, await DailyHashAsync(connection, CorrectedDaily, day13, day13.AddDays(1), ct));
+            Assert.Equal(
+                await DailyHashAsync(connection, LegacyDaily, D0.AddDays(-70), day13, ct),
+                await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(-70), day13, ct));
+            Assert.Equal(
+                await DailyHashAsync(connection, LegacyDaily, D0.AddDays(14), D0.AddDays(16), ct),
+                await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(14), D0.AddDays(16), ct));
+            Assert.Null((await MarkerAsync(connection, ct))!.BoundaryRewrite);
+        });
+
+    /// <summary>
+    /// #10560: an owed boundary day is healed when retention moves the heal's upper edge before its rewrite commits. Day 14 holds one
+    /// row whose executions come from two intervals, one at 02:30. On the frozen store the source and the raw table lose their rows
+    /// below day 14 05:00, so the heal reaches up to day 15, and day 13 is gone from the corrected daily. The first pass cuts, the cut
+    /// recomputes day 14 from its 06:30 interval alone (the same row count with half the executions), the marker owes day 14, and the
+    /// budget runs out inside its rewrite. The source and the raw table then lose day 14 too, so the heal reaches up to day 16 and day 15
+    /// is the boundary day while day 13 is still missing. The next pass owes day 15 in place of day 14, but the drop that moved the
+    /// edge logged an invalidation over day 14, so its cut empties day 14 and the heal writes it back from the legacy daily.
+    /// </summary>
+    [Fact]
+    public Task AnOwedBoundaryDay_IsHealed_WhenRetentionMovesTheHealsUpperEdgeBeforeItsRewriteCommits()
+        => RunLiveAsync("owed day past a moved heal edge", async (connection, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            var day14 = D0.AddDays(14);
+            await InsertRowAsync(connection, day14.AddHours(2).AddMinutes(30), 30_014, ct);
+            await RefreshLegacyAsync(connection, D0.AddDays(13), D0.AddDays(15), ct);
+            await RefreshCorrectedAsync(connection, D0.AddDays(13), D0.AddDays(15), ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
+            Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
+            await DropSourceBelowAsync(connection, day14.AddHours(5), ct);
+            await DropCorrectedDayAsync(connection, D0.AddDays(13), ct);
+
+            var calls = 0;
+            using (var copyBudget = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                /* #10580: the pass stops at a one-server day it leaves to the long-batch step, on a whole copy: Done. */
+                Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.RunQueryStoreDailyCopyStepAsync(
+                    connection, null, Reached.AddDays(1), copyBudget, TimeSpan.FromHours(1), ct, beforeCommit: _ =>
+                    {
+                        if (++calls == 1)
+                        {
+                            copyBudget.Cancel();
+                        }
+                    }));
+            }
+
+            Assert.Equal(1, calls);
+            Assert.Equal(day14, (await MarkerAsync(connection, ct))!.BoundaryRewrite);
+            var cut14 = await DailyHashAsync(connection, CorrectedDaily, day14, day14.AddDays(1), ct);
+            Assert.Equal(1L, cut14.Rows);
+            Assert.NotEqual(await DailyHashAsync(connection, LegacyDaily, day14, day14.AddDays(1), ct), cut14);
+            Assert.Equal(0L, (await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(13), day14, ct)).Rows);
+
+            await DropSourceBelowAsync(connection, D0.AddDays(15).AddHours(5), ct);
+
+            /* #10580: the budget stop is a one-server day's batch outrunning the budget, so the hourly pass leaves that batch to the
+               long-batch step, which writes it on its own budget before the next hourly pass runs. */
+            Assert.NotNull((await MarkerAsync(connection, ct))!.LongDay);
+            await TimescaleSupport.RunQueryStoreDailyCopyLongBatchAsync(
+                connection, null, Reached.AddDays(1), TimescaleSupport.QueryStoreDailyCopyLongBatchBudget, ct);
+            Assert.Null((await MarkerAsync(connection, ct))!.LongDay);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct, maxBatches: 1000));
+            Assert.Equal(await DailyHashAsync(connection, LegacyDaily, day14, day14.AddDays(1), ct), await DailyHashAsync(connection, CorrectedDaily, day14, day14.AddDays(1), ct));
+            Assert.Equal(
+                await DailyHashAsync(connection, LegacyDaily, D0.AddDays(-70), D0.AddDays(15), ct),
+                await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(-70), D0.AddDays(15), ct));
+            Assert.Null((await MarkerAsync(connection, ct))!.BoundaryRewrite);
+        });
+
+    /// <summary>
+    /// A frozen, done store whose first copy ran on this build (so the marker names its boundary day): days 15 and 16 each hold one row
+    /// whose 06:30 interval is seen twice (the legacy daily counts its executions twice, the corrected daily once), and the source and the
+    /// raw table lost their rows below day 15 05:00, so day 15 is the boundary day and no day is missing (no cut runs).
+    /// </summary>
+    private static async Task FreezeWithBoundaryDay15Async(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await SeedDeeperLegacyAsync(connection, ct);
+        var day15 = D0.AddDays(15);
+        var day16 = D0.AddDays(16);
+        await InsertRowAsync(connection, day15.AddHours(6).AddMinutes(45), 30_015, ct, intervalN: 1015, firstExecution: day15.AddHours(6).AddMinutes(30));
+        await InsertRowAsync(connection, day16.AddHours(6).AddMinutes(45), 30_016, ct, intervalN: 1016, firstExecution: day16.AddHours(6).AddMinutes(30));
+        await RefreshLegacyAsync(connection, D0.AddDays(14), D0.AddDays(18), ct);
+        await RefreshCorrectedAsync(connection, D0.AddDays(14), D0.AddDays(18), ct);
+        Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
+        Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
+        await DropSourceBelowAsync(connection, day15.AddHours(5), ct);
+        Assert.NotNull((await MarkerAsync(connection, ct))!.BoundaryRewritten);
+    }
+
+    /// <summary>Deletes the corrected daily's row of <paramref name="day"/> whose query hash is md5(<paramref name="seed"/>) and returns how many it deleted.</summary>
+    private static async Task<int> TakeCorrectedKeyAsync(NpgsqlConnection connection, DateTime day, string seed, CancellationToken ct)
+    {
+        await using var take = new NpgsqlCommand(
+            $"DELETE FROM {await MaterializationAsync(connection, CorrectedDaily, ct)} WHERE bucket = $1 AND query_hash = md5('{seed}')", connection);
+        take.Parameters.AddWithValue(day);
+        return await take.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>
+    /// #10581: the short-day rewrite deletes the boundary day and puts the legacy daily's rows back, so a key the corrected daily holds
+    /// and the legacy daily lacks (a legacy refresh that missed a key the source captured) was deleted with nothing to put back. The
+    /// legacy daily's day 15 holds keys A, B and D, the corrected daily's holds A and the corrected-only key C: it is short (2 rows
+    /// against 3), so the pass rewrites it. The rewrite keeps C and makes A, B and D equal the legacy daily's.
+    /// </summary>
+    [Fact]
+    public Task AShortBoundaryDay_KeepsAKeyTheLegacyDailyLacks_WhenItIsRewritten()
+        => RunLiveAsync("short day keeps a corrected-only key", async (connection, ct) =>
+        {
+            await FreezeWithBoundaryDay15Async(connection, ct);
+            var day15 = D0.AddDays(15);
+            await AddLegacyKeyAsync(connection, day15, ct, "legacyB");
+            await AddLegacyKeyAsync(connection, day15, ct, "legacyD");
+            await AddCorrectedKeyAsync(connection, day15, ct, "onlyC");
+            Assert.Equal(2L, (await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct)).Rows);
+            Assert.Equal(3L, (await DailyHashAsync(connection, LegacyDaily, day15, day15.AddDays(1), ct)).Rows);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct));
+
+            Assert.Equal(1, await TakeCorrectedKeyAsync(connection, day15, "onlyC", ct));
+            Assert.Equal(
+                await DailyHashAsync(connection, LegacyDaily, day15, day15.AddDays(1), ct),
+                await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct));
+        });
+
+    /// <summary>
+    /// #10580: a short boundary day (no cut ran, nothing owed) whose batch outruns the copy's budget is deferred to the long-batch step.
+    /// Retention then moves the heal's edge past it (the source and raw table lose their rows below day 16 05:00) and no cut runs. The
+    /// day holds a row, so the long step reads it as present and cleared it with no copy, and it stayed short for good. The deferral
+    /// now owes the day its rewrite, so the long step still writes it, from the legacy daily's keys A, B and D, and keeps the
+    /// corrected-only key C. Day 16, the new boundary day, is left as it is.
+    /// </summary>
+    [Fact]
+    public Task AShortBoundaryDayDeferredToTheLongStep_IsStillRewritten_WhenTheEdgeMovesPastIt()
+        => RunLiveAsync("deferred short day rewritten after the edge moves", async (connection, ct) =>
+        {
+            await FreezeWithBoundaryDay15Async(connection, ct);
+            var day15 = D0.AddDays(15);
+            var day16 = D0.AddDays(16);
+            await AddLegacyKeyAsync(connection, day15, ct, "legacyB");
+            await AddLegacyKeyAsync(connection, day15, ct, "legacyD");
+            await AddCorrectedKeyAsync(connection, day15, ct, "onlyC");
+            var corrected16 = await DailyHashAsync(connection, CorrectedDaily, day16, day16.AddDays(1), ct);
+            Assert.Equal(2L, (await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct)).Rows);
+            Assert.Equal(3L, (await DailyHashAsync(connection, LegacyDaily, day15, day15.AddDays(1), ct)).Rows);
+
+            using (var copyBudget = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                await TimescaleSupport.RunQueryStoreDailyCopyStepAsync(
+                    connection, null, Reached.AddDays(1), copyBudget, TimeSpan.FromHours(1), ct, beforeCommit: _ => copyBudget.Cancel());
+            }
+
+            var deferred = (await MarkerAsync(connection, ct))!;
+            Assert.Equal(day15, deferred.LongDay);
+            Assert.Equal(day15, deferred.BoundaryRewrite);
+            Assert.Equal(2L, (await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct)).Rows);
+
+            await DropSourceBelowAsync(connection, day16.AddHours(5), ct);
+            await TimescaleSupport.RunQueryStoreDailyCopyLongBatchAsync(
+                connection, null, Reached.AddDays(2), TimescaleSupport.QueryStoreDailyCopyLongBatchBudget, ct);
+
+            var after = (await MarkerAsync(connection, ct))!;
+            Assert.Null(after.LongDay);
+            Assert.Null(after.BoundaryRewrite);
+            Assert.Equal(1, await TakeCorrectedKeyAsync(connection, day15, "onlyC", ct));
+            Assert.Equal(
+                await DailyHashAsync(connection, LegacyDaily, day15, day15.AddDays(1), ct),
+                await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct));
+            Assert.Equal(corrected16, await DailyHashAsync(connection, CorrectedDaily, day16, day16.AddDays(1), ct));
+        });
+
+    /// <summary>Deletes the day <paramref name="day"/> from the legacy daily's materialization, a day the legacy daily never got.</summary>
+
+    private static async Task DropLegacyDayAsync(NpgsqlConnection connection, DateTime day, CancellationToken ct)
+    {
+        await using var drop = new NpgsqlCommand($"DELETE FROM {await MaterializationAsync(connection, LegacyDaily, ct)} WHERE bucket = $1", connection);
+        drop.Parameters.AddWithValue(day);
+        Assert.True(await drop.ExecuteNonQueryAsync(ct) > 0);
+    }
+}

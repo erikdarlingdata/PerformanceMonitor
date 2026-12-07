@@ -236,6 +236,8 @@ WHERE slow_read_id IN
                 ["label"] = t.Label,
                 ["hash"] = t.Hash,
                 ["ms"] = Math.Round(t.DurationMs, 1, MidpointRounding.AwayFromZero),
+                /* #10446: where in the read the statement began, so a slow one can be placed against the instants around it. */
+                ["start_ms"] = Math.Round(t.StartMs, 1, MidpointRounding.AwayFromZero),
                 ["rows"] = t.Rows,
             });
         }

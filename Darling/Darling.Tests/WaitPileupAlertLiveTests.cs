@@ -23,8 +23,8 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #10153 on a live PostgreSQL store: the Wait Pile-up settings live in <c>config.config_alert_settings</c> (V336) and survive the service's reload,
-/// a store upgraded from V335 gains them off at 10 / 20 / 5, and the Darling alert adapter reads the window and the card's requests through its own SQL:
+/// #10153 on a live PostgreSQL store: the Wait Pile-up settings live in <c>config.config_alert_settings</c> (V341) and survive the service's reload,
+/// a store upgraded from V340 gains them off at 10 / 20 / 5, and the Darling alert adapter reads the window and the card's requests through its own SQL:
 /// this server's successful <c>query_snapshots</c> runs, the waiting requests per collection, trimmed wait type and database (no system session, no
 /// monitor session, no request without a wait), and the requests of one collection on the asked waits, longest elapsed first, capped.
 /// Darling logs a run when it ENDS, so its rows are stored a moment before the run's log time; the evaluator matches them.
@@ -146,7 +146,7 @@ public sealed class WaitPileupAlertLiveTests
     }
 
     [Fact]
-    public async Task AStoreUpgradedFromV335_GainsTheSettingsOffAtTheDefaults_KeepsItsOtherSettings_AndTheProbeNamesTheRung()
+    public async Task AStoreUpgradedFromV340_GainsTheSettingsOffAtTheDefaults_KeepsItsOtherSettings_AndTheProbeNamesTheRung()
     {
         var baseConnectionString = ConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), Skip);
@@ -166,9 +166,9 @@ public sealed class WaitPileupAlertLiveTests
 
             await ExecAsync(connection, ct, "UPDATE config.config_alert_settings SET cpu_threshold_percent = 91 WHERE id = 1");
 
-            /* The store as V335 left it: no columns, and no V336 row in the version table. */
-            await RungRewindArtifacts.DropSentinelsAboveAsync(connection, 335, ct);
-            await ExecAsync(connection, ct, "DELETE FROM darling_schema_version WHERE version >= 336");
+            /* The store as V340 left it: no columns, and no V341 row in the version table. */
+            await RungRewindArtifacts.DropSentinelsAboveAsync(connection, 340, ct);
+            await ExecAsync(connection, ct, "DELETE FROM darling_schema_version WHERE version >= 341");
             await using (var check = new NpgsqlCommand(
                 "SELECT count(*) FROM pg_attribute WHERE attrelid = 'config.config_alert_settings'::regclass AND NOT attisdropped " +
                 "AND attname LIKE 'wait_pileup%'", connection))
@@ -178,7 +178,7 @@ public sealed class WaitPileupAlertLiveTests
 
             await using (var older = new ViewerDataService(scratch.ConnectionString))
             {
-                Assert.Equal(335, await older.GetStoreSchemaVersionAsync(ct));
+                Assert.Equal(340, await older.GetStoreSchemaVersionAsync(ct));
             }
 
             var applied = await PgMigrations.MigrateAsync(connection, ct);

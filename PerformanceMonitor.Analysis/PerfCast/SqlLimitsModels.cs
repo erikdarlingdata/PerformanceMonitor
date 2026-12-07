@@ -1,0 +1,170 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+
+namespace PerformanceMonitor.Analysis.PerfCast;
+
+/// <summary>Which SQL Server or edition limit a finding is about (#10526).</summary>
+public enum SqlLimitKind
+{
+    /// <summary>Worker threads against <c>max_workers_count</c>.</summary>
+    WorkerThreads,
+
+    /// <summary>A file's size against its max size or the engine's file size cap.</summary>
+    FileSize,
+
+    /// <summary>A database's data size against the edition or tier cap.</summary>
+    DatabaseSize,
+
+    /// <summary>Cores needed against the cores the edition or tier can use.</summary>
+    EditionCores,
+
+    /// <summary>The server's sockets against the sockets the edition can use.</summary>
+    EditionSockets,
+
+    /// <summary>Memory against the buffer pool memory the edition can use.</summary>
+    EditionMemory,
+
+    /// <summary>Databases on the instance against the most it allows.</summary>
+    DatabasesPerInstance,
+
+    /// <summary>An identity column, linked from the projection <c>get_identity_capacity</c> makes.</summary>
+    IdentityColumn,
+}
+
+/// <summary>The server's edition and platform, as <c>server_properties</c> gives them (#10526).</summary>
+/// <param name="Platform">Where the engine runs.</param>
+/// <param name="MajorVersion">The SQL Server major version, or null for an Azure tier.</param>
+/// <param name="Edition">The edition text, or the Azure service tier.</param>
+/// <param name="EngineEdition">SERVERPROPERTY('EngineEdition'), or null.</param>
+/// <param name="ServiceObjective">The Azure SQL Database service objective, for example "HS_Gen5_8", or null.</param>
+/// <param name="DatabaseName">
+/// On Azure SQL Database, the database the service objective and tier describe (the database <c>server_properties</c> is read in), or
+/// null when it is not known. Only that database's size is checked against the tier, because every other database on the logical
+/// server has its own service objective.
+/// </param>
+public sealed record SqlServerEditionInfo(
+    PerfCastPlatform Platform, int? MajorVersion, string? Edition, int? EngineEdition = null, string? ServiceObjective = null,
+    string? DatabaseName = null);
+
+/// <summary>
+/// One sample of worker threads: <c>total_current_workers_count</c>, that sample's own <c>max_workers_count</c>, and
+/// <c>total_work_queue_count</c>, the tasks waiting for a worker, or null when the work queue was not collected for the sample.
+/// </summary>
+public sealed record WorkerThreadSample(DateTime SampleTimeUtc, int CurrentWorkers, int MaxWorkers, int? WorkQueueCount = null);
+
+/// <summary>
+/// One database file's latest size from <c>database_size_stats</c>. <paramref name="MaxSizeMb"/> is null or below zero
+/// when the file has no max size (unlimited growth), and zero when growth is disabled.
+/// </summary>
+/// <param name="DatabaseName">The database the file belongs to.</param>
+/// <param name="FileName">The file's logical name.</param>
+/// <param name="IsLog">True for a log file.</param>
+/// <param name="SizeMb">The file's current size.</param>
+/// <param name="MaxSizeMb">The file's max size, null or below zero for unlimited, zero when growth is disabled.</param>
+/// <param name="UsedSizeMb">The space used inside the file, or null when it was not collected.</param>
+/// <param name="GrowthDisabled">
+/// True when the file's growth increment is zero (FILEGROWTH = 0), whatever its max size: the file cannot autogrow. False when the
+/// increment is above zero or was not collected.
+/// </param>
+/// <param name="IsFilestream">True for a FILESTREAM container, which no edition's database size cap counts.</param>
+public sealed record DatabaseFileSize(
+    string DatabaseName, string FileName, bool IsLog, double SizeMb, double? MaxSizeMb, double? UsedSizeMb = null,
+    bool GrowthDisabled = false, bool IsFilestream = false);
+
+/// <summary>
+/// One identity column as <c>get_identity_capacity</c> reads it: its percent used, whether it is at its limit, and the
+/// date its days left reach from the scan's capture time.
+/// </summary>
+public sealed record IdentityCapacityLink(
+    string DatabaseName,
+    string SchemaName,
+    string TableName,
+    string ColumnName,
+    double PercentUsed,
+    bool AtLimit,
+    DateTime CapturedAtUtc,
+    DateTime? ProjectedExhaustionUtc);
+
+/// <summary>
+/// The inputs of the SQL Server and edition limits (#10526). <paramref name="CoresNeeded"/> is the CPU slice's
+/// projected peak in CPUs as <paramref name="CpuCount"/> counts them (logical CPUs, or vCores on Azure) at <paramref name="QueriesMultiplier"/>, and <paramref name="QueriesCheckPassed"/> is
+/// the CPU slice's per-server queries check: the multiplier scales worker threads only where it passes.
+/// <paramref name="BufferPoolMb"/> is the newest buffer pool size, or null when none was collected.
+/// <paramref name="CpuCount"/> is the logical CPU count. <paramref name="SocketCount"/> and <paramref name="CoresPerSocket"/> are
+/// the sockets the server presents and the cores in each, or null.
+/// </summary>
+public sealed record SqlLimitsRequest(
+    SqlServerEditionInfo Edition,
+    int? CpuCount,
+    double QueriesMultiplier,
+    bool QueriesCheckPassed,
+    double? CoresNeeded,
+    double? BufferPoolMb,
+    int? DatabaseCount,
+    IReadOnlyList<WorkerThreadSample> WorkerSamples,
+    IReadOnlyList<DatabaseFileSize> Files,
+    IReadOnlyList<IdentityCapacityLink> IdentityColumns,
+    int? SocketCount = null,
+    int? CoresPerSocket = null)
+{
+    /// <summary>
+    /// True to get a file size finding for every file. False, the default, lists every crossed or unmeasured file and the
+    /// <see cref="SqlLimitsEngine.NearestFilesListed"/> nearest their cap, and counts the rest in the files_not_listed assumption. A caller
+    /// that lists and counts the files itself (the get_headroom_projection limits section) sets it, so one count of left-out files is given.
+    /// </summary>
+    public bool ListEveryFile { get; init; }
+
+    /// <summary>
+    /// True when <see cref="DatabaseCount"/> is a lower bound: it counts only the databases with file rows, and an offline or excluded
+    /// database is missing from it. The databases per instance limit then gives no verdict, only an assumption with the count.
+    /// </summary>
+    public bool DatabaseCountIsLowerBound { get; init; }
+}
+
+/// <summary>
+/// A limit as a finding states it, the same shape as the CPU slice's limit (#10523): what is limited, the limit in its
+/// unit, and where the limit comes from in a plain sentence.
+/// </summary>
+public sealed record SqlLimitValue(string Resource, double Value, string Unit, string Basis);
+
+/// <summary>One assumption the limits rest on, in a plain sentence (#10523).</summary>
+public sealed record SqlLimitAssumption(string Key, string Sentence);
+
+/// <summary>
+/// One SQL Server or edition limit (#10526): today's use (or the projected use at the multiplier), the limit, whether
+/// it is crossed, and a plain sentence. <paramref name="Untested"/> marks a limit no lab window has scored yet.
+/// <paramref name="SourceUrl"/> and <paramref name="CheckedOn"/> are the reference row's, for a limit read from it.
+/// </summary>
+public sealed record SqlLimitFinding(
+    SqlLimitKind Kind,
+    string Subject,
+    double Used,
+    SqlLimitValue Limit,
+    bool Crossed,
+    bool Untested,
+    string Sentence,
+    string? SourceUrl,
+    DateOnly? CheckedOn,
+    DateTime? ReachedAtUtc)
+{
+    /// <summary>
+    /// True when the use was not measured (a file that cannot grow whose used space was not collected): <see cref="Used"/> is 0 and
+    /// is not a reading, <see cref="Crossed"/> is false and is not a verdict, and the summary's state is
+    /// <see cref="PerfCastHeadroomState.NoData"/> with no today's use.
+    /// </summary>
+    public bool UseUnknown { get; init; }
+}
+
+/// <summary>The SQL Server and edition limits for one server, with their assumptions (#10526).</summary>
+public sealed record SqlLimitsResult(
+    PlatformLimitRow? EditionRow,
+    IReadOnlyList<SqlLimitFinding> Findings,
+    IReadOnlyList<SqlLimitAssumption> Assumptions);

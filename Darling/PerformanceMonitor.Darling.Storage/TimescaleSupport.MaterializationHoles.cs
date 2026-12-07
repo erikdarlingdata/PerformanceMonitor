@@ -172,7 +172,8 @@ public static partial class TimescaleSupport
         RollupBackfill.Targets
             .Select(t => new MaterializationHoleTarget(
                 t.View, t.Source, t.SourceTimeColumn, t.BucketWidth,
-                HourlyAggregates.Concat(DailyAggregates).Single(a => string.Equals(a.View, t.View, StringComparison.Ordinal)).CreateSql))
+                HourlyAggregates.Concat(DailyAggregates).Concat(OffGridAggregates.Select(a => (a.CreateSql, a.View)))
+                    .Single(a => string.Equals(a.View, t.View, StringComparison.Ordinal)).CreateSql))
             .Concat(BaselineAggregates.Select(a => new MaterializationHoleTarget(
                 a.View, SourceTableFor(a.View), "collection_time", HourlyBucket, a.CreateSql)))
             .ToArray();
@@ -288,16 +289,29 @@ public static partial class TimescaleSupport
     /// and <c>EXISTS</c>, PostgreSQL pulls both up into joins, and neither join can push the per-bucket bound into
     /// its scan. The planner made the materialization side a merge anti-join that read the WHOLE materialization
     /// hypertable (every server, its whole retention, decompressing every compressed chunk to sort it by bucket),
-    /// and the source side a semi-join over a <c>Materialize</c> of the WHOLE source table. On a healthy store
-    /// the second never runs, because no bucket survives the first. After an outage, which is the case this pass
-    /// exists for, every outage bucket survives, holds no source row, and reads the entire materialized source
-    /// through once; the first one builds it, spilling past <c>work_mem</c>. That is the #3905 defect in
+    /// and the source side a semi-join over a <c>Materialize</c> of the WHOLE source table. In that unfenced form
+    /// the source join sees only the buckets the materialization lacks, so a healthy store never reaches it. After
+    /// an outage, which is the case this pass exists for, every outage bucket reaches it, holds no source row, and
+    /// reads the entire materialized source through once, and the first one builds it, spilling past
+    /// <c>work_mem</c>. That is the #3905 defect in
     /// <see cref="DailySummarySql"/>'s not-carried probes without the <c>server_id</c> that bounded it there to
     /// one server's rows. So each probe carries <c>OFFSET 0</c>, which PostgreSQL will not pull up into a join
     /// (<c>simplify_EXISTS_query</c>: "OFFSET 0 ... traditionally is used as an optimization fence"), and runs as
     /// a SubPlan once per bucket with the chunk it needs picked at run time. The candidate buckets are fenced the
-    /// same way, so the source is probed only for the buckets the materialization probe found empty. Measured
-    /// with the old text as the oracle: the same buckets, in the same order, on every target.</para>
+    /// same way. Measured with the unfenced text as the oracle: the same buckets, in the same order, on every
+    /// target.</para>
+    ///
+    /// <para><b>The source is probed first, and the materialization only for buckets the source holds rows for
+    /// (#10415).</b> The fenced candidate subquery keeps the buckets whose source window holds a row the
+    /// aggregate's filter admits, and the outer <c>NOT EXISTS</c> probes the materialization for those buckets
+    /// alone. A bucket is a hole only when both hold, so the set and the order are the same in either order. The
+    /// order decides which probe runs for a bucket whose source window is empty: every bucket past the source's
+    /// retention, and the outage hours this scan exists for. There the source probe is one index seek that finds
+    /// nothing, and the materialization probe, which on a compressed chunk scans the compressed heap with the
+    /// min/max filter, never runs. A bucket whose source holds rows runs both probes, the healthy case included: a
+    /// bucket the materialization already holds costs one source index seek more than a materialization-first
+    /// order spends on it, which is small next to the compressed-heap scans this order skips for every empty
+    /// source window.</para>
     ///
     /// <para><b>The materialization probe is a range pair, not an equality (#5521).</b> Every materialization has
     /// the default <c>bucket_idx</c> (<c>bucket DESC</c>), and the probe with <c>m.bucket = b.bucket</c> still did a
@@ -333,6 +347,47 @@ public static partial class TimescaleSupport
     public static string MaterializationHoleScanSql(MaterializationHoleTarget target, (string Schema, string Name) materialization)
     {
         var filter = MaterializationHoleSourceFilterFor(target.CreateSql);
+        var sourceFilter = filter.Length == 0 ? string.Empty : $"\n        AND   {filter}";
+
+        return $@"
+SELECT c.bucket
+FROM (
+    SELECT b.bucket
+    FROM generate_series($1::timestamp, $2::timestamp, $3::interval) AS b(bucket)
+    WHERE EXISTS (
+        SELECT 1 FROM collect.{target.Source} AS s
+        WHERE s.{target.SourceTimeColumn} >= b.bucket
+        AND   s.{target.SourceTimeColumn} < b.bucket + $3::interval{sourceFilter}
+        OFFSET 0)
+    OFFSET 0
+) AS c
+WHERE NOT EXISTS (SELECT 1 FROM {QuoteIdentifier(materialization.Schema)}.{QuoteIdentifier(materialization.Name)} AS m WHERE m.bucket >= c.bucket AND m.bucket <= c.bucket OFFSET 0)
+ORDER BY c.bucket";
+    }
+
+    /// <summary>
+    /// #10563: <see cref="MaterializationHoleScanSql"/> for one server, the check a read of one server's rows makes before it trusts the
+    /// rollup over <c>[$1, $2]</c> at <c>$3</c> width. A bucket is a hole for that read when the source holds a row of server <c>$4</c>
+    /// that the aggregate's filter admits and the rollup holds no row of that server for the bucket. Another server's rows never enter
+    /// the read, so they do not decide whether the rollup can serve it, and a bucket the rollup lost for this server alone is still a hole.
+    ///
+    /// <para><b>Why the read does not use the store-wide scan.</b> Both probes there carry no server, and the raw tables index the time
+    /// only after the server (<c>(server_id, collection_time)</c>). The planner reads each hour's source probe as a bitmap over that
+    /// index for every server's rows in the hour, so one probe costs the hour's index pages for the whole fleet, though the statement
+    /// needs one row per hour. With the server bound, the rollup probe is a range on the rollup's own <c>(server_id, bucket)</c> index
+    /// and the source probe is one range of the source's index that stops at its first admitted row.</para>
+    ///
+    /// <para><b>The rollup is probed first, and the source only for a bucket the rollup lacks.</b> The store-wide scan probes the source
+    /// first because it runs past the source's retention and over outage hours, where the source window is empty. This read's buckets lie
+    /// inside raw retention, and the server collects through nearly every one of them, so a source-first order pays the source probe for
+    /// nearly every bucket. Rollup first, a bucket the rollup holds for this server costs one range on the rollup and the source is not
+    /// read. A bucket is a hole only when both hold, so the set and the order are the same in either order. The fences and the bucket
+    /// range pair are kept for the reasons <see cref="MaterializationHoleScanSql"/> gives. The repair pass and the retention gate keep
+    /// the store-wide scan: a hole there is a hole for every server.</para>
+    /// </summary>
+    public static string ServerMaterializationHoleScanSql(MaterializationHoleTarget target, (string Schema, string Name) materialization)
+    {
+        var filter = MaterializationHoleSourceFilterFor(target.CreateSql);
         var sourceFilter = filter.Length == 0 ? string.Empty : $"\n    AND   {filter}";
 
         return $@"
@@ -340,12 +395,13 @@ SELECT c.bucket
 FROM (
     SELECT b.bucket
     FROM generate_series($1::timestamp, $2::timestamp, $3::interval) AS b(bucket)
-    WHERE NOT EXISTS (SELECT 1 FROM {QuoteIdentifier(materialization.Schema)}.{QuoteIdentifier(materialization.Name)} AS m WHERE m.bucket >= b.bucket AND m.bucket <= b.bucket OFFSET 0)
+    WHERE NOT EXISTS (SELECT 1 FROM {QuoteIdentifier(materialization.Schema)}.{QuoteIdentifier(materialization.Name)} AS m WHERE m.server_id = $4 AND m.bucket >= b.bucket AND m.bucket <= b.bucket OFFSET 0)
     OFFSET 0
 ) AS c
 WHERE EXISTS (
     SELECT 1 FROM collect.{target.Source} AS s
-    WHERE s.{target.SourceTimeColumn} >= c.bucket
+    WHERE s.server_id = $4
+    AND   s.{target.SourceTimeColumn} >= c.bucket
     AND   s.{target.SourceTimeColumn} < c.bucket + $3::interval{sourceFilter}
     OFFSET 0)
 ORDER BY c.bucket";
@@ -806,6 +862,15 @@ ORDER BY c.bucket";
                     continue;
                 }
 
+                /* #10634: a repair's refresh can create chunks of an off-grid aggregate (the CPU hourly rollups) at TimescaleDB's default
+                   width when the ensure sweep's width step failed for it. A width that cannot be set skips this target this pass and the
+                   next pass retries. Nothing happens when the width is set or the view is not off the grid. */
+                if (!await TryEnsureOffGridWidthBeforeFirstWriteAsync(connection, logger, target.View, "the hole repair", cancellationToken))
+                {
+                    skipped++;
+                    continue;
+                }
+
                 scanned++;
 
                 /* #4186 round-3 H1: the seam window's holes are scanned, capped and walked SEPARATELY from
@@ -1234,6 +1299,30 @@ ORDER BY c.bucket";
 
         var holes = await ScanHolesAsync(connection, target, materialization, dropFrom, dropTo - target.BucketWidth, cancellationToken);
         return holes.Count == 0;
+    }
+
+    /// <summary>
+    /// #10563: true when no bucket in <c>[from, to)</c> is a hole for server <paramref name="serverId"/>
+    /// (<see cref="ServerMaterializationHoleScanSql"/>): every bucket where the source holds an admitted row of that server has a row of
+    /// that server in the rollup. The check a read of one server's rows makes before it trusts the rollup for those buckets.
+    /// </summary>
+    public static async Task<bool> ServerHoleFreeThroughAsync(
+        NpgsqlConnection connection, MaterializationHoleTarget target, (string Schema, string Name) materialization, int serverId,
+        DateTime from, DateTime to, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        if (to <= from)
+        {
+            return true;
+        }
+
+        using var scan = new NpgsqlCommand(ServerMaterializationHoleScanSql(target, materialization), connection) { CommandTimeout = SetupTimeoutSeconds };
+        scan.Parameters.AddWithValue(DateTime.SpecifyKind(from, DateTimeKind.Unspecified));
+        scan.Parameters.AddWithValue(DateTime.SpecifyKind(to - target.BucketWidth, DateTimeKind.Unspecified));
+        scan.Parameters.AddWithValue(target.BucketWidth);
+        scan.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+        await using var reader = await scan.ExecuteReaderAsync(cancellationToken);
+        return !await reader.ReadAsync(cancellationToken);
     }
 
     /// <summary>

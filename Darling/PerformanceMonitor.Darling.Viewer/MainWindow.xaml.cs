@@ -163,6 +163,10 @@ public partial class MainWindow : Window
     private bool _alertsEnabled;
     private int _alertCooldownMinutes;
 
+    /* #10486: the notify floor and routing knob the service's gate applies, read with the toast knobs from the same store row, so
+       the Recommendations cards say why a finding did not page without a read of their own. Null until that row has been read. */
+    private PerformanceMonitor.Notifications.FindingRoutingLens? _recommendationsRoutingLens;
+
     /// <summary>How far back each toast poll reads alert history; the coordinator dedupes the overlap.</summary>
     private static readonly TimeSpan s_alertPollWindow = TimeSpan.FromMinutes(15);
 
@@ -224,6 +228,7 @@ public partial class MainWindow : Window
         StoreHealthContent.StatusChanged += StatusWriterFor(StoreHealthTabItem);
         AgentAlertsContent.StatusChanged += StatusWriterFor(AgentAlertsTabItem);
         IdentityCapacityContent.StatusChanged += StatusWriterFor(IdentityCapacityTabItem);
+        PerfCastContent.StatusChanged += StatusWriterFor(PerfCastTabItem);
         AvailabilityGroupsContent.StatusChanged += StatusWriterFor(AvailabilityGroupsTabItem);
         FinOpsContent.StatusChanged += StatusWriterFor(FinOpsTab);
         /* #8221: a calm card's border is read from the theme when the card is bound, so a theme change binds the cards again. */
@@ -518,6 +523,7 @@ public partial class MainWindow : Window
         AgentAlertsContent.Initialize(_dataService);
         /* Identity Capacity (#6875): a self-loading read-only control over the identity column capacity scans. */
         IdentityCapacityContent.Initialize(_dataService);
+        PerfCastContent.Initialize(_dataService);
 
         /* Availability Groups (#991): a self-loading fleet-wide control. Its TabItem ships Collapsed and is
            revealed only once a load finds AG rows, so an Always-On-less fleet never carries a dead tab. */
@@ -771,6 +777,7 @@ public partial class MainWindow : Window
             {
                 _alertsEnabled = row.Enabled;
                 _alertCooldownMinutes = row.CooldownMinutes;
+                _recommendationsRoutingLens = RecommendationsViewModel.RoutingLensFor(row);
             }
         }
         catch (Exception ex)
@@ -1390,6 +1397,9 @@ public partial class MainWindow : Window
                     break;
                 case TabItem tab when ReferenceEquals(tab, IdentityCapacityTabItem):
                     await IdentityCapacityContent.RefreshAsync();
+                    break;
+                case TabItem tab when ReferenceEquals(tab, PerfCastTabItem):
+                    await PerfCastContent.RefreshAsync();
                     break;
                 case TabItem tab when ReferenceEquals(tab, AvailabilityGroupsTabItem):
                     await RefreshAvailabilityGroupsAsync();
@@ -2164,7 +2174,8 @@ public partial class MainWindow : Window
                 windowEmptyMessage: analysisState?.Message,
                 isPostgres: server.IsPostgres,
                 forcePlanStates: forcePlanStates,
-                forcePlanStateUnavailableReason: forcePlanStateUnavailableReason).WithReplicaNote(replicaNote));
+                forcePlanStateUnavailableReason: forcePlanStateUnavailableReason,
+                routingLens: _recommendationsRoutingLens).WithReplicaNote(replicaNote));
 
         /* #4766: the status line's time and the zone named after it both come from the selected server's clock in
            the display mode now in force. It used to end in a fixed "(local)" on a time that follows the display

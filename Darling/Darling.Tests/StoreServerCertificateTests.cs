@@ -32,6 +32,15 @@ public sealed class StoreServerCertificateTests
 {
     private static string Hex(X509Certificate2 certificate) => Convert.ToHexString(SHA256.HashData(certificate.RawData));
 
+    /// <summary>
+    /// #10558: the handshake deadline in the tests that run a real handshake. The service's 5 s deadline covers the client's connect, its
+    /// chain build in the validation callback and every thread pool hop on both ends of a loopback handshake, and a test process that has
+    /// just started after a build, or a box busy with a large test run, can stretch that past 5 s. These tests check what the store
+    /// presents, not how fast, so they give the handshake a bound that only a hung handshake reaches, and that still ends a hang inside
+    /// the class step's timeout. The service keeps <see cref="StoreServerCertificate.HandshakeTimeout"/>.
+    /// </summary>
+    private static readonly TimeSpan HandshakeBound = TimeSpan.FromMinutes(2);
+
     private static string NewFolder()
     {
         var folder = Path.Combine(Path.GetTempPath(), "store-cert-" + Guid.NewGuid().ToString("N")[..8]);
@@ -482,6 +491,7 @@ public sealed class StoreServerCertificateTests
 
                         return StoreServerCertificate.FromPresented(certificate, chain);
                     },
+                    HandshakeBound,
                     ct);
 
                 Assert.True(report.Tls == "on", $"tls={report.Tls}: {report.Message}");
@@ -529,6 +539,7 @@ public sealed class StoreServerCertificateTests
                     revocation = chain?.ChainPolicy.RevocationMode;
                     return StoreServerCertificate.FromPresented(certificate, chain);
                 },
+                HandshakeBound,
                 ct);
 
             Assert.True(report.Tls == "on", $"tls={report.Tls}: {report.Message}");
@@ -583,14 +594,16 @@ public sealed class StoreServerCertificateTests
         try
         {
             var postgres = new PostgresConfig { Managed = false };
-            var report = await StoreServerCertificate.ReadAsync(postgres, "on", $"Host=127.0.0.1;Port={port};Username=u;Database=d", ct);
+            var report = await StoreServerCertificate.ReadAsync(
+                postgres, "on", $"Host=127.0.0.1;Port={port};Username=u;Database=d", HandshakeBound, ct);
 
             Assert.True(report.Tls == "on", $"tls={report.Tls}: {report.Message}");
             Assert.Equal("tls_handshake", report.Source);
             Assert.Equal(Hex(leaf), report.Server!.Sha256);
             Assert.Equal(leaf.NotAfter.ToUniversalTime(), report.Server.NotAfterUtc);
             Assert.Null(report.Root);
-            Assert.False(await sawStartup.Task.WaitAsync(TimeSpan.FromSeconds(10), ct), "the client sent bytes after the handshake");
+            /* The listener's side of the same handshake runs on the same box, so its wait has the same bound. */
+            Assert.False(await sawStartup.Task.WaitAsync(HandshakeBound, ct), "the client sent bytes after the handshake");
         }
         finally
         {
@@ -620,15 +633,27 @@ public sealed class StoreServerCertificateTests
 
         try
         {
-            /* The read's own deadline is 1 second, and Npgsql alone would hold it for its 5 second timeout, so a 3 second wait here is
-               what shows the deadline held. */
+            /* #10616: the read's own deadline is 1 second and Npgsql's side is 60 seconds, so the 30 second wait here tells which bound
+               fired, not how fast the box is. A deadline that holds answers far inside 30 seconds even on a cold or busy box (the first
+               Npgsql connect, JIT and the thread pool's ramp). One that does not hold leaves the read on Npgsql's 60 seconds and fails
+               the wait. */
+            CancellationToken readToken = default;
             var report = await StoreServerCertificate.ReadBoundedAsync(
-                token => StoreServerCertificate.FromHandshakeAsync($"Host=127.0.0.1;Port={port};Username=u;Database=d", token),
+                token =>
+                {
+                    readToken = token;
+                    return StoreServerCertificate.FromHandshakeAsync(
+                        $"Host=127.0.0.1;Port={port};Username=u;Database=d", StoreServerCertificate.FromPresented, TimeSpan.FromSeconds(60), token);
+                },
                 TimeSpan.FromSeconds(1),
-                ct).WaitAsync(TimeSpan.FromSeconds(3), ct);
+                ct).WaitAsync(TimeSpan.FromSeconds(30), ct);
 
+            /* #10633: the deadline's own answer. An early connect error also answers unavailable, with a different message, so a read
+               that ended before the deadline fails here. #10644: the token the read was handed is cancelled by then, so the abandoned
+               Npgsql read is told to stop. */
             Assert.Equal("unavailable", report.Tls);
-            Assert.False(string.IsNullOrEmpty(report.Message));
+            Assert.Equal(ReadDeadlineAnswer, report.Message);
+            Assert.True(readToken.IsCancellationRequested, "the read was handed a token the deadline does not cancel");
         }
         finally
         {
@@ -636,6 +661,66 @@ public sealed class StoreServerCertificateTests
             listener.Stop();
             try { await server; } catch (Exception) { /* the loop ends on cancel or on the closed listener */ }
             held.ForEach(c => c.Dispose());
+        }
+    }
+
+    /// <summary>What <see cref="StoreServerCertificate.ReadBoundedAsync"/> answers when its 1 second deadline ends the read.</summary>
+    private const string ReadDeadlineAnswer = "The certificate read did not finish within 1 seconds.";
+
+    [Fact]
+    public async Task ReadBounded_AReadPendingOnAConnectedSocketThatIgnoresCancellation_IsEndedOnlyByTheDeadline()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        using var client = new TcpClient();
+        TcpClient? accepted = null;
+        Task<int>? pendingRead = null;
+        CancellationToken readToken = default;
+        try
+        {
+            /* #10633: connected before the deadline starts, so a slow connect cannot end the read first. The SSL request is sent and the
+               listener never answers it. #10644: the connect completes on the listener's backlog, so the accept runs after it and its
+               socket goes straight into the variable cleanup disposes. The setup has its own 30 second hang guard, so a stalled connect,
+               accept or write fails the test instead of waiting for the operating system's timeout. */
+            using var setup = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            setup.CancelAfter(TimeSpan.FromSeconds(30));
+            await client.ConnectAsync(IPAddress.Loopback, port, setup.Token);
+            accepted = await listener.AcceptTcpClientAsync(setup.Token);
+            var stream = client.GetStream();
+            await stream.WriteAsync(new byte[] { 0, 0, 0, 8, 4, 210, 22, 47 }, setup.Token);
+
+            /* The read waits for the reply with no token, so cancelling the deadline's token does not end it, and only the wrapper's
+               deadline can answer. The 30 second wait is a hang guard far past the 1 second deadline, not a bound on the box. #10644:
+               the token the read is handed must be cancelled once the deadline answers, so a read that honors its token is told to
+               stop. A wrapper that hands the read the caller's token fails here. */
+            var report = await StoreServerCertificate.ReadBoundedAsync(
+                async token =>
+                {
+                    readToken = token;
+                    pendingRead = stream.ReadAsync(new byte[1], CancellationToken.None).AsTask();
+                    try { await pendingRead; } catch (Exception) { /* closing the socket at cleanup ends the read */ }
+                    return StoreServerCertificate.Unavailable("The read ended on its own.");
+                },
+                TimeSpan.FromSeconds(1),
+                ct).WaitAsync(TimeSpan.FromSeconds(30), ct);
+
+            Assert.Equal("unavailable", report.Tls);
+            Assert.Equal(ReadDeadlineAnswer, report.Message);
+            Assert.True(readToken.IsCancellationRequested, "the read was handed a token the deadline does not cancel");
+            Assert.NotNull(pendingRead);
+            Assert.False(pendingRead.IsCompleted, "the read ended before the deadline answered");
+        }
+        finally
+        {
+            client.Dispose();
+            accepted?.Dispose();
+            listener.Stop();
+            if (pendingRead is not null)
+            {
+                try { await pendingRead; } catch (Exception) { /* closing the socket ends the read */ }
+            }
         }
     }
 
@@ -713,8 +798,8 @@ public sealed class StoreServerCertificateTests
         {
             var postgres = new PostgresConfig { Managed = false };
             var connectionString = $"Host=127.0.0.1;Port={port};Username=u;Database=d";
-            var first = await StoreServerCertificate.ReadAsync(postgres, "on", connectionString, ct);
-            var second = await StoreServerCertificate.ReadAsync(postgres, "on", connectionString, ct);
+            var first = await StoreServerCertificate.ReadAsync(postgres, "on", connectionString, HandshakeBound, ct);
+            var second = await StoreServerCertificate.ReadAsync(postgres, "on", connectionString, HandshakeBound, ct);
 
             Assert.True(first.Tls == "on", $"tls={first.Tls}: {first.Message}");
             Assert.Equal(first.Server!.Sha256, second.Server!.Sha256);

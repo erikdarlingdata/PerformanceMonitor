@@ -75,8 +75,9 @@ public static partial class TimescaleSupport
     /// <summary>The slice width, in the rollup's own buckets, a new marker starts at (#10320).</summary>
     public const int RebuiltRollupRefillInitialWidthBuckets = 6;
 
-    /// <summary>How long the reads and the width write after a cut may take: the pass is already over its budget (#10320).</summary>
-    private static readonly TimeSpan RebuiltRollupRefillAfterCutTimeout = TimeSpan.FromSeconds(10);
+    /// <summary>How long the reads and the width write after a cut may take: the pass is already over its budget (#10320). Public so the
+    /// retention pass counts it in the reserve it keeps for the steps after a capped refill (#10635).</summary>
+    public static readonly TimeSpan RebuiltRollupRefillAfterCutTimeout = TimeSpan.FromSeconds(10);
 
     /// <summary>Writes a rollup's refill marker: $1 the view, $2 the starting slice width.</summary>
     private const string MarkRebuiltRollupSql = $@"
@@ -298,9 +299,9 @@ WHERE c.view_schema = 'collect' AND c.view_name = $1";
     /// read that hypertable, never the view: a real-time view (<c>materialized_only = false</c>) answers them from its source above the
     /// watermark too, so an empty rebuilt rollup would read as holding its whole source. Each is one ordered read of the bucket index.
     /// The newest bucket is the end <see cref="RebuiltRollupRefillSampleSql"/> measures its window back from.</summary>
-    public static string RebuiltRollupRefillProbeSql(string materialization, string source, string sourceTimeColumn) => $@"
+    public static string RebuiltRollupRefillProbeSql(string materialization, string source, string sourceTimeColumn, string sourceFilter = "") => $@"
 SELECT
-    (SELECT min({sourceTimeColumn}) FROM collect.{source}) AS source_oldest,
+    (SELECT min({sourceTimeColumn}) FROM collect.{source}{sourceFilter}) AS source_oldest,
     (SELECT min(bucket) FROM {materialization}) AS coverage_oldest,
     (SELECT max(bucket) FROM {materialization}) AS coverage_newest,
     approximate_row_count($1::text::regclass) AS materialized_rows,
@@ -396,7 +397,7 @@ SELECT EXISTS (
 
         DateTime? sourceOldest, coverageOldest, newest;
         long materializedRows, materializedBytes;
-        using (var probe = new NpgsqlCommand(RebuiltRollupRefillProbeSql(materialization, target.Source, target.SourceTimeColumn), connection, transaction)
+        using (var probe = new NpgsqlCommand(RebuiltRollupRefillProbeSql(materialization, target.Source, target.SourceTimeColumn, RollupBackfill.SourceOldestFilterFor(target.View)), connection, transaction)
         {
             CommandTimeout = SetupTimeoutSeconds,
         })
@@ -644,6 +645,18 @@ SELECT EXISTS (
                         continue;
                     }
 
+                    /* #10634: V337 creates the CPU hourly aggregates and marks them for this refill without a sweep before it, and the sweep's
+                       own width step may have failed for the view. The first slice would then make chunks at TimescaleDB's default width.
+                       Nothing happens when the width is set or the view is not off the grid. #10654: a width that cannot be set (a lock
+                       timeout on the dimension row) defers this rollup alone, like a disk refusal: no slice runs, the marker and the stored
+                       width stay, the remainder does not count against a later rollup's preflight (`cleared` is still false), and the other
+                       marked rollups still run this pass. */
+                    if (!await TryEnsureOffGridWidthBeforeFirstWriteAsync(connection, logger, target.View, "the rebuilt rollup refill", cancellationToken))
+                    {
+                        deferred++;
+                        continue;
+                    }
+
                     /* Only a rollup that passed its own preflight may write, so only its remainder counts against a later one. */
                     cleared = true;
                     var maxWidth = RebuiltRollupRefillMaxWidthBuckets(target.BucketWidth);
@@ -743,7 +756,7 @@ SELECT EXISTS (
                     }
 
                     var floor = await RebuiltRollupRefillFloorAsync(connection, target.View, cancellationToken);
-                    var sourceOldest = await RollupBackfill.OldestInstantAsync(connection, target.Source, target.SourceTimeColumn, cancellationToken);
+                    var sourceOldest = await RollupBackfill.OldestInstantAsync(connection, target.Source, target.SourceTimeColumn, cancellationToken, RollupBackfill.SourceOldestFilterFor(target.View));
                     if (sourceOldest is DateTime oldest && (floor is not DateTime reached || reached > oldest))
                     {
                         /* Every slice of the plan ran and the floor still stops short: the slice runner has done what it does, and the

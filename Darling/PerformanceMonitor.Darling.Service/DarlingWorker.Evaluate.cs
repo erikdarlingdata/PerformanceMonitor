@@ -2032,12 +2032,12 @@ public sealed partial class DarlingWorker
                    the page and never decides it: a failed lookup costs that session its Query line and nothing
                    else. Each lookup is its own counted read, with its own clock, so a fault here records this
                    lookup's elapsed and not the capture read's. */
-                var shown = rows.Take(AlertContextBuilders.LongRunningQueryDisplayCap).ToList();
+                var sessions = rows.ToList();
                 if (dataDetailMode != McpDataDetail.MetadataOnly)
                 {
-                    for (var i = 0; i < shown.Count; i++)
+                    for (var i = 0; i < Math.Min(AlertContextBuilders.LongRunningQueryDisplayCap, sessions.Count); i++)
                     {
-                        if (shown[i].QueryId is not { } shownQueryId)
+                        if (sessions[i].QueryId is not { } shownQueryId)
                         {
                             continue;
                         }
@@ -2047,7 +2047,7 @@ public sealed partial class DarlingWorker
                         {
                             var statementText = await DarlingPgSessionStatesReader.GetStatementTextAsync(
                                 _postgres, runtime.ServerId, shownQueryId, cancellationToken);
-                            shown[i] = shown[i] with { StatementText = statementText };
+                            sessions[i] = sessions[i] with { StatementText = statementText };
                         }
                         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                         {
@@ -2068,7 +2068,6 @@ public sealed partial class DarlingWorker
                 var longRunningContext = AlertSampleAge.Stamp(
                     new AlertContext
                     {
-                        Incidents = rows.Select(BuildPgLongRunningQueryIncident).ToList(),
                         /* #3743: the knob's receipt, the SQL Server twin's item verbatim (same builder, same
                            labels) and under the same rule — only when the knob is SET; a cleared knob has no
                            footnote. #3742: the database list's receipt beside it, the twin's second item, only
@@ -2080,7 +2079,7 @@ public sealed partial class DarlingWorker
                     /* #5642, ruling 6: the capture these rows were read from, counted once at fire time. The
                        same label the SQL Server twin uses for its snapshot. */
                     "query snapshot", AlertSampleAge.Newest(rows.Select(r => r.NewestSampleUtc ?? default)), now);
-                AddPgLongRunningSessionItems(longRunningContext!, shown, dataDetailMode, rows.Count);
+                AddPgLongRunningSessionItems(longRunningContext!, sessions, dataDetailMode);
 
                 var mute = JudgeMute(new AlertMuteContext
                 {
@@ -2190,19 +2189,26 @@ public sealed partial class DarlingWorker
             (double)PgLongRunningSampleMaxCycles * Math.Max(1, collectorIntervalMinutes), PgLongRunningSampleFloorMinutes));
 
     /// <summary>
-    /// Puts the session items (<see cref="BuildPgLongRunningSessionItems"/>) first on the Long-Running Query card and sets
-    /// the card's delivered headline (#10433). The engine's headline counts every session over threshold
-    /// (<paramref name="overThreshold"/>). When the delivery filter holds an incident back it drops that session's item and
-    /// asks the headline function for the value over the items it kept.
+    /// Puts the session items (<see cref="BuildPgLongRunningSessionItems"/>) first on the Long-Running Query card, sets
+    /// the card's incidents and sets the card's delivered headline (#10433). The card shows the first
+    /// <see cref="AlertContextBuilders.LongRunningQueryDisplayCap"/> of <paramref name="sessions"/> (the SQL Server card's
+    /// cap) and its incidents come from those same sessions (#10448), as the SQL Server card's do
+    /// (<see cref="AlertContextBuilders.BuildLongRunningQueryContext"/>). An incident for a session the card does not show
+    /// would fire a card that names no session: the delivery filter holds back the shown sessions that are inside their
+    /// cooldown, so a fourth session would leave the card with no session block and a headline taken from a held-back one.
+    /// The engine's headline counts every session over threshold (all of <paramref name="sessions"/>). When the delivery
+    /// filter holds an incident back it drops that session's item and asks the headline function for the value over the
+    /// items it kept.
     /// </summary>
     internal static void AddPgLongRunningSessionItems(
         AlertContext context,
-        IReadOnlyList<DarlingPgSessionStatesReader.LongRunningSessionRow> shown,
-        McpDataDetail mode,
-        int overThreshold)
+        IReadOnlyList<DarlingPgSessionStatesReader.LongRunningSessionRow> sessions,
+        McpDataDetail mode)
     {
+        var shown = sessions.Take(AlertContextBuilders.LongRunningQueryDisplayCap).ToList();
+        context.Incidents = shown.Select(BuildPgLongRunningQueryIncident).ToList();
         context.Details.InsertRange(0, BuildPgLongRunningSessionItems(shown, mode));
-        context.CurrentValueForDelivery = AlertContextBuilders.LongRunningQueryDeliveredValue(overThreshold);
+        context.CurrentValueForDelivery = AlertContextBuilders.LongRunningQueryDeliveredValue(sessions.Count);
     }
 
     /// <summary>
@@ -3159,25 +3165,31 @@ public sealed partial class DarlingWorker
     /// <summary>
     /// The PostgreSQL "Blocking Detected" context (#7083): one self-contained detail item per root blocker (the first
     /// ten, like the SQL Server builder, then a "+N more" line), each carrying the database, the worst victim's
-    /// statement, the blocker's statement and the victim's wait, so the detail text names them. <c>Incidents</c> keeps
-    /// every root, which is what the per-fingerprint cooldown and the delivery filter key on.
+    /// statement, the blocker's statement and the victim's wait, so the detail text names them. <c>Incidents</c> holds the
+    /// shown roots only, as the SQL Server card's do (<see cref="AlertContextBuilders.BuildBlockingContext"/>) and as the
+    /// Long-Running Query card's do (<see cref="AddPgLongRunningSessionItems"/>), because the per-fingerprint cooldown
+    /// and the delivery filter key on them (#10448). A root beyond the tenth has no detail item, so an incident for it
+    /// would approve a card on its own while the filter drops the held-back shown roots, leaving a card that names
+    /// nothing but "+N more". The "Blocking chain n of N" headings and the "+N more" line count every root, and the
+    /// alert's headline value is the root count the caller passes to the engine, not <c>Incidents.Count</c>.
     /// </summary>
     internal static AlertContext BuildPgBlockingContext(IReadOnlyList<DarlingPgBlockingReader.PgBlockingChainRow> worstPerRoot)
     {
         const int maxShown = 10;
-        var incidents = worstPerRoot.Select(BuildPgBlockingIncident).ToList();
-        var context = new AlertContext { Incidents = incidents };
-        for (var n = 0; n < incidents.Count && n < maxShown; n++)
+        var total = worstPerRoot.Count;
+        var shown = worstPerRoot.Take(maxShown).Select(BuildPgBlockingIncident).ToList();
+        var context = new AlertContext { Incidents = shown };
+        for (var n = 0; n < shown.Count; n++)
         {
             context.Details.Add(AlertIncidentRenderer.BuildItem(
-                incidents[n],
-                incidents.Count == 1 ? "Blocking chain" : $"Blocking chain {n + 1} of {incidents.Count}",
+                shown[n],
+                total == 1 ? "Blocking chain" : $"Blocking chain {n + 1} of {total}",
                 includeDetailFields: true));
         }
 
-        if (incidents.Count > maxShown)
+        if (total > maxShown)
         {
-            var more = incidents.Count - maxShown;
+            var more = total - maxShown;
             context.Details.Add(new AlertDetailItem
             {
                 Heading = $"+{more} more distinct blocking {(more == 1 ? "chain" : "chains")}",

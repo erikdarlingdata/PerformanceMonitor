@@ -667,6 +667,11 @@ public static partial class TimescaleSupport
     /// (<see cref="DailyRefreshStartOffset"/>), so a retention drop never outruns a refresh. The daily rollup holds everything older.</summary>
     public const string WaitStatsHourlyRetentionInterval = "5 days";
 
+    /// <summary>How long the hourly CPU rollups (<see cref="CpuHourlyRollup.SqlServerView"/>, <see cref="CpuHourlyRollup.PostgresView"/>)
+    /// keep their buckets (#10530): <see cref="CpuHourlyRollup.RetentionInterval"/>, named here so the retention summary line reads it
+    /// beside every other horizon the sweep applies.</summary>
+    public const string CpuHourlyRollupRetentionInterval = CpuHourlyRollup.RetentionInterval;
+
     /// <summary>The oldest run per server per UTC day of collection (#8549): <c>min(run_datetime)</c> of <c>job_history</c> by
     /// <c>time_bucket('1 day', collection_time)</c>. Read by the Job History time range picker's "Data starts" note for every day it
     /// holds, so the note no longer sorts every compressed chunk to find each server's first run. A continuous aggregate (materialized
@@ -1366,6 +1371,13 @@ SELECT
 
             var windowEnd = DateTime.SpecifyKind(utcNow.Date, DateTimeKind.Unspecified);
             if (needFrom is null || needFrom >= windowEnd || (coverageOldest is not null && coverageOldest <= needFrom))
+            {
+                return false;
+            }
+
+            /* #10634: the first slice's refresh creates the materialization's first chunks, at TimescaleDB's default width when the ensure
+               sweep's width step failed for this view. A width that cannot be set skips the backfill this start. */
+            if (!await TryEnsureOffGridWidthBeforeFirstWriteAsync(connection, logger, view, "the startup backfill", cancellationToken))
             {
                 return false;
             }
@@ -2669,6 +2681,8 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
         WaitStatsCadenceBaselineView => "wait_stats",
         WaitStatsDailyView => "wait_stats",
         WaitStatsHourlyView => "wait_stats",
+        CpuHourlyRollup.SqlServerView => "cpu_utilization_stats",
+        CpuHourlyRollup.PostgresView => "pg_cpu_utilization",
         JobHistoryOldestDailyView => "job_history",
         WaitStatsIntervalBaselineView => "wait_stats",
         /* The superseded pair reads the same raw tables; named so the retirement fixture and any coverage probe
@@ -7627,7 +7641,8 @@ WITH NO DATA";
            would quietly do nothing against them, leaving the store permanently on raw scans, so the stale
            fallback is dropped first. Guarded to never touch a real continuous aggregate, and isolated per
            view — this is a transition path, and failing it must not stop the sweep. */
-        foreach (var view in BaselineAggregates.Select(a => a.View).Append(WaitStatsDailyView).Append(WaitStatsHourlyView).Append(JobHistoryOldestDailyView))
+        foreach (var view in BaselineAggregates.Select(a => a.View).Append(WaitStatsDailyView).Append(WaitStatsHourlyView).Append(JobHistoryOldestDailyView)
+            .Append(CpuHourlyRollup.SqlServerView).Append(CpuHourlyRollup.PostgresView))
         {
             try
             {
@@ -7708,11 +7723,7 @@ WITH NO DATA";
                    only; the policy's first run is the seven-day backfill and creates the materialization's first
                    chunks at whatever width the hypertable has at that moment. Catalog-gated, so a settled start
                    calls nothing. See SetOffGridMaterializationChunkIntervalSql. */
-                if (IsOffGridAggregate(view))
-                {
-                    using var width = new NpgsqlCommand(SetOffGridMaterializationChunkIntervalSql(view), connection) { CommandTimeout = SetupTimeoutSeconds };
-                    await width.ExecuteNonQueryAsync(cancellationToken);
-                }
+                await EnsureOffGridMaterializationChunkIntervalAsync(connection, view, cancellationToken);
 
                 /* #4503: a fresh migrate gets the SAME kept-index shape an upgraded store reaches through
                    V152's DO block — the CREATE INDEX statements ride right after this view's own CREATE,
@@ -9681,6 +9692,11 @@ AND   j.hypertable_name = '{relation}'";
             /* #8824: the hourly wait totals are a LEAF too: the open-day read is their only consumer, and the daily rollup above holds
                everything older, so Coverage names the aggregate itself. 5 days, one past the four days its refresh policy re-materializes. */
             (Relation: WaitStatsHourlyView, DropAfter: WaitStatsHourlyRetentionInterval, TimeColumn: "bucket", Coverage: new[] { WaitStatsHourlyView }),
+
+            /* #10530: the hourly CPU rollups are LEAVES: the CPU lookback past raw retention is their only consumer, so Coverage names each
+               aggregate itself. 13 months, so a lookback holds a year and the same weeks of the year before. */
+            (Relation: CpuHourlyRollup.SqlServerView, DropAfter: CpuHourlyRollupRetentionInterval, TimeColumn: "bucket", Coverage: new[] { CpuHourlyRollup.SqlServerView }),
+            (Relation: CpuHourlyRollup.PostgresView, DropAfter: CpuHourlyRollupRetentionInterval, TimeColumn: "bucket", Coverage: new[] { CpuHourlyRollup.PostgresView }),
         })
         /* The seven baseline-tier policies (#1757; nine until #2007). Coverage is the tier ITSELF: see the leaf rule in the
            summary above -- their consumer is the baseline computation, whose capture requirement is the
@@ -10677,9 +10693,9 @@ AND   j.hypertable_name = '{relation}'";
            pass's one Information line. */
         logger?.Log(
             pass == RetentionSweepPass.Startup ? LogLevel.Information : LogLevel.Debug,
-            "TimescaleDB: {Applied}/{Total} retention policies in place, {Armed} armed this pass, {Held} held paused pending backfill, {Unchanged} already in the state coverage asks for, {Indeterminate} left as-is (coverage unreadable), {Converged} moved onto a new horizon (raw {Raw}, hourly history CAGGs {Hourly}, baseline CAGGs {Baseline}, internal interval-dedup tiers {Interval} hourly and {IntervalDaily} daily, collection-health rollup {CollectionHealth}, hourly wait totals {WaitHourly}; the daily history CAGGs carry no policy and are kept indefinitely)",
+            "TimescaleDB: {Applied}/{Total} retention policies in place, {Armed} armed this pass, {Held} held paused pending backfill, {Unchanged} already in the state coverage asks for, {Indeterminate} left as-is (coverage unreadable), {Converged} moved onto a new horizon (raw {Raw}, hourly history CAGGs {Hourly}, baseline CAGGs {Baseline}, internal interval-dedup tiers {Interval} hourly and {IntervalDaily} daily, collection-health rollup {CollectionHealth}, hourly wait totals {WaitHourly}, hourly CPU rollups {CpuHourly}; the daily history CAGGs carry no policy and are kept indefinitely)",
             applied, RetentionPolicies.Count, armed, held, unchanged, indeterminate, converged,
-            RawRetentionInterval, HourlyRetentionInterval, BaselineRetentionInterval, IntervalRetentionInterval, IntervalDailyRetentionInterval, CollectionHealthRetentionInterval, WaitStatsHourlyRetentionInterval);
+            RawRetentionInterval, HourlyRetentionInterval, BaselineRetentionInterval, IntervalRetentionInterval, IntervalDailyRetentionInterval, CollectionHealthRetentionInterval, WaitStatsHourlyRetentionInterval, CpuHourlyRollupRetentionInterval);
 
         /* #3812, in the #3756 discipline: ONE Information line per evaluation, UNCONDITIONAL — written on the
            all-unchanged pass exactly as on the pass that armed something, because a check whose negative outcome
@@ -12536,6 +12552,19 @@ AND   ca.view_name IN ({views})";
            (RollupCoverage.IoDailyFor reads them), the backfill verb orders them after their hourly source, and the hole scan sees them. */
         (QueryStatsIoDailyView, "query_stats", QueryStatsIoHourlyView, "bucket", DailyBucket),
         (ProcedureStatsIoDailyView, "procedure_stats", ProcedureStatsIoHourlyView, "bucket", DailyBucket),
+    };
+
+    /// <summary>
+    /// #10530: the raw-sourced members of <see cref="OffGridAggregates"/> that <c>--backfill-rollups</c> and the hole scan walk, in the
+    /// shape of a <see cref="RollupViews"/> row. Each is created <c>WITH NO DATA</c> with a refresh window of a few days, so an existing
+    /// store's older raw history reaches it only through the backfill. They are kept out of <see cref="RollupViews"/>, which is the
+    /// coverage-probe set: no reader routes on their floors. <see cref="RollupBackfill.Targets"/> appends them to the rollups that list
+    /// derives, and <see cref="MaterializationHoleTargets"/> reads their CREATE from <see cref="OffGridAggregates"/>.
+    /// </summary>
+    public static readonly (string View, string RawTable, string Source, string SourceTimeColumn, TimeSpan BucketWidth)[] OffGridBackfillRollups =
+    {
+        (CpuHourlyRollup.SqlServerView, "cpu_utilization_stats", "cpu_utilization_stats", "collection_time", HourlyBucket),
+        (CpuHourlyRollup.PostgresView, "pg_cpu_utilization", "pg_cpu_utilization", "collection_time", HourlyBucket),
     };
 
     /// <summary>The three raw tables the rollups roll up, in coverage-probe order (deduplicated
@@ -15604,6 +15633,13 @@ WITH NO DATA";
                 }
             }
 
+            /* #10634: the refresh below creates the rebuilt view's first chunks, at TimescaleDB's default width when the ensure sweep's
+               width step failed for it. A width that cannot be set leaves the refresh to a later start (the policy fills the view meanwhile). */
+            if (!await TryEnsureOffGridWidthBeforeFirstWriteAsync(connection, logger, CollectionHealthHourlyView, "the warmup refresh", cancellationToken))
+            {
+                return false;
+            }
+
             var clock = Stopwatch.StartNew();
             using (var refresh = new NpgsqlCommand(
                 RollupBackfill.RefreshSliceSql(CollectionHealthHourlyView, force: false, withOptions: false), connection)
@@ -15659,6 +15695,9 @@ WITH NO DATA";
         (CreateWaitStatsHourlySql, WaitStatsHourlyView, AddWaitStatsHourlyRefreshPolicySql),
         /* #8549: the oldest-run rollup under the Job History note, off the grid for the same reason as the daily wait totals. */
         (CreateJobHistoryOldestDailySql, JobHistoryOldestDailyView, AddJobHistoryOldestDailyRefreshPolicySql),
+        /* #10530: the hourly CPU rollups kept 13 months, off the grid for the same reason as the hourly wait totals. Raw-sourced. */
+        (CpuHourlyRollup.CreateSqlServerSql, CpuHourlyRollup.SqlServerView, CpuHourlyRollup.AddSqlServerRefreshPolicySql),
+        (CpuHourlyRollup.CreatePostgresSql, CpuHourlyRollup.PostgresView, CpuHourlyRollup.AddPostgresRefreshPolicySql),
         /* #10226: the hourly sample-count children of the two io hourlies, read by the hour ledger guard. Hierarchical, so they follow their parents,
            which HourlyAggregates creates first. Each policy names its own minute after its parent's slot (IoHourlySampleCounts), so they move no grid,
            compression or tail minute. The interval hourlies' children are frozen with their parents (FrozenRollupAggregates). */
@@ -15779,8 +15818,9 @@ END $$;";
     }
 
     /// <summary>
-    /// Holds an off-grid aggregate's materialization at #3620's width, one raw chunk
-    /// (<see cref="MaterializationChunkInterval"/>), issuing <c>set_chunk_time_interval</c> ONLY when the catalog
+    /// Holds an off-grid aggregate's materialization at the width <see cref="OffGridMaterializationChunkIntervalSpanFor"/>
+    /// gives it: #3620's one raw chunk (<see cref="MaterializationChunkInterval"/>), or 30 days for the CPU rollups
+    /// (#10585). It issues <c>set_chunk_time_interval</c> ONLY when the catalog
     /// reads another width, so a settled start calls nothing. Run by <see cref="EnsureContinuousAggregatesAsync"/>
     /// between the aggregate's CREATE and its policy (#3893).
     ///
@@ -15804,16 +15844,84 @@ END $$;";
                 "not an off-grid continuous aggregate — it is not in OffGridAggregates; the registry aggregates take their width from #3620's EnsureMaterializationChunkIntervalAsync");
         }
 
+        var width = OffGridMaterializationChunkIntervalSpanFor(view);
+        // The catalog's view_name is the bare name, so a collect.-qualified argument is stripped here
+        // exactly as IsOffGridAggregate strips it. Left qualified, the WHERE matched no row and did nothing.
+        var dot = view.LastIndexOf('.');
+        var bareView = dot >= 0 ? view[(dot + 1)..] : view;
         return $@"SELECT set_chunk_time_interval(
     format('%I.%I', ca.materialization_hypertable_schema, ca.materialization_hypertable_name)::regclass,
-    INTERVAL '{MaterializationChunkInterval}')
+    INTERVAL '{WholeDaysInterval(width)}')
 FROM timescaledb_information.continuous_aggregates AS ca
 JOIN timescaledb_information.dimensions AS d
   ON  d.hypertable_schema = ca.materialization_hypertable_schema
   AND d.hypertable_name = ca.materialization_hypertable_name
   AND d.dimension_type = 'Time'
-WHERE ca.view_schema = 'collect' AND ca.view_name = '{view}'
-AND   EXTRACT(EPOCH FROM d.time_interval)::bigint <> {(long)MaterializationChunkIntervalSpan.TotalSeconds}";
+WHERE ca.view_schema = 'collect' AND ca.view_name = '{bareView}'
+AND   EXTRACT(EPOCH FROM d.time_interval)::bigint <> {(long)width.TotalSeconds}";
+    }
+
+    /// <summary>
+    /// Runs <see cref="SetOffGridMaterializationChunkIntervalSql"/> for <paramref name="view"/> when it is an off-grid aggregate, and
+    /// nothing otherwise. The statement already does nothing when the width is set. The ensure sweep runs it, and so do the two paths that
+    /// can write the aggregate's first chunks without a sweep before them (#10634): the <c>--backfill-rollups</c> verb on a store whose
+    /// aggregate a rung just created (V337's CPU rollups), and the rebuilt-rollup refill when the sweep's width step failed for the view.
+    /// A chunk made at TimescaleDB's default width stays until retention ages it out.
+    /// </summary>
+    public static async Task EnsureOffGridMaterializationChunkIntervalAsync(NpgsqlConnection connection, string view, CancellationToken cancellationToken)
+    {
+        if (!IsOffGridAggregate(view))
+        {
+            return;
+        }
+
+        using var width = new NpgsqlCommand(SetOffGridMaterializationChunkIntervalSql(view), connection) { CommandTimeout = SetupTimeoutSeconds };
+        await width.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// <see cref="EnsureOffGridMaterializationChunkIntervalAsync"/> for a path that writes <paramref name="view"/>'s chunks on a schedule of
+    /// its own (#10634): the startup daily backfill, the collection-health warmup and the materialization-hole repair. Returns true when the
+    /// width is set or the view is not off the grid. When the width cannot be set (a lock timeout on the dimension row, for example) it logs
+    /// a Warning and returns false, and the caller skips its write for this view this time: a write would make chunks at TimescaleDB's
+    /// default width, which stay until retention ages them out. The next pass retries. A cancel of the caller's token goes through.
+    /// </summary>
+    internal static async Task<bool> TryEnsureOffGridWidthBeforeFirstWriteAsync(
+        NpgsqlConnection connection, ILogger? logger, string view, string write, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await EnsureOffGridMaterializationChunkIntervalAsync(connection, view, cancellationToken);
+            return true;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger?.LogWarning(
+                "Could not set the chunk width of {View} before {Write} (#10634): {Write} is skipped for it this time so it makes no chunk at TimescaleDB's default width, and the next pass retries: {Message}",
+                view, write, write, ex.Message);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// The materialization chunk width an off-grid aggregate is held at. One raw chunk
+    /// (<see cref="MaterializationChunkIntervalSpan"/>) for every off-grid aggregate except the two hourly CPU rollups,
+    /// which take <see cref="CpuHourlyRollup.MaterializationChunkDays"/> days.
+    ///
+    /// <para><b>Why the CPU rollups are wider (#10585).</b> The one-day width (#3893) exists so a short horizon is not
+    /// held for ten extra days. The CPU rollups keep 396 days, so at one day each held about 396 uncompressed chunks with three
+    /// indexes apiece, and a 13 month read planned and opened every one of them. At 30 days a 13 month read opens about 14
+    /// chunks. <c>drop_chunks</c> removes a chunk only once its whole range is past the horizon, so a 30 day chunk holds data
+    /// up to 426 days against the 396 day horizon. That over-hold is small next to the horizon, unlike the 8 day
+    /// horizon #3893 was about.</para>
+    /// </summary>
+    public static TimeSpan OffGridMaterializationChunkIntervalSpanFor(string view)
+    {
+        var dot = view.LastIndexOf('.');
+        var bare = dot >= 0 ? view[(dot + 1)..] : view;
+        return bare == CpuHourlyRollup.SqlServerView || bare == CpuHourlyRollup.PostgresView
+            ? TimeSpan.FromDays(CpuHourlyRollup.MaterializationChunkDays)
+            : MaterializationChunkIntervalSpan;
     }
 
     /// <summary>The V23 non-catalog hypertable: the per-run observability log. Bare name — the connection's

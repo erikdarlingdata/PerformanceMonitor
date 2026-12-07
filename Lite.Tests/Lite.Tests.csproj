@@ -119,6 +119,12 @@
     <Compile Include="..\Darling\Darling.Tests\WpfExitSwitchTests.cs" Link="WpfExitSwitchTests.cs" />
     <!-- The UI smoke walk's seed guard (tools/ui-smoke-wpf is not a test shard), compiled here so its tests run with this suite. -->
     <Compile Include="..\tools\ui-smoke-wpf\LiteSeedGuard.cs" Link="LiteSeedGuard.cs" />
+    <!-- #10500: the walk driver's two pure rules (which tab of a strip is next, whether a child is cut off by its parent), compiled here so their tests run with this suite. -->
+    <Compile Include="..\tools\ui-smoke-wpf\walk\StripOrder.cs" Link="StripOrder.cs" />
+    <Compile Include="..\tools\ui-smoke-wpf\walk\CutOffGeometry.cs" Link="CutOffGeometry.cs" />
+    <Compile Include="..\tools\ui-smoke-wpf\walk\LoadingRule.cs" Link="LoadingRule.cs" />
+    <!-- #10507: the rule that reads every row of the scrolling server list, compiled here so its tests run with this suite. -->
+    <Compile Include="..\tools\ui-smoke-wpf\walk\PickerRows.cs" Link="PickerRows.cs" />
     <!-- #10204: the shared status word oracle, one file both suites compile so Lite and Darling answer the same word for the same stored state. -->
     <Compile Include="..\tests\Shared\StatusWordParity.cs" Link="StatusWordParity.cs" />
     <Compile Include="..\tests\Shared\EvidenceTargetsFixture.cs" Link="EvidenceTargetsFixture.cs" />

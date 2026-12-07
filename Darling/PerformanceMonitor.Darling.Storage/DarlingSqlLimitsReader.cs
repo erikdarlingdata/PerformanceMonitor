@@ -1,0 +1,576 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
+using Npgsql;
+using PerformanceMonitor.Analysis.PerfCast;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
+
+namespace PerformanceMonitor.Darling.Storage;
+
+/// <summary>
+/// The store facts the PerfCast SQL Server and edition limits engine reads (#10526). <see cref="Status"/> is <c>ok</c> when the facts
+/// are read, <c>not_collected</c> when the server's engine has no SQL Server limits (a PostgreSQL target, or an engine edition the
+/// reference has no rows for), and <c>unavailable</c> when the store holds no <c>server_properties</c> row for the server yet.
+/// <see cref="Reason"/> says why in a plain sentence for the last two. <see cref="BufferPoolMb"/> is null when no row in the window
+/// carries a buffer pool size. Each <c>CollectedAtUtc</c> is the capture time of the row its facts come from, or null when there is none.
+/// </summary>
+public sealed record SqlLimitsStoreFacts(
+    string Status,
+    string? Reason,
+    SqlServerEditionInfo? Edition,
+    int? EngineEdition,
+    int? CpuCount,
+    double? BufferPoolMb,
+    int? DatabaseCount,
+    IReadOnlyList<WorkerThreadSample> WorkerSamples,
+    IReadOnlyList<DatabaseFileSize> Files,
+    IReadOnlyList<IdentityCapacityLink> IdentityColumns,
+    int? SocketCount,
+    int? CoresPerSocket,
+    DateTime? PropertiesCollectedAtUtc,
+    DateTime? MemoryCollectedAtUtc,
+    DateTime? FilesCollectedAtUtc)
+{
+    /// <summary>
+    /// True when <see cref="DatabaseCount"/> counts only the databases with file rows, because the store holds no recent
+    /// <c>database_states</c> snapshot of the instance's databases: an offline or excluded database is then missing from it.
+    /// </summary>
+    public bool DatabaseCountIsLowerBound { get; init; }
+
+    /// <summary>
+    /// The engine's request from these facts and the CPU slice's figures (#10524): its projected peak cores at the multiplier and its
+    /// per-server queries check. Null unless <see cref="Status"/> is <c>ok</c>.
+    /// </summary>
+    public SqlLimitsRequest? ToRequest(double queriesMultiplier, bool queriesCheckPassed, double? coresNeeded) =>
+        Status == DarlingSqlLimitsReader.StatusOk && Edition is not null
+            ? new SqlLimitsRequest(Edition, CpuCount, queriesMultiplier, queriesCheckPassed, coresNeeded, BufferPoolMb, DatabaseCount,
+                WorkerSamples, Files, IdentityColumns, SocketCount, CoresPerSocket)
+            {
+                DatabaseCountIsLowerBound = DatabaseCountIsLowerBound,
+            }
+            : null;
+}
+
+/// <summary>
+/// The SQL Server and edition limits judged from the store facts (#10526): <see cref="Status"/> is <c>ok</c> with <see cref="Result"/> and
+/// one <see cref="Summaries"/> entry per finding, or the read's own word (<c>not_collected</c> or <c>unavailable</c>) with
+/// <see cref="Reason"/> its sentence, a null result and no summaries.
+/// </summary>
+public sealed record SqlLimitsJudged(string Status, string? Reason, SqlLimitsResult? Result, IReadOnlyList<SqlLimitSummary> Summaries);
+
+/// <summary>
+/// Judges <see cref="DarlingSqlLimitsReader"/>'s facts with the CPU slice's figures, the one step <c>get_headroom_projection</c>'s limits
+/// section and the Viewer's PerfCast limits table both take (#10526, #10529). Pure apart from the CPU re-projection at today's queries
+/// when growth was applied.
+/// </summary>
+public static class SqlLimitsJudge
+{
+    /// <summary>The reason given when the facts are read but name no edition.</summary>
+    public const string NoEditionReason = "The store holds no edition for this server, so no SQL Server limit is stated.";
+
+    /// <summary>
+    /// The cores the CPU slice needs at the multiplier it applied: its projected weekly 95th percentile peak in percent of today's CPU
+    /// count, times that count, over 100. Null when there is no projection or no CPU count today.
+    /// </summary>
+    public static double? CoresNeeded(CpuProjection projection) =>
+        projection.NoProjectionReason is null && projection.TodayCpuCount is { } count && double.IsFinite(projection.ProjectedWeeklyPeak)
+            ? projection.ProjectedWeeklyPeak * count / 100d
+            : null;
+
+    /// <summary>
+    /// The limits the facts give at the CPU slice's applied multiplier. <paramref name="databaseName"/>, when set, narrows the file,
+    /// database size and identity column findings to that database, matched trimmed and then exactly. A limit the multiplier scales is
+    /// judged at today's queries too, so one already crossed today never reads as reached with growth.
+    /// </summary>
+    public static SqlLimitsJudged Judge(SqlLimitsStoreFacts facts, CpuProjectionRequest cpuRequest, CpuProjection projection, string? databaseName)
+    {
+        ArgumentNullException.ThrowIfNull(facts);
+        ArgumentNullException.ThrowIfNull(cpuRequest);
+        ArgumentNullException.ThrowIfNull(projection);
+
+        var check = projection.Multiplier;
+        var passed = check?.Passed == true;
+        var applied = projection.QueriesMultiplierApplied;
+        var request = facts.ToRequest(applied, passed, CoresNeeded(projection));
+        if (request is null)
+        {
+            return new SqlLimitsJudged(facts.Status == DarlingSqlLimitsReader.StatusOk ? DarlingSqlLimitsReader.StatusUnavailable : facts.Status,
+                facts.Reason ?? NoEditionReason, null, Array.Empty<SqlLimitSummary>());
+        }
+
+        // The engine gives a finding for every file, so the MCP section's findings_total counts each file evaluated and its findings_note
+        // is the one count of the files it leaves out, and the Viewer's table lists every file.
+        request = request with { ListEveryFile = true };
+
+        // database_name narrows the file, database size and identity column findings. Worker threads, cores, sockets, memory and the
+        // databases per instance are the server's and stay, and the database count stays the whole instance's. The name is matched
+        // trimmed, as the storage section and the reply's database field read it, and then exactly: on an MCP call
+        // McpDatabaseNameFilter has already resolved the caller's spelling to the stored one.
+        var narrowed = !string.IsNullOrWhiteSpace(databaseName);
+        var extra = new List<SqlLimitAssumption>();
+        if (narrowed)
+        {
+            databaseName = databaseName!.Trim();
+            var files = request.Files.Where(f => string.Equals(f.DatabaseName, databaseName, StringComparison.Ordinal)).ToList();
+            var identity = request.IdentityColumns.Where(c => string.Equals(c.DatabaseName, databaseName, StringComparison.Ordinal)).ToList();
+            if (files.Count == 0 && request.Files.Count > 0)
+            {
+                extra.Add(new("database_not_in_files",
+                    $"The newest database file snapshot holds no file of {databaseName}, so no file or database size is checked for it."));
+            }
+
+            request = request with { Files = files, IdentityColumns = identity };
+        }
+
+        var result = SqlLimitsEngine.Evaluate(request);
+        if (extra.Count > 0)
+        {
+            // The engine's files_not_collected says no snapshot was collected at all, which is not so when only the database is missing.
+            result = result with { Assumptions = result.Assumptions.Where(a => a.Key != "files_not_collected").Concat(extra).ToList() };
+        }
+
+        // A limit the multiplier scales is judged at today's queries too, so one already crossed today never reads as reached with growth.
+        SqlLimitsResult? today = null;
+        if (applied > 1d)
+        {
+            var todayProjection = CpuHeadroomEngine.Project(cpuRequest with { QueriesMultiplier = 1d });
+            today = SqlLimitsEngine.Evaluate(request with { QueriesMultiplier = 1d, CoresNeeded = CoresNeeded(todayProjection) });
+        }
+
+        var growthHolds = passed && check!.P95FitHolds;
+        var highest = passed ? check!.HighestMultiplier : 1d;
+        return new SqlLimitsJudged(DarlingSqlLimitsReader.StatusOk, null, result, SqlLimitsSummaries.Map(result, applied, highest, growthHolds, today));
+    }
+
+    /// <summary>
+    /// The summaries grouped by kind, in the order each kind first appears, and within each kind crossed first, then the measured ones
+    /// nearest their limit (used over the limit, highest first), then a file whose use is not known, ties in the engine's order. The order
+    /// <c>get_headroom_projection</c>'s limits section lists and caps by, and the Viewer's PerfCast limits table lists in, uncapped.
+    /// </summary>
+    public static IReadOnlyList<(SqlLimitKind Kind, IReadOnlyList<SqlLimitSummary> Ordered)> Ordered(IEnumerable<SqlLimitSummary> summaries)
+    {
+        ArgumentNullException.ThrowIfNull(summaries);
+        return summaries
+            .GroupBy(s => s.Finding.Kind)
+            .Select(group => (group.Key, (IReadOnlyList<SqlLimitSummary>)group
+                .Select((s, i) => (s, i))
+                .OrderByDescending(x => x.s.Finding.Crossed)
+                .ThenBy(x => x.s.Finding.UseUnknown)
+                .ThenByDescending(x => x.s.Finding.Limit.Value > 0 ? x.s.Finding.Used / x.s.Finding.Limit.Value : 0d)
+                .ThenBy(x => x.i)
+                .Select(x => x.s)
+                .ToList()))
+            .ToList();
+    }
+}
+
+/// <summary>
+/// Reads the PerfCast SQL Server and edition limits' facts from the store (#10526): the newest <c>server_properties</c> row (edition,
+/// engine edition, product version, service objective, sockets and cores per socket, and the CPU count as
+/// <see cref="ServerHardwareScope.OwnCpuCount"/> gives it, which is the vcore_count on an Azure SQL Database and none for a DTU-model
+/// objective or an elastic pool), worker thread samples from <c>cpu_scheduler_stats</c>, the newest buffer pool size from
+/// <c>memory_stats</c>, each file of each database's latest <c>database_size_stats</c> collection, the database count from those files
+/// and the newest <c>database_states</c> snapshot, and the identity
+/// columns of the newest scans as <see cref="DarlingIdentityCapacityReader"/> reads them for <c>get_identity_capacity</c>.
+/// Every window ends at the <c>asOf</c> the caller passes.
+/// </summary>
+public static class DarlingSqlLimitsReader
+{
+    /// <summary>The facts are read.</summary>
+    public const string StatusOk = "ok";
+
+    /// <summary>The server's engine has no SQL Server limits, and never will.</summary>
+    public const string StatusNotCollected = "not_collected";
+
+    /// <summary>The store holds no server properties row with an engine edition for the server yet.</summary>
+    public const string StatusUnavailable = "unavailable";
+
+    /// <summary>The page the <c>SERVERPROPERTY('EngineEdition')</c> values are read from.</summary>
+    public const string EngineEditionSourceUrl = "https://learn.microsoft.com/en-us/sql/t-sql/functions/serverproperty-transact-sql";
+
+    /// <summary>The date the engine edition values were checked against <see cref="EngineEditionSourceUrl"/>.</summary>
+    public static readonly DateOnly EngineEditionCheckedOn = new(2026, 12, 6);
+
+    /// <summary>The identity window, the default <c>get_identity_capacity</c> reads (seven days).</summary>
+    public const int IdentityHoursBack = 168;
+
+    /// <summary>How far back the newest <c>database_size_stats</c> snapshot is looked for.</summary>
+    public const int FileSizeDaysBack = SqlLimitsEngine.FileSizeDaysBack;
+
+    /// <summary>$1 server_id.</summary>
+    public const string EngineKindSql = @"
+SELECT engine_kind
+FROM servers
+WHERE server_id = $1";
+
+    /// <summary>$1 server_id, $2 as_of.</summary>
+    public const string PropertiesSql = @"
+SELECT edition, product_version, engine_edition, cpu_count, vcore_count, service_objective, socket_count, cores_per_socket, collection_time
+FROM server_properties
+WHERE server_id = $1
+AND   collection_time <= $2
+ORDER BY collection_time DESC
+LIMIT 1";
+
+    /// <summary>
+    /// $1 server_id, $2 window start (exclusive), $3 as_of (inclusive). A row with no max_workers_count above zero has nothing to compare
+    /// with and is left out. A NULL total_work_queue_count stays null: the queue was not collected for that row, which is not the same
+    /// as no task waiting, and it never makes a crossing.
+    /// </summary>
+    public const string WorkersSql = @"
+SELECT collection_time, total_current_workers_count, max_workers_count, total_work_queue_count
+FROM cpu_scheduler_stats
+WHERE server_id = $1
+AND   collection_time > $2
+AND   collection_time <= $3
+AND   total_current_workers_count IS NOT NULL
+AND   max_workers_count > 0
+ORDER BY collection_time";
+
+    /// <summary>$1 server_id, $2 window start (exclusive), $3 as_of (inclusive). The column is nullable, and a NULL row is skipped.</summary>
+    public const string MemorySql = @"
+SELECT buffer_pool_mb, collection_time
+FROM memory_stats
+WHERE server_id = $1
+AND   collection_time > $2
+AND   collection_time <= $3
+AND   buffer_pool_mb IS NOT NULL
+ORDER BY collection_time DESC
+LIMIT 1";
+
+    /// <summary>
+    /// $1 server_id, $2 window start (exclusive), $3 as_of (inclusive), $4 <see cref="StorageHeadroomProjection.RecentSampleDays"/>.
+    /// Each database's files come from that database's own latest
+    /// collection in the window, because an Azure SQL Database size run commits each database on its own under one shared stamp, so
+    /// during a run some databases hold the new stamp and the rest the one before. A database whose latest collection is more than
+    /// <see cref="StorageHeadroomProjection.RecentSampleDays"/> days older than the newest collection of any database (a dropped
+    /// database, or one no longer collected) is left out, the recent-sample rule the storage projection applies. Volume-only rows carry
+    /// no file and are left out. The growth columns say whether a file can autogrow: auto_growth_mb is the increment in MB when
+    /// is_percent_growth is false, and growth_pct the percent when it is true. A NULL growth column is not read as growth disabled.
+    /// </summary>
+    public const string FilesSql = @"
+WITH latest AS (
+    SELECT database_name, MAX(collection_time) AS collection_time
+    FROM database_size_stats
+    WHERE server_id = $1
+    AND   collection_time > $2
+    AND   collection_time <= $3
+    AND   database_name IS NOT NULL
+    AND   file_name IS NOT NULL
+    GROUP BY database_name
+),
+fresh AS (
+    SELECT l.database_name, l.collection_time
+    FROM latest AS l
+    WHERE l.collection_time >= (SELECT MAX(n.collection_time) FROM latest AS n) - make_interval(days => $4)
+)
+SELECT d.database_name, d.file_name, d.file_type_desc, d.total_size_mb, d.max_size_mb, d.collection_time,
+       d.used_size_mb, d.auto_growth_mb, d.is_percent_growth, d.growth_pct
+FROM database_size_stats AS d
+JOIN fresh AS s ON s.database_name = d.database_name AND s.collection_time = d.collection_time
+WHERE d.server_id = $1
+AND   d.collection_time > $2
+AND   d.collection_time <= $3
+AND   d.file_name IS NOT NULL
+AND   d.total_size_mb IS NOT NULL
+ORDER BY d.database_name, d.file_name";
+
+    /// <summary>
+    /// Where an engine edition runs, from Microsoft's <c>SERVERPROPERTY('EngineEdition')</c> values (<see cref="EngineEditionSourceUrl"/>,
+    /// checked <see cref="EngineEditionCheckedOn"/>): 2 Standard (Standard, Standard Developer, Web and Business Intelligence), 3 Enterprise
+    /// (Enterprise, Enterprise Developer, Developer and Evaluation) and 4 Express are SQL Server, 5 is SQL Database and 8 is Azure SQL
+    /// Managed Instance. 1 (Personal or Desktop Engine, not in SQL Server 2005 and later), 6 (Azure Synapse Analytics), 9 (Azure SQL Edge),
+    /// 11 (Azure Synapse serverless SQL pool, or Microsoft Fabric) and 12 (Fabric SQL database) are platforms the limits do not cover, so
+    /// they map to null.
+    /// </summary>
+    public static PerfCastPlatform? PlatformOf(int engineEdition) => engineEdition switch
+    {
+        2 or 3 or 4 => PerfCastPlatform.SqlServer,
+        5 => PerfCastPlatform.AzureSqlDatabase,
+        8 => PerfCastPlatform.AzureSqlManagedInstance,
+        _ => null,
+    };
+
+    /// <summary>The major version from <c>SERVERPROPERTY('ProductVersion')</c> text ("16.0.4135.4" is 16), or null.</summary>
+    public static int? MajorVersionOf(string? productVersion)
+    {
+        if (string.IsNullOrWhiteSpace(productVersion))
+            return null;
+        var dot = productVersion.IndexOf('.');
+        var head = dot < 0 ? productVersion : productVersion[..dot];
+        return int.TryParse(head.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var major) ? major : null;
+    }
+
+    /// <summary>
+    /// The edition or tier the reference is matched on. SQL Server: the stored edition text as it is. Azure SQL Database: the tier inside
+    /// the collector's "Azure SQL Database (tier)" text (the service objective then picks the hardware row). Azure SQL Managed Instance:
+    /// null, because the store records no tier for it (its edition text is "SQL Azure").
+    /// </summary>
+    public static string? EditionTextFor(PerfCastPlatform platform, string? edition)
+    {
+        switch (platform)
+        {
+            case PerfCastPlatform.SqlServer:
+                return string.IsNullOrWhiteSpace(edition) ? null : edition.Trim();
+            case PerfCastPlatform.AzureSqlDatabase:
+                if (string.IsNullOrWhiteSpace(edition))
+                    return null;
+                var open = edition.IndexOf('(');
+                var close = edition.LastIndexOf(')');
+                if (open < 0 || close <= open)
+                    return null;
+                var tier = edition[(open + 1)..close].Trim();
+                return tier.Length == 0 ? null : tier;
+            default:
+                return null;
+        }
+    }
+
+    /// <summary>
+    /// The sentence a PostgreSQL target answers with: the engine it runs and that it collects none of the SQL Server signals these limits
+    /// read, a permanent engine gap and not a collection outage.
+    /// </summary>
+    public static string PostgresReason(string serverName, string? engineKind) =>
+        $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}. The SQL Server and edition limits read SQL Server signals " +
+        "(server properties, worker threads, database file sizes, identity columns) that this engine does not collect, so PerfCast states " +
+        "no SQL Server limit for this server and never will. This is a permanent engine capability gap, not a collection outage.";
+
+    /// <summary>The sentence for an engine edition with no platform in the reference.</summary>
+    public static string EngineEditionReason(string serverName, int engineEdition) =>
+        $"{serverName} reports EngineEdition {engineEdition.ToString(CultureInfo.InvariantCulture)}, which the PerfCast limits do " +
+        "not cover (they cover SQL Server, Azure SQL Database and Azure SQL Managed Instance), so no SQL Server limit is stated for it.";
+
+    /// <summary>
+    /// <paramref name="asOf"/> as the store's timestamp columns hold it: UTC with an unspecified kind. A local time converts to UTC first,
+    /// and a UTC or unspecified time is taken as UTC.
+    /// </summary>
+    public static DateTime StoreInstant(DateTime asOf) =>
+        DateTime.SpecifyKind(asOf.Kind == DateTimeKind.Local ? asOf.ToUniversalTime() : asOf, DateTimeKind.Unspecified);
+
+    /// <summary>
+    /// The facts for one server, with every window ending at <paramref name="asOf"/>: worker threads and memory over the
+    /// <paramref name="hoursBack"/> hours before it, the newest file size snapshot in the <see cref="FileSizeDaysBack"/> days before it,
+    /// and the identity columns over the <see cref="IdentityHoursBack"/> hours before it. <paramref name="logger"/> gets the WARNING when
+    /// a database_states lookup fails open: the inventory behind the databases per instance count (which falls back to a lower bound), and
+    /// the identity read's current and not-online database lookups.
+    /// </summary>
+    public static async Task<SqlLimitsStoreFacts> ReadAsync(
+        NpgsqlDataSource postgres, int serverId, string serverName, DateTime asOf, int hoursBack,
+        int commandTimeoutSeconds = StorageCommandDeadlines.McpReadSeconds,
+        ILogger? logger = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        var end = StoreInstant(asOf);
+        var start = end.AddHours(-hoursBack);
+
+        string? engineKind;
+        await using (var command = postgres.CreateCommand(EngineKindSql))
+        {
+            command.CommandTimeout = commandTimeoutSeconds;
+            command.Parameters.AddWithValue(serverId);
+            var value = await command.ExecuteScalarAsync(cancellationToken);
+            engineKind = value is null or DBNull ? null : (string)value;
+        }
+
+        if (MonitoredEngineKind.IsPostgres(engineKind))
+            return Empty(StatusNotCollected, PostgresReason(serverName, engineKind), null);
+
+        string? edition = null, productVersion = null, serviceObjective = null;
+        int? engineEdition = null, cpuCount = null, vcoreCount = null, socketCount = null, coresPerSocket = null;
+        DateTime? propertiesAt = null;
+        var hasProperties = false;
+        await using (var command = postgres.CreateCommand(PropertiesSql))
+        {
+            command.CommandTimeout = commandTimeoutSeconds;
+            command.Parameters.AddWithValue(serverId);
+            command.Parameters.AddWithValue(end);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            if (await reader.ReadAsync(cancellationToken))
+            {
+                hasProperties = true;
+                edition = reader.IsDBNull(0) ? null : reader.GetString(0);
+                productVersion = reader.IsDBNull(1) ? null : reader.GetString(1);
+                engineEdition = reader.IsDBNull(2) ? null : Convert.ToInt32(reader.GetValue(2), CultureInfo.InvariantCulture);
+                cpuCount = reader.IsDBNull(3) ? null : Convert.ToInt32(reader.GetValue(3), CultureInfo.InvariantCulture);
+                vcoreCount = reader.IsDBNull(4) ? null : Convert.ToInt32(reader.GetValue(4), CultureInfo.InvariantCulture);
+                serviceObjective = reader.IsDBNull(5) ? null : reader.GetString(5);
+                socketCount = reader.IsDBNull(6) ? null : Convert.ToInt32(reader.GetValue(6), CultureInfo.InvariantCulture);
+                coresPerSocket = reader.IsDBNull(7) ? null : Convert.ToInt32(reader.GetValue(7), CultureInfo.InvariantCulture);
+                propertiesAt = DateTime.SpecifyKind(reader.GetDateTime(8), DateTimeKind.Utc);
+            }
+        }
+
+        if (!hasProperties || engineEdition is null)
+        {
+            return Empty(StatusUnavailable,
+                $"The store has no server properties row with an engine edition for {serverName} at or before {end.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)} UTC, " +
+                "so its edition and platform are not known yet. The server properties collector records them.", engineEdition);
+        }
+
+        if (PlatformOf(engineEdition.Value) is not { } platform)
+            return Empty(StatusNotCollected, EngineEditionReason(serverName, engineEdition.Value), engineEdition);
+
+        // DatabaseName stays null: server_properties does not record which database its row was read in, so on Azure SQL Database
+        // the engine checks no database's size against the service objective's tier and says so.
+        var info = new SqlServerEditionInfo(
+            platform,
+            platform == PerfCastPlatform.SqlServer ? MajorVersionOf(productVersion) : null,
+            EditionTextFor(platform, edition),
+            engineEdition,
+            platform == PerfCastPlatform.AzureSqlDatabase ? serviceObjective : null,
+            DatabaseName: null);
+
+        var workers = new List<WorkerThreadSample>();
+        await using (var command = postgres.CreateCommand(WorkersSql))
+        {
+            command.CommandTimeout = commandTimeoutSeconds;
+            command.Parameters.AddWithValue(serverId);
+            command.Parameters.AddWithValue(start);
+            command.Parameters.AddWithValue(end);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                workers.Add(new WorkerThreadSample(
+                    DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc),
+                    Convert.ToInt32(reader.GetValue(1), CultureInfo.InvariantCulture),
+                    Convert.ToInt32(reader.GetValue(2), CultureInfo.InvariantCulture),
+                    reader.IsDBNull(3) ? null : Convert.ToInt32(reader.GetValue(3), CultureInfo.InvariantCulture)));
+            }
+        }
+
+        double? bufferPoolMb = null;
+        DateTime? memoryAt = null;
+        await using (var command = postgres.CreateCommand(MemorySql))
+        {
+            command.CommandTimeout = commandTimeoutSeconds;
+            command.Parameters.AddWithValue(serverId);
+            command.Parameters.AddWithValue(start);
+            command.Parameters.AddWithValue(end);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            if (await reader.ReadAsync(cancellationToken))
+            {
+                bufferPoolMb = Convert.ToDouble(reader.GetValue(0), CultureInfo.InvariantCulture);
+                memoryAt = DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc);
+            }
+        }
+
+        var files = new List<DatabaseFileSize>();
+        DateTime? filesAt = null;
+        await using (var command = postgres.CreateCommand(FilesSql))
+        {
+            command.CommandTimeout = commandTimeoutSeconds;
+            command.Parameters.AddWithValue(serverId);
+            command.Parameters.AddWithValue(end.AddDays(-FileSizeDaysBack));
+            command.Parameters.AddWithValue(end);
+            command.Parameters.AddWithValue(StorageHeadroomProjection.RecentSampleDays);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                var type = reader.IsDBNull(2) ? null : reader.GetString(2);
+                double? growthMb = reader.IsDBNull(7) ? null : Convert.ToDouble(reader.GetValue(7), CultureInfo.InvariantCulture);
+                bool? isPercent = reader.IsDBNull(8) ? null : reader.GetBoolean(8);
+                int? growthPct = reader.IsDBNull(9) ? null : Convert.ToInt32(reader.GetValue(9), CultureInfo.InvariantCulture);
+                files.Add(new DatabaseFileSize(
+                    reader.GetString(0),
+                    reader.GetString(1),
+                    string.Equals(type, "LOG", StringComparison.OrdinalIgnoreCase),
+                    Convert.ToDouble(reader.GetValue(3), CultureInfo.InvariantCulture),
+                    reader.IsDBNull(4) ? null : Convert.ToDouble(reader.GetValue(4), CultureInfo.InvariantCulture),
+                    reader.IsDBNull(6) ? null : Convert.ToDouble(reader.GetValue(6), CultureInfo.InvariantCulture),
+                    GrowthDisabled(growthMb, isPercent, growthPct),
+                    string.Equals(type, "FILESTREAM", StringComparison.OrdinalIgnoreCase)));
+                // Databases can hold different stamps, so the files' time is the newest of them.
+                var at = DateTime.SpecifyKind(reader.GetDateTime(5), DateTimeKind.Utc);
+                if (filesAt is null || at > filesAt)
+                {
+                    filesAt = at;
+                }
+            }
+        }
+
+        // The file rows hold only the databases the size collector read: ONLINE ones outside the exclusion list. The newest
+        // database_states snapshot (unfiltered sys.databases, every state) is the instance's whole inventory, so with one the count is
+        // complete. Without one the count from the file rows is a lower bound, and the engine gives no databases per instance verdict.
+        var names = new HashSet<string>(files.Select(f => f.DatabaseName), StringComparer.Ordinal);
+        var inventory = platform == PerfCastPlatform.AzureSqlDatabase
+            ? null
+            : await CurrentDatabaseScope.ReadSnapshotAsync(postgres, serverId, asOfUtc: end, logger: logger, cancellationToken: cancellationToken);
+        if (inventory is not null)
+        {
+            names.UnionWith(inventory.Databases);
+        }
+
+        int? databaseCount = names.Count == 0 ? null : names.Count;
+
+        var identity = await DarlingIdentityCapacityReader.ReadNewestScansAsync(
+            postgres, serverId, DatabaseFilter.All, end.AddHours(-IdentityHoursBack), end, commandTimeoutSeconds,
+            logger: logger, cancellationToken: cancellationToken);
+
+        return new SqlLimitsStoreFacts(
+            StatusOk,
+            null,
+            info,
+            engineEdition,
+            ServerHardwareScope.OwnCpuCount(engineEdition, cpuCount, vcoreCount),
+            bufferPoolMb,
+            databaseCount,
+            workers,
+            files,
+            LinkIdentity(identity),
+            platform == PerfCastPlatform.SqlServer ? socketCount : null,
+            platform == PerfCastPlatform.SqlServer ? coresPerSocket : null,
+            propertiesAt,
+            memoryAt,
+            filesAt)
+        {
+            DatabaseCountIsLowerBound = inventory is null,
+        };
+    }
+
+    /// <summary>
+    /// The identity columns as <c>get_identity_capacity</c> reads them, excluded columns left out: percent used and at limit as the read
+    /// gives them, the capture time, and the projected exhaustion as the capture time plus the read's own days left.
+    /// </summary>
+    public static IReadOnlyList<IdentityCapacityLink> LinkIdentity(IdentityCapacityRead read)
+    {
+        var links = new List<IdentityCapacityLink>();
+        foreach (var column in read.Columns)
+        {
+            if (column.IsExcluded || column.PercentUsed is not double percent)
+                continue;
+            var capturedAt = DateTime.SpecifyKind(column.CapturedAt, DateTimeKind.Utc);
+            DateTime? exhaustion = column.Exhaustion is { } e && e.DaysLeft >= 0 && e.DaysLeft < (DateTime.MaxValue - capturedAt).TotalDays
+                ? capturedAt.AddDays(e.DaysLeft)
+                : null;
+            links.Add(new IdentityCapacityLink(
+                column.DatabaseName, column.SchemaName ?? "", column.TableName ?? "", column.ColumnName ?? "", percent, column.AtLimit,
+                capturedAt, exhaustion));
+        }
+        return links;
+    }
+
+    /// <summary>
+    /// True when a file's growth increment is 0 (FILEGROWTH = 0): growth_pct 0 for a percent growth file, auto_growth_mb 0 otherwise. A
+    /// NULL increment is not known, so it is never read as growth disabled.
+    /// </summary>
+    public static bool GrowthDisabled(double? autoGrowthMb, bool? isPercentGrowth, int? growthPct) =>
+        isPercentGrowth == true ? growthPct == 0 : autoGrowthMb == 0d;
+
+    private static SqlLimitsStoreFacts Empty(string status, string reason, int? engineEdition) =>
+        new(status, reason, null, engineEdition, null, null, null,
+            Array.Empty<WorkerThreadSample>(), Array.Empty<DatabaseFileSize>(), Array.Empty<IdentityCapacityLink>(), null, null, null, null, null);
+}

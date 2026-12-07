@@ -118,7 +118,7 @@ public sealed partial class ViewerDataService
         "self_store_growth_enabled, self_store_growth_floor_gb, self_store_growth_object_floor_gb, " +
         /* #8890 (V328): the Severe Error switch, APPENDED for the same reason and under the same connect-time store gate. */
         "severe_error_enabled, " +
-        /* #10153 (V336): the Wait Pile-up switch, bars and window, APPENDED for the same reason and under the same connect-time store gate. */
+        /* #10153 (V341): the Wait Pile-up switch, bars and window, APPENDED for the same reason and under the same connect-time store gate. */
         "wait_pileup_enabled, wait_pileup_warning_requests, wait_pileup_critical_requests, wait_pileup_window_minutes";
 
 
@@ -415,12 +415,12 @@ ON CONFLICT (id) DO UPDATE SET
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = Math.Max(0, r.SelfStoreGrowthFloorGb) });                                                       // $106 (#9000, V276)
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = Math.Max(0, r.SelfStoreGrowthObjectFloorGb) });                                                 // $107 (#9000, V276)
         command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = r.SevereErrorEnabled });                                                                       // $108 (#8890, V328)
-        /* #10153 (V336): the Wait Pile-up switch, bars and window, through the engine's own clamps so the store never holds a value the engine would rewrite. */
+        /* #10153 (V341): the Wait Pile-up switch, bars and window, through the engine's own clamps so the store never holds a value the engine would rewrite. */
         var (wpWarning, wpCritical) = WaitPileupEvaluator.ClampBars(r.WaitPileupWarningRequests, r.WaitPileupCriticalRequests);
-        command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = r.WaitPileupEnabled });                                                                        // $109 (#10153, V336)
-        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = wpWarning });                                                                                   // $110 (#10153, V336)
-        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = wpCritical });                                                                                  // $111 (#10153, V336)
-        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = WaitPileupEvaluator.ClampWindow(r.WaitPileupWindowMinutes) });                                  // $112 (#10153, V336)
+        command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = r.WaitPileupEnabled });                                                                        // $109 (#10153, V341)
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = wpWarning });                                                                                   // $110 (#10153, V341)
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = wpCritical });                                                                                  // $111 (#10153, V341)
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = WaitPileupEvaluator.ClampWindow(r.WaitPileupWindowMinutes) });                                  // $112 (#10153, V341)
     }
 
     private static AlertSettingsRow ReadAlertSettingsRow(NpgsqlDataReader reader) => new()
@@ -563,7 +563,7 @@ ON CONFLICT (id) DO UPDATE SET
         SelfStoreGrowthObjectFloorGb = reader.GetInt32(106),
         /* #8890 (V328): the Severe Error switch appended at ordinal 107. */
         SevereErrorEnabled = reader.GetBoolean(107),
-        /* #10153 (V336): the Wait Pile-up switch, bars and window appended at ordinals 108-111. */
+        /* #10153 (V341): the Wait Pile-up switch, bars and window appended at ordinals 108-111. */
         WaitPileupEnabled = reader.GetBoolean(108),
         WaitPileupWarningRequests = reader.GetInt32(109),
         WaitPileupCriticalRequests = reader.GetInt32(110),
@@ -638,7 +638,7 @@ public sealed class AlertSettingsRow
     public int SelfStoreGrowthObjectFloorGb { get; set; } = 2;
     /// <summary>#8890 (V328): the Severe Error alert switch. Off by default.</summary>
     public bool SevereErrorEnabled { get; set; }
-    /// <summary>#10153 (V336): the Wait Pile-up alert switch (off by default), its two bars and its window. The defaults mirror the V336 DDL defaults.</summary>
+    /// <summary>#10153 (V341): the Wait Pile-up alert switch (off by default), its two bars and its window. The defaults mirror the V341 DDL defaults.</summary>
     public bool WaitPileupEnabled { get; set; }
     public int WaitPileupWarningRequests { get; set; } = WaitPileupEvaluator.DefaultWarningRequests;
     public int WaitPileupCriticalRequests { get; set; } = WaitPileupEvaluator.DefaultCriticalRequests;

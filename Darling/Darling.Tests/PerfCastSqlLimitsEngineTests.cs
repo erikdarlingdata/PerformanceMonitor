@@ -1,0 +1,1417 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using PerformanceMonitor.Analysis.PerfCast;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>Behaviour of PerfCast's SQL Server limits and edition and platform limits on seeded rows (#10526).</summary>
+public sealed class PerfCastSqlLimitsEngineTests
+{
+    private static readonly DateTime T0 = new(2026, 11, 30, 0, 0, 0, DateTimeKind.Utc);
+
+    private static SqlLimitsRequest Request(
+        SqlServerEditionInfo edition,
+        int? cpuCount = null,
+        double multiplier = 1,
+        bool checkPassed = true,
+        double? coresNeeded = null,
+        double? memoryMb = null,
+        int? databases = null,
+        IReadOnlyList<WorkerThreadSample>? workers = null,
+        IReadOnlyList<DatabaseFileSize>? files = null,
+        IReadOnlyList<IdentityCapacityLink>? identity = null,
+        int? sockets = null,
+        int? coresPerSocket = null) =>
+        new(edition, cpuCount, multiplier, checkPassed, coresNeeded, memoryMb, databases,
+            workers ?? [], files ?? [], identity ?? [], sockets, coresPerSocket);
+
+    private const double Gb = 1024d;
+    private const double Tb = 1024d * 1024d;
+
+    private static SqlServerEditionInfo Box(int major, string edition) => new(PerfCastPlatform.SqlServer, major, edition);
+
+    private static SqlServerEditionInfo AzureDb(string tier, string? objective, string? database = null) =>
+        new(PerfCastPlatform.AzureSqlDatabase, null, tier, 5, objective, database);
+
+    [Fact]
+    public void EditionWhoseCoreCapIsUnderTheProjectedNeedIsStatedPlainly()
+    {
+        var result = SqlLimitsEngine.Evaluate(Request(
+            Box(16, "Standard Edition (64-bit)"), cpuCount: 16, multiplier: 1.6, coresNeeded: 29.2, sockets: 2, coresPerSocket: 8));
+
+        var cores = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.EditionCores);
+        Assert.True(cores.Crossed);
+        Assert.Equal(30, cores.Used);
+        Assert.Equal(24, cores.Limit.Value);
+        Assert.Equal("At 1.6x queries, CPU needs 30 cores, and this edition can use 24.", cores.Sentence);
+    }
+
+    [Fact]
+    public void TheSameNeedFitsSqlServer2025StandardsHigherCoreCap()
+    {
+        var result = SqlLimitsEngine.Evaluate(Request(
+            Box(17, "Standard Edition (64-bit)"), cpuCount: 16, multiplier: 1.6, coresNeeded: 29.2));
+
+        var cores = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.EditionCores);
+        Assert.False(cores.Crossed);
+        Assert.Equal(32, cores.Limit.Value);
+        Assert.Equal("At 1.6x queries, CPU needs 30 cores, within the 32 this edition can use.", cores.Sentence);
+    }
+
+    [Fact]
+    public void AServerWithMoreCoresThanItsEditionCanUseIsAlreadyCrossed()
+    {
+        var result = SqlLimitsEngine.Evaluate(Request(Box(15, "Standard Edition (64-bit)"), cpuCount: 32, sockets: 2, coresPerSocket: 16));
+
+        var today = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.EditionCores);
+        Assert.True(today.Crossed);
+        Assert.Equal(32, today.Used);
+        Assert.Equal("This server has 32 cores, and this edition can use 24.", today.Sentence);
+        Assert.DoesNotContain(result.Assumptions, a => a.Key == "edition_cores_today_host_type_unknown");
+    }
+
+    [Fact]
+    public void EnterpriseAndDeveloperHaveNoEditionCoreLimit()
+    {
+        foreach (var edition in new[] { "Enterprise Edition: Core-based Licensing (64-bit)", "Developer Edition (64-bit)" })
+        {
+            var result = SqlLimitsEngine.Evaluate(Request(Box(16, edition), cpuCount: 64, multiplier: 2, coresNeeded: 120));
+
+            Assert.DoesNotContain(result.Findings, f => f.Kind == SqlLimitKind.EditionCores);
+            Assert.Contains(result.Assumptions, a => a.Key == "edition_cores_os_maximum");
+            Assert.Equal("Enterprise", result.EditionRow!.Edition);
+        }
+    }
+
+    [Fact]
+    public void AReferenceRowIsReadBackWithItsSourceAndCheckedDate()
+    {
+        var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), multiplier: 1.6, coresNeeded: 29.2));
+
+        var row = result.EditionRow!;
+        var cores = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.EditionCores);
+        Assert.Equal(row.SourceUrl, cores.SourceUrl);
+        Assert.Equal(row.CheckedOn, cores.CheckedOn);
+        Assert.StartsWith("https://learn.microsoft.com/", cores.SourceUrl);
+        Assert.Equal(new DateOnly(2026, 12, 6), cores.CheckedOn);
+
+        Assert.All(PlatformLimitReference.Rows, r =>
+        {
+            Assert.StartsWith("https://learn.microsoft.com/", r.SourceUrl);
+            Assert.NotEqual(default(DateOnly), r.CheckedOn);
+        });
+        Assert.All(PlatformLimitReference.EngineCaps, c =>
+        {
+            Assert.StartsWith("https://learn.microsoft.com/", c.SourceUrl);
+            Assert.NotEqual(default(DateOnly), c.CheckedOn);
+        });
+    }
+
+    [Fact]
+    public void AnEditionTheTableDoesNotHoldGetsNoGuessedLimit()
+    {
+        var result = SqlLimitsEngine.Evaluate(Request(Box(12, "Standard Edition (64-bit)"), cpuCount: 64, coresNeeded: 80));
+
+        Assert.Null(result.EditionRow);
+        Assert.DoesNotContain(result.Findings, f => f.Kind == SqlLimitKind.EditionCores);
+        Assert.Contains(result.Assumptions, a => a.Key == "edition_not_in_reference");
+    }
+
+    [Fact]
+    public void WorkerThreadsScaleWithTheMultiplierWhereTheCheckPassesAndStayLabeledUntested()
+    {
+        var workers = new[]
+        {
+            new WorkerThreadSample(T0, 300, 704),
+            new WorkerThreadSample(T0.AddHours(1), 480, 704),
+        };
+
+        var passed = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), multiplier: 1.6, workers: workers));
+        var scaled = Assert.Single(passed.Findings, f => f.Kind == SqlLimitKind.WorkerThreads);
+        Assert.Equal(768, scaled.Used, 6);
+        Assert.Equal(704, scaled.Limit.Value);
+        Assert.True(scaled.Crossed);
+        Assert.True(scaled.Untested);
+        Assert.Contains("(untested)", scaled.Sentence);
+        Assert.Contains(passed.Assumptions, a => a.Key == "worker_threads_untested");
+
+        var failed = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), multiplier: 1.6, checkPassed: false, workers: workers));
+        var today = Assert.Single(failed.Findings, f => f.Kind == SqlLimitKind.WorkerThreads);
+        Assert.Equal(480, today.Used);
+        Assert.False(today.Crossed);
+        Assert.True(today.Untested);
+        Assert.Contains(failed.Assumptions, a => a.Key == "worker_threads_multiplier_not_applied");
+    }
+
+    [Fact]
+    public void FileSizesAreJudgedAgainstTheirOwnMaxSizeOrTheEngineCap()
+    {
+        var files = new[]
+        {
+            new DatabaseFileSize("db1", "db1_log", IsLog: true, SizeMb: 2 * Tb, MaxSizeMb: -1),
+            new DatabaseFileSize("db1", "db1_data", IsLog: false, SizeMb: 9_000, MaxSizeMb: 10_000),
+            new DatabaseFileSize("db1", "db1_data2", IsLog: false, SizeMb: 3 * Tb, MaxSizeMb: null),
+        };
+
+        var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Enterprise Edition: Core-based Licensing (64-bit)"), files: files));
+        var byFile = result.Findings.Where(f => f.Kind == SqlLimitKind.FileSize).ToDictionary(f => f.Subject);
+
+        var log = byFile["db1 db1_log"];
+        Assert.Equal(2 * Tb, log.Limit.Value);
+        Assert.True(log.Crossed);
+        Assert.NotNull(log.SourceUrl);
+
+        var capped = byFile["db1 db1_data"];
+        Assert.Equal(10_000, capped.Limit.Value);
+        Assert.False(capped.Crossed);
+        Assert.Null(capped.SourceUrl);
+
+        var unlimited = byFile["db1 db1_data2"];
+        Assert.Equal(16 * Tb, unlimited.Limit.Value);
+        Assert.False(unlimited.Crossed);
+    }
+
+    [Fact]
+    public void ExpressDatabaseSizeCapCountsDataFilesOnly()
+    {
+        var files = new[]
+        {
+            new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 6_000, MaxSizeMb: null),
+            new DatabaseFileSize("app", "app_data2", IsLog: false, SizeMb: 4_500, MaxSizeMb: null),
+            new DatabaseFileSize("app", "app_log", IsLog: true, SizeMb: 20_000, MaxSizeMb: null),
+        };
+
+        var old = SqlLimitsEngine.Evaluate(Request(Box(16, "Express Edition (64-bit)"), files: files));
+        var db = Assert.Single(old.Findings, f => f.Kind == SqlLimitKind.DatabaseSize);
+        Assert.Equal(10_500, db.Used);
+        Assert.Equal(10 * 1024, db.Limit.Value);
+        Assert.True(db.Crossed);
+
+        var newer = SqlLimitsEngine.Evaluate(Request(Box(17, "Express Edition (64-bit)"), files: files));
+        Assert.False(Assert.Single(newer.Findings, f => f.Kind == SqlLimitKind.DatabaseSize).Crossed);
+    }
+
+    [Fact]
+    public void ManagedInstanceGetsOnePlainAssumptionAndNoTierFinding()
+    {
+        var mi = new SqlServerEditionInfo(PerfCastPlatform.AzureSqlManagedInstance, null, null, 8);
+        var files = new[] { new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 20 * Tb, MaxSizeMb: null) };
+        var result = SqlLimitsEngine.Evaluate(Request(mi, cpuCount: 128, multiplier: 2, coresNeeded: 96, memoryMb: 900_000, databases: 600, files: files));
+
+        Assert.Null(result.EditionRow);
+        var assumption = Assert.Single(result.Assumptions, a => a.Key == "managed_instance_tier_not_recorded");
+        Assert.Equal("The limits of this Azure SQL Managed Instance's service tier are not checked yet, because the store does not record its tier.", assumption.Sentence);
+        Assert.DoesNotContain(result.Assumptions, a => a.Key == "edition_not_in_reference");
+        Assert.DoesNotContain(result.Findings, f => f.Kind is SqlLimitKind.DatabaseSize or SqlLimitKind.EditionCores
+            or SqlLimitKind.EditionSockets or SqlLimitKind.EditionMemory or SqlLimitKind.DatabasesPerInstance);
+    }
+
+    [Fact]
+    public void EnterpriseServerCalLicensingCanUseTwentyCores()
+    {
+        var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Enterprise Edition (64-bit)"), cpuCount: 32, coresNeeded: 18, sockets: 2, coresPerSocket: 16));
+
+        Assert.Equal(PlatformLimitReference.ServerCal, result.EditionRow!.Edition);
+        Assert.Equal("https://learn.microsoft.com/en-us/sql/sql-server/compute-capacity-limits-by-edition-of-sql-server", result.EditionRow.SourceUrl);
+        var today = Assert.Single(result.Findings, f => f.Subject == "cores today");
+        Assert.True(today.Crossed);
+        Assert.Equal(20, today.Limit.Value);
+        Assert.Equal("This server has 32 cores, and this edition can use 20.", today.Sentence);
+        var needed = Assert.Single(result.Findings, f => f.Subject == "cores needed");
+        Assert.False(needed.Crossed);
+        Assert.DoesNotContain(result.Assumptions, a => a.Key == "edition_cores_os_maximum");
+    }
+
+    [Fact]
+    public void AzureSqlDatabaseRowIsPickedByServiceObjective()
+    {
+        var gen5 = SqlLimitsEngine.Evaluate(Request(AzureDb("Hyperscale", "HS_Gen5_8"), coresNeeded: 100));
+        Assert.Equal("HS_Gen5_", gen5.EditionRow!.ServiceObjectivePrefix);
+        var gen5Cores = Assert.Single(gen5.Findings, f => f.Kind == SqlLimitKind.EditionCores);
+        Assert.Equal(80, gen5Cores.Limit.Value);
+        Assert.True(gen5Cores.Crossed);
+        Assert.Equal("At today's queries, CPU needs 100 vCores, more than the 80 that is the most this tier allows on scale-up.", gen5Cores.Sentence);
+        Assert.DoesNotContain(gen5.Assumptions, a => a.Key == "service_objective_not_in_reference");
+
+        var premium = SqlLimitsEngine.Evaluate(Request(AzureDb("Hyperscale", "HS_PRMS_128"), coresNeeded: 100));
+        Assert.Equal("HS_PRMS_", premium.EditionRow!.ServiceObjectivePrefix);
+        var premiumCores = Assert.Single(premium.Findings, f => f.Kind == SqlLimitKind.EditionCores);
+        Assert.Equal(192, premiumCores.Limit.Value);
+        Assert.False(premiumCores.Crossed);
+        Assert.DoesNotContain(premium.Assumptions, a => a.Key == "service_objective_not_in_reference");
+    }
+
+    [Fact]
+    public void AnUnknownOrMissingServiceObjectiveGetsNoTierLimitAndSaysSo()
+    {
+        // 60 vCores fit both M-series and Fsv2, and the tier's DC-series row allows 40: borrowing it would claim a false crossing.
+        foreach (var (tier, objective) in new[] { ("Business Critical", "BC_M_128"), ("General Purpose", "GP_Fsv2_72") })
+        {
+            var files = new[] { new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 3.5 * Tb, MaxSizeMb: null) };
+            var result = SqlLimitsEngine.Evaluate(Request(AzureDb(tier, objective, "app"), coresNeeded: 60, files: files));
+
+            Assert.Null(result.EditionRow);
+            Assert.DoesNotContain(result.Findings, f => f.Kind is SqlLimitKind.EditionCores or SqlLimitKind.DatabaseSize);
+            Assert.DoesNotContain(result.Assumptions, a => a.Key == "edition_not_in_reference");
+            Assert.Equal(
+                $"The reference table has no row for the service objective {objective} in the {tier} tier, so no tier limit is stated.",
+                Assert.Single(result.Assumptions, a => a.Key == "service_objective_not_in_reference").Sentence);
+        }
+
+        var none = SqlLimitsEngine.Evaluate(Request(AzureDb("General Purpose", null), coresNeeded: 60));
+        Assert.Null(none.EditionRow);
+        Assert.DoesNotContain(none.Findings, f => f.Kind == SqlLimitKind.EditionCores);
+        Assert.Equal(
+            "The store has no service objective for this General Purpose database, so its hardware is not known and no tier limit is stated.",
+            Assert.Single(none.Assumptions, a => a.Key == "service_objective_not_in_reference").Sentence);
+    }
+
+    [Fact]
+    public void AzureSqlDatabaseSizeIsJudgedAndTheDatabasesCheckIsSkipped()
+    {
+        var files = new[]
+        {
+            new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 3 * Tb, MaxSizeMb: null),
+            new DatabaseFileSize("app", "app_data2", IsLog: false, SizeMb: 1.5 * Tb, MaxSizeMb: null),
+            new DatabaseFileSize("app", "app_log", IsLog: true, SizeMb: 1 * Tb, MaxSizeMb: null),
+        };
+
+        var result = SqlLimitsEngine.Evaluate(Request(AzureDb("General Purpose", "GP_Gen5_8", "app"), databases: 40_000, files: files));
+
+        var db = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize);
+        Assert.Equal(4.5 * Tb, db.Used);
+        Assert.Equal(4 * Tb, db.Limit.Value);
+        Assert.True(db.Crossed);
+        Assert.Equal("The data files of app total 4,718,592 MB, and 4,194,304 MB is the most this tier, Azure SQL Database General Purpose standard-series (Gen5), allows on scale-up.", db.Sentence);
+        Assert.DoesNotContain(result.Findings, f => f.Kind == SqlLimitKind.DatabasesPerInstance);
+        Assert.DoesNotContain(result.Assumptions, a => a.Key == "database_size_other_databases");
+    }
+
+    [Fact]
+    public void AzureSiblingDatabasesAreNotCheckedAgainstTheConnectedDatabasesTier()
+    {
+        // One files snapshot holds every database on the logical server, and the service objective is the connected database's.
+        var files = new[]
+        {
+            new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 100 * Gb, MaxSizeMb: null),
+            new DatabaseFileSize("master", "data_0", IsLog: false, SizeMb: 1 * Gb, MaxSizeMb: null),
+            new DatabaseFileSize("sibling", "sibling_data", IsLog: false, SizeMb: 5 * Tb, MaxSizeMb: null),
+            new DatabaseFileSize("sibling", "sibling_log", IsLog: true, SizeMb: 10 * Gb, MaxSizeMb: null),
+        };
+
+        var known = SqlLimitsEngine.Evaluate(Request(AzureDb("General Purpose", "GP_Gen5_8", "app"), files: files));
+        var own = Assert.Single(known.Findings, f => f.Kind == SqlLimitKind.DatabaseSize);
+        Assert.Equal("app", own.Subject);
+        Assert.False(own.Crossed);
+        var skipped = Assert.Single(known.Assumptions, a => a.Key == "database_size_other_databases");
+        Assert.Equal("The service objective GP_Gen5_8 describes app only, so no database size is checked against the tier for master and sibling.", skipped.Sentence);
+
+        // The store does not record which database the service objective describes: no database is checked against the tier.
+        var unknown = SqlLimitsEngine.Evaluate(Request(AzureDb("General Purpose", "GP_Gen5_8"), files: files));
+        Assert.DoesNotContain(unknown.Findings, f => f.Kind == SqlLimitKind.DatabaseSize);
+        var none = Assert.Single(unknown.Assumptions, a => a.Key == "database_size_other_databases");
+        Assert.Equal("The store does not record which database the service objective GP_Gen5_8 describes, so no database size is checked against the tier for app, master and sibling.", none.Sentence);
+
+        // No file has a max size of its own, and the engine's file caps are boxed SQL Server's, so no file size is checked.
+        Assert.DoesNotContain(unknown.Findings, f => f.Kind == SqlLimitKind.FileSize);
+        Assert.Contains(unknown.Assumptions, a => a.Key == "file_cap_not_applicable");
+    }
+
+    [Fact]
+    public void AnAzureFileWithNoPositiveMaxSizeGetsNoBoxedFileCapAndKeepsItsDatabaseLimit()
+    {
+        // max_size_mb -1 (unlimited) on an Azure SQL Database: the 16 TB data file cap is boxed SQL Server's, so the file gets no file size
+        // finding and no citation, while a file with its own max size and the database's tier size limit are still checked.
+        var files = new[]
+        {
+            new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 100 * Gb, MaxSizeMb: -1),
+            new DatabaseFileSize("app", "app_capped", IsLog: false, SizeMb: 10 * Gb, MaxSizeMb: 20 * Gb),
+        };
+
+        var result = SqlLimitsEngine.Evaluate(Request(AzureDb("General Purpose", "GP_Gen5_8", "app"), files: files));
+
+        var file = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.FileSize);
+        Assert.Equal("app app_capped", file.Subject);
+        Assert.Equal(20 * Gb, file.Limit.Value);
+        Assert.Null(file.SourceUrl);
+        Assert.DoesNotContain(result.Findings, f => f.Limit.Basis.Contains("TB data file cap", StringComparison.Ordinal));
+        Assert.Equal("1 file has no max size of its own, and the engine's file size caps are SQL Server's, not this platform's, so no file size limit is checked for it. Its database's size limit still applies.",
+            Assert.Single(result.Assumptions, a => a.Key == "file_cap_not_applicable").Sentence);
+        Assert.Equal("app", Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize).Subject);
+
+        // The same file on boxed SQL Server keeps the engine's 16 TB cap.
+        var boxed = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), files: files));
+        Assert.Equal("the engine's 16 TB data file cap", Assert.Single(boxed.Findings, f => f.Subject == "app app_data").Limit.Basis);
+        Assert.DoesNotContain(boxed.Assumptions, a => a.Key == "file_cap_not_applicable");
+    }
+
+    [Fact]
+    public void WithNoEditionRowTheDatabasesCheckUsesTheEngineCap()
+    {
+        var result = SqlLimitsEngine.Evaluate(Request(Box(12, "Standard Edition (64-bit)"), databases: 32_767));
+
+        var dbs = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabasesPerInstance);
+        Assert.Equal(32_767, dbs.Limit.Value);
+        Assert.True(dbs.Crossed);
+        Assert.Equal("The instance has 32,767 databases of the 32,767 SQL Server allows.", dbs.Sentence);
+        Assert.Equal("https://learn.microsoft.com/en-us/sql/sql-server/maximum-capacity-specifications-for-sql-server", dbs.SourceUrl);
+
+        var under = SqlLimitsEngine.Evaluate(Request(Box(12, "Standard Edition (64-bit)"), databases: 32_766));
+        Assert.False(Assert.Single(under.Findings, f => f.Kind == SqlLimitKind.DatabasesPerInstance).Crossed);
+    }
+
+    [Fact]
+    public void AMultiplierJustUnderTheMaxNeverCrossesByRoundingAndAnExactOneDoes()
+    {
+        // 640 x 1.0999999999 is 703.999999936, under the 704 max. Rounded to 6 decimals it would read 704 and cross.
+        WorkerThreadSample[] workers = [new WorkerThreadSample(T0, 640, 704, WorkQueueCount: 0)];
+
+        var under = Assert.Single(SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), multiplier: 1.0999999999, workers: workers)).Findings,
+            f => f.Kind == SqlLimitKind.WorkerThreads);
+        Assert.False(under.Crossed);
+        Assert.Equal(703.999999936, under.Used, 9);
+        Assert.Equal("At 1.1x queries, the peak of 640 worker threads becomes 703 of the 704 max worker threads (untested).", under.Sentence);
+
+        var exact = Assert.Single(SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), multiplier: 1.1, workers: workers)).Findings,
+            f => f.Kind == SqlLimitKind.WorkerThreads);
+        Assert.True(exact.Crossed);
+        Assert.Equal(704d, exact.Used);
+    }
+
+    [Fact]
+    public void ADatabaseCountThatIsALowerBoundGivesNoInstanceVerdict()
+    {
+        var request = Request(Box(12, "Standard Edition (64-bit)"), databases: 1) with { DatabaseCountIsLowerBound = true };
+
+        var result = SqlLimitsEngine.Evaluate(request);
+
+        Assert.DoesNotContain(result.Findings, f => f.Kind == SqlLimitKind.DatabasesPerInstance);
+        Assert.Equal("At least 1 database is on the instance: the count is of the databases with collected file sizes, and the store holds no recent database states snapshot to count the offline and excluded ones, so the instance's databases are not compared with the 32,767 SQL Server allows.",
+            Assert.Single(result.Assumptions, a => a.Key == "databases_count_lower_bound").Sentence);
+    }
+
+    [Fact]
+    public void StandardOnEightSocketsOfFourCanUseSixteenCores()
+    {
+        var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), cpuCount: 32, coresNeeded: 20, sockets: 8, coresPerSocket: 4));
+
+        var sockets = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.EditionSockets);
+        Assert.True(sockets.Crossed);
+        Assert.Equal(8, sockets.Used);
+        Assert.Equal(4, sockets.Limit.Value);
+        Assert.Equal("This server presents 8 sockets of 4 cores, and SQL Server 2022 Standard can use 4 sockets, so it can use 16 cores.", sockets.Sentence);
+
+        var today = Assert.Single(result.Findings, f => f.Subject == "cores today");
+        Assert.Equal(16, today.Limit.Value);
+        Assert.Equal("This server has 32 cores, and this edition can use 16.", today.Sentence);
+        var needed = Assert.Single(result.Findings, f => f.Subject == "cores needed");
+        Assert.True(needed.Crossed);
+        Assert.Equal("At today's queries, CPU needs 20 cores, and this edition can use 16.", needed.Sentence);
+    }
+
+    [Fact]
+    public void SocketsThatHoldTheCoreCapAddNoSocketFinding()
+    {
+        var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), cpuCount: 32, sockets: 2, coresPerSocket: 16));
+
+        Assert.DoesNotContain(result.Findings, f => f.Kind == SqlLimitKind.EditionSockets);
+        Assert.Equal(24, Assert.Single(result.Findings, f => f.Subject == "cores today").Limit.Value);
+    }
+
+    [Fact]
+    public void SocketsUnderTheEditionsSocketCapStillBindOnSmallSockets()
+    {
+        var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), cpuCount: 8, coresNeeded: 18, sockets: 2, coresPerSocket: 4));
+
+        var sockets = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.EditionSockets);
+        Assert.False(sockets.Crossed);
+        Assert.Equal("This server presents 2 sockets of 4 cores. SQL Server 2022 Standard can use 4 sockets, so at this socket size it can use 16 cores.", sockets.Sentence);
+        Assert.True(Assert.Single(result.Findings, f => f.Subject == "cores needed").Crossed);
+    }
+
+    [Fact]
+    public void FileAtExactlyTheEngineCapIsJudgedOnTheEngineCap()
+    {
+        var files = new[]
+        {
+            new DatabaseFileSize("db1", "db1_log", IsLog: true, SizeMb: 1 * Tb, MaxSizeMb: 2 * Tb),
+            new DatabaseFileSize("db1", "db1_data", IsLog: false, SizeMb: 1 * Tb, MaxSizeMb: 16 * Tb),
+        };
+
+        var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Enterprise Edition: Core-based Licensing (64-bit)"), files: files));
+        var byFile = result.Findings.Where(f => f.Kind == SqlLimitKind.FileSize).ToDictionary(f => f.Subject);
+
+        Assert.Equal("the engine's 2 TB log file cap", byFile["db1 db1_log"].Limit.Basis);
+        Assert.NotNull(byFile["db1 db1_log"].SourceUrl);
+        Assert.Equal("the engine's 16 TB data file cap", byFile["db1 db1_data"].Limit.Basis);
+        Assert.NotNull(byFile["db1 db1_data"].SourceUrl);
+    }
+
+    [Fact]
+    public void AFixedFileWithNoUsedSpaceHasAnUnknownUseAndVerdictAndRanksAfterTheMeasuredFiles()
+    {
+        // max_size 0 in a database the used space probe could not enter: used_size_mb is NULL. A measured file 10% of the way to its
+        // max size ranks before it, though the unmeasured file's allocated size is all of its cap.
+        var files = new[]
+        {
+            new DatabaseFileSize("db1", "db1_fixed", IsLog: false, SizeMb: 100, MaxSizeMb: 0),
+            new DatabaseFileSize("db2", "db2_data", IsLog: false, SizeMb: 100, MaxSizeMb: 1_000),
+        };
+
+        var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), files: files));
+
+        var listed = result.Findings.Where(f => f.Kind == SqlLimitKind.FileSize).ToList();
+        Assert.Equal(new[] { "db2 db2_data", "db1 db1_fixed" }, listed.Select(f => f.Subject).ToArray());
+        var file = listed[1];
+        Assert.True(file.UseUnknown);
+        Assert.Equal(0d, file.Used);
+        Assert.Equal(100, file.Limit.Value);
+        Assert.False(file.Crossed);
+        Assert.False(listed[0].UseUnknown);
+        Assert.Equal("The data file db1_fixed in db1 cannot grow past 100 MB, because its growth is disabled. Its used space was not collected, so how near it is to that size is not known.", file.Sentence);
+        Assert.Equal("The used space of 1 file whose growth is disabled was not collected, so its use and whether it reached its size are not known, and it is listed after the measured files.",
+            Assert.Single(result.Assumptions, a => a.Key == "file_used_not_collected").Sentence);
+
+        // The summary gives no use and no verdict: NoData, never NotReached.
+        var summary = Assert.Single(SqlLimitsSummaries.Map(result, 1d, 1d, growthHolds: true), s => s.Finding.Subject == "db1 db1_fixed");
+        Assert.Equal(PerfCastHeadroomState.NoData, summary.Summary.Headroom.State);
+        Assert.Null(summary.Summary.TodayUse);
+        Assert.Null(summary.Summary.Headroom.ReachedAtMultiplier);
+        Assert.Equal(PerfCastHeadroomState.NotReached, Assert.Single(SqlLimitsSummaries.Map(result, 1d, 1d, growthHolds: true), s => s.Finding.Subject == "db2 db2_data").Summary.Headroom.State);
+    }
+
+    [Fact]
+    public void EveryCrossedFileAndTheTenNearestTheirCapAreListedAndTheRestCounted()
+    {
+        var files = new List<DatabaseFileSize>
+        {
+            new("full", "full_a", IsLog: false, SizeMb: 1_000, MaxSizeMb: 1_000),
+            new("full", "full_b", IsLog: false, SizeMb: 1_200, MaxSizeMb: 1_000),
+        };
+        for (var i = 1; i <= 15; i++)
+        {
+            files.Add(new DatabaseFileSize("db", $"f{i:00}", IsLog: false, SizeMb: i * 50, MaxSizeMb: 1_000));
+        }
+
+        var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), files: files));
+        var listed = result.Findings.Where(f => f.Kind == SqlLimitKind.FileSize).Select(f => f.Subject).ToHashSet();
+
+        Assert.Equal(12, listed.Count);
+        Assert.Contains("full full_a", listed);
+        Assert.Contains("full full_b", listed);
+        for (var i = 6; i <= 15; i++)
+        {
+            Assert.Contains($"db f{i:00}", listed);
+        }
+
+        var rest = Assert.Single(result.Assumptions, a => a.Key == "files_not_listed");
+        Assert.Equal("5 more files are further from their caps and are not listed.", rest.Sentence);
+    }
+
+    [Fact]
+    public void WorkerThreadsPairEachSampleWithItsOwnMaxWorkers()
+    {
+        // A downscale: the peak before it is judged against the max before it, never the smaller max after it.
+        var workers = new[]
+        {
+            new WorkerThreadSample(T0, 720, 1_000, WorkQueueCount: 1),
+            new WorkerThreadSample(T0.AddHours(1), 340, 512, WorkQueueCount: 1),
+            new WorkerThreadSample(T0.AddHours(2), 50, 0, WorkQueueCount: 9),
+        };
+
+        var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), workers: workers));
+
+        var finding = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.WorkerThreads);
+        Assert.False(finding.Crossed);
+        Assert.Equal(720, finding.Used);
+        Assert.Equal(1_000, finding.Limit.Value);
+        Assert.Equal("Worker threads peaked at 720 of the 1,000 max worker threads (untested).", finding.Sentence);
+    }
+
+    [Fact]
+    public void WorkerThreadsAtTheMaxCrossOnlyWhenATaskWaitedForAWorker()
+    {
+        var idle = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"),
+            workers: [new WorkerThreadSample(T0, 800, 704, WorkQueueCount: 0)]));
+        var idleFinding = Assert.Single(idle.Findings, f => f.Kind == SqlLimitKind.WorkerThreads);
+        Assert.False(idleFinding.Crossed);
+        Assert.Equal(800, idleFinding.Used);
+        var noQueue = Assert.Single(idle.Assumptions, a => a.Key == "worker_threads_no_queue");
+        Assert.Equal("No sample at the max worker threads today had a task waiting for a worker, so no crossing is claimed. The worker count includes idle pooled workers and the workers of system tasks, which the max leaves out.", noQueue.Sentence);
+
+        var starved = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"),
+            workers: [new WorkerThreadSample(T0, 800, 704, WorkQueueCount: 0), new WorkerThreadSample(T0.AddHours(1), 704, 704, WorkQueueCount: 3)]));
+        var starvedFinding = Assert.Single(starved.Findings, f => f.Kind == SqlLimitKind.WorkerThreads);
+        Assert.True(starvedFinding.Crossed);
+        Assert.Equal(704, starvedFinding.Used);
+        Assert.DoesNotContain(starved.Assumptions, a => a.Key == "worker_threads_no_queue");
+        Assert.Equal("Worker threads reached 704 of the 704 max worker threads in a sample with a task waiting for a worker (untested). The highest sample in the window, 800 of 704, had no task waiting for a worker.", starvedFinding.Sentence);
+
+        var zeroMax = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"),
+            workers: [new WorkerThreadSample(T0, 10, 0, WorkQueueCount: 5)]));
+        Assert.DoesNotContain(zeroMax.Findings, f => f.Kind == SqlLimitKind.WorkerThreads);
+    }
+
+    [Fact]
+    public void WorkerThreadsAtTheMaxWithNoCollectedQueueAreNotStatedAsNoTaskWaiting()
+    {
+        var unread = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"),
+            workers: [new WorkerThreadSample(T0, 800, 704, WorkQueueCount: null), new WorkerThreadSample(T0.AddHours(1), 300, 704, WorkQueueCount: 0)]));
+        Assert.False(Assert.Single(unread.Findings, f => f.Kind == SqlLimitKind.WorkerThreads).Crossed);
+        Assert.DoesNotContain(unread.Assumptions, a => a.Key == "worker_threads_no_queue");
+        var notCollected = Assert.Single(unread.Assumptions, a => a.Key == "worker_threads_queue_not_collected");
+        Assert.Equal("The work queue was not collected for the 1 sample at the max worker threads today, so whether a task waited for a worker in it is not known, and no crossing is claimed for it.", notCollected.Sentence);
+
+        // Some samples at the max have a queue of 0 and some have none: each is said for what it is.
+        var mixed = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"),
+            workers:
+            [
+                new WorkerThreadSample(T0, 800, 704, WorkQueueCount: 0),
+                new WorkerThreadSample(T0.AddHours(1), 750, 704),
+                new WorkerThreadSample(T0.AddHours(2), 710, 704),
+            ]));
+        Assert.False(Assert.Single(mixed.Findings, f => f.Kind == SqlLimitKind.WorkerThreads).Crossed);
+        Assert.Equal("No sample at the max worker threads today with a collected work queue had a task waiting for a worker, so no crossing is claimed. The worker count includes idle pooled workers and the workers of system tasks, which the max leaves out.",
+            Assert.Single(mixed.Assumptions, a => a.Key == "worker_threads_no_queue").Sentence);
+        Assert.Equal("The work queue was not collected for the 2 samples at the max worker threads today, so whether a task waited for a worker in them is not known, and no crossing is claimed for them.",
+            Assert.Single(mixed.Assumptions, a => a.Key == "worker_threads_queue_not_collected").Sentence);
+    }
+
+    [Fact]
+    public void FixedSizeFilesDoNotCrowdGrowingFilesOutOfTheNearestTen()
+    {
+        var files = new List<DatabaseFileSize>();
+        for (var i = 1; i <= 12; i++)
+        {
+            files.Add(new DatabaseFileSize("fixed", $"x{i:00}", IsLog: false, SizeMb: 500, MaxSizeMb: 0));
+            files.Add(new DatabaseFileSize("grow", $"g{i:00}", IsLog: false, SizeMb: 900 + i * 5, MaxSizeMb: 1_000));
+        }
+
+        var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), files: files));
+        var listed = result.Findings.Where(f => f.Kind == SqlLimitKind.FileSize).ToDictionary(f => f.Subject);
+
+        // The fixed files have no used space collected, so none is crossed, and each is still listed outside the nearest ten.
+        Assert.Equal(22, listed.Count);
+        for (var i = 1; i <= 12; i++)
+        {
+            Assert.False(listed[$"fixed x{i:00}"].Crossed);
+        }
+
+        for (var i = 3; i <= 12; i++)
+        {
+            Assert.False(listed[$"grow g{i:00}"].Crossed);
+        }
+
+        var rest = Assert.Single(result.Assumptions, a => a.Key == "files_not_listed");
+        Assert.Equal("2 more files are further from their caps and are not listed.", rest.Sentence);
+    }
+
+    [Fact]
+    public void ElasticPoolAndDtuObjectivesGetNoRowAndAnAssumptionNamingTheObjective()
+    {
+        var files = new[] { new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 3.5 * Tb, MaxSizeMb: null) };
+
+        var pool = SqlLimitsEngine.Evaluate(Request(AzureDb("General Purpose", "ElasticPool"), coresNeeded: 60, files: files));
+        Assert.Null(pool.EditionRow);
+        Assert.DoesNotContain(pool.Findings, f => f.Kind is SqlLimitKind.DatabaseSize or SqlLimitKind.EditionCores);
+        Assert.DoesNotContain(pool.Assumptions, a => a.Key is "edition_not_in_reference" or "service_objective_not_in_reference");
+        Assert.Equal(
+            "This database is in an elastic pool (service objective ElasticPool), and the reference table holds single database limits only, so no tier limit is stated.",
+            Assert.Single(pool.Assumptions, a => a.Key == "service_objective_not_vcore").Sentence);
+
+        foreach (var (tier, objective) in new[] { ("Standard", "S3"), ("Premium", "P11"), ("Basic", "Basic"), ("General Purpose", "S0") })
+        {
+            var dtu = SqlLimitsEngine.Evaluate(Request(AzureDb(tier, objective), coresNeeded: 60, files: files));
+            Assert.Null(dtu.EditionRow);
+            Assert.DoesNotContain(dtu.Findings, f => f.Kind is SqlLimitKind.DatabaseSize or SqlLimitKind.EditionCores);
+            Assert.Equal(
+                $"The service objective {objective} is a DTU objective, and the reference table holds vCore limits only, so no tier limit is stated.",
+                Assert.Single(dtu.Assumptions, a => a.Key == "service_objective_not_vcore").Sentence);
+        }
+
+        var serverless = SqlLimitsEngine.Evaluate(Request(AzureDb("Hyperscale", "HS_S_Gen5_4"), coresNeeded: 60));
+        Assert.Equal("HS_S_", serverless.EditionRow!.ServiceObjectivePrefix);
+        Assert.Equal(80, serverless.EditionRow.MaxCores);
+        Assert.DoesNotContain(serverless.Assumptions, a => a.Key == "service_objective_not_vcore");
+    }
+
+    [Fact]
+    public void SocketsOverTheEditionsSocketCapAreCrossedWhicheverCapIsSmaller()
+    {
+        var express = SqlLimitsEngine.Evaluate(Request(Box(16, "Express Edition (64-bit)"), cpuCount: 8, sockets: 2, coresPerSocket: 4));
+        var expressSockets = Assert.Single(express.Findings, f => f.Kind == SqlLimitKind.EditionSockets);
+        Assert.True(expressSockets.Crossed);
+        Assert.Equal(2, expressSockets.Used);
+        Assert.Equal(1, expressSockets.Limit.Value);
+        Assert.Equal($"This server presents 2 sockets of 4 cores, and {express.EditionRow!.ProductName} can use 1 socket.", expressSockets.Sentence);
+
+        var standard = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), cpuCount: 48, sockets: 6, coresPerSocket: 8));
+        var standardSockets = Assert.Single(standard.Findings, f => f.Kind == SqlLimitKind.EditionSockets);
+        Assert.True(standardSockets.Crossed);
+        Assert.Equal("This server presents 6 sockets of 8 cores, and SQL Server 2022 Standard can use 4 sockets.", standardSockets.Sentence);
+        var today = Assert.Single(standard.Findings, f => f.Subject == "cores today");
+        Assert.True(today.Crossed);
+        Assert.Equal("This server has 48 cores, and this edition can use 24.", today.Sentence);
+    }
+
+    [Fact]
+    public void AHyperthreadedHostWithinTheCoreCapIsNotClaimedCrossed()
+    {
+        // 4 sockets of 4 cores with two threads a core: 16 cores and 32 logical CPUs.
+        var fourByFour = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), cpuCount: 32, sockets: 4, coresPerSocket: 4));
+        Assert.DoesNotContain(fourByFour.Findings, f => f.Subject == "cores today");
+        Assert.False(Assert.Single(fourByFour.Findings, f => f.Kind == SqlLimitKind.EditionSockets).Crossed);
+        Assert.Equal(
+            "This server has 16 cores and 32 logical CPUs. This edition can use 16 cores on a physical host or 24 logical CPUs in a virtual machine, and the store does not record whether this server is a physical host or a virtual machine, so no crossing is claimed.",
+            Assert.Single(fourByFour.Assumptions, a => a.Key == "edition_cores_today_host_type_unknown").Sentence);
+
+        var twoByEight = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), cpuCount: 32, coresNeeded: 30, sockets: 2, coresPerSocket: 8));
+        Assert.DoesNotContain(twoByEight.Findings, f => f.Subject == "cores today");
+        Assert.Contains(twoByEight.Assumptions, a => a.Key == "edition_cores_today_host_type_unknown");
+        var needed = Assert.Single(twoByEight.Findings, f => f.Subject == "cores needed");
+        Assert.False(needed.Crossed);
+        Assert.Equal(15, needed.Used);
+        Assert.Equal(
+            "At today's queries, CPU needs 30 logical CPUs, which is 15 cores on this server. This edition can use 24 cores on a physical host or 24 logical CPUs in a virtual machine, and the store does not record whether this server is a physical host or a virtual machine, so no crossing is claimed.",
+            needed.Sentence);
+        Assert.Contains(twoByEight.Assumptions, a => a.Key == "edition_cores_needed_host_type_unknown");
+
+        var wellOver = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), cpuCount: 32, coresNeeded: 60, sockets: 2, coresPerSocket: 8));
+        var over = Assert.Single(wellOver.Findings, f => f.Subject == "cores needed");
+        Assert.True(over.Crossed);
+        Assert.Equal(30, over.Used);
+        Assert.Equal(
+            "At today's queries, CPU needs 60 logical CPUs, which is 30 cores on this server, and this edition can use 24 cores on a physical host or 24 logical CPUs in a virtual machine.",
+            over.Sentence);
+        Assert.DoesNotContain(wellOver.Assumptions, a => a.Key == "edition_cores_needed_host_type_unknown");
+    }
+
+    [Fact]
+    public void LogicalCpusAloneClaimNoEditionCoreCrossing()
+    {
+        var result = SqlLimitsEngine.Evaluate(Request(Box(15, "Standard Edition (64-bit)"), cpuCount: 32, multiplier: 1.6, coresNeeded: 29.2));
+
+        Assert.DoesNotContain(result.Findings, f => f.Subject == "cores today");
+        Assert.Equal(
+            "This server has 32 logical CPUs, and SQL Server 2019 Standard can use 24 cores on a physical host or 24 logical CPUs in a virtual machine. The store has no socket and core count for this server and does not record whether it is a physical host or a virtual machine, so no crossing is claimed.",
+            Assert.Single(result.Assumptions, a => a.Key == "edition_cores_today_host_type_unknown").Sentence);
+        var needed = Assert.Single(result.Findings, f => f.Subject == "cores needed");
+        Assert.False(needed.Crossed);
+        Assert.Equal(
+            "At 1.6x queries, CPU needs 30 logical CPUs, more than the 24 this edition can use in a virtual machine. The store has no socket and core count for this server, so no crossing is claimed.",
+            needed.Sentence);
+        Assert.Contains(result.Assumptions, a => a.Key == "edition_cores_needed_host_type_unknown");
+    }
+
+    [Fact]
+    public void EditionMemoryIsTheBufferPoolCap()
+    {
+        var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Web Edition (64-bit)"), memoryMb: 70_000));
+
+        var memory = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.EditionMemory);
+        Assert.Equal(64 * 1024, memory.Limit.Value);
+        Assert.True(memory.Crossed);
+        Assert.Equal("The buffer pool uses 70,000 MB, and SQL Server 2022 Web can use 65,536 MB for the buffer pool.", memory.Sentence);
+    }
+
+    [Fact]
+    public void NoBufferPoolSizeGivesNoMemoryFindingAndSaysWhy()
+    {
+        var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), memoryMb: null));
+
+        Assert.DoesNotContain(result.Findings, f => f.Kind == SqlLimitKind.EditionMemory);
+        var assumption = Assert.Single(result.Assumptions, a => a.Key == "edition_memory_not_read");
+        Assert.Equal("No buffer pool size was collected in the window, so memory is not compared with the buffer pool memory SQL Server 2022 Standard can use.", assumption.Sentence);
+    }
+
+    [Fact]
+    public void IdentityColumnsAreLinkedFromTheirExistingProjection()
+    {
+        var runsOut = new DateTime(2027, 3, 1, 0, 0, 0, DateTimeKind.Utc);
+        var link = new IdentityCapacityLink("sales", "dbo", "orders", "order_id", 87.5, AtLimit: false, T0, runsOut);
+
+        var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), identity: [link]));
+
+        var id = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.IdentityColumn);
+        Assert.Equal(87.5, id.Used);
+        Assert.Equal(runsOut, id.ReachedAtUtc);
+        Assert.False(id.Crossed);
+        Assert.Equal("The identity column sales.dbo.orders.order_id is 87.5% used, projected to run out on 2027-03-01 (from get_identity_capacity).", id.Sentence);
+    }
+
+    [Fact]
+    public void AnIdentityColumnIsCrossedOnlyAtItsLimit()
+    {
+        var nearly = new IdentityCapacityLink("sales", "dbo", "orders", "order_id", 99.99, AtLimit: false, T0, null);
+        var full = new IdentityCapacityLink("sales", "dbo", "lines", "line_id", 99.5, AtLimit: true, T0, null);
+
+        var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), identity: [nearly, full]));
+        var bySubject = result.Findings.Where(f => f.Kind == SqlLimitKind.IdentityColumn).ToDictionary(f => f.Subject);
+
+        Assert.False(bySubject["sales.dbo.orders.order_id"].Crossed);
+        Assert.Equal("The identity column sales.dbo.orders.order_id is 99.99% used (from get_identity_capacity).", bySubject["sales.dbo.orders.order_id"].Sentence);
+        Assert.True(bySubject["sales.dbo.lines.line_id"].Crossed);
+    }
+
+    [Theory]
+    [InlineData(16, "Enterprise Edition: Core-based Licensing (64-bit)", 3, "Enterprise")]
+    [InlineData(16, "Enterprise Edition (64-bit)", 3, PlatformLimitReference.ServerCal)]
+    [InlineData(16, "Enterprise Edition (64-bit)", null, PlatformLimitReference.ServerCal)]
+    [InlineData(13, "Enterprise Edition (64-bit)", 3, PlatformLimitReference.ServerCal)]
+    [InlineData(16, "Enterprise Evaluation Edition (64-bit)", 3, "Enterprise")]
+    [InlineData(16, "Developer Edition (64-bit)", 3, "Enterprise")]
+    [InlineData(17, "Enterprise Developer Edition (64-bit)", 3, "Enterprise")]
+    [InlineData(17, "Standard Developer Edition (64-bit)", 2, "Standard")]
+    [InlineData(17, "Standard Developer Edition (64-bit)", 3, "Standard")]
+    [InlineData(16, "Standard Edition (64-bit)", 2, "Standard")]
+    [InlineData(16, "Standard Edition (64-bit)", null, "Standard")]
+    [InlineData(16, "Web Edition (64-bit)", 2, "Web")]
+    [InlineData(16, "Web Edition (64-bit)", null, "Web")]
+    [InlineData(17, "Web Edition (64-bit)", 2, null)]
+    [InlineData(16, "Express Edition with Advanced Services (64-bit)", 4, "Express")]
+    [InlineData(16, "Express Edition (64-bit)", null, "Express")]
+    [InlineData(16, "Edition text the table does not know", 4, "Express")]
+    [InlineData(16, "Business Intelligence Edition (64-bit)", 2, null)]
+    [InlineData(16, "Business Intelligence Edition (64-bit)", null, null)]
+    public void FindMatchesEveryNamedEditionString(int major, string edition, int? engineEdition, string? expected)
+    {
+        var row = PlatformLimitReference.Find(PerfCastPlatform.SqlServer, major, edition, engineEdition);
+
+        Assert.Equal(expected, row?.Edition);
+    }
+
+    [Fact]
+    public void AFileWithAGrowthIncrementOfZeroIsCappedAtItsCurrentSizeAndMeasuredByUsedSpace()
+    {
+        // FILEGROWTH = 0 with max size -1: the file cannot autogrow, so the engine's 16 TB data file cap is not its cap.
+        var files = new[]
+        {
+            new DatabaseFileSize("db1", "db1_data", IsLog: false, SizeMb: 50_000, MaxSizeMb: -1, UsedSizeMb: 49_500, GrowthDisabled: true),
+            new DatabaseFileSize("db1", "db1_full", IsLog: false, SizeMb: 8_000, MaxSizeMb: -1, UsedSizeMb: 8_000, GrowthDisabled: true),
+        };
+
+        var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), files: files));
+        var byFile = result.Findings.Where(f => f.Kind == SqlLimitKind.FileSize).ToDictionary(f => f.Subject);
+
+        var nearly = byFile["db1 db1_data"];
+        Assert.Equal(50_000, nearly.Limit.Value);
+        Assert.Equal(49_500, nearly.Used);
+        Assert.False(nearly.Crossed);
+        Assert.Equal("the file's current size, because its growth is disabled", nearly.Limit.Basis);
+        Assert.Equal("The data file db1_data in db1 has 49,500 MB used of 50,000 MB and cannot grow past 50,000 MB, because its growth is disabled.", nearly.Sentence);
+        Assert.True(byFile["db1 db1_full"].Crossed);
+        Assert.DoesNotContain(result.Assumptions, a => a.Key == "file_used_not_collected");
+
+        var unknown = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"),
+            files: [new DatabaseFileSize("db1", "db1_data", IsLog: false, SizeMb: 50_000, MaxSizeMb: -1, GrowthDisabled: true)]));
+        Assert.False(Assert.Single(unknown.Findings, f => f.Kind == SqlLimitKind.FileSize).Crossed);
+        Assert.Equal("The used space of 1 file whose growth is disabled was not collected, so its use and whether it reached its size are not known, and it is listed after the measured files.",
+            Assert.Single(unknown.Assumptions, a => a.Key == "file_used_not_collected").Sentence);
+    }
+
+    [Fact]
+    public void ABufferPoolReadingWithinTheMarginOfTheCapCountsAsReachingIt()
+    {
+        // Database Cache Memory on a pool held at SQL Server 2022 Standard's 131,072 MB cap reads a little under the cap.
+        var held = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), memoryMb: 130_500));
+        var memory = Assert.Single(held.Findings, f => f.Kind == SqlLimitKind.EditionMemory);
+        Assert.True(memory.Crossed);
+        Assert.Equal("The buffer pool uses 130,500 MB, and SQL Server 2022 Standard can use 131,072 MB for the buffer pool. That is within 2% of the cap, which counts as reaching it.", memory.Sentence);
+        Assert.Equal("The buffer pool size is read as Database Cache Memory, the data pages inside the capped pool, which sit a little under the cap when the pool is held at it, so a reading within 2% of the cap (128,451 MB or more) counts as reaching it.",
+            Assert.Single(held.Assumptions, a => a.Key == "edition_memory_margin").Sentence);
+
+        var under = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), memoryMb: 128_000));
+        var below = Assert.Single(under.Findings, f => f.Kind == SqlLimitKind.EditionMemory);
+        Assert.False(below.Crossed);
+        Assert.Equal("The buffer pool uses 128,000 MB, and SQL Server 2022 Standard can use 131,072 MB for the buffer pool.", below.Sentence);
+    }
+
+    [Fact]
+    public void UncollectedFilesWorkersAndDatabaseCountAreEachNamedInAnAssumption()
+    {
+        var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Express Edition (64-bit)"), databases: null));
+
+        Assert.DoesNotContain(result.Findings, f => f.Kind is SqlLimitKind.FileSize or SqlLimitKind.DatabaseSize
+            or SqlLimitKind.WorkerThreads or SqlLimitKind.DatabasesPerInstance);
+        Assert.Equal("No database file sizes were collected in the last 7 days, so no file size or database size is checked.",
+            Assert.Single(result.Assumptions, a => a.Key == "files_not_collected").Sentence);
+        Assert.Equal("No worker thread sample with a max worker threads count above 0 was collected in the window, so worker threads are not checked.",
+            Assert.Single(result.Assumptions, a => a.Key == "worker_threads_not_collected").Sentence);
+        Assert.Equal("No database count was collected, so the instance's databases are not compared with the 32,767 SQL Server allows.",
+            Assert.Single(result.Assumptions, a => a.Key == "databases_not_counted").Sentence);
+
+        var collected = SqlLimitsEngine.Evaluate(Request(Box(16, "Express Edition (64-bit)"), databases: 3,
+            workers: [new WorkerThreadSample(T0, 30, 512, WorkQueueCount: 0)],
+            files: [new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 100, MaxSizeMb: null)]));
+        Assert.DoesNotContain(collected.Assumptions, a => a.Key is "files_not_collected" or "worker_threads_not_collected" or "databases_not_counted");
+    }
+
+    [Fact]
+    public void ATaskWaitingWhileWorkersAreBelowTheMaxIsNotACrossing()
+    {
+        var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"),
+            workers: [new WorkerThreadSample(T0, 695, 704, WorkQueueCount: 3), new WorkerThreadSample(T0.AddHours(1), 400, 704, WorkQueueCount: 0)]));
+
+        var finding = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.WorkerThreads);
+        Assert.False(finding.Crossed);
+        Assert.Equal("Worker threads peaked at 695 of the 704 max worker threads (untested).", finding.Sentence);
+        Assert.Equal("1 sample had a task waiting for a worker while the workers were below the max worker threads. That task waited for a new worker to be created, not for the max worker threads limit, so no crossing is claimed for it.",
+            Assert.Single(result.Assumptions, a => a.Key == "worker_threads_queue_below_max").Sentence);
+    }
+
+    [Fact]
+    public void AnAzureTiersLimitsAreStatedAsTheMostItAllowsOnScaleUp()
+    {
+        var files = new[] { new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 200 * Gb, MaxSizeMb: null) };
+        var result = SqlLimitsEngine.Evaluate(Request(AzureDb("General Purpose", "GP_S_Gen5_2", "app"), coresNeeded: 4, files: files));
+
+        var cores = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.EditionCores);
+        Assert.False(cores.Crossed);
+        Assert.Equal("At today's queries, CPU needs 4 vCores, within the 80 that is the most this tier allows on scale-up.", cores.Sentence);
+        var db = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize);
+        Assert.Equal("The data files of app total 204,800 MB, and 4,194,304 MB is the most this tier, Azure SQL Database General Purpose serverless, standard-series (Gen5), allows on scale-up.", db.Sentence);
+        Assert.Equal("The vCore and data size limits are the most Azure SQL Database General Purpose serverless, standard-series (Gen5) allows on scale-up, not the limits of the service objective GP_S_Gen5_2 today, which are lower on a smaller objective.",
+            Assert.Single(result.Assumptions, a => a.Key == "azure_tier_scale_up").Sentence);
+        Assert.DoesNotContain(result.Assumptions, a => a.Key == "dc_series_preview");
+    }
+
+    [Fact]
+    public void BusinessCriticalDcSeriesFourteenToTwentyAreHeldToThreeTerabytes()
+    {
+        var files = new[] { new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 3.5 * Tb, MaxSizeMb: null) };
+
+        var mid = SqlLimitsEngine.Evaluate(Request(AzureDb("Business Critical", "BC_DC_16", "app"), files: files));
+        var midSize = Assert.Single(mid.Findings, f => f.Kind == SqlLimitKind.DatabaseSize);
+        Assert.Equal(3 * Tb, midSize.Limit.Value);
+        Assert.True(midSize.Crossed);
+        Assert.Equal("The data files of app total 3,670,016 MB of the 3,145,728 MB the service objective BC_DC_16 allows.", midSize.Sentence);
+        Assert.Equal(40, mid.EditionRow!.MaxCores);
+        Assert.Equal("Azure SQL Database Business Critical DC-series service objectives above 8 vCores are a preview offering, and up to 8 vCores are generally available, so the 40 vCore ceiling is the preview one.",
+            Assert.Single(mid.Assumptions, a => a.Key == "dc_series_preview").Sentence);
+
+        var top = SqlLimitsEngine.Evaluate(Request(AzureDb("Business Critical", "BC_DC_32", "app"), files: files));
+        var topSize = Assert.Single(top.Findings, f => f.Kind == SqlLimitKind.DatabaseSize);
+        Assert.Equal(4 * Tb, topSize.Limit.Value);
+        Assert.False(topSize.Crossed);
+
+        Assert.Contains(SqlLimitsEngine.Evaluate(Request(AzureDb("General Purpose", "GP_DC_8", "app"))).Assumptions, a => a.Key == "dc_series_preview");
+    }
+
+    [Fact]
+    public void ExpressDatabaseSizeLeavesFilestreamOut()
+    {
+        var files = new[]
+        {
+            new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 6_000, MaxSizeMb: null),
+            new DatabaseFileSize("app", "app_fs", IsLog: false, SizeMb: 20_000, MaxSizeMb: -1, IsFilestream: true),
+        };
+
+        var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Express Edition (64-bit)"), files: files));
+
+        var db = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize);
+        Assert.Equal(6_000, db.Used);
+        Assert.False(db.Crossed);
+    }
+
+    [Fact]
+    public void AFilestreamContainerIsNotJudgedAsAGrowthDisabledDataFile()
+    {
+        // A FILESTREAM container reads a growth of 0, a max size of 0 or -1 and no used space.
+        var files = new[]
+        {
+            new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 50_000, MaxSizeMb: -1),
+            new DatabaseFileSize("app", "app_fs", IsLog: false, SizeMb: 20_000, MaxSizeMb: 0, GrowthDisabled: true, IsFilestream: true),
+            new DatabaseFileSize("app", "app_mod", IsLog: false, SizeMb: 4_000, MaxSizeMb: -1, GrowthDisabled: true, IsFilestream: true),
+        };
+
+        var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), files: files));
+
+        var file = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.FileSize);
+        Assert.Equal("app app_data", file.Subject);
+        Assert.False(file.Crossed);
+        Assert.Equal(16 * Tb, file.Limit.Value);
+        Assert.DoesNotContain(result.Assumptions, a => a.Key == "file_used_not_collected");
+        Assert.Equal("2 FILESTREAM containers are not checked against a file size limit, because their size is limited by their volume, not by a file size cap.",
+            Assert.Single(result.Assumptions, a => a.Key == "file_filestream_not_checked").Sentence);
+
+        var one = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), files: files[..2]));
+        Assert.Equal("app app_data", Assert.Single(one.Findings, f => f.Kind == SqlLimitKind.FileSize).Subject);
+        Assert.Equal("1 FILESTREAM container is not checked against a file size limit, because its size is limited by its volume, not by a file size cap.",
+            Assert.Single(one.Assumptions, a => a.Key == "file_filestream_not_checked").Sentence);
+
+        var plain = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), files: files[..1]));
+        Assert.DoesNotContain(plain.Assumptions, a => a.Key == "file_filestream_not_checked");
+    }
+
+    [Fact]
+    public void SqlServer2016ServerCalLicensingIsLimitedToTwentyCores()
+    {
+        var result = SqlLimitsEngine.Evaluate(Request(Box(13, "Enterprise Edition (64-bit)"), cpuCount: 32, sockets: 2, coresPerSocket: 16));
+
+        Assert.Equal(PlatformLimitReference.ServerCal, result.EditionRow!.Edition);
+        Assert.Equal("https://learn.microsoft.com/en-us/previous-versions/sql/sql-server/editions-and-components-of-sql-server-2016", result.EditionRow.SourceUrl);
+        var today = Assert.Single(result.Findings, f => f.Subject == "cores today");
+        Assert.True(today.Crossed);
+        Assert.Equal("This server has 32 cores, and this edition can use 20.", today.Sentence);
+    }
+
+    [Fact]
+    public void AWorkerCountBelowTheMaxTodayCrossesOnItsProjectionAlone()
+    {
+        // 480 of 704 today has free workers, so no task waits for one: the queue is 0 in every sample.
+        WorkerThreadSample[] workers = [new WorkerThreadSample(T0, 480, 704, WorkQueueCount: 0)];
+
+        var projected = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), multiplier: 1.6, workers: workers));
+        var finding = Assert.Single(projected.Findings, f => f.Kind == SqlLimitKind.WorkerThreads);
+        Assert.True(finding.Crossed);
+        Assert.True(finding.Untested);
+        Assert.Equal(768, finding.Used, 6);
+        Assert.Equal("At 1.6x queries, the 480 worker threads of a sample below the max worker threads today project to 768 of the 704 max worker threads (untested).", finding.Sentence);
+        Assert.Equal("A projected crossing scales a worker count that includes idle pooled workers and the workers of system tasks, which the max leaves out, so it can come earlier than the real one. That errs toward less headroom, never more.",
+            Assert.Single(projected.Assumptions, a => a.Key == "worker_threads_projected_count").Sentence);
+        Assert.DoesNotContain(projected.Assumptions, a => a.Key is "worker_threads_no_queue" or "worker_threads_queue_not_collected");
+
+        var today = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), workers: workers));
+        Assert.False(Assert.Single(today.Findings, f => f.Kind == SqlLimitKind.WorkerThreads).Crossed);
+        Assert.DoesNotContain(today.Assumptions, a => a.Key is "worker_threads_no_queue" or "worker_threads_projected_count");
+    }
+
+    [Fact]
+    public void AWorkerCountAtTheMaxTodayNeedsATaskWaitingAtOneAndCrossesOnItsProjectionAboveOne()
+    {
+        WorkerThreadSample[] workers = [new WorkerThreadSample(T0, 704, 704, WorkQueueCount: 0)];
+
+        var today = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), workers: workers));
+        Assert.False(Assert.Single(today.Findings, f => f.Kind == SqlLimitKind.WorkerThreads).Crossed);
+        Assert.Equal("No sample at the max worker threads today had a task waiting for a worker, so no crossing is claimed. The worker count includes idle pooled workers and the workers of system tasks, which the max leaves out.",
+            Assert.Single(today.Assumptions, a => a.Key == "worker_threads_no_queue").Sentence);
+        Assert.DoesNotContain(today.Assumptions, a => a.Key == "worker_threads_projected_count");
+
+        // Above 1 no sample observes the projected load, so the busier count crosses on its projection as a quieter one does.
+        var projected = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), multiplier: 1.6, workers: workers));
+        var finding = Assert.Single(projected.Findings, f => f.Kind == SqlLimitKind.WorkerThreads);
+        Assert.True(finding.Crossed);
+        Assert.True(finding.Untested);
+        Assert.Equal(1_126.4, finding.Used, 6);
+        Assert.Equal("At 1.6x queries, the 704 worker threads of a sample at the max worker threads today with no task waiting for a worker project to 1,127 of the 704 max worker threads (untested).", finding.Sentence);
+        Assert.Single(projected.Assumptions, a => a.Key == "worker_threads_projected_count");
+        Assert.DoesNotContain(projected.Assumptions, a => a.Key is "worker_threads_no_queue" or "worker_threads_queue_not_collected");
+
+        // With a task waiting at the max today the crossing does not rest on the projected count.
+        var waited = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), multiplier: 1.6,
+            workers: [new WorkerThreadSample(T0, 704, 704, WorkQueueCount: 3)]));
+        var waitedFinding = Assert.Single(waited.Findings, f => f.Kind == SqlLimitKind.WorkerThreads);
+        Assert.True(waitedFinding.Crossed);
+        Assert.Equal("At 1.6x queries, the 704 worker threads of a sample with a task waiting for a worker become 1,127 of the 704 max worker threads (untested).", waitedFinding.Sentence);
+        Assert.DoesNotContain(waited.Assumptions, a => a.Key == "worker_threads_projected_count");
+    }
+
+    [Fact]
+    public void AboveAMultiplierOfOneTheBusierSampleAtTheMaxIsTheOneThatCrosses()
+    {
+        // The sample at the max today is the older one, so the pick is by how near the max a sample is, not by time.
+        WorkerThreadSample[] workers =
+        [
+            new WorkerThreadSample(T0, 704, 704, WorkQueueCount: 0),
+            new WorkerThreadSample(T0.AddHours(1), 480, 704, WorkQueueCount: 0),
+        ];
+
+        var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), multiplier: 1.6, workers: workers));
+
+        var finding = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.WorkerThreads);
+        Assert.True(finding.Crossed);
+        Assert.Equal(1_126.4, finding.Used, 6);
+        Assert.Equal("At 1.6x queries, the 704 worker threads of a sample at the max worker threads today with no task waiting for a worker project to 1,127 of the 704 max worker threads (untested).", finding.Sentence);
+        Assert.Single(result.Assumptions, a => a.Key == "worker_threads_projected_count");
+        Assert.DoesNotContain(result.Assumptions, a => a.Key is "worker_threads_no_queue" or "worker_threads_queue_not_collected");
+    }
+
+    [Fact]
+    public void AWorkerCountAtTheMaxTodayWithNoCollectedQueueCrossesOnItsProjectionAboveOne()
+    {
+        WorkerThreadSample[] workers = [new WorkerThreadSample(T0, 704, 704, WorkQueueCount: null)];
+
+        var today = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), workers: workers));
+        Assert.False(Assert.Single(today.Findings, f => f.Kind == SqlLimitKind.WorkerThreads).Crossed);
+        Assert.Single(today.Assumptions, a => a.Key == "worker_threads_queue_not_collected");
+
+        var projected = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), multiplier: 1.6, workers: workers));
+        var finding = Assert.Single(projected.Findings, f => f.Kind == SqlLimitKind.WorkerThreads);
+        Assert.True(finding.Crossed);
+        Assert.True(finding.Untested);
+        Assert.Equal("At 1.6x queries, the 704 worker threads of a sample at the max worker threads today with no collected work queue project to 1,127 of the 704 max worker threads (untested).", finding.Sentence);
+        Assert.Single(projected.Assumptions, a => a.Key == "worker_threads_projected_count");
+        Assert.DoesNotContain(projected.Assumptions, a => a.Key is "worker_threads_no_queue" or "worker_threads_queue_not_collected");
+    }
+
+    [Fact]
+    public void AboveAMultiplierOfOneACountAtTheMaxCrossesWheneverOneBelowItDoes()
+    {
+        SqlLimitFinding At(double multiplier, params WorkerThreadSample[] workers) => Assert.Single(
+            SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), multiplier: multiplier, workers: workers)).Findings,
+            f => f.Kind == SqlLimitKind.WorkerThreads);
+
+        var below = At(1.1, new WorkerThreadSample(T0, 703, 704, WorkQueueCount: 0));
+        Assert.True(below.Crossed);
+        Assert.Equal(773.3, below.Used, 6);
+
+        var atMax = At(1.1, new WorkerThreadSample(T0, 704, 704, WorkQueueCount: 0));
+        Assert.True(atMax.Crossed);
+        Assert.Equal(774.4, atMax.Used, 6);
+        Assert.True(At(1.1, new WorkerThreadSample(T0, 704, 704, WorkQueueCount: null)).Crossed);
+
+        // A quieter sample added to the window does not change whether it crosses or which sample crosses.
+        var both = At(1.1, new WorkerThreadSample(T0, 704, 704, WorkQueueCount: 0), new WorkerThreadSample(T0.AddHours(1), 703, 704, WorkQueueCount: 0));
+        Assert.True(both.Crossed);
+        Assert.Equal(774.4, both.Used, 6);
+    }
+
+    [Fact]
+    public void ATaskWaitingAtTheMaxTodayIsNeverNamedAsWaitingBelowTheMax()
+    {
+        // At a multiplier under 1 the sample no longer reaches the max, but its workers were at the max when the task waited.
+        var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), multiplier: 0.5,
+            workers: [new WorkerThreadSample(T0, 704, 704, WorkQueueCount: 3)]));
+
+        Assert.False(Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.WorkerThreads).Crossed);
+        Assert.DoesNotContain(result.Assumptions, a => a.Key == "worker_threads_queue_below_max");
+    }
+
+    [Fact]
+    public void AboveAMultiplierOfOneAHigherSampleWithNoTaskWaitingDoesNotHideAWaitAtTheMaxToday()
+    {
+        WorkerThreadSample[] both =
+        [
+            new WorkerThreadSample(T0, 800, 704, WorkQueueCount: 0),
+            new WorkerThreadSample(T0.AddHours(1), 704, 704, WorkQueueCount: 3),
+        ];
+
+        var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), multiplier: 1.1, workers: both));
+        var finding = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.WorkerThreads);
+        Assert.True(finding.Crossed);
+        Assert.Equal(880, finding.Used, 6);
+        Assert.Equal(704, finding.Limit.Value);
+        Assert.Equal("At 1.1x queries, the 800 worker threads of a sample at the max worker threads today with no task waiting for a worker project to 880 of the 704 max worker threads (untested). A sample at the max worker threads today, 704 of 704, had a task waiting for a worker.", finding.Sentence);
+        Assert.DoesNotContain(result.Assumptions, a => a.Key == "worker_threads_projected_count");
+
+        // With no task waiting in any sample the crossing rests on the projected count alone, and no sample is named as waiting.
+        var alone = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), multiplier: 1.1,
+            workers: [new WorkerThreadSample(T0, 800, 704, WorkQueueCount: 0)]));
+        var aloneFinding = Assert.Single(alone.Findings, f => f.Kind == SqlLimitKind.WorkerThreads);
+        Assert.True(aloneFinding.Crossed);
+        Assert.Equal(880, aloneFinding.Used, 6);
+        Assert.Equal("At 1.1x queries, the 800 worker threads of a sample at the max worker threads today with no task waiting for a worker project to 880 of the 704 max worker threads (untested).", aloneFinding.Sentence);
+        Assert.Single(alone.Assumptions, a => a.Key == "worker_threads_projected_count");
+    }
+
+    [Fact]
+    public void UnderAMultiplierOfOneASampleThatWaitedAtTheMaxTodayIsNeverStatedAsNoTaskWaiting()
+    {
+        // 800 of 704 still reaches the max at 0.9x (720) with a queue of 0, and 704 of 704 with a task waiting falls to 633.6.
+        WorkerThreadSample[] both =
+        [
+            new WorkerThreadSample(T0, 800, 704, WorkQueueCount: 0),
+            new WorkerThreadSample(T0.AddHours(1), 704, 704, WorkQueueCount: 3),
+        ];
+
+        var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), multiplier: 0.9, workers: both));
+        Assert.False(Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.WorkerThreads).Crossed);
+        Assert.DoesNotContain(result.Assumptions, a => a.Sentence.StartsWith("No sample at the max worker threads today", StringComparison.Ordinal));
+        Assert.Equal("No sample that still reaches the max worker threads at 0.9x queries had a task waiting for a worker, so no crossing is claimed. The worker count includes idle pooled workers and the workers of system tasks, which the max leaves out.",
+            Assert.Single(result.Assumptions, a => a.Key == "worker_threads_no_queue").Sentence);
+        Assert.Equal("1 sample, 704 of 704, had a task waiting for a worker at the max worker threads today. At 0.9x queries its workers fall below the max, so no crossing is claimed for it.",
+            Assert.Single(result.Assumptions, a => a.Key == "worker_threads_queue_scaled_below_max").Sentence);
+
+        var two = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), multiplier: 0.9,
+            workers: [.. both, new WorkerThreadSample(T0.AddHours(2), 750, 704, WorkQueueCount: 2)]));
+        Assert.Equal("2 samples had a task waiting for a worker at the max worker threads today, the highest 750 of 704. At 0.9x queries their workers fall below the max, so no crossing is claimed for them.",
+            Assert.Single(two.Assumptions, a => a.Key == "worker_threads_queue_scaled_below_max").Sentence);
+
+        // A sample at the max today with no collected queue that falls below the max is not counted among those that reach it.
+        var unread = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), multiplier: 0.9,
+            workers: [new WorkerThreadSample(T0, 800, 704, WorkQueueCount: null), new WorkerThreadSample(T0.AddHours(1), 704, 704, WorkQueueCount: null)]));
+        Assert.Equal("The work queue was not collected for the 1 sample that still reaches the max worker threads at 0.9x queries, so whether a task waited for a worker in it is not known, and no crossing is claimed for it.",
+            Assert.Single(unread.Assumptions, a => a.Key == "worker_threads_queue_not_collected").Sentence);
+        Assert.DoesNotContain(unread.Assumptions, a => a.Key is "worker_threads_no_queue" or "worker_threads_queue_scaled_below_max");
+
+        // With no sample falling below the max the sentence is the one at a multiplier of 1.
+        var alone = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), multiplier: 0.9,
+            workers: [new WorkerThreadSample(T0, 800, 704, WorkQueueCount: 0)]));
+        Assert.False(Assert.Single(alone.Findings, f => f.Kind == SqlLimitKind.WorkerThreads).Crossed);
+        Assert.Equal("No sample at the max worker threads today had a task waiting for a worker, so no crossing is claimed. The worker count includes idle pooled workers and the workers of system tasks, which the max leaves out.",
+            Assert.Single(alone.Assumptions, a => a.Key == "worker_threads_no_queue").Sentence);
+        Assert.DoesNotContain(alone.Assumptions, a => a.Key == "worker_threads_queue_scaled_below_max");
+
+        // At 1x a sample that waited at the max today crosses, so no sample is stated as waiting below the max.
+        var atOne = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), workers: both));
+        Assert.True(Assert.Single(atOne.Findings, f => f.Kind == SqlLimitKind.WorkerThreads).Crossed);
+        Assert.DoesNotContain(atOne.Assumptions, a => a.Key is "worker_threads_no_queue" or "worker_threads_queue_scaled_below_max" or "worker_threads_projected_count");
+    }
+
+    [Fact]
+    public void AFixedSizeFileIsMeasuredByItsUsedSpace()
+    {
+        // max_size 0: a 500 GB file allocated ahead of its data, 5% used, has room left inside it.
+        var files = new[] { new DatabaseFileSize("db1", "db1_fixed", IsLog: false, SizeMb: 500 * Gb, MaxSizeMb: 0, UsedSizeMb: 25 * Gb) };
+
+        var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), files: files));
+
+        var file = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.FileSize);
+        Assert.False(file.Crossed);
+        Assert.Equal(512_000, file.Limit.Value);
+        Assert.Equal(25_600, file.Used);
+        Assert.Equal("The data file db1_fixed in db1 has 25,600 MB used of 512,000 MB and cannot grow past 512,000 MB, because its growth is disabled.", file.Sentence);
+        Assert.DoesNotContain(result.Assumptions, a => a.Key == "file_used_not_collected");
+    }
+
+    [Fact]
+    public void BusinessCriticalDcSeriesObjectivesUnderBcDc32HaveTheirOwnSizes()
+    {
+        var files = new[] { new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 1 * Tb, MaxSizeMb: null) };
+        SqlLimitFinding Size(string objective) => Assert.Single(
+            SqlLimitsEngine.Evaluate(Request(AzureDb("Business Critical", objective, "app"), files: files)).Findings,
+            f => f.Kind == SqlLimitKind.DatabaseSize);
+
+        var small = Size("BC_DC_4");
+        Assert.Equal(768 * Gb, small.Limit.Value);
+        Assert.True(small.Crossed);
+        Assert.Equal("The data files of app total 1,048,576 MB of the 786,432 MB the service objective BC_DC_4 allows.", small.Sentence);
+        Assert.Equal(768 * Gb, Size("BC_DC_2").Limit.Value);
+        Assert.Equal(2_048 * Gb, Size("BC_DC_10").Limit.Value);
+        Assert.Equal(3 * Tb, Size("BC_DC_12").Limit.Value);
+
+        // A whole objective row never matches a longer objective that starts with it.
+        Assert.Equal(3 * Tb, Size("BC_DC_20").Limit.Value);
+        var top = Size("BC_DC_40");
+        Assert.Equal(4 * Tb, top.Limit.Value);
+        Assert.False(top.Crossed);
+    }
+
+    [Fact]
+    public void GeneralPurposeDcSeriesTwoAndFourHaveTheirOwnSizes()
+    {
+        var files = new[] { new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 2 * Tb, MaxSizeMb: null) };
+        SqlLimitsResult Evaluate(string objective) =>
+            SqlLimitsEngine.Evaluate(Request(AzureDb("General Purpose", objective, "app"), files: files));
+        SqlLimitFinding Size(string objective) => Assert.Single(Evaluate(objective).Findings, f => f.Kind == SqlLimitKind.DatabaseSize);
+
+        var two = Evaluate("GP_DC_2");
+        var twoSize = Assert.Single(two.Findings, f => f.Kind == SqlLimitKind.DatabaseSize);
+        Assert.Equal(1_024 * Gb, twoSize.Limit.Value);
+        Assert.True(twoSize.Crossed);
+        Assert.Equal("The data files of app total 2,097,152 MB of the 1,048,576 MB the service objective GP_DC_2 allows.", twoSize.Sentence);
+        Assert.Equal("The vCore limit is the most Azure SQL Database General Purpose DC-series allows on scale-up, not the vCores the service objective GP_DC_2 has today.",
+            Assert.Single(two.Assumptions, a => a.Key == "azure_tier_scale_up").Sentence);
+        Assert.Contains(two.Assumptions, a => a.Key == "dc_series_preview");
+
+        var four = Size("GP_DC_4");
+        Assert.Equal(1_536 * Gb, four.Limit.Value);
+        Assert.True(four.Crossed);
+        Assert.Equal(3 * Tb, Size("GP_DC_6").Limit.Value);
+
+        // GP_DC_20 and GP_DC_40 start with GP_DC_2 and GP_DC_4 and still take the 3 TB family row.
+        Assert.Equal(3 * Tb, Size("GP_DC_20").Limit.Value);
+        var top = Size("GP_DC_40");
+        Assert.Equal(3 * Tb, top.Limit.Value);
+        Assert.False(top.Crossed);
+    }
+
+    [Fact]
+    public void ACoreNeedAHairOverAWholeNumberIsNotRoundedUpPastTheEditionCap()
+    {
+        // 40% of 24 CPUs at 2.5x queries is 24 CPUs, and the doubles multiply to 24.000000000000004: a bare ceiling reads 25.
+        var need = 0.4 * 24 * 2.5;
+        Assert.True(need > 24d);
+
+        var physical = SqlLimitsEngine.Evaluate(Request(
+            Box(16, "Standard Edition (64-bit)"), cpuCount: 24, multiplier: 2.5, coresNeeded: need, sockets: 2, coresPerSocket: 12));
+        var cores = Assert.Single(physical.Findings, f => f.Subject == "cores needed");
+        Assert.False(cores.Crossed);
+        Assert.Equal(24, cores.Used);
+        Assert.Equal("At 2.5x queries, CPU needs 24 cores, within the 24 this edition can use.", cores.Sentence);
+
+        // 12 cores and 24 logical CPUs: the need splits to 12.000000000000002 cores.
+        var split = SqlLimitsEngine.Evaluate(Request(
+            Box(16, "Standard Edition (64-bit)"), cpuCount: 24, multiplier: 2.5, coresNeeded: need, sockets: 2, coresPerSocket: 6));
+        var half = Assert.Single(split.Findings, f => f.Subject == "cores needed");
+        Assert.False(half.Crossed);
+        Assert.Equal(12, half.Used);
+        Assert.Equal(
+            "At 2.5x queries, CPU needs 24 logical CPUs, which is 12 cores on this server, within the 24 cores on a physical host and the 24 logical CPUs in a virtual machine this edition can use.",
+            half.Sentence);
+        Assert.DoesNotContain(split.Assumptions, a => a.Key == "edition_cores_needed_host_type_unknown");
+
+        // No socket and core count: the need is read in logical CPUs alone.
+        var logical = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), cpuCount: 24, multiplier: 2.5, coresNeeded: need));
+        var cpus = Assert.Single(logical.Findings, f => f.Subject == "cores needed");
+        Assert.Equal(24, cpus.Used);
+        Assert.Equal("At 2.5x queries, CPU needs 24 cores, within the 24 this edition can use.", cpus.Sentence);
+        Assert.DoesNotContain(logical.Assumptions, a => a.Key == "edition_cores_needed_host_type_unknown");
+    }
+
+    [Fact]
+    public void AVcoreNeedAHairOverAWholeNumberIsNotRoundedUpPastTheTierCap()
+    {
+        // 80% of 96 vCores at 2.5x queries is 192 vCores, and the doubles multiply to 192.00000000000003: a bare ceiling reads 193.
+        var need = 0.8 * 96 * 2.5;
+        Assert.True(need > 192d);
+
+        var result = SqlLimitsEngine.Evaluate(Request(AzureDb("Hyperscale", "HS_PRMS_128"), multiplier: 2.5, coresNeeded: need));
+        var vcores = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.EditionCores);
+        Assert.Equal(192, vcores.Limit.Value);
+        Assert.False(vcores.Crossed);
+        Assert.Equal(192, vcores.Used);
+        Assert.Equal("At 2.5x queries, CPU needs 192 vCores, within the 192 that is the most this tier allows on scale-up.", vcores.Sentence);
+    }
+
+    [Fact]
+    public void AWorkerProjectionAHairUnderAWholeMaxReachesItAndCrosses()
+    {
+        // 45 workers at 1.4x queries is 63, a max of 63, and the doubles multiply to 62.99999999999999: a bare comparison reads it under the max.
+        var projected = 45 * 1.4;
+        Assert.True(projected < 63d);
+
+        var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), multiplier: 1.4,
+            workers: [new WorkerThreadSample(T0, 45, 63, WorkQueueCount: 0)]));
+        var finding = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.WorkerThreads);
+        Assert.True(finding.Crossed);
+        Assert.Equal("At 1.4x queries, the 45 worker threads of a sample below the max worker threads today project to 63 of the 63 max worker threads (untested).", finding.Sentence);
+
+        // A whole worker fewer at the same multiplier is 61.6, under the max.
+        var fewer = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), multiplier: 1.4,
+            workers: [new WorkerThreadSample(T0, 44, 63, WorkQueueCount: 0)]));
+        var under = Assert.Single(fewer.Findings, f => f.Kind == SqlLimitKind.WorkerThreads);
+        Assert.False(under.Crossed);
+        Assert.Equal("At 1.4x queries, the peak of 44 worker threads becomes 62 of the 63 max worker threads (untested).", under.Sentence);
+    }
+
+    [Fact]
+    public void AWorkerProjectionThatMeetsTheMaxCarriesTheMaxAsItsUse()
+    {
+        // 45 x 1.4 multiplies to 62.99999999999999. The finding crosses the max of 63, and its Used is the settled 63, never under it.
+        var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), multiplier: 1.4,
+            workers: [new WorkerThreadSample(T0, 45, 63, WorkQueueCount: 0)]));
+        var finding = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.WorkerThreads);
+        Assert.True(finding.Crossed);
+        Assert.Equal(63d, finding.Used);
+    }
+
+    [Fact]
+    public void AnUncrossedWorkerProjectionAHairUnderTheMaxIsShownUnderIt()
+    {
+        // 465 x 1.1 is 511.5 of a max of 512: it does not reach the max, so the shown count is 511, never the max.
+        var above = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), multiplier: 1.1,
+            workers: [new WorkerThreadSample(T0, 465, 512, WorkQueueCount: 0)]));
+        var under = Assert.Single(above.Findings, f => f.Kind == SqlLimitKind.WorkerThreads);
+        Assert.False(under.Crossed);
+        Assert.Equal("At 1.1x queries, the peak of 465 worker threads becomes 511 of the 512 max worker threads (untested).", under.Sentence);
+
+        // 782 x 0.9 is 703.8 of 704: a sample that waited at the max today falls below it, and the sentence agrees with the assumption.
+        var below = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), multiplier: 0.9,
+            workers: [new WorkerThreadSample(T0, 782, 704, WorkQueueCount: 3)]));
+        var scaled = Assert.Single(below.Findings, f => f.Kind == SqlLimitKind.WorkerThreads);
+        Assert.False(scaled.Crossed);
+        Assert.Equal("At 0.9x queries, the peak of 782 worker threads becomes 703 of the 704 max worker threads (untested).", scaled.Sentence);
+        Assert.Contains(below.Assumptions, a => a.Key == "worker_threads_queue_scaled_below_max" && a.Sentence.Contains("fall below the max", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void AFractionalFileSizeUnderItsCapNeverPrintsAsTheCap()
+    {
+        // A growth-disabled file of 100.25 MB with 100.12 MB used is not crossed: whole MB would print 100 of 100, so a decimal is added.
+        var disabled = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"),
+            files: [new DatabaseFileSize("db1", "db1_data", IsLog: false, SizeMb: 100.25, MaxSizeMb: -1, UsedSizeMb: 100.12, GrowthDisabled: true)]));
+        var full = Assert.Single(disabled.Findings, f => f.Kind == SqlLimitKind.FileSize);
+        Assert.False(full.Crossed);
+        Assert.Equal("The data file db1_data in db1 has 100.1 MB used of 100.3 MB and cannot grow past 100.3 MB, because its growth is disabled.", full.Sentence);
+
+        // A file with its own fractional max size: the size, the cap in the sentence and the cap in the basis agree.
+        var capped = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"),
+            files: [new DatabaseFileSize("db1", "db1_log", IsLog: true, SizeMb: 100.12, MaxSizeMb: 100.25, UsedSizeMb: 10)]));
+        var log = Assert.Single(capped.Findings, f => f.Kind == SqlLimitKind.FileSize);
+        Assert.False(log.Crossed);
+        Assert.Equal("The log file db1_log in db1 is 100.1 MB of the file's max size of 100.3 MB.", log.Sentence);
+        Assert.Equal("the file's max size of 100.3 MB", log.Limit.Basis);
+
+        // A whole MB cap keeps whole MB: 10,239.6 of 10,240 reads 10,239.
+        var whole = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"),
+            files: [new DatabaseFileSize("db1", "db1_data", IsLog: false, SizeMb: 10239.6, MaxSizeMb: 10240)]));
+        Assert.Equal("The data file db1_data in db1 is 10,239 MB of the file's max size of 10,240 MB.", Assert.Single(whole.Findings, f => f.Kind == SqlLimitKind.FileSize).Sentence);
+    }
+
+    [Fact]
+    public void ADatabaseSizeSumAHairUnderAWholeCapReachesIt()
+    {
+        // Data files of 9.98, 8,235.22 and 1,994.8 MB total 10,240 MB, the Express cap, and the doubles add to 10239.999999999998.
+        DatabaseFileSize[] files =
+        [
+            new("app", "app_data", IsLog: false, SizeMb: 9.98, MaxSizeMb: null),
+            new("app", "app_data2", IsLog: false, SizeMb: 8_235.22, MaxSizeMb: null),
+            new("app", "app_data3", IsLog: false, SizeMb: 1_994.8, MaxSizeMb: null),
+        ];
+        Assert.True(files.Sum(f => f.SizeMb) < 10 * Gb);
+
+        var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Express Edition (64-bit)"), files: files));
+        var db = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize);
+        Assert.Equal(10 * Gb, db.Limit.Value);
+        Assert.True(db.Crossed);
+        Assert.Equal(10 * Gb, db.Used);
+        Assert.Equal("The data files of app total 10,240 MB of the 10,240 MB SQL Server 2022 Express allows.", db.Sentence);
+
+        // A whole MB under the cap does not reach it.
+        DatabaseFileSize[] smaller = [files[0], files[1], files[2] with { SizeMb = 1_993.8 }];
+        var under = Assert.Single(SqlLimitsEngine.Evaluate(Request(Box(16, "Express Edition (64-bit)"), files: smaller)).Findings,
+            f => f.Kind == SqlLimitKind.DatabaseSize);
+        Assert.False(under.Crossed);
+        Assert.Equal(10_239, under.Used);
+
+        // 10,239.6 MB rounds to the cap but is under it: not crossed, and the sentence shows the whole MB under the cap.
+        DatabaseFileSize[] nearly = [files[0], files[1], files[2] with { SizeMb = 1_994.4 }];
+        var near = Assert.Single(SqlLimitsEngine.Evaluate(Request(Box(16, "Express Edition (64-bit)"), files: nearly)).Findings,
+            f => f.Kind == SqlLimitKind.DatabaseSize);
+        Assert.False(near.Crossed);
+        Assert.Equal(10_239.6, near.Used, 6);
+        Assert.Equal("The data files of app total 10,239 MB of the 10,240 MB SQL Server 2022 Express allows.", near.Sentence);
+    }
+
+    [Fact]
+    public void AFileSizeUnderItsCapIsShownUnderIt()
+    {
+        // 49,999.99 MB used of a 50,000 MB file whose growth is disabled rounds to the file's size but does not fill it.
+        var fixedFile = Assert.Single(SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"),
+                files: [new DatabaseFileSize("db1", "db1_data", IsLog: false, SizeMb: 50_000, MaxSizeMb: -1, UsedSizeMb: 49_999.99, GrowthDisabled: true)])).Findings,
+            f => f.Kind == SqlLimitKind.FileSize);
+        Assert.False(fixedFile.Crossed);
+        Assert.Equal("The data file db1_data in db1 has 49,999 MB used of 50,000 MB and cannot grow past 50,000 MB, because its growth is disabled.", fixedFile.Sentence);
+
+        // A 9,999.99 MB file under its own 10,000 MB max size rounds to the max but does not reach it.
+        var capped = Assert.Single(SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"),
+                files: [new DatabaseFileSize("db1", "db1_data", IsLog: false, SizeMb: 9_999.99, MaxSizeMb: 10_000)])).Findings,
+            f => f.Kind == SqlLimitKind.FileSize);
+        Assert.False(capped.Crossed);
+        Assert.Equal("The data file db1_data in db1 is 9,999 MB of the file's max size of 10,000 MB.", capped.Sentence);
+    }
+
+    [Fact]
+    public void AnEditionReadWithNoFactsToCheckGivesNoFinding()
+    {
+        // The edition is read but no worker sample, file, buffer pool, database count, CPU count, cores needed, socket count or identity
+        // column is: every finding needs a fact, so there is none, and the Viewer's PerfCast table says no limit was found near (#10529).
+        var result = SqlLimitsEngine.Evaluate(new SqlLimitsRequest(
+            new SqlServerEditionInfo(PerfCastPlatform.SqlServer, 16, "Standard Edition (64-bit)"), null, 1, false, null, null, null,
+            Array.Empty<WorkerThreadSample>(), Array.Empty<DatabaseFileSize>(), Array.Empty<IdentityCapacityLink>(), null, null));
+
+        Assert.NotNull(result.EditionRow);
+        Assert.Empty(result.Findings);
+    }
+}

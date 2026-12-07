@@ -554,6 +554,20 @@ public sealed class DarlingConfig
     private ReadsConfig _reads = new();
 
     /// <summary>
+    /// PerfCast (#10531): the saved projection checks' CPU tolerance. File-only, read at start; see <see cref="PerfCastConfig"/>. Omit it for the default.
+    /// </summary>
+    [JsonPropertyName("perfCast")]
+    public PerfCastConfig PerfCast
+    {
+        get => _perfCast;
+
+        /* "perfCast": null means the defaults, the same as an absent block (the #5460 heartbeat rule). */
+        set => _perfCast = value ?? new();
+    }
+
+    private PerfCastConfig _perfCast = new();
+
+    /// <summary>
     /// The front door (#6840): one web address and one MCP endpoint that routes to several Darling stores, each of which keeps
     /// its own monitoring database. File-only, like <see cref="Peers"/>, and absent or <c>"enabled": false</c> is today's
     /// behavior. In front-door mode this process holds no store of its own and runs no collector. See <see cref="FrontDoorConfig"/>.
@@ -760,6 +774,8 @@ public sealed class DarlingConfig
         problems.AddRange(FrontDoorConfig.Validate(FrontDoor));
         /* #5450: the heartbeat block, for the same reason (a broken one is reported even with no servers yet). */
         problems.AddRange(HeartbeatConfig.Validate(Heartbeat));
+        /* #10531: the perfCast block, checked with no servers too. */
+        problems.AddRange(PerfCastConfig.Validate(PerfCast));
 
         /* #8184: the health block is not checked here (D-validate). The health port is an optional, default-off endpoint, so a bad
            value there must not stop collection: the health host refuses its own bad config with one Critical line and does not
@@ -1151,21 +1167,21 @@ public sealed class AlertsConfig
     [JsonPropertyName("severeErrorEnabled")]
     public bool SevereErrorEnabled { get; set; }
 
-    /// <summary>The Wait Pile-up alert (#10153): off by default. Stored in <c>config_alert_settings.wait_pileup_enabled</c> (V336).</summary>
+    /// <summary>The Wait Pile-up alert (#10153): off by default. Stored in <c>config_alert_settings.wait_pileup_enabled</c> (V341).</summary>
     [JsonPropertyName("waitPileupEnabled")]
     public bool WaitPileupEnabled { get; set; }
 
     /// <summary>Wait Pile-up Warning bar (#10153): active requests on one wait type in every collection of the window. Shipped 10. Read through
-    /// <see cref="WaitPileupEvaluator.ClampBars"/>. Store column <c>wait_pileup_warning_requests</c> (V336).</summary>
+    /// <see cref="WaitPileupEvaluator.ClampBars"/>. Store column <c>wait_pileup_warning_requests</c> (V341).</summary>
     [JsonPropertyName("waitPileupWarningRequests")]
     public int WaitPileupWarningRequests { get; set; } = WaitPileupEvaluator.DefaultWarningRequests;
 
-    /// <summary>Wait Pile-up Critical bar (#10153). Shipped 20. Never read below the Warning bar. Store column <c>wait_pileup_critical_requests</c> (V336).</summary>
+    /// <summary>Wait Pile-up Critical bar (#10153). Shipped 20. Never read below the Warning bar. Store column <c>wait_pileup_critical_requests</c> (V341).</summary>
     [JsonPropertyName("waitPileupCriticalRequests")]
     public int WaitPileupCriticalRequests { get; set; } = WaitPileupEvaluator.DefaultCriticalRequests;
 
     /// <summary>Wait Pile-up window (#10153): how many minutes of collections the pile-up has to last. Shipped 5, read through
-    /// <see cref="WaitPileupEvaluator.ClampWindow"/>. Store column <c>wait_pileup_window_minutes</c> (V336).</summary>
+    /// <see cref="WaitPileupEvaluator.ClampWindow"/>. Store column <c>wait_pileup_window_minutes</c> (V341).</summary>
     [JsonPropertyName("waitPileupWindowMinutes")]
     public int WaitPileupWindowMinutes { get; set; } = WaitPileupEvaluator.DefaultWindowMinutes;
 
@@ -1832,6 +1848,22 @@ public sealed class McpConfig
     /// </summary>
     [JsonPropertyName("allowWindowsAuthOverUnverifiedTls")]
     public bool AllowWindowsAuthOverUnverifiedTls { get; set; }
+
+    /// <summary>
+    /// Default OFF. A diagnostic for a slow first byte (#10446): each MCP HTTP request appends one line to
+    /// <c>darling-mcp-timing_yyyyMMdd.log</c> (UTC date) in the service's log folder. A line holds the UTC arrival time in
+    /// milliseconds, the offset in milliseconds to the first response byte and to the end of the request, the HTTP status,
+    /// the MCP method and tool name when the request names them, the endpoint path and the connection id (so a reconnect
+    /// shows). It never holds an argument, a request body or a token. With it off, the pipeline has no timing step at all: no
+    /// file, no writer, no cost per request. A response the pipeline had not started when the request ended goes out as the
+    /// pipeline returns, so its first-byte offset equals its end offset: a dash there means the client had gone. A request refused
+    /// before the MCP step (400, 401, 403, 415, 429) gets no line: a <c># refused status=&lt;code&gt; n=&lt;count&gt;</c> line,
+    /// written at most once a minute, counts them. A day's file is held to 4 MB (request lines past that are dropped, the refused summary lines are still
+    /// written) and files are kept 14 days. File-only and
+    /// restart-only, like <see cref="AllowWrites"/>: darling.json is read when the service starts.
+    /// </summary>
+    [JsonPropertyName("requestTimingLog")]
+    public bool RequestTimingLog { get; set; }
 
     /// <summary>
     /// How much collected data the MCP tools hand out (#5632): <c>full</c> (the default, everything as read),

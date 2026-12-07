@@ -8,8 +8,10 @@
 # therefore needs one command, run on Windows, before it can go green:
 #
 #     dotnet restore tools/ui-smoke-wpf/UiSmokeWpf.csproj --force-evaluate
+#     dotnet restore tools/ui-smoke-wpf/walk/UiWalk.csproj --force-evaluate
 #
-# then a commit of tools/ui-smoke-wpf/packages.lock.json. Without it the red step is PR CI's "Restore the
+# then a commit of tools/ui-smoke-wpf/packages.lock.json and tools/ui-smoke-wpf/walk/packages.lock.json (the walk driver's, #10490,
+# is outside the solution in the same way). Without it the red step is PR CI's "Restore the
 # WPF smoke harness (locked)". If "Restore the test projects" or the Exporter's restore is red with NU1004
 # as well, the solution's lock files are behind too (#6777 carried a hand commit that regenerated them after
 # Dependabot's), and the pull request also needs:

@@ -205,6 +205,54 @@ public sealed partial class DarlingWorker : BackgroundService
        stops at TimescaleSupport.RebuiltRollupRefillSlicesPerPass slices, whichever comes first. */
     private static readonly TimeSpan s_rebuiltRollupRefillBudget = TimeSpan.FromMinutes(1);
 
+    /* #10609: the time the end of the retention pass keeps for the coverage sweep, the raw purge trigger and the epoch relaunch. The
+       corrected daily copy's reserve counts it. The seam repair's and the rebuilt-rollup refill's budgets are capped against it: each
+       gets the smaller of its own budget and what the pass has left after this reserve, and one with nothing left is skipped for the
+       pass and resumes on the next one. */
+    private static readonly TimeSpan s_retentionTailReserve = TimeSpan.FromMinutes(1);
+
+    /* #10609: the least budget the seam repair or the rebuilt-rollup refill starts on, the same floor the daily copy keeps
+       (TimescaleSupport.QueryStoreDailyCopyMinimumBudget, 10 s). A step whose capped budget is under it is skipped for the pass
+       like one with nothing left, so a sub-second cap does not start a step that pauses at once and logs a WARNING. */
+    private static readonly TimeSpan s_retentionStepMinimumBudget = TimeSpan.FromSeconds(10);
+
+    /* #10609: the budget of the count of still-deferred seam hours the seam repair's pause log reads. It runs after a capped seam
+       repair, so it gets a short budget of its own instead of the pass's. #10635: the capped step's end leaves room for it, see
+       RetentionCleanupAllowance. */
+    private static readonly TimeSpan s_seamRereadBudget = TimeSpan.FromSeconds(10);
+
+    /* #10635: the time a step capped by CapRetentionStepBudget may still spend after its cut: the seam repair's re-read (s_seamRereadBudget)
+       or the refill's width write and floor read (TimescaleSupport.RebuiltRollupRefillAfterCutTimeout), each on its own 10 s. The two never
+       stack: after a seam cut the refill gets nothing, because what the pass has left is already at most RetentionStepReserve, and the
+       refill's cleanup runs only after its own cut. So the larger of the two is the most one capped step takes after its budget. Each
+       cleanup's 10 s starts after the cut statement's cancel has drained, and that drain is not counted here: it is the store connection
+       string's Cancellation Timeout (Npgsql's 2 s default, set nowhere in this product, and an operator may raise it), not a constant. */
+    internal static TimeSpan RetentionCleanupAllowance =>
+        s_seamRereadBudget > TimescaleSupport.RebuiltRollupRefillAfterCutTimeout ? s_seamRereadBudget : TimescaleSupport.RebuiltRollupRefillAfterCutTimeout;
+
+    /* #10635: what a capped step leaves for the steps after it: the tail reserve plus the cleanup the step itself may need after its cut.
+       Counted in the reserve the cap uses, a capped step ends early enough for its cleanup to fit and the tail keeps all of its minute
+       but the cut statement's cancel drain (about 2 s at Npgsql's default). Before this, the cleanup ran inside the tail reserve, up to
+       about 12 s of the 60 s with that drain. */
+    internal static TimeSpan RetentionStepReserve => s_retentionTailReserve + RetentionCleanupAllowance;
+
+    /* #10635: a retention pass step's budget against the pass clock: the step's own budget, the pass's budget less what has elapsed and
+       less RetentionStepReserve, and the minimum below which the step is skipped. The pass and the test both read it from here. */
+    internal static TimeSpan CapRetentionStep(TimeSpan stepBudget, TimeSpan elapsed) =>
+        CapRetentionStepBudget(stepBudget, s_retentionReevaluationBudget, elapsed, RetentionStepReserve, s_retentionStepMinimumBudget);
+
+    /* #10609: the pass's budgets for the test that checks the capped child budgets against the real values. */
+    internal static TimeSpan RetentionPassBudget => s_retentionReevaluationBudget;
+    internal static TimeSpan RetentionSeamRepairBudget => s_seamRepairBudget;
+    internal static TimeSpan RetentionRefillBudget => s_rebuiltRollupRefillBudget;
+    internal static TimeSpan RetentionTailReserve => s_retentionTailReserve;
+    internal static TimeSpan RetentionStepMinimumBudget => s_retentionStepMinimumBudget;
+
+    /* #10609: what the pass keeps back from the corrected daily copy's batch budget: its finish budget, the seam repair's budget and
+       the tail reserve. The pass and the test both read it from here. */
+    internal static TimeSpan RetentionCopyReserve =>
+        TimescaleSupport.QueryStoreDailyCopyFinishBudget + s_seamRepairBudget + s_retentionTailReserve;
+
     /* #10320: each kind of refill WARNING (no room, a refused plan, a pass with no progress) once per UTC day per rollup. */
     private readonly RebuiltRollupRefillWarnings _rebuiltRollupRefillWarnings = new();
 
@@ -658,6 +706,11 @@ public sealed partial class DarlingWorker : BackgroundService
        composed panel that joins module names read an overlay of procedure_stats rows 10 to 70 minutes wide (the overlay starts a slack behind the
        watermark). Every 15 minutes it is 10 to 25. Each refresh re-reads its 10-minute slack, so the store reads about 1.4 times the rows an hour. */
     private static readonly TimeSpan s_moduleMapRecentInterval = TimeSpan.FromMinutes(15);
+
+    /* #10580: how often the launch loop looks for the Query Store corrected daily copy's long batch. The step reads one marker row and returns
+       when no long day is owed or it already ran that day today, so ten minutes costs one small read, and a step that found the copy's lock held
+       (the hourly pass's copy takes it for up to two minutes) runs again within a tick or two. */
+    private static readonly TimeSpan s_queryStoreLongBatchInterval = TimeSpan.FromMinutes(10);
 
     /* #4823: the checkpointer's cumulative sync time is read once a minute, so the hourly Store Checkpointer Pressure
        evaluation knows which minutes a sync ran in (#9549: it fires when a store read or write suffered inside one) and
@@ -1391,6 +1444,12 @@ public sealed partial class DarlingWorker : BackgroundService
     internal Task? ProcedurePlanLocatorCatchUpForTests => _procedurePlanLocatorCatchUp;
     private DateTime _nextModuleMapRecentUtc = DateTime.MinValue;
     private DateTime _nextComposeStampUtc = DateTime.MinValue;
+
+    /// <summary>#10580: the Query Store corrected daily copy's long-batch step, a tracked task of its own on the launch loop (null before its first launch).</summary>
+    private Task? _queryStoreLongBatchStep;
+
+    private DateTime _nextQueryStoreLongBatchUtc = DateTime.MinValue;
+    internal Task? QueryStoreLongBatchStepForTests => _queryStoreLongBatchStep;
 
     /* MinValue = the first loop pass after startup runs the fleet sweep (#3466 lane 2), then on the
        operator-configured cadence (fleet_sweep_interval_minutes, default hourly, clamped by

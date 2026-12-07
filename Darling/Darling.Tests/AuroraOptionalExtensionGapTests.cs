@@ -257,6 +257,78 @@ public sealed class AuroraOptionalExtensionGapTests
         }
     }
 
+    /* #10420: the read bounds its outer scan with the same three predicates as its newest-capture subquery, so these rows are the contract it
+       must keep: one installed row in a capture offers the extension, a capture past the lookback is ignored, and the fleet form and the
+       one-server form answer the same pairs. */
+    [Fact]
+    public async Task The_extension_read_answers_the_same_pairs_for_the_fleet_and_one_server_inside_the_lookback()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the live census test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var now = DateTime.UtcNow;
+
+            foreach (var id in new[] { 1, 2, 3, 4 })
+            {
+                await ExecAsync(source, $"INSERT INTO servers (server_id, server_name, display_name, is_enabled, engine_kind, created_date, modified_date) VALUES ({id}, 'srv{id}', 'srv{id}', TRUE, 'aurora-postgres', now() at time zone 'utc', now() at time zone 'utc')", ct);
+            }
+
+            /* 1: kcache has one installed row among absent ones in its newest capture, so it is offered. qualstats is absent in every row. */
+            await InsertCensusAsync(source, now.AddHours(-1), 1, "postgres", "pg_stat_kcache", "absent", ct);
+            await InsertCensusAsync(source, now.AddHours(-1), 1, "appdb", "pg_stat_kcache", "installed", ct);
+            await InsertCensusAsync(source, now.AddHours(-1), 1, "postgres", "pg_qualstats", "absent", ct);
+            await InsertCensusAsync(source, now.AddHours(-1), 1, "appdb", "pg_qualstats", "absent", ct);
+
+            /* 2: kcache was captured only past the lookback, so it is unknown and left out. qualstats has an old absent capture and a newer absent one. */
+            await InsertCensusAsync(source, now.AddDays(-(ExtensionsNotOffered.LookbackDays + 3)), 2, "postgres", "pg_stat_kcache", "absent", ct);
+            await InsertCensusAsync(source, now.AddDays(-(ExtensionsNotOffered.LookbackDays + 3)), 2, "postgres", "pg_qualstats", "absent", ct);
+            await InsertCensusAsync(source, now.AddDays(-1), 2, "postgres", "pg_qualstats", "absent", ct);
+
+            /* 3: the newest capture decides in both directions. kcache turned absent after being available, qualstats turned available after being absent. */
+            await InsertCensusAsync(source, now.AddDays(-3), 3, "postgres", "pg_stat_kcache", "available", ct);
+            await InsertCensusAsync(source, now.AddHours(-2), 3, "postgres", "pg_stat_kcache", "absent", ct);
+            await InsertCensusAsync(source, now.AddDays(-3), 3, "postgres", "pg_qualstats", "absent", ct);
+            await InsertCensusAsync(source, now.AddHours(-2), 3, "postgres", "pg_qualstats", "available", ct);
+
+            /* 4: an old absent capture behind a newer installed one, and an extension the gate never asks about. */
+            await InsertCensusAsync(source, now.AddDays(-5), 4, "postgres", "pg_stat_kcache", "absent", ct);
+            await InsertCensusAsync(source, now.AddHours(-3), 4, "postgres", "pg_stat_kcache", "installed", ct);
+            await InsertCensusAsync(source, now.AddHours(-3), 4, "postgres", "pgcrypto", "absent", ct);
+
+            var all = await ExtensionsNotOffered.ReadAsync(source, null, 30, ct);
+            Assert.Equal(new[] { 1, 2, 3 }, all.Keys.Order());
+            Assert.Equal(new[] { "pg_qualstats" }, all[1]);
+            Assert.Equal(new[] { "pg_qualstats" }, all[2]);
+            Assert.Equal(new[] { "pg_stat_kcache" }, all[3]);
+
+            foreach (var id in new[] { 1, 2, 3, 4 })
+            {
+                var one = await ExtensionsNotOffered.ReadAsync(source, id, 30, ct);
+                if (all.TryGetValue(id, out var expected))
+                {
+                    Assert.Equal(new[] { id }, one.Keys);
+                    Assert.Equal(expected.Order(StringComparer.Ordinal), one[id].Order(StringComparer.Ordinal));
+                }
+                else
+                {
+                    Assert.Empty(one);
+                }
+            }
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
     private static string? Status(string? envelope)
     {
         Assert.NotNull(envelope);

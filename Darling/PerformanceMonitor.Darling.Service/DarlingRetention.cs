@@ -247,6 +247,10 @@ public static class DarlingRetention
     /// <summary>How long a dead personal MCP token (revoked, or past its expiry) stays in <c>config.mcp_personal_token</c> (#8737).</summary>
     internal const int PersonalTokenRetentionDays = DataRetentionBaseDays;
 
+    /// <summary>How long a saved PerfCast projection (#10531), with its hours, consumers and headroom, and a mark of resolved past its last
+    /// activity stay in the store. A year covers a projection's lookahead and the checks against it, and v2 reads a saved baseline that old.</summary>
+    internal const int PerfCastSavedRetentionDays = 365;
+
     /// <summary>A token is dead from the earlier of its revocation and its expiry; every row dead before <c>$1</c> goes.</summary>
     internal const string PersonalTokenPurgeSql =
         "DELETE FROM config.mcp_personal_token WHERE least(coalesce(revoked_at, expires_at), expires_at) < $1";
@@ -970,6 +974,32 @@ public static class DarlingRetention
                 postgres, "config.mcp_personal_token", PersonalTokenPurgeSql,
                 utcNow.AddDays(-PersonalTokenRetentionDays), logger, cancellationToken,
                 batchSize: SingleShotStatement, pacer: walPacer);
+
+            /* config.perfcast_saved_projections and config.perfcast_problem_marks (V338, #10531): a saved projection goes
+               PerfCastSavedRetentionDays after it was saved, its hours, consumers and headroom with it (ON DELETE CASCADE), and a mark goes
+               that long after its last activity. One statement each: a server holds a few saved projections and marks. Failure-isolated
+               like every sibling. Their columns are timestamptz, so the cutoff binds with a UTC kind (timestamptz), the way the slim
+               sightings slice binds the bound it moved through: a naive cutoff binds as timestamp, which PostgreSQL reads in the session TimeZone. */
+            var perfCastCutoff = DateTime.SpecifyKind(utcNow.AddDays(-PerfCastSavedRetentionDays), DateTimeKind.Utc);
+            foreach (var (table, sql) in new[]
+            {
+                (PerfCastSavedProjectionStore.Table, PerfCastSavedProjectionStore.PurgeProjectionsSql),
+                (PerfCastSavedProjectionStore.MarksTable, PerfCastSavedProjectionStore.PurgeMarksSql),
+            })
+            {
+                var perfCastDeleted = await PurgeOneAsync(
+                    postgres, table, sql, perfCastCutoff, logger, cancellationToken,
+                    batchSize: SingleShotStatement, pacer: walPacer);
+                if (perfCastDeleted is not null)
+                {
+                    tablesPurged++;
+                    totalRowsDeleted += perfCastDeleted.Value;
+                }
+                else
+                {
+                    tablesFailed++;
+                }
+            }
             if (personalTokensDeleted is not null)
             {
                 tablesPurged++;

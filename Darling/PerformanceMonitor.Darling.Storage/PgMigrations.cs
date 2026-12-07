@@ -4217,7 +4217,27 @@ END $$;";
            is NULL, and the start path's catch-up fills the locator and sets the mark (ProcedurePlanLocator). An older build neither reads nor writes
            them: see the rollback list. */
         new Migration(ProcedurePlanLocator.RungVersion, "procedure-plan-locator", ProcedurePlanLocator.CreateSql),
-        /* V336 (#10153): the Wait Pile-up alert's switch, two bars and window on the alert settings. Catalog-only columns with defaults (the switch off),
+        /* V336 (#10154): config.identity_capacity_exclusions, the identity columns an operator excludes from Identity Capacity (one server or every
+           server, the database by LIKE). A new empty table, so no row moves. An older build never reads it: see the rollback list. */
+        new Migration(IdentityCapacityExclusionStore.Version, "identity-capacity-exclusions", IdentityCapacityExclusionStore.MigrationSql),
+        /* V337 (#10530): the hourly CPU rollups kept 13 months, collect.cpu_utilization_hourly over cpu_utilization_stats and
+           collect.pg_cpu_utilization_hourly over pg_cpu_utilization, keyed (server_id, bucket, sample_hour). V273's shape per rollup: the
+           continuous aggregate WITH NO DATA where the raw table is a hypertable (catalog-only), else the plain view, which the ensure sweep
+           replaces once the table is a hypertable. The sweep adds the refresh policy and the retention. It moves the server_properties
+           schedule row from 365 to 396 days where it held 365, and writes a #10320 refill marker for each rollup it creates over a raw table
+           that holds rows (milliseconds, see the census). An older build never reads the rollups, and its ensure sweep leaves them with the
+           policy and retention this build gave them. */
+        new Migration(CpuHourlyRollup.Version, "cpu-hourly-rollup", CpuHourlyRollup.MigrationSql),
+        /* V338 (#10531): the saved PerfCast projections (inputs, hourly band, per-hour consumers, per-limit headroom) and the marks of resolved.
+           New empty tables, so no row moves. An older build never reads them. */
+        new Migration(PerfCastSavedProjectionStore.Version, "perfcast-saved-projections", PerfCastSavedProjectionStore.MigrationSql),
+        /* V339 (#10527): config.perfcast_maintenance_jobs, the Agent jobs a user tags as maintenance for PerfCast, with each job's kind and the
+           server-local time it must finish by. A new empty table, so no row moves. An older build never reads it: see the rollback list. */
+        new Migration(PerfCastMaintenanceJobStore.Version, "perfcast-maintenance-jobs", PerfCastMaintenanceJobStore.MigrationSql),
+        /* V340 (#10531): saved PerfCast projections checked against what happened. A new empty table of checks and two nullable outcome
+           columns on config.perfcast_saved_projections, so no row moves. An older build never reads them. */
+        new Migration(PerfCastProjectionCheckStore.Version, "perfcast-projection-checks", PerfCastProjectionCheckStore.MigrationSql),
+        /* V341 (#10153): the Wait Pile-up alert's switch, two bars and window on the alert settings. Catalog-only columns with defaults (the switch off),
            no backfill. An older build ignores them. */
         new Migration(WaitPileupAlertSettings.Version, "wait-pileup-alert-settings", WaitPileupAlertSettings.MigrationSql),
     };

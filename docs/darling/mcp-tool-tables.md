@@ -76,6 +76,7 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `get_finops_recommendations` | `collect.servers`<br>`collect.server_properties`<br>`collect.memory_stats`<br>`collect.running_jobs`<br>`collect.file_io_stats`<br>`collect.cpu_utilization_stats`<br>`collect.memory_grant_stats`<br>`collect.database_config`<br>`collect.database_size_stats`<br>`collect.index_object_stats`<br>`collect.query_stats`<br>`collect.database_states`<br>`collect.ag_replica_states`<br>`collect.ag_database_replica_states`<br>`collect.v_memory_stats`<br>`collect.v_running_jobs`<br>`collect.v_file_io_stats`<br>`collect.v_cpu_utilization_stats`<br>`collect.v_memory_grant_stats`<br>`collect.v_database_config`<br>`collect.v_database_size_stats`<br>`collect.v_index_object_stats`<br>`collect.v_query_stats` |
 | `get_fleet_overview` | `collect.servers`<br>`collect.cpu_utilization_stats`<br>`collect.pg_cpu_utilization`<br>`collect.memory_stats`<br>`collect.memory_grant_stats`<br>`collect.cpu_scheduler_stats`<br>`collect.blocked_process_reports` (through a view)<br>`collect.dmv_blocking_snapshots` (through a view)<br>`collect.deadlocks` (through a view)<br>`collect.pg_database_stats`<br>`collect.collection_log`<br>`collect.collection_log` (through the continuous aggregate `collect.collection_health_hourly`)<br>`config.config_mute_rules`<br>`config.config_alert_settings`<br>`config.server_tags`<br>`config.server_tag_map`<br>`config.config_service`<br>`config.config_command`<br>`collect.v_cpu_utilization_stats`<br>`collect.v_memory_stats`<br>`collect.v_memory_grant_stats`<br>`collect.v_cpu_scheduler_stats`<br>`collect.v_collection_log` |
 | `get_forced_plans` | `collect.query_store_forced_plans`<br>`collect.query_store_plan_map`<br>`collect.query_plan_dim`<br>`collect.query_store_stats`<br>`collect.v_query_store_stats` |
+| `get_headroom_projection` | `collect.cpu_utilization_stats`<br>`collect.database_size_stats` (through `collect.v_database_size_stats`)<br>`collect.cpu_scheduler_stats`<br>`collect.server_properties`<br>`collect.perfmon_interval_baseline` (over `collect.perfmon_stats`)<br>`collect.memory_stats`<br>`collect.identity_capacity`<br>`config.identity_capacity_exclusions`<br>`collect.database_states`<br>`collect.servers`<br>`config.perfcast_projection_checks` (the guardrail)<br>`config.perfcast_saved_projections` (the guardrail) |
 | `get_health_parser_cpu_tasks` | `collect.system_health_events`<br>`collect.collection_log`<br>`collect.v_system_health_events`<br>`collect.v_collection_log` |
 | `get_health_parser_io_issues` | `collect.system_health_events`<br>`collect.collection_log`<br>`collect.v_system_health_events`<br>`collect.v_collection_log` |
 | `get_health_parser_memory_broker` | `collect.system_health_events`<br>`collect.collection_log`<br>`collect.v_system_health_events`<br>`collect.v_collection_log` |
@@ -85,13 +86,15 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `get_health_parser_severe_errors` | `collect.system_health_events`<br>`collect.collection_log`<br>`collect.database_size_stats`<br>`collect.v_system_health_events`<br>`collect.v_collection_log`<br>`collect.v_database_size_stats` |
 | `get_health_parser_significant_waits` | `collect.system_health_events`<br>`collect.collection_log`<br>`collect.v_system_health_events`<br>`collect.v_collection_log` |
 | `get_health_parser_system_health` | `collect.system_health_events`<br>`collect.collection_log`<br>`collect.v_system_health_events`<br>`collect.v_collection_log` |
-| `get_identity_capacity` | `collect.identity_capacity`<br>`collect.servers` |
+| `get_identity_capacity` | `collect.identity_capacity`<br>`collect.servers`<br>`config.identity_capacity_exclusions` |
+| `get_identity_capacity_exclusions` | `config.identity_capacity_exclusions`<br>`config.config_monitored_servers` |
 | `get_index_usage` | `collect.index_object_stats` (through the view `collect.v_index_object_stats`) |
 | `get_job_history` | `collect.job_history`<br>`collect.server_properties`<br>`collect.servers`<br>`collect.agent_status`<br>`config.config_alert_settings` |
 | `get_latch_stats` | `collect.latch_stats` (through the view `collect.v_latch_stats`) |
 | `get_load_by_caller` | `collect.query_snapshots` |
 | `get_lock_wait_trend` | `collect.wait_stats` (through the view `collect.v_wait_stats`) |
 | `get_long_query_completions` | `collect.long_query_completions` |
+| `get_maintenance_jobs` | `config.perfcast_maintenance_jobs`<br>`collect.job_history`<br>`collect.database_size_stats` (through the view `collect.v_database_size_stats`)<br>`collect.server_properties` |
 | `get_memory_clerks` | `collect.memory_clerks`<br>`collect.v_memory_clerks` |
 | `get_memory_grants` | `collect.memory_grant_stats` (through the view `collect.v_memory_grant_stats`) |
 | `get_memory_pressure_events` | `collect.memory_pressure_events` (through the view `collect.v_memory_pressure_events`) |
@@ -162,6 +165,7 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `get_resource_semaphore` | `collect.memory_grant_stats` (through the view `collect.v_memory_grant_stats`) |
 | `get_resource_use_by_tag` | `config.query_tags`<br>`config.query_tag_map`<br>`collect.query_stats`<br>`collect.query_stats` (through the continuous aggregate `collect.query_stats_io_hourly`)<br>`collect.query_store_interval_wide`<br>`collect.query_store_hash_hourly`<br>`collect.query_store_hash_daily`<br>`collect.procedure_stats`<br>`collect.procedure_stats` (through the continuous aggregate `collect.procedure_stats_io_hourly`)<br>`collect.blocked_process_reports`<br>`collect.dmv_blocking_snapshots`<br>`collect.deadlocks` |
 | `get_running_jobs` | `collect.running_jobs` (through the view `collect.v_running_jobs`)<br>`collect.collection_log` (through the view `collect.v_collection_log`) |
+| `get_saved_perfcast_projections` | `config.perfcast_saved_projections`<br>`config.perfcast_projection_hours`<br>`config.perfcast_projection_consumers`<br>`config.perfcast_projection_headroom`<br>`config.perfcast_problem_marks`<br>`config.perfcast_projection_checks` |
 | `get_schema_changes` | `collect.schema_objects`<br>`collect.schema_columns`<br>`collect.schema_indexes`<br>`collect.schema_constraints`<br>`collect.schema_triggers`<br>`collect.schema_capture_state`<br>`collect.ag_database_replica_states`<br>`collect.servers` |
 | `get_server_config` | `collect.server_config`<br>`collect.v_server_config` |
 | `get_server_config_changes` | `collect.server_config`<br>`collect.v_server_config` |
@@ -287,6 +291,7 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `disable_collector` | `config.config_collector_schedules` |
 | `disable_server` | `config.config_monitored_servers` |
 | `dismiss_alert_history` | `config.config_alert_log` |
+| `dismiss_perfcast_problem` | `config.perfcast_problem_marks` (update) |
 | `drop_plan_guide` | No collected data. It acts on the monitored server and records the change in the agent change list. |
 | `edit_server` | `config.config_monitored_servers`<br>`config.edit_monitored_server` |
 | `enable_collector` | `config.config_collector_schedules` |
@@ -295,6 +300,7 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `force_query_store_plan` | No collected data. It acts on the monitored server and records the change in the agent change list. |
 | `generate_webhook_signing_key` | `config.config_notification`<br>`config.config_notification_routes` |
 | `kill_session` | `collect.server_properties`<br>`collect.dmv_blocking_snapshots` (through the view `collect.v_dmv_blocking_snapshots`)<br>`collect.blocked_process_reports` |
+| `mark_perfcast_problem_resolved` | `config.perfcast_problem_marks` (insert) |
 | `merge_deadlock_signatures` | `config.investigation_signature_merges`<br>`config.investigation_signature_days` |
 | `mint_personal_token` | `config.mcp_personal_token` (insert)<br>`config.investigation_journal` |
 | `mute_analysis_finding` | `config.analysis_muted`<br>`collect.analysis_findings` |
@@ -308,6 +314,9 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `reject_investigation_note` | `config.investigation_notes` (update)<br>`config.investigation_journal` (insert) |
 | `reload_config` | `config.config_service` |
 | `remove_alert_source` | `config.external_alert_source` (delete, as the store owner)<br>`config.external_alert_pending` (delete, as the store owner) |
+| `remove_identity_capacity_exclusion` | `config.identity_capacity_exclusions` (delete) |
+| `remove_maintenance_job` | `config.perfcast_maintenance_jobs` (delete) |
+| `remove_perfcast_problem_mark` | `config.perfcast_problem_marks` (delete) |
 | `remove_server` | `config.config_monitored_servers` (delete)<br>`config.server_tag_map` (delete)<br>`config.query_tag_assignments` (delete)<br>`config.query_tag_rules` (delete)<br>`config.query_tag_map` (delete)<br>`config.config_collector_schedules` (delete)<br>`config.config_collector_run_times` (delete) |
 | `remove_webhook_signing_key` | `config.config_notification`<br>`config.config_notification_routes` |
 | `rotate_alert_source` | `config.external_alert_source` (read, as the store owner)<br>a database login (new password, as the store owner) |
@@ -319,6 +328,7 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `revoke_personal_token` | `config.mcp_personal_token` (update)<br>`config.investigation_journal` |
 | `run_collectors_now` | `config.config_command` |
 | `save_environment_profile` | `config.agent_environment_profiles` (upsert/delete)<br>`config.server_tags` (tag exists check)<br>`config.config_monitored_servers` (server exists check)<br>`config.investigation_journal` |
+| `save_perfcast_projection` | `config.perfcast_saved_projections` (insert)<br>`config.perfcast_projection_hours` (insert)<br>`config.perfcast_projection_consumers` (insert)<br>`config.perfcast_projection_headroom` (insert)<br>The objects that `get_headroom_projection` reads for CPU.<br>`collect.server_properties` (memory)<br>`collect.query_stats` (through the hourly rollups the top-queries reader names, `collect.query_stats_io_hourly` or `collect.query_stats_hourly` stitched to `collect.query_stats_interval_hourly`, for the whole hours they hold, and raw at the edges or where the store has none)<br>`collect.procedure_stats` (through the hourly rollups the top-procedures reader names, `collect.procedure_stats_io_hourly` or `collect.procedure_stats_hourly` stitched to `collect.procedure_stats_interval_hourly`, for the whole hours they hold, and raw at the edges or where the store has none)<br>`collect.query_stats` (through `collect.query_stats_db_hourly` stitched to `collect.query_stats_db_interval_hourly`, for the whole hours they hold, and raw at the edges or where the store has none)<br>`collect.file_io_stats`<br>`collect.database_size_stats`<br>`collect.wait_stats`<br>`collect.cpu_utilization_hourly` |
 | `send_daily_health_report_now` | `config.config_alert_log` (insert, the alert history row)<br>`config.config_alert_settings` (read)<br>`config.config_notification_routes` (read)<br>`config.config_mute_rules` (read)<br>The objects that `get_daily_health_report` reads. |
 | `send_test_notification` | No collected data. It sends one test message to a channel and writes nothing to the store. |
 | `set_advanced_web_access` | `config.web_access_advanced` (update)<br>`config.web_access_group_events` (insert) |
@@ -329,6 +339,8 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `set_collector_retention` | `config.config_collector_schedules` |
 | `set_collector_run_at` | `config.config_collector_run_times` |
 | `set_database_state_expected` | `config.database_state_expected`<br>`collect.database_states` (read for the current state) |
+| `set_identity_capacity_exclusion` | `config.identity_capacity_exclusions` (upsert)<br>`config.config_monitored_servers` (server exists check) |
+| `set_maintenance_job` | `config.perfcast_maintenance_jobs` (upsert)<br>`collect.job_history` (the job's recent runs)<br>`collect.server_properties` (the server's clock) |
 | `set_mute_rule_enabled` | `config.config_mute_rules` |
 | `set_notification_route_enabled` | `config.config_notification_routes` |
 | `set_notification_route_fallback` | `config.config_notification_routes` |

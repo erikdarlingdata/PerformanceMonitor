@@ -1,0 +1,826 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+
+namespace PerformanceMonitor.Analysis.PerfCast;
+
+/// <summary>
+/// SQL Server's own limits and edition and platform limits for PerfCast (#10526). Pure: it reads no store, and the
+/// reference values come from <see cref="PlatformLimitReference"/>. A crossing is stated plainly and PerfCast never
+/// prices the next tier.
+/// </summary>
+public static class SqlLimitsEngine
+{
+    /// <summary>
+    /// How many files below their cap a result lists, nearest their cap first, unless the request sets
+    /// <see cref="SqlLimitsRequest.ListEveryFile"/>. Every crossed file is listed.
+    /// </summary>
+    public const int NearestFilesListed = 10;
+
+    /// <summary>How far back the newest database file snapshot is looked for, in days.</summary>
+    public const int FileSizeDaysBack = 7;
+
+    /// <summary>
+    /// How close to the edition's buffer pool cap a reading counts as crossed, as a fraction of the cap. The reading is Database Cache
+    /// Memory, the pages that hold data, which is part of the capped pool, so a pool at its cap reads a little under it.
+    /// </summary>
+    public const double BufferPoolCapMargin = 0.02;
+
+    /// <summary>
+    /// The subject of the edition cores finding the queries multiplier scales: the CPU slice's projected peak in cores. The other edition
+    /// cores finding, "cores today", is the server's own cores, which no multiplier moves.
+    /// </summary>
+    public const string CoresNeededSubject = "cores needed";
+
+    private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+
+    /// <summary>Evaluates every limit the request has inputs for.</summary>
+    public static SqlLimitsResult Evaluate(SqlLimitsRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        var findings = new List<SqlLimitFinding>();
+        var assumptions = new List<SqlLimitAssumption>();
+        var e = request.Edition;
+        PlatformLimitRow? row = null;
+        if (e.Platform == PerfCastPlatform.AzureSqlManagedInstance)
+        {
+            assumptions.Add(new("managed_instance_tier_not_recorded",
+                "The limits of this Azure SQL Managed Instance's service tier are not checked yet, because the store does not record its tier."));
+        }
+        else
+        {
+            row = PlatformLimitReference.Find(e.Platform, e.MajorVersion, e.Edition, e.EngineEdition, e.ServiceObjective);
+            if (row is null && e.Platform == PerfCastPlatform.AzureSqlDatabase
+                && PlatformLimitReference.NonVcoreObjectiveKind(e.ServiceObjective) is { } objectiveKind)
+            {
+                assumptions.Add(new("service_objective_not_vcore", objectiveKind == "elastic pool"
+                    ? $"This database is in an elastic pool (service objective {e.ServiceObjective!.Trim()}), and the reference table holds single database limits only, so no tier limit is stated."
+                    : $"The service objective {e.ServiceObjective!.Trim()} is a DTU objective, and the reference table holds vCore limits only, so no tier limit is stated."));
+            }
+            else if (row is null && e.Platform == PerfCastPlatform.AzureSqlDatabase && PlatformLimitReference.HasTier(e.Platform, e.Edition))
+            {
+                // The tier is known but its hardware is not: another hardware's caps are never borrowed.
+                assumptions.Add(new("service_objective_not_in_reference", string.IsNullOrWhiteSpace(e.ServiceObjective)
+                    ? $"The store has no service objective for this {e.Edition!.Trim()} database, so its hardware is not known and no tier limit is stated."
+                    : $"The reference table has no row for the service objective {e.ServiceObjective.Trim()} in the {e.Edition!.Trim()} tier, so no tier limit is stated."));
+            }
+            else if (row is null)
+            {
+                assumptions.Add(new("edition_not_in_reference",
+                    $"The reference table has no row for {Describe(e)}, so no edition or tier limit is stated."));
+            }
+            else if (row.Platform == PerfCastPlatform.AzureSqlDatabase)
+            {
+                var objective = e.ServiceObjective!.Trim();
+                assumptions.Add(new("azure_tier_scale_up", row.ObjectiveSizeCap
+                    ? $"The vCore limit is the most {row.ProductName} allows on scale-up, not the vCores the service objective {objective} has today."
+                    : $"The vCore and data size limits are the most {row.ProductName} allows on scale-up, not the limits of the service objective {objective} today, which are lower on a smaller objective."));
+                if (row.GenerallyAvailableCores is { } ga)
+                {
+                    assumptions.Add(new("dc_series_preview",
+                        $"{row.ProductName} service objectives above {ga.ToString(Inv)} vCores are a preview offering, and up to {ga.ToString(Inv)} vCores are generally available, so the {N(row.MaxCores ?? 0)} vCore ceiling is the preview one."));
+                }
+            }
+        }
+
+        WorkerThreads(request, findings, assumptions);
+        FileSizes(request.Files, e.Platform == PerfCastPlatform.SqlServer, request.ListEveryFile ? int.MaxValue : NearestFilesListed, findings, assumptions);
+        DatabaseSizes(request, row, findings, assumptions);
+        EditionCores(request, row, findings, assumptions);
+        EditionMemory(request, row, findings, assumptions);
+        DatabasesPerInstance(request, findings, assumptions);
+        IdentityColumns(request.IdentityColumns, findings);
+
+        return new(row, findings, assumptions);
+    }
+
+    private static void WorkerThreads(SqlLimitsRequest r, List<SqlLimitFinding> findings, List<SqlLimitAssumption> assumptions)
+    {
+        // A sample with no max_workers_count above zero has nothing to compare with.
+        var samples = r.WorkerSamples.Where(s => s.MaxWorkers > 0).ToList();
+        if (samples.Count == 0)
+        {
+            assumptions.Add(new("worker_threads_not_collected",
+                "No worker thread sample with a max worker threads count above 0 was collected in the window, so worker threads are not checked."));
+            return;
+        }
+
+        var applied = r.QueriesCheckPassed ? r.QueriesMultiplier : 1d;
+
+        // Each sample's workers are judged against that sample's own max_workers_count, so a peak from before a resize is never
+        // compared with the max after it. total_current_workers_count holds idle pooled workers and the workers of system tasks,
+        // which max_workers_count leaves out (#8778), so a count at the max today is not pressure on its own. At a multiplier of 1 or
+        // under, a sample reaches the max only when it is at the max today, and it crosses only when a task waited for a worker in it
+        // (total_work_queue_count above zero). One whose queue was not collected never crosses there and is not stated as a sample with
+        // no task waiting either. At a multiplier above 1 no sample observes the projected load, and every count carries the same idle
+        // and system workers, so every sample whose projection reaches the max crosses, labeled untested. A busier sample never reads
+        // as having more headroom than a quieter one.
+        // A projected count is the exact decimal product of the whole count and the multiplier as given (a double's 15 significant
+        // digits), never a rounded double: 640 x 1.0999999999 is 703.999999936, under a 704 max, and 640 x 1.1 is 704, which meets it.
+        var appliedExact = (decimal)applied;
+        decimal Projected(int workers) => workers * appliedExact;
+        bool Reaches(WorkerThreadSample s) => Projected(s.CurrentWorkers) >= s.MaxWorkers;
+        static bool AtMaxToday(WorkerThreadSample s) => s.CurrentWorkers >= s.MaxWorkers;
+        static bool Waited(WorkerThreadSample s) => AtMaxToday(s) && s.WorkQueueCount > 0;
+        bool Crosses(WorkerThreadSample s) => Reaches(s) && (applied > 1d || s.WorkQueueCount > 0);
+        static double Ratio(WorkerThreadSample s) => s.CurrentWorkers / (double)s.MaxWorkers;
+        var crossing = samples.Where(Crosses).ToList();
+        var crossed = crossing.Count > 0;
+        var top = samples.OrderByDescending(Ratio).ThenByDescending(s => s.SampleTimeUtc).First();
+        var pick = crossed ? crossing.OrderByDescending(Ratio).ThenByDescending(s => s.SampleTimeUtc).First() : top;
+        var peak = pick.CurrentWorkers;
+        var max = pick.MaxWorkers;
+
+        // A task that waits for a worker while the workers are below the max is waiting for a new worker to be created, not for the max
+        // worker threads limit, so its queue never makes a crossing. Such a sample is named here unless its projection crosses.
+        var lagging = samples.Count(s => s.WorkQueueCount > 0 && !AtMaxToday(s) && !Reaches(s));
+        if (lagging > 0)
+        {
+            assumptions.Add(new("worker_threads_queue_below_max", lagging == 1
+                ? "1 sample had a task waiting for a worker while the workers were below the max worker threads. That task waited for a new worker to be created, not for the max worker threads limit, so no crossing is claimed for it."
+                : $"{lagging.ToString("N0", Inv)} samples had a task waiting for a worker while the workers were below the max worker threads. Those tasks waited for a new worker to be created, not for the max worker threads limit, so no crossing is claimed for them."));
+        }
+        // The highest sample in which a task waited for a worker at the max today, when one did.
+        var waitedToday = samples.Where(Waited).OrderByDescending(Ratio).ThenByDescending(s => s.SampleTimeUtc).FirstOrDefault();
+        if (!crossed && applied <= 1d)
+        {
+            // Only at a multiplier of 1 or under is a sample held back for want of a queue, and there a sample that reaches the max is
+            // at the max today. Above 1 every sample that reaches the max has crossed, so none of the assumptions below can be stated.
+            // At 1 every sample at the max today reaches it. Under 1 one can fall below the max, and the sentences then speak of the
+            // samples that still reach it at the multiplier, so one that fell below is never stated as a sample with no task waiting.
+            var held = samples.Where(s => AtMaxToday(s) && Reaches(s)).ToList();
+            var unmeasured = held.Count(s => s.WorkQueueCount is null);
+            var fellBelow = samples.Any(s => AtMaxToday(s) && !Reaches(s));
+            var scope = fellBelow ? $"that still reach the max worker threads at {Multiplier(applied)} queries" : "at the max worker threads today";
+            var scopeOne = fellBelow ? $"that still reaches the max worker threads at {Multiplier(applied)} queries" : "at the max worker threads today";
+            if (held.Count > unmeasured)
+            {
+                assumptions.Add(new("worker_threads_no_queue", unmeasured == 0
+                    ? $"No sample {scopeOne} had a task waiting for a worker, so no crossing is claimed. The worker count includes idle pooled workers and the workers of system tasks, which the max leaves out."
+                    : $"No sample {scopeOne} with a collected work queue had a task waiting for a worker, so no crossing is claimed. The worker count includes idle pooled workers and the workers of system tasks, which the max leaves out."));
+            }
+
+            if (unmeasured > 0)
+            {
+                assumptions.Add(new("worker_threads_queue_not_collected", unmeasured == 1
+                    ? $"The work queue was not collected for the 1 sample {scopeOne}, so whether a task waited for a worker in it is not known, and no crossing is claimed for it."
+                    : $"The work queue was not collected for the {unmeasured.ToString("N0", Inv)} samples {scope}, so whether a task waited for a worker in them is not known, and no crossing is claimed for them."));
+            }
+
+            // Uncrossed, so every sample in which a task waited at the max today falls below the max at this multiplier (never at 1).
+            var waitedBelow = samples.Count(Waited);
+            if (waitedToday is { } w)
+            {
+                assumptions.Add(new("worker_threads_queue_scaled_below_max", waitedBelow == 1
+                    ? $"1 sample, {N(w.CurrentWorkers)} of {N(w.MaxWorkers)}, had a task waiting for a worker at the max worker threads today. At {Multiplier(applied)} queries its workers fall below the max, so no crossing is claimed for it."
+                    : $"{waitedBelow.ToString("N0", Inv)} samples had a task waiting for a worker at the max worker threads today, the highest {N(w.CurrentWorkers)} of {N(w.MaxWorkers)}. At {Multiplier(applied)} queries their workers fall below the max, so no crossing is claimed for them."));
+            }
+        }
+
+        // A crossing whose sample had no task waiting at the max today rests on the projected count alone, unless a task waited for a
+        // worker at the max today in another sample: that sample crosses on its own wait, and the sentence names it.
+        var otherWaited = crossed && !Waited(pick) ? waitedToday : null;
+        if (crossed && !Waited(pick) && otherWaited is null)
+        {
+            assumptions.Add(new("worker_threads_projected_count",
+                "A projected crossing scales a worker count that includes idle pooled workers and the workers of system tasks, which the max leaves out, so it can come earlier than the real one. That errs toward less headroom, never more."));
+        }
+
+        if (!r.QueriesCheckPassed && r.QueriesMultiplier != 1d)
+        {
+            assumptions.Add(new("worker_threads_multiplier_not_applied",
+                "The queries multiplier is not applied to worker threads, because this server fails the queries check."));
+        }
+
+        assumptions.Add(new("worker_threads_untested",
+            "Worker threads scale with the queries multiplier along a straight line. No lab window has scored that yet, so the worker thread limit is labeled untested."));
+
+        // The projected count is the exact product, so a count that meets the max carries the max (45 x 1.4 is 63, never
+        // 62.99999999999999). The shown count is the whole count at or above it, held under the max when the projection does not reach
+        // it, so an uncrossed 511.5 of 512 reads 511 and 703.999999936 of 704 reads 703, never the max.
+        var used = (double)Projected(peak);
+        var shown = Reaches(pick) ? CeilingOf(used) : Math.Min(CeilingOf(used), max - 1);
+        string sentence;
+        if (crossing.Count == 0)
+        {
+            sentence = applied == 1d
+                ? $"Worker threads peaked at {N(peak)} of the {N(max)} max worker threads (untested)."
+                : $"At {Multiplier(applied)} queries, the peak of {N(peak)} worker threads becomes {N(shown)} of the {N(max)} max worker threads (untested).";
+        }
+        else
+        {
+            // The crossing sample is the highest that crosses. At a multiplier of 1 or under it had a task waiting at the max today, and
+            // it need not be the window's highest. Above 1 it is the window's highest, and its sentence says whether a task waited in it.
+            // When none did and a task waited at the max today in a lower sample, a second sentence names that sample.
+            var at = $"At {Multiplier(applied)} queries, the {N(peak)} worker threads of a sample";
+            var to = $"{N(shown)} of the {N(max)} max worker threads (untested).";
+            sentence = applied == 1d
+                ? $"Worker threads reached {N(peak)} of the {N(max)} max worker threads in a sample with a task waiting for a worker (untested)."
+                : Waited(pick)
+                    ? $"{at} with a task waiting for a worker become {to}"
+                    : !AtMaxToday(pick)
+                        ? $"{at} below the max worker threads today project to {to}"
+                        : pick.WorkQueueCount is null
+                            ? $"{at} at the max worker threads today with no collected work queue project to {to}"
+                            : $"{at} at the max worker threads today with no task waiting for a worker project to {to}";
+            if (Ratio(top) > Ratio(pick))
+            {
+                sentence += top.WorkQueueCount is null
+                    ? $" The highest sample in the window, {N(top.CurrentWorkers)} of {N(top.MaxWorkers)}, has no collected work queue."
+                    : $" The highest sample in the window, {N(top.CurrentWorkers)} of {N(top.MaxWorkers)}, had no task waiting for a worker.";
+            }
+
+            if (otherWaited is { } o)
+            {
+                sentence += $" A sample at the max worker threads today, {N(o.CurrentWorkers)} of {N(o.MaxWorkers)}, had a task waiting for a worker.";
+            }
+        }
+        findings.Add(new(
+            SqlLimitKind.WorkerThreads,
+            "worker threads",
+            used,
+            new("worker threads", max, "threads", "max_workers_count"),
+            crossed,
+            Untested: true,
+            sentence,
+            null,
+            null,
+            null));
+    }
+
+    private static void FileSizes(
+        IReadOnlyList<DatabaseFileSize> files, bool boxed, int nearestListed, List<SqlLimitFinding> findings, List<SqlLimitAssumption> assumptions)
+    {
+        var dataCap = PlatformLimitReference.EngineCap("data file size")!;
+        var logCap = PlatformLimitReference.EngineCap("log file size")!;
+        if (files.Count == 0)
+        {
+            assumptions.Add(new("files_not_collected",
+                $"No database file sizes were collected in the last {FileSizeDaysBack.ToString(Inv)} days, so no file size or database size is checked."));
+            return;
+        }
+
+        var ranked = new List<(SqlLimitFinding Finding, double Ratio, bool Unmeasured)>();
+        var usedUnknown = 0;
+        var containers = 0;
+        var noFileCap = 0;
+        foreach (var f in files)
+        {
+            if (f.IsFilestream)
+            {
+                // A FILESTREAM or memory-optimized data container (type_desc FILESTREAM) reads a growth of 0 and no used space, and the
+                // data file cap is not its limit: its size is bounded by its volume. It is left out, as the database size check leaves it out.
+                containers++;
+                continue;
+            }
+
+            var kind = f.IsLog ? "log" : "data";
+            var subject = $"{f.DatabaseName} {f.FileName}";
+            if (f is { GrowthDisabled: true } or { MaxSizeMb: 0d })
+            {
+                // max_size 0 and a growth increment of 0 (FILEGROWTH = 0, whatever the max size) both mean the file cannot autogrow: its
+                // cap is its current size, and how near it is the space used inside it. With no used space collected (a database the probe
+                // could not enter) its use and verdict are unknown: UseUnknown, no crossing, and it ranks after every measured file. The
+                // file is still listed, beside every crossed file, so it never takes one of the nearest slots.
+                if (f.UsedSizeMb is not { } used)
+                {
+                    usedUnknown++;
+                    ranked.Add((new SqlLimitFinding(
+                        SqlLimitKind.FileSize,
+                        subject,
+                        0d,
+                        new($"{kind} file size", f.SizeMb, "MB", "the file's current size, because its growth is disabled"),
+                        Crossed: false,
+                        Untested: false,
+                        $"The {kind} file {f.FileName} in {f.DatabaseName} cannot grow past {Mb(f.SizeMb)}, because its growth is disabled. Its used space was not collected, so how near it is to that size is not known.",
+                        null,
+                        null,
+                        null) { UseUnknown = true }, -1d, true));
+                    continue;
+                }
+
+                var (usedText, sizeText) = MbShown(used, f.SizeMb);
+                ranked.Add((new(
+                    SqlLimitKind.FileSize,
+                    subject,
+                    used,
+                    new($"{kind} file size", f.SizeMb, "MB", "the file's current size, because its growth is disabled"),
+                    Crossed: used >= f.SizeMb,
+                    Untested: false,
+                    $"The {kind} file {f.FileName} in {f.DatabaseName} has {usedText} used of {sizeText} and cannot grow past {sizeText}, because its growth is disabled.",
+                    null,
+                    null,
+                    null), f.SizeMb > 0d ? used / f.SizeMb : 1d, false));
+                continue;
+            }
+
+            var engine = f.IsLog ? logCap : dataCap;
+            var ownMax = f.MaxSizeMb is > 0 ? f.MaxSizeMb.Value : (double?)null;
+            if (!boxed && ownMax is null)
+            {
+                // The engine's file caps are boxed SQL Server's. An Azure SQL Database or managed instance file with no max size of its own
+                // has no file cap stated here, and its database's size limit still applies.
+                noFileCap++;
+                continue;
+            }
+
+            var useOwn = ownMax is not null && (!boxed || ownMax.Value < engine.Value);
+            var cap = useOwn ? ownMax!.Value : engine.Value;
+            var (sizeShown, capShown) = MbShown(f.SizeMb, cap);
+            var basis = useOwn
+                ? $"the file's max size of {capShown}"
+                : $"the engine's {Tb(engine.Value)} {kind} file cap";
+            ranked.Add((new(
+                SqlLimitKind.FileSize,
+                subject,
+                f.SizeMb,
+                new($"{kind} file size", cap, "MB", basis),
+                f.SizeMb >= cap,
+                Untested: false,
+                $"The {kind} file {f.FileName} in {f.DatabaseName} is {sizeShown} of {basis}.",
+                useOwn ? null : engine.SourceUrl,
+                useOwn ? null : engine.CheckedOn,
+                null), f.SizeMb / cap, false));
+        }
+
+        // Crossed first, then measured files nearest their cap, then the unmeasured files, which every listing keeps.
+        var ordered = ranked.OrderByDescending(x => x.Finding.Crossed).ThenBy(x => x.Unmeasured).ThenByDescending(x => x.Ratio).ToList();
+        var listed = ordered.Where(x => x.Finding.Crossed)
+            .Concat(ordered.Where(x => !x.Finding.Crossed && !x.Unmeasured).Take(nearestListed))
+            .Concat(ordered.Where(x => x.Unmeasured))
+            .Select(x => x.Finding)
+            .ToList();
+        findings.AddRange(listed);
+        var rest = ordered.Count - listed.Count;
+        if (rest > 0)
+        {
+            assumptions.Add(new("files_not_listed",
+                $"{rest.ToString("N0", Inv)} more files are further from their caps and are not listed."));
+        }
+
+        if (usedUnknown > 0)
+        {
+            assumptions.Add(new("file_used_not_collected", usedUnknown == 1
+                ? "The used space of 1 file whose growth is disabled was not collected, so its use and whether it reached its size are not known, and it is listed after the measured files."
+                : $"The used space of {usedUnknown.ToString("N0", Inv)} files whose growth is disabled was not collected, so their use and whether they reached their size are not known, and they are listed after the measured files."));
+        }
+
+        if (noFileCap > 0)
+        {
+            assumptions.Add(new("file_cap_not_applicable", noFileCap == 1
+                ? "1 file has no max size of its own, and the engine's file size caps are SQL Server's, not this platform's, so no file size limit is checked for it. Its database's size limit still applies."
+                : $"{noFileCap.ToString("N0", Inv)} files have no max size of their own, and the engine's file size caps are SQL Server's, not this platform's, so no file size limit is checked for them. Their databases' size limit still applies."));
+        }
+
+        if (containers > 0)
+        {
+            assumptions.Add(new("file_filestream_not_checked", containers == 1
+                ? "1 FILESTREAM container is not checked against a file size limit, because its size is limited by its volume, not by a file size cap."
+                : $"{containers.ToString("N0", Inv)} FILESTREAM containers are not checked against a file size limit, because their size is limited by their volume, not by a file size cap."));
+        }
+    }
+
+    private static void DatabaseSizes(
+        SqlLimitsRequest r, PlatformLimitRow? row, List<SqlLimitFinding> findings, List<SqlLimitAssumption> assumptions)
+    {
+        if (row is null || row.MaxDatabaseSizeMb is not { } cap || r.Files.Count == 0)
+        {
+            return;
+        }
+
+        // A database size cap counts data files only. FILESTREAM containers are left out: the edition pages state Express's cap without
+        // FILESTREAM data, and Azure SQL Database has no FILESTREAM.
+        var databases = r.Files.Where(f => !f.IsLog && !f.IsFilestream).GroupBy(f => f.DatabaseName, StringComparer.Ordinal).ToList();
+        if (row.Platform == PerfCastPlatform.AzureSqlDatabase)
+        {
+            // An Azure SQL Database files snapshot holds every database on the logical server (the files collector runs in each one),
+            // and each has its own service objective. The tier row describes only the database server_properties is read in, so only
+            // that database is checked against it.
+            var own = r.Edition.DatabaseName;
+            var others = databases.Where(d => !string.Equals(d.Key, own, StringComparison.Ordinal)).Select(d => d.Key).ToList();
+            if (others.Count > 0)
+            {
+                assumptions.Add(new("database_size_other_databases", own is null
+                    ? $"The store does not record which database the service objective {r.Edition.ServiceObjective?.Trim() ?? "unknown"} describes, so no database size is checked against the tier for {Names(others)}."
+                    : $"The service objective {r.Edition.ServiceObjective?.Trim() ?? "unknown"} describes {own} only, so no database size is checked against the tier for {Names(others)}."));
+            }
+
+            databases = databases.Where(d => string.Equals(d.Key, own, StringComparison.Ordinal)).ToList();
+        }
+
+        // An Azure row's size cap is the most its hardware allows on scale-up, unless the row is for the matched objectives themselves.
+        var objective = r.Edition.ServiceObjective?.Trim();
+        var azure = row.Platform == PerfCastPlatform.AzureSqlDatabase;
+        var product = row.ProductName;
+        var objectiveCap = row.ObjectiveSizeCap;
+        var basis = !azure
+            ? $"the largest database {product} allows"
+            : objectiveCap
+                ? $"the largest database the service objective {objective} allows"
+                : $"the most {product} allows on scale-up";
+        string Phrase(string db, double size)
+        {
+            var (sizeShown, capShown) = MbShown(size, cap);
+            return !azure
+                ? $"The data files of {db} total {sizeShown} of the {capShown} {product} allows."
+                : objectiveCap
+                    ? $"The data files of {db} total {sizeShown} of the {capShown} the service objective {objective} allows."
+                    : $"The data files of {db} total {sizeShown}, and {capShown} is the most this tier, {product}, allows on scale-up.";
+        }
+        foreach (var db in databases)
+        {
+            var size = Settled(db.Sum(f => f.SizeMb));
+            findings.Add(new(
+                SqlLimitKind.DatabaseSize,
+                db.Key,
+                size,
+                new("database size", cap, "MB", basis),
+                size >= cap,
+                Untested: false,
+                Phrase(db.Key, size),
+                row.SourceUrl,
+                row.CheckedOn,
+                null));
+        }
+    }
+
+    private static void EditionCores(
+        SqlLimitsRequest r, PlatformLimitRow? row, List<SqlLimitFinding> findings, List<SqlLimitAssumption> assumptions)
+    {
+        if (row is null)
+        {
+            return;
+        }
+
+        if (row.MaxCores is not { } coreCap)
+        {
+            assumptions.Add(new("edition_cores_os_maximum",
+                $"{row.ProductName} can use the operating system maximum of cores, so no edition core limit applies."));
+            return;
+        }
+
+        var product = row.ProductName;
+        var who = row.Platform == PerfCastPlatform.SqlServer ? "this edition" : "this tier";
+        var at = r.QueriesMultiplier == 1d ? "At today's queries" : $"At {Multiplier(r.QueriesMultiplier)} queries";
+        if (row.Platform != PerfCastPlatform.SqlServer)
+        {
+            // An Azure tier's cap and the need are both in vCores.
+            if (r.CoresNeeded is { } vcores)
+            {
+                var neededVcores = CeilingOf(vcores);
+                var over = neededVcores > coreCap;
+                findings.Add(new(
+                    SqlLimitKind.EditionCores,
+                    CoresNeededSubject,
+                    neededVcores,
+                    new("cores", coreCap, "cores", $"the most vCores {product} allows on scale-up"),
+                    over,
+                    Untested: false,
+                    over
+                        ? $"{at}, CPU needs {N(neededVcores)} vCores, more than the {N(coreCap)} that is the most {who} allows on scale-up."
+                        : $"{at}, CPU needs {N(neededVcores)} vCores, within the {N(coreCap)} that is the most {who} allows on scale-up.",
+                    row.SourceUrl,
+                    row.CheckedOn,
+                    null));
+            }
+
+            return;
+        }
+
+        // Microsoft's compute capacity page: an edition uses the lesser of its sockets and its cores, and in a virtual machine the
+        // limit counts logical processors, not cores. The store does not record whether a server is a virtual machine, so a count is
+        // read both ways (cores on a physical host, logical CPUs in a virtual machine), and a crossing is claimed only where both
+        // readings cross.
+        int? sockets = r.SocketCount is > 0 ? r.SocketCount : null;
+        int? perSocket = r.CoresPerSocket is > 0 ? r.CoresPerSocket : null;
+        int? logical = r.CpuCount is > 0 ? r.CpuCount : null;
+        int? cores = sockets * perSocket;
+        var physicalCap = coreCap;
+        var virtualCap = coreCap;
+        if (row.MaxSockets is { } maxSockets && sockets is { } s)
+        {
+            if (perSocket is { } c)
+            {
+                physicalCap = Math.Min(coreCap, maxSockets * c);
+            }
+
+            if (logical is { } l)
+            {
+                virtualCap = Math.Min(coreCap, maxSockets * (l / s));
+            }
+
+            if (perSocket is { } size)
+            {
+                var socketsCrossed = s > maxSockets;
+                var sizeBinds = maxSockets * size < coreCap;
+                if (socketsCrossed || sizeBinds)
+                {
+                    var sentence = socketsCrossed
+                        ? sizeBinds
+                            ? $"This server presents {Count(s, "socket")} of {Count(size, "core")}, and {product} can use {Count(maxSockets, "socket")}, so it can use {Count(maxSockets * size, "core")}."
+                            : $"This server presents {Count(s, "socket")} of {Count(size, "core")}, and {product} can use {Count(maxSockets, "socket")}."
+                        : $"This server presents {Count(s, "socket")} of {Count(size, "core")}. {product} can use {Count(maxSockets, "socket")}, so at this socket size it can use {Count(maxSockets * size, "core")}.";
+                    findings.Add(new(
+                        SqlLimitKind.EditionSockets,
+                        "sockets",
+                        s,
+                        new("sockets", maxSockets, "sockets", $"the most sockets {product} can use"),
+                        socketsCrossed,
+                        Untested: false,
+                        sentence,
+                        row.SourceUrl,
+                        row.CheckedOn,
+                        null));
+                }
+            }
+        }
+
+        var basis = physicalCap < coreCap
+            ? $"the most cores {product} can use on {perSocket!.Value.ToString(Inv)} cores per socket"
+            : $"the most cores {product} can use";
+        var limit = new SqlLimitValue("cores", physicalCap, "cores", basis);
+        var both = $"{who} can use {Count(physicalCap, "core")} on a physical host or {N(virtualCap)} logical CPUs in a virtual machine";
+        const string NotRecorded = "the store does not record whether this server is a physical host or a virtual machine, so no crossing is claimed";
+
+        if (cores is { } p)
+        {
+            var physicalCrossed = p > physicalCap;
+            var virtualCrossed = logical is not { } l0 || l0 > virtualCap;
+            if (physicalCrossed && virtualCrossed)
+            {
+                findings.Add(new(
+                    SqlLimitKind.EditionCores,
+                    "cores today",
+                    p,
+                    limit,
+                    Crossed: true,
+                    Untested: false,
+                    logical is { } l1 && l1 != p
+                        ? $"This server has {Count(p, "core")} and {N(l1)} logical CPUs, and {both}."
+                        : $"This server has {Count(p, "core")}, and {who} can use {N(physicalCap)}.",
+                    row.SourceUrl,
+                    row.CheckedOn,
+                    null));
+            }
+            else if (logical is { } l2 && (physicalCrossed || l2 > virtualCap))
+            {
+                assumptions.Add(new("edition_cores_today_host_type_unknown",
+                    $"This server has {Count(p, "core")} and {N(l2)} logical CPUs. {Capital(both)}, and {NotRecorded}."));
+            }
+        }
+        else if (logical is { } l3 && l3 > coreCap)
+        {
+            assumptions.Add(new("edition_cores_today_host_type_unknown",
+                $"This server has {N(l3)} logical CPUs, and {product} can use {Count(coreCap, "core")} on a physical host or {N(coreCap)} logical CPUs in a virtual machine. The store has no socket and core count for this server and does not record whether it is a physical host or a virtual machine, so no crossing is claimed."));
+        }
+
+        if (r.CoresNeeded is not { } needed)
+        {
+            return;
+        }
+
+        // The need is in logical CPUs, as cpu_count counts them.
+        var neededCpus = CeilingOf(needed);
+        double used;
+        bool crossed;
+        string text;
+        if (cores is { } pc && logical is { } lc && lc >= pc)
+        {
+            var neededCores = CeilingOf(needed * pc / lc);
+            var physicalOver = neededCores > physicalCap;
+            var virtualOver = neededCpus > virtualCap;
+            used = neededCores;
+            crossed = physicalOver && virtualOver;
+            if (lc == pc)
+            {
+                text = crossed
+                    ? $"{at}, CPU needs {N(neededCores)} cores, and {who} can use {N(physicalCap)}."
+                    : $"{at}, CPU needs {N(neededCores)} cores, within the {N(physicalCap)} {who} can use.";
+            }
+            else
+            {
+                var need = $"{at}, CPU needs {N(neededCpus)} logical CPUs, which is {Count((int)neededCores, "core")} on this server";
+                text = crossed
+                    ? $"{need}, and {both}."
+                    : physicalOver || virtualOver
+                        ? $"{need}. {Capital(both)}, and {NotRecorded}."
+                        : $"{need}, within the {Count(physicalCap, "core")} on a physical host and the {N(virtualCap)} logical CPUs in a virtual machine {who} can use.";
+                if (!crossed && (physicalOver || virtualOver))
+                {
+                    assumptions.Add(new("edition_cores_needed_host_type_unknown",
+                        $"The cores needed cross one reading of the edition limit and not the other, and {NotRecorded}."));
+                }
+            }
+        }
+        else
+        {
+            used = neededCpus;
+            crossed = false;
+            if (neededCpus > coreCap)
+            {
+                text = $"{at}, CPU needs {N(neededCpus)} logical CPUs, more than the {N(coreCap)} {who} can use in a virtual machine. The store has no socket and core count for this server, so no crossing is claimed.";
+                assumptions.Add(new("edition_cores_needed_host_type_unknown",
+                    "The cores needed are in logical CPUs, and the store has no socket and core count for this server and does not record whether it is a physical host or a virtual machine, so no crossing is claimed."));
+            }
+            else
+            {
+                text = $"{at}, CPU needs {N(neededCpus)} cores, within the {N(coreCap)} {who} can use.";
+            }
+        }
+
+        findings.Add(new(
+            SqlLimitKind.EditionCores,
+            CoresNeededSubject,
+            used,
+            limit,
+            crossed,
+            Untested: false,
+            text,
+            row.SourceUrl,
+            row.CheckedOn,
+            null));
+    }
+
+    private static void EditionMemory(
+        SqlLimitsRequest r, PlatformLimitRow? row, List<SqlLimitFinding> findings, List<SqlLimitAssumption> assumptions)
+    {
+        if (row is null || row.MaxMemoryMb is not { } cap)
+        {
+            return;
+        }
+
+        if (r.BufferPoolMb is not { } used)
+        {
+            assumptions.Add(new("edition_memory_not_read",
+                $"No buffer pool size was collected in the window, so memory is not compared with the buffer pool memory {row.ProductName} can use."));
+            return;
+        }
+
+        assumptions.Add(new("edition_memory_today",
+            "Memory is compared as used today. PerfCast does not project memory yet."));
+
+        // The reading is Database Cache Memory, the data pages inside the capped pool, so a pool held at its cap reads a little under it.
+        var margin = BufferPoolCapMargin * 100d;
+        var threshold = cap * (1d - BufferPoolCapMargin);
+        var crossed = used >= threshold;
+        assumptions.Add(new("edition_memory_margin",
+            $"The buffer pool size is read as Database Cache Memory, the data pages inside the capped pool, which sit a little under the cap when the pool is held at it, so a reading within {margin.ToString("0.##", Inv)}% of the cap ({Mb(threshold)} or more) counts as reaching it."));
+        findings.Add(new(
+            SqlLimitKind.EditionMemory,
+            "buffer pool memory",
+            used,
+            new("buffer pool memory", cap, "MB", $"the most buffer pool memory {row.ProductName} can use"),
+            crossed,
+            Untested: false,
+            crossed && used < cap
+                ? $"The buffer pool uses {Mb(used)}, and {row.ProductName} can use {Mb(cap)} for the buffer pool. That is within {margin.ToString("0.##", Inv)}% of the cap, which counts as reaching it."
+                : $"The buffer pool uses {Mb(used)}, and {row.ProductName} can use {Mb(cap)} for the buffer pool.",
+            row.SourceUrl,
+            row.CheckedOn,
+            null));
+    }
+
+    private static void DatabasesPerInstance(SqlLimitsRequest r, List<SqlLimitFinding> findings, List<SqlLimitAssumption> assumptions)
+    {
+        if (r.Edition.Platform != PerfCastPlatform.SqlServer)
+        {
+            return;
+        }
+
+        if (r.DatabaseCount is not { } count)
+        {
+            assumptions.Add(new("databases_not_counted",
+                "No database count was collected, so the instance's databases are not compared with the 32,767 SQL Server allows."));
+            return;
+        }
+
+        var engine = PlatformLimitReference.EngineCap("databases per instance")!;
+        var cap = engine.Value;
+        if (r.DatabaseCountIsLowerBound)
+        {
+            // Offline and excluded databases have no file rows, so a count from them alone is a floor, never the instance's count.
+            assumptions.Add(new("databases_count_lower_bound",
+                $"At least {(count == 1 ? "1 database is" : count.ToString("N0", Inv) + " databases are")} on the instance: the count is of the databases with collected file sizes, and the store holds no recent database states snapshot to count the offline and excluded ones, so the instance's databases are not compared with the {cap.ToString("N0", Inv)} SQL Server allows."));
+            return;
+        }
+
+        findings.Add(new(
+            SqlLimitKind.DatabasesPerInstance,
+            "databases",
+            count,
+            new("databases per instance", cap, "databases", "the most databases per instance SQL Server allows"),
+            count >= cap,
+            Untested: false,
+            $"The instance has {count.ToString("N0", Inv)} databases of the {cap.ToString("N0", Inv)} SQL Server allows.",
+            engine.SourceUrl,
+            engine.CheckedOn,
+            null));
+    }
+
+    private static void IdentityColumns(IReadOnlyList<IdentityCapacityLink> links, List<SqlLimitFinding> findings)
+    {
+        foreach (var c in links)
+        {
+            var name = $"{c.DatabaseName}.{c.SchemaName}.{c.TableName}.{c.ColumnName}";
+            var when = c.ProjectedExhaustionUtc is { } t
+                ? $", projected to run out on {t.ToString("yyyy-MM-dd", Inv)}"
+                : string.Empty;
+            findings.Add(new(
+                SqlLimitKind.IdentityColumn,
+                name,
+                c.PercentUsed,
+                new("identity values", 100, "percent", "the projection get_identity_capacity makes"),
+                c.AtLimit,
+                Untested: false,
+                $"The identity column {name} is {c.PercentUsed.ToString("0.##", Inv)}% used{when} (from get_identity_capacity).",
+                null,
+                null,
+                c.ProjectedExhaustionUtc));
+        }
+    }
+
+    private static string Describe(SqlServerEditionInfo e) =>
+        e.Platform switch
+        {
+            PerfCastPlatform.SqlServer => $"SQL Server major version {(e.MajorVersion?.ToString(Inv) ?? "unknown")} edition {e.Edition ?? "unknown"}",
+            PerfCastPlatform.AzureSqlDatabase => $"Azure SQL Database tier {e.Edition ?? "unknown"}",
+            _ => $"Azure SQL Managed Instance tier {e.Edition ?? "unknown"}",
+        };
+
+    /// <summary>Database names in a sentence: up to five by name, then how many more.</summary>
+    private static string Names(List<string> names)
+    {
+        const int Shown = 5;
+        var head = names.Take(Shown).ToList();
+        var listed = head.Count == 1
+            ? head[0]
+            : string.Join(", ", head.Take(head.Count - 1)) + (names.Count > Shown ? ", " : " and ") + head[^1];
+        return names.Count > Shown
+            ? $"{listed} and {(names.Count - Shown).ToString("N0", Inv)} more"
+            : listed;
+    }
+
+    /// <summary>
+    /// A computed count or size rounded to 6 decimals, before it is compared with a limit or rounded up to a whole count. A product or
+    /// sum of doubles can land a hair over a whole number (800 x 1.1 is 880.0000000000001, 0.4 x 24 x 2.5 is 24.000000000000004) or a
+    /// hair under one (45 x 1.4 is 62.99999999999999, 9.98 + 8,235.22 + 1,994.8 is 10239.999999999998). Unrounded, a count that only
+    /// meets a cap could read one more and cross it, or fall short of a max it meets while its sentence shows the max. The round moves a
+    /// value by at most 5e-7. For the inputs settled here, a sum of sizes to 2 decimals and a CPU need rounded up to a whole count, a
+    /// true value that is not whole is at least 0.01 from a whole limit, so the round never carries it onto one. It is not a rule for
+    /// any double: a true 62.9999996 would be carried to 63, which is why worker threads compare an exact decimal product instead.
+    /// </summary>
+    private static double Settled(double x) => Math.Round(x, 6);
+
+    /// <summary>The whole count at or above a computed one, rounded by <see cref="Settled"/> first.</summary>
+    private static double CeilingOf(double x) => Math.Ceiling(Settled(x));
+
+    private static string Count(int n, string unit) => n.ToString("N0", Inv) + " " + unit + (n == 1 ? string.Empty : "s");
+
+    private static string N(double n) => n.ToString("N0", Inv);
+
+    private static string Capital(string s) => s.Length == 0 ? s : char.ToUpperInvariant(s[0]) + s[1..];
+
+    private static string Multiplier(double m) => m.ToString("0.##", Inv) + "x";
+
+    private static string Mb(double mb) => mb.ToString("N0", Inv) + " MB";
+
+    /// <summary>
+    /// A size and the limit it is stated against, as the sentence prints them. A size that reaches the limit prints both as <see cref="Mb"/>.
+    /// A size under it is floored and the limit rounded at the fewest decimals (whole MB first, up to 6) at which the printed size is under
+    /// the printed limit, so an uncrossed size never prints as its limit at any size: 10,239.6 MB of a 10,240 MB cap reads 10,239 MB of
+    /// 10,240 MB, and 100.12 MB of a 100.25 MB file reads 100.1 MB of 100.3 MB. A size within a millionth of a MB of its limit, under a
+    /// byte, is the one case that prints equal. The comparison is the finding's own (size at or over the limit), and a computed size is
+    /// passed after <see cref="Settled"/>, so a sum a hair under a cap it meets still prints as the cap.
+    /// </summary>
+    private static (string Size, string Limit) MbShown(double mb, double limit)
+    {
+        if (mb >= limit)
+        {
+            return (Mb(mb), Mb(limit));
+        }
+
+        for (var decimals = 0; ; decimals++)
+        {
+            var scale = Math.Pow(10, decimals);
+            var size = Math.Floor(Settled(mb) * scale) / scale;
+            var cap = Math.Round(limit, decimals, MidpointRounding.AwayFromZero);
+            if (size < cap || decimals == 6)
+            {
+                var format = "N" + decimals.ToString(Inv);
+                return (size.ToString(format, Inv) + " MB", cap.ToString(format, Inv) + " MB");
+            }
+        }
+    }
+
+    private static string Tb(double mb) => (mb / (1024d * 1024d)).ToString("0.#", Inv) + " TB";
+}

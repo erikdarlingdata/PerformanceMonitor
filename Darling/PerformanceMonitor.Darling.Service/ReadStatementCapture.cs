@@ -15,8 +15,9 @@ using System.Text.RegularExpressions;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>One statement a read ran (#5097): its arrival ordinal, a label, a short stable hash of the text,
-/// its duration, and the row count when Npgsql reported one.</summary>
-internal readonly record struct StatementTiming(int Ordinal, string Label, string Hash, double DurationMs, long? Rows);
+/// its duration, the row count when Npgsql reported one, and (#10446) the statement's start as an offset in milliseconds
+/// from the start of the read scope, so a slow statement can be placed against the instants of the read around it.</summary>
+internal readonly record struct StatementTiming(int Ordinal, string Label, string Hash, double DurationMs, long? Rows, double StartMs);
 
 /// <summary>Turns a statement's text into its label and hash. Only the product's own SQL text is read; bound
 /// parameter values are never part of it.</summary>
@@ -187,7 +188,7 @@ internal static class ReadStatementCapture
         switch (Classify(activity, out var sql, out var rows))
         {
             case ActivityKindSeen.Statement:
-                scope.AddStatement(sql, activity.Duration.TotalMilliseconds, rows);
+                scope.AddStatement(sql, activity.Duration.TotalMilliseconds, rows, activity.StartTimeUtc);
                 break;
             case ActivityKindSeen.ConnectionOpen:
                 scope.AddConnectionOpen(activity.Duration.TotalMilliseconds);

@@ -614,7 +614,7 @@ public sealed class DarlingRetentionTests
             DarlingRetention.DropChunksSqlFor(byName["trace_flags"], CollectorScheduleDefaults.All["trace_flags"].RetentionDays));
         Assert.Equal("SELECT drop_chunks('index_object_stats', older_than => make_interval(days => 90))",
             DarlingRetention.DropChunksSqlFor(byName["index_object_stats"], CollectorScheduleDefaults.All["index_object_stats"].RetentionDays));
-        Assert.Equal("SELECT drop_chunks('server_properties', older_than => make_interval(days => 365))",
+        Assert.Equal("SELECT drop_chunks('server_properties', older_than => make_interval(days => 396))",
             DarlingRetention.DropChunksSqlFor(byName["server_properties"], CollectorScheduleDefaults.All["server_properties"].RetentionDays));
 
         /* collection_log is a hypertable since V23 (converted directly by the V23 migration, outside the

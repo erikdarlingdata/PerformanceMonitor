@@ -1,0 +1,621 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+
+namespace PerformanceMonitor.Analysis.PerfCast;
+
+/// <summary>One size sample of one database file (#10525). Times are UTC. A null used size is a cycle whose used-space
+/// probe failed, and the engine skips it. <see cref="MaxSizeMb"/> is the collector's value: -1 for no cap, 0 for a file
+/// that may not grow, else the file's cap in MB. <see cref="AutoGrowthMb"/> is the fixed growth step in MB (null when
+/// the file grows by a percent) and <see cref="GrowthPct"/> the percent step (null when it grows by a fixed step). A step
+/// of 0 is autogrow off. Both null means the growth setting is not known, and the file is taken to grow.</summary>
+public sealed record StorageFileSample(
+    DateTime CollectionTimeUtc, decimal? UsedSizeMb, decimal? TotalSizeMb, decimal? MaxSizeMb, decimal? VolumeFreeMb,
+    decimal? AutoGrowthMb = null, int? GrowthPct = null);
+
+/// <summary>One database file's size history (#10525). <see cref="FileTypeDesc"/> is sys.database_files.type_desc
+/// (ROWS, LOG, FILESTREAM, FULLTEXT). The name, type and volume are the file's latest. <see cref="LastSeenUtc"/> is
+/// the file's newest collected row, with or without a used size, or null when the caller does not know it.
+/// <see cref="DatabaseLatestUtc"/> is the latest size collection of the file's own database at or before the as-of
+/// time, read in the same statement as the samples, or null when the caller does not know it.</summary>
+public sealed record StorageFileSeries(
+    string DatabaseName, int FileId, string FileName, string FileTypeDesc, string? VolumeMountPoint,
+    IReadOnlyList<StorageFileSample> Samples, DateTime? LastSeenUtc = null, DateTime? DatabaseLatestUtc = null);
+
+/// <summary>The kinds of limit a data file's used size runs into (#10525).</summary>
+public enum StorageLimitKind
+{
+    /// <summary>The file's allocated size, for a file that cannot grow: its max size is 0 or its autogrow is off.</summary>
+    AllocatedSize,
+    /// <summary>The file's own max size.</summary>
+    MaxSize,
+    /// <summary>The engine's cap on one data file.</summary>
+    EngineCap,
+    /// <summary>The file's allocated size plus the volume's free space.</summary>
+    VolumeFree,
+}
+
+/// <summary>One limit for one file: the used size at which it is reached, and the room left to it in MB.</summary>
+public sealed record StorageLimit(StorageLimitKind Kind, decimal LimitUsedMb, decimal HeadroomMb);
+
+/// <summary>What a file's projection concludes (#10525).</summary>
+public enum StorageProjectionStatus
+{
+    /// <summary>The 14-day and 60-day lines agree and the first limit is reached inside the lookahead.</summary>
+    FullBy,
+    /// <summary>The lines agree and no limit is reached inside the lookahead.</summary>
+    NotFullWithinLookahead,
+    /// <summary>The 14-day and 60-day lines disagree by more than the band, so no date is given.</summary>
+    GrowthUneven,
+    /// <summary>The 14-day line is flat (a slope under <see cref="StorageHeadroomProjection.FlatSlopeMbPerDay"/>) or
+    /// shrinking.</summary>
+    NotGrowing,
+    /// <summary>Too few samples for the 14-day line, or for what a date needs: a 60-day line and
+    /// <see cref="StorageHeadroomProjection.MinShortSamplesForDate"/> samples in the 14-day line.</summary>
+    TooLittleHistory,
+    /// <summary>Used size is already at or past the first limit.</summary>
+    AtLimit,
+}
+
+/// <summary>One data file's projection (#10525). Sizes are MB, scaled by the data multiplier where the name says so.
+/// <see cref="HeadroomMultiplier"/> is the instantaneous multiple: the first limit over today's used size, with no
+/// growth, so it is not the shared headroom's <see cref="PerfCastHeadroom.ReachedAtMultiplier"/>.
+/// <see cref="ProjectedUsedMbAtLookahead"/> starts at the latest reading and follows the 14-day slope.
+/// <see cref="FittedUsedMbAtLookahead"/> is the 14-day fitted line's own value there, and the 80% and 95% bands are
+/// half widths around that fitted value, not around the projection.</summary>
+public sealed record StorageFileProjection(
+    string DatabaseName,
+    int FileId,
+    string FileName,
+    string? VolumeMountPoint,
+    decimal CurrentUsedMb,
+    decimal ScaledUsedMb,
+    double? Slope14dMbPerDay,
+    double? Slope60dMbPerDay,
+    double? ProjectedUsedMbAtLookahead,
+    double? FittedUsedMbAtLookahead,
+    double? Band80MbAtLookahead,
+    double? Band95MbAtLookahead,
+    IReadOnlyList<StorageLimit> Limits,
+    StorageLimit FirstLimit,
+    decimal HeadroomMb,
+    decimal? HeadroomMultiplier,
+    DateTime? FullByUtc,
+    StorageProjectionStatus Status,
+    string Summary,
+    PerfCastLimit Limit,
+    PerfCastHeadroom Headroom,
+    bool LowConfidence);
+
+/// <summary>Why a file is left out of the projection (#10525).</summary>
+public enum StorageLeftOutKind
+{
+    /// <summary>A tempdb file.</summary>
+    Tempdb,
+    /// <summary>A log file.</summary>
+    Log,
+    /// <summary>A FILESTREAM, full-text or unknown file type: only data files are projected.</summary>
+    NotDataFile,
+    /// <summary>No used size in the window.</summary>
+    NoUsedSize,
+    /// <summary>No sample in the <see cref="StorageHeadroomProjection.RecentSampleDays"/> days before the as-of time.</summary>
+    NoRecentSample,
+    /// <summary>Missing from its database's latest size collection at or before the as-of time.</summary>
+    NotInLatestCollection,
+    /// <summary>No limit applies: an Azure SQL Database or managed instance file that can grow, with no max size and no volume
+    /// free space, since the 16 TB data file cap is boxed SQL Server's.</summary>
+    NoLimit,
+}
+
+/// <summary>One left-out file, named.</summary>
+public sealed record StorageFileRef(string DatabaseName, int FileId, string FileName);
+
+/// <summary>The files left out for one reason (#10525): how many, and the first
+/// <see cref="StorageHeadroomProjection.LeftOutNamesPerReason"/> of them in database and file id order, so a server
+/// with many log files gives one short entry, not one per file.</summary>
+public sealed record StorageFilesLeftOut(StorageLeftOutKind Kind, string Reason, int Count, IReadOnlyList<StorageFileRef> FirstFiles);
+
+/// <summary>The storage headroom projection for a set of files (#10525).</summary>
+public sealed record StorageHeadroomResult(
+    DateTime AsOfUtc,
+    int LookaheadDays,
+    decimal DataMultiplier,
+    IReadOnlyList<StorageFileProjection> Files,
+    IReadOnlyList<StorageFilesLeftOut> LeftOut,
+    IReadOnlyList<PerfCastAssumption> Assumptions);
+
+/// <summary>
+/// PerfCast's storage headroom engine (#10525, part of #10523). Pure: it reads no store and no clock, and the caller
+/// passes the as-of instant.
+///
+/// <para>Per data file it fits a least-squares line of used MB against days over the last 14 days and over the last 60
+/// days. The 14-day line's slope is the projection, and it starts from the latest measured used size, so the date, the
+/// headroom and the projected size all start from the same reading. The band is the 14-day line's own prediction
+/// interval around its fitted value (<see cref="StorageFileProjection.FittedUsedMbAtLookahead"/>): the residual standard
+/// error over the fit times sqrt(1 + 1/n + (d - mean)^2 / Sxx) at day d, times the two-sided Student t quantile at
+/// n - 2 degrees of freedom (<see cref="StudentT"/>) for the 80% and the 95% band, so it widens with days ahead and
+/// with fewer samples. A slope under <see cref="FlatSlopeMbPerDay"/> is flat.</para>
+///
+/// <para>A file's limits are its allocated size when it cannot grow (max size 0 or autogrow off), its max size where
+/// one is set, the engine's cap on one data file, and its allocated size plus the volume's free space. Headroom is
+/// judged in MB against the first of those, never as a percent of the database. The data multiplier scales used size
+/// directly, the line and its band with it.</para>
+///
+/// <para>"Full by" is given only when the 14-day line holds at least <see cref="MinShortSamplesForDate"/> samples and
+/// the 60-day fitted line, at the point it is checked, sits inside the 14-day fitted line's 95% band, or within 1% of
+/// the room left to the first limit, whichever is wider. The point is the day the projection reaches the first limit,
+/// or the end of the lookahead when that comes first. Otherwise the answer is "growth uneven, no date".</para>
+///
+/// <para>Only ROWS files are projected. A log file's used space follows log backups, not data growth, so it is left
+/// out and named, as are FILESTREAM and full-text files, which report no used size. tempdb is left out and named
+/// because its size follows workload and resets at restart. A file with no sample in the <see cref="RecentSampleDays"/>
+/// days before the as-of instant is left out and named: it may be dropped, or its collection stopped. When the caller
+/// passes each file's own database's latest size collection, a file missing from it is left out too. The stamp is per
+/// database because an Azure SQL Database's size collector commits each database on its own under one shared stamp, so a
+/// read inside that loop sees some databases at the new stamp and the rest at the one before. A dropped database has no
+/// newer stamp of its own, so its files are left out by the recent-sample rule instead. Left-out files come back one
+/// entry per reason, with a count and the first few names.</para>
+///
+/// <para>The shared headroom (<see cref="PerfCastHeadroom"/>) is judged at today's data. The data multiplier scales the
+/// whole projected size, today's used size and its growth together, so the projection reaches the first limit by the
+/// end of the lookahead at that limit over the larger of today's used size and the projected size at the lookahead at
+/// 1x. That is <see cref="PerfCastHeadroom.ReachedAtMultiplier"/>, rounded up to the hundredth so projecting at it
+/// reaches the limit: at or below 1 is ReachedAtToday, up to <see cref="MaxDataMultiplier"/> is ReachedWithGrowth (at
+/// least 1.01), and above it NotReached with no multiplier. A file that is not growing, flat or shrinking, has its
+/// highest point at today's used size, so its multiplier is the limit over that size: ReachedWithGrowth up to
+/// <see cref="MaxDataMultiplier"/> and NotReached above it. A file with no date is NoDate with no multiplier. A file
+/// already at its limit is ReachedAtToday at the limit over today's used size, with no slope. On ReachedWithGrowth the
+/// date is given when the applied multiplier is at least the reach: the day the projection at that multiplier reaches
+/// the limit, or the latest reading's time when it is already there. The shared sentence states the shared state and
+/// date, and the file's own summary stays the applied multiplier's.</para>
+/// </summary>
+public static class StorageHeadroomProjection
+{
+    /// <summary>Days in the line that makes the projection.</summary>
+    public const int ShortLineDays = 14;
+
+    /// <summary>Days in the line a "full by" date must agree with.</summary>
+    public const int LongLineDays = 60;
+
+    /// <summary>The longest lookahead the engine projects.</summary>
+    public const int MaxLookaheadDays = 90;
+
+    /// <summary>SQL Server's cap on one data file: 16 TB.</summary>
+    public const decimal EngineDataFileCapMb = 16m * 1024m * 1024m;
+
+    /// <summary>A line needs this many samples.</summary>
+    public const int MinSamplesPerLine = 3;
+
+    /// <summary>The 14-day line needs samples spanning this many days.</summary>
+    public const double MinShortSpanDays = 7;
+
+    /// <summary>The 60-day line needs samples spanning this many days.</summary>
+    public const double MinLongSpanDays = 30;
+
+    /// <summary>The share of the room left to the first limit within which the two lines agree even outside the band.
+    /// A miss that small does not change when the file fills.</summary>
+    public const double AgreementFloorShareOfRoom = 0.01;
+
+    /// <summary>A file whose latest sample is older than this many days before the as-of instant is left out. The size
+    /// collector runs every 60 minutes by default, so 3 days is 72 missed cycles, and a daily schedule can still miss
+    /// two runs.</summary>
+    public const int RecentSampleDays = 3;
+
+    /// <summary>A "full by" date needs this many samples in the 14-day line: 5 degrees of freedom, so the 95% band that
+    /// judges the agreement is not the 12.7 times the residual spread that 3 samples give.</summary>
+    public const int MinShortSamplesForDate = 7;
+
+    /// <summary>A 14-day slope at or under this many MB a day (about 0.0004 MB a year) is flat, so floating-point noise
+    /// on a file whose size does not change does not read as growth. Stored sizes resolve 0.01 MB.</summary>
+    public const double FlatSlopeMbPerDay = 1e-6;
+
+    /// <summary>The largest data multiplier the engine takes. 1000 times a 16 TB file still fits a decimal.</summary>
+    public const decimal MaxDataMultiplier = 1000m;
+
+    /// <summary>Each left-out reason names this many files, in database and file id order.</summary>
+    public const int LeftOutNamesPerReason = 5;
+
+    private const double Confidence80 = 0.80;
+    private const double Confidence95 = 0.95;
+
+    /// <summary>The sentence every result carries about what data growth leaves out.</summary>
+    public const string PlanChangesAssumption =
+        "Data growth projections exclude plan changes (scans, larger grants, spills).";
+
+    /// <summary>Projects every file in <paramref name="files"/> from <paramref name="asOfUtc"/> over
+    /// <paramref name="lookaheadDays"/> days (1 to <see cref="MaxLookaheadDays"/>), with used size scaled by
+    /// <paramref name="dataMultiplier"/> (above 0 and at most <see cref="MaxDataMultiplier"/>, 1 for today's data). Data
+    /// files are projected, the rest are left out and named. A file whose <see cref="StorageFileSeries.LastSeenUtc"/>
+    /// is older than its own <see cref="StorageFileSeries.DatabaseLatestUtc"/> is not in its database's latest size
+    /// collection, so it is left out.</summary>
+    public static StorageHeadroomResult Project(
+        IReadOnlyList<StorageFileSeries> files, DateTime asOfUtc, int lookaheadDays, decimal dataMultiplier, bool boxedSqlServer = true)
+    {
+        ArgumentNullException.ThrowIfNull(files);
+        if (lookaheadDays < 1 || lookaheadDays > MaxLookaheadDays)
+        {
+            throw new ArgumentOutOfRangeException(nameof(lookaheadDays), lookaheadDays, $"The lookahead runs from 1 to {MaxLookaheadDays} days.");
+        }
+        if (dataMultiplier <= 0m || dataMultiplier > MaxDataMultiplier)
+        {
+            throw new ArgumentOutOfRangeException(nameof(dataMultiplier), dataMultiplier, $"The data multiplier must be above 0 and at most {MaxDataMultiplier.ToString("0", CultureInfo.InvariantCulture)}.");
+        }
+
+        var projected = new List<StorageFileProjection>();
+        var leftOut = new List<(StorageLeftOutKind Kind, string Reason, StorageFileSeries File)>();
+        var recentFrom = asOfUtc.AddDays(-RecentSampleDays);
+        foreach (var file in files)
+        {
+            if (string.Equals(file.DatabaseName, "tempdb", StringComparison.OrdinalIgnoreCase))
+            {
+                leftOut.Add((StorageLeftOutKind.Tempdb, "tempdb: its size follows workload and resets at restart, not data growth.", file));
+                continue;
+            }
+            if (!IsProjected(file.FileTypeDesc))
+            {
+                if (string.Equals(file.FileTypeDesc, "LOG", StringComparison.OrdinalIgnoreCase))
+                {
+                    leftOut.Add((StorageLeftOutKind.Log, "Log file: its used space follows log backups, not data growth.", file));
+                }
+                else
+                {
+                    var type = string.IsNullOrWhiteSpace(file.FileTypeDesc) ? "Unknown type" : file.FileTypeDesc;
+                    leftOut.Add((StorageLeftOutKind.NotDataFile, $"{type} file: only data files are projected.", file));
+                }
+                continue;
+            }
+
+            var samples = file.Samples
+                .Where(s => s.UsedSizeMb.HasValue && s.CollectionTimeUtc <= asOfUtc)
+                .OrderBy(s => s.CollectionTimeUtc)
+                .ToList();
+            if (samples.Count == 0)
+            {
+                leftOut.Add((StorageLeftOutKind.NoUsedSize, "No used size collected for this file.", file));
+                continue;
+            }
+            if (samples[^1].CollectionTimeUtc < recentFrom)
+            {
+                leftOut.Add((StorageLeftOutKind.NoRecentSample,
+                    $"No recent sample in the {RecentSampleDays} days before the as-of time, so the file may be dropped or its collection stopped.", file));
+                continue;
+            }
+            /* The reason names no stamp: databases can hold different ones, and the left-out list is one entry a reason. */
+            if (file.DatabaseLatestUtc is DateTime databaseLatest
+                && (file.LastSeenUtc ?? samples[^1].CollectionTimeUtc) < databaseLatest)
+            {
+                leftOut.Add((StorageLeftOutKind.NotInLatestCollection,
+                    "Not in its database's latest size collection, so the file may be dropped.", file));
+                continue;
+            }
+            var limits = Limits(samples[^1], boxedSqlServer);
+            if (limits.Count == 0)
+            {
+                leftOut.Add((StorageLeftOutKind.NoLimit,
+                    "No limit applies: the file can grow, has no max size and no volume free space was collected, and the 16 TB data file cap is SQL Server's, not this platform's.", file));
+                continue;
+            }
+            projected.Add(ProjectFile(file, samples, asOfUtc, lookaheadDays, dataMultiplier, limits));
+        }
+
+        var assumptions = new List<PerfCastAssumption>
+        {
+            new("plan_changes", PlanChangesAssumption),
+            new("latest_reading_start", $"Each data file is projected from its latest used size along the slope of a straight line over its last {ShortLineDays} days. The 80% and 95% bands are that fitted line's prediction interval, centered on the fitted value, not on the projection."),
+            new("line_agreement", $"A date is given only when the {ShortLineDays}-day line holds at least {MinShortSamplesForDate} samples and the {LongLineDays}-day fitted line sits inside the {ShortLineDays}-day fitted line's 95% band (or within 1% of the room left) where it is checked."),
+            new("one_file_per_volume", "Each file is judged against the volume's free space as if it were the only file growing on that volume."),
+        };
+        if (dataMultiplier != 1m)
+        {
+            assumptions.Add(new("data_multiplier", $"Used size is scaled by {dataMultiplier.ToString("0.##", CultureInfo.InvariantCulture)}x, and so is its growth."));
+        }
+
+        var grouped = leftOut
+            .GroupBy(l => (l.Kind, l.Reason))
+            .Select(g => new StorageFilesLeftOut(
+                g.Key.Kind, g.Key.Reason, g.Count(),
+                g.Select(l => l.File)
+                    .OrderBy(f => f.DatabaseName, StringComparer.Ordinal)
+                    .ThenBy(f => f.FileId)
+                    .Take(LeftOutNamesPerReason)
+                    .Select(f => new StorageFileRef(f.DatabaseName, f.FileId, f.FileName))
+                    .ToList()))
+            .ToList();
+
+        return new StorageHeadroomResult(asOfUtc, lookaheadDays, dataMultiplier, projected, grouped, assumptions);
+    }
+
+    private static StorageFileProjection ProjectFile(
+        StorageFileSeries file, List<StorageFileSample> samples, DateTime asOfUtc, int lookaheadDays, decimal multiplier,
+        List<StorageLimit> limits)
+    {
+        var latest = samples[^1];
+        var currentUsed = latest.UsedSizeMb!.Value;
+        var scaledUsed = currentUsed * multiplier;
+
+        var first = limits.OrderBy(l => l.LimitUsedMb).ThenBy(l => (int)l.Kind).First();
+        var headroom = first.LimitUsedMb - scaledUsed;
+        decimal? headroomMultiplier = currentUsed > 0m ? decimal.Round(first.LimitUsedMb / currentUsed, 2) : null;
+        var limitsAtMultiplier = limits.Select(l => l with { HeadroomMb = l.LimitUsedMb - scaledUsed }).ToList();
+        first = first with { HeadroomMb = headroom };
+
+        var shortLine = Fit(samples, asOfUtc, ShortLineDays, MinShortSpanDays);
+        var longLine = Fit(samples, asOfUtc, LongLineDays, MinLongSpanDays);
+        var m = (double)multiplier;
+        /* Days from as-of back to the latest reading (0 or below). The projection starts there, at the measured used
+           size, and runs along the 14-day line's slope. */
+        var latestDay = (latest.CollectionTimeUtc - asOfUtc).TotalDays;
+
+        double? projectedAt = shortLine is null
+            ? null
+            : m * ((double)currentUsed + shortLine.Slope * (lookaheadDays - latestDay));
+        double? fittedAt = shortLine is null ? null : m * shortLine.ValueAt(lookaheadDays);
+        double? band80 = shortLine is null ? null : m * shortLine.HalfWidth(lookaheadDays, Confidence80);
+        double? band95 = shortLine is null ? null : m * shortLine.HalfWidth(lookaheadDays, Confidence95);
+
+        var limitName = LimitName(first.Kind);
+        var (status, fullBy, summary) = Judge(headroom, shortLine, longLine, m, latestDay, asOfUtc, lookaheadDays, limitName);
+        /* The shared headroom is judged at today's data, so its state does not depend on the multiplier asked. */
+        (StorageProjectionStatus status, DateTime? fullBy, string summary) atToday = multiplier == 1m
+            ? (status, fullBy, summary)
+            : Judge(first.LimitUsedMb - currentUsed, shortLine, longLine, 1, latestDay, asOfUtc, lookaheadDays, limitName);
+
+        /* The shared PerfCast shape (#10523), so every resource states its limit and headroom the same way. The
+           projection at multiplier x is x times the 1x projection (projectedAt above), a straight line from the latest
+           reading, so it reaches the first limit by the lookahead's end at the limit over the 1x line's highest point
+           there: today's used size, or the 1x size at the lookahead on a growing file. */
+        PerfCastHeadroomState state;
+        double? reach = null;
+        DateTime? reachedAt = null;
+        var growthPerDay = shortLine is null ? 0 : Math.Max(shortLine.Slope, 0);
+        var highestAtToday = (double)currentUsed + growthPerDay * (lookaheadDays - latestDay);
+        double? exactReach = highestAtToday > 0 ? (double)first.LimitUsedMb / highestAtToday : null;
+        /* The shared sentence states the shared state and its date, so it starts from the 1x judgement, not the asked
+           multiplier's summary. */
+        var todaySentence = multiplier == 1m ? atToday.summary : $"At today's data: {atToday.summary}";
+        var sharedSentence = todaySentence;
+        if (atToday.status == StorageProjectionStatus.AtLimit)
+        {
+            /* Today's used size is already at the limit, so the reach is the limit over it, with no slope: the 14-day
+               line may be one the date rules reject. At least 0.01, so a 0 MB limit still serves a multiplier. */
+            state = PerfCastHeadroomState.ReachedAtToday;
+            reach = currentUsed > 0m ? Math.Clamp(RoundUp((double)(first.LimitUsedMb / currentUsed)), 0.01, 1.0) : 1.0;
+            reachedAt = latest.CollectionTimeUtc;
+        }
+        else if (atToday.status == StorageProjectionStatus.FullBy)
+        {
+            /* A FullBy line passed the agreement test, so its highest point inside the lookahead sets the reach. */
+            state = PerfCastHeadroomState.ReachedAtToday;
+            reach = exactReach is double e ? Math.Min(1.0, RoundUp(e)) : 1.0;
+            reachedAt = atToday.fullBy;
+        }
+        else if (atToday.status is StorageProjectionStatus.TooLittleHistory or StorageProjectionStatus.GrowthUneven)
+        {
+            state = PerfCastHeadroomState.NoDate;
+        }
+        else if (exactReach is not double growthReach || growthReach > (double)MaxDataMultiplier)
+        {
+            state = PerfCastHeadroomState.NotReached;
+            sharedSentence = string.Create(CultureInfo.InvariantCulture,
+                $"{todaySentence} The {limitName} is not reached within {lookaheadDays} days at up to {MaxDataMultiplier:0}x data.");
+        }
+        else
+        {
+            /* Over 1x, so never 1.0x, which means ReachedAtToday. A file that is not growing lands here too: the
+               multiplier scales today's used size, so it reaches the limit at the limit over that size. The date is the
+               applied multiplier's, given only when that multiplier is at least the reach served, the same rule the CPU
+               headroom follows. The state was judged at 1x, so the date is where the projection at the applied multiplier
+               reaches the limit, not a second agreement test at it, whose 1% floor shrinks with the room. */
+            state = PerfCastHeadroomState.ReachedWithGrowth;
+            var served = Math.Max(1.01, RoundUp(growthReach));
+            reach = served;
+            reachedAt = (double)multiplier >= served
+                ? ReachDate(first.LimitUsedMb, currentUsed, multiplier, shortLine?.Slope ?? 0, latestDay, asOfUtc,
+                    latest.CollectionTimeUtc, lookaheadDays)
+                : null;
+            var dateClause = reachedAt is not DateTime r
+                ? ""
+                : scaledUsed >= first.LimitUsedMb
+                    ? string.Create(CultureInfo.InvariantCulture, $" At {multiplier:0.##}x data used size is already at it.")
+                    : string.Create(CultureInfo.InvariantCulture, $" At {multiplier:0.##}x data it is full by {r:yyyy-MM-dd}.");
+            sharedSentence = string.Create(CultureInfo.InvariantCulture,
+                $"{todaySentence} The {limitName} is reached within {lookaheadDays} days at {served:0.0#}x data.{dateClause}");
+        }
+        var sharedLimit = new PerfCastLimit("storage", (double)first.LimitUsedMb, "MB used", LimitBasis(first.Kind, latest));
+        var sharedHeadroom = new PerfCastHeadroom(
+            state, "data", reach, (double)MaxDataMultiplier, reachedAt, sharedSentence);
+        var lowConfidence = status is StorageProjectionStatus.TooLittleHistory or StorageProjectionStatus.GrowthUneven;
+
+        return new StorageFileProjection(
+            file.DatabaseName, file.FileId, file.FileName, file.VolumeMountPoint,
+            currentUsed, scaledUsed,
+            shortLine?.Slope * m, longLine?.Slope * m,
+            projectedAt, fittedAt, band80, band95,
+            limitsAtMultiplier, first, headroom, headroomMultiplier, fullBy, status, summary,
+            sharedLimit, sharedHeadroom, lowConfidence);
+    }
+
+    /// <summary>A file's status at data multiplier <paramref name="m"/>, with <paramref name="headroom"/> the room left
+    /// at that multiplier: its date when it fills inside the lookahead, and its sentence.</summary>
+    private static (StorageProjectionStatus status, DateTime? fullBy, string summary) Judge(
+        decimal headroom, Line? shortLine, Line? longLine, double m, double latestDay, DateTime asOfUtc, int lookaheadDays,
+        string limitName)
+    {
+        if (headroom <= 0m)
+        {
+            return (StorageProjectionStatus.AtLimit, null, $"Used size has reached the {limitName}.");
+        }
+        if (shortLine is null)
+        {
+            return (StorageProjectionStatus.TooLittleHistory, null, $"Too little history for the {ShortLineDays}-day line.");
+        }
+        if (shortLine.Slope <= FlatSlopeMbPerDay)
+        {
+            return (StorageProjectionStatus.NotGrowing, null, $"Not growing over the last {ShortLineDays} days, {Mb(headroom)} left to the {limitName}.");
+        }
+        if (shortLine.Count < MinShortSamplesForDate)
+        {
+            return (StorageProjectionStatus.TooLittleHistory, null, $"Only {shortLine.Count} samples in the {ShortLineDays}-day line and a date needs {MinShortSamplesForDate}, so no date. {Mb(headroom)} left to the {limitName}.");
+        }
+        if (longLine is null)
+        {
+            return (StorageProjectionStatus.TooLittleHistory, null, $"Too little history for the {LongLineDays}-day line, so no date. {Mb(headroom)} left to the {limitName}.");
+        }
+
+        var daysToLimit = latestDay + (double)headroom / (m * shortLine.Slope);
+        var checkDay = Math.Min(Math.Max(daysToLimit, 0), lookaheadDays);
+        var gap = m * Math.Abs(shortLine.ValueAt(checkDay) - longLine.ValueAt(checkDay));
+        var tolerance = Math.Max(m * shortLine.HalfWidth(checkDay, Confidence95), AgreementFloorShareOfRoom * (double)headroom);
+        if (gap > tolerance)
+        {
+            return (StorageProjectionStatus.GrowthUneven, null, $"Growth uneven, no date: the {ShortLineDays}-day and {LongLineDays}-day lines differ by {Mb((decimal)gap)}. {Mb(headroom)} left to the {limitName}.");
+        }
+        if (daysToLimit <= lookaheadDays)
+        {
+            var fullBy = asOfUtc.AddDays(Math.Max(daysToLimit, 0));
+            return (StorageProjectionStatus.FullBy, fullBy, $"Full by {fullBy.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)} at the {limitName}, {Mb(headroom)} left.");
+        }
+        return (StorageProjectionStatus.NotFullWithinLookahead, null, $"No limit reached within {lookaheadDays} days, {Mb(headroom)} left to the {limitName}.");
+    }
+
+    /// <summary>When the projection at <paramref name="multiplier"/>, a straight line from the latest reading along the
+    /// 14-day slope, reaches <paramref name="limitMb"/>: the latest reading's time when that reading times the multiplier
+    /// is already at the limit, else the day the line gets there, clipped to the lookahead, and null when the line does not
+    /// rise.</summary>
+    private static DateTime? ReachDate(
+        decimal limitMb, decimal currentUsed, decimal multiplier, double slope, double latestDay, DateTime asOfUtc,
+        DateTime latestUtc, int lookaheadDays)
+    {
+        var room = limitMb - currentUsed * multiplier;
+        if (room <= 0m)
+        {
+            return latestUtc;
+        }
+        if (slope <= 0)
+        {
+            return null;
+        }
+        var daysToLimit = latestDay + (double)room / ((double)multiplier * slope);
+        return asOfUtc.AddDays(Math.Min(Math.Max(daysToLimit, 0), lookaheadDays));
+    }
+
+    /// <summary>Up to the hundredth, so the multiplier served reaches the limit. The 1e-9 keeps an exact hundredth.</summary>
+    private static double RoundUp(double value) => Math.Ceiling(value * 100 - 1e-9) / 100;
+
+    private static string LimitBasis(StorageLimitKind kind, StorageFileSample latest)
+    {
+        var allocated = latest.TotalSizeMb ?? latest.UsedSizeMb!.Value;
+        return kind switch
+        {
+            StorageLimitKind.AllocatedSize => $"The file cannot grow, so its allocated {Mb(allocated)}.",
+            StorageLimitKind.MaxSize => $"The file's max size, {Mb(latest.MaxSizeMb ?? 0m)}.",
+            StorageLimitKind.EngineCap => "The engine's 16 TB cap on one data file.",
+            _ => $"The file's allocated {Mb(allocated)} plus the volume's {Mb(latest.VolumeFreeMb ?? 0m)} free.",
+        };
+    }
+
+    /// <summary>Only ROWS files are projected: the log, FILESTREAM and full-text files are not data growth.</summary>
+    public static bool IsProjected(string fileTypeDesc) =>
+        string.Equals(fileTypeDesc, "ROWS", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>A file's limits. The 16 TB data file cap is boxed SQL Server's, so an Azure SQL Database or managed instance file
+    /// (<paramref name="boxedSqlServer"/> false) never gets it, and keeps its allocated size, max size and volume limits.</summary>
+    private static List<StorageLimit> Limits(StorageFileSample latest, bool boxedSqlServer)
+    {
+        var limits = new List<StorageLimit>();
+        var allocated = latest.TotalSizeMb ?? latest.UsedSizeMb!.Value;
+        if (CannotGrow(latest))
+        {
+            limits.Add(new StorageLimit(StorageLimitKind.AllocatedSize, allocated, 0m));
+        }
+        if (latest.MaxSizeMb is > 0m)
+        {
+            limits.Add(new StorageLimit(StorageLimitKind.MaxSize, latest.MaxSizeMb.Value, 0m));
+        }
+        if (boxedSqlServer)
+        {
+            limits.Add(new StorageLimit(StorageLimitKind.EngineCap, EngineDataFileCapMb, 0m));
+        }
+        if (latest.VolumeFreeMb.HasValue)
+        {
+            limits.Add(new StorageLimit(StorageLimitKind.VolumeFree, allocated + latest.VolumeFreeMb.Value, 0m));
+        }
+        return limits;
+    }
+
+    /// <summary>A file cannot grow past its allocated size when sys.master_files (or sys.database_files) says
+    /// max_size 0 (no growth allowed) or growth 0 (autogrow off), whether the step is fixed or a percent.</summary>
+    private static bool CannotGrow(StorageFileSample s) =>
+        s.MaxSizeMb == 0m || s.AutoGrowthMb == 0m || s.GrowthPct == 0;
+
+    private static string LimitName(StorageLimitKind kind) => kind switch
+    {
+        StorageLimitKind.AllocatedSize => "allocated size of a file that cannot grow",
+        StorageLimitKind.MaxSize => "file's max size",
+        StorageLimitKind.EngineCap => "engine's 16 TB file cap",
+        _ => "volume's free space",
+    };
+
+    /// <summary>MB to the whole MB. A value above 0 and under 0.5 MB is "under 1 MB", so room that is left never
+    /// reads as 0 MB.</summary>
+    private static string Mb(decimal mb) => mb > 0m && mb < 0.5m
+        ? "under 1 MB"
+        : $"{decimal.Round(mb, 0).ToString("N0", CultureInfo.InvariantCulture)} MB";
+
+    /// <summary>A least-squares line of used MB on days from the as-of instant (negative into the past), over the
+    /// samples inside the window. Null when the window holds too few samples or too short a span.</summary>
+    private static Line? Fit(List<StorageFileSample> samples, DateTime asOfUtc, int windowDays, double minSpanDays)
+    {
+        var start = asOfUtc.AddDays(-windowDays);
+        var points = samples
+            .Where(s => s.CollectionTimeUtc > start)
+            .Select(s => ((s.CollectionTimeUtc - asOfUtc).TotalDays, (double)s.UsedSizeMb!.Value))
+            .ToList();
+        if (points.Count < MinSamplesPerLine)
+        {
+            return null;
+        }
+        var span = points[^1].Item1 - points[0].Item1;
+        if (span < minSpanDays)
+        {
+            return null;
+        }
+
+        var meanX = points.Average(p => p.Item1);
+        var meanY = points.Average(p => p.Item2);
+        var sxx = points.Sum(p => (p.Item1 - meanX) * (p.Item1 - meanX));
+        var sxy = points.Sum(p => (p.Item1 - meanX) * (p.Item2 - meanY));
+        var slope = sxy / sxx;
+        var intercept = meanY - slope * meanX;
+        var sse = points.Sum(p =>
+        {
+            var r = p.Item2 - (intercept + slope * p.Item1);
+            return r * r;
+        });
+        var residualSe = points.Count > 2 ? Math.Sqrt(sse / (points.Count - 2)) : 0;
+        return new Line(slope, intercept, residualSe, points.Count, meanX, sxx);
+    }
+
+    private sealed record Line(double Slope, double Intercept, double ResidualSe, int Count, double MeanX, double Sxx)
+    {
+        public double ValueAt(double day) => Intercept + Slope * day;
+
+        /// <summary>Half the prediction band's width at <paramref name="day"/>, at <paramref name="confidence"/>, with
+        /// the t quantile at the residuals' n - 2 degrees of freedom. A line through exactly its points has no residual
+        /// spread and a band of 0.</summary>
+        public double HalfWidth(double day, double confidence) =>
+            ResidualSe == 0
+                ? 0
+                : StudentT.TwoSidedQuantile(confidence, Count - 2) * ResidualSe
+                    * Math.Sqrt(1 + 1.0 / Count + (day - MeanX) * (day - MeanX) / Sxx);
+    }
+}

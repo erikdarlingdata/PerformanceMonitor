@@ -2762,7 +2762,7 @@ FROM config_alert_settings WHERE id = 1", connection) { CommandTimeout = Service
             SelfStoreGrowthObjectFloorGb = reader.GetInt32(106),
             /* #8890: the Severe Error switch at 107. */
             SevereErrorEnabled = reader.GetBoolean(107),
-            /* #10153 (V336): the Wait Pile-up switch, its two bars and its window at 108-111. */
+            /* #10153 (V341): the Wait Pile-up switch, its two bars and its window at 108-111. */
             WaitPileupEnabled = reader.GetBoolean(108),
             WaitPileupWarningRequests = reader.GetInt32(109),
             WaitPileupCriticalRequests = reader.GetInt32(110),

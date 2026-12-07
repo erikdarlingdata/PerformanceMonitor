@@ -160,7 +160,7 @@ public sealed class DarlingAlertSettings : IAlertEngineSettings, IAlertSettings
     /* #8890: off by default, switched on in the store (V328 column) or in darling.json, which seeds a fresh store. */
     public bool SevereErrorEnabled => _config.Alerts.SevereErrorEnabled;
 
-    /* #10153: off by default, switched on in the store (V336 columns) or in darling.json, which seeds a fresh store. The bars are read as the
+    /* #10153: off by default, switched on in the store (V341 columns) or in darling.json, which seeds a fresh store. The bars are read as the
        engine uses them (Warning at least 1, Critical never below Warning) and the window clamped to its bounds. */
     public bool WaitPileupEnabled => _config.Alerts.WaitPileupEnabled;
     public int WaitPileupWarningRequests =>
