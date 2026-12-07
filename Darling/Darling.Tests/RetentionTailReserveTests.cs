@@ -139,4 +139,45 @@ public sealed class RetentionTailReserveTests
             TimeSpan.FromSeconds(10));
         Assert.Equal(TimeSpan.FromSeconds(expectedSeconds), capped);
     }
+
+    /// <summary>
+    /// #10645: one cut step is followed, in sequence, by the corrected daily copy lock's release, the step's own cleanup (the seam
+    /// repair's re-read or the refill's after-cut writes, whichever step it was) and the pass connection reopen, each taking its whole
+    /// bound. The bounds are read from the code that applies them, not from the allowance, so a bound the allowance leaves out shows
+    /// here. After all three the tail still has its whole reserve.
+    /// </summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(45)]
+    [InlineData(120)]
+    [InlineData(150)]
+    [InlineData(175)]
+    [InlineData(200)]
+    public void ACappedStepPlusItsLockReleaseItsCleanupAndItsReopen_LeavesTheTailItsWholeReserve(int copySeconds)
+    {
+        var rereadOrAfterCut = TimeSpan.FromTicks(Math.Max(
+            DarlingWorker.RetentionSeamRereadBudget.Ticks, TimescaleSupport.RebuiltRollupRefillAfterCutTimeout.Ticks));
+        var afterCut = RollupBackfill.CopyLockReleaseTimeout + rereadOrAfterCut + DarlingWorker.RetentionReopenTimeout;
+        var elapsed = TimeSpan.FromSeconds(copySeconds);
+
+        var seam = Cap(DarlingWorker.RetentionSeamRepairBudget, elapsed);
+        if (seam > TimeSpan.Zero)
+        {
+            elapsed += seam + afterCut;
+        }
+
+        Assert.True(
+            DarlingWorker.RetentionPassBudget - elapsed >= DarlingWorker.RetentionTailReserve,
+            $"after the seam repair and its cleanup {DarlingWorker.RetentionPassBudget - elapsed} is left for the tail, under {DarlingWorker.RetentionTailReserve}");
+
+        var refill = Cap(DarlingWorker.RetentionRefillBudget, elapsed);
+        if (refill > TimeSpan.Zero)
+        {
+            elapsed += refill + afterCut;
+        }
+
+        Assert.True(
+            DarlingWorker.RetentionPassBudget - elapsed >= DarlingWorker.RetentionTailReserve,
+            $"after the refill and its cleanup {DarlingWorker.RetentionPassBudget - elapsed} is left for the tail, under {DarlingWorker.RetentionTailReserve}");
+    }
 }

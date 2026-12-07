@@ -668,7 +668,9 @@ VALUES ({_nextId++}, {Ts(collected)}, {_serverId}, '{ServerName}', '{database}',
            2 us each, 55 ms a database. The first hold reads one database in 255 ms, 5 ms past the constant, which as the statement's rate
            would price the 79 left at under 1 s and read them in one hold of about 4.5 s. Priced at no less than a quarter of the whole
            hold's rate they are estimated past the 4 s cap on the tail, so the read splits, and no hold it takes is past that cap. #9994:
-           a later hold takes the more of what that rate and the row price scaled to the store's 2.2 million rows allow, 30 databases. */
+           a later hold takes the more of what that rate and the row price scaled to the store's 2.2 million rows allow, 30 databases,
+           and #10689: the second hold, sized from the first hold's rate alone, no more than that rate fits inside the one-sample limit,
+           26 databases. */
         Seed(Regresses.InBoth, queries: 80, databases: 80);
         var hostFixedCost = TimeSpan.FromMilliseconds(200);
         var longest = TimeSpan.Zero;

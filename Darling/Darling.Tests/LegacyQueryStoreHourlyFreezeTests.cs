@@ -694,6 +694,14 @@ public sealed class LegacyQueryStoreHourlyFreezeTests
     /// </summary>
     internal static readonly TimeSpan BudgetBelowTheLockTimeout = TimeSpan.FromSeconds(20);
 
+    /// <summary>#10711: the lock timeout for a pass that waits on a held chunk, so the cut a test checks comes after 1 s instead of the copy's
+    /// 30 s. The chunk stays held for the whole pass, so a shorter timeout cuts it the same way, and no other statement of the pass waits on a lock.</summary>
+    internal const string HeldChunkLockTimeout = "1s";
+
+    /// <summary>#10711: <see cref="BudgetBelowTheLockTimeout"/> for the tests that run three passes on it: 5 s still leaves a loaded host far
+    /// more than the work before the first ANALYZE takes, and stays under the copy's 30 s lock timeout.</summary>
+    internal static readonly TimeSpan ShortBudgetBelowTheLockTimeout = TimeSpan.FromSeconds(5);
+
     internal static async Task SetFailuresAsync(NpgsqlConnection connection, int count, CancellationToken ct)
     {
         await using (var failures = new NpgsqlCommand(TimescaleSupport.UpsertQueryStoreDailyCopyStateSql, connection))

@@ -70,7 +70,7 @@ public sealed class ScratchPostgresTemplateLiveTests
     {
         var baseConnectionString = BaseConnectionString();
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, scheduler: true);
         Assert.SkipUnless(scratch.TimescaleEnabled, "TimescaleDB is not available on this PostgreSQL.");
 
         var admin = AdminOf(scratch);

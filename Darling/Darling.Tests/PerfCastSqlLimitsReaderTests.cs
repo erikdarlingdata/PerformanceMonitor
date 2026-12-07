@@ -374,6 +374,78 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
     });
 
     [Fact]
+    public Task ADroppedDatabasesNewerCollectionDoesNotHideTheDatabasesThatRemain() => WithStoreAsync(async (ds, ct) =>
+    {
+        /* #10651: Gone was collected an hour before as_of and then dropped (the snapshot 5 minutes before as_of lists Kept only). Kept
+           was last collected 5 days before as_of, more than 3 days before Gone. The recent-sample rule anchors on the databases that
+           remain, so Kept stays, and Gone's rows are left out as a dropped database's. */
+        var facts = await ReadDropShapeAsync(ds, "perfcast-limits-dropped-hides",
+            [("Kept", TimeSpan.FromDays(5)), ("Gone", TimeSpan.FromHours(1))], TimeSpan.FromMinutes(5), ["Kept"], ct);
+
+        Assert.Equal(new[] { "Kept_data" }, facts.Files.Select(f => f.FileName).ToArray());
+        Assert.Equal((DateTime?)AsOf.AddDays(-5), facts.FilesCollectedAtUtc);
+        Assert.Equal((int?)1, facts.DatabaseCount);
+        Assert.True(facts.FilesLeftOutAsDropped);
+        var result = SqlLimitsEngine.Evaluate(facts.ToRequest(1, queriesCheckPassed: true, coresNeeded: null)!);
+        Assert.Contains(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize && f.Subject == "Kept");
+        Assert.DoesNotContain(result.Assumptions, a => a.Key == "files_not_collected");
+
+        /* The rule still leaves out a listed database more than 3 days older than the newest of those that remain. */
+        var stale = await ReadDropShapeAsync(ds, "perfcast-limits-dropped-stale",
+            [("Kept", TimeSpan.FromMinutes(10)), ("Old", TimeSpan.FromDays(5)), ("Gone", TimeSpan.FromHours(1))], TimeSpan.FromMinutes(5), ["Kept", "Old"], ct);
+        Assert.Equal(new[] { "Kept_data" }, stale.Files.Select(f => f.FileName).ToArray());
+        Assert.Equal((DateTime?)AsOf.AddMinutes(-10), stale.FilesCollectedAtUtc);
+
+        /* With no database left out, the flag is false. */
+        var none = await ReadDropShapeAsync(ds, "perfcast-limits-dropped-none",
+            [("Kept", TimeSpan.FromMinutes(10))], TimeSpan.FromMinutes(5), ["Kept"], ct);
+        Assert.False(none.FilesLeftOutAsDropped);
+    });
+
+    [Fact]
+    public Task EveryFileRowADroppedDatabasesLeavesNoFilesAndSaysSo() => WithStoreAsync(async (ds, ct) =>
+    {
+        /* #10651: the only file rows are Gone's, and the snapshot no longer lists it. No file is kept, and the facts say rows were left
+           out as a dropped database's, which the limits section's database_not_in_files reads (HeadroomLimitsSectionTests). */
+        var facts = await ReadDropShapeAsync(ds, "perfcast-limits-dropped-all",
+            [("Gone", TimeSpan.FromHours(1))], TimeSpan.FromMinutes(5), ["Kept"], ct);
+
+        Assert.Empty(facts.Files);
+        Assert.Null(facts.FilesCollectedAtUtc);
+        Assert.True(facts.FilesLeftOutAsDropped);
+        Assert.Equal((int?)1, facts.DatabaseCount);
+    });
+
+    [Fact]
+    public Task AnAzureObjectiveIsComparedWithItsOwnDatabasesFiles_NotAnotherDatabasesNewerOnes() => WithStoreAsync(async (ds, ct) =>
+    {
+        /* #10651: the objective row (BC_DC_16, 3 TB, read in AppDb) is 2 hours before as_of. AppDb's files, 3.5 TB, were collected 3
+           hours before as_of, so they were sized under that objective or an older one. OtherDb's files are 1 hour before as_of, newer
+           than the objective, which says nothing about AppDb. The crossing is reported. */
+        const string name = "sqllimits-azure-own-db";
+        await using (var c = await ds.OpenConnectionAsync(ct))
+        {
+            await DarlingMcpTestData.RegisterServerAsync(c, IdOf(name), name, ct);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, service_objective, engine_edition, cpu_count, vcore_count, database_name) VALUES ($1, $2, $3, $4, 'Azure SQL Database (Business Critical)', 'BC_DC_16', 5, 16, 16, 'AppDb')",
+                CollectionIdGenerator.Next(), At(TimeSpan.FromHours(2)), IdOf(name), name);
+            await DarlingMcpTestData.ExecAsync(c, ct, FileInsert,
+                CollectionIdGenerator.Next(), At(TimeSpan.FromHours(3)), IdOf(name), name, "AppDb", 1, "ROWS", "AppDb_data", 3.5 * 1024d * 1024d, -1d);
+            await DarlingMcpTestData.ExecAsync(c, ct, FileInsert,
+                CollectionIdGenerator.Next(), At(TimeSpan.FromHours(1)), IdOf(name), name, "OtherDb", 1, "ROWS", "OtherDb_data", 1024d, -1d);
+        }
+
+        var facts = await DarlingSqlLimitsReader.ReadAsync(ds, IdOf(name), name, AsOf, HoursBack, cancellationToken: ct);
+        Assert.Equal((DateTime?)AsOf.AddHours(-1), facts.FilesCollectedAtUtc);
+        Assert.False(facts.Edition?.ObjectiveOlderThanFiles);
+        var result = SqlLimitsEngine.Evaluate(facts.ToRequest(1, true, null)!);
+        var size = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize);
+        Assert.Equal("AppDb", size.Subject);
+        Assert.True(size.Crossed);
+        Assert.DoesNotContain(result.Assumptions, a => a.Key == "database_size_objective_unverified");
+    });
+
+    [Fact]
     public Task ASqlServerIsReadFromTheNewestRowsAtOrBeforeAsOf_AndFeedsTheEngine() => WithStoreAsync(async (ds, ct) =>
     {
         var facts = await DarlingSqlLimitsReader.ReadAsync(ds, IdOf(SqlServerName), SqlServerName, AsOf, HoursBack, cancellationToken: ct);
@@ -560,7 +632,7 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
         Assert.Equal(new SqlServerEditionInfo(PerfCastPlatform.AzureSqlDatabase, null, "General Purpose", 5, "GP_S_Gen5_2"), azure.Edition);
         Assert.Equal((int?)2, azure.CpuCount);
         var azureRow = SqlLimitsEngine.Evaluate(azure.ToRequest(1, true, 2)!).EditionRow;
-        Assert.Equal("GP_S_", azureRow?.ServiceObjectivePrefix);
+        Assert.Equal("GP_S_Gen5_2", azureRow?.ServiceObjectivePrefix);
         Assert.Equal((int?)80, azureRow?.MaxCores);
 
         var dtu = await DarlingSqlLimitsReader.ReadAsync(ds, IdOf(DtuServerName), DtuServerName, AsOf, HoursBack, cancellationToken: ct);
@@ -623,11 +695,14 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
         /* Each Azure SQL Database tier text and service objective finds its hardware row. */
         foreach (var (tier, objective, prefix) in new[]
         {
-            ("General Purpose", "GP_Gen5_8", "GP_Gen5_"),
-            ("General Purpose", "GP_S_Gen5_2", "GP_S_"),
+            ("General Purpose", "GP_Gen5_8", "GP_Gen5_8"),
+            ("General Purpose", "GP_Gen5_32", "GP_Gen5_"),
+            ("General Purpose", "GP_S_Gen5_2", "GP_S_Gen5_2"),
+            ("General Purpose", "GP_S_Gen5_40", "GP_S_"),
             ("General Purpose", "GP_DC_4", "GP_DC_4"),
             ("General Purpose", "GP_DC_8", "GP_DC_"),
-            ("Business Critical", "BC_Gen5_16", "BC_Gen5_"),
+            ("Business Critical", "BC_Gen5_16", "BC_Gen5_16"),
+            ("Business Critical", "BC_Gen5_80", "BC_Gen5_"),
             ("Business Critical", "BC_DC_8", "BC_DC_8"),
             ("Business Critical", "BC_DC_32", "BC_DC_"),
             ("Hyperscale", "HS_Gen5_8", "HS_Gen5_"),
