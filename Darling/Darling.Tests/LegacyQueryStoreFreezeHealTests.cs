@@ -583,11 +583,11 @@ public sealed class LegacyQueryStoreFreezeHealTests
         });
 
     /// <summary>Adds a second key (another query hash) to the corrected daily's <paramref name="day"/>, copied from its first row.</summary>
-    private static async Task AddCorrectedKeyAsync(NpgsqlConnection connection, DateTime day, CancellationToken ct)
+    private static async Task AddCorrectedKeyAsync(NpgsqlConnection connection, DateTime day, CancellationToken ct, string seed = "extra")
     {
         await using var add = new NpgsqlCommand(
             $"INSERT INTO {await MaterializationAsync(connection, CorrectedDaily, ct)} (server_id, server_name, database_name, module_name, query_hash, bucket, "
-            + "execution_count_sum, duration_us_weighted_sum, cpu_us_weighted_sum, max_duration_us_max, max_cpu_time_us_max, sample_count) SELECT m.server_id, m.server_name, m.database_name, m.module_name, md5('extra'), m.bucket, "
+            + $"execution_count_sum, duration_us_weighted_sum, cpu_us_weighted_sum, max_duration_us_max, max_cpu_time_us_max, sample_count) SELECT m.server_id, m.server_name, m.database_name, m.module_name, md5('{seed}'), m.bucket, "
             + "m.execution_count_sum, m.duration_us_weighted_sum, m.cpu_us_weighted_sum, m.max_duration_us_max, m.max_cpu_time_us_max, m.sample_count "
             + $"FROM {await MaterializationAsync(connection, CorrectedDaily, ct)} AS m WHERE m.bucket = $1 LIMIT 1", connection);
         add.Parameters.AddWithValue(day);
@@ -1010,7 +1010,7 @@ public sealed class LegacyQueryStoreFreezeHealTests
         });
 
     /// <summary>Adds a second key (another query hash) to the legacy daily's <paramref name="day"/>, copied from its first row.</summary>
-    private static async Task AddLegacyKeyAsync(NpgsqlConnection connection, DateTime day, CancellationToken ct)
+    private static async Task AddLegacyKeyAsync(NpgsqlConnection connection, DateTime day, CancellationToken ct, string seed = "extra")
     {
         var mat = await MaterializationAsync(connection, LegacyDaily, ct);
         await using var add = new NpgsqlCommand(
@@ -1019,7 +1019,7 @@ public sealed class LegacyQueryStoreFreezeHealTests
         add.Transaction = tx;
         add.Parameters.AddWithValue(day);
         await add.ExecuteNonQueryAsync(ct);
-        await using (var change = new NpgsqlCommand("UPDATE legacy_extra SET query_hash = md5('extra')", connection, tx))
+        await using (var change = new NpgsqlCommand($"UPDATE legacy_extra SET query_hash = md5('{seed}')", connection, tx))
         {
             await change.ExecuteNonQueryAsync(ct);
         }
@@ -1189,7 +1189,109 @@ public sealed class LegacyQueryStoreFreezeHealTests
             Assert.Null((await MarkerAsync(connection, ct))!.BoundaryRewrite);
         });
 
+    /// <summary>
+    /// A frozen, done store whose first copy ran on this build (so the marker names its boundary day): days 15 and 16 each hold one row
+    /// whose 06:30 interval is seen twice (the legacy daily counts its executions twice, the corrected daily once), and the source and the
+    /// raw table lost their rows below day 15 05:00, so day 15 is the boundary day and no day is missing (no cut runs).
+    /// </summary>
+    private static async Task FreezeWithBoundaryDay15Async(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await SeedDeeperLegacyAsync(connection, ct);
+        var day15 = D0.AddDays(15);
+        var day16 = D0.AddDays(16);
+        await InsertRowAsync(connection, day15.AddHours(6).AddMinutes(45), 30_015, ct, intervalN: 1015, firstExecution: day15.AddHours(6).AddMinutes(30));
+        await InsertRowAsync(connection, day16.AddHours(6).AddMinutes(45), 30_016, ct, intervalN: 1016, firstExecution: day16.AddHours(6).AddMinutes(30));
+        await RefreshLegacyAsync(connection, D0.AddDays(14), D0.AddDays(18), ct);
+        await RefreshCorrectedAsync(connection, D0.AddDays(14), D0.AddDays(18), ct);
+        Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
+        Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
+        await DropSourceBelowAsync(connection, day15.AddHours(5), ct);
+        Assert.NotNull((await MarkerAsync(connection, ct))!.BoundaryRewritten);
+    }
+
+    /// <summary>Deletes the corrected daily's row of <paramref name="day"/> whose query hash is md5(<paramref name="seed"/>) and returns how many it deleted.</summary>
+    private static async Task<int> TakeCorrectedKeyAsync(NpgsqlConnection connection, DateTime day, string seed, CancellationToken ct)
+    {
+        await using var take = new NpgsqlCommand(
+            $"DELETE FROM {await MaterializationAsync(connection, CorrectedDaily, ct)} WHERE bucket = $1 AND query_hash = md5('{seed}')", connection);
+        take.Parameters.AddWithValue(day);
+        return await take.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>
+    /// #10581: the short-day rewrite deletes the boundary day and puts the legacy daily's rows back, so a key the corrected daily holds
+    /// and the legacy daily lacks (a legacy refresh that missed a key the source captured) was deleted with nothing to put back. The
+    /// legacy daily's day 15 holds keys A, B and D, the corrected daily's holds A and the corrected-only key C: it is short (2 rows
+    /// against 3), so the pass rewrites it. The rewrite keeps C and makes A, B and D equal the legacy daily's.
+    /// </summary>
+    [Fact]
+    public Task AShortBoundaryDay_KeepsAKeyTheLegacyDailyLacks_WhenItIsRewritten()
+        => RunLiveAsync("short day keeps a corrected-only key", async (connection, ct) =>
+        {
+            await FreezeWithBoundaryDay15Async(connection, ct);
+            var day15 = D0.AddDays(15);
+            await AddLegacyKeyAsync(connection, day15, ct, "legacyB");
+            await AddLegacyKeyAsync(connection, day15, ct, "legacyD");
+            await AddCorrectedKeyAsync(connection, day15, ct, "onlyC");
+            Assert.Equal(2L, (await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct)).Rows);
+            Assert.Equal(3L, (await DailyHashAsync(connection, LegacyDaily, day15, day15.AddDays(1), ct)).Rows);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct));
+
+            Assert.Equal(1, await TakeCorrectedKeyAsync(connection, day15, "onlyC", ct));
+            Assert.Equal(
+                await DailyHashAsync(connection, LegacyDaily, day15, day15.AddDays(1), ct),
+                await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct));
+        });
+
+    /// <summary>
+    /// #10580: a short boundary day (no cut ran, nothing owed) whose batch outruns the copy's budget is deferred to the long-batch step.
+    /// Retention then moves the heal's edge past it (the source and raw table lose their rows below day 16 05:00) and no cut runs. The
+    /// day holds a row, so the long step reads it as present and cleared it with no copy, and it stayed short for good. The deferral
+    /// now owes the day its rewrite, so the long step still writes it, from the legacy daily's keys A, B and D, and keeps the
+    /// corrected-only key C. Day 16, the new boundary day, is left as it is.
+    /// </summary>
+    [Fact]
+    public Task AShortBoundaryDayDeferredToTheLongStep_IsStillRewritten_WhenTheEdgeMovesPastIt()
+        => RunLiveAsync("deferred short day rewritten after the edge moves", async (connection, ct) =>
+        {
+            await FreezeWithBoundaryDay15Async(connection, ct);
+            var day15 = D0.AddDays(15);
+            var day16 = D0.AddDays(16);
+            await AddLegacyKeyAsync(connection, day15, ct, "legacyB");
+            await AddLegacyKeyAsync(connection, day15, ct, "legacyD");
+            await AddCorrectedKeyAsync(connection, day15, ct, "onlyC");
+            var corrected16 = await DailyHashAsync(connection, CorrectedDaily, day16, day16.AddDays(1), ct);
+            Assert.Equal(2L, (await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct)).Rows);
+            Assert.Equal(3L, (await DailyHashAsync(connection, LegacyDaily, day15, day15.AddDays(1), ct)).Rows);
+
+            using (var copyBudget = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                await TimescaleSupport.RunQueryStoreDailyCopyStepAsync(
+                    connection, null, Reached.AddDays(1), copyBudget, TimeSpan.FromHours(1), ct, beforeCommit: _ => copyBudget.Cancel());
+            }
+
+            var deferred = (await MarkerAsync(connection, ct))!;
+            Assert.Equal(day15, deferred.LongDay);
+            Assert.Equal(day15, deferred.BoundaryRewrite);
+            Assert.Equal(2L, (await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct)).Rows);
+
+            await DropSourceBelowAsync(connection, day16.AddHours(5), ct);
+            await TimescaleSupport.RunQueryStoreDailyCopyLongBatchAsync(
+                connection, null, Reached.AddDays(2), TimescaleSupport.QueryStoreDailyCopyLongBatchBudget, ct);
+
+            var after = (await MarkerAsync(connection, ct))!;
+            Assert.Null(after.LongDay);
+            Assert.Null(after.BoundaryRewrite);
+            Assert.Equal(1, await TakeCorrectedKeyAsync(connection, day15, "onlyC", ct));
+            Assert.Equal(
+                await DailyHashAsync(connection, LegacyDaily, day15, day15.AddDays(1), ct),
+                await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct));
+            Assert.Equal(corrected16, await DailyHashAsync(connection, CorrectedDaily, day16, day16.AddDays(1), ct));
+        });
+
     /// <summary>Deletes the day <paramref name="day"/> from the legacy daily's materialization, a day the legacy daily never got.</summary>
+
     private static async Task DropLegacyDayAsync(NpgsqlConnection connection, DateTime day, CancellationToken ct)
     {
         await using var drop = new NpgsqlCommand($"DELETE FROM {await MaterializationAsync(connection, LegacyDaily, ct)} WHERE bucket = $1", connection);
