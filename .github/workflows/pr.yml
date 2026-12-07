@@ -388,6 +388,33 @@ jobs:
           cache-dependency-path: '**/packages.lock.json'
           reuse-image-sdk: true
 
+      # #10710: the obj folders of the last dev push build, so a pull request recompiles only the projects its change reaches.
+      # A fresh checkout gives every file a new time, and MSBuild compiles a project whose inputs are newer than its outputs, so
+      # the stamp step below sets each tracked file the cached build also had, with the same blob, to an old time. A project
+      # whose inputs are all old skips its compile, and one whose reference assembly did not change leaves its dependents alone.
+      # The key holds the runner, the pinned SDK, the lock files and the build props, and ends in the commit so every dev push
+      # saves its own. restore-keys drops the commit, so a pull request takes the newest save of the same inputs, and a pull
+      # request with other inputs misses and builds everything, as before. This step runs before `dotnet restore`: a restore that
+      # finds the cached project.assets.json current changes nothing, and one that finds a project file edited rewrites it
+      # newer than the outputs, which forces the rebuild that edit needs. Only a dev push saves (below), never a pull request.
+      - name: Restore the cached Darling build outputs
+        id: build-cache
+        if: steps.go.outputs.go == 'true' && github.event_name == 'pull_request'
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            Darling/*/obj
+            PerformanceMonitor.*/obj
+          key: darling-build-v2-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Build.props', 'Directory.Packages.props', 'nuget.config', '**/packages.lock.json', '.gitattributes', '.github/workflows/pr.yml') }}-${{ github.sha }}
+          restore-keys: |
+            darling-build-v2-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Build.props', 'Directory.Packages.props', 'nuget.config', '**/packages.lock.json', '.gitattributes', '.github/workflows/pr.yml') }}-
+
+      - name: Set the files unchanged since the cached build to an old time
+        id: build-stamp
+        if: steps.build-cache.outputs.cache-matched-key != ''
+        shell: bash
+        run: python -I .github/scripts/ci-build-cache.py stamp Darling/Darling.Tests/obj/ci-build-cache.manifest --github-output "${GITHUB_OUTPUT}"
+
       # Locked mode and `set -euo pipefail`: a multi-line run block under the default shell reports only its last
       # command's exit code, so the first restore could fail unseen (LockedModeRestoreCoverageTests enforces both).
       # This is the step a pull request fails when a lock file inside the solution is behind, so its ERR trap carries
@@ -410,13 +437,48 @@ jobs:
       # runs the source generators). Warnings stay errors here. The analyzer job below builds the same project with the
       # analyzers on, beside the legs, and the verdict job fails `CI result` when it fails.
       # #10599: -graph (MSBuild static graph) measured about 24 s faster for this build on these runners (trial runs 47653147809 and 47656325321).
+      # #10710: Directory.Build.props stamps the commit a build was made from into every assembly (#9591), so a build of a new
+      # commit would write a new AssemblyInfo into every project and compile all of them. A build over cached outputs names the
+      # commit of the cached build instead: its generated files stay byte-identical, and only the projects the change reaches
+      # compile. The assemblies of a cached pull request build therefore carry the cached dev commit as SourceCommit. Only the
+      # test legs read them.
       - name: Build Darling.Tests
         if: steps.go.outputs.go == 'true'
         shell: bash
+        env:
+          CACHED_COMMIT: ${{ steps.build-stamp.outputs.base_commit }}
+          SAVES_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
         run: |
           set -euo pipefail
 
-          dotnet build Darling/Darling.Tests/Darling.Tests.csproj -c Release --no-restore -graph -p:RunAnalyzers=false
+          # The cache holds builds made without SourceLink: obj/<project>.sourcelink.json names the commit, so a new commit
+          # rewrites it, it is newer than the project's pdb, and the project compiles (measured on the trial runs of #10710).
+          # A build that saves the cache and a build over the cache pass the same two properties, so the saved outputs and the
+          # build over them agree. A build that missed the cache and saves nothing keeps SourceLink as before.
+          args=()
+          if [ -n "${CACHED_COMMIT}" ]; then
+            args+=("-p:EnableSourceLink=false" "-p:SourceRevisionId=${CACHED_COMMIT}")
+          elif [ "${SAVES_CACHE}" = "true" ]; then
+            args+=("-p:EnableSourceLink=false" "-p:SourceRevisionId=${GITHUB_SHA}")
+          fi
+          dotnet build Darling/Darling.Tests/Darling.Tests.csproj -c Release --no-restore -graph -p:RunAnalyzers=false "${args[@]}"
+
+      # Dev pushes save the obj folders and a manifest of the commit they were built from. A dev build restores nothing, so its
+      # outputs are a full build of that commit and a cached pull request build is one hop from a clean one. A pull request never
+      # saves.
+      - name: Write the manifest of this build
+        if: steps.go.outputs.go == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        shell: bash
+        run: python -I .github/scripts/ci-build-cache.py manifest Darling/Darling.Tests/obj/ci-build-cache.manifest
+
+      - name: Save the Darling build outputs
+        if: steps.go.outputs.go == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            Darling/*/obj
+            PerformanceMonitor.*/obj
+          key: darling-build-v2-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Build.props', 'Directory.Packages.props', 'nuget.config', '**/packages.lock.json', '.gitattributes', '.github/workflows/pr.yml') }}-${{ github.sha }}
 
       - name: Wait for the darling test collection scan
         if: steps.go.outputs.go == 'true'
@@ -586,6 +648,28 @@ jobs:
           cache-dependency-path: '**/packages.lock.json'
           reuse-image-sdk: true
 
+      # #10710: the same build cache as the Darling build job, for the Lite projects (see the notes on its restore step). It holds
+      # the obj folders of Lite, Lite.Tests and the shared PerformanceMonitor.* projects Lite builds, under a key prefix of its own, so
+      # the two caches neither share an entry nor evict one another's restore-keys. The manifest sits in Lite.Tests/obj, inside the cache.
+      - name: Restore the cached Lite build outputs
+        id: build-cache
+        if: steps.go.outputs.go == 'true' && github.event_name == 'pull_request'
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            Lite/obj
+            Lite.Tests/obj
+            PerformanceMonitor.*/obj
+          key: lite-build-v1-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Build.props', 'Directory.Packages.props', 'nuget.config', '**/packages.lock.json', '.gitattributes', '.github/workflows/pr.yml') }}-${{ github.sha }}
+          restore-keys: |
+            lite-build-v1-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Build.props', 'Directory.Packages.props', 'nuget.config', '**/packages.lock.json', '.gitattributes', '.github/workflows/pr.yml') }}-
+
+      - name: Set the files unchanged since the cached build to an old time
+        id: build-stamp
+        if: steps.build-cache.outputs.cache-matched-key != ''
+        shell: bash
+        run: python -I .github/scripts/ci-build-cache.py stamp Lite.Tests/obj/ci-build-cache.manifest --github-output "${GITHUB_OUTPUT}"
+
       # Locked mode and `set -euo pipefail`: a multi-line run block under the default shell reports only its last
       # command's exit code, so the first restore could fail unseen (LockedModeRestoreCoverageTests enforces both).
       # This is the step a pull request fails when a lock file inside the solution is behind, so its ERR trap carries
@@ -603,13 +687,41 @@ jobs:
 
       # #10053: Lite.Tests builds in its own job, beside the Darling.Tests job (see that job's build step). #10542: no
       # analyzers here either, as in that step, and the analyzer job checks this project too.
+      # #10710: the build of the Darling job's cache step, with the same two properties. SourceLink and the per-commit
+      # SourceRevisionId (Directory.Build.props) both change a project's generated files for every new commit, so a build that
+      # saves the cache and a build over it pass the same values, and a build that misses and saves nothing is unchanged.
       - name: Build Lite.Tests
         if: steps.go.outputs.go == 'true'
         shell: bash
+        env:
+          CACHED_COMMIT: ${{ steps.build-stamp.outputs.base_commit }}
+          SAVES_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
         run: |
           set -euo pipefail
 
-          dotnet build Lite.Tests/Lite.Tests.csproj -c Release --no-restore -graph -p:RunAnalyzers=false
+          args=()
+          if [ -n "${CACHED_COMMIT}" ]; then
+            args+=("-p:EnableSourceLink=false" "-p:SourceRevisionId=${CACHED_COMMIT}")
+          elif [ "${SAVES_CACHE}" = "true" ]; then
+            args+=("-p:EnableSourceLink=false" "-p:SourceRevisionId=${GITHUB_SHA}")
+          fi
+          dotnet build Lite.Tests/Lite.Tests.csproj -c Release --no-restore -graph -p:RunAnalyzers=false "${args[@]}"
+
+      # Dev pushes save the obj folders and the manifest of the commit they were built from, as the Darling job does. A pull request never saves.
+      - name: Write the manifest of this build
+        if: steps.go.outputs.go == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        shell: bash
+        run: python -I .github/scripts/ci-build-cache.py manifest Lite.Tests/obj/ci-build-cache.manifest
+
+      - name: Save the Lite build outputs
+        if: steps.go.outputs.go == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            Lite/obj
+            Lite.Tests/obj
+            PerformanceMonitor.*/obj
+          key: lite-build-v1-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Build.props', 'Directory.Packages.props', 'nuget.config', '**/packages.lock.json', '.gitattributes', '.github/workflows/pr.yml') }}-${{ github.sha }}
 
       - name: Wait for the lite test collection scan
         if: steps.go.outputs.go == 'true'

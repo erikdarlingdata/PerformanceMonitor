@@ -705,9 +705,13 @@ def plan(event: str, base: str, head_ref: str, labels: "list[str]", files: "list
     if decide_only:
         return out
     out["full_suite"] = _bool(c["areas"] == "all")
-    out["actionlint"] = _bool(any(f.startswith(".github/workflows/") for f in files))
-    out["check_web_js"] = _bool(any(WEB_JS_MARKER in "/" + f for f in files))
-    out["pg_old_targets"] = _bool(event == "pull_request" and any(f.startswith(PG_OLD_TARGET_PATHS) for f in files))
+    # #10717, #10735: an unknown/ path means the changed-file list could not be trusted (ci-plan-run.sh writes one when the files call fails
+    # or is cut off), so a workflow, a web JS file, an old PostgreSQL target or a script may be among the files nobody can see. It turns on
+    # actionlint, check_web_js, pg_old_targets (pull requests only, as for a listed file) and the script tests.
+    unknown_list = any(f.startswith("unknown/") for f in files)
+    out["actionlint"] = _bool(unknown_list or any(f.startswith(".github/workflows/") for f in files))
+    out["check_web_js"] = _bool(unknown_list or any(WEB_JS_MARKER in "/" + f for f in files))
+    out["pg_old_targets"] = _bool(event == "pull_request" and (unknown_list or any(f.startswith(PG_OLD_TARGET_PATHS) for f in files)))
     if out["build"] == "true":
         catalog = catalog if catalog is not None else load_catalog()
         picks = {"darling": c.get("darling_classes", []), "lite": c.get("lite_classes", [])}
@@ -725,11 +729,9 @@ def plan(event: str, base: str, head_ref: str, labels: "list[str]", files: "list
         # as well: it catches merges nobody ran together. A pull request that plans every area for a product file does not: the
         # tests are about 3 minutes of runner time, spent for no script. They run in the script-tests job (#10698), not on a leg.
         # The event names that reach this plan are pull_request, push and workflow_dispatch (the --event choices).
-        # #10717: an unknown/ path means the changed-file list could not be trusted (ci-plan-run.sh writes one when the files call fails or
-        # is cut off), so the plan runs every area and runs the script tests too: a script may be among the files nobody can see.
         out["script_tests"] = _bool(c.get("scripts_only", False)
                                     or any(_is_ci_script(f) or f.startswith(".github/workflows/") for f in files)
-                                    or any(f.startswith("unknown/") for f in files)
+                                    or unknown_list
                                     or (event != "pull_request" and c["areas"] == "all"))
         # #10543: a CI scripts change, alone or beside other files the plan narrows (classify sets self_test only then).
         if c.get("self_test"):

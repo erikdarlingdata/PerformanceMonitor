@@ -738,7 +738,7 @@ public sealed partial class DarlingWorker
                 /* #10609: the width rule and the 55P03 wait judge a cut against the refill's full budget, not the capped one. A cut the tail
                    cap caused then counts as "reached with seconds left" (RebuiltRollupRefill's contract), exactly as when the pass's own
                    budget cut the refill, instead of halving the width or writing the once-a-day no-progress WARNING that blames the rollup. */
-                s_rebuiltRollupRefillBudget, refillBudget.Token, _rebuiltRollupRefillWarnings);
+                s_rebuiltRollupRefillBudget, refillBudget.Token, _rebuiltRollupRefillWarnings, dataSource: _postgres);
             if (refill.SlicesRun > 0 || refill.Failures > 0 || refill.MarkersLeft > 0)
             {
                 _logger.LogInformation(
@@ -874,7 +874,7 @@ public sealed partial class DarlingWorker
 
                 try
                 {
-                    var seamSummary = await TimescaleSupport.RepairMaterializationSeamsAsync(connection, _logger, DateTime.UtcNow, seamBudget.Token);
+                    var seamSummary = await TimescaleSupport.RepairMaterializationSeamsAsync(connection, _logger, DateTime.UtcNow, seamBudget.Token, _postgres);
                     if (seamSummary.BucketsRepaired > 0 || seamSummary.BucketsDeferred > 0 || seamSummary.Failures > 0 || seamSummary.DailyBucketsChained > 0)
                     {
                         _logger.LogInformation(
@@ -965,7 +965,7 @@ public sealed partial class DarlingWorker
 
             await TimescaleSupport.EnsureRetentionPoliciesAsync(
                 connection, _logger, TimescaleSupport.RetentionSweepPass.Periodic,
-                otherRepairRunning: () => _materializationHoleRepairRunning, budget.Token);
+                otherRepairRunning: () => _materializationHoleRepairRunning, budget.Token, dataSource: _postgres);
             await ReopenPassConnectionAsync(connection, "the retention policy sweep", _logger, budget.Token);
 
             /* #4299: the service's own raw-purge trigger — ONLY reached from this Periodic pass, never
@@ -1058,20 +1058,40 @@ public sealed partial class DarlingWorker
     /// open" and the pass reported only the last of those. A connection that is still Open is left alone, a failed reopen is logged
     /// and never thrown (the next step's own catch decides what that costs, and the next check tries again), and cancellation
     /// propagates.
+    ///
+    /// <para>#10645: the reopen has its own bound, <paramref name="reopenTimeout"/> (<see cref="s_retentionReopenTimeout"/> unless a
+    /// test passes a shorter one), linked to the pass token. A reopen that reaches it is the same outcome as one that fails: logged,
+    /// not thrown, the connection left closed, and the next step's own catch and the next check decide what that costs. Only the pass's
+    /// own cancel and shutdown still propagate. The token ends the waits Npgsql lets a token end (the pool slot and the TCP connect).
+    /// Once connected, a server that never answers the handshake ends at the connection string's own Timeout (Npgsql's default is
+    /// 15 s, set nowhere in this product), as the cut statement's cancel drain does (see <see cref="RetentionCleanupAllowance"/>).</para>
     /// </summary>
-    internal static async Task ReopenPassConnectionAsync(NpgsqlConnection connection, string step, ILogger logger, CancellationToken cancellationToken)
+    internal static async Task ReopenPassConnectionAsync(
+        NpgsqlConnection connection, string step, ILogger logger, CancellationToken cancellationToken, TimeSpan? reopenTimeout = null)
     {
         if (connection.State == System.Data.ConnectionState.Open)
         {
             return;
         }
 
-        if (await TimescaleSupport.ReopenBrokenConnectionAsync(
-                connection, logger, cancellationToken,
-                "Retention re-evaluation: the store connection is closed and could not be reopened, so the steps after it fail; the next step tries the reopen again (#10429): {Message}"))
+        var bound = reopenTimeout ?? s_retentionReopenTimeout;
+        using var reopenBudget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        reopenBudget.CancelAfter(bound);
+        try
+        {
+            if (await TimescaleSupport.ReopenBrokenConnectionAsync(
+                    connection, logger, reopenBudget.Token,
+                    "Retention re-evaluation: the store connection is closed and could not be reopened, so the steps after it fail; the next step tries the reopen again (#10429): {Message}"))
+            {
+                logger.LogWarning(
+                    "Retention re-evaluation: {Step} left the store connection closed; it was reopened so the steps after it still run (#10429).", step);
+            }
+        }
+        catch (OperationCanceledException) when (reopenBudget.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
             logger.LogWarning(
-                "Retention re-evaluation: {Step} left the store connection closed; it was reopened so the steps after it still run (#10429).", step);
+                "Retention re-evaluation: the store connection that {Step} left closed was not reopened within {BoundSeconds:0.#} s, so the steps after it fail; the next step tries the reopen again (#10645).",
+                step, bound.TotalSeconds);
         }
     }
 

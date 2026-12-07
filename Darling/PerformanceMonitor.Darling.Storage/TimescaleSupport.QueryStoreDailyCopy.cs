@@ -885,12 +885,15 @@ LIMIT $3";
     /// whether a one-day batch outran it. <paramref name="longBatch"/> (#10580) is the long-batch step's pass
     /// (<see cref="RunQueryStoreDailyCopyLongBatchAsync"/>): it copies the marker's long day and ends with that commit, where every other
     /// pass leaves that day alone. In that pass <paramref name="afterBatch"/> is called only for the long day's own commit.
+    /// <paramref name="lockTimeout"/> (#10711) is a test seam: production passes null and gets <see cref="QueryStoreDailyCopyLockTimeout"/>.
+    /// A test that holds a chunk on purpose passes a short one, such as "1s", so the cut it checks does not wait out 30 s. It is
+    /// bound as a parameter of set_config, as the restore in the finally block is.
     /// </summary>
     public static async Task<QueryStoreDailyCopyOutcome> CopyLegacyQueryStoreDailyAsync(
         NpgsqlConnection connection, ILogger? logger, DateTime utcNow, CancellationToken cancellationToken,
         int maxBatches = QueryStoreDailyCopyBatchesPerPass, Func<bool>? capSpent = null, Action<int>? afterBatch = null,
         CancellationToken? passToken = null, TimeSpan? finishBudget = null, Action<int>? beforeCommit = null, StrongBox<int>? batchUnderWay = null,
-        bool longBatch = false)
+        bool longBatch = false, string? lockTimeout = null)
     {
         ArgumentNullException.ThrowIfNull(connection);
         var pass = passToken ?? cancellationToken;
@@ -983,7 +986,7 @@ LIMIT $3";
 
             marker = underLock;
             priorLockTimeout = await ScalarAsync(connection, "SELECT current_setting('lock_timeout')", cancellationToken) as string ?? "0";
-            await ScalarAsync(connection, $"SELECT set_config('lock_timeout', '{QueryStoreDailyCopyLockTimeout}', false)", cancellationToken);
+            await ScalarAsync(connection, "SELECT set_config('lock_timeout', $1, false)", cancellationToken, lockTimeout ?? QueryStoreDailyCopyLockTimeout);
             var outcome = await CopyUnderLockAsync(connection, logger, utcNow, marker, maxBatches, capSpent, afterBatch, beforeCommit, batchUnderWay, finish, finishSpan, cancellationToken, pass, longBatch);
             await RecordFinishedPassAsync(connection, logger, outcome.Outcome, outcome.Cause, outcome.Progressed, finish, pass, heal: marker?.IsDone == true);
             return outcome.Outcome;
