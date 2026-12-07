@@ -364,9 +364,14 @@ public sealed class StoreGrowthAlertLiveTests
             new Series("query_plan_dim", StoreSelfMetrics.HypertableObjectKind, Days(16, 0.1, 0.1)));
 
         var named = reading.Series.Where(s => s.Name == "query_plan_dim").ToList();
+        /* #10911: each series carries its own kind, so the two lines keep two marks in the evaluator. */
+        Assert.Equal(
+            new[] { StoreSelfMetrics.DimensionObjectKind, StoreSelfMetrics.HypertableObjectKind }.OrderBy(k => k, StringComparer.Ordinal),
+            named.Select(s => s.Kind).OrderBy(k => k, StringComparer.Ordinal));
         Assert.Equal(2, named.Count);
         Assert.All(named, s => Assert.All(s.Sizes, size => Assert.NotNull(size)));
-        Assert.Single(StoreGrowthJudge.Judge(reading, new StoreGrowthSettings(true, 5, 2)).Objects);
+        var crossed = Assert.Single(StoreGrowthJudge.Judge(reading, new StoreGrowthSettings(true, 5, 2)).Objects);
+        Assert.Equal(StoreSelfMetrics.DimensionObjectKind, crossed.Kind);
     }
 
     [Fact]

@@ -1193,12 +1193,22 @@ jobs:
   # beside the build and the legs, and the verdict job folds the result into `CI result` like the exporter's. They read the
   # checkout and the plan's script-tests.txt only: none reads a build artifact, and the ones that drive run-ci-leg.ps1 use pwsh,
   # which the Windows image has, as the legs do.
+  #
+  # #10908: one after the other they took 588 s and ended 4.5 minutes after the last test leg, so the job is a fixed matrix of 3
+  # shards. Each shard cuts the same list by script-test-weights.json (run-script-tests.ps1 -Shard), so every listed test runs on
+  # exactly one shard. The verdict reads needs.script-tests.result, which a matrix reports as failure when any shard fails and as
+  # skipped when the job's `if` is false, so it judges the shards as one result with no change. fail-fast is off so a failing
+  # shard does not cancel the others and every failed test shows in one run.
   script-tests:
-    name: Script tests
+    name: Script tests ${{ matrix.shard }}/3
     needs: plan
     if: ${{ needs.plan.outputs.run == 'true' && needs.plan.outputs.script_tests == 'true' }}
     runs-on: windows-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v7
 
@@ -1211,7 +1221,7 @@ jobs:
       # Every test runs in its own log group and a failure does not stop the rest. The job fails naming the failed tests.
       - name: Run the script tests
         shell: pwsh
-        run: ./.github/scripts/run-script-tests.ps1 -ScriptTestsFile ci-class-lists/script-tests.txt
+        run: ./.github/scripts/run-script-tests.ps1 -ScriptTestsFile ci-class-lists/script-tests.txt -Shard ${{ matrix.shard }} -ShardCount 3
 
   # The Darling export tool (Exporter/): restore in locked mode, build, and run its tests. It is a plain net10.0 console app,
   # so it runs on Linux, where Docker is available for the tests that start a real PostgreSQL (they skip themselves without

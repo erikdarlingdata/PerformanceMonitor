@@ -845,6 +845,67 @@ public sealed class StoreGrowthJudgeTests
         }
     }
 
+    /// <summary>A table at a new high on its third day of 6 GB a day at <paramref name="pageHour"/>, so it pages there with a settled rate.</summary>
+    private static double SettledTable(int pageHour, int hour) =>
+        100.0 * Gb + (hour >= pageHour - 48 ? 6.0 * Gb * (hour - pageHour + 48) / 24.0 : 0);
+
+    /// <summary>Reads the store and <see cref="SettledTable"/> hourly from <paramref name="pageHour"/> to hour 72, with a 5 GB store floor and
+    /// 500 GB free, and returns the hour and the text of each page.</summary>
+    private static async Task<(List<int> Hours, List<string> Details)> PagesFromAsync(int pageHour, Func<int, double> storeBytes)
+    {
+        var h = new DarlingSelfAlertTests.Harness { StoreGrowth = new StoreGrowthSettings(true, 5, 2) };
+        var firedAt = await ApplyHourlyAsync(
+            h, h.Build(), 73 - pageHour, hour => ReadingAt(pageHour + hour, at => SettledTable(pageHour, at), storeBytes), 500 * Gb);
+        return (firedAt.Select(hour => pageHour + hour).ToList(), h.Deliverer.Outcomes.Select(o => o.DetailText ?? "").ToList());
+    }
+
+    [Fact]
+    public async Task AFinishedStoreStepUnderTheFloor_GivesNoDaysUntilFullOnAnObjectsPage_UntilTheStoreIsBackToItsUsualRate()
+    {
+        /* #10900: the store, with a 5 GB floor, takes one 24 GB step at hour 0 below its older high and goes on at its usual 0.5 GB a day.
+           From hour 43 the step's remainder in the last day's mean is under the floor, so the store's line is no longer stepped, while that
+           growth is still mostly the step to hour 46. A table at a new high on its third day of 6 GB a day pages with a settled rate at each
+           hour from 31 to 46, read hourly from there to hour 72. The store's last day is known not to climb, so no page gives a days-until-full
+           figure. From hour 47 the store's day means hold only its usual rate, its last day climbs, and the figure is back. */
+        static double Store(int hour) => BelowHighStore(hour) + (hour >= 0 ? 24.0 * Gb : 0);
+        var figureAt = new List<string>();
+        for (var pageHour = 31; pageHour <= 46; pageHour++)
+        {
+            var (firedAt, details) = await PagesFromAsync(pageHour, Store);
+            Assert.True(firedAt.SequenceEqual(new[] { pageHour }), $"read from hour {pageHour}, paged at hours {string.Join(", ", firedAt)}");
+            var at = details[0].IndexOf("full in about ", StringComparison.Ordinal);
+            if (at >= 0)
+            {
+                figureAt.Add($"{pageHour} ({details[0][at..details[0].IndexOf(" days", at, StringComparison.Ordinal)]} days)");
+            }
+            else
+            {
+                Assert.Contains("The store volume has 500 GB free. The days until it is full are left out", details[0]);
+            }
+        }
+
+        Assert.True(figureAt.Count == 0, $"days until full on the page at hours {string.Join(", ", figureAt)}");
+        var (backAt, back) = await PagesFromAsync(47, Store);
+        Assert.Equal(new[] { 47 }, backAt);
+        Assert.Contains("The store volume has 500 GB free. At that rate it is full in about", back[0]);
+    }
+
+    [Fact]
+    public async Task AStoreThatClimbsSteadily_KeepsItsDaysUntilFullOnAnObjectsPage()
+    {
+        /* #10900: the forecast still counts days off a store that climbs. Below its older high at 2.5 GB a day, and at a new high at 2 GB a
+           day, each at its own typical day and under the 5 GB floor, the store's last day climbs. The table's settled page at hour 43, read
+           hourly to hour 72, counts the 500 GB free over the store's growth. */
+        static double BelowHigh(int hour) => BelowHighStore(hour) + 2.0 * Gb * hour / 24.0;
+        static double NewHigh(int hour) => 400.0 * Gb + 2.0 * Gb * hour / 24.0;
+        foreach (var (store, days) in new (Func<int, double>, string)[] { ((Func<int, double>)BelowHigh, "200"), ((Func<int, double>)NewHigh, "250") })
+        {
+            var (firedAt, details) = await PagesFromAsync(43, store);
+            Assert.Equal(new[] { 43 }, firedAt);
+            Assert.Contains($"The store volume has 500 GB free. At that rate it is full in about {days} days.", details[0]);
+        }
+    }
+
     /// <summary>An object on 0.2 GB a day that runs away at <paramref name="gbADay"/> GB a day from hour 0, at a new high every hour after.</summary>
     private static double RunawayObject(int hour, double gbADay) => 100.0 * Gb + 0.2 * Gb * hour / 24.0 + (hour >= 0 ? gbADay * Gb * hour / 24.0 : 0);
 
@@ -1015,5 +1076,55 @@ public sealed class StoreGrowthJudgeTests
         Assert.Equal(
             "3 times its own baseline and at least 5 GB a day, at a new 14-day high, or two days running and still climbing",
             DarlingSelfAlertEvaluator.BuildStoreGrowthThreshold(climbing, 5));
+    }
+
+    /// <summary>query_plans below a high it held until 2 days before hour 0, on 0.2 GB a day: it climbs 20 GB a day from hour 0 to hour 48
+    /// and takes an 80 GB step at hour 120 that stays below its high.</summary>
+    private static double ClimbThenStep(int hour) => (hour < -48 ? 300.0 : 100.0) * Gb + 0.2 * Gb * hour / 24.0
+        + (hour >= 0 ? 20.0 * Gb * Math.Min(hour, 48) / 24.0 : 0) + (hour >= 120 ? 80.0 * Gb : 0);
+
+    /// <summary>The store line has no samples from hour 72 to hour 119 (stopped sweeps), so it cannot be judged from hour 84 to hour 154.</summary>
+    private static bool StoreGap(int hour) => hour is >= 72 and < 120;
+
+    private static StoreGrowthReading ClimbStepAndRunawayAt(int hour)
+    {
+        static double Store(int h) => 400.0 * Gb + 2.0 * Gb * h / 24.0 + ClimbThenStep(h) + RunawayObject(h, 20);
+        return new(new List<StoreGrowthSeries>
+        {
+            new("store", true, DaySizesAt(hour, Store, StoreGap), LastDayRiseAt(hour, Store, StoreGap)),
+            SeriesAt("query_plans", false, hour, ClimbThenStep),
+            SeriesAt("query_stats", false, hour, h => RunawayObject(h, 20)),
+        });
+    }
+
+    [Fact]
+    public async Task AnObjectThatEndsOnAStoreLineGapDay_IsNotOpen_SoItsFinishedStepBelowItsHighDoesNotPage_WhileAnotherObjectKeepsTheAlertUp()
+    {
+        /* #10911: query_plans, below an older high, climbs 20 GB a day to hour 48 and crosses on its second day, while query_stats runs away
+           at 20 GB a day and keeps the alert standing to hour 167. The store line has no samples from hour 72 to hour 119, so it cannot be
+           judged from hour 84 to hour 154, and query_plans stops crossing in that stretch. At hour 120 it takes an 80 GB step, still below
+           its high, that straddles a day boundary: a finished step. query_plans was judged ended on a missing store-line day, so it is no
+           longer open, it does not cross once the store line is back, and no hour from 72 pages. */
+        var settings = new StoreGrowthSettings(true, 1000, 2);
+        var plans = StoreGrowthJudge.LineKey(false, "query_plans");
+        var open = new HashSet<string> { plans };
+        var h = new DarlingSelfAlertTests.Harness { StoreGrowth = settings };
+        var firedAt = await ApplyHourlyAsync(h, h.Build(), 168, ClimbStepAndRunawayAt);
+
+        Assert.True(firedAt.Count > 0 && firedAt.All(hour => hour < 72), $"paged at hours {string.Join(", ", firedAt)}");
+        Assert.Empty(h.History.Records);
+        Assert.Contains(Enumerable.Range(24, 48), hour => StoreGrowthJudge.Judge(ClimbStepAndRunawayAt(hour), settings).Objects.Any(o => o.Name == "query_plans"));
+        bool EndedAt(int hour, bool storeJudged)
+        {
+            var verdict = StoreGrowthJudge.Judge(ClimbStepAndRunawayAt(hour), settings, open);
+            return (verdict.Store is not null) == storeJudged && verdict.Ended?.Contains(plans) == true;
+        }
+
+        /* It ends only on hours the store line cannot be judged, so a reading that skips its end on those hours keeps it open. */
+        Assert.Contains(Enumerable.Range(72, 83), hour => EndedAt(hour, storeJudged: false));
+        Assert.DoesNotContain(Enumerable.Range(48, 107), hour => EndedAt(hour, storeJudged: true));
+        var step = ClimbStepAndRunawayAt(155).Series[1];
+        Assert.False(StoreGrowthJudge.Judge(step, floorGb: 2)?.Crossed);
+        Assert.True(StoreGrowthJudge.Judge(step, floorGb: 2, open: true)?.Crossed);
     }
 }
