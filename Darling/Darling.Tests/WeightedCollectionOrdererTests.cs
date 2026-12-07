@@ -294,6 +294,32 @@ public sealed class WeightedCollectionOrdererTests : IDisposable
     }
 
     [Fact]
+    public void With_no_weights_path_the_serial_lookup_is_never_called()
+    {
+        var input = Collections("zz", "yy", "xx").AsEnumerable().Reverse().ToList();
+
+        var ordered = WeightedCollectionOrderer.Order(
+            input, null, c => c.TestCollectionDisplayName, () => throw new InvalidOperationException("must not scan"), _ => { },
+            ["x.exe"], _ => throw new InvalidOperationException("must not look up"));
+
+        Assert.Equal(["zz", "yy", "xx"], Names(ordered));
+    }
+
+    [Fact]
+    public void A_serial_lookup_that_throws_keeps_the_default_order_and_says_so_once()
+    {
+        var input = Collections("small", "single", "big");
+        var lines = new List<string>();
+
+        var ordered = WeightedCollectionOrderer.Order(
+            input, WriteTable(Table), c => c.TestCollectionDisplayName, Classes, lines.Add,
+            null, _ => throw new InvalidOperationException("boom"));
+
+        Assert.Equal(["small", "single", "big"], Names(ordered));
+        Assert.Contains("default order", Assert.Single(lines));
+    }
+
+    [Fact]
     public void The_scan_names_the_collections_that_run_alone_and_not_the_chain_collection()
     {
         var serial = WeightedCollectionOrderer.SerialCollectionNames();

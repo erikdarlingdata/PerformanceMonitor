@@ -56,6 +56,9 @@ public sealed class WeightedCollectionOrderer : ITestCollectionOrderer
     public IReadOnlyCollection<TTestCollection> OrderTestCollections<TTestCollection>(IReadOnlyCollection<TTestCollection> testCollections)
         where TTestCollection : ITestCollection
     {
+        // #10693: lazy, so the scan runs only once Order has a table to weigh with, and runs inside Order's catch: a run
+        // without the variable scans nothing, and a scan that throws keeps the default order instead of failing the run.
+        var serial = new Lazy<HashSet<string>>(SerialCollectionNames);
         return Order(
             testCollections,
             Environment.GetEnvironmentVariable(WeightsVariable),
@@ -63,7 +66,7 @@ public sealed class WeightedCollectionOrderer : ITestCollectionOrderer
             ClassesByCollectionName,
             line => Console.Error.WriteLine(line),
             Environment.GetCommandLineArgs(),
-            SerialCollectionNames().Contains);
+            name => serial.Value.Contains(name));
     }
 
     /// <summary>
