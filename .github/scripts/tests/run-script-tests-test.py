@@ -122,7 +122,7 @@ try:
     total = sum(weights.values()) + 20
     check("the planned seconds add up to the weights, 10 s for an unknown test", sum(plans[0].values()) == total, str(plans[0]))
     check("the heaviest shard stays within the heaviest test of total / 3",
-          max(plans[0].values()) <= total / 3 + max(weights.values()), f"{plans[0]} total {total}")
+          bool(plans[0]) and max(plans[0].values()) <= total / 3 + max(weights.values()), f"{plans[0]} total {total}")
     # The heaviest test goes first onto shard 1, the next onto shard 2 (ties to the lowest shard number).
     check("the heaviest tests start on separate shards", ran.get("t01") == [1] and ran.get("t02") == [2], str(ran))
 
