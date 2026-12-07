@@ -182,12 +182,19 @@ def pack_legs_timed(suites, shards):
     for name, c, lane, w, eff in items:
         key = (name, lane)
         best = None
+        # #10636: a concurrent class goes where it keeps the slowest leg of all where it is, then where its own lane is lightest,
+        # so each lane (Darling main, Darling P, Lite) spreads over the legs while the makespan allows it. Taking the leg whose own
+        # time grows least stacked every Lite class on the one leg with the least Darling main (a leg that held a heavy P class, no
+        # main class and no Lite class ran 52 s of concurrent phase against 232 s on a leg of 194 main classes, CI run 47718357489),
+        # and the model is least sure of exactly those legs. An M class adds its whole weight to its leg, so it keeps the leg whose
+        # own time grows least.
+        cur_max = max(leg_time(st) for st in state)
         for i in range(shards):
             st = state[i]
             grown = dict(st)
             grown[key] = grown.get(key, 0.0) + eff
             now = leg_time(grown)
-            cand = (now, leg_time(st), grown[key], i)
+            cand = (now, leg_time(st), grown[key], i) if lane == "m" else (max(cur_max, now), grown[key], now, i)
             if best is None or cand < best[0]:
                 best = (cand, i)
         i = best[1]
@@ -217,11 +224,13 @@ def _lite_pack():
     return mod
 
 
-def without_missing_classes(table, err=None):
+def without_missing_classes(table, err=None, source="darling-shard-weights.json", declared=None):
     """#5833: the table less every class the test sources no longer declare, each named on one stderr line (stdout is
-    the shard's class list). The check is lite-shard-pack.py's, so the two packers judge a stale weight the same way."""
+    the shard's class list). The check is lite-shard-pack.py's, so the two packers judge a stale weight the same way.
+    #10636: `source` is the file the table came from, for the warning, and `declared` the scan of the test sources when the
+    caller cuts several tables (pack-legs scans both trees once, not once a suite)."""
     mod = _lite_pack()
-    kept, warnings = mod.drop_missing_classes(table, mod.declared_class_names(), "darling-shard-weights.json")
+    kept, warnings = mod.drop_missing_classes(table, mod.declared_class_names() if declared is None else declared, source)
     for line in warnings:
         print(line, file=err or sys.stderr)
     return kept
@@ -393,7 +402,7 @@ def main(argv):
         if shards < 1 or not 0 <= shard < shards:
             print("pack-legs: --shards N --shard K (0 <= K < N) are required", file=sys.stderr)
             return 2
-        suites, listed = [], {}
+        suites, listed, declared = [], {}, None
         for name, merge_p, default_weights in (("darling", False, DEFAULT_WEIGHTS), ("lite", True, os.path.join(HERE, "lite-shard-weights.json"))):
             classes_file = arg(args, f"--{name}-classes")
             if not classes_file:
@@ -408,7 +417,10 @@ def main(argv):
                         cls, _, part = ln.rstrip("\r\n").partition("\t")
                         if cls and part in ("P", "M"):
                             parts[cls] = part
-            table = without_missing_classes(load_table(arg(args, f"--{name}-weights", default_weights)))
+            weights_file = arg(args, f"--{name}-weights", default_weights)
+            if declared is None:
+                declared = _lite_pack().declared_class_names()
+            table = without_missing_classes(load_table(weights_file), source=os.path.basename(weights_file), declared=declared)
             suites.append({"name": name, "classes": classes, "table": table, "parts": parts, "merge_p": merge_p})
             listed[name] = classes
         if not suites:

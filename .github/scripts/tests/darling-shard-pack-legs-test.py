@@ -98,6 +98,17 @@ heavy = max(range(2), key=lambda i: main_load[i])
 check("Lite is not stacked on the leg with the most Darling main", lite_load[heavy] <= lite_load[1 - heavy], f"main {main_load} lite {lite_load}")
 check("Lite and Darling both partitioned", M.reconcile(list(dw), both["darling"][0]) == "" and M.reconcile(list(lw), both["lite"][0]) == "")
 
+# #10636: each concurrent lane spreads over the legs while the makespan allows it. Three legs, Darling main of 300, 200 and 100 s
+# (255, 170 and 85 s of the main process) and three Lite classes of 20 s, so the Lite total (60 s) is under the lightest leg's
+# Darling time (85 s). Taking the leg whose own time grows least put all three Lite classes on that one leg, which left two legs
+# with no Lite class at all (the model is least sure of a leg that runs no Lite and no P class, CI run 47718357489).
+sw = {f"D.Main{i}": float(v) for i, v in enumerate([300, 200, 100])}
+sk = {c: "main" for c in sw}
+sl = {f"L.C{i}": 20.0 for i in range(3)}
+spread = cut_legs([darling_suite(sw, sk), {"name": "lite", "classes": list(sl), "table": sl, "parts": {}, "merge_p": True}], 3)
+check("every leg runs a Darling main class", all(len(s) >= 1 for s in spread["darling"][0]), f"{spread['darling'][0]}")
+check("every leg runs a Lite class while the Lite total is under the lightest leg", all(len(s) >= 1 for s in spread["lite"][0]), f"{spread['lite'][0]}")
+
 # An unweighted class still runs in exactly one leg, an unusable table is cut by the hash, and the order of the lists changes nothing.
 partial = dict(w)
 partial_classes = list(w) + ["D.Unweighted"]
@@ -149,9 +160,9 @@ with tempfile.TemporaryDirectory() as tmp:
 # The names are real classes, because the packer drops a weight for a class the test sources no longer declare.
 declared = M._lite_pack().declared_class_names()
 with open(os.path.join(scripts, "darling-shard-weights.json"), encoding="utf-8") as f:
-    d_real = [c for c in sorted(json.load(f)["classes"]) if c in declared]
+    d_real = [c for c in sorted(json.load(f)["classes"]) if c.replace("+", ".").split(".")[-1].split("`")[0] in declared]
 with open(os.path.join(scripts, "lite-shard-weights.json"), encoding="utf-8") as f:
-    l_real = [c for c in sorted(json.load(f)["classes"]) if c in declared]
+    l_real = [c for c in sorted(json.load(f)["classes"]) if c.replace("+", ".").split(".")[-1].split("`")[0] in declared]
 D_MAIN, L_MAIN, L_P, L_M = d_real[0], l_real[0], l_real[1], l_real[2]
 
 
@@ -165,7 +176,8 @@ def run_two_legs(tmp, with_lite_parts):
     d_classes = write("d-classes.txt", D_MAIN + "\n")
     l_classes = write("l-classes.txt", "\n".join([L_MAIN, L_P, L_M]) + "\n")
     d_weights = write("d-weights.json", json.dumps({"classes": {D_MAIN: 300}}))
-    l_weights = write("l-weights.json", json.dumps({"classes": {L_MAIN: 200, L_P: 100, L_M: 60}}))
+    # A weight for a class no source declares is dropped with a warning that names the file it came from (#10636).
+    l_weights = write("l-weights.json", json.dumps({"classes": {L_MAIN: 200, L_P: 100, L_M: 60, "Lite.Tests.NoSuchStaleLiteClassTests": 5}}))
     l_parts = write("l-parts.txt", f"{L_P}\tP\n{L_M}\tM\n")
     shards = []
     for shard in (0, 1):
@@ -176,11 +188,15 @@ def run_two_legs(tmp, with_lite_parts):
         r = subprocess.run(args, capture_output=True, text=True)
         check(f"two-leg pack-legs shard {shard} exit code", r.returncode == 0, r.stderr.strip()[:200])
         shards.append(r.stdout.splitlines())
-    return [sorted(ln.split("\t", 1)[1] for ln in lines if not ln.startswith("#")) for lines in shards], [ln for ln in shards[0] if ln.startswith("#")]
+        if shard == 0:
+            warned = r.stderr
+    return [sorted(ln.split("\t", 1)[1] for ln in lines if not ln.startswith("#")) for lines in shards], [ln for ln in shards[0] if ln.startswith("#")], warned
 
 
 with tempfile.TemporaryDirectory() as tmp:
-    placed, headers = run_two_legs(tmp, True)
+    placed, headers, warned = run_two_legs(tmp, True)
+    check("a stale Lite weight is named with the file it came from", "l-weights.json has a weight for Lite.Tests.NoSuchStaleLiteClassTests" in warned
+          and "darling-shard-weights.json has a weight for Lite" not in warned, warned[:300])
     check("two legs: leg 0 runs Darling main and Lite P", placed[0] == sorted([D_MAIN, L_P]), f"leg 0 {placed[0]}")
     check("two legs: leg 1 runs Lite main and Lite M together", placed[1] == sorted([L_MAIN, L_M]), f"leg 1 {placed[1]}")
     by_suite = {h.split()[1]: h for h in headers}
