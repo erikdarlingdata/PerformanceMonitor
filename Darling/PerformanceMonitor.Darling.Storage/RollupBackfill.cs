@@ -454,8 +454,8 @@ SELECT
             throw new ArgumentNullException(nameof(connection));
         }
 
-        var skipped = await RefreshAsync(connection, view, fromUtc, toUtc, force, disclosure, cancellationToken, concurrentRefreshAttempts, budgetLeft, concurrentWait);
-        return new RefreshResult(await ReadCoverageFloorAsync(connection, view, cancellationToken), skipped);
+        var refresh = await RefreshAsync(connection, view, fromUtc, toUtc, force, disclosure, cancellationToken, concurrentRefreshAttempts, budgetLeft, concurrentWait);
+        return new RefreshResult(await ReadCoverageFloorAsync(connection, view, cancellationToken), refresh.SkippedBelowFloor, refresh.RefreshedFrom);
     }
 
     /* ─────────────────────────── what the engine counts as built ─────────────────────────── */
@@ -564,8 +564,20 @@ AND   ca.user_view_name = '{view}'";
             throw new ArgumentNullException(nameof(connection));
         }
 
-        var skipped = await RefreshAsync(connection, view, fromUtc, toUtc, force: true, disclosure, cancellationToken);
-        return new RefreshResult(await ReadCoverageFloorAsync(connection, view, cancellationToken), skipped);
+        var refresh = await RefreshAsync(connection, view, fromUtc, toUtc, force: true, disclosure, cancellationToken);
+        return new RefreshResult(await ReadCoverageFloorAsync(connection, view, cancellationToken), refresh.SkippedBelowFloor, refresh.RefreshedFrom);
+    }
+
+    /// <summary>The forced repair as of <paramref name="utcNow"/> (tests only): the retention-eligible chunk floor
+    /// (<see cref="TimescaleSupport.RaiseFloorPastDroppableSourceChunksAsync"/>) reads that instant, not the wall clock, so a test with a fixed
+    /// anchor day places its chunks on either side of the retention edge.</summary>
+    internal static async Task<RefreshResult> RepairResultAtAsync(
+        NpgsqlConnection connection, string view, DateTime fromUtc, DateTime toUtc,
+        RefreshDisclosure disclosure, DateTime utcNow, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        var refresh = await RefreshAsync(connection, view, fromUtc, toUtc, force: true, disclosure, cancellationToken, utcNow: utcNow);
+        return new RefreshResult(await ReadCoverageFloorAsync(connection, view, cancellationToken), refresh.SkippedBelowFloor, refresh.RefreshedFrom);
     }
 
     /// <summary>The forced repair with a hook that runs just before the Query Store corrected daily refresh takes the copy's lock
@@ -582,6 +594,14 @@ AND   ca.user_view_name = '{view}'";
         _ = await RefreshAsync(connection, view, fromUtc, toUtc, force: true, disclosure, cancellationToken, beforeCopyLock: beforeCopyLock);
         return await ReadCoverageFloorAsync(connection, view, cancellationToken);
     }
+
+    /// <summary>The reason text for a refresh the floor skipped (#10692), for a log or command line: the day, or for
+    /// <see cref="DateTime.MaxValue"/> (the interval daily or the day-grain daily over a source that holds no row) that the source holds no
+    /// rows, since no date is a floor there.</summary>
+    public static string FloorSkipReason(DateTime floor)
+        => floor == DateTime.MaxValue
+            ? "its source holds no rows"
+            : "it lies below its refresh floor of " + floor.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
 
     /// <summary>
     /// TimescaleDB serializes refreshes of the same aggregate and raises <see cref="ConcurrentRefreshSqlState"/>
@@ -615,11 +635,11 @@ AND   ca.user_view_name = '{view}'";
     /// when the copy holds it. The floor is read once the lock is held, so a refresh that starts while a copy pass runs clamps to the
     /// floor that pass wrote. <paramref name="beforeCopyLock"/> runs just before the try-lock (tests only).
     /// </summary>
-    private static async Task<DateTime?> RefreshAsync(
+    private static async Task<(DateTime? SkippedBelowFloor, DateTime RefreshedFrom)> RefreshAsync(
         NpgsqlConnection connection, string view, DateTime fromUtc, DateTime toUtc, bool force,
         RefreshDisclosure disclosure, CancellationToken cancellationToken,
         int concurrentRefreshAttempts = ConcurrentRefreshAttempts, Func<TimeSpan>? budgetLeft = null,
-        Action<TimeSpan>? concurrentWait = null, Func<CancellationToken, Task>? beforeCopyLock = null)
+        Action<TimeSpan>? concurrentWait = null, Func<CancellationToken, Task>? beforeCopyLock = null, DateTime? utcNow = null)
     {
         ArgumentNullException.ThrowIfNull(disclosure);
 
@@ -627,19 +647,19 @@ AND   ca.user_view_name = '{view}'";
         {
             /* #10684: the interval daily and the day-grain daily outlive their source, so the range starts no lower than the first day
                the source holds whole (a range wholly below it runs nothing). Every other view has no such floor. */
-            if (await TimescaleSupport.ReadIntervalDailyRefreshFloorAsync(connection, view, fromUtc, cancellationToken) is DateTime sourceFloor)
+            if (await TimescaleSupport.ReadIntervalDailyRefreshFloorAsync(connection, view, fromUtc, cancellationToken, utcNow: utcNow, toUtc: toUtc) is DateTime sourceFloor)
             {
                 fromUtc = sourceFloor;
                 if (fromUtc >= toUtc)
                 {
                     /* #10692: reported as skipped, so a caller does not read the range as refreshed. */
-                    return sourceFloor;
+                    return (sourceFloor, fromUtc);
                 }
             }
 
             await RefreshUnclampedAsync(
                 connection, view, fromUtc, toUtc, force, disclosure, cancellationToken, concurrentRefreshAttempts, budgetLeft, concurrentWait);
-            return null;
+            return (null, fromUtc);
         }
 
         if (beforeCopyLock is not null)
@@ -660,7 +680,7 @@ AND   ca.user_view_name = '{view}'";
         try
         {
             DateTime? clampedTo = null;
-            if (await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, fromUtc, cancellationToken, toUtc: toUtc) is DateTime floor && fromUtc < floor)
+            if (await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, fromUtc, cancellationToken, utcNow: utcNow, toUtc: toUtc) is DateTime floor && fromUtc < floor)
             {
                 fromUtc = floor;
                 clampedTo = floor;
@@ -670,12 +690,13 @@ AND   ca.user_view_name = '{view}'";
             {
                 await RefreshUnclampedAsync(
                     connection, view, fromUtc, toUtc, force, disclosure, cancellationToken, concurrentRefreshAttempts, budgetLeft, concurrentWait);
-                return null;
+                return (null, fromUtc);
             }
 
             /* #10692: the floor moved the start to or past the end, so nothing ran. The caller hears the floor, so it does not report the
-               range as re-materialized or count it as repaired. A range that was empty before the clamp is not a floor skip. */
-            return clampedTo;
+               range as re-materialized or count it as repaired. Only a clamp makes it a skip: an empty range whose start is at or above the
+               floor is not one, and an empty range (from == to) below the floor is, because the floor moved its start past its end. */
+            return (clampedTo, fromUtc);
         }
         finally
         {
@@ -969,8 +990,11 @@ public sealed record RollupBackfillTarget(
     string View, string RawTable, string Source, string SourceTimeColumn, bool IsHierarchical, TimeSpan BucketWidth);
 
 /// <summary>What a slice or repair refresh did (#10692). <see cref="SkippedBelowFloor"/> is the Query Store corrected daily's refresh floor
-/// when the floor moved the range's start to or past its end, so nothing was refreshed. It is null when the refresh ran.</summary>
-public sealed record RefreshResult(DateTime? CoverageFloor, DateTime? SkippedBelowFloor)
+/// when the floor moved the range's start to or past its end, so nothing was refreshed. It is null when the refresh ran. It is
+/// <see cref="DateTime.MaxValue"/> for a rollup whose source holds no row at all (the interval daily or the day-grain daily over an empty
+/// source), which is no date a caller should print. <see cref="RefreshedFrom"/> is the start the refresh ran from after the floor clamped
+/// it (the range's own start when no clamp applied), so a caller reports the bounds it actually refreshed.</summary>
+public sealed record RefreshResult(DateTime? CoverageFloor, DateTime? SkippedBelowFloor, DateTime? RefreshedFrom = null)
 {
     /// <summary>True when the floor left nothing to refresh.</summary>
     public bool Skipped => SkippedBelowFloor is not null;

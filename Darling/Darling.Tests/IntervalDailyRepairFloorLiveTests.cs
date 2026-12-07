@@ -94,7 +94,9 @@ public sealed class IntervalDailyRepairFloorLiveTests
             var before = await SnapshotAsync(connection, Parent, ct);
             Assert.False(before.ContainsKey(D0.AddDays(5)));
 
-            await RollupBackfill.RepairAsync(connection, Parent, D0, D0.AddDays(Days), Silent(), ct);
+            /* As of the anchor, not the wall clock: this store's source chunks sit months behind the wall clock, so every one would
+               count as droppable by retention (#10720 item 6), and the repair over a range the interval daily holds rows in would be skipped. */
+            await RollupBackfill.RepairResultAtAsync(connection, Parent, D0, D0.AddDays(Days), Silent(), D0.AddDays(5), ct);
 
             var after = await SnapshotAsync(connection, Parent, ct);
             var rebuilt = after.Where(day => day.Key != D0.AddDays(5)).ToDictionary(day => day.Key, day => day.Value);
@@ -151,6 +153,72 @@ public sealed class IntervalDailyRepairFloorLiveTests
             await RollupBackfill.RepairAsync(connection, Child, D0, D0.AddDays(Days), Silent(), ct);
             AssertSame(childBefore, await SnapshotAsync(connection, Child, ct), "the day-grain daily over days its source no longer holds");
         }, oneDayParentChunks: true);
+    }
+
+    /// <summary>
+    /// #10720 item 6: the interval hourly's retention job (and the interval daily's, for the day-grain daily) can drop a source chunk under
+    /// a forced repair that runs for hours. The source chunks of this store are months older than the wall clock, so each is one the
+    /// retention can drop. A repair over days of such a chunk is skipped and leaves the rollup as it is. The day D0+7 is deleted from the
+    /// rollup first, so a refresh that ran would put it back from the source, which still holds it. The two rollups share the one floor
+    /// helper (<c>RaiseFloorPastDroppableSourceChunksAsync</c>), so each is run through it here.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ForcedRepair_OverDaysOfASourceChunkTheRetentionCanDrop_IsSkipped_AndLeavesTheRollupAsItIs(bool dayGrain)
+    {
+        await RunAsync(WholeEdge, async (connection, ct) =>
+        {
+            var view = dayGrain ? Child : Parent;
+            var day = D0.AddDays(7);
+            await using (var delete = new NpgsqlCommand($"DELETE FROM {await ResolveAsync(connection, view, ct)} WHERE bucket = $1", connection))
+            {
+                delete.Parameters.AddWithValue(day);
+                Assert.True(await delete.ExecuteNonQueryAsync(ct) > 0, "the day must be held before it is deleted");
+            }
+
+            var tampered = await SnapshotAsync(connection, view, ct);
+            Assert.False(tampered.ContainsKey(day));
+
+            var result = await RollupBackfill.RepairResultAsync(connection, view, D0.AddDays(5), D0.AddDays(10), Silent(), ct);
+
+            Assert.True(result.Skipped, "a range of days in a chunk the retention can drop is left out by the floor");
+            AssertSame(tampered, await SnapshotAsync(connection, view, ct), "a repair over days of a chunk the retention can drop");
+        });
+    }
+
+    /// <summary>
+    /// #10720 item 6: a source chunk counts as droppable when it will be eligible within a day, because a repair that runs for hours
+    /// reaches its oldest days last and the retention job runs on its own schedule meanwhile. The clock is set so the hourly chunk that
+    /// holds D0+7 becomes eligible 12 hours later, which the old one-hour margin did not cover. The repair over D0+6 to D0+9 then starts
+    /// at that chunk's end, and the deleted day D0+7 stays deleted.
+    /// </summary>
+    [Fact]
+    public async Task ForcedRepair_OverAChunkEligibleWithinADay_StartsPastIt()
+    {
+        await RunAsync(WholeEdge, async (connection, ct) =>
+        {
+            var day = D0.AddDays(7);
+            await using (var delete = new NpgsqlCommand($"DELETE FROM {await ResolveAsync(connection, Parent, ct)} WHERE bucket = $1", connection))
+            {
+                delete.Parameters.AddWithValue(day);
+                Assert.True(await delete.ExecuteNonQueryAsync(ct) > 0);
+            }
+
+            await using var chunk = new NpgsqlCommand($@"
+SELECT c.range_end::timestamp FROM timescaledb_information.chunks AS c
+WHERE to_regclass('{await ResolveAsync(connection, Hourly, ct)}') = format('%I.%I', c.hypertable_schema, c.hypertable_name)::regclass
+AND c.range_start <= $1 AND c.range_end > $1 ORDER BY c.range_start LIMIT 1", connection);
+            chunk.Parameters.AddWithValue(day);
+            var chunkEnd = (DateTime)(await chunk.ExecuteScalarAsync(ct))!;
+            Assert.True(chunkEnd > day, "the chunk must hold the day");
+
+            var asOf = chunkEnd.AddDays(7).AddHours(-12);
+            var result = await RollupBackfill.RepairResultAtAsync(connection, Parent, D0.AddDays(6), D0.AddDays(9), Silent(), asOf, ct);
+
+            Assert.False((await SnapshotAsync(connection, Parent, ct)).ContainsKey(day), "the repair must not rebuild a day of a chunk about to be eligible");
+            Assert.True(result.Skipped || result.RefreshedFrom >= chunkEnd, $"the repair started at {result.RefreshedFrom:O}, below the chunk's end {chunkEnd:O}");
+        });
     }
 
     private static RefreshDisclosure Silent() => new(message => Assert.Fail($"the refresh degraded unexpectedly: {message}"));

@@ -512,42 +512,64 @@ WHERE ca.user_view_schema = 'collect' AND ca.user_view_name = '{QueryStoreStatsC
 
         floor = sourceWhole > floor ? sourceWhole : floor;
 
-        /* #10692: the interval hourly's retention job does not take the copy's lock, and drops a chunk once its range end is older than
-           DropAfter. A forced refresh of [floor, to) runs as one call, so a chunk that holds the floor day and becomes eligible while it
-           runs is dropped under it, and the corrected daily's floor day is recomputed from nothing and deleted. The oldest chunk, when it
-           is already eligible or becomes eligible within the next hour, is about to leave the source anyway, and the corrected daily
-           keeps what it holds. The floor moves past its days, but only when the corrected daily holds a row in the part of them the
-           refresh range [fromUtc, toUtc) covers: with no row there nothing can be deleted, and a rebuilt corrected daily still fills those days from the
-           source until the retention takes them. One catalog read for the chunk, no chunk is opened. */
-        var cutoff = (utcNow ?? DateTime.UtcNow) - IntervalRetentionSpan + TimeSpan.FromHours(1);
-        if (await ReadMaterializationFromCatalogAsync(connection, QueryStoreStatsIntervalHourlyView, cancellationToken) is { } retained
-            && await ScalarAsync(connection, MaterializationOldestChunkEndAtOrBelowSql, cancellationToken, retained.Schema, retained.Name, DateTime.SpecifyKind(cutoff, DateTimeKind.Unspecified)) is DateTime droppable
+        /* #10692: the interval hourly's retention job does not take the copy's lock and drops a chunk once it is eligible, so the
+           corrected daily keeps what it holds over the days of a chunk the retention can drop, and the floor moves past them. The rule,
+           its one-day margin and its condition are in RaiseFloorPastDroppableSourceChunksAsync. */
+        return await RaiseFloorPastDroppableSourceChunksAsync(
+            connection, QueryStoreStatsIntervalHourlyView, IntervalRetentionSpan, QueryStoreStatsCorrectedDailyView,
+            floor, fromUtc, toUtc, utcNow, cancellationToken);
+    }
+
+    /// <summary>
+    /// The day a forced refresh of <paramref name="aggregateView"/> must stay above because its source's retention job can drop the source
+    /// rows under it (#10692, #10720 item 6). Returns <paramref name="floor"/> raised to the first midnight at or after the range end of
+    /// the newest source chunk that is eligible within <see cref="RetentionEligibleMargin"/>, or <paramref name="floor"/> unchanged.
+    /// <para>The retention job does not take the copy's lock and drops a chunk once its range end is older than the policy's
+    /// <paramref name="sourceRetention"/>. A refresh of [floor, to) recomputes each day from the source, so a day whose source chunk is
+    /// dropped while it runs is rebuilt from nothing and the aggregate's rows for it are deleted, with nothing to put them back. Every
+    /// chunk counts, not only the oldest: when the job is behind, two chunks are eligible, and a floor past the first leaves the second
+    /// open to the same loss.</para>
+    /// <para>The margin is one day, not the instant the chunk becomes eligible. A forced repair can run for hours, newest days first,
+    /// so the oldest days are refreshed last, and the retention job runs on its own schedule inside that span. A chunk that will be
+    /// eligible within a day counts now. The cost is that the newest day at the retention edge cannot be repaired until its chunk is
+    /// dropped. The retention span is the constant <see cref="RetentionPolicies"/> arms for the source, the same figure the policy job
+    /// carries as its <c>drop_after</c>.</para>
+    /// <para>The floor moves only when the aggregate holds a row in the part of those days that [<paramref name="fromUtc"/>,
+    /// <paramref name="toUtc"/>) covers: with no row there nothing can be deleted, and a rebuilt aggregate still fills those days from
+    /// the source until the retention takes them. One catalog read for the chunks, no chunk is opened.</para>
+    /// </summary>
+    internal static async Task<DateTime> RaiseFloorPastDroppableSourceChunksAsync(
+        NpgsqlConnection connection, string sourceView, TimeSpan sourceRetention, string aggregateView,
+        DateTime floor, DateTime fromUtc, DateTime? toUtc, DateTime? utcNow, CancellationToken cancellationToken)
+    {
+        var cutoff = (utcNow ?? DateTime.UtcNow) - sourceRetention + RetentionEligibleMargin;
+        if (await ReadMaterializationFromCatalogAsync(connection, sourceView, cancellationToken) is { } retained
+            && await ScalarAsync(connection, MaterializationNewestEligibleChunkEndSql, cancellationToken, retained.Schema, retained.Name, DateTime.SpecifyKind(cutoff, DateTimeKind.Unspecified)) is DateTime droppable
             && CeilDay(droppable) is var droppableTo
             && (fromUtc > floor ? fromUtc : floor) is var coveredFrom
             && (toUtc is DateTime refreshTo && refreshTo < droppableTo ? refreshTo : droppableTo) is var coveredTo
             && droppableTo > coveredFrom
             && coveredTo > coveredFrom
-            && await QueryStoreCorrectedDailyHoldsRowBetweenAsync(connection, coveredFrom, coveredTo, cancellationToken))
+            && await AggregateHoldsRowBetweenAsync(connection, aggregateView, coveredFrom, coveredTo, cancellationToken))
         {
-            floor = droppableTo;
+            return droppableTo;
         }
 
         return floor;
     }
 
-    /// <summary>The upper edge of the materialization's oldest chunk when the interval hourly's retention could drop it by the cutoff
-    /// <c>$3</c> (its range end is at or below it), read from the chunk catalog (#10692). Null when the oldest chunk is not eligible, or
-    /// there is no chunk.</summary>
-    internal const string MaterializationOldestChunkEndAtOrBelowSql = @"
-SELECT e
-FROM (
-    SELECT c.range_end::timestamp AS e
-    FROM timescaledb_information.chunks AS c
-    WHERE c.hypertable_schema = $1 AND c.hypertable_name = $2
-    ORDER BY c.range_start
-    LIMIT 1
-) AS oldest
-WHERE e <= $3";
+    /// <summary>How far ahead of its policy a source chunk counts as eligible for the retention job's drop (#10720 item 6): a forced repair
+    /// that runs for hours must not start on days whose source chunk the job drops before the repair reaches them.</summary>
+    internal static readonly TimeSpan RetentionEligibleMargin = TimeSpan.FromDays(1);
+
+    /// <summary>The newest range end among the materialization's chunks the retention job can drop by the cutoff <c>$3</c> (a chunk whose
+    /// range end is at or below it), every such chunk and not only the oldest (#10692). Read from the chunk catalog. Null when no chunk
+    /// is eligible.</summary>
+    internal const string MaterializationNewestEligibleChunkEndSql = @"
+SELECT max(c.range_end::timestamp)
+FROM timescaledb_information.chunks AS c
+WHERE c.hypertable_schema = $1 AND c.hypertable_name = $2
+AND   c.range_end::timestamp <= $3";
 
     /// <summary>The newest bucket the corrected daily holds, null when it holds none (#10692). Read from the catalog's materialization the
     /// way <see cref="QueryStoreCorrectedDailyHoldsDayAsync"/> reads it, and the view itself when it is not a continuous aggregate.</summary>
@@ -559,13 +581,14 @@ WHERE e <= $3";
         return await ScalarAsync(connection, $"SELECT max(bucket) FROM {relation}", cancellationToken) as DateTime?;
     }
 
-    /// <summary>Does the corrected daily hold a row in [<paramref name="from"/>, <paramref name="to"/>) (#10692)? The bounds are written
-    /// into the statement as literals, so the planner's chunk exclusion keeps the chunks they cover.</summary>
-    private static async Task<bool> QueryStoreCorrectedDailyHoldsRowBetweenAsync(NpgsqlConnection connection, DateTime from, DateTime to, CancellationToken cancellationToken)
+    /// <summary>Does <paramref name="view"/> hold a row in [<paramref name="from"/>, <paramref name="to"/>) (#10692)? Read from the catalog's
+    /// materialization, and the view itself when it is not a continuous aggregate. The bounds are written into the statement as literals,
+    /// so the planner's chunk exclusion keeps the chunks they cover.</summary>
+    private static async Task<bool> AggregateHoldsRowBetweenAsync(NpgsqlConnection connection, string view, DateTime from, DateTime to, CancellationToken cancellationToken)
     {
-        var relation = await ReadMaterializationFromCatalogAsync(connection, QueryStoreStatsCorrectedDailyView, cancellationToken) is { } mat
+        var relation = await ReadMaterializationFromCatalogAsync(connection, view, cancellationToken) is { } mat
             ? $"\"{mat.Schema}\".\"{mat.Name}\""
-            : $"collect.{QueryStoreStatsCorrectedDailyView}";
+            : $"collect.{view}";
         var lo = from.ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture);
         var hi = to.ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture);
         return await ScalarAsync(connection, $"SELECT EXISTS (SELECT 1 FROM {relation} WHERE bucket >= '{lo}'::timestamp AND bucket < '{hi}'::timestamp)", cancellationToken) is true;
@@ -2164,8 +2187,11 @@ LIMIT 1";
     /// <summary>The days in [<paramref name="fromUtc"/>, <paramref name="toUtc"/>) on which the corrected daily's materialization
     /// <paramref name="materialization"/> holds a key the legacy daily lacks, oldest first (#10560, #10692): a day the legacy daily has no
     /// row on, or a mixed day where some corrected row has no legacy row of the same key. The key is the corrected daily's group-by
-    /// columns, compared NULL-safe, as <see cref="QueryStoreDailyCopyDayHoldsKeyTheLegacyDailyLacksAsync"/> compares it. A skip scan over
-    /// the materialization's bucket index (one probe per day it holds in the range), then per such day an anti join of that day's
+    /// columns. It is compared as row text, the comparison the #10581 heal delete makes: a NULL renders as an empty field and an empty
+    /// string as "", so the comparison is NULL-safe and the anti join can hash. Five <c>IS NOT DISTINCT FROM</c> terms have no hash or
+    /// index to serve them, so a day whose keys all match (the common case) planned as a nested loop anti join over a materialized
+    /// day of the chunk, which on a large store ran past <see cref="SetupTimeoutSeconds"/> on every pass (#10692). A skip scan over
+    /// the materialization's bucket index (one probe per day it holds in the range), then per such day a hash anti join of that day's
     /// corrected rows against that day's legacy rows that stops at the first corrected row with no legacy key, so the read is bounded
     /// by the days of the range.</summary>
     internal static string QueryStoreDailyCopyCorrectedOnlyDaysSql(string materialization) => $@"
@@ -2179,15 +2205,15 @@ SELECT d.day FROM d
 WHERE d.day IS NOT NULL
 AND EXISTS (
     SELECT 1 FROM {materialization} AS m
-    WHERE m.bucket = d.day
+    WHERE m.bucket = d.day AND m.bucket >= $1 AND m.bucket < $2
     AND NOT EXISTS (
         SELECT 1 FROM collect.{QueryStoreStatsDailyView} AS l
-        WHERE l.bucket = d.day AND l.server_id IS NOT DISTINCT FROM m.server_id AND l.server_name IS NOT DISTINCT FROM m.server_name
-        AND l.database_name IS NOT DISTINCT FROM m.database_name AND l.module_name IS NOT DISTINCT FROM m.module_name
-        AND l.query_hash IS NOT DISTINCT FROM m.query_hash))
+        WHERE l.bucket = d.day
+        AND ROW(l.server_id, l.server_name, l.database_name, l.module_name, l.query_hash)::text
+          = ROW(m.server_id, m.server_name, m.database_name, m.module_name, m.query_hash)::text))
 ORDER BY d.day";
 
-    private static async Task<List<DateTime>> QueryStoreDailyCopyCorrectedOnlyDaysAsync(
+    internal static async Task<List<DateTime>> QueryStoreDailyCopyCorrectedOnlyDaysAsync(
         NpgsqlConnection connection, string materialization, DateTime fromUtc, DateTime toUtc, CancellationToken cancellationToken)
     {
         var days = new List<DateTime>();

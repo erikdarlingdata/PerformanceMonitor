@@ -957,8 +957,8 @@ ORDER BY c.bucket";
                         holesDeferred++;
                         bucketsDeferred += skippedBuckets;
                         logger?.LogInformation(
-                            "Materialization-hole repair (#10692): {View} has {Buckets} bucket(s) of hole in [{Start}, {End}) that its refresh floor {Floor} leaves out, so nothing was refreshed and the range is not counted as repaired.",
-                            target.View, skippedBuckets, start.ToString("O", CultureInfo.InvariantCulture), end.ToString("O", CultureInfo.InvariantCulture), floor.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+                            "Materialization-hole repair (#10692): {View} has {Buckets} bucket(s) of hole in [{Start}, {End}) that cannot be refreshed because {Reason}, so nothing was refreshed and the range is not counted as repaired.",
+                            target.View, skippedBuckets, start.ToString("O", CultureInfo.InvariantCulture), end.ToString("O", CultureInfo.InvariantCulture), RollupBackfill.FloorSkipReason(floor));
                         return (skippedBuckets, Array.Empty<(string Daily, DateTime Day)>());
                     }
 
@@ -984,12 +984,14 @@ ORDER BY c.bucket";
                            re-batches every bucket in the range regardless. Escalation on a MEASURED remainder,
                            the backfill's rule, never speculative. */
                         forced = true;
-                        holesForced++;
                         var repair = await RollupBackfill.RepairResultAsync(connection, target.View, start, end, disclosure, cancellationToken);
                         if (repair.SkippedBelowFloor is DateTime repairFloor)
                         {
                             return DeferFloorSkippedRange(repairFloor);
                         }
+
+                        /* #10692: counted once the forced refresh ran, so a forced repair the floor skipped is not counted as forced. */
+                        holesForced++;
 
                         remaining = (await ScanHolesAsync(connection, target, materialization.Value, start, lastBucket, cancellationToken)).Count;
                     }
@@ -1605,7 +1607,7 @@ ORDER BY c.bucket";
     /// chase (<see cref="ChaseRangesAfterRefresh"/>) so a day refreshed here is not refreshed or counted again
     /// there.
     /// </summary>
-    private static async Task<IReadOnlyList<(string Daily, DateTime Day)>> RefreshDependentDailiesAsync(
+    internal static async Task<IReadOnlyList<(string Daily, DateTime Day)>> RefreshDependentDailiesAsync(
         NpgsqlConnection connection, ILogger? logger, RefreshDisclosure disclosure, string closedView,
         IReadOnlyList<DateTime> touchedDays, CancellationToken cancellationToken)
     {
@@ -1645,6 +1647,8 @@ ORDER BY c.bucket";
                     continue;
                 }
 
+                /* #10692: only the days this daily's refresh ran on are logged and chained on to its own dependents. */
+                var refreshedDays = new List<DateTime>();
                 foreach (var day in kept)
                 {
                     var stopwatch = Stopwatch.StartNew();
@@ -1662,12 +1666,13 @@ ORDER BY c.bucket";
                     {
                         /* #10692: the day is below the daily's refresh floor and nothing ran, so it is neither refreshed nor chained on. */
                         logger?.LogInformation(
-                            "Materialization-hole repair (#10692): {Daily} for {Day} is below its refresh floor {Floor}, so it was not refreshed.",
-                            daily, day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), result.SkippedBelowFloor!.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+                            "Materialization-hole repair (#10692): {Daily} for {Day} was not refreshed because {Reason}.",
+                            daily, day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), RollupBackfill.FloorSkipReason(result.SkippedBelowFloor!.Value));
                         continue;
                     }
 
                     refreshed.Add((daily, day));
+                    refreshedDays.Add(day);
 
                     /* One line per forced refresh, the shape of the heal's per-day line (the daily, the day, the
                        seconds), so a slow day shows in the log as it happens rather than only in the per-daily
@@ -1677,11 +1682,16 @@ ORDER BY c.bucket";
                         daily, day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), stopwatch.Elapsed.TotalSeconds, closedView);
                 }
 
+                if (refreshedDays.Count == 0)
+                {
+                    continue;
+                }
+
                 logger?.LogInformation(
                     "Materialization-hole repair (#4716): {Hourly}'s repaired range invalidated {Days} day(s) of {Daily} that it already held a bucket for ({FirstDay} to {LastDay}) — refreshed them so a partial day does not stand until the source ages out.",
-                    closedView, kept.Count, daily, kept[0].ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), kept[^1].ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+                    closedView, refreshedDays.Count, daily, refreshedDays[0].ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), refreshedDays[^1].ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
 
-                refreshed.AddRange(await RefreshDependentDailiesAsync(connection, logger, disclosure, daily, kept, cancellationToken));
+                refreshed.AddRange(await RefreshDependentDailiesAsync(connection, logger, disclosure, daily, refreshedDays, cancellationToken));
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

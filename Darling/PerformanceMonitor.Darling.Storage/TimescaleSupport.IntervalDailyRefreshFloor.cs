@@ -31,18 +31,28 @@ public static partial class TimescaleSupport
     /// still holds, so that day is skipped. It is skipped only when the aggregate holds a row for it: with none there (a rebuilt
     /// aggregate) nothing whole can be overwritten, so the floor is that day's midnight and the refresh builds it from what the source
     /// holds. A source that holds no row at all gives <see cref="DateTime.MaxValue"/> when the aggregate holds rows, so nothing runs.</para>
+    /// <para>#10720 item 6: the source's own retention job can drop a source chunk under a forced repair that runs for hours, and the
+    /// repair would then recompute the aggregate's days over that chunk from nothing. The floor also moves past every source chunk the
+    /// retention could drop within a day, by the rule the Query Store corrected daily's floor uses
+    /// (<see cref="RaiseFloorPastDroppableSourceChunksAsync"/>), on the same condition: only when the aggregate holds a row in the part of
+    /// those days that [<paramref name="fromUtc"/>, <paramref name="toUtc"/>) covers. The interval hourly keeps
+    /// <see cref="IntervalRetentionSpan"/> and the interval daily keeps <see cref="IntervalDailyRetentionSpan"/>.</para>
     /// </summary>
     public static async Task<DateTime?> ReadIntervalDailyRefreshFloorAsync(
-        NpgsqlConnection connection, string view, DateTime fromUtc, CancellationToken cancellationToken)
+        NpgsqlConnection connection, string view, DateTime fromUtc, CancellationToken cancellationToken,
+        DateTime? utcNow = null, DateTime? toUtc = null)
     {
         string source;
+        TimeSpan sourceRetention;
         if (string.Equals(view, QueryStoreStatsIntervalDailyView, StringComparison.Ordinal))
         {
             source = QueryStoreStatsIntervalHourlyView;
+            sourceRetention = IntervalRetentionSpan;
         }
         else if (string.Equals(view, QueryStoreStatsDayGrainDailyView, StringComparison.Ordinal))
         {
             source = QueryStoreStatsIntervalDailyView;
+            sourceRetention = IntervalDailyRetentionSpan;
         }
         else
         {
@@ -72,6 +82,7 @@ public static partial class TimescaleSupport
             }
         }
 
+        floor = await RaiseFloorPastDroppableSourceChunksAsync(connection, source, sourceRetention, view, floor, fromUtc, toUtc, utcNow, cancellationToken);
         return fromUtc < floor ? floor : null;
     }
 

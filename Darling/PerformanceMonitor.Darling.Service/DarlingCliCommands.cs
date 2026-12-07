@@ -6645,15 +6645,15 @@ public static partial class DarlingCliCommands
                 var repair = await RollupBackfill.RepairResultAsync(connection, target.View, from, to, disclosure, cancellationToken);
                 if (repair.SkippedBelowFloor is DateTime skippedFloor)
                 {
-                    /* #10692: the corrected daily's refresh floor left the whole range out, so nothing was re-materialized. It is not a failure to
+                    /* #10692: the rollup's refresh floor left the whole range out, so nothing was re-materialized. It is not a failure to
                        retry: a re-run clamps the same way. */
                     floorSkipped++;
-                    output.WriteLine($"  [SKIP] {target.View}: not re-materialized. {from:yyyy-MM-dd HH:mm} .. {to:yyyy-MM-dd HH:mm} UTC lies below this rollup's refresh floor of {skippedFloor:yyyy-MM-dd}, where it holds the days copied from the legacy daily and a refresh would delete them.");
+                    output.WriteLine(RepairSkipLine(target.View, from, to, skippedFloor));
                     continue;
                 }
 
                 refreshed++;
-                output.WriteLine($"  [OK]   {target.View}: re-materialized {from:yyyy-MM-dd HH:mm} .. {to:yyyy-MM-dd HH:mm} UTC");
+                output.WriteLine(RepairOkLine(target.View, from, to, repair.RefreshedFrom));
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -6668,6 +6668,39 @@ public static partial class DarlingCliCommands
 
         return 0;
     }
+
+    /// <summary>The slice repair's line for a rollup the refresh floor left out entirely (#10692). The reason names what the view holds
+    /// below its floor: the corrected daily holds days copied from the legacy daily, and the interval daily and the day-grain daily hold days
+    /// their source's retention has dropped or is about to drop. A floor of <see cref="DateTime.MaxValue"/> is a source that holds no
+    /// row, which is said as that and not as a date.</summary>
+    internal static string RepairSkipLine(string view, DateTime from, DateTime to, DateTime floor)
+    {
+        var span = $"{from:yyyy-MM-dd HH:mm} .. {to:yyyy-MM-dd HH:mm} UTC";
+        if (floor == DateTime.MaxValue)
+        {
+            return $"  [SKIP] {view}: not re-materialized. {span}: its source holds no rows, so a refresh would delete the rows it holds.";
+        }
+
+        var holds = string.Equals(view, TimescaleSupport.QueryStoreStatsCorrectedDailyView, StringComparison.Ordinal)
+            ? "it holds the days copied from the legacy daily and the days its source's retention drops, and a refresh would delete them"
+            : "its source's retention has dropped or is about to drop the hours behind its days, and a refresh would delete them";
+        return $"  [SKIP] {view}: not re-materialized. {span} lies below this rollup's refresh floor of {floor:yyyy-MM-dd}, where {holds}.";
+    }
+
+    /// <summary>The slice repair's line for a rollup that was re-materialized (#10692): the bounds the refresh ran over. When the refresh
+    /// floor moved the start up, <paramref name="refreshedFrom"/> is that start and the line says the part below it was left as it is.</summary>
+    internal static string RepairOkLine(string view, DateTime from, DateTime to, DateTime? refreshedFrom)
+    {
+        var start = refreshedFrom is DateTime clamped && clamped > from ? clamped : from;
+        var line = $"  [OK]   {view}: re-materialized {start:yyyy-MM-dd HH:mm} .. {to:yyyy-MM-dd HH:mm} UTC";
+        return start > from ? line + $" ({from:yyyy-MM-dd HH:mm} .. {start:yyyy-MM-dd HH:mm} UTC lies below its refresh floor and was left as it is)" : line;
+    }
+
+    /// <summary>The <c>--backfill-rollups</c> slice line's skip text (#10692), with no date for a source that holds no rows.</summary>
+    internal static string SliceSkipText(DateTime floor)
+        => floor == DateTime.MaxValue
+            ? ", skipped: its source holds no rows"
+            : $", skipped: below this rollup's refresh floor of {floor:yyyy-MM-dd}";
 
     /// <summary>The rollups the Query Store slice repair re-materializes after its collapse: those fed by query_store_stats, in
     /// <see cref="RollupBackfill.Targets"/>' dependency order, without the frozen legacy hourly on a frozen store
@@ -10503,7 +10536,7 @@ AND   cst.collector_name = ANY($2)", connection) { CommandTimeout = ServiceComma
                     completed++;
                     output.WriteLine(string.Create(
                         CultureInfo.InvariantCulture,
-                        $"    [{completed:N0}/{plan.Slices:N0}] {from:yyyy-MM-dd} -> {to:yyyy-MM-dd}{(force ? ", forced" : "")}{(slice.SkippedBelowFloor is DateTime skippedAt ? $", skipped: below this rollup's refresh floor of {skippedAt:yyyy-MM-dd}" : "")}; coverage now starts {floor:yyyy-MM-dd HH:mm}"));
+                        $"    [{completed:N0}/{plan.Slices:N0}] {from:yyyy-MM-dd} -> {to:yyyy-MM-dd}{(force ? ", forced" : "")}{(slice.SkippedBelowFloor is DateTime skippedAt ? SliceSkipText(skippedAt) : "")}; coverage now starts {floor:yyyy-MM-dd HH:mm}"));
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {

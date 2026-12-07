@@ -1322,6 +1322,36 @@ public sealed class LegacyQueryStoreFreezeHealTests
                 await DailyHashAsync(connection, CorrectedDaily, day14, day14.AddDays(1), ct));
         });
 
+    /// <summary>
+    /// #10692: the corrected-only days read compares the key as row text (the comparison the #10581 delete makes) so the anti join can
+    /// hash. A NULL module name on both sides is the same key, so a day whose keys all match is not a corrected-only day. A NULL on one
+    /// side against an empty string on the other is two keys, so the day is one.
+    /// </summary>
+    [Fact]
+    public Task TheCorrectedOnlyDaysRead_MatchesANullModuleNameOnBothSides_AndNotANullAgainstAnEmptyString()
+        => RunLiveAsync("corrected-only days read, null key", async (connection, ct) =>
+        {
+            await FreezeWithBoundaryDay15Async(connection, ct);
+            var day14 = D0.AddDays(14);
+            var corrected = await MaterializationAsync(connection, CorrectedDaily, ct);
+            var legacy = await MaterializationAsync(connection, LegacyDaily, ct);
+            Assert.Empty(await TimescaleSupport.QueryStoreDailyCopyCorrectedOnlyDaysAsync(connection, corrected, day14, day14.AddDays(1), ct));
+
+            await SetModuleNameAsync(connection, corrected, day14, "NULL", ct);
+            await SetModuleNameAsync(connection, legacy, day14, "NULL", ct);
+            Assert.Empty(await TimescaleSupport.QueryStoreDailyCopyCorrectedOnlyDaysAsync(connection, corrected, day14, day14.AddDays(1), ct));
+
+            await SetModuleNameAsync(connection, legacy, day14, "''", ct);
+            Assert.Equal(new[] { day14 }, await TimescaleSupport.QueryStoreDailyCopyCorrectedOnlyDaysAsync(connection, corrected, day14, day14.AddDays(1), ct));
+        });
+
+    private static async Task SetModuleNameAsync(NpgsqlConnection connection, string relation, DateTime day, string literal, CancellationToken ct)
+    {
+        await using var set = new NpgsqlCommand($"UPDATE {relation} SET module_name = {literal} WHERE bucket = $1", connection);
+        set.Parameters.AddWithValue(day);
+        Assert.True(await set.ExecuteNonQueryAsync(ct) > 0);
+    }
+
     /// <summary>The columns of the corrected daily's row of <paramref name="day"/> whose query hash is md5(<paramref name="seed"/>), as one string, or null for no such row.</summary>
     private static async Task<string?> CorrectedKeyValuesAsync(NpgsqlConnection connection, DateTime day, string seed, CancellationToken ct)
     {
