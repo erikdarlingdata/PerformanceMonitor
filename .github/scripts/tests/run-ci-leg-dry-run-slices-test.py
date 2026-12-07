@@ -130,7 +130,7 @@ def pick_lite_class(names, declared):
     """#10667: the first of the sorted weights-file names whose class the test sources still declare. A built checkout lists its
     classes from the assembly, so the first entry of a weights file that is a step behind (a class since renamed or deleted) names
     no class there, and the leg fails for a reason that has nothing to do with the slices."""
-    return sorted(names)[0]
+    return next((n for n in sorted(names) if re.split(r"[.+/]", n)[-1].split("`")[0] in declared), None)
 
 
 # A weights file whose first entry names a class that no longer exists still gives a class that does.
