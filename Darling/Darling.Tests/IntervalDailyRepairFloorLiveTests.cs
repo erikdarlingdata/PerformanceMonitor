@@ -173,17 +173,20 @@ public sealed class IntervalDailyRepairFloorLiveTests
                 await RefreshAsync(connection, view, D0, D0.AddDays(Days), ct);
             }
 
-            /* Retention: the raw rows and the hourly's chunks below the edge go, and the daily keeps what it built. The chunks go
-               first, as retention drops them; the delete takes the rows of a chunk that straddles the edge. */
-            await DropChunksAsync(connection, "query_store_stats", sourceEdge, ct, raw: true);
+            /* Retention: the chunks below the edge go from raw and from the hourly (drop_chunks on a continuous aggregate takes its
+               materialization), and the daily keeps what it built. A chunk that straddles the edge keeps its rows, so what is left of
+               raw below the edge is deleted and the hourly refreshed over it: the hourly then holds nothing below the edge. */
+            await DropChunksAsync(connection, "query_store_stats", sourceEdge, ct);
             await DropChunksAsync(connection, Hourly, sourceEdge, ct);
             await using (var trim = new NpgsqlCommand(
-                $"DELETE FROM {await ResolveAsync(connection, Hourly, ct)} WHERE server_id = $1 AND bucket < $2", connection))
+                "DELETE FROM collect.query_store_stats WHERE server_id = $1 AND collection_time < $2", connection))
             {
                 trim.Parameters.AddWithValue(ServerId);
                 trim.Parameters.AddWithValue(sourceEdge);
                 await trim.ExecuteNonQueryAsync(ct);
             }
+
+            await RefreshAsync(connection, Hourly, D0, sourceEdge.Date.AddDays(1), ct);
 
             Assert.Equal(sourceEdge, await OldestAsync(connection, Hourly, ct));
 
@@ -252,11 +255,10 @@ FROM generate_series(0, 23) AS h CROSS JOIN generate_series(0, 1) AS q", connect
         return $"\"{materialization.Value.Schema}\".\"{materialization.Value.Name}\"";
     }
 
-    /// <summary>Retention's drop: whole chunks older than <paramref name="olderThan"/>, on the aggregate's materialization or the raw table.</summary>
-    private static async Task DropChunksAsync(NpgsqlConnection connection, string relation, DateTime olderThan, CancellationToken ct, bool raw = false)
+    /// <summary>Retention's drop: whole chunks older than <paramref name="olderThan"/> of the table or continuous aggregate named.</summary>
+    private static async Task DropChunksAsync(NpgsqlConnection connection, string relation, DateTime olderThan, CancellationToken ct)
     {
-        var target = raw ? $"collect.{relation}" : await ResolveAsync(connection, relation, ct);
-        await using var drop = new NpgsqlCommand($"SELECT count(*) FROM drop_chunks('{target.Replace("'", "''")}'::regclass, older_than => $1::timestamp)", connection);
+        await using var drop = new NpgsqlCommand($"SELECT count(*) FROM drop_chunks('collect.{relation}'::regclass, older_than => $1::timestamp)", connection);
         drop.Parameters.AddWithValue(olderThan);
         await drop.ExecuteScalarAsync(ct);
     }
