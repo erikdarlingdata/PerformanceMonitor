@@ -122,8 +122,8 @@ public sealed class WebTimeRangeTests
 
         var closed = r.GetProperty("closed");
         Assert.Equal("Past day", closed.GetProperty("button").GetString());
-        Assert.Equal("Oct 7, 7:01 am - Oct 8, 7:01 am (UTC-04:00)", closed.GetProperty("detail").GetString());
-        Assert.Equal("Time range: Past day, Oct 7, 7:01 am - Oct 8, 7:01 am (UTC-04:00)", closed.GetProperty("ariaLabel").GetString());
+        Assert.Equal("10/07 7:01 AM - 10/08 7:01 AM (UTC-04:00)", closed.GetProperty("detail").GetString());
+        Assert.Equal("Time range: Past day, 10/07 7:01 AM - 10/08 7:01 AM (UTC-04:00)", closed.GetProperty("ariaLabel").GetString());
         Assert.Equal("false", closed.GetProperty("expanded").GetString());
         Assert.Equal("dialog", closed.GetProperty("haspopup").GetString());
         Assert.Equal(24, closed.GetProperty("windowHours").GetInt32());
@@ -177,7 +177,7 @@ public sealed class WebTimeRangeTests
         if (!TryRunNode("time-range-picker-harness.mjs", out var r, s_jsDir)) return;
 
         var ok = r.GetProperty("typedOk");
-        Assert.Equal("45m  Oct 8, 6:16 am - Oct 8, 7:01 am (UTC-04:00)", ok.GetProperty("preview").GetString());
+        Assert.Equal("45m  10/08 6:16 AM - 10/08 7:01 AM (UTC-04:00)", ok.GetProperty("preview").GetString());
         Assert.Contains("trp-ok", ok.GetProperty("previewClass").GetString());
         Assert.False(ok.GetProperty("applyDisabled").GetBoolean());
 
@@ -236,13 +236,13 @@ public sealed class WebTimeRangeTests
         Assert.True(presets.GetProperty("afterDisabled").GetProperty("open").GetBoolean());
         var period = presets.GetProperty("afterPeriod");
         Assert.Equal("Previous Week", period.GetProperty("button").GetString());
-        Assert.Equal("Sep 28, 12:00 am - Oct 5, 12:00 am (UTC-04:00)", period.GetProperty("detail").GetString());
+        Assert.Equal("09/28 12:00 AM - 10/05 12:00 AM (UTC-04:00)", period.GetProperty("detail").GetString());
         Assert.Equal(168, period.GetProperty("window").GetProperty("hours").GetInt32());
         Assert.Equal("2026-10-05T04:00:00.000Z", period.GetProperty("window").GetProperty("asOf").GetString());
 
         var picked = r.GetProperty("picked");
         Assert.Equal("2026-10-01 13:00 - 2026-10-01 15:00", picked.GetProperty("text").GetString());
-        Assert.Equal("2h  Oct 1, 1:00 pm - Oct 1, 3:00 pm (UTC-04:00)", picked.GetProperty("preview").GetString());
+        Assert.Equal("2h  10/01 1:00 PM - 10/01 3:00 PM (UTC-04:00)", picked.GetProperty("preview").GetString());
 
         // Review r1 M3: moving only the start of a live range leaves the end as "now", so the range keeps refreshing; typing an end fixes it.
         var liveEnd = r.GetProperty("liveEnd");
@@ -273,7 +273,7 @@ public sealed class WebTimeRangeTests
         if (!TryRunNode("time-range-picker-harness.mjs", out var r, s_jsDir)) return;
 
         Assert.Equal(string.Empty, r.GetProperty("compact").GetProperty("detail").GetString());
-        Assert.Equal("Past day, Oct 7, 7:01 am - Oct 8, 7:01 am (UTC-04:00)", r.GetProperty("compact").GetProperty("title").GetString());
+        Assert.Equal("Past day, 10/07 7:01 AM - 10/08 7:01 AM (UTC-04:00)", r.GetProperty("compact").GetProperty("title").GetString());
         Assert.Equal("Data here is collected every 5 minutes.", r.GetProperty("notes").GetProperty("short").GetString());
 
         var select = r.GetProperty("select");
@@ -291,10 +291,30 @@ public sealed class WebTimeRangeTests
         Assert.Equal(new[] { "Year to Date", "Previous Year" }, Strings(reach, "items"));
 
         var slides = r.GetProperty("slides");
-        Assert.Equal("Oct 8, 6:01 am - Oct 8, 7:01 am (UTC-04:00)", slides.GetProperty("first").GetString());
-        Assert.Equal("Oct 8, 7:01 am - Oct 8, 8:01 am (UTC-04:00)", slides.GetProperty("second").GetString());
+        Assert.Equal("10/08 6:01 AM - 10/08 7:01 AM (UTC-04:00)", slides.GetProperty("first").GetString());
+        Assert.Equal("10/08 7:01 AM - 10/08 8:01 AM (UTC-04:00)", slides.GetProperty("second").GetString());
         Assert.Equal("Previous Month", slides.GetProperty("afterSetSpec").GetString());
         Assert.Equal("previous-month", slides.GetProperty("specId").GetString());
+    }
+
+    /// <summary>#10570: a picker given a German locale shows its start and end in German beside the button, in its accessible name, in
+    /// the compact tooltip and in the preview before Apply. The year shows only when the range reaches into another year, the seconds
+    /// only on a fixed range that has them, and the range it raises keeps the fixed label the shared fixture pins.</summary>
+    [Fact]
+    public void ThePickerText_FollowsTheLocale_AndTheRaisedRangeKeepsTheFixedLabel()
+    {
+        if (!TryRunNode("time-range-picker-harness.mjs", out var r, s_jsDir)) return;
+
+        var german = r.GetProperty("german");
+        Assert.Equal("07.10. 07:01 - 08.10. 07:01 (UTC-04:00)", german.GetProperty("detail").GetString());
+        Assert.Equal("Time range: Past day, 07.10. 07:01 - 08.10. 07:01 (UTC-04:00)", german.GetProperty("ariaLabel").GetString());
+        Assert.Equal("Past day, 07.10. 07:01 - 08.10. 07:01 (UTC-04:00)", german.GetProperty("title").GetString());
+        Assert.Equal("45m  08.10. 06:16 - 08.10. 07:01 (UTC-04:00)", german.GetProperty("preview").GetString());
+        Assert.Equal("08.10. 06:16 - 08.10. 07:01 (UTC-04:00)", german.GetProperty("afterApply").GetString());
+        Assert.Equal(new[] { "45m  Oct 8, 6:16 am - Oct 8, 7:01 am (UTC-04:00)" }, Strings(german, "applied"));
+        Assert.Equal("4d  30.12.2025 00:00 - 03.01.2026 00:00 (UTC-05:00)", german.GetProperty("otherYear").GetString());
+        Assert.Equal("1h 59m  01.10. 13:00:30 - 01.10. 15:00 (UTC-04:00)", german.GetProperty("seconds").GetString());
+        Assert.Equal("4d  12/30/2025 12:00 AM - 01/03/2026 12:00 AM (UTC-05:00)", german.GetProperty("usOtherYear").GetString());
     }
 
     /// <summary>On the server page a range under an hour is fetched as the whole hour that holds it (the reads take integer hours) with
