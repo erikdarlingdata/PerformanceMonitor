@@ -5,7 +5,8 @@
 
 .DESCRIPTION
   Dot-sourced by run-ci-leg.ps1 and run-darling-pg-shard.ps1, like crash-dumps.ps1. The decision is the JSON the plan job wrote
-  (ci-plan.py quarantine_for_run, ci-select.py quarantine_decide), saved by run-ci-leg.ps1 as TestResults/quarantine.json.
+  (ci-plan.py quarantine_for_run, ci-select.py quarantine_decide), saved by run-ci-leg.ps1 as quarantine.json in the run's own temp
+  folder (#10662), so two legs at once in one checkout each keep their own.
 
   Get-QuarantineArgs      `-method- <test>` pairs for a suite on a pull request run; none on a dev run (a dev run runs the test).
   Resolve-QuarantinedFailure

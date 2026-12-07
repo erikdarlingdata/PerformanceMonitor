@@ -24,7 +24,7 @@ namespace Darling.Tests;
 /// #10533: the ceilings section of get_headroom_projection on a live scratch store, through the tool: a crossing with query and procedure
 /// CPU gives ceilings whose crossing is cpu.headroom's reached_at_utc, no consumer rows give consumers_not_collected, zero deltas give
 /// consumers_measured_zero, no crossing gives nothing_to_recommend, and a PostgreSQL target gives not_collected. The section's read timing
-/// out gives unavailable and a caller's cancel propagates. The read ranks consumers over the hours with a CPU sample only, and two
+/// out gives failed and a caller's cancel propagates. The read ranks consumers over the hours with a CPU sample only, and two
 /// procedures whose first 128 characters match stay two consumers.
 /// </summary>
 [Collection("live-postgres")]
@@ -344,7 +344,7 @@ FROM (VALUES (1, '_a', 30000000::bigint), (2, '_b', 70000000::bigint)) AS p(n, s
     }
 
     [Fact]
-    public async Task ATimedOutReadIsUnavailableAndACancelPropagates()
+    public async Task ATimedOutReadIsFailedAndACancelPropagates()
     {
         await WithStoreAsync(async (c, ct) =>
         {
@@ -366,7 +366,9 @@ FROM (VALUES (1, '_a', 30000000::bigint), (2, '_b', 70000000::bigint)) AS p(n, s
 
             var node = JsonSerializer.SerializeToElement(await DarlingMcpHeadroomCeilings.ReadAsync(
                 postgres, BoxId, BoxServer, windowEnd, 21, 28, computed.Projection, 1, null, ct));
-            Assert.Equal("unavailable", node.GetProperty("state").GetString());
+            Assert.Equal("failed", node.GetProperty("state").GetString());
+            Assert.Equal(0, node.GetProperty("consumers").GetArrayLength());
+            Assert.Equal(JsonValueKind.Null, node.GetProperty("split").ValueKind);
             Assert.Equal("The ceilings read timed out after 1 s, so no ceilings are given. The CPU answer is complete.", node.GetProperty("sentence").GetString());
             await tx.RollbackAsync(ct);
 

@@ -30,8 +30,13 @@ internal static class DarlingMcpHeadroomCeilings
     /// <summary>A PostgreSQL target: no query or procedure CPU is collected, and the engine is not called.</summary>
     internal const string StateNotCollected = "not_collected";
 
-    /// <summary>The ceilings read threw or timed out. The rest of the answer is complete.</summary>
-    internal const string StateUnavailable = "unavailable";
+    /// <summary>The ceilings read threw or ran past its own deadline, as limits_status names a failed limits read. The rest of the answer
+    /// is complete.</summary>
+    internal const string StateFailed = "failed";
+
+    /// <summary>The ceilings read's own deadline in seconds (#10686): one bound over every statement the section runs, well under the
+    /// caller's, so a blocked optional read leaves the rest of the answer its time.</summary>
+    internal const int ReadSeconds = 15;
 
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
@@ -39,14 +44,18 @@ internal static class DarlingMcpHeadroomCeilings
         t is { } v ? DateTime.SpecifyKind(v, DateTimeKind.Utc).ToString("o", Inv) : null;
 
     /// <summary>
-    /// The section for one projection. A PostgreSQL target answers <see cref="StateNotCollected"/>, a read that throws or times out answers
-    /// <see cref="StateUnavailable"/>, and only the caller's own cancellation propagates.
+    /// The section for one projection. A PostgreSQL target answers <see cref="StateNotCollected"/>, a read that throws or runs past
+    /// <paramref name="commandTimeoutSeconds"/> (one deadline over all of the section's statements) answers <see cref="StateFailed"/>, and
+    /// only the caller's own cancellation propagates.
     /// </summary>
     internal static async Task<object> ReadAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, DateTime windowEnd, int lookbackDays, int lookaheadDays,
         CpuProjection projection, int commandTimeoutSeconds, ILogger? logger, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(projection);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(commandTimeoutSeconds));
+        var token = deadline.Token;
         try
         {
             string? engineKind;
@@ -54,7 +63,7 @@ internal static class DarlingMcpHeadroomCeilings
             {
                 command.CommandTimeout = commandTimeoutSeconds;
                 command.Parameters.AddWithValue(serverId);
-                var value = await command.ExecuteScalarAsync(cancellationToken);
+                var value = await command.ExecuteScalarAsync(token);
                 engineKind = value is null or DBNull ? null : (string)value;
             }
 
@@ -83,7 +92,7 @@ internal static class DarlingMcpHeadroomCeilings
                     .Where(h => h < end && weekHours.Contains(projection.HourOfWeek(h)))
                     .ToList();
                 var read = await DarlingHeadroomReader.ReadCeilingsAsync(
-                    postgres, serverId, start, end, lookbackHours, DarlingHeadroomReader.CeilingsConsumersPerKind, commandTimeoutSeconds, cancellationToken);
+                    postgres, serverId, start, end, lookbackHours, DarlingHeadroomReader.CeilingsConsumersPerKind, commandTimeoutSeconds, token);
                 request = request with { Split = read.Split, Consumers = read.Consumers };
             }
 
@@ -92,19 +101,25 @@ internal static class DarlingMcpHeadroomCeilings
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             logger?.LogWarning(ex, "get_headroom_projection: the ceilings read for server {ServerId} failed; the answer goes without its ceilings.", serverId);
-            var timedOut = ex is TimeoutException || ex.InnerException is TimeoutException;
-            return Status(StateUnavailable, timedOut
+            var timedOut = ex is TimeoutException || ex.InnerException is TimeoutException || ex is OperationCanceledException;
+            return Status(StateFailed, timedOut
                 ? string.Create(Inv, $"The ceilings read timed out after {commandTimeoutSeconds} s, so no ceilings are given. The CPU answer is complete.")
                 : $"The ceilings read failed ({ex.GetType().Name}), so no ceilings are given. The CPU answer is complete.");
         }
     }
 
+    /// <summary>A section the engine did not answer, in <see cref="Node"/>'s shape: nothing judged, so no crossing, split or consumer.</summary>
     private static object Status(string state, string sentence) => new
     {
         state,
         nothing_to_recommend = false,
         crossing_utc = (string?)null,
+        crossing_hours = (int?)null,
+        attribution_unknown_hours_of_week = (int?)null,
         sentence,
+        split = (object?)null,
+        consumers = Array.Empty<object>(),
+        consumers_left_off = 0,
     };
 
     /// <summary>The engine's answer as the reply carries it.</summary>

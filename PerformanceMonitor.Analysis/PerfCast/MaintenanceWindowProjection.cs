@@ -28,7 +28,10 @@ public enum MaintenanceJobKind
 }
 
 /// <summary>One Agent job the user tags as maintenance, and its window (#10527). <see cref="JobName"/> matches job
-/// history's job name, case-insensitive, with leading and trailing white space ignored. The name is the key, so a job
+/// history's job name, case-insensitive through the store's <c>lower()</c>, with leading and trailing white space
+/// ignored. The engine meets a tag and its runs by the exact trimmed name the store hands the runs back under, and a tag
+/// with no history under that name by a history no tag claims that matches it ignoring case (#10632).
+/// The name is the key, so a job
 /// dropped and recreated under the same name keeps its tag and its runs pool across the two job ids, which is accepted.
 /// <see cref="MustFinishBy"/> is a time of day on the server's local clock, the clock job history records run starts
 /// in.</summary>
@@ -130,14 +133,22 @@ public sealed record MaintenanceJobProjection(
 /// size. <see cref="ClockCollected"/> is false when no time zone or UTC offset is collected, so run starts were read as
 /// UTC. <see cref="StaleDataSizeAtUtc"/> is the collection time of the newest total when it is more than
 /// <see cref="MaintenanceWindowProjection.MaxDataSizeAgeHours"/> hours before the as-of instant: today's size is then
-/// not known, and no job gets a growth number.</summary>
+/// not known, and no job gets a growth number. <see cref="JobHistoryEngineCapable"/> is true when the caller found no
+/// engine reason that keeps the job history collector off the server (#10632): a SQL Server target, one whose engine the
+/// registry does not know yet, and, in <c>get_maintenance_jobs</c>, one whose registry read failed. It is false when the
+/// server's engine has no Agent job history (a PostgreSQL target or an Azure SQL Database), and false by default for a
+/// caller that does not say. <see cref="JobHistoryCollectorSucceeded"/> is whether the job history collector has a
+/// successful run recorded for the server. Both are read only when <see cref="JobHistoryCollected"/> is false, and they
+/// pick which sentence the server gets for its missing job history.</summary>
 public sealed record MaintenanceServerFacts(
     bool JobHistoryCollected = true,
     bool HasAgentBackupJob = true,
     decimal? CurrentDataSizeMb = null,
     int UnreadDatabases = 0,
     bool ClockCollected = true,
-    DateTime? StaleDataSizeAtUtc = null);
+    DateTime? StaleDataSizeAtUtc = null,
+    bool JobHistoryEngineCapable = false,
+    bool JobHistoryCollectorSucceeded = false);
 
 /// <summary>The maintenance window projection for one server's tagged jobs (#10527). <see cref="Untested"/> is true until
 /// a lab window scores the duration fit.</summary>
@@ -202,10 +213,23 @@ public static class MaintenanceWindowProjection
     public const string ServerTotalSizeAssumption =
         "Data size is the server's total used data file size, because job history does not record which databases a job touches.";
 
-    /// <summary>The sentence a server with no job history at all gets, in place of the backup sentence: a PostgreSQL
-    /// target, an Azure SQL Database or a stopped Agent has no history to judge.</summary>
+    /// <summary>The sentence a server with no job history at all gets, in place of the backup sentence, when its engine has
+    /// no Agent job history (a PostgreSQL target or an Azure SQL Database), and for a caller that does not say its
+    /// engine can keep job history.</summary>
     public const string JobHistoryNotCollectedAssumption =
         "No Agent job history is collected for this server, so its Agent jobs, backups among them, cannot be judged here.";
+
+    /// <summary>The sentence a server with no job history gets when its engine can keep job history and the job history
+    /// collector has no successful run recorded for it (#10632), such as a server added before the collector's first
+    /// run.</summary>
+    public const string JobHistoryNotCollectedYetAssumption =
+        "No Agent job history is collected for this server yet, so its Agent jobs, backups among them, are judged once the job history collector stores its runs.";
+
+    /// <summary>The sentence a server with no job history gets when its engine can keep job history and the job history
+    /// collector has run on it successfully (#10632): the collector found no Agent job runs, as on an instance with no
+    /// Agent jobs, a stopped Agent or no Agent at all (Express). It promises no later history.</summary>
+    public const string JobHistoryNoneFoundAssumption =
+        "The job history collector runs on this server but stored no Agent job history in the lookback: the server has no Agent jobs that ran, or its Agent is stopped or absent. Its Agent jobs, backups among them, cannot be judged here.";
 
     /// <summary>The sentence a server with no collected time zone or UTC offset gets: its run starts were read as UTC.</summary>
     public const string NoServerClockAssumption =
@@ -258,15 +282,30 @@ public static class MaintenanceWindowProjection
             throw new ArgumentOutOfRangeException(nameof(dataMultiplier), dataMultiplier, "The data multiplier must be above 0.");
         }
 
+        /* A tag and its runs meet by the exact trimmed name first (#10632). The store matches a run to a tag by its own
+           lower() and hands each run back under the tag name it matched, so an ignore-case rule here would join two tags
+           that the store keeps apart (two names that differ only by a capital outside ASCII on a C collation store), and
+           a run that matched two tags would count twice in one fit. A tag with no history under its exact name takes the
+           histories that match it ignoring case and that no tag has claimed, each history going to one tag at most, so a
+           caller that passes job history's own spelling still meets its tag. */
         var byName = histories
-            .GroupBy(h => h.JobName.Trim(), StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => g.SelectMany(h => h.Runs).ToList(), StringComparer.OrdinalIgnoreCase);
+            .GroupBy(h => h.JobName.Trim(), StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.SelectMany(h => h.Runs).ToList(), StringComparer.Ordinal);
+        var distinctTags = tags.Select(t => t with { JobName = t.JobName.Trim() })
+            .GroupBy(t => t.JobName, StringComparer.Ordinal).Select(g => g.First()).ToList();
+        var claimed = distinctTags.Select(t => t.JobName).Where(byName.ContainsKey).ToHashSet(StringComparer.Ordinal);
 
         var jobs = new List<MaintenanceJobProjection>();
-        foreach (var tag in tags.Select(t => t with { JobName = t.JobName.Trim() })
-                     .GroupBy(t => t.JobName, StringComparer.OrdinalIgnoreCase).Select(g => g.First()))
+        foreach (var tag in distinctTags)
         {
-            var runs = byName.TryGetValue(tag.JobName, out var found) ? found : new List<MaintenanceWindowRun>();
+            if (!byName.TryGetValue(tag.JobName, out var runs))
+            {
+                var loose = byName.Keys
+                    .Where(k => !claimed.Contains(k) && string.Equals(k, tag.JobName, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                claimed.UnionWith(loose);
+                runs = loose.SelectMany(k => byName[k]).ToList();
+            }
             jobs.Add(ProjectJob(tag, runs, facts, dataMultiplier));
         }
 
@@ -285,7 +324,9 @@ public static class MaintenanceWindowProjection
         }
         if (!facts.JobHistoryCollected)
         {
-            assumptions.Add(JobHistoryNotCollectedAssumption);
+            assumptions.Add(!facts.JobHistoryEngineCapable ? JobHistoryNotCollectedAssumption
+                : facts.JobHistoryCollectorSucceeded ? JobHistoryNoneFoundAssumption
+                : JobHistoryNotCollectedYetAssumption);
         }
         else if (!facts.HasAgentBackupJob && !tags.Any(t => t.Kind == MaintenanceJobKind.Backup))
         {

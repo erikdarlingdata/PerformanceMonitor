@@ -150,6 +150,8 @@ public sealed record QueriesMultiplierCheck(
 /// <paramref name="BandMeasured"/> is false when the history is too thin for a band (or there is no projection): the
 /// band fields of <paramref name="Hours"/> then equal the projection and carry no measured spread, so a consumer shows
 /// no band.
+/// <paramref name="CpuCountChanges"/> lists at most <see cref="CpuHeadroomEngine.MaxCpuCountChangesListed"/> changes, the first and
+/// the newest, and <see cref="CpuCountChangesLeftOut"/> counts the rest (#10640).
 /// </summary>
 public sealed record CpuProjection(
     string? NoProjectionReason,
@@ -179,4 +181,8 @@ public sealed record CpuProjection(
     /// <summary>The hour of the week the projection keys a UTC hour on (#10533): the server's local clock when its UTC offset was captured,
     /// else UTC.</summary>
     public Func<DateTime, int> HourOfWeek { get; init; } = CpuHeadroomEngine.HourOfWeek;
+
+    /// <summary>The CPU count changes inside the lookback that <see cref="CpuCountChanges"/> leaves out, between its first and its newest
+    /// (#10640). 0 when every change is listed.</summary>
+    public int CpuCountChangesLeftOut { get; init; }
 }

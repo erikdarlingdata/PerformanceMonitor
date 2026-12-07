@@ -91,6 +91,12 @@ public static class CpuHeadroomEngine
     /// days before the as-of time (a collector that stopped).</summary>
     public const double StaleHistoryDays = 1.0;
 
+    /// <summary>The most CPU count changes a projection lists (#10640): the first change in the lookback and the newest ones
+    /// after it. The changes between them are counted in <see cref="CpuProjection.CpuCountChangesLeftOut"/> and named at the end
+    /// of the CPU count sentence, so a server whose sampled CPU count keeps changing keeps a saved projection's detail and the
+    /// <c>get_headroom_projection</c> answer inside the answer budget. The level step search still reads every change.</summary>
+    public const int MaxCpuCountChangesListed = 20;
+
     private const int HoursPerWeek = 168;
 
     private const int MinutesPerHour = 60;
@@ -159,7 +165,8 @@ public static class CpuHeadroomEngine
         }).ToList();
 
         var changes = CountChanges(counts, counted[0].HourUtc, asOf > lookbackEnd ? asOf : lookbackEnd);
-        string? countSentence = changes.Count == 0 || todayCount is null ? null : DescribeCountChanges(changes, todayCount.Value);
+        var (listedChanges, changesLeftOut) = ListedCountChanges(changes);
+        string? countSentence = changes.Count == 0 || todayCount is null ? null : DescribeCountChanges(listedChanges, changesLeftOut, todayCount.Value);
 
         // The clock the hours of the week and of the day, and the days, are keyed on (#10588).
         var clock = HeadroomClock.From(request.ClockCaptures);
@@ -569,6 +576,7 @@ public static class CpuHeadroomEngine
             assumptions.Add(new("today_use", "No CPU hour was counted in the 24 hours before the as-of time, so today's use is not shown."));
         }
 
+        double headroomMultiplier = peakToday < limitPercent && growthHolds ? multiplier : 1.0;
         var headroom = new PerfCastHeadroom(state, "queries", reachedAt, Math.Round(highestOffered, 2), reachedAtUtc, headroomSentence);
         var summary = new PerfCastSummary(subject, todayUse, limit, headroom, assumptions, lowConfidence, quietSentence);
 
@@ -579,17 +587,20 @@ public static class CpuHeadroomEngine
             multiplier,
             Round(peakAtMultiplier),
             quietSentence is null ? projected : Array.Empty<CpuProjectionHour>(),
-            changes,
+            listedChanges,
             countSentence,
             levelStep,
             check,
             summary,
             !thin)
         {
-            // #10533: the hours FirstHourOver judged reached_at_utc on, unrounded, and the clock the hours of the week are keyed on.
-            HeadroomMultiplier = reachedAtUtc is not null && peakToday < limitPercent ? multiplier : 1.0,
-            HeadroomHours = peakHours.Select(h => new CeilingHour(h, p95Model.Predict(h) + P95Shift(h, reachedAtUtc is not null && peakToday < limitPercent ? multiplier : 1.0))).ToList(),
+            // #10533: the hours FirstHourOver judged reached_at_utc on, unrounded, and the clock the hours of the week are keyed on. Under the
+            // limit today with growth holding, the hours are at the multiplier applied, with or without a date, so a quiet answer is judged
+            // at the queries asked for.
+            HeadroomMultiplier = headroomMultiplier,
+            HeadroomHours = peakHours.Select(h => new CeilingHour(h, p95Model.Predict(h) + P95Shift(h, headroomMultiplier))).ToList(),
             HourOfWeek = h => HourOfWeek(clock.Local(h)),
+            CpuCountChangesLeftOut = changesLeftOut,
         };
     }
 
@@ -738,18 +749,41 @@ public static class CpuHeadroomEngine
         return changes;
     }
 
-    private static string DescribeCountChanges(List<CpuCountChange> changes, int today)
+    /// <summary>The changes a projection lists, oldest first, and how many it leaves out (#10640): every change when there are at most
+    /// <see cref="MaxCpuCountChangesListed"/>, else the first and the newest <see cref="MaxCpuCountChangesListed"/> - 1.</summary>
+    private static (List<CpuCountChange> Listed, int LeftOut) ListedCountChanges(List<CpuCountChange> changes)
+    {
+        if (changes.Count <= MaxCpuCountChangesListed)
+        {
+            return (changes, 0);
+        }
+
+        var listed = new List<CpuCountChange>(MaxCpuCountChangesListed) { changes[0] };
+        listed.AddRange(changes.Skip(changes.Count - (MaxCpuCountChangesListed - 1)));
+        return (listed, changes.Count - MaxCpuCountChangesListed);
+    }
+
+    /// <summary>The CPU count sentence over the listed changes. With changes left out, the second listed change follows a gap, so it
+    /// names its from count instead of reading as "and back", and the sentence ends with how many changes it leaves out.</summary>
+    private static string DescribeCountChanges(List<CpuCountChange> changes, int leftOut, int today)
     {
         var text = new System.Text.StringBuilder();
         text.Append(CultureInfo.InvariantCulture, $"CPU count went from {changes[0].From} to {changes[0].To} on {changes[0].ChangedAtUtc:MM-dd HH:mm}");
         for (int i = 1; i < changes.Count; i++)
         {
-            text.Append(changes[i].To == changes[i - 1].From
-                ? string.Create(CultureInfo.InvariantCulture, $" and back on {changes[i].ChangedAtUtc:MM-dd HH:mm}")
-                : string.Create(CultureInfo.InvariantCulture, $", then to {changes[i].To} on {changes[i].ChangedAtUtc:MM-dd HH:mm}"));
+            text.Append(leftOut > 0 && i == 1
+                ? string.Create(CultureInfo.InvariantCulture, $", then from {changes[i].From} to {changes[i].To} on {changes[i].ChangedAtUtc:MM-dd HH:mm}")
+                : changes[i].To == changes[i - 1].From
+                    ? string.Create(CultureInfo.InvariantCulture, $" and back on {changes[i].ChangedAtUtc:MM-dd HH:mm}")
+                    : string.Create(CultureInfo.InvariantCulture, $", then to {changes[i].To} on {changes[i].ChangedAtUtc:MM-dd HH:mm}"));
         }
 
         text.Append(CultureInfo.InvariantCulture, $". History is shown in today's {today} CPUs.");
+        if (leftOut > 0)
+        {
+            text.Append(CultureInfo.InvariantCulture, $" {leftOut} CPU count change{(leftOut == 1 ? "" : "s")} between the first and the newest {changes.Count - 1} {(leftOut == 1 ? "is" : "are")} left out.");
+        }
+
         return text.ToString();
     }
 

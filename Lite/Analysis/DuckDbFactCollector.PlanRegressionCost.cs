@@ -1217,6 +1217,16 @@ HAVING bool_or(two_plans)";
     /// </summary>
     internal static void SetHoldTimeForTests(Func<long, long, TimeSpan>? holdTime) => s_holdTime.Value = holdTime;
 
+    private static readonly AsyncLocal<TimeSpan?> s_keyPassTime = new();
+
+    /// <summary>
+    /// A test seam, per async flow: the time a keyed read's key pass counts as having taken inside its first hold (#10673), in place
+    /// of the time it took, so a test can say how much of the first hold was the key pass without timing anything. A hold time given
+    /// through <see cref="SetHoldTimeForTests"/> stands for the whole hold, so with it and no key pass time the key pass counts as none.
+    /// Null for the time the key pass took, as in production.
+    /// </summary>
+    internal static void SetKeyPassTimeForTests(TimeSpan? keyPassTime) => s_keyPassTime.Value = keyPassTime;
+
     private static readonly AsyncLocal<TimeSpan?> s_remainderCeiling = new();
 
     /// <summary>
@@ -1286,7 +1296,8 @@ HAVING bool_or(two_plans)";
     /// With <paramref name="keyPass"/> (#9994, a compare's read) the first hold runs the key pass in place of the list
     /// (<see cref="PlanRegressionKeyPass"/>): it lists only the databases that hold a query with two plans, so a database with none
     /// takes no hold, and the statements read their queries from its keys. Each later hold takes the more rows of what the rate the
-    /// hold before it measured allows and of the row price (<see cref="PricedHoldRows"/>), never below the next database. The first
+    /// hold before it measured allows and of the row price (<see cref="PricedHoldRows"/>), never below the next database. The key
+    /// pass is timed apart and taken out of the first hold's time before that rate is made from it (#10673). The first
     /// hold's pricing, the one-hold limit, and the rule that sets the rest against the writers' configured park tail are the same.
     /// </para>
     /// </summary>
@@ -1322,7 +1333,7 @@ HAVING bool_or(two_plans)";
            fold budget is then every row. Otherwise its fold budget is none, so no batch folds the rest in
            past the tail the rule refused. The first hold's remainder logs which, with its figures, and so does a later one that goes in
            one final hold. Any other read sizes them from the whole hold and folds against that size. */
-        void SizeNextHold(long rowsRead, TimeSpan held)
+        void SizeNextHold(long rowsRead, TimeSpan held, TimeSpan keyPassTime)
         {
             if (!firstBatchInListHold)
             {
@@ -1332,13 +1343,17 @@ HAVING bool_or(two_plans)";
             }
 
             held = s_holdTime.Value?.Invoke(rowsRead, listedRows) ?? held;
+            /* #10673: the first hold of a keyed read runs the key pass before its statement, and a later hold reads no key, so the key
+               pass's own time (keyPassTime, timed apart inside the first hold, none for a later hold) is taken out of the hold's time
+               before the rate, the ceiling and the remainder estimate are made from it. The rest of the hold, its fixed cost included,
+               stays in, so the rate is the statement's on this host. */
+            held -= keyPassTime < held ? keyPassTime : held;
             var lowest = lowestHoldFixedCost < holdFixedCost ? lowestHoldFixedCost : holdFixedCost;
             budget = NextBatchRows(rowsRead, held, target, holdFixedCost, lowest, pending.Count > 0 ? pending[0].Rows : 0);
             /* #9994: a keyed read's later hold reads no key again, so it is sized at the row price as well, and takes the more rows of
-               the two. The first hold's measured time includes its key pass, so the rate it gives errs high, and the row price lifts
-               the hold back to what its statement alone is priced at. The lift never passes the rows the measured rate fits inside the
-               one-hold ceiling, at either end of the path's fixed cost, so on a host whose rows cost more than the price the row price
-               never lifts a hold past the ceiling. A hold still takes at least the next database. */
+               the two. The lift never passes the rows the measured rate, the key pass taken out, fits inside the one-hold ceiling, at
+               either end of the path's fixed cost, so on a host whose rows cost more than the price the row price never lifts a hold
+               past the ceiling. A hold still takes at least the next database. */
             if (keyPass is not null)
             {
                 var ceilingRows = Math.Min(CeilingHoldRows(rowsRead, held, holdFixedCost), CeilingHoldRows(rowsRead, held, lowest));
@@ -1424,6 +1439,7 @@ HAVING bool_or(two_plans)";
             var statementFrom = Stopwatch.GetTimestamp();
             var firstBatchRows = 0L;
             var firstCovered = 0L;
+            var firstKeyPassTime = TimeSpan.Zero;
             if (reducedWindows is null)
             {
                 Listed(await ReadPlanRegressionDatabasesAsync(connection, context, plan, window));
@@ -1441,10 +1457,17 @@ HAVING bool_or(two_plans)";
                     connection, duckDb, plan, context.ServerId, reducedWindows,
                     async source =>
                     {
-                        /* #9994: a keyed read lists the databases its key pass found a two-plan query in, and keeps the keys. */
+                        /* #9994: a keyed read lists the databases its key pass found a two-plan query in, and keeps the keys. #10673:
+                           the key pass is timed apart, so the holds after this one are sized from the hold less it (SizeNextHold). */
+                        var keyPassFrom = Stopwatch.GetTimestamp();
                         Listed(keyPass is null
                             ? await ReadPlanRegressionDatabasesAsync(connection, context, plan, window, source)
                             : await keyPass.ReadAsync(connection, context, plan, window ?? PlanRegressionCostWindow.Exact(context), source));
+                        if (keyPass is not null)
+                        {
+                            firstKeyPassTime = s_keyPassTime.Value
+                                ?? (s_holdTime.Value is null ? Stopwatch.GetElapsedTime(keyPassFrom) : TimeSpan.Zero);
+                        }
                         /* The statement reads Regular runs only, as the list does: a list with no database is a window with no row the
                            statement could return, so no statement runs (the failures read beside it reads non-Regular rows, and has its own). */
                         if (listedRows == 0) return new List<T>();
@@ -1478,7 +1501,7 @@ HAVING bool_or(two_plans)";
                 time.FirstBatch = new FirstBatchPricing(listedRows, firstEstimatedHold, time.Held, firstPriceFactor);
                 ReportHold(firstCovered, firstHeldBefore, time.Held, firstPriceFactor, firstHold: true, noRoom: firstNoRoom);
             }
-            if (!first) SizeNextHold(firstBatchRows, time.Held);
+            if (!first) SizeNextHold(firstBatchRows, time.Held, firstKeyPassTime);
         }
 
         WriteHoldLines();
@@ -1519,7 +1542,7 @@ HAVING bool_or(two_plans)";
                 var held = Stopwatch.GetElapsedTime(heldFrom);
                 if (held > time.Held) time.Held = held;
                 ReportHold(batchRows, heldBefore, held, 1.0, firstHold: false, noRoom: false);
-                SizeNextHold(batchRows, held);
+                SizeNextHold(batchRows, held, TimeSpan.Zero);
             }
 
             WriteHoldLines();

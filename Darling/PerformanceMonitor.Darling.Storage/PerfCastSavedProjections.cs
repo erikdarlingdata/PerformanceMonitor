@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -226,6 +227,15 @@ CREATE TABLE IF NOT EXISTS config.perfcast_problem_marks
 
     /// <summary>One server's mark of one problem.</summary>
     public const string MarkByKeySql = "SELECT " + MarkColumns + " FROM config.perfcast_problem_marks WHERE server_id = $1 AND problem_key = $2";
+
+    /// <summary>One server's marks of the problems keyed in $2, the ones <c>get_headroom_projection</c> raises (#10531).</summary>
+    public const string MarksByKeysSql = "SELECT " + MarkColumns + " FROM config.perfcast_problem_marks WHERE server_id = $1 AND problem_key = ANY($2)";
+
+    /// <summary>The marks the rule pass checks (#10531): every mark of a kind in $3 not dismissed again and not checked since $1, a mark never
+    /// checked first, then the oldest check, at most $2.</summary>
+    public const string MarksToCheckSql = "SELECT " + MarkColumns + " FROM config.perfcast_problem_marks " +
+        "WHERE dismissed_again_at IS NULL AND (last_checked_at IS NULL OR last_checked_at < $1) AND split_part(problem_key, ':', 1) = ANY($3) " +
+        "ORDER BY last_checked_at ASC NULLS FIRST, server_id, mark_id LIMIT $2";
 
     /// <summary>Marks one problem resolved. A problem already marked keeps its row: the answer is the row as it stands.</summary>
     public const string MarkSql = """
@@ -488,6 +498,55 @@ WHERE server_id = $1 AND problem_key = $2 AND $3 >= marked_at
         command.Parameters.AddWithValue(problemKey);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         return await reader.ReadAsync(cancellationToken) ? ReadMark(reader) : null;
+    }
+
+    /// <summary>One server's marks of the problems keyed in <paramref name="problemKeys"/>, by key (#10531). An empty key list reads nothing.</summary>
+    public static async Task<IReadOnlyDictionary<string, PerfCastProblemMark>> ReadMarksByKeysAsync(
+        NpgsqlDataSource postgres, int serverId, IReadOnlyCollection<string> problemKeys, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        ArgumentNullException.ThrowIfNull(problemKeys);
+        var marks = new Dictionary<string, PerfCastProblemMark>(StringComparer.Ordinal);
+        if (problemKeys.Count == 0)
+        {
+            return marks;
+        }
+
+        await using var command = postgres.CreateCommand(MarksByKeysSql);
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = problemKeys.Distinct(StringComparer.Ordinal).ToArray() });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var mark = ReadMark(reader);
+            marks[mark.ProblemKey] = mark;
+        }
+
+        return marks;
+    }
+
+    /// <summary>The marks the rule pass checks (#10531): every server's marks of <paramref name="kinds"/> not dismissed again and not checked
+    /// since <paramref name="checkedBefore"/>, a mark never checked first, then the oldest check, at most <paramref name="limit"/>.</summary>
+    public static async Task<IReadOnlyList<PerfCastProblemMark>> ReadMarksToCheckAsync(
+        NpgsqlDataSource postgres, DateTime checkedBefore, IReadOnlyCollection<string> kinds, int limit, int commandTimeoutSeconds,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        ArgumentNullException.ThrowIfNull(kinds);
+        await using var command = postgres.CreateCommand(MarksToCheckSql);
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = Utc(checkedBefore) });
+        command.Parameters.AddWithValue(limit);
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = kinds.ToArray() });
+        var marks = new List<PerfCastProblemMark>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            marks.Add(ReadMark(reader));
+        }
+
+        return marks;
     }
 
     private static PerfCastProblemMark ReadMark(NpgsqlDataReader reader) =>
