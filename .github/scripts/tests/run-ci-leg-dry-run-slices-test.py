@@ -36,8 +36,12 @@ if not pwsh:
 # Empty collection scans (every class is a main class), as the build job hands a leg its own: a dry run that scanned the test
 # sources for collections read both trees, about 20 s, in every run, and the checks here do not depend on which process a class is in.
 scan_dir = tempfile.TemporaryDirectory()
+# A leg refuses a scan from another commit and one with no `use` or `serial` line (#10650), so each scan names this commit and holds
+# one `use` line for a class that does not exist.
+head = subprocess.run(["git", "-C", scripts, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
 for suite in ("darling", "lite"):
-    open(os.path.join(scan_dir.name, f"ci-collections-{suite}.txt"), "w").close()
+    with open(os.path.join(scan_dir.name, f"ci-collections-{suite}.txt"), "w", encoding="utf-8", newline="\n") as f:
+        f.write(f"rev\t{head}\nuse\tNoSuchClass\tsome-collection\n")
 
 
 out_dir = tempfile.TemporaryDirectory()
