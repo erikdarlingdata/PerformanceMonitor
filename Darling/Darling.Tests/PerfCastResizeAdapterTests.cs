@@ -25,8 +25,22 @@ public sealed class PerfCastResizeAdapterTests
     private static readonly DateTime AsOf = new(2026, 11, 30, 0, 0, 0, DateTimeKind.Utc);
     private static readonly DateTime Start = AsOf.AddDays(-28);
 
-    private static CpuProjectionRequest ProjectionRequest(IReadOnlyList<CpuHourSample> cpu, IReadOnlyList<CpuCountSample> counts, double multiplier = 1.0) =>
-        new(cpu, counts, Array.Empty<LoadHourSample>(), AsOf, LookaheadDays: 28, QueriesMultiplier: multiplier, AllowQuiet: false);
+    private static CpuProjectionRequest ProjectionRequest(
+        IReadOnlyList<CpuHourSample> cpu, IReadOnlyList<CpuCountSample> counts, double multiplier = 1.0, IReadOnlyList<LoadHourSample>? load = null) =>
+        new(cpu, counts, load ?? Array.Empty<LoadHourSample>(), AsOf, LookaheadDays: 28, QueriesMultiplier: multiplier, AllowQuiet: false);
+
+    /// <summary>Batch requests per second by hour of the day, 10 to 125, with one 160/sec hour on day 16 so the load check offers up to 1.28x.</summary>
+    private static double Load(DateTime hour) => hour == Start.AddDays(16).AddHours(23) ? 160.0 : 10.0 + 5.0 * hour.Hour;
+
+    /// <summary>A server whose mean CPU is 14.8 + 0.4 x load and whose 95th percentile is 5.204 over it, so the 95th percentile and the
+    /// mean both move 0.4 points per batch request/sec: 70.004% at 1x for the 23:00 hour (load 125), 80.004% at 1.2x and 84.004% at 1.28x.</summary>
+    private static (List<CpuHourSample> Cpu, List<LoadHourSample> Load) LoadDrivenServer()
+    {
+        var hours = Enumerable.Range(0, 28 * 24).Select(i => Start.AddHours(i)).ToList();
+        return (
+            hours.Select(h => new CpuHourSample(h, 60, 14.8 + 0.4 * Load(h), 14.8 + 0.4 * Load(h) + 5.204)).ToList(),
+            hours.Select(h => new LoadHourSample(h, Load(h))).ToList());
+    }
 
     private static PerfCastResizeRead Read(IReadOnlyList<QueryStatsHour> queryHours, IReadOnlyList<CpuCountSample> counts) =>
         new(queryHours, counts, "test", "raw");
@@ -92,6 +106,47 @@ public sealed class PerfCastResizeAdapterTests
         Assert.Null(result.Gap);
         Assert.Equal(new CoresGap(8, 1.0, 100.0, 10, 2), result.TodayGap);
         Assert.Contains("The capacity gap in cores at 1.3x queries cannot be sized from this data: the server did not pass the per-server load check", result.Sentence, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void APassedLoadCheck_ShiftsTheUnroundedPeakByTheNinetyFifthPercentileSlope_AndSizesTheGapOnIt_ThroughV1()
+    {
+        // 1x peaks at 70.004%, under the 80% limit. At 1.2x the 23:00 hour moves 0.4 x 0.2 x 125 = 10 points to 80.004%, which shows as 80%
+        // (the limit) but is over it by a hair, so it needs 4.0002 cores. The shift is what puts it over: without it the peak is 70.004%.
+        var (cpu, load) = LoadDrivenServer();
+        var counts = new List<CpuCountSample> { new(Start, 4) };
+
+        var result = Through(ProjectionRequest(cpu, counts, multiplier: 1.2, load: load), Read(Array.Empty<QueryStatsHour>(), counts), out var request, out var projection);
+
+        Assert.True(projection.Multiplier!.Passed, projection.Multiplier.Sentence);
+        Assert.Equal(1.2, projection.QueriesMultiplierApplied);
+        Assert.Equal(80.004, Value(projection.UnroundedPeakPercent), 6);
+        Assert.Equal(70.004, Value(projection.UnroundedTodayPeakPercent), 6);
+        Assert.Equal(80.0, projection.Hours.Where(h => h.HourUtc.Hour == 23).Max(h => h.ProjectedP95));
+        Assert.Equal(1.2, request.QueriesMultiplier);
+        Assert.Equal(ResizeEngine.StateCoresGap, result.State);
+        Assert.Equal(new CoresGap(4, 1.2, 80.0, 5, 1), result.Gap);
+    }
+
+    [Fact]
+    public void AMultiplierAboveTheHighestOffered_SizesTheGapAtTheClampedMultiplier_NotTheAskedOne_ThroughV1()
+    {
+        // 2x is asked and the load check offers up to 1.28x (the busiest hour, 160/sec, is 1.28 times the 125/sec the 23:00 hour usually runs), so the
+        // projection is at 1.28x with a peak of 70.004 + 0.4 x 0.28 x 125 = 84.004%. The gap is that peak's, asked at 1.28x. At 2x it would
+        // read as the gap of a peak the projection never made.
+        var (cpu, load) = LoadDrivenServer();
+        var counts = new List<CpuCountSample> { new(Start, 4) };
+
+        var result = Through(ProjectionRequest(cpu, counts, multiplier: 2.0, load: load), Read(Array.Empty<QueryStatsHour>(), counts), out var request, out var projection);
+
+        Assert.True(projection.Multiplier!.Passed, projection.Multiplier.Sentence);
+        Assert.Equal(1.28, projection.Multiplier.HighestMultiplier);
+        Assert.Equal(1.28, projection.QueriesMultiplierApplied);
+        Assert.Equal(84.004, Value(projection.UnroundedPeakPercent), 6);
+        Assert.True(request.LoadCheckPassed);
+        Assert.Equal(1.28, request.QueriesMultiplier);
+        Assert.Equal(ResizeEngine.StateCoresGap, result.State);
+        Assert.Equal(new CoresGap(4, 1.28, 84.0, 5, 1), result.Gap);
     }
 
     [Fact]
