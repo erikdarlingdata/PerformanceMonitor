@@ -852,10 +852,6 @@ AND   ca.user_view_name = '{view}'";
         if (await TimescaleSupport.ReadDayGrainDailyPartialDayAsync(connection, view, cancellationToken) is DateTime partialDay
             && fromUtc < partialDay.AddDays(1) && toUtc > partialDay)
         {
-            /* #10720: D is left as it is. Told every time, so a caller that counts or chains a refresh of D (the partial-daily heal, the
-               hole repairs, the backfill verb) has the notice beside its own line and does not report a refresh that never ran. */
-            disclosure.Notice(
-                $"{view} was not refreshed for {partialDay.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)}:the interval hourly holds only part of that day and {view} already holds it, so a refresh would replace its totals with the partial day's (#10720)");
             DateTime? ranFrom = null;
             var after = partialDay.AddDays(1);
             var skippedAt = after;

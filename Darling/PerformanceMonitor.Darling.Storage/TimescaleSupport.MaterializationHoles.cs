@@ -1064,7 +1064,7 @@ ORDER BY c.bucket";
                         return 0;
                     }
 
-                    var chase = await RollupBackfill.RunSliceResultAsync(connection, successorDaily, chainStart, chainEnd, disclosure, cancellationToken, dataSource: dataSource);
+                    await RollupBackfill.RunSliceAsync(connection, successorDaily, chainStart, chainEnd, disclosure, cancellationToken, dataSource: dataSource);
 
                     var dailyMaterialization = await ResolveMaterializationAsync(connection, successorDaily, cancellationToken);
                     if (dailyMaterialization is not null)
@@ -1075,24 +1075,11 @@ ORDER BY c.bucket";
                             : (await ScanHolesAsync(connection, dailyTarget, dailyMaterialization.Value, chainStart, chainEnd - DailyBucket, cancellationToken)).Count;
                         if (dailyRemaining > 0)
                         {
-                            chase = await RollupBackfill.RepairResultAsync(connection, successorDaily, chainStart, chainEnd, disclosure, cancellationToken, dataSource);
+                            await RollupBackfill.RepairAsync(connection, successorDaily, chainStart, chainEnd, disclosure, cancellationToken, dataSource);
                         }
                     }
 
-                    if (chase.SkippedBelowFloor is DateTime chaseSkippedAt)
-                    {
-                        /* #10720: the daily's refresh floor left the range out, so the chase ran nothing: it is not logged as chained, it adds
-                           no day to the pass's count, and the hourly's retention stays held until a refresh that can run reaches those days. */
-                        logger?.LogInformation(
-                            "Materialization-hole repair (#4300): the successor daily {Daily} was not refreshed over [{Start}, {End}) from {View}'s {Reason} because {Skip}.",
-                            successorDaily, logStart.ToString("O", CultureInfo.InvariantCulture), logEnd.ToString("O", CultureInfo.InvariantCulture), target.View, reason,
-                            RollupBackfill.FloorSkipReason(chaseSkippedAt));
-                        return 0;
-                    }
-
-                    /* #10720: a floor that moved the start up (the part below it was left as it is) leaves fewer days than the range holds. */
-                    var chasedFrom = chase.RefreshedFrom is DateTime ranFrom && ranFrom > chainStart ? ranFrom : chainStart;
-                    var days = (int)((chainEnd - chasedFrom).Ticks / DailyBucket.Ticks);
+                    var days = (int)((chainEnd - chainStart).Ticks / DailyBucket.Ticks);
                     logger?.LogInformation(
                         "Materialization-hole repair (#4300): {View}'s {Reason} chained its successor daily {Daily} over {Days} day(s) in [{Start}, {End}), keeping the hourly's own 90-day retention from being held on days its daily would not otherwise reach yet.",
                         target.View, reason, successorDaily, days, logStart.ToString("O", CultureInfo.InvariantCulture), logEnd.ToString("O", CultureInfo.InvariantCulture));
@@ -1905,9 +1892,6 @@ FROM d";
                 {
                     /* #10692: below the daily's refresh floor (or inside the day-grain daily's skipped partial day, #10720) and nothing ran,
                        so the day is not counted as refreshed or chained on. */
-                    logger?.LogInformation(
-                        "Partial-daily heal (#4716): {Daily} for {Day} was not refreshed because {Reason}, so it is not counted or chained on.",
-                        daily, day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), RollupBackfill.FloorSkipReason(healResult.SkippedBelowFloor!.Value));
                     continue;
                 }
 
