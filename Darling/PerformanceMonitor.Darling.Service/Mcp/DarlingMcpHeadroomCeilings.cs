@@ -173,7 +173,7 @@ internal static class DarlingMcpHeadroomCeilings
         crossing_utc = Format(result.CrossingUtc),
         crossing_hours = result.CrossingHours,
         attribution_unknown_hours_of_week = result.AttributionUnknownHoursOfWeek,
-        sentence = result.Sentence,
+        sentence = shown < result.Consumers.Count ? WithoutLeftOffClause(result) : result.Sentence,
         split = result.Split is not { } s ? null : new
         {
             cpu_scope = s.DatabaseQuota ? "database_quota" : "box",
@@ -196,7 +196,22 @@ internal static class DarlingMcpHeadroomCeilings
         }).ToList(),
         consumers_left_off = result.ConsumersLeftOff + result.Consumers.Count - shown,
         consumers_note = shown < result.Consumers.Count
-            ? string.Create(Inv, $"The reply budget listed {shown} of the {result.Consumers.Count} consumers the section shows, so {result.Consumers.Count - shown} more are counted in consumers_left_off.")
+            ? string.Create(Inv, $"The reply budget listed {shown} of the {result.Consumers.Count} consumers the section shows, so consumers_left_off counts {result.ConsumersLeftOff + result.Consumers.Count - shown} consumers left off the list.")
             : null,
     };
+
+    /// <summary>The engine's sentence without its count of the consumers the display cap left off, for a node that lists fewer: the
+    /// sentence's count would be the one before the cut, so consumers_note gives the only count (#10677). The clause is the engine's own
+    /// text, and only engine text follows it, so its last match is the clause.</summary>
+    private static string WithoutLeftOffClause(CeilingsResult result)
+    {
+        if (result.ConsumersLeftOff <= 0)
+        {
+            return result.Sentence;
+        }
+
+        string clause = CeilingsEngine.LeftOffClause(result.ConsumersLeftOff);
+        int at = result.Sentence.LastIndexOf(clause, StringComparison.Ordinal);
+        return at < 0 ? result.Sentence : result.Sentence.Remove(at, clause.Length);
+    }
 }

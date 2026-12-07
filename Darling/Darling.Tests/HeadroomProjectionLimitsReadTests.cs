@@ -509,43 +509,9 @@ FROM generate_series(-27, -1) AS k",
     [Fact]
     public async Task EverySectionAtItsCapWithCeilingsAtACrossingFitsTheReplyBudget()
     {
-        const int jobs = DarlingMcpHeadroomMaintenance.JobsListed;
-        await WithStoreAsync(async (c, ct) =>
+        await WithStoreAsync(SeedEverySectionAtItsCapAsync, async (postgres, ct) =>
         {
-            await SeedAtCapsAsync(c, ct);
-            await DarlingMcpTestData.ExecAsync(c, ct,
-                "UPDATE collect.cpu_utilization_stats SET sqlserver_cpu_utilization = 95 WHERE server_id = $1 AND extract(dow FROM collection_time) = 3 AND extract(hour FROM collection_time) = 14",
-                BoxId);
-            for (var n = 1; n <= 12; n++)
-            {
-                await DarlingMcpTestData.ExecAsync(c, ct,
-                    @"INSERT INTO collect.procedure_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
-SELECT 9100000000000 + extract(epoch FROM t)::bigint / 3600 * 100 + $1, t + interval '30 minutes', $2, $3, 'db', 'dbo', $4, '0x2' || $1::text, (100 - $1)::bigint * 10000000, (100 - $1)::bigint * 10000000, 4, 3600
-FROM generate_series($5::timestamp, $6::timestamp - interval '1 hour', interval '1 hour') AS t
-WHERE extract(dow FROM t) = 3 AND extract(hour FROM t) = 14",
-                    n, BoxId, BoxServer, LongEscapedProcedure(n), DarlingMcpTestData.Naive(AsOf.AddDays(-28)), DarlingMcpTestData.Naive(AsOf));
-            }
-
-            await DarlingMcpTestData.ExecAsync(c, ct, "INSERT INTO config.config_monitored_servers (server_id, name, host) VALUES ($1, $2, 'h1')", BoxId, BoxServer);
-            for (var n = 1; n <= jobs; n++)
-            {
-                await DarlingMcpTestData.ExecAsync(c, ct,
-                    @"INSERT INTO job_history (job_history_id, collection_time, server_id, server_name, instance_id,
-                                               job_id, job_name, job_enabled, category_name, step_id, step_name, run_status,
-                                               run_status_desc, run_datetime, run_duration_seconds, retries_attempted, message)
-SELECT 7000000000 + $1::bigint * 100 + 50 + k, $2::timestamp, $3, $4, 7000000000 + $1::bigint * 100 + 50 + k,
-       $5, $6, true, 'Database Maintenance', 0, '(Job outcome)', 1, 'Succeeded', $7::timestamp + k * interval '1 day',
-       9000 + 60 * k + $1::integer, 0, 'The job succeeded.'
-FROM generate_series(-27, -1) AS k",
-                    n, DarlingMcpTestData.Naive(AsOf), BoxId, BoxServer, "job-" + n.ToString(CultureInfo.InvariantCulture), LongestNonAscii(n),
-                    DarlingMcpTestData.Naive(AsOf.AddHours(1)));
-            }
-        }, async (postgres, ct) =>
-        {
-            for (var n = 1; n <= jobs; n++)
-            {
-                await PerfCastMaintenanceJobStore.SetAsync(postgres, BoxId, LongestNonAscii(n), PerformanceMonitor.Analysis.PerfCast.MaintenanceJobKind.IndexMaintenance, new TimeOnly(6, 0), "test", 30, ct);
-            }
+            await TagLongJobsAsync(postgres, ct);
 
             var days = new List<string>();
             string? ceilingsFirst = null;
@@ -593,6 +559,101 @@ FROM generate_series(-27, -1) AS k",
             Assert.Equal(28, days.Count);
             Assert.Equal(28, days.Distinct(StringComparer.Ordinal).Count());
         });
+    }
+
+    /* #10677: the fixture above, where the page of one day beside long maintenance and ceilings sections cuts storage and limits again.
+       cpu:crossed is marked with a reason of 80 two-byte characters, which the reply escapes to 480 bytes. At each lookahead from 21 to 28
+       days, every file, left_out name, limits finding and ceilings consumer listed without the reason is listed with it, and where the
+       reason would have cost one of them it is left out and marks_note says why. */
+    [Fact]
+    public async Task ACpuMarkReason_NeverCostsAListedEntry_WhenThePageOfOneDayCutsTheSections()
+    {
+        var reason = new string('ж', 80);
+        await WithStoreAsync(SeedEverySectionAtItsCapAsync, async (postgres, ct) =>
+        {
+            await TagLongJobsAsync(postgres, ct);
+            var marked = Parse(await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(
+                postgres, BoxServer, "cpu:crossed", null, AsOf.AddDays(-1), null, ct));
+            Assert.Equal("marked", marked.GetProperty("status").GetString());
+            await using var connection = await postgres.OpenConnectionAsync(ct);
+
+            async Task<(string Listed, JsonElement Root)> ReadAsync(int lookahead, string markReason)
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "UPDATE config.perfcast_problem_marks SET reason = NULLIF($1, '') WHERE problem_key = 'cpu:crossed'", markReason);
+                var json = await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookahead_days: lookahead, as_of: AsOfText, cancellationToken: ct);
+                Assert.True(System.Text.Encoding.UTF8.GetByteCount(json) <= McpResponseBudget.DefaultBytes);
+                var root = Parse(json);
+                Assert.Equal("cpu:crossed", root.GetProperty("cpu").GetProperty("problem_key").GetString());
+                return (string.Join("\n", root.GetProperty("storage").GetRawText(), root.GetProperty("limits").GetRawText(), root.GetProperty("ceilings").GetRawText()), root);
+            }
+
+            int dropped = 0;
+            for (int lookahead = 21; lookahead <= DarlingMcpHeadroomTools.MaxLookaheadDays; lookahead++)
+            {
+                var (listedWithout, _) = await ReadAsync(lookahead, "");
+                var (listedWith, root) = await ReadAsync(lookahead, reason);
+                Assert.True(listedWithout == listedWith, string.Create(CultureInfo.InvariantCulture, $"lookahead {lookahead}: the reply with the reason lists other entries than without it"));
+                var mark = root.GetProperty("cpu").GetProperty("mark");
+                string? marksNote = root.TryGetProperty("marks_note", out var n) && n.ValueKind == JsonValueKind.String ? n.GetString() : null;
+                if (mark.GetProperty("reason").ValueKind == JsonValueKind.Null)
+                {
+                    dropped++;
+                    Assert.Equal(DarlingMcpHeadroomTools.ReasonsLeftOutNote, marksNote);
+                }
+                else
+                {
+                    Assert.Equal(reason, mark.GetProperty("reason").GetString());
+                    Assert.NotEqual(DarlingMcpHeadroomTools.ReasonsLeftOutNote, marksNote);
+                }
+            }
+
+            Assert.True(dropped > 0, "at no lookahead would the reason cost a listed entry, so the fixture does not reach the rule");
+        });
+    }
+
+    /// <summary>The fixture of <see cref="EverySectionAtItsCapWithCeilingsAtACrossingFitsTheReplyBudget"/>, whose jobs
+    /// <see cref="TagLongJobsAsync"/> tags.</summary>
+    private static async Task SeedEverySectionAtItsCapAsync(NpgsqlConnection c, CancellationToken ct)
+    {
+        const int jobs = DarlingMcpHeadroomMaintenance.JobsListed;
+        await SeedAtCapsAsync(c, ct);
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            "UPDATE collect.cpu_utilization_stats SET sqlserver_cpu_utilization = 95 WHERE server_id = $1 AND extract(dow FROM collection_time) = 3 AND extract(hour FROM collection_time) = 14",
+            BoxId);
+        for (var n = 1; n <= 12; n++)
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.procedure_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
+SELECT 9100000000000 + extract(epoch FROM t)::bigint / 3600 * 100 + $1, t + interval '30 minutes', $2, $3, 'db', 'dbo', $4, '0x2' || $1::text, (100 - $1)::bigint * 10000000, (100 - $1)::bigint * 10000000, 4, 3600
+FROM generate_series($5::timestamp, $6::timestamp - interval '1 hour', interval '1 hour') AS t
+WHERE extract(dow FROM t) = 3 AND extract(hour FROM t) = 14",
+                n, BoxId, BoxServer, LongEscapedProcedure(n), DarlingMcpTestData.Naive(AsOf.AddDays(-28)), DarlingMcpTestData.Naive(AsOf));
+        }
+
+        await DarlingMcpTestData.ExecAsync(c, ct, "INSERT INTO config.config_monitored_servers (server_id, name, host) VALUES ($1, $2, 'h1')", BoxId, BoxServer);
+        for (var n = 1; n <= jobs; n++)
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO job_history (job_history_id, collection_time, server_id, server_name, instance_id,
+                                           job_id, job_name, job_enabled, category_name, step_id, step_name, run_status,
+                                           run_status_desc, run_datetime, run_duration_seconds, retries_attempted, message)
+SELECT 7000000000 + $1::bigint * 100 + 50 + k, $2::timestamp, $3, $4, 7000000000 + $1::bigint * 100 + 50 + k,
+       $5, $6, true, 'Database Maintenance', 0, '(Job outcome)', 1, 'Succeeded', $7::timestamp + k * interval '1 day',
+       9000 + 60 * k + $1::integer, 0, 'The job succeeded.'
+FROM generate_series(-27, -1) AS k",
+                n, DarlingMcpTestData.Naive(AsOf), BoxId, BoxServer, "job-" + n.ToString(CultureInfo.InvariantCulture), LongestNonAscii(n),
+                DarlingMcpTestData.Naive(AsOf.AddHours(1)));
+        }
+    }
+
+    /// <summary>Tags the fixture's jobs with set_maintenance_job, which reads the control plane's server row.</summary>
+    private static async Task TagLongJobsAsync(NpgsqlDataSource postgres, CancellationToken ct)
+    {
+        for (var n = 1; n <= DarlingMcpHeadroomMaintenance.JobsListed; n++)
+        {
+            await PerfCastMaintenanceJobStore.SetAsync(postgres, BoxId, LongestNonAscii(n), PerformanceMonitor.Analysis.PerfCast.MaintenanceJobKind.IndexMaintenance, new TimeOnly(6, 0), "test", 30, ct);
+        }
     }
 
     [Fact]
@@ -779,15 +840,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'int', 10, $9::numeric, 1::numeric, 1::n
                 var reasons = storage.GetProperty("left_out").EnumerateArray().ToList();
                 Assert.Equal(3, reasons.Count);
                 Assert.All(reasons, r => Assert.Equal(5, r.GetProperty("count").GetInt32()));
-                if (storage.GetProperty("files").GetArrayLength() == 0)
-                {
-                    Assert.Contains("and fewer here, because the storage and limits sections together would pass", storage.GetProperty("files_note").GetString(), StringComparison.Ordinal);
-                    /* A cut to no file names the budget and keeps the state and low confidence of the file it would list. */
-                    Assert.Contains("20,480 bytes", storage.GetProperty("sentence").GetString(), StringComparison.Ordinal);
-                    Assert.DoesNotContain("every file is left out", storage.GetProperty("sentence").GetString(), StringComparison.Ordinal);
-                    Assert.NotEqual("no_data", storage.GetProperty("state").GetString());
-                    Assert.False(storage.GetProperty("low_confidence").GetBoolean(), size);
-                }
+                AssertCutToNoFile(storage, size);
 
                 pages++;
                 if (!root.GetProperty("truncated").GetBoolean())
@@ -798,7 +851,49 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'int', 10, $9::numeric, 1::numeric, 1::n
                 offset = root.GetProperty("next_offset").GetInt32();
                 Assert.True(pages < 30, "paging does not end");
             }
+
+            /* The same sections, read as the reply reads them, cut to a budget that no entry fits: the cut needs both steps, so it goes to
+               no file and then to no left_out name, and every count is kept. */
+            var answer = await DarlingMcpHeadroomTools.ComputeProjectionAsync(postgres, BoxServer, DarlingMcpHeadroomTools.MaxLookbackDays, DarlingMcpHeadroomTools.MaxLookaheadDays, 1.0, null, AsOfText, NameClash.StoredNameWins, ct);
+            var computed = Assert.IsType<DarlingMcpHeadroomTools.HeadroomComputation>(answer.Computation);
+            var (result, note) = await DarlingMcpHeadroomTools.StorageProjectAsync(
+                postgres, computed.Server.ServerId, null, computed.WindowEnd, DarlingMcpHeadroomTools.MaxLookaheadDays, boxedSqlServer: true, cpuAnswered: true, null, ct);
+            Assert.NotNull(result);
+            var section = DarlingMcpHeadroomTools.StorageSectionOf(result, note, DarlingMcpHeadroomTools.OrderedFiles(result), _ => null, computed.WindowEnd, withReasons: true);
+            var limitsSection = await DarlingMcpHeadroomLimits.ReadAsync(
+                postgres, computed.Server.ServerId, computed.Server.DisplayName, computed.WindowEnd, DarlingMcpHeadroomTools.MaxLookbackDays, computed.Request, computed.Projection, null, null, ct);
+            var whole = JsonSerializer.SerializeToElement(section.Node, McpHelpers.JsonOptions);
+            Assert.Equal(1, whole.GetProperty("files").GetArrayLength());
+            Assert.All(whole.GetProperty("left_out").EnumerateArray(), r => Assert.NotEqual(0, r.GetProperty("first_files").GetArrayLength()));
+
+            var (cutStorage, cutLimits, step) = DarlingMcpHeadroomTools.FitSections(section, limitsSection, maxBytes: 1);
+            Assert.Equal(0, step);
+            var cut = JsonSerializer.SerializeToElement(cutStorage, McpHelpers.JsonOptions);
+            var cutText = string.Create(CultureInfo.InvariantCulture, $"storage cut to a 1-byte budget: {cut.GetRawText().Length} characters");
+            AssertCutToNoFile(cut, cutText);
+            var cutReasons = cut.GetProperty("left_out").EnumerateArray().ToList();
+            Assert.Equal(3, cutReasons.Count);
+            Assert.All(cutReasons, r => Assert.Equal(5, r.GetProperty("count").GetInt32()));
+            Assert.All(cutReasons, r => Assert.Equal(0, r.GetProperty("first_files").GetArrayLength()));
+            Assert.Contains("left_out names 0 files for each reason, not 5, because the storage and limits sections together would pass", cut.GetProperty("files_note").GetString(), StringComparison.Ordinal);
+            var cutLimitsNode = JsonSerializer.SerializeToElement(cutLimits, McpHelpers.JsonOptions);
+            Assert.Equal(JsonSerializer.SerializeToElement(limitsSection.Limits, McpHelpers.JsonOptions).GetProperty("findings_total").GetInt32(), cutLimitsNode.GetProperty("findings_total").GetInt32());
         });
+    }
+
+    /// <summary>#10677: a storage section the cut took to no file: the note and the sentence name the budget, and the state and low confidence
+    /// are those of the file it would list, every count kept.</summary>
+    private static void AssertCutToNoFile(JsonElement storage, string size)
+    {
+        Assert.Equal(0, storage.GetProperty("files").GetArrayLength());
+        Assert.Equal(0, storage.GetProperty("files_shown").GetInt32());
+        Assert.Equal(1, storage.GetProperty("files_total").GetInt32());
+        Assert.Equal(1, storage.GetProperty("files_reaching_limit").GetInt32());
+        Assert.Contains("and fewer here, because the storage and limits sections together would pass", storage.GetProperty("files_note").GetString(), StringComparison.Ordinal);
+        Assert.Contains("20,480 bytes", storage.GetProperty("sentence").GetString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("every file is left out", storage.GetProperty("sentence").GetString(), StringComparison.Ordinal);
+        Assert.NotEqual("no_data", storage.GetProperty("state").GetString());
+        Assert.False(storage.GetProperty("low_confidence").GetBoolean(), size);
     }
 
     /* #10677: with no counted CPU hour the reply has no limits section, so a storage cut names the storage section alone. 25 data files
