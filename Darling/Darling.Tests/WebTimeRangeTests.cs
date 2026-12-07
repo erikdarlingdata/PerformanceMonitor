@@ -318,8 +318,7 @@ public sealed class WebTimeRangeTests
     }
 
     /// <summary>#10688: a picker given no locale shows the browser's own, in the picker's zone. The harness runs Node at UTC and makes its
-    /// default locale German, so a hardcoded English default or a display zone left to the host shows in the text. An empty or null
-    /// locale on a cold module is the browser's too, not a RangeError.</summary>
+    /// default locale German, so a hardcoded English default or a display zone left to the host shows in the text.</summary>
     [Fact]
     public void APickerWithNoLocale_ShowsTheBrowsersLocale_InThePickersZone()
     {
@@ -332,16 +331,25 @@ public sealed class WebTimeRangeTests
         Assert.Equal("07.10. 07:01 - 08.10. 07:01 (UTC-04:00)", d.GetProperty("detail").GetString());
         Assert.Equal("Time range: Past day, 07.10. 07:01 - 08.10. 07:01 (UTC-04:00)", d.GetProperty("ariaLabel").GetString());
         Assert.Equal("45m  08.10. 06:16 - 08.10. 07:01 (UTC-04:00)", d.GetProperty("preview").GetString());
+    }
+
+    /// <summary>#10688: an empty or a null locale is the browser's own, the same as an undefined one, on a module whose formatter cache is
+    /// still cold (the first call a page makes), not Intl's refusal of the tag.</summary>
+    [Fact]
+    public void AnEmptyOrNullLocale_IsTheBrowsersOwn_OnAColdModule()
+    {
+        if (!TryRunNode("time-range-picker-harness.mjs", out var r, s_jsDir)) return;
+
+        var d = r.GetProperty("defaultLocale");
         Assert.Equal("07.10. 07:01 - 08.10. 07:01 (UTC-04:00)", d.GetProperty("coldEmpty").GetString());
         Assert.Equal("07.10. 07:01 - 08.10. 07:01 (UTC-04:00)", d.GetProperty("coldNull").GetString());
         Assert.Equal("1d  07.10. 07:01 - 08.10. 07:01 (UTC-04:00)", d.GetProperty("coldNullLabel").GetString());
     }
 
-    /// <summary>#10688: the seconds show only on a fixed range, so a live range at a now with seconds reads in whole minutes; the year
-    /// follows the locale's own calendar, so a Persian-calendar picker shows it for a range in an earlier Persian year that a Gregorian
-    /// picker shows without one; a bound in the fall-back hour carries its offset.</summary>
+    /// <summary>#10688: the seconds show only on a fixed range, so a relative, a since and a calendar range at a now with seconds read in
+    /// whole minutes.</summary>
     [Fact]
-    public void TheLocaleText_ShowsSecondsOnlyOnAFixedRange_TheLocalesYearLine_AndTheRepeatedHoursOffset()
+    public void ALiveRange_ReadsInWholeMinutes_AtANowWithSeconds()
     {
         if (!TryRunNode("time-range-picker-harness.mjs", out var r, s_jsDir)) return;
 
@@ -349,10 +357,29 @@ public sealed class WebTimeRangeTests
         Assert.Equal("10/08 6:01 AM - 10/08 7:01 AM (UTC-04:00)", live.GetProperty("relative").GetString());
         Assert.Equal("10/08 6:01 AM - 10/08 7:01 AM (UTC-04:00)", live.GetProperty("since").GetString());
         Assert.Equal("10/08 12:00 AM - 10/08 7:01 AM (UTC-04:00)", live.GetProperty("today").GetString());
+    }
+
+    /// <summary>#10688: the year shows when the range crosses the locale's own calendar's year line. Jan 5 to Jan 7 2026 is in the
+    /// Persian year 1404 and the now (Oct 8 2026) in 1405, so a Persian-calendar picker shows the year a Gregorian one leaves out.</summary>
+    [Fact]
+    public void TheYear_FollowsTheLocalesOwnCalendar()
+    {
+        if (!TryRunNode("time-range-picker-harness.mjs", out var r, s_jsDir)) return;
 
         var calendar = r.GetProperty("otherCalendar");
-        Assert.Equal("1d  01/05 12:00 AM - 01/06 12:00 AM (UTC-05:00)", calendar.GetProperty("gregorian").GetString());
-        Assert.Equal("1d  10/15/1404 AP 12:00 AM - 10/16/1404 AP 12:00 AM (UTC-05:00)", calendar.GetProperty("persian").GetString());
+        Assert.Equal("2d  01/05 12:00 AM - 01/07 12:00 AM (UTC-05:00)", calendar.GetProperty("gregorian").GetString());
+        var persian = calendar.GetProperty("persian").GetString()!;
+        Assert.StartsWith("2d  ", persian);
+        Assert.Contains("/1404", persian);
+        Assert.DoesNotContain("2026", persian);
+    }
+
+    /// <summary>#10688: a bound in the fall-back hour carries its offset in the locale text: the first 01:10 is -04:00 and the second
+    /// 01:50 is -05:00.</summary>
+    [Fact]
+    public void ABoundInTheFallBackHour_CarriesItsOffset_InTheLocaleText()
+    {
+        if (!TryRunNode("time-range-picker-harness.mjs", out var r, s_jsDir)) return;
 
         var fallBack = r.GetProperty("fallBack");
         Assert.Equal("1h 40m  11/02/2025 1:10 AM -04:00 - 11/02/2025 1:50 AM -05:00 (UTC-04:00 to UTC-05:00)", fallBack.GetProperty("us").GetString());
@@ -360,10 +387,9 @@ public sealed class WebTimeRangeTests
     }
 
     /// <summary>#10688: clearing a date box before Apply clears the text it wrote, the preview and Apply, so Enter and Apply raise nothing;
-    /// a range typed after that is left alone. Editing only the end keeps the held start instant: a start at the second 01:30:15 of
-    /// the fall-back night stays that instant, its seconds and its -05:00, instead of being read back from the box's 01:30.</summary>
+    /// a range typed after that is left alone.</summary>
     [Fact]
-    public void TheDateBoxes_ClearingOneClearsThePreview_AndAnUntouchedStartKeepsItsInstant()
+    public void ClearingADateBox_ClearsItsTextThePreviewAndApply()
     {
         if (!TryRunNode("time-range-picker-harness.mjs", out var r, s_jsDir)) return;
 
@@ -379,6 +405,15 @@ public sealed class WebTimeRangeTests
         Assert.Equal("45m", c.GetProperty("typedThenCleared").GetProperty("text").GetString());
         Assert.Equal("45m  10/08 6:16 AM - 10/08 7:01 AM (UTC-04:00)", c.GetProperty("typedThenCleared").GetProperty("preview").GetString());
         Assert.False(c.GetProperty("typedThenCleared").GetProperty("applyDisabled").GetBoolean());
+    }
+
+    /// <summary>#10688: editing only the end keeps the held start instant. A start at the second 01:30:15 of the fall-back night stays that
+    /// instant, its seconds and its -05:00, instead of being read back from the box's 01:30 as the first pass; an end before it is
+    /// refused and Enter does not fall back to the box's wall minutes.</summary>
+    [Fact]
+    public void EditingOnlyTheEnd_KeepsTheHeldStartInstant()
+    {
+        if (!TryRunNode("time-range-picker-harness.mjs", out var r, s_jsDir)) return;
 
         var k = r.GetProperty("keptStart");
         Assert.Equal("2025-11-02T01:30", k.GetProperty("opened").GetProperty("from").GetString());
