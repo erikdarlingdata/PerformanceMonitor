@@ -96,8 +96,11 @@ export function timeRangePicker(opts = {}) {
   /* The start box's prefilled value and the held start instant it came from. The box shows whole minutes and cannot say which pass of
      a repeated hour it means, so a start left at it keeps that instant, seconds and pass included (#10688). */
   let prefilledStart = null;
-  /* The text the date boxes last wrote into the text box, so clearing a box clears that text and its preview, not a range typed since. */
+  /* The text the date boxes last wrote into the text box, so clearing a box clears that text and its preview, not a range typed since,
+     and the held start instant that text's start stands for (null when the start box was moved). While the text box still holds that
+     text, every read of it (the preview, Enter, Apply) takes its start as that instant; text typed over it is read as typed. */
   let pickedText = null;
+  let pickedStartMs = null;
   let removeDocumentListeners = null;
 
   const button = el("button", { type: "button", class: "trp-button", "aria-haspopup": "dialog", "aria-expanded": "false" });
@@ -179,9 +182,8 @@ export function timeRangePicker(opts = {}) {
     return b;
   }
 
-  /* Shows what the text box means, or why it does not mean anything, before Apply. `keptStartMs`, from the date boxes, is the instant
-     the start stands for when the start box is untouched: the text's start is read as that instant instead of its wall clock. */
-  function showPreview(keptStartMs = null) {
+  /* Shows what the text box means, or why it does not mean anything, before Apply. */
+  function showPreview() {
     pending = null;
     const text = textBox.value;
     if (text.trim() === "") {
@@ -192,6 +194,7 @@ export function timeRangePicker(opts = {}) {
     }
     const nowMs = now();
     let r = parseRange(text, nowMs, zone);
+    const keptStartMs = pickedText !== null && text === pickedText ? pickedStartMs : null;
     if (r.ok && keptStartMs !== null && (r.spec.kind === "fixed" || r.spec.kind === "since")) {
       const kept = { ...r.spec, startMs: keptStartMs };
       const k = resolveSpec(kept, nowMs, zone);
@@ -229,6 +232,7 @@ export function timeRangePicker(opts = {}) {
       /* A cleared box names no range: the text it wrote, the preview of that text and Apply go with it (#10688). */
       if (pickedText !== null && textBox.value === pickedText) textBox.value = "";
       pickedText = null;
+      pickedStartMs = null;
       showPreview();
       return;
     }
@@ -239,7 +243,8 @@ export function timeRangePicker(opts = {}) {
     const startText = startKept ? wallText(prefilledStart.ms, zone) : fromBox.value.replace("T", " ");
     textBox.value = startText + " - " + endText;
     pickedText = textBox.value;
-    showPreview(startKept ? prefilledStart.ms : null);
+    pickedStartMs = startKept ? prefilledStart.ms : null;
+    showPreview();
   }
 
   function buildPopup() {
@@ -260,7 +265,8 @@ export function timeRangePicker(opts = {}) {
       prefilledStart = null;
     }
     pickedText = null;
-    textBox.addEventListener("input", () => showPreview());
+    pickedStartMs = null;
+    textBox.addEventListener("input", showPreview);
     textBox.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
         e.preventDefault();

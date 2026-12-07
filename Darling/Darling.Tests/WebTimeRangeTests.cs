@@ -383,6 +383,9 @@ public sealed class WebTimeRangeTests
         var k = r.GetProperty("keptStart");
         Assert.Equal("2025-11-02T01:30", k.GetProperty("opened").GetProperty("from").GetString());
         Assert.Equal("2025-11-02T03:00", k.GetProperty("opened").GetProperty("to").GetString());
+        Assert.Equal("The end is before the start.", k.GetProperty("endBeforeKept").GetProperty("preview").GetString());
+        Assert.True(k.GetProperty("endBeforeKept").GetProperty("applyDisabled").GetBoolean());
+        Assert.Equal(0, k.GetProperty("refusedChanges").GetInt32());
         Assert.Equal("2025-11-02 01:30:15 - 2025-11-02 04:00", k.GetProperty("endOnly").GetProperty("text").GetString());
         Assert.Equal("2h 29m  11/02/2025 1:30:15 AM -05:00 - 11/02/2025 4:00 AM (UTC-05:00)", k.GetProperty("endOnly").GetProperty("preview").GetString());
         Assert.Equal(new[] { "fixed:2025-11-02T06:30:15Z/2025-11-02T09:00:00Z" }, Strings(k, "applied"));

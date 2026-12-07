@@ -378,15 +378,26 @@ const previewState = (root) => ({ text: byClass(root, "trp-text")[0].value, prev
    (06:30:15Z, -05:00); the start box shows 01:30, which read back would be the first pass (05:30Z, -04:00) without its seconds. */
 {
   const start = Date.parse("2025-11-02T06:30:15Z");
-  const { root, button, changes } = make({ spec: tr.fixedSpec(start, Date.parse("2025-11-02T08:00:00Z")) });
+  const { p, root, button, changes } = make({ spec: tr.fixedSpec(start, Date.parse("2025-11-02T08:00:00Z")) });
   fire(button, "click");
-  const [from, to] = byClass(root, "trp-pick");
+  const popup = byClass(root, "trp-popup")[0];
+  const [from, to] = byClass(popup, "trp-pick");
+  const box = byClass(popup, "trp-text")[0];
   const opened = { from: from.value, to: to.value };
-  to.value = "2025-11-02T04:00";
+  /* An end at the second 01:30 is before the kept start: refused, and Enter does not fall back to the box's wall minutes. */
+  to.value = "2025-11-02T01:30";
   fire(to, "change");
-  const endOnly = previewState(root);
-  fire(byClass(root, "trp-text")[0], "keydown", { key: "Enter" });
-  found.keptStart = { opened, endOnly, applied: changes.map((c) => c.id) };
+  const endBeforeKept = previewState(popup);
+  fire(box, "keydown", { key: "Enter" });
+  const refusedChanges = changes.length;
+  if (!p.isOpen()) fire(button, "click");
+  const reopened = byClass(root, "trp-popup")[0];
+  const [, to2] = byClass(reopened, "trp-pick");
+  to2.value = "2025-11-02T04:00";
+  fire(to2, "change");
+  const endOnly = previewState(reopened);
+  fire(byClass(reopened, "trp-text")[0], "keydown", { key: "Enter" });
+  found.keptStart = { opened, endBeforeKept, refusedChanges, endOnly, applied: changes.map((c) => c.id) };
 }
 
 /* 21. #10688: a picker given no locale shows the browser's own, in the picker's zone. Node runs at UTC and its default locale is made
