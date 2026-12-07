@@ -346,8 +346,8 @@ LIMIT 1";
         var objective = propertiesObjective?.Trim();
         if (string.IsNullOrEmpty(objective))
             return true;
-        var stamped = fileObjectives.Select(o => o?.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        return stamped is not [{ Length: > 0 } filesObjective] || !string.Equals(filesObjective, objective, StringComparison.OrdinalIgnoreCase);
+        return SqlServerEditionInfo.SingleFileObjective(fileObjectives) is not { } filesObjective
+            || !string.Equals(filesObjective, objective, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -612,7 +612,8 @@ LIMIT 1";
         // so it is not stale. Files that all name another objective say the database was scaled after the properties read, so it is stale.
         // Files with no objective on some row (a build before V343, or a stamp that failed), or whose rows name different objectives, settle
         // nothing, and then an objective row older than them is taken as stale (#10895). Another database's newer files say nothing about
-        // this objective.
+        // this objective. A stale row carries the one objective the files name, if any, and the engine judges the size against that
+        // objective's cap (#10906).
         var objectiveDbFiles = info.DatabaseName is { } objectiveDb
             ? files.Where(r => string.Equals(r.File.DatabaseName, objectiveDb, StringComparison.Ordinal)).ToList()
             : new List<(DatabaseFileSize File, DateTime CollectedAt)>();
@@ -620,7 +621,11 @@ LIMIT 1";
         if (platform == PerfCastPlatform.AzureSqlDatabase && objectiveDbAt is { } sizedAt && propertiesAt is { } objectiveAt
             && ObjectiveStale(serviceObjective, objectiveDbFiles.Select(r => r.File.ServiceObjective), objectiveAt, DateTime.SpecifyKind(sizedAt, DateTimeKind.Utc)))
         {
-            info = info with { ObjectiveOlderThanFiles = true };
+            info = info with
+            {
+                ObjectiveOlderThanFiles = true,
+                FilesObjective = SqlServerEditionInfo.SingleFileObjective(objectiveDbFiles.Select(r => r.File.ServiceObjective)),
+            };
         }
 
         // #10651: the objective row names its database only by name (no database_id or create date), so a database dropped and created
