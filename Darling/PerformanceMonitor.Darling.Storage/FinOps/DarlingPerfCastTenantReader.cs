@@ -369,12 +369,14 @@ ORDER BY 1, 2";
             .GroupBy(l => l.DatabaseName, StringComparer.Ordinal)
             .ToDictionary(g => g.Key, g => (Mb: g.Sum(l => (double)(l.Row!.TotalSizeMb ?? l.Row.UsedSizeMb!.Value)), Count: g.Count()), StringComparer.Ordinal);
         /* Each data file's allocated size from a recent newest row, projected or not: a file the projection left out (a failed used-space
-           read, say) still takes its room on disk, so a database is sized from every such file. */
+           read, say) still takes its room on disk, so a database is sized from every such file. A file missing from its database's latest
+           size collection may be dropped, so it is left out, as the projection leaves it out. */
         var dataAllocated = series
             .Where(f => StorageHeadroomProjection.IsProjected(f.FileTypeDesc))
             .GroupBy(f => (f.DatabaseName, f.FileId))
-            .Select(g => (Key: g.Key, Row: Newest(g.First())))
-            .Where(d => d.Row is { } r && r.CollectionTimeUtc >= recentFrom && r.TotalSizeMb.HasValue)
+            .Select(g => (Key: g.Key, File: g.First(), Row: Newest(g.First())))
+            .Where(d => d.Row is { } r && r.CollectionTimeUtc >= recentFrom && r.TotalSizeMb.HasValue
+                && !(d.File.DatabaseLatestUtc is DateTime latest && (d.File.LastSeenUtc ?? r.CollectionTimeUtc) < latest))
             .ToDictionary(d => d.Key, d => (double)d.Row!.TotalSizeMb!.Value);
         var allocatedByDatabase = dataAllocated
             .GroupBy(kv => kv.Key.DatabaseName, StringComparer.Ordinal)

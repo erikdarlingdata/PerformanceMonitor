@@ -67,8 +67,10 @@ public sealed class PerfCastTenantSizesTests
     [Fact]
     public void A_data_file_with_a_failed_used_space_read_still_counts_toward_its_database_size()
     {
-        // File 2's used size was not read, so the projection leaves it out, and its 300 MB allocated still take room on disk.
-        var (sizes, _) = DarlingPerfCastTenantReader.SizesOf([File("alpha", 1, "ROWS", 10m, 100m), File("alpha", 2, "ROWS", null, 300m)], AsOf);
+        /* File 2's used size was not read, so the projection leaves it out, and its 300 MB allocated still take room on disk. File 3 is
+           missing from its database's latest size collection, so it may be dropped and is not counted. */
+        var dropped = File("alpha", 3, "ROWS", null, 500m) with { LastSeenUtc = AsOf.AddHours(-1), DatabaseLatestUtc = AsOf.AddMinutes(-30) };
+        var (sizes, _) = DarlingPerfCastTenantReader.SizesOf([File("alpha", 1, "ROWS", 10m, 100m), File("alpha", 2, "ROWS", null, 300m), dropped], AsOf);
         var alpha = Assert.Single(sizes);
         Assert.Equal(1, alpha.DataFiles);
         Assert.Equal(400 * Mb, alpha.SizeBytes!.Value, 3);
