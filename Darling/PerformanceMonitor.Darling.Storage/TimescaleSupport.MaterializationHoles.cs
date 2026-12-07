@@ -947,21 +947,6 @@ ORDER BY c.bucket";
                    which the seam walk hands to the older successor-daily chase so it skips them. */
                 async Task<(int Remaining, IReadOnlyList<(string Daily, DateTime Day)> Refreshed)> RepairRangeAsync(DateTime start, DateTime end)
                 {
-                    /* #10692: the Query Store corrected daily's refresh floor moved the range's start to or past its end, so nothing was
-                       refreshed. The range is not repaired and not remaining: it is deferred, the way a range the cap leaves is, and the
-                       next pass judges it again. It is not escalated to a forced refresh, which the same floor would skip, so a pass
-                       makes one attempt and stops. The hole stands, so a seam walk reads it as remaining and goes no further down. */
-                    (int Remaining, IReadOnlyList<(string Daily, DateTime Day)> Refreshed) DeferFloorSkippedRange(DateTime floor)
-                    {
-                        var skippedBuckets = (int)((end - start).Ticks / target.BucketWidth.Ticks);
-                        holesDeferred++;
-                        bucketsDeferred += skippedBuckets;
-                        logger?.LogInformation(
-                            "Materialization-hole repair (#10692): {View} has {Buckets} bucket(s) of hole in [{Start}, {End}) that its refresh floor {Floor} leaves out, so nothing was refreshed and the range is not counted as repaired.",
-                            target.View, skippedBuckets, start.ToString("O", CultureInfo.InvariantCulture), end.ToString("O", CultureInfo.InvariantCulture), floor.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
-                        return (skippedBuckets, Array.Empty<(string Daily, DateTime Day)>());
-                    }
-
                     var buckets = (int)((end - start).Ticks / target.BucketWidth.Ticks);
                     var lastBucket = end - target.BucketWidth;
                     var stopwatch = Stopwatch.StartNew();
@@ -969,12 +954,7 @@ ORDER BY c.bucket";
 
                     /* Plain first: on the outage shape this IS the repair (measured on 2.28.1 — see the type
                        summary), and it runs on every TimescaleDB version. */
-                    var plain = await RollupBackfill.RunSliceResultAsync(connection, target.View, start, end, disclosure, cancellationToken);
-                    if (plain.SkippedBelowFloor is DateTime plainFloor)
-                    {
-                        return DeferFloorSkippedRange(plainFloor);
-                    }
-
+                    await RollupBackfill.RunSliceAsync(connection, target.View, start, end, disclosure, cancellationToken);
                     var remaining = (await ScanHolesAsync(connection, target, materialization.Value, start, lastBucket, cancellationToken)).Count;
                     var forced = false;
 
@@ -985,12 +965,7 @@ ORDER BY c.bucket";
                            the backfill's rule, never speculative. */
                         forced = true;
                         holesForced++;
-                        var repair = await RollupBackfill.RepairResultAsync(connection, target.View, start, end, disclosure, cancellationToken);
-                        if (repair.SkippedBelowFloor is DateTime repairFloor)
-                        {
-                            return DeferFloorSkippedRange(repairFloor);
-                        }
-
+                        await RollupBackfill.RepairAsync(connection, target.View, start, end, disclosure, cancellationToken);
                         remaining = (await ScanHolesAsync(connection, target, materialization.Value, start, lastBucket, cancellationToken)).Count;
                     }
 
@@ -1648,23 +1623,13 @@ ORDER BY c.bucket";
                 foreach (var day in kept)
                 {
                     var stopwatch = Stopwatch.StartNew();
-                    RefreshResult result;
                     try
                     {
-                        result = await RollupBackfill.RepairResultAsync(connection, daily, day, day + DailyBucket, disclosure, cancellationToken);
+                        await RollupBackfill.RepairAsync(connection, daily, day, day + DailyBucket, disclosure, cancellationToken);
                     }
                     catch (PostgresException ex) when (ex.SqlState == RollupBackfill.UndefinedFunctionSqlState)
                     {
-                        result = await RollupBackfill.RunSliceResultAsync(connection, daily, day, day + DailyBucket, disclosure, cancellationToken);
-                    }
-
-                    if (result.Skipped)
-                    {
-                        /* #10692: the day is below the daily's refresh floor and nothing ran, so it is neither refreshed nor chained on. */
-                        logger?.LogInformation(
-                            "Materialization-hole repair (#10692): {Daily} for {Day} is below its refresh floor {Floor}, so it was not refreshed.",
-                            daily, day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), result.SkippedBelowFloor!.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
-                        continue;
+                        await RollupBackfill.RunSliceAsync(connection, daily, day, day + DailyBucket, disclosure, cancellationToken);
                     }
 
                     refreshed.Add((daily, day));
@@ -1866,20 +1831,13 @@ FROM d";
 
                 partial++;
                 var stopwatch = Stopwatch.StartNew();
-                RefreshResult healResult;
                 try
                 {
-                    healResult = await RollupBackfill.RepairResultAsync(connection, daily, day, day + DailyBucket, disclosure, cancellationToken);
+                    await RollupBackfill.RepairAsync(connection, daily, day, day + DailyBucket, disclosure, cancellationToken);
                 }
                 catch (PostgresException ex) when (ex.SqlState == RollupBackfill.UndefinedFunctionSqlState)
                 {
-                    healResult = await RollupBackfill.RunSliceResultAsync(connection, daily, day, day + DailyBucket, disclosure, cancellationToken);
-                }
-
-                if (healResult.Skipped)
-                {
-                    /* #10692: below the daily's refresh floor and nothing ran, so the day is not counted as refreshed or chained on. */
-                    continue;
+                    await RollupBackfill.RunSliceAsync(connection, daily, day, day + DailyBucket, disclosure, cancellationToken);
                 }
 
                 refreshed++;
@@ -2043,20 +2001,13 @@ LIMIT $3";
                 foreach (var day in days)
                 {
                     currentDay = day;
-                    RefreshResult childResult;
                     try
                     {
-                        childResult = await RollupBackfill.RepairResultAsync(connection, daily, day, day + DailyBucket, disclosure, cancellationToken);
+                        await RollupBackfill.RepairAsync(connection, daily, day, day + DailyBucket, disclosure, cancellationToken);
                     }
                     catch (PostgresException ex) when (ex.SqlState == RollupBackfill.UndefinedFunctionSqlState)
                     {
-                        childResult = await RollupBackfill.RunSliceResultAsync(connection, daily, day, day + DailyBucket, disclosure, cancellationToken);
-                    }
-
-                    if (childResult.Skipped)
-                    {
-                        /* #10692: below the daily's refresh floor and nothing ran, so the day is not counted as refreshed. */
-                        continue;
+                        await RollupBackfill.RunSliceAsync(connection, daily, day, day + DailyBucket, disclosure, cancellationToken);
                     }
 
                     refreshedDays++;
