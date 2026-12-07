@@ -94,8 +94,8 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval 
             serverId, server, DarlingMcpTestData.Naive(From), DarlingMcpTestData.Naive(AsOf), DarlingMcpTestData.Naive(Switch));
     }
 
-    /// <summary>One query_stats row per lookback hour, collected at half past over the whole hour: 1,000 s of worker time and 10,000
-    /// executions before <see cref="Switch"/>, 1,100 s and 20,000 from it.</summary>
+    /// <summary>One query_stats row per lookback hour, collected at half past over the 60 minutes before it: 1,000 s of worker time and
+    /// 10,000 executions before <see cref="Switch"/>, 1,100 s and 20,000 from it.</summary>
     private static Task QueriesAsync(NpgsqlConnection c, CancellationToken ct) => DarlingMcpTestData.ExecAsync(c, ct,
         @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
 SELECT extract(epoch FROM t)::bigint * 10 + 1, t + interval '30 minutes', $1, $2, 'db', '0x01', '0x01',
@@ -138,7 +138,9 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval 
             Assert.Equal(20000.0, after.GetProperty("executions_per_hour").GetDouble());
             Assert.Equal(1000.0, before.GetProperty("query_cpu_seconds_per_hour").GetDouble());
             Assert.Equal(1100.0, after.GetProperty("query_cpu_seconds_per_hour").GetDouble());
-            Assert.Equal(Switch.ToString("o", CultureInfo.InvariantCulture), after.GetProperty("window_start_utc").GetString());
+            // #10836: the delta collected at half past the switch hour covers its last 30 minutes on 8 CPUs, so that hour is left out.
+            Assert.Equal(Switch.AddHours(1).ToString("o", CultureInfo.InvariantCulture), after.GetProperty("window_start_utc").GetString());
+            Assert.Equal(1, resize.GetProperty("hours_left_out").GetProperty("query_crosses_change").GetInt32());
             Assert.Equal(AsOf.ToString("o", CultureInfo.InvariantCulture), after.GetProperty("window_end_utc").GetString());
             Assert.Equal(From.ToString("o", CultureInfo.InvariantCulture), before.GetProperty("window_start_utc").GetString());
             Assert.StartsWith("CPU count went from 8 to 16", resize.GetProperty("sentence").GetString(), StringComparison.Ordinal);

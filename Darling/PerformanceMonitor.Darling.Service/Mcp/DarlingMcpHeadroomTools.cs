@@ -222,6 +222,7 @@ public sealed class DarlingMcpHeadroomTools
             PerfCastProblemMark? MarkOf(string? key) => key is not null && marks.TryGetValue(key, out var m) ? m : null;
             var cpuMark = MarkOf(cpuKey);
             bool withReasons = true;
+            bool reasonsLeftOut = false;
             var storage = StorageSectionOf(storageResult, storageNote, orderedFiles, MarkOf, marksNow, withReasons);
             object? storageNode = null;
             object? limitsNode = null;
@@ -309,7 +310,7 @@ public sealed class DarlingMcpHeadroomTools
                     },
                     storage = storageNode,
                     storage_note = storage.Note,
-                    marks_note = withReasons ? marksNote : ReasonsLeftOutNote,
+                    marks_note = reasonsLeftOut ? ReasonsLeftOutNote : marksNote,
                     limits_status = limits.Status,
                     limits = limitsNode,
                     limits_note = limits.Note,
@@ -341,15 +342,15 @@ public sealed class DarlingMcpHeadroomTools
                before storage and limits list fewer. */
             int sectionsBytes = SectionsBytes;
             int storageShown = storage.Shown;
-            void FitToReply()
+            int shortest = Math.Min(1, left);
+            void FitToReply(int replyBytes)
             {
                 sectionsBytes = SectionsBytes;
                 ceilingsNode = ceilingsSection.Node;
                 resizeNode = resizeSection.Node;
                 (storageNode, limitsNode, storageShown) = FitSections(storage, limits, sectionsBytes);
-                int shortest = Math.Min(1, left);
-                for (int over = Encoding.UTF8.GetByteCount(Reply(shortest)) - McpResponseBudget.DefaultBytes; over > 0;
-                     over = Encoding.UTF8.GetByteCount(Reply(shortest)) - McpResponseBudget.DefaultBytes)
+                for (int over = Encoding.UTF8.GetByteCount(Reply(shortest)) - replyBytes; over > 0;
+                     over = Encoding.UTF8.GetByteCount(Reply(shortest)) - replyBytes)
                 {
                     int before = Bytes(storageNode) + Bytes(limitsNode);
                     sectionsBytes = before - over;
@@ -390,22 +391,40 @@ public sealed class DarlingMcpHeadroomTools
 
             /* #10531: a reason shows up to MarkReasonShown characters, and a non-ASCII one serializes at up to 6 bytes a character. The reply
                is fitted with every mark's reason and again without them, and the reasons stay only when both fits list the same files,
-               left_out names, limits findings, ceilings consumers and older CPU count changes and the answer with them fits the budget at its shortest page.
-               Otherwise they are left out and marks_note says so, so a reason, on cpu:crossed or on a listed file, never costs a listed
-               problem, and one that frees nothing stays (#10690, #10677). */
-            FitToReply();
-            var fit = McpResponseBudget.FitPrefix(left, Reply);
+               left_out names, limits findings, ceilings consumers and older CPU count changes and the answer with them fits its budget at its
+               shortest page. Otherwise they are left out and marks_note says so, so a reason, on cpu:crossed or on a listed file, never costs
+               a listed problem, and one that frees nothing stays (#10690, #10677). #10836: a reply with any mark keeps room for that note,
+               whether or not a mark has a reason. noteRoom is what the note adds to the reply, measured from Reply. Every fit with the plain
+               marks_note runs at the reply budget less noteRoom and the fit with the note at the whole budget, so the two pass their budgets
+               by the same bytes at every step, and the reply with the note lists what the plain fit lists and the reply for the same marks
+               with no reason lists. */
+            int noteRoom = 0;
+            if (marks.Count > 0)
+            {
+                reasonsLeftOut = true;
+                int withNote = Encoding.UTF8.GetByteCount(Reply(shortest));
+                reasonsLeftOut = false;
+                noteRoom = withNote - Encoding.UTF8.GetByteCount(Reply(shortest));
+            }
+
+            int plainBytes = McpResponseBudget.DefaultBytes - Math.Max(noteRoom, 0);
+            FitToReply(plainBytes);
+            var fit = McpResponseBudget.FitPrefix(left, Reply, plainBytes);
             if (marks.Values.Any(m => !string.IsNullOrEmpty(m.Reason)))
             {
                 var fitWith = fit;
                 string listedWith = Listed();
                 withReasons = false;
                 storage = StorageSectionOf(storageResult, storageNote, orderedFiles, MarkOf, marksNow, withReasons: false);
-                FitToReply();
-                var fitWithout = McpResponseBudget.FitPrefix(left, Reply);
+                FitToReply(plainBytes);
                 bool reasonsCost = !string.Equals(Listed(), listedWith, StringComparison.Ordinal)
-                    || Encoding.UTF8.GetByteCount(fitWith.Json) > McpResponseBudget.DefaultBytes;
-                fit = reasonsCost ? fitWithout : fitWith;
+                    || Encoding.UTF8.GetByteCount(fitWith.Json) > plainBytes;
+                if (reasonsCost)
+                {
+                    reasonsLeftOut = true;
+                    FitToReply(plainBytes + noteRoom);
+                    fit = McpResponseBudget.FitPrefix(left, Reply, plainBytes + noteRoom);
+                }
             }
 
             return fit.Json;
@@ -428,7 +447,8 @@ public sealed class DarlingMcpHeadroomTools
     /// section, which takes at most <see cref="DarlingMcpHeadroomMaintenance.SectionBytes"/>, the ceilings section, which takes at most
     /// <see cref="DarlingMcpHeadroomCeilings.SectionBytes"/>, the resize section, which takes at most
     /// <see cref="DarlingMcpHeadroomResizeSection.SectionBytes"/>, and the CPU node without its days. The three at their caps take 15,360
-    /// bytes, so beside them this share (20,480 + 15,360 = 35,840) passes the 32,768-byte reply budget, and get_headroom_projection cuts
+    /// bytes, so beside them this share (20,480 + 15,360 = 35,840) passes the 32,768-byte reply budget (less the room a reply with a mark
+    /// keeps for the marks_note that says reasons are left out, #10836), and get_headroom_projection cuts
     /// storage and limits further, by what the page of one day or hour passes it, down to no entry, until that page fits: the fixed caps
     /// leave 17,408 bytes for the CPU node, the tenants section, storage and limits at their floor and one day. The CPU days and hours page in what is left.
     /// </summary>
