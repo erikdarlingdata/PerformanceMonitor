@@ -793,10 +793,16 @@ public sealed class PerfCastSavedProjectionLiveTests
             await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(postgres, Server, "cpu:early", "fixed", T0, NullLogger.Instance, ct);
             await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(postgres, Server, "cpu:seen", "fixed", T0, NullLogger.Instance, ct);
 
-            /* A check on day 8 with no sighting confirms. A check on day 3 does not. A sighting on day 9 after a check on day 8 is the data
-               saying the problem is still there. */
-            await PerfCastSavedProjectionStore.RecordCheckedAsync(postgres, ServerId, "cpu:checked", T0.AddDays(8), 30, ct);
+            /* A check on day 3 does not confirm. Read on day 7, before the day-8 checks are recorded, nothing is confirmed yet. A read judges
+               each mark no earlier than its latest check (#10690, JudgedAt), so this read comes before those checks exist. */
             await PerfCastSavedProjectionStore.RecordCheckedAsync(postgres, ServerId, "cpu:early", T0.AddDays(3), 30, ct);
+            var early = Parse(await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, Server, null, T0.AddDays(7), ct));
+            Assert.Equal(0, early.GetProperty("marks_summary").GetProperty("confirmed_by_data").GetInt32());
+            Assert.Equal(4, early.GetProperty("marks_summary").GetProperty("not_confirmed_yet").GetInt32());
+
+            /* A check on day 8 with no sighting confirms. A sighting on day 9 after a check on day 8 is the data saying the problem is still
+               there. */
+            await PerfCastSavedProjectionStore.RecordCheckedAsync(postgres, ServerId, "cpu:checked", T0.AddDays(8), 30, ct);
             await PerfCastSavedProjectionStore.RecordCheckedAsync(postgres, ServerId, "cpu:seen", T0.AddDays(8), 30, ct);
             await PerfCastSavedProjectionStore.RecordSeenAsync(postgres, ServerId, "cpu:seen", T0.AddDays(9), 30, ct);
 
@@ -810,11 +816,6 @@ public sealed class PerfCastSavedProjectionLiveTests
             Assert.False(Confirmed("cpu:seen").GetBoolean());
             Assert.Equal(1, root.GetProperty("marks_summary").GetProperty("confirmed_by_data").GetInt32());
             Assert.Equal(3, root.GetProperty("marks_summary").GetProperty("not_confirmed_yet").GetInt32());
-
-            /* Read on day 7, before the day-8 check, nothing is confirmed yet. */
-            var early = Parse(await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, Server, null, T0.AddDays(7), ct));
-            Assert.Equal(0, early.GetProperty("marks_summary").GetProperty("confirmed_by_data").GetInt32());
-            Assert.Equal(4, early.GetProperty("marks_summary").GetProperty("not_confirmed_yet").GetInt32());
         });
     }
 
