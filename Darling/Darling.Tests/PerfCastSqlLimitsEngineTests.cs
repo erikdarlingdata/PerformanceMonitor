@@ -1861,4 +1861,52 @@ public sealed class PerfCastSqlLimitsEngineTests
         Assert.Contains("noobjective", sentence, StringComparison.Ordinal);
         Assert.Contains("nomax", sentence, StringComparison.Ordinal);
     }
+
+    /// <summary>#10597 round two: a MaxSizeInBytes equal to the objective's maximum is the same as it, not lower.</summary>
+    [Fact]
+    public void AnAzureDatabaseWhoseMaxSizeEqualsItsObjectivesMaximumIsNotCalledLower()
+    {
+        const long twoTb = 2L * 1024 * 1024 * 1024 * 1024;
+        var result = AzureOwn(
+            new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 1 * Tb, MaxSizeMb: null, ServiceObjective: "GP_Gen5_8", MaxSizeBytes: twoTb));
+
+        var db = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize);
+        Assert.Equal(2 * Tb, db.Limit.Value);
+        Assert.DoesNotContain("lower", db.Sentence, StringComparison.Ordinal);
+        Assert.Contains("the same as the service objective GP_Gen5_8", db.Sentence, StringComparison.Ordinal);
+    }
+
+    /// <summary>#10597 round two: with every database on its own pair, the scale-up assumption does not state the tier row's data size as a limit.</summary>
+    [Fact]
+    public void TheScaleUpAssumptionNamesNoDataSizeWhenNoDatabaseIsCheckedAgainstTheTierRow()
+    {
+        const long fourTb = 4L * 1024 * 1024 * 1024 * 1024;
+        var files = new[]
+        {
+            new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 1 * Tb, MaxSizeMb: null, ServiceObjective: "GP_Gen5_40", MaxSizeBytes: fourTb),
+        };
+
+        var result = SqlLimitsEngine.Evaluate(Request(AzureDb("General Purpose", "GP_Gen5_40", "app"), files: files));
+
+        Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize);
+        var sentence = Assert.Single(result.Assumptions, a => a.Key == "azure_tier_scale_up").Sentence;
+        Assert.DoesNotContain("data size", sentence, StringComparison.Ordinal);
+    }
+
+    /// <summary>#10597 round two: a database with no tier row (DTU) still names the siblings that no check reaches.</summary>
+    [Fact]
+    public void ADtuDatabaseWithNoTierRowStillNamesItsUncheckedSiblings()
+    {
+        var files = new[]
+        {
+            new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 1 * Gb, MaxSizeMb: null),
+            new DatabaseFileSize("sibling", "sibling_data", IsLog: false, SizeMb: 1 * Gb, MaxSizeMb: null),
+        };
+
+        var result = SqlLimitsEngine.Evaluate(Request(AzureDb("Standard", "S0", "app"), files: files));
+
+        Assert.Null(result.EditionRow);
+        var sentence = Assert.Single(result.Assumptions, a => a.Key == "database_size_other_databases").Sentence;
+        Assert.Contains("sibling", sentence, StringComparison.Ordinal);
+    }
 }
