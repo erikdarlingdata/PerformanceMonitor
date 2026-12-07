@@ -979,6 +979,55 @@ public sealed class PerfCastSavedProjectionLiveTests
         });
     }
 
+    /// <summary>#10631: a new mark answers the row the call wrote. Between the write and the answer another call removes the mark and marks the
+    /// problem again as another operator, and the answer still names this call's mark. A problem already marked whose mark is removed before the
+    /// read answers unchanged with no mark and says so, and with nothing in between the answers are the stored mark.</summary>
+    [Fact]
+    public async Task AMarkRemovedAndMarkedAgainByAnotherCallAfterItWasWritten_AnswersTheCallsOwnMark()
+    {
+        await WithStoreAsync(async (postgres, ct) =>
+        {
+            const string Key = "cpu:crossed";
+            long otherId = 0;
+            var raced = Parse(await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(
+                postgres, Server, Key, "fixed", T0, NullLogger.Instance, ct,
+                afterWrite: async c =>
+                {
+                    Assert.NotNull(await PerfCastSavedProjectionStore.RemoveMarkAsync(postgres, ServerId, Key, 30, c));
+                    otherId = (await PerfCastSavedProjectionStore.MarkAsync(postgres, ServerId, Key, T0.AddHours(1), "mcp:someone else", "known batch job", 30, c))!.MarkId;
+                }));
+            Assert.Equal("marked", raced.GetProperty("status").GetString());
+            var own = raced.GetProperty("mark");
+            Assert.NotEqual(0, otherId);
+            Assert.NotEqual(otherId, own.GetProperty("mark_id").GetInt64());
+            Assert.Equal("fixed", own.GetProperty("reason").GetString());
+            Assert.NotEqual("mcp:someone else", own.GetProperty("marked_by").GetString());
+            var stored = (await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, ServerId, Key, 30, ct))!;
+            Assert.Equal(otherId, stored.MarkId);
+            Assert.Equal("known batch job", stored.Reason);
+
+            /* Already marked, and the mark removed by another call before the read: nothing changed and there is no mark to show. */
+            var gone = Parse(await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(
+                postgres, Server, Key, "fixed", T0.AddDays(1), NullLogger.Instance, ct,
+                afterWrite: async c => Assert.NotNull(await PerfCastSavedProjectionStore.RemoveMarkAsync(postgres, ServerId, Key, 30, c))));
+            Assert.Equal("unchanged", gone.GetProperty("status").GetString());
+            Assert.Equal(JsonValueKind.Null, gone.GetProperty("mark").ValueKind);
+            Assert.Contains("removed by another call before it was read", gone.GetProperty("message").GetString(), StringComparison.Ordinal);
+            Assert.Equal(0L, await CountMarksAsync(postgres, ct));
+
+            /* With nothing in between, a new mark answers the stored row and marking it again answers the same mark unchanged. */
+            var plain = Parse(await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(postgres, Server, Key, "accepted risk", T0.AddDays(2), NullLogger.Instance, ct));
+            Assert.Equal("marked", plain.GetProperty("status").GetString());
+            var plainStored = (await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, ServerId, Key, 30, ct))!;
+            Assert.Equal(plainStored.MarkId, plain.GetProperty("mark").GetProperty("mark_id").GetInt64());
+            Assert.Equal(plainStored.MarkedBy, plain.GetProperty("mark").GetProperty("marked_by").GetString());
+            var again = Parse(await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(postgres, Server, Key, "other", T0.AddDays(3), NullLogger.Instance, ct));
+            Assert.Equal("unchanged", again.GetProperty("status").GetString());
+            Assert.Equal(plainStored.MarkId, again.GetProperty("mark").GetProperty("mark_id").GetInt64());
+            Assert.Equal("accepted risk", again.GetProperty("mark").GetProperty("reason").GetString());
+        });
+    }
+
     [Fact]
     public async Task ASecondDismissalThroughTheStore_IsWrittenOnlyForAMarkThatCameBack_AndOnlyOnce()
     {
