@@ -339,9 +339,10 @@ public sealed class FindQueriesByTextOneServerProbeLiveTests
         Assert.All(bound, type => Assert.Equal(Digests, type));
     }
 
-    /// <summary>#10916: the plan-cache source runs while the Query Store source does, so the call ends within one budget and not two. The Query Store
-    /// statement is held until the plan-cache source's first statement has started, which it can do only if it does not wait for the Query Store
-    /// source to finish. The hold gives up after 30 s, so a source that waits fails the test rather than hanging it.</summary>
+    /// <summary>#10916: the plan-cache source runs while the Query Store source does, so the call ends within one budget and not two. Each source's
+    /// first statement is held until the other source's first statement has started (a two-way barrier), which both can pass only if neither waits
+    /// for the other to finish, so either order run one after the other fails it. Each hold gives up after 30 s, so a source that waits fails the
+    /// test rather than hanging it.</summary>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -351,27 +352,40 @@ public sealed class FindQueriesByTextOneServerProbeLiveTests
         await using var scratch = await FindQueriesByTextIndexScopeLiveTests.OpenScratchAsync(ct);
         await using var data = NpgsqlDataSource.Create(scratch.ConnectionString);
         var tracker = indexReady ? await FindQueriesByTextIndexScopeLiveTests.BuildIndexAsync(data, ct) : new QueryTextTrigramIndexTracker();
+        var queryStoreStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var planCacheStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var planCacheStartedFirst = false;
+        bool? queryStoreSawPlanCache = null;
+        bool? planCacheSawQueryStore = null;
+
+        /* The first statement of a source says it has started and waits for the other's; the statements after it pass. */
+        static async Task<bool?> Barrier(bool? seen, TaskCompletionSource mine, TaskCompletionSource theirs, CancellationToken token)
+        {
+            if (seen is not null)
+            {
+                return seen;
+            }
+
+            mine.TrySetResult();
+            return await Task.WhenAny(theirs.Task, Task.Delay(TimeSpan.FromSeconds(30), token)) == theirs.Task;
+        }
+
         var queryStoreBudget = Roomy with
         {
             BeforeStatement = async (_, _, token) =>
-                planCacheStartedFirst = await Task.WhenAny(planCacheStarted.Task, Task.Delay(TimeSpan.FromSeconds(30), token)) == planCacheStarted.Task,
+                queryStoreSawPlanCache = await Barrier(queryStoreSawPlanCache, queryStoreStarted, planCacheStarted, token),
         };
         var planCacheBudget = Roomy with
         {
-            BeforeStatement = (_, _, _) =>
-            {
-                planCacheStarted.TrySetResult();
-                return Task.CompletedTask;
-            },
+            BeforeStatement = async (_, _, token) =>
+                planCacheSawQueryStore = await Barrier(planCacheSawQueryStore, planCacheStarted, queryStoreStarted, token),
         };
 
         var reply = JsonDocument.Parse(await DarlingMcpFindQueriesByTextTools.FindQueriesByText(
             data, RarePattern, "ix-a", null, 20, McpDataDetail.Full, queryStoreBudget, planCacheBudget, ct, tracker)).RootElement;
         var planCache = reply.GetProperty("sources").GetProperty("plan_cache");
 
-        Assert.True(planCacheStartedFirst, "the Query Store statement ran before the plan-cache source started, so that source waited for it");
+        Assert.True(queryStoreSawPlanCache == true, "the Query Store statement ran before the plan-cache source started, so that source waited for it");
+        Assert.True(planCacheSawQueryStore == true, "the plan-cache source ran before the Query Store source started, so that source waited for it");
         Assert.Equal("ok", planCache.GetProperty("status").GetString());
         Assert.Equal(["0xA001@Sales"], Keys(planCache));
     }
