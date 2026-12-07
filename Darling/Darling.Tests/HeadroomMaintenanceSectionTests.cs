@@ -57,6 +57,36 @@ public sealed class HeadroomMaintenanceSectionTests
     }
 
     [Fact]
+    public void FiveJobsWithTheLongestEscapedNamesAndEveryAssumption_ListFewer_InsideTheSectionsBytes()
+    {
+        /* 128 characters the reply escapes to 6 bytes each, a 400-character summary and every assumption sentence: five such jobs pass the
+           section's share, so it lists fewer, nearest first, and says why. */
+        var jobs = Enumerable.Range(1, 5)
+            .Select(n => new MaintenanceJobProjection(n.ToString("00", System.Globalization.CultureInfo.InvariantCulture) + new string('ж', 126),
+                MaintenanceJobKind.IndexMaintenance, new TimeOnly(6, 0), MaintenanceProjectionStatus.CrossesWindow, null, null, null, null, null,
+                1m + n, false, 27, 0, 0, 0, 0, new string('s', 400)))
+            .ToList();
+        string[] assumptions =
+        [
+            MaintenanceWindowProjection.UntestedAssumption, MaintenanceWindowProjection.BackupsOutsideAgentAssumption,
+            MaintenanceWindowProjection.ServerTotalSizeAssumption, MaintenanceWindowProjection.JobHistoryNotCollectedYetAssumption,
+            MaintenanceWindowProjection.NoServerClockAssumption,
+        ];
+        var result = new MaintenanceWindowResult(new DateTime(2026, 11, 30, 0, 0, 0, DateTimeKind.Utc), 1m, true, jobs, assumptions);
+
+        var section = DarlingMcpHeadroomMaintenance.Build(jobs.Count, result);
+
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(section.Maintenance, PerformanceMonitor.Common.McpHelpers.JsonOptions).Length;
+        Assert.True(bytes <= DarlingMcpHeadroomMaintenance.SectionBytes, $"{bytes} bytes");
+        var node = Serialize(section.Maintenance);
+        int shown = node.GetProperty("jobs_shown").GetInt32();
+        Assert.InRange(shown, 1, 4);
+        Assert.Equal(5, node.GetProperty("jobs_total").GetInt32());
+        Assert.Equal(jobs.Take(shown).Select(j => j.JobName), node.GetProperty("jobs").EnumerateArray().Select(j => j.GetProperty("job_name").GetString()!));
+        Assert.Contains("and fewer here, because the section would pass 5,120 bytes of the reply", node.GetProperty("jobs_note").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void AServerWithNoTag_AnswersEmpty_WithNoSection_AndANote()
     {
         var result = new MaintenanceWindowResult(new DateTime(2026, 11, 30, 0, 0, 0, DateTimeKind.Utc), 1m, true, [], []);

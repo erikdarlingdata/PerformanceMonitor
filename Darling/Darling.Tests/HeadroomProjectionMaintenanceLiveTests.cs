@@ -18,6 +18,7 @@ using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Darling.Storage.FinOps;
 using Xunit;
 
 namespace Darling.Tests;
@@ -177,6 +178,117 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval 
             Assert.Equal("quiet", root.GetProperty("cpu").GetProperty("state").GetString());
             Assert.Equal(JsonValueKind.Object, root.GetProperty("storage").ValueKind);
             Assert.NotEqual("failed", root.GetProperty("limits_status").GetString());
+        });
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnAzureSqlDatabase_AnswersMaintenanceNotCollected_TaggedOrNot(bool tagged)
+    {
+        /* Engine edition 5 has no SQL Agent, so no job history: never empty with a tagging hint, never ok from a stored tag. */
+        await WithStoreAsync(tagged, (c, ct) => DarlingMcpTestData.ExecAsync(c, ct, "UPDATE servers SET sql_engine_edition = 5 WHERE server_id = $1", ServerId), async (postgres, ct) =>
+        {
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, ServerName, lookback_days: 14, as_of: AsOfText, cancellationToken: ct));
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            Assert.Equal("not_collected", root.GetProperty("maintenance_status").GetString());
+            Assert.Equal(JsonValueKind.Null, root.GetProperty("maintenance").ValueKind);
+            var note = root.GetProperty("maintenance_note").GetString();
+            Assert.Contains(CollectorEngineCapability.DescribeEngineEdition(5), note, StringComparison.Ordinal);
+            Assert.EndsWith("No maintenance window is projected for this server. The CPU, storage and limits sections are unaffected.", note, StringComparison.Ordinal);
+            Assert.DoesNotContain("set_maintenance_job", note, StringComparison.Ordinal);
+            Assert.Equal("quiet", root.GetProperty("cpu").GetProperty("state").GetString());
+        });
+    }
+
+    [Fact]
+    public async Task AMaintenanceReadThatStalls_FailsAtTheSectionsDeadline_AndTheCpuAnswerStillArrives()
+    {
+        /* job_history is locked, so the runs read waits. The caller gives up after 15 s, before any 20 s command timeout, so only the
+           section's own deadline (2 s here) lets the CPU answer through. */
+        await WithStoreAsync(tagged: true, null, async (postgres, ct) =>
+        {
+            await using var holder = await postgres.OpenConnectionAsync(ct);
+            await using var lockTx = await holder.BeginTransactionAsync(ct);
+            await using (var take = new NpgsqlCommand("LOCK TABLE job_history IN ACCESS EXCLUSIVE MODE", holder, lockTx))
+            {
+                await take.ExecuteNonQueryAsync(ct);
+            }
+
+            using var caller = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            caller.CancelAfter(TimeSpan.FromSeconds(15));
+            DarlingMcpHeadroomMaintenance.SectionDeadlineSeam.Value = TimeSpan.FromSeconds(2);
+            string json;
+            try
+            {
+                json = await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, ServerName, lookback_days: 14, as_of: AsOfText, cancellationToken: caller.Token);
+            }
+            finally
+            {
+                DarlingMcpHeadroomMaintenance.SectionDeadlineSeam.Value = null;
+                await lockTx.RollbackAsync(ct);
+            }
+
+            var root = Parse(json);
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            Assert.Equal("failed", root.GetProperty("maintenance_status").GetString());
+            Assert.Equal(JsonValueKind.Null, root.GetProperty("maintenance").ValueKind);
+            Assert.Equal("The maintenance windows are not shown: the store reads passed the section's 2 s deadline. The CPU, storage and limits sections are unaffected.",
+                root.GetProperty("maintenance_note").GetString());
+            Assert.Equal("quiet", root.GetProperty("cpu").GetProperty("state").GetString());
+        });
+    }
+
+    [Fact]
+    public async Task TheCallersOwnCancel_DuringTheMaintenanceRead_Propagates()
+    {
+        await WithStoreAsync(tagged: true, null, async (postgres, ct) =>
+        {
+            using var caller = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            /* The caller cancels as the maintenance read sends its runs read, so the section's catch sees the caller's own cancel. */
+            DarlingPerfCastMaintenanceReader.CommandSeam.Value = (sql, _) =>
+            {
+                if (ReferenceEquals(sql, DarlingPerfCastMaintenanceReader.RunsSql)) caller.Cancel();
+                return Task.CompletedTask;
+            };
+            try
+            {
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                    DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, ServerName, lookback_days: 14, as_of: AsOfText, cancellationToken: caller.Token));
+            }
+            finally
+            {
+                DarlingPerfCastMaintenanceReader.CommandSeam.Value = null;
+            }
+
+            Assert.True(caller.IsCancellationRequested);
+        });
+    }
+
+    [Fact]
+    public async Task AnAsOfReplay_ReadsNoJobHistoryCollectedAfterAsOf()
+    {
+        /* The only job history row is a run after as_of, collected a day after it, so at as_of the server had no job history: the section
+           says so and does not judge the job's runs or the server's backups from a row it could not have read then. */
+        await WithStoreAsync(tagged: true, async (c, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct, "DELETE FROM job_history WHERE server_id = $1", ServerId);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO job_history (job_history_id, collection_time, server_id, server_name, instance_id,
+                                           job_id, job_name, job_enabled, category_name, step_id, step_name, run_status,
+                                           run_status_desc, run_datetime, run_duration_seconds, retries_attempted, message)
+                  VALUES ($1, $2, $3, $4, $5, $6, $7, true, 'Database Maintenance', 0, '(Job outcome)', 1, 'Succeeded', $8, 10000, 0, 'The job succeeded.')",
+                IdBase + 900, DateTime.SpecifyKind(AsOf.AddDays(1), DateTimeKind.Unspecified), ServerId, ServerName, 9000L, "job-" + IndexJob, IndexJob,
+                LocalDay(1).AddHours(1));
+        }, async (postgres, ct) =>
+        {
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, ServerName, lookback_days: 14, as_of: AsOfText, cancellationToken: ct));
+            Assert.Equal("ok", root.GetProperty("maintenance_status").GetString());
+            var maintenance = root.GetProperty("maintenance");
+            var assumptions = maintenance.GetProperty("assumptions").EnumerateArray().Select(a => a.GetString()).ToList();
+            Assert.Contains(MaintenanceWindowProjection.JobHistoryNotCollectedYetAssumption, assumptions);
+            Assert.DoesNotContain(MaintenanceWindowProjection.BackupsOutsideAgentAssumption, assumptions);
+            Assert.Equal(0, Assert.Single(maintenance.GetProperty("jobs").EnumerateArray()).GetProperty("fitted_runs").GetInt32());
         });
     }
 }
