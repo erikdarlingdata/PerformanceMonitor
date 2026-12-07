@@ -6,7 +6,13 @@ A source the scan cannot read used to be skipped, so the scan reported success w
     is how a build or an editor holds one on Windows, and one case makes the path a folder, which open() cannot read on any OS);
   - a .cs file under bin or obj is build output a build writes while the scan runs, so it is left out, read or not, and its
     collections are not in the output;
-  - a folder of readable sources prints its collection lines and exits 0.
+  - a folder of readable sources prints its collection lines and exits 0;
+  - #10667: a folder the walk cannot list is reported by name and fails the scan, where glob dropped it without a word, in the scan
+    and in lite-shard-pack.py's own passes (the serial collection names, the declared classes, the linked Darling sources);
+  - #10667: a collection declared DisableParallelization under obj or bin is generated output, and no pass reads it;
+  - #10667: a source held open (no sharing) fails the serial pass, which used to skip a file it could not read;
+  - #10667: a source that is not valid UTF-8 fails with an error that names the file, from the scan, from the serial pass and from
+    the command line, where UnicodeDecodeError, which is not an OSError, stopped on a traceback that named none.
 CI's scripts leg runs every .py file of this folder when a change touches only .github/scripts/."""
 import contextlib
 import importlib.util
@@ -63,6 +69,40 @@ def hold_exclusive(path):
     return lambda: k32.CloseHandle(handle)
 
 
+def raised(call):
+    """The exception a call raises, or None: a case whose old code raised some other exception fails its own check, not the file."""
+    try:
+        call()
+    except Exception as e:  # noqa: BLE001
+        return e
+    return None
+
+
+def lite_root(root):
+    """(the old REPO_ROOT, a fresh lite-shard-pack module whose REPO_ROOT is root): its linked Darling sources are read from there."""
+    lite = M._lite_pack()
+    saved = lite.REPO_ROOT
+    lite.REPO_ROOT = root
+    return saved, lite
+
+
+@contextlib.contextmanager
+def denied_folder(name):
+    """os.scandir raises PermissionError for any folder with this name, as an unreadable subtree does on any OS (a real ACL needs
+    a privilege and a platform tool). os.walk and glob both list through os.scandir, so what each does with the error is the case."""
+    real = os.scandir
+
+    def scandir(path="."):
+        if isinstance(path, (str, os.PathLike)) and os.path.basename(os.fspath(path).rstrip("/\\")) == name:
+            raise PermissionError(13, "Access is denied", os.fspath(path))
+        return real(path)
+    os.scandir = scandir
+    try:
+        yield
+    finally:
+        os.scandir = real
+
+
 GOOD = '[Collection("good-one")]\npublic sealed class GoodTests {}\n'
 
 with tempfile.TemporaryDirectory() as root:
@@ -95,6 +135,77 @@ with tempfile.TemporaryDirectory() as root:
     if not (rc != 0 and "Unreadable.cs" in err):
         failures.append(f"FAIL an unreadable source through the command line: exit {rc}, stderr {err[-300:]!r}")
 
+    # #10667: a subtree the walk cannot list. glob dropped it, so the scan passed without the collections under it.
+    denied_dir = os.path.join(root, "denied")
+    write(os.path.join(denied_dir, "Good.cs"), GOOD)
+    write(os.path.join(denied_dir, "Locked", "Hidden.cs"), '[Collection("hidden-one")]\npublic sealed class HiddenTests {}\n')
+    with denied_folder("Locked"):
+        rc, out, err = collections(denied_dir)
+        if not (rc != 0 and "Locked" in err):
+            failures.append(f"FAIL a folder the scan cannot list: exit {rc}, stdout {out[-200:]!r}, stderr {err[-300:]!r}")
+        lite = M._lite_pack()
+        for what, call in (("the serial names", lambda: lite.serial_collection_names(denied_dir)),
+                           ("the declared classes", lambda: lite.declared_class_names([denied_dir]))):
+            e = raised(call)
+            if not (isinstance(e, OSError) and "Locked" in str(e.filename)):
+                failures.append(f"FAIL {what} over a folder that cannot be listed: raised {e!r}")
+    linked_root = os.path.join(root, "linked")
+    write(os.path.join(linked_root, "Darling", "Darling.Tests", "Theme.cs"), "public static class Theme {}\n")
+    saved_root, lite = lite_root(linked_root)
+    with denied_folder("Darling.Tests"):
+        e = raised(lite.linked_texts)
+    lite.REPO_ROOT = saved_root
+    if not (isinstance(e, OSError) and "Darling.Tests" in str(e.filename)):
+        failures.append(f"FAIL the linked Darling sources in a folder that cannot be listed: raised {e!r}")
+
+    # #10667: generated serial declarations under obj and bin are not read by the serial pass either.
+    gen_dir = os.path.join(root, "generated")
+    write(os.path.join(gen_dir, "Good.cs"), '[CollectionDefinition("real-serial", DisableParallelization = true)]\npublic sealed class RealDef {}\n')
+    write(os.path.join(gen_dir, "obj", "Debug", "Gen.cs"), '[CollectionDefinition("from-obj", DisableParallelization = true)]\npublic sealed class ObjDef {}\n')
+    write(os.path.join(gen_dir, "bin", "Gen.cs"), '[CollectionDefinition("from-bin", DisableParallelization = true)]\npublic sealed class BinDef {}\n')
+    names, _ = M._lite_pack().serial_collection_names(gen_dir)
+    if names != {"real-serial"}:
+        failures.append(f"FAIL a serial declaration under obj or bin: names {sorted(names)}")
+    rc, out, err = collections(gen_dir)
+    if not (rc == 0 and "serial\treal-serial" in out and "from-obj" not in out and "from-bin" not in out):
+        failures.append(f"FAIL the command reads a serial declaration under obj or bin: exit {rc}, stdout {out[-200:]!r}, stderr {err[-200:]!r}")
+
+    # #10667: MSBuild compiles a source named with an uppercase .CS extension on Windows, so both packers read it, as
+    # glob did and as ci-collections-scan.py does: its class keeps its use row and its serial declaration its serial row.
+    case_dir = os.path.join(root, "upper")
+    write(os.path.join(case_dir, "Good.cs"), GOOD)
+    write(os.path.join(case_dir, "UpperTests.CS"),
+          '[Collection("upper-one")]\npublic sealed class UpperTests {}\n'
+          '[CollectionDefinition("upper-serial", DisableParallelization = true)]\npublic sealed class UpperDef {}\n')
+    rc, out, err = collections(case_dir)
+    if not (rc == 0 and "use\tUpperTests\tupper-one" in out and "serial\tupper-serial" in out):
+        failures.append(f"FAIL a source with an uppercase .CS extension: exit {rc}, stdout {out[-200:]!r}, stderr {err[-200:]!r}")
+    names, _ = M._lite_pack().serial_collection_names(case_dir)
+    if names != {"upper-serial"}:
+        failures.append(f"FAIL the serial pass over an uppercase .CS extension: names {sorted(names)}")
+
+    # #10667: a source that is not valid UTF-8 (a stray 0xFF) names the file on every path that reads it.
+    bad_dir = os.path.join(root, "badbytes")
+    write(os.path.join(bad_dir, "Good.cs"), GOOD)
+    with open(os.path.join(bad_dir, "Broken.cs"), "wb") as f:
+        f.write(b'[Collection("broken-one")]\npublic sealed class BrokenTests {} // \xff\n')
+    e = raised(lambda: collections(bad_dir))
+    if e is not None:
+        failures.append(f"FAIL an invalid UTF-8 source in the scan: raised {e!r}")
+    else:
+        rc, out, err = collections(bad_dir)
+        if not (rc != 0 and "Broken.cs" in err):
+            failures.append(f"FAIL an invalid UTF-8 source in the scan: exit {rc}, stderr {err[-300:]!r}")
+    e = raised(lambda: M._lite_pack().serial_collection_names(bad_dir))
+    if not (isinstance(e, OSError) and "Broken.cs" in str(e.filename)):
+        failures.append(f"FAIL an invalid UTF-8 source in the serial pass: raised {e!r}")
+    rc, out, err = collections(bad_dir, real_repo=True)
+    if not (rc != 0 and "Broken.cs" in err and "Traceback" not in err):
+        failures.append(f"FAIL an invalid UTF-8 source through the command line: exit {rc}, stderr {err[-300:]!r}")
+    # Declarations are all the class scan wants, so a byte that is not UTF-8 does not stop it.
+    if M._lite_pack().declared_class_names([bad_dir]) != {"GoodTests", "BrokenTests"}:
+        failures.append("FAIL the class scan stops on an invalid UTF-8 byte")
+
     # A source another process holds open with no sharing, the way a build holds one on Windows.
     if os.name == "nt":
         held_dir = os.path.join(root, "held")
@@ -108,6 +219,14 @@ with tempfile.TemporaryDirectory() as root:
             release()
         if not (rc != 0 and "Held.cs" in err):
             failures.append(f"FAIL a source held open with no sharing: exit {rc}, stderr {err[-300:]!r}")
+        # #10667: the serial pass read the same file second and skipped it when it could not.
+        release = hold_exclusive(held)
+        try:
+            e = raised(lambda: M._lite_pack().serial_collection_names(held_dir))
+        finally:
+            release()
+        if not (isinstance(e, OSError) and "Held.cs" in str(e.filename)):
+            failures.append(f"FAIL a source held open in the serial pass: raised {e!r}")
 
 if failures:
     print("\n".join(failures))

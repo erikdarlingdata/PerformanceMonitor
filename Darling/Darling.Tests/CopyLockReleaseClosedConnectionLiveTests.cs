@@ -225,6 +225,109 @@ FROM generate_series(1, 72) AS n", setup);
         }
     }
 
+    /// <summary>
+    /// #10807: a daily's marker write ends the writing session, as a store failover would. The heal reports no release failure, because
+    /// its release (the lock take and unlock are the catalog's here) worked.
+    /// </summary>
+    private const string KillSessionOnMarkerWriteSql = @"
+CREATE FUNCTION public.end_marker_session() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM pg_terminate_backend(pg_backend_pid());
+    PERFORM pg_sleep(30);
+    RETURN NEW;
+END $$;
+CREATE TRIGGER end_marker_session BEFORE INSERT OR UPDATE ON collect.collector_state
+FOR EACH ROW WHEN (NEW.collector_name = 'partial_daily_heal') EXECUTE FUNCTION public.end_marker_session()";
+
+    /// <summary>
+    /// #10807: a daily completes and its marker write fails because the session closed. The heal counts the failure and ends the walk.
+    /// Before this the next daily's marker read threw "Connection is not open" out of the run, which lost the summary.
+    /// </summary>
+    [Fact]
+    public async Task ThePartialDailyHeal_WhenTheMarkerWriteFailsOnAClosedSession_EndsTheWalk_WithNoSecondException()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live #10807 marker test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+            await using var connection = await dataSource.OpenConnectionAsync(ct);
+            await SeedPartialDayAsync(connection, ct);
+            await ExecAsync(connection, KillSessionOnMarkerWriteSql, ct);
+
+            var order = TimescaleSupport.PartialDailyHealOrder().Select(p => p.Daily).ToList();
+            Assert.True(order.Count > 1, "the heal must have a daily queued after the first");
+
+            var summary = await PartialDailyHeal.RunAsync(connection, null, D0.AddDays(12), ct, dataSource);
+
+            Assert.Equal(System.Data.ConnectionState.Closed, connection.State);
+            Assert.Equal(1, summary.Failures);
+            Assert.Equal(1, summary.DailiesChecked);
+            Assert.False(summary.CopyLockReleaseClosedSession);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>
+    /// #10807: the session closes under the heal's marker write, which is not its copy-lock release. The #6070 repair is still skipped,
+    /// and the line says the session is no longer open. It does not name the copy-lock release (#10645), which did not close it.
+    /// </summary>
+    [Fact]
+    public async Task TheHoleRepair_WhenTheSessionClosesForAnotherReason_SkipsTheDailyChildRepair_WithTheGenericCause()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live #10807 hole repair test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await using (var setup = new NpgsqlConnection(scratch.ConnectionString))
+            {
+                await setup.OpenAsync(ct);
+                await SeedPartialDayAsync(setup, ct);
+                await ExecAsync(setup, KillSessionOnMarkerWriteSql, ct);
+            }
+
+            await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+            var logger = new CapturingTestLogger();
+            var worker = (DarlingWorker)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(DarlingWorker));
+            typeof(DarlingWorker).GetField("_logger", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+                .SetValue(worker, new WorkerLogger(logger));
+            var repair = (Task)typeof(DarlingWorker).GetMethod("RunMaterializationHoleRepairAsync", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+                .Invoke(worker, new object[] { dataSource, ct })!;
+            await repair;
+
+            var lines = logger.Joined;
+            var skip = logger.Lines.Where(l => l.StartsWith("Warning: Daily-child hole repair (#6070) did not run on this start", StringComparison.Ordinal)).ToList();
+            Assert.True(skip.Count == 1, "the skip must be logged once, at Warning. Lines: " + lines);
+            Assert.Contains("the store session is no longer open", skip[0], StringComparison.Ordinal);
+            Assert.DoesNotContain("copy-lock", skip[0], StringComparison.Ordinal);
+            Assert.DoesNotContain("#10645", skip[0], StringComparison.Ordinal);
+            Assert.DoesNotContain("Partial-daily heal (#4716) could not run", lines, StringComparison.Ordinal);
+            Assert.DoesNotContain("Connection is not open", lines, StringComparison.Ordinal);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
     /// <summary>The worker's typed logger over a <see cref="CapturingTestLogger"/>.</summary>
     private sealed class WorkerLogger(CapturingTestLogger inner) : Microsoft.Extensions.Logging.ILogger<DarlingWorker>
     {
