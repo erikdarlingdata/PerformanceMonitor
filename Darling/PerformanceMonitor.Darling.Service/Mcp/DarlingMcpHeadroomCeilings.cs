@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json;
@@ -55,9 +56,23 @@ internal static class DarlingMcpHeadroomCeilings
         CpuProjection projection, int commandTimeoutSeconds, ILogger? logger, CancellationToken cancellationToken, int? engineEdition = null) =>
         (await ReadSectionAsync(postgres, serverId, serverName, windowEnd, lookbackDays, lookaheadDays, projection, commandTimeoutSeconds, logger, cancellationToken, engineEdition)).Node;
 
-    /// <summary>The section as <see cref="ReadAsync"/> reads it, and the engine's answer it was fitted from (null on a state the engine did
-    /// not answer), so the reply can list fewer consumers when the page of one day passes its budget (#10677).</summary>
-    internal sealed record CeilingsSection(object Node, CeilingsResult? Result);
+    /// <summary>The section as <see cref="ReadAsync"/> reads it, and the engine's answer with its links it was fitted from (null on a state
+    /// the engine did not answer), so the reply can list fewer consumers when the page of one day passes its budget (#10677).</summary>
+    internal sealed record CeilingsSection(object Node, CeilingsFit? Result);
+
+    /// <summary>The engine's answer and the findings read for its listed query consumers (#10533), keyed by query hash. A null
+    /// <paramref name="Links"/> is a links read that failed or timed out, and <paramref name="LinksNote"/> says so. <paramref name="AsOfUtc"/>
+    /// is the window end each link's hours_back counts back from, which every link passes as its tool's as_of, so an as_of replay links
+    /// the window it read.</summary>
+    internal sealed record CeilingsFit(
+        CeilingsResult Result, IReadOnlyDictionary<string, IReadOnlyList<CeilingConsumerLink>>? Links, string? LinksNote = null,
+        DateTime? AsOfUtc = null);
+
+    /// <summary>The most links one consumer lists, newest sighting first. links_left_off counts the rest.</summary>
+    internal const int LinksPerConsumer = 3;
+
+    private static readonly IReadOnlyDictionary<string, IReadOnlyList<CeilingConsumerLink>> NoLinks =
+        new Dictionary<string, IReadOnlyList<CeilingConsumerLink>>(StringComparer.Ordinal);
 
     /// <summary><see cref="ReadAsync"/> with the engine's answer kept beside the node.</summary>
     internal static async Task<CeilingsSection> ReadSectionAsync(
@@ -96,12 +111,12 @@ internal static class DarlingMcpHeadroomCeilings
             var request = new CeilingsRequest(hours, limit, [], [], projection.HeadroomMultiplier, lookaheadDays, projection.HourOfWeek,
                 CpuCount: projection.TodayCpuCount, DatabaseQuota: engineEdition == 5);
             var weekHours = hours.Where(h => h.CpuPercent >= limit).Select(h => projection.HourOfWeek(h.HourUtc)).ToHashSet();
+            var end = DateTime.SpecifyKind(windowEnd, DateTimeKind.Utc);
+            var start = end.AddDays(-lookbackDays);
             if (weekHours.Count > 0)
             {
                 // The lookback's UTC hours at the crossing hours of the week, keyed on the projection's clock, and only the hours the fit
                 // used (#10686): with level_shift exclude an incident the fit left out does not lead the attribution.
-                var end = DateTime.SpecifyKind(windowEnd, DateTimeKind.Utc);
-                var start = end.AddDays(-lookbackDays);
                 var fit = projection.FitHoursUtc;
                 var lookbackHours = Enumerable.Range(0, lookbackDays * 24 + 1)
                     .Select(i => CpuHeadroomEngine.HourOf(start).AddHours(i))
@@ -113,7 +128,8 @@ internal static class DarlingMcpHeadroomCeilings
             }
 
             var result = CeilingsEngine.Compute(request);
-            return new(Fitted(result, SectionBytes), result);
+            var withLinks = await ReadLinksAsync(postgres, serverId, start, end, result, commandTimeoutSeconds, logger, cancellationToken, token);
+            return new(Fitted(withLinks, SectionBytes), withLinks);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
@@ -122,6 +138,47 @@ internal static class DarlingMcpHeadroomCeilings
             return new(Status(StateFailed, timedOut
                 ? string.Create(Inv, $"The ceilings read timed out after {commandTimeoutSeconds} s, so no ceilings are given. The CPU answer is complete.")
                 : $"The ceilings read failed ({ex.GetType().Name}), so no ceilings are given. The CPU answer is complete."), null);
+        }
+    }
+
+    /// <summary>Test seam (#10533): runs just before the links read with the token it reads under, so a test can fail or stall it.</summary>
+    internal static readonly AsyncLocal<Func<CancellationToken, Task>?> TestOnlyBeforeLinksRead = new();
+
+    /// <summary>
+    /// The findings the store holds for <paramref name="result"/>'s listed query consumers (#10533), read only when it lists one, under
+    /// the section's own deadline (<paramref name="token"/>). No source keys a procedure, so a procedure's links are always empty. A read
+    /// that throws or runs past the deadline leaves the consumers listed with null links and a links_note, and only the caller's own
+    /// cancellation propagates.
+    /// </summary>
+    private static async Task<CeilingsFit> ReadLinksAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, CeilingsResult result, int commandTimeoutSeconds,
+        ILogger? logger, CancellationToken cancellationToken, CancellationToken token)
+    {
+        var hashes = result.Consumers
+            .Where(c => c.Kind == DarlingHeadroomReader.QueryKind && c.Key.Length > 0)
+            .Select(c => c.Key)
+            .ToList();
+        if (hashes.Count == 0)
+        {
+            return new(result, NoLinks);
+        }
+
+        try
+        {
+            if (TestOnlyBeforeLinksRead.Value is { } seam)
+            {
+                await seam(token);
+            }
+
+            return new(result, await DarlingHeadroomReader.ReadCeilingsLinksAsync(postgres, serverId, start, end, hashes, commandTimeoutSeconds, token), AsOfUtc: end);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            logger?.LogWarning(ex, "get_headroom_projection: the ceilings links read for server {ServerId} failed; the consumers list without links.", serverId);
+            var timedOut = ex is TimeoutException || ex.InnerException is TimeoutException || ex is OperationCanceledException;
+            return new(result, null, timedOut
+                ? string.Create(Inv, $"The findings read timed out inside the section's {commandTimeoutSeconds} s, so links is null on every consumer. The consumers are complete.")
+                : $"The findings read failed ({ex.GetType().Name}), so links is null on every consumer. The consumers are complete.");
         }
     }
 
@@ -138,6 +195,7 @@ internal static class DarlingMcpHeadroomCeilings
         consumers = Array.Empty<object>(),
         consumers_left_off = 0,
         consumers_note = (string?)null,
+        links_note = (string?)null,
     };
 
     /// <summary>The most the ceilings section takes in the reply, in bytes (#10686). It is the same in every page, so with long escaped labels
@@ -148,25 +206,76 @@ internal static class DarlingMcpHeadroomCeilings
     /// <summary><paramref name="result"/>'s node cut to <paramref name="maxBytes"/>: while it passes them it lists one fewer consumer (the
     /// last listed, the smallest ceiling), down to <paramref name="floor"/> (one under its own cap, none when the reply cuts it last, after
     /// storage and limits list nothing, #10677), and consumers_left_off and consumers_note count the ones the cut left off.</summary>
-    internal static object Fitted(CeilingsResult result, int maxBytes, int floor = 1)
+    internal static object Fitted(CeilingsResult result, int maxBytes, int floor = 1) => Fitted(new CeilingsFit(result, NoLinks), maxBytes, floor);
+
+    /// <summary><see cref="Fitted(CeilingsResult, int, int)"/> with each listed consumer's links, which count in the bytes the cut
+    /// weighs.</summary>
+    internal static object Fitted(CeilingsFit fit, int maxBytes, int floor = 1)
     {
-        ArgumentNullException.ThrowIfNull(result);
-        int shown = result.Consumers.Count;
-        var node = Node(result, shown);
+        ArgumentNullException.ThrowIfNull(fit);
+        int shown = fit.Result.Consumers.Count;
+        var node = Node(fit, shown);
         while (shown > floor && JsonSerializer.SerializeToUtf8Bytes(node, McpHelpers.JsonOptions).Length > maxBytes)
         {
             shown--;
-            node = Node(result, shown);
+            node = Node(fit, shown);
         }
 
         return node;
     }
 
     /// <summary>The engine's answer as the reply carries it.</summary>
-    internal static object Node(CeilingsResult result) => Node(result, result.Consumers.Count);
+    internal static object Node(CeilingsResult result) => Node(new CeilingsFit(result, NoLinks), result.Consumers.Count);
 
-    /// <summary>The engine's answer with its first <paramref name="shown"/> consumers listed.</summary>
-    private static object Node(CeilingsResult result, int shown) => new
+    /// <summary>One consumer's links, newest sighting first and at most <see cref="LinksPerConsumer"/>, each the tool that reads the
+    /// finding and its arguments. Null when the links read failed, empty when the store holds no finding for the consumer.</summary>
+    private static List<object>? LinksOf(CeilingsFit fit, ConsumerCeiling consumer)
+    {
+        if (fit.Links is null)
+        {
+            return null;
+        }
+
+        if (consumer.Kind != DarlingHeadroomReader.QueryKind || !fit.Links.TryGetValue(consumer.Key, out var links))
+        {
+            return [];
+        }
+
+        return links.Take(LinksPerConsumer).Select(l => LinkNode(l, consumer.Key, Format(fit.AsOfUtc))).ToList();
+    }
+
+    private static int? LinksLeftOff(CeilingsFit fit, ConsumerCeiling consumer) =>
+        fit.Links is null ? null
+        : consumer.Kind == DarlingHeadroomReader.QueryKind && fit.Links.TryGetValue(consumer.Key, out var links) ? Math.Max(links.Count - LinksPerConsumer, 0)
+        : 0;
+
+    /// <summary>One link as the reply carries it: the source, the tool that reads it, and only argument names that tool takes.</summary>
+    private static readonly Func<CeilingConsumerLink, string, string?, object> LinkNode = static (link, queryHash, asOf) => link.Source switch
+    {
+        DarlingHeadroomReader.ForcedPlanLinkSource => new
+        {
+            source = link.Source,
+            tool = "get_forced_plans",
+            args = (object)new { database_name = link.DatabaseName, query_id = link.QueryId, hours_back = link.HoursBack, as_of = asOf },
+        },
+        DarlingHeadroomReader.PlanCorrectionLinkSource => new
+        {
+            source = link.Source,
+            tool = "get_plan_corrections",
+            args = (object)new { database_name = link.DatabaseName, hours_back = link.HoursBack, as_of = asOf },
+        },
+        _ => new
+        {
+            source = link.Source,
+            tool = "get_query_trend",
+            args = (object)new { query_hash = queryHash, database_name = link.DatabaseName, hours_back = link.HoursBack, as_of = asOf },
+        },
+    };
+
+    /// <summary>The engine's answer with its first <paramref name="shown"/> consumers listed, each with its links.</summary>
+    private static object Node(CeilingsFit fit, int shown) => Node(fit.Result, shown, fit);
+
+    private static object Node(CeilingsResult result, int shown, CeilingsFit fit) => new
     {
         state = result.State,
         nothing_to_recommend = result.NothingToRecommend,
@@ -193,11 +302,14 @@ internal static class DarlingMcpHeadroomCeilings
             crossing_utc = Format(c.CrossingUtc),
             clears = c.Clears,
             sentence = c.Sentence,
+            links = LinksOf(fit, c),
+            links_left_off = LinksLeftOff(fit, c),
         }).ToList(),
         consumers_left_off = result.ConsumersLeftOff + result.Consumers.Count - shown,
         consumers_note = shown < result.Consumers.Count
             ? string.Create(Inv, $"The reply budget listed {shown} of the {result.Consumers.Count} consumers the section shows, so consumers_left_off counts {result.ConsumersLeftOff + result.Consumers.Count - shown} consumers left off the list.")
             : null,
+        links_note = fit.LinksNote,
     };
 
     /// <summary>The engine's sentence without its count of the consumers the display cap left off, for a node that lists fewer: the

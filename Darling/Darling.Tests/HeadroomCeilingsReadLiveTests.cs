@@ -30,20 +30,20 @@ namespace Darling.Tests;
 [Collection("live-postgres")]
 public sealed class HeadroomCeilingsReadLiveTests
 {
-    private const string BoxServer = "darling-headroom-ceilings-box";
+    internal const string BoxServer = "darling-headroom-ceilings-box";
     private const string PostgresServer = "darling-headroom-ceilings-pg";
-    private static readonly int BoxId = ServerIdHelper.GetDeterministicHashCode(BoxServer);
+    internal static readonly int BoxId = ServerIdHelper.GetDeterministicHashCode(BoxServer);
     private static readonly int PostgresId = ServerIdHelper.GetDeterministicHashCode(PostgresServer);
 
     /* The clock: every read is anchored at as_of (a Monday), never the wall clock. */
-    private static readonly DateTime AsOf = new(2026, 11, 30, 0, 0, 0, DateTimeKind.Utc);
-    private static string AsOfText => AsOf.ToString("o", CultureInfo.InvariantCulture);
-    private static readonly DateTime From = AsOf.AddDays(-21);
+    internal static readonly DateTime AsOf = new(2026, 11, 30, 0, 0, 0, DateTimeKind.Utc);
+    internal static string AsOfText => AsOf.ToString("o", CultureInfo.InvariantCulture);
+    internal static readonly DateTime From = AsOf.AddDays(-21);
 
     /// <summary>The first Wednesday 14:00 after as_of, where the 95% hour of the week is first projected.</summary>
     private static readonly DateTime Crossing = new(2026, 12, 2, 14, 0, 0, DateTimeKind.Utc);
 
-    private static async Task WithStoreAsync(Func<NpgsqlConnection, CancellationToken, Task> seed, Func<NpgsqlDataSource, CancellationToken, Task> body)
+    internal static async Task WithStoreAsync(Func<NpgsqlConnection, CancellationToken, Task> seed, Func<NpgsqlDataSource, CancellationToken, Task> body)
     {
         var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the headroom ceilings live tests (they mint their own scratch database).");
@@ -77,7 +77,7 @@ public sealed class HeadroomCeilingsReadLiveTests
 
     /// <summary>Minute CPU rows over the lookback: <paramref name="peak"/>% of SQL Server CPU at Wednesday 14:00, 40% at every other hour,
     /// other processes at 10%, and 8 CPUs counted each hour.</summary>
-    private static async Task CpuAsync(NpgsqlConnection c, CancellationToken ct, int serverId, string server, int peak)
+    internal static async Task CpuAsync(NpgsqlConnection c, CancellationToken ct, int serverId, string server, int peak)
     {
         await DarlingMcpTestData.ExecAsync(c, ct,
             @"INSERT INTO collect.cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization)
@@ -97,7 +97,7 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval 
     /// <summary>Query and procedure CPU at every lookback hour, collected at half past: at Wednesday 14:00 query 0x02 holds 70% and 0x01
     /// 30% of the query CPU, and procedure db.dbo.p_big 70% and db.dbo.p_small 30% of the procedure CPU. Every other hour has a small query
     /// 0x09. <paramref name="scale"/> 0 makes every delta a measured zero.</summary>
-    private static async Task ConsumersAsync(NpgsqlConnection c, CancellationToken ct, long scale)
+    internal static async Task ConsumersAsync(NpgsqlConnection c, CancellationToken ct, long scale)
     {
         await DarlingMcpTestData.ExecAsync(c, ct,
             @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
@@ -116,11 +116,11 @@ WHERE extract(dow FROM t) = 3 AND extract(hour FROM t) = 14",
     }
 
     /// <summary>The <see cref="ConsumersAsync"/> scale at which the crossing hour's consumer CPU covers SQL Server's CPU in that hour.</summary>
-    private const long CoveringScale = 274;
+    internal const long CoveringScale = 274;
 
     private static JsonElement Parse(string json) => JsonDocument.Parse(json).RootElement;
 
-    private static async Task<JsonElement> ProjectAsync(NpgsqlDataSource postgres, string server, CancellationToken ct)
+    internal static async Task<JsonElement> ProjectAsync(NpgsqlDataSource postgres, string server, CancellationToken ct)
     {
         var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, server, lookback_days: 21, as_of: AsOfText, cancellationToken: ct));
         Assert.False(root.TryGetProperty("status", out _), root.ToString());
