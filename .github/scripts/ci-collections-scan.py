@@ -8,7 +8,11 @@
 the answer is the same on every leg. A build job starts the scan before `dotnet build` and waits for it after the build, so the
 scan costs the job nothing. The output, ci-collections-<suite>.txt, rides in the build artifact and every leg reads it
 (run-ci-leg.ps1 -CollectionScanDir). The worker writes ci-collections-<suite>.rc last, so a missing or non-zero rc file or an
-empty output is a failed scan and fails the job, never a leg that guesses.
+output with no `use` or `serial` line is a failed scan and fails the job, never a leg that guesses.
+
+The output's first line is `rev<TAB><sha>`, the commit the scan read (`git rev-parse HEAD` in the tests directory's repository, #10650).
+A leg given -CollectionScanDir refuses a scan made from another commit, which a hosted run never has (the build job and its
+legs check out the same sha) and a local run can have.
 """
 import os
 import subprocess
@@ -28,7 +32,16 @@ def worker(suite, tests_dir, out_dir):
     out, rc, err = files(suite, out_dir)
     try:
         with open(out, "wb") as fo, open(err, "wb") as fe:
-            code = subprocess.run([sys.executable, "-I", PACK, "collections", "--tests-dir", tests_dir], stdout=fo, stderr=fe).returncode
+            head = subprocess.run(["git", "-C", tests_dir, "rev-parse", "HEAD"], stdout=subprocess.PIPE, stderr=fe)
+            if head.returncode != 0:
+                fe.write(f"git rev-parse HEAD failed in {tests_dir}, so the scan cannot record its commit
+".encode())
+                code = 1
+            else:
+                scan = subprocess.run([sys.executable, "-I", PACK, "collections", "--tests-dir", tests_dir], stdout=subprocess.PIPE, stderr=fe)
+                fo.write(b"rev	" + head.stdout.strip() + b"
+" + scan.stdout)
+                code = scan.returncode
     except Exception as exc:  # the worker has no console: the reason goes where `wait` prints it
         with open(err, "a", encoding="utf-8") as fe:
             fe.write(f"the scan worker failed: {exc}\n")
@@ -41,6 +54,7 @@ def worker(suite, tests_dir, out_dir):
 
 
 def start(suite, tests_dir, out_dir):
+    os.makedirs(out_dir, exist_ok=True)  # #10650: the worker cannot open its files in a folder that is not there, and no rc file would ever appear
     for path in files(suite, out_dir):
         if os.path.exists(path):
             os.remove(path)
@@ -68,11 +82,12 @@ def wait(suite, out_dir, timeout):
         text = open(err, encoding="utf-8", errors="replace").read() if os.path.exists(err) else ""
         print(f"::error title=Collection scan failed::{suite}: darling-shard-pack.py collections exited {code}.\n{text}")
         return 1
-    if os.path.getsize(out) == 0:
-        print(f"::error title=Collection scan found nothing::{suite}: {out} is empty, so the tests directory is wrong or the scan read no source.")
-        return 1
     with open(out, encoding="utf-8") as f:
-        lines = sum(1 for _ in f)
+        text = f.read().splitlines()
+    lines = len(text)
+    if not any(ln.startswith(("use	", "serial	")) for ln in text):  # the rev line alone is not a scan (#10650)
+        print(f"::error title=Collection scan found nothing::{suite}: {out} has no `use` or `serial` line, so the tests directory is wrong or the scan read no source.")
+        return 1
     print(f"collection scan for {suite} done: {lines} lines in {out}")
     return 0
 
