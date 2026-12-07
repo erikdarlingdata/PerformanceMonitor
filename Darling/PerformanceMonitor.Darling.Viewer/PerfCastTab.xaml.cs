@@ -386,7 +386,8 @@ public partial class PerfCastTab : UserControl
 
             // The cores needed were measured, in logical CPUs. Against a limit in cores they do not convert to it (#10651). Against a
             // virtual machine's limit in logical CPUs, the need's own unit, the limit is not known because the socket size is not (#10793).
-            // A need counted from a dropped database's objective is not known at all, so it keeps "not measured" (#10895).
+            // A need counted from the vCores of an objective that may be a dropped database's, or one the newest files do not confirm, is
+            // not known at all, so it keeps "not measured" (#10895).
             if (s.Finding.UseUnknown && !s.Finding.Unverified && s.Finding.Kind == SqlLimitKind.EditionCores)
             {
                 row = row with { TodayUse = s.Finding.Limit.Unit == LogicalCpusUnit ? CoresUseSocketSizeUnknown : CoresUseNotInUnit };
