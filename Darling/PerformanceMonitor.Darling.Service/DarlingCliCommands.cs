@@ -10449,8 +10449,21 @@ AND   cst.collector_name = ANY($2)", connection) { CommandTimeout = ServiceComma
             /* #10634: the width an off-grid aggregate's chunks get is set by the service's start sweep. This verb can run after a rung
                created the aggregate (V337's CPU rollups) and before that sweep, or after the sweep's width step failed for the view, and
                its first slice would then make chunks at TimescaleDB's default width, which stay until retention ages them out. Nothing
-               happens when the width is set or the view is not off the grid. */
-            await TimescaleSupport.EnsureOffGridMaterializationChunkIntervalAsync(connection, plan.View, cancellationToken);
+               happens when the width is set or the view is not off the grid.
+
+               A width that cannot be set skips THIS rollup's slices and goes on to the next, like the re-probe above: the rollups are
+               independent, and the slices would make chunks at the default width that stay until retention ages them out, which is
+               the defect this call exists to prevent. The service's start sweep sets the width, so a re-run after it fills the rollup. */
+            try
+            {
+                await TimescaleSupport.EnsureOffGridMaterializationChunkIntervalAsync(connection, plan.View, cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                error.WriteLine($"    [FAILED] {plan.View}: its chunk width could not be set ({FirstLineOf(ex.Message)}); its slices were not run.");
+                shortfalls.Add($"{plan.View} was not backfilled: its chunk width could not be set, and slices run without it would make chunks at the default width. Re-run once the service has started, its start sweep sets the width");
+                continue;
+            }
 
             var completed = 0L;
             var sliceFailed = false;

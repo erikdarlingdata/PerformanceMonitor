@@ -702,6 +702,86 @@ WHERE ca.view_schema = 'collect' AND ca.view_name = '{CpuHourlyRollup.SqlServerV
     }
 
     /// <summary>
+    /// #10634 review: a width that cannot be set for one rollup skips that rollup and the verb goes on, because the rollups are independent.
+    /// Another connection holds the blocked rollup's materialization hypertable in a mode that excludes set_chunk_time_interval but not a
+    /// read, and the verb's connection gives up on a lock after half a second. Before the catch the failure left the verb unhandled, so the
+    /// other rollup was never backfilled and no summary printed. The blocked rollup makes no chunk at the default width, the other is
+    /// backfilled at the service's width, and the output names the shortfall. Both orders are covered, so each rollup is first once.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ABackfillWhoseWidthCannotBeSetForOneRollup_SkipsIt_AndStillBackfillsTheOther(bool blockTheSqlServerRollup)
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct, emptyStore: true);
+        await using var connection = await BuildStoreAtV337WithNoSweepAsync(scratch, ct);
+
+        var bodySucceeded = false;
+        var configPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"darling-10634-{Guid.NewGuid():N}.json");
+        NpgsqlConnection? holder = null;
+        try
+        {
+            var thirtyDays = (long)TimeSpan.FromDays(30).TotalSeconds;
+            var blocked = blockTheSqlServerRollup ? CpuHourlyRollup.SqlServerView : CpuHourlyRollup.PostgresView;
+            var other = blockTheSqlServerRollup ? CpuHourlyRollup.PostgresView : CpuHourlyRollup.SqlServerView;
+
+            var materialization = await ScalarAsync<string>(connection, $@"
+SELECT format('%I.%I', ca.materialization_hypertable_schema, ca.materialization_hypertable_name)
+FROM timescaledb_information.continuous_aggregates AS ca
+WHERE ca.view_schema = 'collect' AND ca.view_name = '{blocked}'", ct);
+
+            /* The holder's lock excludes the width statement and not a read, so the verb's probes of the blocked rollup still answer. */
+            holder = new NpgsqlConnection(scratch.ConnectionString);
+            await holder.OpenAsync(ct);
+            await holder.BeginTransactionAsync(ct);
+            await ExecuteAsync(holder, $"LOCK TABLE {materialization} IN SHARE UPDATE EXCLUSIVE MODE", ct);
+
+            var verbConnectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Options = "-c lock_timeout=500" }.ConnectionString;
+            await System.IO.File.WriteAllTextAsync(
+                configPath,
+                $$"""{"postgres":{"managed":false,"connectionString":{{System.Text.Json.JsonSerializer.Serialize(verbConnectionString)}}},"servers":[]}""", ct);
+            var output = new System.IO.StringWriter();
+            var error = new System.IO.StringWriter();
+            var exit = await PerformanceMonitor.Darling.Service.DarlingCliCommands.BackfillRollupsAsync(
+                configPath, dryRun: false, output, error, ct, freeSpaceBytes: 200L * 1024 * 1024 * 1024);
+            var text = $"STDOUT:\n{output}\nSTDERR:\n{error}";
+
+            Assert.True(exit == 1, $"the blocked rollup is a shortfall, so the verb ends INCOMPLETE.\n{text}");
+            Assert.Contains($"[FAILED] {blocked}", error.ToString());
+            Assert.Contains($"- {blocked} was not backfilled: its chunk width could not be set", error.ToString());
+            Assert.Contains("INCOMPLETE.", error.ToString());
+
+            var (blockedChunks, _) = await ChunkCountAndNarrowestSpanAsync(connection, blocked, ct);
+            Assert.True(blockedChunks == 0, $"{blocked} must make no chunk without its width.\n{text}");
+
+            var (otherChunks, otherNarrowest) = await ChunkCountAndNarrowestSpanAsync(connection, other, ct);
+            Assert.True(otherChunks > 0, $"{other} is independent of the blocked rollup and must still be backfilled.\n{text}");
+            Assert.True(otherNarrowest == thirtyDays, $"{other}'s chunks must be as wide as the service sets, 30 days; the narrowest is {otherNarrowest / 86400.0} days.");
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            /* Closing the holder rolls its transaction back and frees the lock before the scratch store is dropped. */
+            if (holder is not null)
+            {
+                await holder.DisposeAsync();
+            }
+
+            if (System.IO.File.Exists(configPath))
+            {
+                System.IO.File.Delete(configPath);
+            }
+
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>
     /// #10634: the refill V337's marker starts runs on the same store, with no sweep before it. Its first slice makes chunks as wide as the
     /// service sets.
     /// </summary>
