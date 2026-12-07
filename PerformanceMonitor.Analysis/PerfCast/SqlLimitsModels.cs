@@ -52,7 +52,8 @@ public enum SqlLimitKind
 /// </param>
 /// <param name="ObjectiveOlderThanFiles">
 /// On Azure SQL Database, true when the service objective was read before the file sizes it is checked against, so the database may
-/// have been scaled to another objective in between. A size over the cap is then reported as an assumption, not a crossing.
+/// have been scaled to another objective in between. A size at or over the cap is then reported as an assumption, not a crossing, and
+/// its finding gives no verdict (<see cref="SqlLimitFinding.Unverified"/>).
 /// </param>
 /// <param name="FilesPredateDatabase">
 /// On Azure SQL Database, true when the database now under <paramref name="DatabaseName"/> was created after its newest file rows were
@@ -61,8 +62,9 @@ public enum SqlLimitKind
 /// </param>
 /// <param name="ObjectivePredatesDatabase">
 /// On Azure SQL Database, true when the database now under <paramref name="DatabaseName"/> was created after the service objective was
-/// read (#10878), so the objective may be a dropped database's of the same name. The scale-up, elastic pool, sibling and database size
-/// sentences then say so and do not call it the database's, and the database size is not checked against its cap at any size.
+/// read (#10878), so the objective may be a dropped database's of the same name. The scale-up, elastic pool, sibling, database size and
+/// cores needed sentences then say so and do not call it the database's, and neither the database size, at any size, nor the cores
+/// needed is checked against its cap (<see cref="SqlLimitFinding.Unverified"/>, #10888).
 /// </param>
 public sealed record SqlServerEditionInfo(
     PerfCastPlatform Platform, int? MajorVersion, string? Edition, int? EngineEdition = null, string? ServiceObjective = null,
@@ -203,6 +205,15 @@ public sealed record SqlLimitFinding(
     /// today's use.
     /// </summary>
     public bool UseUnknown { get; init; }
+
+    /// <summary>
+    /// True when the use was measured but the limit it is read against is not known to be this database's or server's (#10888): an Azure
+    /// SQL Database size against a service objective read before the database now under that name was created, at any size, or read
+    /// before the files were sized, at or over its cap, and the cores needed against the family of an objective read before that create
+    /// date. <see cref="Used"/> is the measured use, <see cref="Crossed"/> is false and is not a verdict, and the summary's state is
+    /// <see cref="PerfCastHeadroomState.NoDate"/>, no verdict, with the use kept as today's use.
+    /// </summary>
+    public bool Unverified { get; init; }
 }
 
 /// <summary>The SQL Server and edition limits for one server, with their assumptions (#10526).</summary>

@@ -68,7 +68,10 @@ public enum PerfCastHeadroomState
     /// <summary>Far under the limit at the highest growth offered, so the answer is the quiet sentence alone.</summary>
     Quiet = 4,
 
-    /// <summary>The projection gives no date, for example when two trend lines disagree.</summary>
+    /// <summary>
+    /// The projection gives no date, for example when two trend lines disagree. On a SQL Server or edition limit, the use was measured
+    /// but the limit may not be the subject's own (<see cref="SqlLimitFinding.Unverified"/>), so no verdict is given (#10888).
+    /// </summary>
     NoDate = 5,
 
     /// <summary>The resource is not projected yet and is labeled untested.</summary>

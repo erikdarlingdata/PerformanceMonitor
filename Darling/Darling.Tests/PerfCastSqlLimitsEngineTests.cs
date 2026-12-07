@@ -2280,6 +2280,90 @@ public sealed class PerfCastSqlLimitsEngineTests
             Assert.Single(result.Assumptions, a => a.Key == "database_size_objective_unverified").Sentence);
     }
 
+    private static SqlLimitSummary SizeSummary(SqlServerEditionInfo edition, double sizeMb) =>
+        Assert.Single(SqlLimitsSummaries.Map(SqlLimitsEngine.Evaluate(Request(edition,
+            files: [new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: sizeMb, MaxSizeMb: null)])), 1, 1, growthHolds: true),
+            s => s.Finding.Kind == SqlLimitKind.DatabaseSize);
+
+    /// <summary>
+    /// #10888: the 1 TiB BC_DC_16 fixture of #10883, objective read before the database now under that name was created, gives no verdict
+    /// in the summary under its 3 TiB cap or over it: not NotReached and not a crossing, with the measured size kept as today's use.
+    /// </summary>
+    [Fact]
+    public void ASizeAgainstADroppedDatabasesObjectiveGivesNoVerdictUnderOrOverTheCap()
+    {
+        var dropped = AzureDb("Business Critical", "BC_DC_16", "app") with { ObjectiveOlderThanFiles = true, ObjectivePredatesDatabase = true };
+        foreach (var sizeMb in new[] { 1 * Tb, 3.5 * Tb })
+        {
+            var s = SizeSummary(dropped, sizeMb);
+            Assert.False(s.Finding.Crossed);
+            Assert.Equal(PerfCastHeadroomState.NoDate, s.Summary.Headroom.State);
+            Assert.Null(s.Summary.Headroom.ReachedAtMultiplier);
+            Assert.Equal(sizeMb, s.Summary.TodayUse);
+        }
+    }
+
+    /// <summary>
+    /// #10888: an objective read before the files were sized, with the size over its cap, gives no verdict in the summary (not
+    /// NotReached), with the size kept. Under the cap it stays NotReached, and an objective read after the create date and after the
+    /// files maps to NotReached under the cap and a crossing over it.
+    /// </summary>
+    [Fact]
+    public void ASizeOverAnOlderObjectivesCapGivesNoVerdictAndAFreshObjectiveMapsAsBefore()
+    {
+        var older = AzureDb("Business Critical", "BC_DC_16", "app") with { ObjectiveOlderThanFiles = true };
+        var olderOver = SizeSummary(older, 3.5 * Tb);
+        Assert.False(olderOver.Finding.Crossed);
+        Assert.Equal(PerfCastHeadroomState.NoDate, olderOver.Summary.Headroom.State);
+        Assert.Equal(3.5 * Tb, olderOver.Summary.TodayUse);
+        Assert.Equal(PerfCastHeadroomState.NotReached, SizeSummary(older, 1 * Tb).Summary.Headroom.State);
+
+        var fresh = AzureDb("Business Critical", "BC_DC_16", "app");
+        var freshUnder = SizeSummary(fresh, 1 * Tb);
+        Assert.Equal(PerfCastHeadroomState.NotReached, freshUnder.Summary.Headroom.State);
+        Assert.Equal(1 * Tb, freshUnder.Summary.TodayUse);
+        var freshOver = SizeSummary(fresh, 3.5 * Tb);
+        Assert.True(freshOver.Finding.Crossed);
+        Assert.Equal(PerfCastHeadroomState.ReachedAtToday, freshOver.Summary.Headroom.State);
+    }
+
+    /// <summary>
+    /// #10888: with the objective read before the database now under that name was created, the cores needed are not judged against the
+    /// family's scale-up cap, which may be a dropped database's: 96 vCores against GP_Gen5's 128 gives no "within" verdict and 200 no
+    /// crossing, the need is kept, and the sentence says why in the scale-up sentence's words. Without the flag both map as before.
+    /// </summary>
+    [Fact]
+    public void CoresNeededAgainstADroppedDatabasesObjectivesFamilyGiveNoVerdict()
+    {
+        const string product = "Azure SQL Database General Purpose standard-series (Gen5)";
+        SqlLimitSummary Cores(SqlServerEditionInfo edition, double needed) =>
+            Assert.Single(SqlLimitsSummaries.Map(SqlLimitsEngine.Evaluate(Request(edition, coresNeeded: needed)), 1, 1, growthHolds: true),
+                s => s.Finding.Kind == SqlLimitKind.EditionCores && s.Finding.Subject == SqlLimitsEngine.CoresNeededSubject);
+
+        var dropped = AzureDb("General Purpose", "GP_Gen5_40", "app") with { ObjectivePredatesDatabase = true };
+        var within = Cores(dropped, 96);
+        Assert.False(within.Finding.Crossed);
+        Assert.Equal(96, within.Finding.Used);
+        Assert.Equal(96, within.Summary.TodayUse);
+        Assert.Equal(PerfCastHeadroomState.NoDate, within.Summary.Headroom.State);
+        Assert.DoesNotContain("within", within.Finding.Sentence, StringComparison.Ordinal);
+        Assert.Equal(
+            $"At today's queries, CPU needs 96 vCores. The service objective GP_Gen5_40 was read before the database now under that name was created, so it may be a dropped database's, and the need is not checked against the 128 that is the most {product} allows on scale-up.",
+            within.Finding.Sentence);
+        var over = Cores(dropped, 200);
+        Assert.False(over.Finding.Crossed);
+        Assert.Equal(PerfCastHeadroomState.NoDate, over.Summary.Headroom.State);
+        Assert.Equal(200, over.Summary.TodayUse);
+
+        var fresh = AzureDb("General Purpose", "GP_Gen5_40", "app");
+        var freshWithin = Cores(fresh, 96);
+        Assert.Equal(PerfCastHeadroomState.NotReached, freshWithin.Summary.Headroom.State);
+        Assert.Equal("At today's queries, CPU needs 96 vCores, within the 128 that is the most this tier allows on scale-up.", freshWithin.Finding.Sentence);
+        var freshOver = Cores(fresh, 200);
+        Assert.True(freshOver.Finding.Crossed);
+        Assert.Equal(PerfCastHeadroomState.ReachedAtToday, freshOver.Summary.Headroom.State);
+    }
+
     /// <summary>
     /// #10878 round 2: the over-the-cap note against a family row names the cap the finding holds, the most the hardware allows on
     /// scale-up, never "its size cap", with the objective read before the files only and before the database too.
