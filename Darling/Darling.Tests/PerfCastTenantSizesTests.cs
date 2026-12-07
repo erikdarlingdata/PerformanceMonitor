@@ -77,6 +77,24 @@ public sealed class PerfCastTenantSizesTests
         Assert.Equal(10 * Mb, alpha.DataUsedBytes!.Value, 3);
     }
 
+    [Fact]
+    public void A_database_whose_every_data_file_lacks_a_used_size_is_sized_from_its_allocated_size()
+    {
+        /* beta's only data file never had its used space read, so the projection leaves it out, and its 500 MB allocated still take room
+           on disk. tempdb and master with no projected file stay out of the sizes and the left-out list. */
+        var (sizes, inventory) = DarlingPerfCastTenantReader.SizesOf(
+            [File("beta", 1, "ROWS", null, 500m), File("master", 1, "ROWS", null, 50m), File("tempdb", 1, "ROWS", null, 800m)], AsOf);
+        var beta = Assert.Single(sizes);
+        Assert.Equal("beta", beta.DatabaseName);
+        Assert.Equal(500 * Mb, beta.SizeBytes!.Value, 3);
+        Assert.Null(beta.DataUsedBytes);
+        Assert.Null(beta.DataGrowthBytesPerDay);
+        Assert.Equal(0, beta.DataFiles);
+        Assert.Empty(inventory.DatabasesLeftOut);
+        var input = Assert.Single(DarlingMcpHeadroomTenants.Inputs(new PerfCastTenantRead([], [], sizes, Facts(), "query_stats")));
+        Assert.Equal((long)(500 * Mb), input.SizeBytesNow);
+    }
+
     private static JsonElement CollectorNode(PerfCastTenantCollectorFacts facts)
     {
         var read = new PerfCastTenantRead([], [], [], facts, "query_stats");

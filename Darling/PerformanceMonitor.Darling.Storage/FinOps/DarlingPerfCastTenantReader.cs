@@ -351,8 +351,10 @@ ORDER BY 1, 2";
     /// <see cref="PerfCastTenantDatabaseSize.SizeBytes"/> is the allocated size of every data file with a newest row at or before as_of in the
     /// <see cref="StorageHeadroomProjection.RecentSampleDays"/> days before it, projected or not (a projected file with no allocated size
     /// counts its used size), plus its log files' allocated size, a log counted when it has a row in the
-    /// <see cref="StorageHeadroomProjection.RecentSampleDays"/> days before as_of. The used size and 14-day slope are the projection's. The
-    /// inventory counts every file read and names the databases other than the system databases whose every file the projection left out.
+    /// <see cref="StorageHeadroomProjection.RecentSampleDays"/> days before as_of. The used size and 14-day slope are the projection's. A
+    /// database other than the system databases with no projected data file and an allocated size has a row with that size, a null used
+    /// size and growth and 0 data files. The inventory counts every file read and names the databases other than the system databases with
+    /// no row.
     /// </summary>
     internal static (List<PerfCastTenantDatabaseSize> Sizes, TenantSizeInventory Inventory) SizesOf(IReadOnlyList<StorageFileSeries> series, DateTime asOfUtc)
     {
@@ -370,9 +372,10 @@ ORDER BY 1, 2";
             .ToDictionary(g => g.Key, g => (Mb: g.Sum(l => (double)(l.Row!.TotalSizeMb ?? l.Row.UsedSizeMb!.Value)), Count: g.Count()), StringComparer.Ordinal);
         /* Each data file's allocated size from a recent newest row, projected or not: a file the projection left out (a failed used-space
            read, say) still takes its room on disk, so a database is sized from every such file. A file missing from its database's latest
-           size collection may be dropped, so it is left out, as the projection leaves it out. */
+           size collection may be dropped, so it is left out, as the projection leaves it out. tempdb's data files are read as other files
+           and are never a tenant's. */
         var dataAllocated = series
-            .Where(f => StorageHeadroomProjection.IsProjected(f.FileTypeDesc))
+            .Where(f => StorageHeadroomProjection.IsProjected(f.FileTypeDesc) && !string.Equals(f.DatabaseName, "tempdb", StringComparison.OrdinalIgnoreCase))
             .GroupBy(f => (f.DatabaseName, f.FileId))
             .Select(g => (Key: g.Key, File: g.First(), Row: Newest(g.First())))
             .Where(d => d.Row is { } r && r.CollectionTimeUtc >= recentFrom && r.TotalSizeMb.HasValue
@@ -381,19 +384,29 @@ ORDER BY 1, 2";
         var allocatedByDatabase = dataAllocated
             .GroupBy(kv => kv.Key.DatabaseName, StringComparer.Ordinal)
             .ToDictionary(g => g.Key, g => g.Sum(kv => kv.Value), StringComparer.Ordinal);
-        var sizes = projection.Files
+        var projectedByDatabase = projection.Files
             .GroupBy(f => f.DatabaseName, StringComparer.Ordinal)
-            .Select(g =>
+            .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.Ordinal);
+        /* A database whose every data file the projection left out (each used-space probe failed, say) still has its allocated size, so it
+           is sized from that alone: no used size and no growth were measured, so both are null, and no projected file is counted. A system
+           database or a blank name with no projected file stays out, as the left-out list leaves it out. */
+        var allocatedOnly = allocatedByDatabase.Keys
+            .Where(n => !projectedByDatabase.ContainsKey(n) && n.Length > 0 && !SystemDatabases.Contains(n));
+        var sizes = projectedByDatabase.Keys
+            .Concat(allocatedOnly)
+            .OrderBy(n => n, StringComparer.Ordinal)
+            .Select(name =>
             {
+                var files = projectedByDatabase.GetValueOrDefault(name) ?? [];
                 // A projected file with no allocated size in a recent row counts its used size, as the projection measures it.
-                double dataAllocatedMb = allocatedByDatabase.GetValueOrDefault(g.Key)
-                    + g.Where(f => !dataAllocated.ContainsKey((f.DatabaseName, f.FileId))).Sum(f => (double)f.CurrentUsedMb);
-                var log = logs.TryGetValue(g.Key, out var l) ? l : (Mb: 0.0, Count: 0);
+                double dataAllocatedMb = allocatedByDatabase.GetValueOrDefault(name)
+                    + files.Where(f => !dataAllocated.ContainsKey((f.DatabaseName, f.FileId))).Sum(f => (double)f.CurrentUsedMb);
+                var log = logs.TryGetValue(name, out var l) ? l : (Mb: 0.0, Count: 0);
                 return new PerfCastTenantDatabaseSize(
-                    g.Key,
-                    g.Sum(f => (double)f.CurrentUsedMb) * BytesPerMb,
-                    g.All(f => f.Slope14dMbPerDay.HasValue) ? g.Sum(f => f.Slope14dMbPerDay!.Value) * BytesPerMb : null,
-                    g.Count(),
+                    name,
+                    files.Count > 0 ? files.Sum(f => (double)f.CurrentUsedMb) * BytesPerMb : null,
+                    files.Count > 0 && files.All(f => f.Slope14dMbPerDay.HasValue) ? files.Sum(f => f.Slope14dMbPerDay!.Value) * BytesPerMb : null,
+                    files.Count,
                     (dataAllocatedMb + log.Mb) * BytesPerMb,
                     log.Count);
             })

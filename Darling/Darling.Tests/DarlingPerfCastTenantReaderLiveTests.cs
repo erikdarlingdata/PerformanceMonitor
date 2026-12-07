@@ -218,6 +218,32 @@ FROM generate_series(0, 19) AS g",
     }
 
     [Fact]
+    public async Task A_database_s_size_includes_its_log_s_allocated_size_from_the_store()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            /* db_log: a data file sampled a day for 20 days up to the as-of day at 1000 MB allocated, and a log with one row at
+               the same 05:00, inside the recent window, at 200 MB allocated. */
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.database_size_stats (collection_id, collection_time, server_id, server_name, database_name, file_id, file_name, file_type_desc, used_size_mb, total_size_mb, max_size_mb, volume_mount_point, volume_free_mb, auto_growth_mb)
+SELECT 7000 + g, $1::timestamp - g * interval '1 day', $2, $3, 'db_log', 1, 'db_log_data', 'ROWS', 100, 1000, -1, 'D:\', 50000, 64
+FROM generate_series(0, 19) AS g",
+                DarlingMcpTestData.Naive(Day.AddHours(5)), ServerId, Server);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.database_size_stats (collection_id, collection_time, server_id, server_name, database_name, file_id, file_name, file_type_desc, used_size_mb, total_size_mb, max_size_mb, volume_mount_point, volume_free_mb, auto_growth_mb)
+VALUES (7100, $1, $2, $3, 'db_log', 2, 'db_log_log', 'LOG', 20, 200, -1, 'L:\', 50000, 64)",
+                DarlingMcpTestData.Naive(Day.AddHours(5)), ServerId, Server);
+        }, async (postgres, _, ct) =>
+        {
+            var size = (await ReadAsync(postgres, ct)).DatabaseSizes.Single(s => s.DatabaseName == "db_log");
+            Assert.Equal(1, size.LogFiles);
+            Assert.Equal(1200.0 * 1048576.0, size.SizeBytes!.Value, 3);
+            Assert.Equal(100.0 * 1048576.0, size.DataUsedBytes);
+            Assert.Equal(1, size.DataFiles);
+        });
+    }
+
+    [Fact]
     public async Task The_rollup_alone_answers_what_the_raw_rows_did()
     {
         await WithStoreAsync(async (c, ct) =>
