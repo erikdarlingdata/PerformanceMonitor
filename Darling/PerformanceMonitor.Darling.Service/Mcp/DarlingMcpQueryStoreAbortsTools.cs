@@ -89,6 +89,19 @@ public sealed class DarlingMcpQueryStoreAbortsTools
             var read = await DarlingQueryStoreAbortsReader.ReadAsync(postgres, resolved.ServerId, requestedStart, windowEnd, top + 1, databases, cancellationToken);
             var (page, cut) = McpHelpers.BoundPage(read.Rows, top);
 
+            /* #10687, #10565: the table read faulted (a timeout included) and raw answered with what it still retains, so raw's empty page over
+               a window the table may hold is not a measured zero. The answer is unavailable at once, before the floor read and the coverage
+               probe: a fault in either would answer error, and neither measures the window this read missed. Only history_source, which this
+               read did measure, is given. */
+            if (page.Count == 0 && read.TableFaulted)
+            {
+                return McpHelpers.StatusForDatabase(
+                    "unavailable",
+                    $"Query Store run outcomes on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} could not be read: the interval-table read failed"
+                    + ", and raw query_store_stats, read in its place, holds no aborted or exception run for the window. Raw may no longer hold the window, so this is not a measured zero. Retry the call.",
+                    scopeName, new { history_source = "raw" });
+            }
+
             /* The reach of the answer, by whichever tier served (get_query_store_top's own two branches). */
             DateTime effectiveStart;
             bool truncated;
@@ -135,18 +148,6 @@ public sealed class DarlingMcpQueryStoreAbortsTools
                     truncation_note = truncationNote,
                     history_source = read.Table is null ? "raw" : "interval_table"
                 };
-
-                /* #10687: the table read faulted (a timeout included) and raw answered with what it still retains. The probe below re-runs
-                   the gate and can find the table's rows, failed runs among them, that this read never counted, so no empty answer is
-                   given: the window was not read. */
-                if (read.TableFaulted)
-                {
-                    return McpHelpers.StatusForDatabase(
-                        "unavailable",
-                        $"Query Store run outcomes on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} could not be read: the interval-table read failed"
-                        + ", and raw query_store_stats, read in its place, holds no aborted or exception run for the window. Raw may no longer hold the window, so this is not a measured zero. Retry the call.",
-                        scopeName, hints);
-                }
 
                 /* A measured zero is an answer: the same window and scope without the outcome filter holds runs, and none ended aborted or failed.
                    An existence probe answers that (the top read's tier, bounds and exclusions, no ranking). */

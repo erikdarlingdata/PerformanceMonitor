@@ -141,7 +141,19 @@ CROSS JOIN LATERAL (SELECT 'Regular' AS typ, 10 AS runs
         Assert.False(answer.TryGetProperty("queries", out _), text);
         Assert.DoesNotContain("this is a measured zero", answer.GetProperty("message").GetString(), StringComparison.OrdinalIgnoreCase);
         Assert.Equal("unavailable", answer.GetProperty("status").GetString());
+        AssertOnlyMeasuredHints(answer);
     });
+
+    /// <summary>#10565: the unavailable answer carries only history_source, the one hint the faulted read measured. No floor read or coverage
+    /// probe ran for it, so it gives no effective_start, window_truncated or truncation_note.</summary>
+    private static void AssertOnlyMeasuredHints(JsonElement answer)
+    {
+        var hints = answer.GetProperty("hints");
+        Assert.Equal("raw", hints.GetProperty("history_source").GetString());
+        Assert.False(hints.TryGetProperty("window_truncated", out _), hints.GetRawText());
+        Assert.False(hints.TryGetProperty("effective_start", out _), hints.GetRawText());
+        Assert.False(hints.TryGetProperty("truncation_note", out _), hints.GetRawText());
+    }
 
     /// <summary>#10565: a PostgreSQL target answers not_collected even when the gate's coverage read times out. The coverage table is held under
     /// ACCESS EXCLUSIVE for the whole call and the read runs under a 1 s lock_timeout, so the gate fails by the held lock, not by a race.</summary>
