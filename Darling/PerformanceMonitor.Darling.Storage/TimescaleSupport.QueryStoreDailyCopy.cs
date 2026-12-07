@@ -468,7 +468,13 @@ WHERE ca.user_view_schema = 'collect' AND ca.user_view_name = '{QueryStoreStatsC
         oldestSource ??= await ReadOldestBucketAsync(connection, QueryStoreStatsIntervalHourlyView, cancellationToken);
         if (oldestSource is not DateTime source)
         {
-            return marker.Floor;
+            /* #10720: an interval hourly that holds no row (a collection outage longer than its 7-day retention) gives a refresh of the
+               corrected daily nothing to read, and a refresh over a range its source holds no row in deletes the rows the corrected daily
+               holds there. The marker's F as the floor would let a forced repair empty every retained day at or above F, days nothing can
+               put back. The floor is past every range, so nothing runs, the answer ReadIntervalDailyRefreshFloorAsync gives an
+               aggregate whose source is empty. A corrected daily that holds no row has nothing to lose, and the refresh of an empty
+               source over it changes nothing, so the answer does not look at it. */
+            return DateTime.MaxValue;
         }
 
         /* The heal's rule (see "The heal's upper edge" in CopyUnderLockAsync): a day the source or raw holds only in part, the day the
