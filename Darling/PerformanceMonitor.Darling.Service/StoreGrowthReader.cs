@@ -27,18 +27,31 @@ internal sealed record StoreGrowthReading(IReadOnlyList<StoreGrowthSeries> Serie
 
 /// <summary>One line the Store Growth alert judged: the last day's growth and the object's own typical day, both in bytes.
 /// <see cref="BaselineBytes"/> is null when fewer than <see cref="StoreGrowthJudge.MinBaselineDays"/> daily values exist. <see cref="TakingIn"/>
-/// is true when the line crossed and the day before was a usual day (see <see cref="StoreGrowthJudge.GrewTheDayBefore"/>): the change began
-/// inside the last 24 hours, so the last day's mean holds only part of it and <see cref="GrowthBytes"/> is not a daily rate yet (#10868).</summary>
-internal sealed record StoreGrowthLine(string Name, bool IsStore, long GrowthBytes, long? BaselineBytes, bool Crossed, bool TakingIn = false);
+/// is true when the line crossed and its growth is not shown to be a daily rate yet: the day before did not grow by at least half the last
+/// day's growth (a usual day, or a smaller unrelated one), or it has no growth value (#10868, #10871). A day mean takes a change in over the
+/// 24 hours after it, so the last day's mean then may hold only part of the change. <see cref="Held"/> is true when the line did not cross
+/// but would have on every test except the day before, and that day has no growth value: the rate is unknown, not usual (#10871).</summary>
+internal sealed record StoreGrowthLine(string Name, bool IsStore, long GrowthBytes, long? BaselineBytes, bool Crossed, bool TakingIn = false, bool Held = false);
 
-/// <summary>The verdict of one judgment: the whole store's line, and the objects that crossed their own line, largest growth first.</summary>
-internal sealed record StoreGrowthVerdict(StoreGrowthLine? Store, IReadOnlyList<StoreGrowthLine> Objects)
+/// <summary>The verdict of one judgment: the whole store's line, and the objects that crossed their own line, largest growth first.
+/// <see cref="HeldObjects"/> counts the objects whose line is <see cref="StoreGrowthLine.Held"/>.</summary>
+internal sealed record StoreGrowthVerdict(StoreGrowthLine? Store, IReadOnlyList<StoreGrowthLine> Objects, int HeldObjects = 0)
 {
     public bool Crossed => Store is { Crossed: true } || Objects.Count > 0;
 
-    /// <summary>A crossed line is still taking in a change from the last 24 hours. The store's growth holds every object's, so the store
-    /// figure is then not a daily rate either.</summary>
-    public bool TakingIn => Store is { Crossed: true, TakingIn: true } || Objects.Any(o => o.TakingIn);
+    /// <summary>The most objects the alert text lists, largest growth first.</summary>
+    internal const int ListedObjects = 5;
+
+    /// <summary>The objects the alert text lists.</summary>
+    public IEnumerable<StoreGrowthLine> Listed => Objects.Take(ListedObjects);
+
+    /// <summary>A crossed line the alert lists has a growth not shown to be a daily rate yet. The store's growth holds every object's, so
+    /// the store figure is then not a daily rate either.</summary>
+    public bool TakingIn => Store is { Crossed: true, TakingIn: true } || Listed.Any(o => o.TakingIn);
+
+    /// <summary>The store line or an object would cross but for a day before with no growth value, so this reading cannot say the store
+    /// is back to its usual rate (#10871).</summary>
+    public bool Held => Store is { Held: true } || HeldObjects > 0;
 }
 
 /// <summary>The Store Growth settings read at each judgment: the switch and the two daily growth floors in GB (0 removes a floor).</summary>
@@ -127,18 +140,24 @@ internal static class StoreGrowthJudge
         }
 
         var baseline = Baseline(series.Sizes);
-        var crossed = baseline is long b
+        var overLine = baseline is long b
             && growth > 0
             && growth >= BaselineMultiple * b
-            && (floorGb <= 0 || growth >= floorGb * BytesPerGb)
-            && ((PriorHigh(series.Sizes) is long high && series.Sizes[0] > high) || GrewTheDayBefore(series.Sizes, b, floorGb));
-        /* A day mean takes in a change over the 24 hours after it. When the day before was a usual day, the change lies inside the last 24
-           hours and the growth is the part taken in so far. A missing day before says nothing either way. */
-        var takingIn = crossed
-            && baseline is long tb
-            && DayGrowth(series.Sizes, 1) is not null
-            && !GrewTheDayBefore(series.Sizes, tb, floorGb);
-        return new StoreGrowthLine(series.Name, series.IsStore, growth, baseline, crossed, takingIn);
+            && (floorGb <= 0 || growth >= floorGb * BytesPerGb);
+        var atNewHigh = PriorHigh(series.Sizes) is long high && series.Sizes[0] > high;
+        var grewBefore = baseline is long gb && GrewTheDayBefore(series.Sizes, gb, floorGb);
+        var crossed = overLine && (atNewHigh || grewBefore);
+        var dayBefore = DayGrowth(series.Sizes, 1);
+        /* #10871: below an older high the line crosses only on the day before, so with no growth value for that day the rate is unknown,
+           not usual. The evaluator keeps its state, as it does for a missing last day or baseline. */
+        var held = overLine && !crossed && dayBefore is null;
+        /* A day mean takes in a change over the 24 hours after it. The growth is a daily rate only when the day before grew too and carried
+           at least half of the last day's growth (a steady climb that starts at a day's edge shows half its rate in that first day). A usual
+           day before, a smaller unrelated one, or one with no growth value leaves the growth as possibly the part taken in so far (#10868,
+           #10871). */
+        var settled = grewBefore && dayBefore is long before && before * 2 >= growth;
+        var takingIn = crossed && !settled;
+        return new StoreGrowthLine(series.Name, series.IsStore, growth, baseline, crossed, takingIn, held);
     }
 
     /// <summary>The day before the last grew by at least <see cref="BaselineMultiple"/> times the typical day and by at least half the floor.
@@ -154,20 +173,28 @@ internal static class StoreGrowthJudge
     {
         StoreGrowthLine? store = null;
         var objects = new List<StoreGrowthLine>();
+        var held = 0;
         foreach (var series in reading.Series)
         {
             if (series.IsStore)
             {
                 store = Judge(series, settings.StoreFloorGb);
             }
-            else if (Judge(series, settings.ObjectFloorGb) is { Crossed: true } line)
+            else if (Judge(series, settings.ObjectFloorGb) is { } line)
             {
-                objects.Add(line);
+                if (line.Crossed)
+                {
+                    objects.Add(line);
+                }
+                else if (line.Held)
+                {
+                    held++;
+                }
             }
         }
 
         objects.Sort((a, b) => b.GrowthBytes.CompareTo(a.GrowthBytes));
-        return new StoreGrowthVerdict(store, objects);
+        return new StoreGrowthVerdict(store, objects, held);
     }
 }
 
