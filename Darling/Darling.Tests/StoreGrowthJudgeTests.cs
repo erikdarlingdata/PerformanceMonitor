@@ -385,6 +385,64 @@ public sealed class StoreGrowthJudgeTests
         Assert.Empty(h.History.Records);
     }
 
+    /// <summary>table_1 to table_6 on 1.2 GB a day take steps of 21 to 26 GB at hour 0, and table_7 on 1.2 GB a day a 10 GB step at hour 4,
+    /// then a 400 GB step at <paramref name="bigStepAt"/>.</summary>
+    private static StoreGrowthReading SevenStepsAt(int hour, int bigStepAt)
+    {
+        static double Table(int h, double stepGb) => 100.0 * Gb + 1.2 * Gb * h / 24.0 + (h >= 0 ? stepGb * Gb : 0);
+        double Seventh(int h) => 100.0 * Gb + 1.2 * Gb * h / 24.0 + (h >= 4 ? 10.0 * Gb : 0) + (h >= bigStepAt ? 400.0 * Gb : 0);
+        var series = new List<StoreGrowthSeries>();
+        double Store(int h)
+        {
+            var total = 400.0 * Gb + 2.0 * Gb * h / 24.0 + Seventh(h);
+            for (var i = 1; i <= 6; i++)
+            {
+                total += Table(h, 20 + i);
+            }
+
+            return total;
+        }
+
+        series.Add(new("store", true, DaySizesAt(hour, Store)));
+        for (var i = 1; i <= 6; i++)
+        {
+            var step = 20.0 + i;
+            series.Add(new($"table_{i}", false, DaySizesAt(hour, h => Table(h, step))));
+        }
+
+        series.Add(new("table_7", false, DaySizesAt(hour, Seventh)));
+        return new(series);
+    }
+
+    [Fact]
+    public async Task AnObjectPastTheListedFive_ThatCrossesAfterAPage_DoesNotPage()
+    {
+        /* #10871: six objects cross and page at hour 2, and the text lists the five largest. table_7 crosses at hour 9 with less growth than
+           all six. The text would list the same five objects as the first page, so a page from it would show no cause: no second page. */
+        var h = new DarlingSelfAlertTests.Harness();
+        var firedAt = await ApplyHourlyAsync(h, h.Build(), 20, hour => SevenStepsAt(hour, bigStepAt: 1000));
+
+        var atNine = StoreGrowthJudge.Judge(SevenStepsAt(9, 1000), h.StoreGrowth);
+        Assert.Equal(7, atNine.Objects.Count);
+        Assert.Equal("table_7", atNine.Objects[6].Name);
+        Assert.Equal(new[] { 2 }, firedAt);
+        Assert.DoesNotContain("table_7", Assert.Single(h.Deliverer.Outcomes).DetailText);
+    }
+
+    [Fact]
+    public async Task AnObjectPastTheListedFive_PagesAndIsNamed_OnceItGrowsIntoTheFive()
+    {
+        /* #10871: the same seven objects, and table_7 takes a 400 GB step at hour 12, so its growth ranks first. It is listed and carries no
+           mark (no page named it), so it pages at hour 12, after the cooldown, and the page names it. */
+        var h = new DarlingSelfAlertTests.Harness();
+        var firedAt = await ApplyHourlyAsync(h, h.Build(), 20, hour => SevenStepsAt(hour, bigStepAt: 12));
+
+        Assert.Equal(new[] { 2, 12 }, firedAt);
+        Assert.DoesNotContain("table_7", h.Deliverer.Outcomes[0].DetailText);
+        Assert.Contains("table_7 grew", h.Deliverer.Outcomes[1].DetailText);
+        Assert.Contains("Largest object: table_7 grew", h.Deliverer.Outcomes[1].ShortMessage);
+    }
+
     [Fact]
     public async Task ACrossedLineWithNoGrowthForTheDayBefore_GivesNoDaysUntilFull()
     {
