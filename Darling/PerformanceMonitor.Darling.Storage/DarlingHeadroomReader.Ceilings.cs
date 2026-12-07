@@ -105,7 +105,8 @@ ORDER BY 1, 3, 2";
     /// read to as_of inclusive. With a window start inside its hour, a row at $2 with a positive interval holds no CPU inside the window,
     /// so it is left out, not read as a measured zero (<see cref="PerfCastRawCpu.Counts"/>), and a row at $2 with a NULL or negative
     /// interval stays in. With an on-the-hour start, a row at $2 is in a whole hour and counts whole, as the rollup's bucket counts it,
-    /// since a bucket holds no per-row interval. The raw filters are the hourly
+    /// since a bucket holds no per-row interval, unless as_of falls in that same hour: the hour is then cut short, a last hour that starts
+    /// at $2, so a row at $2 with a positive interval is left out and one with a NULL or negative interval stays in. The raw filters are the hourly
     /// rollups' own (#10686): a NULL delta or a zero sample interval is left out and a negative delta counts, as the io hourlies sum it, so
     /// an hour reads the same CPU from raw and from the rollup. A zero is a measured zero. In an edge hour, a row whose sample interval
     /// starts before a window start inside that hour, or before the start of a last hour that as_of cuts short, counts only its part

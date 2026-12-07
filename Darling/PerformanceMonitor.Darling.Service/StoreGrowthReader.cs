@@ -41,8 +41,11 @@ internal sealed record StoreGrowthReading(IReadOnlyList<StoreGrowthSeries> Serie
 /// over its line but its last day is known not to climb and no open alert holds it: a change that has ended, still being taken into the day
 /// mean, so its growth is not a daily rate either (#10881). An open line in that state stays crossed, as taking in (#10897).
 /// <see cref="Kept"/> is true when the line crossed only as an open line: below an older high, with its last day not known to climb, so
-/// it is not shown to be still climbing (#10897). <see cref="Kind"/> is its series' kind.</summary>
-internal sealed record StoreGrowthLine(string Name, bool IsStore, long GrowthBytes, long? BaselineBytes, bool Crossed, bool TakingIn = false, bool Held = false, bool Stepped = false, bool Kept = false, string Kind = "");
+/// it is not shown to be still climbing (#10897). <see cref="Kind"/> is its series' kind.
+/// <see cref="NotClimbing"/> is true when, below an older high, the last day is known not to climb, whether or not its growth passes its
+/// line or the floor: its growth is the rest of a change still being taken into the day mean, or a flat day, not a daily rate. Every
+/// stepped line is one, and so is a finished step whose growth has fallen under the floor (#10900).</summary>
+internal sealed record StoreGrowthLine(string Name, bool IsStore, long GrowthBytes, long? BaselineBytes, bool Crossed, bool TakingIn = false, bool Held = false, bool Stepped = false, bool Kept = false, string Kind = "", bool NotClimbing = false);
 
 /// <summary>The verdict of one judgment: the whole store's line, and the objects that crossed their own line, largest growth first.
 /// <see cref="HeldObjects"/> counts the objects whose line is <see cref="StoreGrowthLine.Held"/>. <see cref="Ended"/> holds the
@@ -204,7 +207,10 @@ internal static class StoreGrowthJudge
            grewBefore, never more than the rule before #10881. A rise that is unknown (a span with too few samples) neither starts nor
            ends one: a line with no open alert is held, not crossed, so a finished step with a sweep gap at a span does not page. */
         var crossed = overLine && (atNewHigh || (grewBefore && (climbing == true || open)));
-        var stepped = overLine && !atNewHigh && grewBefore && climbing == false && !open;
+        /* #10900: whether the growth is a rate does not depend on the floor. A finished step's remainder falls under the floor while the last
+           day's growth is still mostly the step, so the forecast reads the climb check alone. Stepped is the narrower case over the line. */
+        var notClimbing = !atNewHigh && climbing == false;
+        var stepped = overLine && grewBefore && notClimbing && !open;
         var dayBefore = DayGrowth(series.Sizes, 1);
         /* #10871: below an older high the line crosses only on the day before, so with no growth value for that day the rate is unknown,
            not usual. The evaluator keeps its state, as it does for a missing last day or baseline. A last day known to be flat would not
@@ -218,7 +224,7 @@ internal static class StoreGrowthJudge
         var settled = grewBefore && dayBefore is long before && before * 2 >= growth && (atNewHigh || climbing == true);
         var takingIn = crossed && !settled;
         var kept = crossed && !atNewHigh && climbing != true;
-        return new StoreGrowthLine(series.Name, series.IsStore, growth, baseline, crossed, takingIn, held, stepped, kept, series.Kind);
+        return new StoreGrowthLine(series.Name, series.IsStore, growth, baseline, crossed, takingIn, held, stepped, kept, series.Kind, notClimbing);
     }
 
     /// <summary>The day before the last grew by at least <see cref="BaselineMultiple"/> times the typical day and by at least half the floor.
