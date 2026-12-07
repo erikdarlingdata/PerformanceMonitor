@@ -217,29 +217,56 @@ public sealed class RebuiltCorrectedDailyBelowFloorLiveTests
             var floor = now.Date.AddDays(-FloorDaysBack);
             await FreezeAsync(connection, floor, now);
 
-            var day = now.Date.AddDays(-5);
-            Assert.True(day >= floor, "day D must sit at or above F");
-
-            /* Source retention: raw holds two rows a day, twelve hours apart, so dropping the interval hourly's buckets before D's noon
-               leaves D's later row and takes its earlier one. The corrected daily keeps D's whole total. */
-            await using (var dropSource = new NpgsqlCommand(
-                $"DELETE FROM {await LegacyQueryStoreHourlyFreezeTests.MaterializationAsync(connection, TimescaleSupport.QueryStoreStatsIntervalHourlyView, default)} WHERE bucket < $1", connection))
-            {
-                dropSource.Parameters.AddWithValue(DateTime.SpecifyKind(day.AddHours(12), DateTimeKind.Unspecified));
-                await dropSource.ExecuteNonQueryAsync();
-            }
-
-            var sourceOldest = (DateTime)(await ScalarAsync(connection, $"SELECT min(bucket) FROM collect.{TimescaleSupport.QueryStoreStatsIntervalHourlyView}"))!;
-            Assert.True(sourceOldest.Date == day && sourceOldest > day, $"the source must now start in the middle of D {day:yyyy-MM-dd}; it starts {sourceOldest:O}");
-
-            var before = await DayHashAsync(connection, day);
-            Assert.True(before.Rows > 0, "the corrected daily must hold D");
-
-            await RollupBackfill.RepairAsync(connection, CorrectedDaily, day, day.AddDays(1), new RefreshDisclosure(_ => { }), default);
-
-            Assert.Equal(before, await DayHashAsync(connection, day));
-            Assert.Equal(day.AddDays(1), await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, day, default));
+            await AssertRepairLeavesADayTheSourceHoldsInPartAsync(connection, now, floor);
         });
+    }
+
+    /// <summary>
+    /// #10626, the same day and the same repair on a store that is not frozen: the copy done with the legacy hourly's policy still
+    /// attached, or the copy still running. The copy's heal covers only the days below F there, so nothing would put D back.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AForcedRepair_OnAStoreThatIsNotFrozen_LeavesADayAboveF_ThatTheSourceHoldsInPart_AsItIs(bool copyDone)
+    {
+        await RunAsync(async connection =>
+        {
+            var now = await FillEveryRollupAsync(connection);
+            var floor = now.Date.AddDays(-FloorDaysBack);
+            await WriteMarkerAsync(connection, copyDone
+                ? new QueryStoreDailyCopyMarker(floor, floor, floor, QueryStoreDailyCopyMarker.Done)
+                : new QueryStoreDailyCopyMarker(floor, floor, floor.AddDays(-3), QueryStoreDailyCopyMarker.Copying));
+            Assert.NotEqual(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.ReadLegacyQueryStoreHourlyFreezeAsync(connection, now, default));
+
+            await AssertRepairLeavesADayTheSourceHoldsInPartAsync(connection, now, floor);
+        });
+    }
+
+    private static async Task AssertRepairLeavesADayTheSourceHoldsInPartAsync(NpgsqlConnection connection, DateTime now, DateTime floor)
+    {
+        var day = now.Date.AddDays(-5);
+        Assert.True(day >= floor, "day D must sit at or above F");
+
+        /* Source retention: raw holds two rows a day, twelve hours apart, so dropping the interval hourly's buckets before D's noon
+           leaves D's later row and takes its earlier one. The corrected daily keeps D's whole total. */
+        await using (var dropSource = new NpgsqlCommand(
+            $"DELETE FROM {await LegacyQueryStoreHourlyFreezeTests.MaterializationAsync(connection, TimescaleSupport.QueryStoreStatsIntervalHourlyView, default)} WHERE bucket < $1", connection))
+        {
+            dropSource.Parameters.AddWithValue(DateTime.SpecifyKind(day.AddHours(12), DateTimeKind.Unspecified));
+            await dropSource.ExecuteNonQueryAsync();
+        }
+
+        var sourceOldest = (DateTime)(await ScalarAsync(connection, $"SELECT min(bucket) FROM collect.{TimescaleSupport.QueryStoreStatsIntervalHourlyView}"))!;
+        Assert.True(sourceOldest.Date == day && sourceOldest > day, $"the source must now start in the middle of D {day:yyyy-MM-dd}; it starts {sourceOldest:O}");
+
+        var before = await DayHashAsync(connection, day);
+        Assert.True(before.Rows > 0, "the corrected daily must hold D");
+
+        await RollupBackfill.RepairAsync(connection, CorrectedDaily, day, day.AddDays(1), new RefreshDisclosure(_ => { }), default);
+
+        Assert.Equal(before, await DayHashAsync(connection, day));
+        Assert.Equal(day.AddDays(1), await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, day, default));
     }
 
     /// <summary>The row count and an md5 of every corrected daily row of <paramref name="day"/>, in a fixed order.</summary>
