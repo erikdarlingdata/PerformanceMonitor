@@ -223,8 +223,15 @@ def make_mirror(root):
         os.makedirs(os.path.join(root, folder))
         with open(os.path.join(root, folder, name), "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
+    # #10820: Lite.Tests links a [Collection] class in from a folder that is neither test tree, as it links WpfExitSwitchTests in from
+    # Darling.Tests and the UI smoke walk's guards in from tools/. The project file writes its separators as backslashes.
+    os.makedirs(os.path.join(root, "tools", "linked"))
+    with open(os.path.join(root, "tools", "linked", "LinkedTiming.cs"), "w", encoding="utf-8", newline="\n") as f:
+        f.write('[Collection("timing")] // the exit time is a clock; the timing collection runs alone.\npublic sealed class LinkedTimingTests\n{\n}\n')
+    with open(os.path.join(root, "Lite.Tests", "Lite.Tests.csproj"), "w", encoding="utf-8", newline="\n") as f:
+        f.write('<Project Sdk="Microsoft.NET.Sdk">\n  <ItemGroup>\n    <Compile Include="..\\tools\\linked\\LinkedTiming.cs" Link="LinkedTiming.cs" />\n  </ItemGroup>\n</Project>\n')
     git(root, "init", "-q")
-    git(root, "add", ".github", "Darling", "Lite.Tests")
+    git(root, "add", ".github", "Darling", "Lite.Tests", "tools")
     git(root, "commit", "-q", "-m", "x")
     return os.path.join(scripts, "ci-collections-scan.py")
 
@@ -249,6 +256,17 @@ with tempfile.TemporaryDirectory() as mirror:
         f.write('public static class ThemeHolder\n{\n    public const string Name = "theme-b";\n}\n')
     own = mirror_run("fingerprint", os.path.join(mirror, "Lite.Tests")).stdout.replace("\r", "")
     check("an edit to only the linked Darling constant changes the lite fingerprint", saved_tree in own.split("\n"), False)
+
+    # #10820: a class the project links in from outside its folder gets its row, and an edit to that file changes the fingerprint.
+    check("the lite scan gives a linked timing class its row", "use\tLinkedTimingTests\ttiming" in saved, True)
+    with open(theme, "w", encoding="utf-8", newline="\n") as f:
+        f.write('public static class ThemeHolder\n{\n    public const string Name = "theme-a";\n}\n')
+    own = mirror_run("fingerprint", os.path.join(mirror, "Lite.Tests")).stdout.replace("\r", "")
+    check("undoing the Darling edit restores the lite fingerprint", saved_tree in own.split("\n"), True)
+    with open(os.path.join(mirror, "tools", "linked", "LinkedTiming.cs"), "a", encoding="utf-8", newline="\n") as f:
+        f.write("// edited\n")
+    own = mirror_run("fingerprint", os.path.join(mirror, "Lite.Tests")).stdout.replace("\r", "")
+    check("an edit to a linked file outside both test trees changes the lite fingerprint", saved_tree in own.split("\n"), False)
 
 # #10667: the scan hashes the sources before and after the packer reads them. A packer that sees a source change while it runs
 # (stood in for here by one that edits a file) leaves a tree line that does not describe what it read, so the scan fails.
