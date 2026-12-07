@@ -232,7 +232,9 @@ ORDER BY m.database_name, m.query_id";
     /// of each (#7905: a statement that runs in several databases lists once per database, each with the <c>database_name</c> that
     /// <c>get_query_trend</c> takes), and a statement's first span, the newest it ran in, carries its newest sighting. The match and the page
     /// carry the digest only: the whole text (<c>query_text_dim.query_text</c> has no size cap) is read by primary key for the at most $4 rows
-    /// of the page, so a common pattern never sorts every matching text.
+    /// of the page, so a common pattern never sorts every matching text. Two texts of one query_hash and database last sighted at the same time
+    /// are told apart by their digest, the lower one listed, as <see cref="PlanCacheProbeSql"/> does, so a search whose spans take both reads
+    /// lists the same excerpt for that row whichever read its span took.
     /// <para>Each text is judged once per search, whichever spans it runs in, and the search carries the verdicts itself: the transaction is a
     /// pure read, with no temp table, because the <c>mcp</c> role the read runs as has CONNECT on the managed store's database and nothing
     /// else at the database level, TEMPORARY included. $9 and $10 are the digests the earlier spans judged and their verdicts (<c>known</c>),
@@ -283,7 +285,7 @@ hits AS (
                       FROM unnest($7::text[], $8::text[]) AS k(query_hash, database_name)
                       WHERE k.query_hash IS NOT DISTINCT FROM s.query_hash
                       AND   k.database_name IS NOT DISTINCT FROM s.database_name)
-    ORDER BY s.query_hash, s.database_name, s.last_collected DESC
+    ORDER BY s.query_hash, s.database_name, s.last_collected DESC, s.query_text_digest
 ),
 page AS (
     SELECT query_hash, database_name, last_collected, query_text_digest
@@ -620,7 +622,7 @@ WITH hits AS (
     AND   s.query_text_digest = ANY($3::bytea[])
     AND   s.collection_time >= $4
     AND   s.collection_time < $5
-    ORDER BY s.query_hash, s.database_name, s.collection_time DESC
+    ORDER BY s.query_hash, s.database_name, s.collection_time DESC, s.query_text_digest
 ),
 page AS (
     SELECT h.query_hash, h.database_name, h.last_collected, h.query_text_digest
