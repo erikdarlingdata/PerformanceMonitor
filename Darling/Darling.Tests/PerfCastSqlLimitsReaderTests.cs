@@ -560,7 +560,7 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
         Assert.Equal(new SqlServerEditionInfo(PerfCastPlatform.AzureSqlDatabase, null, "General Purpose", 5, "GP_S_Gen5_2"), azure.Edition);
         Assert.Equal((int?)2, azure.CpuCount);
         var azureRow = SqlLimitsEngine.Evaluate(azure.ToRequest(1, true, 2)!).EditionRow;
-        Assert.Equal("GP_S_", azureRow?.ServiceObjectivePrefix);
+        Assert.Equal("GP_S_Gen5_2", azureRow?.ServiceObjectivePrefix);
         Assert.Equal((int?)80, azureRow?.MaxCores);
 
         var dtu = await DarlingSqlLimitsReader.ReadAsync(ds, IdOf(DtuServerName), DtuServerName, AsOf, HoursBack, cancellationToken: ct);
@@ -623,11 +623,14 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
         /* Each Azure SQL Database tier text and service objective finds its hardware row. */
         foreach (var (tier, objective, prefix) in new[]
         {
-            ("General Purpose", "GP_Gen5_8", "GP_Gen5_"),
-            ("General Purpose", "GP_S_Gen5_2", "GP_S_"),
+            ("General Purpose", "GP_Gen5_8", "GP_Gen5_8"),
+            ("General Purpose", "GP_Gen5_32", "GP_Gen5_"),
+            ("General Purpose", "GP_S_Gen5_2", "GP_S_Gen5_2"),
+            ("General Purpose", "GP_S_Gen5_40", "GP_S_"),
             ("General Purpose", "GP_DC_4", "GP_DC_4"),
             ("General Purpose", "GP_DC_8", "GP_DC_"),
-            ("Business Critical", "BC_Gen5_16", "BC_Gen5_"),
+            ("Business Critical", "BC_Gen5_16", "BC_Gen5_16"),
+            ("Business Critical", "BC_Gen5_80", "BC_Gen5_"),
             ("Business Critical", "BC_DC_8", "BC_DC_8"),
             ("Business Critical", "BC_DC_32", "BC_DC_"),
             ("Hyperscale", "HS_Gen5_8", "HS_Gen5_"),
