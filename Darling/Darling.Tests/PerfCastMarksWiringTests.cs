@@ -382,10 +382,16 @@ FROM generate_series(-59, 0) AS d",
                 Assert.True(bytes <= McpResponseBudget.DefaultBytes, $"{bytes} bytes with include_hours {include}");
                 var root = Parse(json);
                 Assert.Equal("came_back", root.GetProperty("cpu").GetProperty("mark").GetProperty("state").GetString());
-                /* 26 reasons of 80 non-ASCII characters are over the budget, so the reasons are left out and marks_note says so. Every
-                   other mark field stays. */
+                /* 26 reasons of 80 non-ASCII characters pass the storage and limits sections' shared budget, so the reasons are left out
+                   before any file is, and marks_note says so. Every other mark field stays. The sections list as many files as fit without
+                   the reasons, and files_note counts the rest. */
                 Assert.Equal(DarlingMcpHeadroomTools.ReasonsLeftOutNote, root.GetProperty("marks_note").GetString());
-                Assert.Equal(DarlingMcpHeadroomTools.StorageFilesShownMost, root.GetProperty("storage").GetProperty("files").GetArrayLength());
+                var storage = root.GetProperty("storage");
+                var listed = storage.GetProperty("files").GetArrayLength();
+                Assert.Equal(databases.Count, storage.GetProperty("files_reaching_limit").GetInt32());
+                Assert.Equal(listed, storage.GetProperty("files_shown").GetInt32());
+                Assert.InRange(listed, 1, DarlingMcpHeadroomTools.StorageFilesShownMost);
+                Assert.Equal(JsonValueKind.String, storage.GetProperty("files_note").ValueKind);
                 Assert.All(root.GetProperty("storage").GetProperty("files").EnumerateArray().Prepend(root.GetProperty("cpu")), f =>
                 {
                     var mark = f.GetProperty("mark");
