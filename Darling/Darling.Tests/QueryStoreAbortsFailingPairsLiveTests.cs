@@ -22,8 +22,10 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #10565: the Query Store aborts split read (<c>DarlingQueryStoreAbortsReader.TableSplitSql</c>) fetches the rows of the (database, query id)
-/// pairs with a failed run only, on a real store. 40 databases of 50 queries each run every hour of the window, and one pair per database also
-/// has Aborted runs (a NULL-start one among them), so the window holds <c>40 * 50 * 23</c> Regular rows and the failing pairs about 1,200 rows.
+/// pairs with a failed run only, on a real store. 40 databases of 50 queries each run every hour of the window, one pair per database also
+/// has Aborted runs (a different query id in each database, and a NULL-start run among them), and one more pair has Exception runs only, under
+/// another plan than its Regular runs. So the window holds <c>40 * 50 * 23</c> Regular rows and the failing pairs about 1,200 rows, and a pairs
+/// filter that matched the query id alone would fetch every database's rows of those 41 query ids.
 /// The read must return the rows of the one-floor statement (<c>TableSql</c>, which reads every row of the window) and its scans of the wide
 /// table must fetch under 5,000 rows, where reading every row of the window fetches over 46,000.
 /// </summary>
@@ -61,11 +63,13 @@ public sealed class QueryStoreAbortsFailingPairsLiveTests
 INSERT INTO {Wide}
     (collection_time, server_id, database_name, query_id, plan_id, execution_type_desc, first_execution_time,
      last_execution_time, query_text, execution_count, avg_duration_us, runtime_stats_interval_id, interval_start_time_utc)
-SELECT h + interval '1 hour', {ServerId}, 'db' || d, q, q, t.typ, h + interval '10 minutes', h + interval '50 minutes',
-       repeat('x', 400), 10 + q, 1000 + q, hh, h
+SELECT h + interval '1 hour', {ServerId}, 'db' || d, q, CASE WHEN t.typ = 'Exception' THEN 1000 + q ELSE q END, t.typ,
+       h + interval '10 minutes', h + interval '50 minutes', repeat('x', 400), 10 + q, 1000 + q, hh, h
 FROM generate_series(1, 40) AS d, generate_series(1, 50) AS q, generate_series(0, 22) AS hh
 CROSS JOIN LATERAL (SELECT timestamp '{Ts(start)}' + hh * interval '1 hour' AS h) AS x
-CROSS JOIN LATERAL (SELECT 'Regular' AS typ UNION ALL SELECT 'Aborted' WHERE q = 50 AND hh % 4 = 0) AS t;
+CROSS JOIN LATERAL (SELECT 'Regular' AS typ
+                    UNION ALL SELECT 'Aborted' WHERE q = 51 - d AND hh % 4 = 0
+                    UNION ALL SELECT 'Exception' WHERE d = 2 AND q = 10 AND hh % 6 = 0) AS t;
 
 INSERT INTO {Wide}
     (collection_time, server_id, database_name, query_id, plan_id, execution_type_desc, first_execution_time,
@@ -82,9 +86,11 @@ VALUES (timestamp '{Ts(start)}' + interval '30 minutes', {ServerId}, 'db1', 50, 
 
         var oneFloor = await RunAbortsAsync(connection, DarlingQueryStoreAbortsReader.TableSql, end, ct);
         var split = await RunAbortsAsync(connection, DarlingQueryStoreAbortsReader.TableSplitSql, end, ct);
-        Assert.Equal(40, oneFloor.Count);
+        Assert.Equal(41, oneFloor.Count);
         /* db1's failing pair: 23 Regular runs of 60, six Aborted runs of 60 and the NULL-start Aborted row's 7, so the NULL-start arm is in the count. */
         Assert.Contains(oneFloor, row => row.StartsWith("db1|50|NULL|1380|367|", StringComparison.Ordinal));
+        /* db2's Exception-only pair: its Exception rows carry another plan than its Regular rows, and the pair keeps both. */
+        Assert.Contains(oneFloor, row => row.StartsWith("db2|10|NULL|460|0|80|540|", StringComparison.Ordinal));
         Assert.Equal(oneFloor, split);
 
         var fetched = await WideRowsFetchedAsync(connection, DarlingQueryStoreAbortsReader.TableSplitSql, end, ct);
@@ -177,7 +183,8 @@ CROSS JOIN (VALUES ('Regular', 20), ('Aborted', 3)) AS t(typ, runs);"), ct);
                     {
                         var rows = node.GetProperty("Actual Rows").GetDouble();
                         var removed = node.TryGetProperty("Rows Removed by Filter", out var filter) ? filter.GetDouble() : 0;
-                        fetched += (rows + removed) * node.GetProperty("Actual Loops").GetDouble();
+                        var rechecked = node.TryGetProperty("Rows Removed by Index Recheck", out var recheck) ? recheck.GetDouble() : 0;
+                        fetched += (rows + removed + rechecked) * node.GetProperty("Actual Loops").GetDouble();
                     }
 
                     foreach (var property in node.EnumerateObject())
