@@ -7,6 +7,7 @@
  */
 
 using System.Linq;
+using Darling.Tests;
 using PerformanceMonitor.Common;
 using Xunit;
 
@@ -20,14 +21,30 @@ namespace Lite.Tests;
 public sealed class McpProseSurvivesStatementFilterTests
 {
     /// <summary>Every served tool's guide tail, discovered from the served list and not a hand-kept roster, comes
-    /// back from the judge as the same text. A tail that comes back as the marker names the tool.</summary>
+    /// back from the judge as the same text. A tail that comes back as the marker names the tool and the verdict.
+    /// #10822: this runs the <c>StatementFilterProseJudge</c> that Darling.Tests shares, the production pattern with
+    /// a 30 second timeout, and not <see cref="SensitiveStatements.Text"/> with its 250 ms one, which a busy CI runner
+    /// can outrun (#10806). A verdict that is still TimedOut at 30 seconds counts as withheld.</summary>
     [Fact]
     public void EveryServedGuideTail_ComesBackReadableFromTheStatementFilter()
     {
         var withheld = McpToolsListBudgetTests.Measure().Tools
-            .Where(t => t.Tail is not null && !ReferenceEquals(SensitiveStatements.Text(t.Tail), t.Tail))
-            .Select(t => t.Name)
+            .Where(t => t.Tail is not null)
+            .Select(t => (t.Name, Verdict: StatementFilterProseJudge.Verdict(t.Tail!)))
+            .Where(t => t.Verdict != SensitiveStatements.Verdict.Clean)
+            .Select(t => t.Name + " (" + t.Verdict + ")")
             .ToList();
         Assert.True(withheld.Count == 0, "guide tail(s) the statement filter withholds: " + string.Join(", ", withheld));
+    }
+
+    /// <summary>#10822: the shared test judge is a copy of the production check with a longer timeout, and a copy can
+    /// drift into passing everything. A credential statement the production check withholds, from its own tests, is
+    /// still named by the test judge.</summary>
+    [Fact]
+    public void TheProseJudge_StillNamesACredentialStatement()
+    {
+        const string flagged = "CREATE LOGIN [a] WITH PASSWORD = 'p'";
+        Assert.Equal(SensitiveStatements.PlaceholderText, SensitiveStatements.Text(flagged));
+        Assert.Equal(SensitiveStatements.Verdict.Named, StatementFilterProseJudge.Verdict(flagged));
     }
 }
