@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -482,7 +483,7 @@ public sealed class ConsumedTimestampFrameDisciplineTests
     /// yields no marker at all or yields two that disagree. Null is an UNKNOWN and never a UTC.</summary>
     private static ClockFrame? ClassifyFromTsql(string collector, string column)
     {
-        var sql = WithoutComments(File.ReadAllText(CollectorSourcePath(collector)));
+        var sql = StrippedSourceText(CollectorSourcePath(collector));
         var aliases = AliasMap(sql);
         var frames = new HashSet<ClockFrame>();
 
@@ -496,7 +497,16 @@ public sealed class ConsumedTimestampFrameDisciplineTests
 
     /// <summary>The whole SqlServer arm's frame register: the T-SQL verdict where there is one, the declared
     /// evidence where there is not.</summary>
-    private static Dictionary<(string Table, string Column), ClockFrame> FrameRegister()
+    private static Dictionary<(string Table, string Column), ClockFrame> FrameRegister() => s_frameRegister.Value;
+
+    /* #10700: the register, the by-column index, the ambiguous names and the renamed projections are pure
+       functions of source files that do not change during a run. They were recomputed per call, and
+       ResolveTables calls three of them per emission site per field, so each rebuild re-read and
+       re-stripped every collector file. They are built once per process and only read afterwards. */
+    private static readonly Lazy<Dictionary<(string Table, string Column), ClockFrame>> s_frameRegister =
+        new(BuildFrameRegister);
+
+    private static Dictionary<(string Table, string Column), ClockFrame> BuildFrameRegister()
     {
         var register = new Dictionary<(string, string), ClockFrame>();
 
@@ -562,14 +572,18 @@ public sealed class ConsumedTimestampFrameDisciplineTests
             var path = RepoPath(evidenceFile);
 
             Assert.True(File.Exists(path), $"{table}.{column}: {evidenceFile} is gone — update this deliberately");
-            Assert.Contains(evidence, File.ReadAllText(path), StringComparison.Ordinal);
+            Assert.Contains(evidence, SourceText(path), StringComparison.Ordinal);
             Assert.False(string.IsNullOrWhiteSpace(why), $"{table}.{column}: a declaration with no reasoning");
         }
     }
 
     /* ═══════════════════════ 3. whether a NAME may stand in for its column ═══════════════════════ */
 
-    private static HashSet<string> FrameAmbiguousNames()
+    private static HashSet<string> FrameAmbiguousNames() => s_frameAmbiguousNames.Value;
+
+    private static readonly Lazy<HashSet<string>> s_frameAmbiguousNames = new(BuildFrameAmbiguousNames);
+
+    private static HashSet<string> BuildFrameAmbiguousNames()
     {
         var byName = new Dictionary<string, HashSet<ClockFrame>>(StringComparer.Ordinal);
 
@@ -586,7 +600,11 @@ public sealed class ConsumedTimestampFrameDisciplineTests
         return byName.Where(kv => kv.Value.Count > 1).Select(kv => kv.Key).ToHashSet(StringComparer.Ordinal);
     }
 
-    private static Dictionary<string, HashSet<string>> TablesByColumn()
+    private static Dictionary<string, HashSet<string>> TablesByColumn() => s_tablesByColumn.Value;
+
+    private static readonly Lazy<Dictionary<string, HashSet<string>>> s_tablesByColumn = new(BuildTablesByColumn);
+
+    private static Dictionary<string, HashSet<string>> BuildTablesByColumn()
     {
         var byName = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
 
@@ -611,13 +629,19 @@ public sealed class ConsumedTimestampFrameDisciplineTests
     /// through a file-local <c>UtcOrNull(r.X)</c> (#4793), whose body holds the <c>ToString("o")</c>, so a call
     /// to it counts as the stamp too.</summary>
     private static Regex McpPayloadEmission(string field) =>
-        new(@"(?<![\w.])" + Regex.Escape(field) + @"\s*=[^;,\r\n]*?(?:ToString\(""o""\)|\bUtcOrNull\()");
+        s_mcpPayloadEmissions.GetOrAdd(field, static f =>
+            new(@"(?<![\w.])" + Regex.Escape(f) + @"\s*=[^;,\r\n]*?(?:ToString\(""o""\)|\bUtcOrNull\()"));
+
+    private static readonly ConcurrentDictionary<string, Regex> s_mcpPayloadEmissions = new(StringComparer.Ordinal);
 
     /// <summary>A renderer call on a column's property, taken off the enclosing row OR off a receiver:
     /// three real sites pass the property off a lambda parameter (<c>ForDisplay(d.SampleTime)</c>), and a
     /// receiver-less pattern cannot see them at all — found-and-declined beats invisible.</summary>
     private static Regex RenderCall(string renderer, string column) =>
-        new(@"\b" + Regex.Escape(renderer) + @"\s*\(\s*(?:[A-Za-z_]\w*\.)?" + Regex.Escape(Pascal(column)) + @"\b");
+        s_renderCalls.GetOrAdd((renderer, column), static key =>
+            new(@"\b" + Regex.Escape(key.Renderer) + @"\s*\(\s*(?:[A-Za-z_]\w*\.)?" + Regex.Escape(Pascal(key.Column)) + @"\b"));
+
+    private static readonly ConcurrentDictionary<(string Renderer, string Column), Regex> s_renderCalls = new();
 
     /// <summary>A SQL projection alias. No trailing comma required: an alias that is the LAST column before
     /// <c>FROM</c> carries a frame exactly like any other, and requiring the comma would drop it from a
@@ -950,7 +974,15 @@ public sealed class ConsumedTimestampFrameDisciplineTests
     private static string Join(IEnumerable<string> tables) =>
         string.Join("+", tables.OrderBy(t => t, StringComparer.Ordinal));
 
-    private static HashSet<string> ReadableRelations(string path, string text)
+    private static HashSet<string> ReadableRelations(string path, string text) =>
+        s_readableRelations.GetOrAdd(path, _ => BuildReadableRelations(path, text));
+
+    /* #10700: a file's readable relations are asked for once per emission site. The text is the file's own, so
+       the answer is the same every time. */
+    private static readonly ConcurrentDictionary<string, HashSet<string>> s_readableRelations =
+        new(StringComparer.Ordinal);
+
+    private static HashSet<string> BuildReadableRelations(string path, string text)
     {
         var relations = SqlRelation.Matches(text).Select(m => m.Groups[1].Value).ToHashSet(StringComparer.Ordinal);
         relations.UnionWith(s_storedEventCopiesReads.Value
@@ -966,7 +998,7 @@ public sealed class ConsumedTimestampFrameDisciplineTests
 
             if (File.Exists(sibling))
             {
-                relations.UnionWith(SqlRelation.Matches(File.ReadAllText(sibling)).Select(m => m.Groups[1].Value));
+                relations.UnionWith(SqlRelation.Matches(SourceText(sibling)).Select(m => m.Groups[1].Value));
             }
         }
 
@@ -1063,7 +1095,7 @@ public sealed class ConsumedTimestampFrameDisciplineTests
 
         foreach (var path in files.Where(p => Relative(p).StartsWith("Darling/", StringComparison.Ordinal)))
         {
-            var count = Regex.Matches(File.ReadAllText(path), @"ToString\(""o""\)").Count;
+            var count = Regex.Matches(SourceText(path), @"ToString\(""o""\)").Count;
             emissions += count;
 
             if (count > 0)
@@ -1083,7 +1115,7 @@ public sealed class ConsumedTimestampFrameDisciplineTests
 
         foreach (var path in files)
         {
-            var text = File.ReadAllText(path);
+            var text = SourceText(path);
 
             foreach (var (field, aliasTable) in fields)
             {
@@ -1176,15 +1208,28 @@ public sealed class ConsumedTimestampFrameDisciplineTests
     /// inherits the frame, and the payload field is the ALIAS, so a scan keyed on column names alone cannot
     /// see it.
     /// </summary>
-    private static IReadOnlyList<(string Alias, string Table)> RenamedServerLocalProjections()
+    private static IReadOnlyList<(string Alias, string Table)> RenamedServerLocalProjections() =>
+        s_renamedServerLocalProjections.Value;
+
+    private static readonly Lazy<IReadOnlyList<(string Alias, string Table)>> s_renamedServerLocalProjections =
+        new(BuildRenamedServerLocalProjections);
+
+    private static IReadOnlyList<(string Alias, string Table)> BuildRenamedServerLocalProjections()
     {
         var register = FrameRegister();
         var byColumn = TablesByColumn();
         var found = new Dictionary<string, string>(StringComparer.Ordinal);
 
+        /* One pattern per column name, built once: Regex's static cache holds 15 entries, and this loop
+           asks for every column name on every projection (#10700). */
+        var columnNames = byColumn.Keys.ToDictionary(
+            c => c,
+            c => new Regex(@"(?<![\w.])" + Regex.Escape(c) + @"(?![\w])"),
+            StringComparer.Ordinal);
+
         foreach (var path in McpSourceFiles())
         {
-            foreach (var projection in ProjectionAlias.Matches(File.ReadAllText(path)).Cast<Match>())
+            foreach (var projection in ProjectionAlias.Matches(SourceText(path)).Cast<Match>())
             {
                 var alias = projection.Groups[2].Value;
 
@@ -1194,7 +1239,7 @@ public sealed class ConsumedTimestampFrameDisciplineTests
                 }
 
                 var sourced = byColumn.Keys
-                    .Where(c => Regex.IsMatch(projection.Groups[1].Value, @"(?<![\w.])" + Regex.Escape(c) + @"(?![\w])"))
+                    .Where(c => columnNames[c].IsMatch(projection.Groups[1].Value))
                     .ToArray();
 
                 if (sourced.Length == 0
@@ -1230,16 +1275,19 @@ public sealed class ConsumedTimestampFrameDisciplineTests
 
         var spanning = new List<string>();
 
+        var spanningPatterns = fields.ToDictionary(
+            field => field,
+            field => new Regex(@"(?<![\w.])" + Regex.Escape(field)
+                + @"\s*=\s*[^;,\r\n]*\r?\n[^;]{0,240}?ToString\(""o""\)"),
+            StringComparer.Ordinal);
+
         foreach (var path in McpSourceFiles())
         {
-            var text = File.ReadAllText(path);
+            var text = SourceText(path);
 
             foreach (var field in fields)
             {
-                var pattern = @"(?<![\w.])" + Regex.Escape(field)
-                    + @"\s*=\s*[^;,\r\n]*\r?\n[^;]{0,240}?ToString\(""o""\)";
-
-                foreach (var site in Regex.Matches(text, pattern).Cast<Match>())
+                foreach (var site in spanningPatterns[field].Matches(text).Cast<Match>())
                 {
                     spanning.Add($"{Relative(path)}|{field}|{text[..site.Index].Count(c => c == '\n') + 1}");
                 }
@@ -1277,7 +1325,7 @@ public sealed class ConsumedTimestampFrameDisciplineTests
 
         foreach (var path in files)
         {
-            var text = File.ReadAllText(path);
+            var text = SourceText(path);
 
             foreach (var column in register.Keys.Select(k => k.Column).Distinct(StringComparer.Ordinal))
             {
@@ -1380,7 +1428,7 @@ public sealed class ConsumedTimestampFrameDisciplineTests
                otherwise be derived as a wrapper and fail set equality against the real ones. Same
                inversion CollectorTimestampFrameTests.QueryTextOf makes, and it also stops a renderer
                named only in a comment inside a body from deciding which renderer that body reaches. */
-            var text = WithoutComments(File.ReadAllText(path));
+            var text = StrippedSourceText(path);
 
             foreach (var signature in WrapperSignature.Matches(text).Cast<Match>())
             {
@@ -1488,7 +1536,7 @@ public sealed class ConsumedTimestampFrameDisciplineTests
 
         foreach (var path in files)
         {
-            foreach (var site in call.Matches(WithoutComments(File.ReadAllText(path))).Cast<Match>())
+            foreach (var site in call.Matches(StrippedSourceText(path)).Cast<Match>())
             {
                 total++;
                 Bump(applied, site.Groups[1].Value);
@@ -1584,7 +1632,7 @@ public sealed class ConsumedTimestampFrameDisciplineTests
         foreach (var (file, method, renderer) in RenderWrappers)
         {
             var expects = Renderers.Single(r => string.Equals(r.Renderer, renderer, StringComparison.Ordinal)).Expects;
-            var text = File.ReadAllText(RepoPath(file));
+            var text = SourceText(RepoPath(file));
 
             foreach (var column in byColumn.Keys)
             {
@@ -1613,7 +1661,7 @@ public sealed class ConsumedTimestampFrameDisciplineTests
 
         foreach (var path in RenderSourceFiles())
         {
-            var text = File.ReadAllText(path);
+            var text = SourceText(path);
 
             foreach (var method in names)
             {
@@ -1739,22 +1787,22 @@ public sealed class ConsumedTimestampFrameDisciplineTests
            and DarlingMcpDataTools.cs reads several tables, so the census declines that emission (see
            DeclinedAmbiguousMcpSites) and its conversion is pinned here instead: both timestamps come out of one reader
            that converts through the server's clock, and both are written with the "o" format. */
-        var topQueriesReader = File.ReadAllText(RepoPath("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingDataReader.cs"));
+        var topQueriesReader = SourceText(RepoPath("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingDataReader.cs"));
         Assert.Contains("Time(0), Time(1),", topQueriesReader, StringComparison.Ordinal);
         Assert.Contains("last_execution_time = d.LastExecutionTime?.ToString(\"o\")",
-            File.ReadAllText(RepoPath("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs")), StringComparison.Ordinal);
+            SourceText(RepoPath("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs")), StringComparison.Ordinal);
 
         /* get_top_procedures_by_cpu detail=full emits last_execution_time beside cached_time, declined for the same reason
            and pinned the same way: one reader converts both through the server's clock. */
-        var topProceduresReader = File.ReadAllText(RepoPath("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingDataReader.cs"));
+        var topProceduresReader = SourceText(RepoPath("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingDataReader.cs"));
         Assert.Contains("ReadTopProcedureDetail(reader, 17, clock)", topProceduresReader, StringComparison.Ordinal);
         Assert.Contains("last_execution_time = d.LastExecutionTime?.ToString(\"o\")",
-            File.ReadAllText(RepoPath("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs")), StringComparison.Ordinal);
+            SourceText(RepoPath("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs")), StringComparison.Ordinal);
 
         foreach (var (column, readerFile, conversion) in evidence)
         {
             Assert.Contains(column, Inventory.Where(i => i.Label == SiteLabel.DeSkewedAtRead).Select(i => i.Column));
-            Assert.Contains(conversion, File.ReadAllText(RepoPath(readerFile)), StringComparison.Ordinal);
+            Assert.Contains(conversion, SourceText(RepoPath(readerFile)), StringComparison.Ordinal);
         }
 
         /* The Lite blocking and version store tools reach the conversion through a local function, so the
@@ -1764,7 +1812,7 @@ public sealed class ConsumedTimestampFrameDisciplineTests
         {
             Assert.Contains(
                 "UtcOrNull(DateTime? serverLocal) => serverLocal is { } stamp ? serverClock.ToUtc(stamp).ToString(\"o\") : null",
-                File.ReadAllText(RepoPath(liteFile)),
+                SourceText(RepoPath(liteFile)),
                 StringComparison.Ordinal);
         }
     }
@@ -1990,6 +2038,18 @@ public sealed class ConsumedTimestampFrameDisciplineTests
     /// <summary>Comment spans out, string literals kept — the SQL under test IS a verbatim literal, and
     /// this codebase's collectors carry their clock reasoning in comments that name the very functions
     /// matched here. Same inversion <c>CollectorTimestampFrameTests.QueryTextOf</c> makes.</summary>
+    private static string StrippedSourceText(string path) =>
+        s_strippedSourceText.GetOrAdd(path, static p => WithoutComments(SourceText(p)));
+
+    private static readonly ConcurrentDictionary<string, string> s_strippedSourceText = new(StringComparer.Ordinal);
+
+    /// <summary>A source file's text, read once per process (#10700): the same files are scanned by many of
+    /// this class's tests and by the per-site helpers.</summary>
+    private static string SourceText(string path) =>
+        s_sourceText.GetOrAdd(path, static p => File.ReadAllText(p));
+
+    private static readonly ConcurrentDictionary<string, string> s_sourceText = new(StringComparer.Ordinal);
+
     private static string WithoutComments(string text)
     {
         var withoutBlocks = Regex.Replace(text, @"/\*.*?\*/", " ", RegexOptions.Singleline);
