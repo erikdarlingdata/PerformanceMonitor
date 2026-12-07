@@ -16,26 +16,24 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #10534: the PerfCast v2 resize engine on seeded hours. The lookback starts at <see cref="Start"/>, every hour is whole (60 sampled
-/// minutes) unless a test says otherwise, and the lookahead is the 28 days from <see cref="AsOf"/>. Every series is deterministic.
+/// minutes and 60 minutes of query stats) unless a test says otherwise, CPU count readings are taken every 15 minutes, and the
+/// lookahead is 28 days. Every series is deterministic.
 /// </summary>
 public sealed class PerfCastResizeEngineTests
 {
     private static readonly DateTime Start = new(2026, 11, 2, 0, 0, 0, DateTimeKind.Utc);
-    private static readonly DateTime AsOf = new(2026, 11, 30, 0, 0, 0, DateTimeKind.Utc);
     private const double Limit = 80.0;
 
-    /// <summary><paramref name="count"/> whole hours from <paramref name="from"/> on <paramref name="cpus"/> CPUs.</summary>
+    /// <summary><paramref name="count"/> whole hours from <paramref name="from"/>.</summary>
     private static IEnumerable<ResizeLookbackHour> Run(
-        DateTime from, int count, int cpus, double mean, double p95, double? cpuSeconds, double? executions) =>
-        Enumerable.Range(0, count).Select(i => new ResizeLookbackHour(from.AddHours(i), cpus, 60, mean, p95, cpuSeconds, executions));
+        DateTime from, int count, double mean, double p95, double? cpuSeconds, double? executions, int? queryMinutes = 60) =>
+        Enumerable.Range(0, count).Select(i => new ResizeLookbackHour(from.AddHours(i), 60, mean, p95, cpuSeconds, executions, queryMinutes));
 
-    /// <summary>The lookahead's hours, every one at <paramref name="peak"/> at Wednesday 14:00 and at 40% otherwise.</summary>
-    private static List<CpuProjectionHour> Projected(double peak) =>
-        Enumerable.Range(0, 28 * 24).Select(i => AsOf.AddHours(i)).Select(h =>
-        {
-            double p = h.DayOfWeek == DayOfWeek.Wednesday && h.Hour == 14 ? peak : 40.0;
-            return new CpuProjectionHour(h, p, p - 10, p - 5, p + 5, p - 8, p + 8);
-        }).ToList();
+    /// <summary>A CPU count reading every 15 minutes from an hour before <see cref="Start"/> for 400 hours: <paramref name="first"/>, then
+    /// each switch's count from its time on.</summary>
+    private static List<CpuCountSample> Readings(int first, params (DateTime At, int To)[] switches) =>
+        Enumerable.Range(0, 400 * 4).Select(i => Start.AddHours(-1).AddMinutes(15 * i)).Select(t =>
+            new CpuCountSample(t, switches.Where(s => s.At <= t).Select(s => s.To).DefaultIfEmpty(first).Last())).ToList();
 
     private static T Present<T>(T? value) where T : class
     {
@@ -44,64 +42,87 @@ public sealed class PerfCastResizeEngineTests
     }
 
     private static ResizeResult Compute(
-        IEnumerable<ResizeLookbackHour> hours, int? today = 8, List<CpuProjectionHour>? projected = null, double multiplier = 1.0,
-        bool loadCheckPassed = true) =>
-        ResizeEngine.Compute(new ResizeRequest(hours.ToList(), today, projected ?? Projected(50.0), multiplier, Limit, loadCheckPassed, 28));
+        IEnumerable<ResizeLookbackHour> hours, List<CpuCountSample>? counts = null, int? today = 8, double? peak = 50.0,
+        double multiplier = 1.0, bool loadCheckPassed = true, bool p95FitHolds = true, bool lowConfidence = false, double limit = Limit) =>
+        ResizeEngine.Compute(new ResizeRequest(
+            hours.ToList(), counts ?? Readings(8), today, peak, multiplier, limit, loadCheckPassed, p95FitHolds, lowConfidence, 28));
 
     [Fact]
     public void ACountChange_SplitsTheHistoryIntoTwoBoxes_AndEachSideReadsOnlyItsOwnHours()
     {
-        /* 101 hours on 8 CPUs, then 50 hours on 16 CPUs, each side at its own load. The 8 CPU side's hourly 95th percentiles run 0 to
-           100, so its continuous 95th percentile is 95. Any hour read on the wrong side moves a count, a percentile or a rate. */
-        var small = Enumerable.Range(0, 101).Select(i => new ResizeLookbackHour(Start.AddHours(i), 8, 60, 60.0, i, 1000.0, 10000.0));
-        var big = Run(Start.AddHours(101), 50, 16, 30.0, 35.0, 1100.0, 20000.0);
+        /* 101 hours on 8 CPUs, a switch to 16 CPUs at 05:40 in the hour after them, then 50 hours on 16 CPUs, each side at its own load.
+           The 8 CPU side's hourly 95th percentiles run 0 to 100, so its continuous 95th percentile is 95. The switch hour is at 99% and
+           holds both counts, so it is on neither side: any hour read on the wrong side moves a count, a percentile or a rate. */
+        var small = Enumerable.Range(0, 101).Select(i => new ResizeLookbackHour(Start.AddHours(i), 60, 60.0, i, 1000.0, 10000.0, 60));
+        var mixed = Run(Start.AddHours(101), 1, 99.0, 99.0, 9999.0, 99999.0);
+        var big = Run(Start.AddHours(102), 50, 30.0, 35.0, 1100.0, 20000.0);
 
-        var result = Compute(small.Concat(big), today: 16);
+        var result = Compute(small.Concat(mixed).Concat(big), Readings(8, (Start.AddHours(101).AddMinutes(40), 16)), today: 16);
 
         Assert.Equal(ResizeEngine.StateResizeMeasured, result.State);
         Assert.Null(result.Gap);
         var resize = Present(result.Resize);
-        Assert.Equal(Start.AddHours(101), resize.ChangedAtUtc);
+        Assert.Equal(Start.AddHours(102), resize.ChangedAtUtc);
         Assert.Empty(resize.OlderChanges);
-        Assert.Equal(new ResizeSide(8, Start, Start.AddHours(100), 101, 95.0, 60.0, 101, 1000.0, 101, 10000.0, 100.0), resize.Before);
-        Assert.Equal(new ResizeSide(16, Start.AddHours(101), Start.AddHours(150), 50, 35.0, 30.0, 50, 1100.0, 50, 20000.0, 55.0), resize.After);
+        Assert.Equal(new ResizeSide(8, Start, Start.AddHours(100), 101, 95.0, 60.0, 101, 6060, 1000.0, 10000.0, 100.0, 0, null, 0, null), resize.Before);
+        Assert.Equal(new ResizeSide(16, Start.AddHours(102), Start.AddHours(151), 50, 35.0, 30.0, 50, 3000, 1100.0, 20000.0, 55.0, 0, null, 0, null), resize.After);
+        Assert.Equal(new ResizeHoursLeftOut(0, 0, 1), result.HoursLeftOut);
+        Assert.Equal(151, result.CountedHours);
         Assert.Equal(
-            "CPU count went from 8 to 16 at 11-06 05:00 UTC. "
+            "CPU count went from 8 to 16, first counted on 16 CPUs at 11-06 06:00 UTC. "
             + "On 8 CPUs (11-02 00:00 to 11-06 05:00 UTC, 101 hours), at 10000 executions per hour, SQL Server CPU was 95% of the box at the 95th percentile and 60% on average, and query CPU 1000 seconds per hour and 100 ms per execution. "
-            + "On 16 CPUs (11-06 05:00 to 11-08 07:00 UTC, 50 hours), at 20000 executions per hour, SQL Server CPU was 35% of the box at the 95th percentile and 30% on average, and query CPU 1100 seconds per hour and 55 ms per execution. "
-            + "The two windows' workloads can differ, so each side's figures are shown at its own load.",
+            + "On 16 CPUs (11-06 06:00 to 11-08 08:00 UTC, 50 hours), at 20000 executions per hour, SQL Server CPU was 35% of the box at the 95th percentile and 30% on average, and query CPU 1100 seconds per hour and 55 ms per execution. "
+            + "The two windows' workloads can differ, so each side's figures are shown at its own load. "
+            + "1 hour holds a CPU count change and is left out, so no hour is read on a mix of two counts.",
             result.Sentence);
+    }
+
+    [Fact]
+    public void ACountChangeAndBackInsideOneHour_LeavesThatHourOut_AndIsNotReadAsNoChange()
+    {
+        // 8 CPUs, 16 from 50:10 and 8 again from 50:50: hour 50 holds both changes, and every reading that places hour 50 by its end says 8.
+        var hours = Run(Start, 100, 30.0, 40.0, 1000.0, 10000.0);
+        var counts = Readings(8, (Start.AddHours(50).AddMinutes(10), 16), (Start.AddHours(50).AddMinutes(50), 8));
+
+        var result = Compute(hours, counts, peak: 60.0);
+
+        Assert.Equal(ResizeEngine.StateNoGap, result.State);
+        Assert.Equal(new ResizeHoursLeftOut(0, 0, 1), result.HoursLeftOut);
+        Assert.Equal(99, result.CountedHours);
+        Assert.StartsWith("No CPU count change in the lookback has counted hours on both sides: 1 hour holds a change and is left out. ", result.Sentence, StringComparison.Ordinal);
     }
 
     [Fact]
     public void ThreeCounts_CompareOnlyTheNewestChange_AndReportTheOlderCount()
     {
-        var history = Run(Start, 30, 4, 90.0, 95.0, 500.0, 5000.0)
-            .Concat(Run(Start.AddHours(30), 40, 8, 50.0, 60.0, 600.0, 6000.0))
-            .Concat(Run(Start.AddHours(70), 20, 16, 25.0, 30.0, 700.0, 7000.0));
+        var history = Run(Start, 30, 90.0, 95.0, 500.0, 5000.0)
+            .Concat(Run(Start.AddHours(30), 40, 50.0, 60.0, 600.0, 6000.0))
+            .Concat(Run(Start.AddHours(70), 20, 25.0, 30.0, 700.0, 7000.0));
+        var counts = Readings(4, (Start.AddHours(30).AddMinutes(40), 8), (Start.AddHours(70).AddMinutes(40), 16));
 
-        var result = Compute(history, today: 16);
+        var result = Compute(history, counts, today: 16);
 
         Assert.Equal(ResizeEngine.StateResizeMeasured, result.State);
         var resize = Present(result.Resize);
-        Assert.Equal(Start.AddHours(70), resize.ChangedAtUtc);
+        Assert.Equal(Start.AddHours(71), resize.ChangedAtUtc);
         Assert.Equal(8, resize.Before.CpuCount);
-        Assert.Equal(40, resize.Before.Hours);
-        Assert.Equal(Start.AddHours(30), resize.Before.FirstHourUtc);
+        Assert.Equal(39, resize.Before.Hours);
+        Assert.Equal(Start.AddHours(31), resize.Before.FirstHourUtc);
         Assert.Equal(60.0, resize.Before.P95Percent);
         Assert.Equal(6000.0, resize.Before.ExecutionsPerHour);
         Assert.Equal(16, resize.After.CpuCount);
-        Assert.Equal(20, resize.After.Hours);
+        Assert.Equal(19, resize.After.Hours);
         var older = Assert.Single(resize.OlderChanges);
-        Assert.Equal(new CpuCountChange(Start.AddHours(30), 4, 8), older);
-        Assert.EndsWith(" 1 older CPU count change (4 to 8 at 11-03 06:00 UTC) is not compared: only the newest is.", result.Sentence);
+        Assert.Equal(new CpuCountChange(Start.AddHours(31), 4, 8), older);
+        Assert.Equal(new ResizeHoursLeftOut(0, 0, 2), result.HoursLeftOut);
+        Assert.EndsWith(" 1 older CPU count change (4 to 8 by 11-03 07:00 UTC) is not compared: only the newest is. 2 hours hold a CPU count change and are left out, so no hour is read on a mix of two counts.", result.Sentence);
     }
 
     [Fact]
     public void NoResize_AndAFailedLoadCheck_CannotBeSized_WithNoNumber()
     {
         // The projected peak is 120% of today's 8 CPUs, so a gap would be sized if the load check were not read.
-        var result = Compute(Run(Start, 200, 8, 50.0, 60.0, 1000.0, 10000.0), projected: Projected(120.0), multiplier: 1.3, loadCheckPassed: false);
+        var result = Compute(Run(Start, 200, 50.0, 60.0, 1000.0, 10000.0), peak: 120.0, loadCheckPassed: false);
 
         Assert.Equal(ResizeEngine.StateCannotBeSized, result.State);
         Assert.Null(result.Gap);
@@ -111,48 +132,161 @@ public sealed class PerfCastResizeEngineTests
     }
 
     [Fact]
+    public void AWeak95thPercentileFit_AtAMultiplierOverOne_GivesNoGapNumber_AndAtTodaysQueriesStillSizes()
+    {
+        // The mean fit passed and the 95th percentile's did not: the 120% peak at 1.3x comes from the rejected slope.
+        var hours = Run(Start, 200, 50.0, 60.0, 1000.0, 10000.0).ToList();
+
+        var grown = Compute(hours, peak: 120.0, multiplier: 1.3, p95FitHolds: false);
+        var today = Compute(hours, peak: 120.0, multiplier: 1.0, p95FitHolds: false);
+
+        Assert.Equal(ResizeEngine.StateCannotBeSized, grown.State);
+        Assert.Null(grown.Gap);
+        Assert.Equal(
+            "No CPU count change is in the lookback. The capacity gap in cores at 1.3x queries cannot be sized from this data: the hourly 95th percentile's own fit against batch requests misses the busiest 20%, so its projected peak past today's queries is not known.",
+            grown.Sentence);
+        Assert.Equal(ResizeEngine.StateCoresGap, today.State);
+        Assert.Equal(4, Present(today.Gap).GapCores);
+    }
+
+    [Fact]
     public void NoResize_AndNoCpuCount_CannotBeSized()
     {
-        var result = Compute(Run(Start, 200, 8, 50.0, 60.0, null, null), today: null, projected: Projected(120.0));
+        var result = Compute(Run(Start, 200, 50.0, 60.0, null, null), today: null, peak: 120.0);
 
         Assert.Equal(ResizeEngine.StateCannotBeSized, result.State);
         Assert.Null(result.Gap);
-        Assert.Equal("The capacity gap in cores cannot be sized from this data: no CPU count was collected for the server.", result.Sentence);
+        Assert.Equal("No CPU count change is in the lookback. The capacity gap in cores cannot be sized from this data: no CPU count was collected for the server.", result.Sentence);
     }
 
     /// <summary>The gap is the fewest whole cores at which peak times today's count over the limit stays at or under it, rounded up,
-    /// less today's count. Today is 8 CPUs and the limit 80%.</summary>
+    /// less today's count. Today is 8 CPUs and the limit 80%. The peak is the projection's unrounded one.</summary>
     [Theory]
     [InlineData(85.0, ResizeEngine.StateCoresGap, 9, 1)]   // 8.5 cores rounds up to 9
     [InlineData(90.0, ResizeEngine.StateCoresGap, 9, 1)]   // exactly 9 stays 9
     [InlineData(100.0, ResizeEngine.StateCoresGap, 10, 2)]
     [InlineData(120.01, ResizeEngine.StateCoresGap, 13, 5)] // 12.001 rounds up to 13
+    [InlineData(80.004, ResizeEngine.StateCoresGap, 9, 1)]  // a hair over the limit is over it, though 2 places show 80
     [InlineData(80.0, ResizeEngine.StateNoGap, 8, 0)]      // at the limit, not over it
     [InlineData(79.99, ResizeEngine.StateNoGap, 8, 0)]     // no projected hour reaches the limit
-    [InlineData(40.0, ResizeEngine.StateNoGap, 8, 0)]      // 4 cores would do, the gap is still 0, never -4
+    [InlineData(40.0, ResizeEngine.StateNoGap, 8, 0)]      // 4 cores would do, the gap is still 0 and the cores needed 8, never a shrink
     public void CoresGap_RoundsUp_IsNeverBelowZero_AndIsZeroWhenNoLimitIsReached(double peak, string state, int needed, int gap)
     {
-        var result = Compute(Run(Start, 200, 8, 30.0, 40.0, 1000.0, 10000.0), projected: Projected(peak), multiplier: 1.3);
+        var result = Compute(Run(Start, 200, 30.0, 40.0, 1000.0, 10000.0), peak: peak, multiplier: 1.3);
 
         Assert.Equal(state, result.State);
         Assert.Null(result.Resize);
         var node = Present(result.Gap);
         Assert.Equal(8, node.TodayCpuCount);
         Assert.Equal(1.3, node.QueriesMultiplier);
-        Assert.Equal(Math.Max(peak, 40.0), node.ProjectedPeakPercent);
+        Assert.Equal(Math.Round(peak, 2), node.ProjectedPeakPercent);
         Assert.Equal(needed, node.CoresNeeded);
         Assert.Equal(gap, node.GapCores);
     }
 
     [Fact]
+    public void APeakAHairOverTheLimit_SaysJustOver_NotTheLimit()
+    {
+        var result = Compute(Run(Start, 200, 30.0, 40.0, 1000.0, 10000.0), peak: 80.004);
+
+        Assert.Contains("needs about 1 more core, 9 in all against today's 8, to keep its peak within 4 weeks (just over 80% of today's box) at or under the 80% limit", result.Sentence, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void APeakAHairUnderTheLimit_SaysJustUnder_NotTheLimit()
+    {
+        var result = Compute(Run(Start, 200, 30.0, 40.0, 1000.0, 10000.0), peak: 79.999);
+
+        Assert.Equal(ResizeEngine.StateNoGap, result.State);
+        Assert.Contains("its peak within 4 weeks is just under 80% of today's 8 CPUs, under the 80% limit.", result.Sentence, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ADownsize_IsMeasured_AndANegativeQueryFigureIsNotCollected()
+    {
+        // 16 CPUs, then 8. The 16 CPU side's query CPU is negative, so only its executions were collected. The 8 CPU side ran 0 executions.
+        var history = Run(Start, 20, 30.0, 35.0, -5.0, 1000.0).Concat(Run(Start.AddHours(21), 20, 60.0, 70.0, 500.0, 0.0));
+
+        var result = Compute(history, Readings(16, (Start.AddHours(20).AddMinutes(40), 8)), today: 8);
+
+        var resize = Present(result.Resize);
+        Assert.Equal(16, resize.Before.CpuCount);
+        Assert.Equal(8, resize.After.CpuCount);
+        Assert.Equal(0, resize.Before.QueryHours);
+        Assert.Equal(0, resize.Before.QueryCpuOnlyHours);
+        Assert.Equal(20, resize.Before.ExecutionsOnlyHours);
+        Assert.Equal(1000.0, resize.Before.ExecutionsOnlyPerHour);
+        Assert.StartsWith("CPU count went from 16 to 8, first counted on 8 CPUs at 11-02 21:00 UTC.", result.Sentence, StringComparison.Ordinal);
+        Assert.Contains("at 0 executions per hour, SQL Server CPU was 70% of the box at the 95th percentile and 60% on average, and query CPU 500 seconds per hour with no CPU per execution measured.", result.Sentence, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(50.0, 1e-300)]
+    [InlineData(1e300, 80.0)]
+    public void CoresNeededPastAnyWholeCount_CannotBeSized(double peak, double limit)
+    {
+        var result = Compute(Run(Start, 200, 30.0, 40.0, 1000.0, 10000.0), peak: peak, limit: limit);
+
+        Assert.Equal(ResizeEngine.StateCannotBeSized, result.State);
+        Assert.Null(result.Gap);
+        Assert.EndsWith("are past any whole count.", result.Sentence, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void CoresGap_SentenceGivesTheGap_AsABestCase()
     {
-        var result = Compute(Run(Start, 200, 8, 30.0, 40.0, 1000.0, 10000.0), projected: Projected(104.5), multiplier: 1.3);
+        var result = Compute(Run(Start, 200, 30.0, 40.0, 1000.0, 10000.0), peak: 104.5, multiplier: 1.3);
 
         Assert.Equal(ResizeEngine.StateCoresGap, result.State);
+        Assert.False(result.LowConfidence);
         Assert.Equal(
-            "At 1.3x queries, CPU needs about 3 more cores, 11 in all against today's 8, to keep the projected CPU peak within 4 weeks (104.5% of today's box) at or under the 80% limit at today's CPU per batch. This is a best case: CPU rarely scales linearly with cores, because of parallelism and memory.",
+            "No CPU count change is in the lookback. At 1.3x queries, projected SQL Server CPU needs about 3 more cores, 11 in all against today's 8, to keep its peak within 4 weeks (104.5% of today's box) at or under the 80% limit at today's CPU per batch. This is a best case: CPU rarely scales linearly with cores, because of parallelism and memory.",
             result.Sentence);
+    }
+
+    [Fact]
+    public void ALowConfidenceProjection_WithholdsNoMoreCores_AndQualifiesAGap()
+    {
+        // After two days of silence the projection is low confidence (stale history): its peak sizes nothing as an all-clear.
+        var hours = Run(Start, 200, 30.0, 40.0, 1000.0, 10000.0).ToList();
+
+        var quiet = Compute(hours, peak: 60.0, lowConfidence: true);
+        var gap = Compute(hours, peak: 100.0, lowConfidence: true);
+
+        Assert.Equal(ResizeEngine.StateNoGap, quiet.State);
+        Assert.True(quiet.LowConfidence);
+        Assert.Equal(
+            "No CPU count change is in the lookback. The projected SQL Server CPU peak within 4 weeks at today's queries is 60% of today's 8 CPUs, under the 80% limit, but the CPU projection is low confidence (for example after a collection gap), so it does not show that no more cores are needed.",
+            quiet.Sentence);
+        Assert.DoesNotContain("needs no more cores", quiet.Sentence, StringComparison.Ordinal);
+        Assert.Equal(ResizeEngine.StateCoresGap, gap.State);
+        Assert.True(gap.LowConfidence);
+        Assert.EndsWith(" The CPU projection is low confidence (for example after a collection gap), so the gap is too.", gap.Sentence, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void NoCountedHour_SaysTheHistoryCouldNotBeRead_AndSizesFromAValidProjectionAlone()
+    {
+        // No CPU count reading at all: no hour can be placed, which is not "no change".
+        var hours = Run(Start, 200, 30.0, 40.0, 1000.0, 10000.0).ToList();
+        var none = new List<CpuCountSample>();
+
+        var sized = Compute(hours, none, peak: 100.0, multiplier: 1.3);
+        var unavailable = Compute(hours, none, peak: null);
+        var failedCheck = Compute(hours, none, today: null, peak: 100.0, loadCheckPassed: false);
+
+        Assert.Equal(ResizeEngine.StateCannotBeSized, failedCheck.State);
+        Assert.StartsWith("No lookback hour could be placed on one CPU count, so the history could not be read for a CPU count change. ", failedCheck.Sentence, StringComparison.Ordinal);
+        Assert.DoesNotContain("No CPU count change", failedCheck.Sentence, StringComparison.Ordinal);
+
+        Assert.Equal(ResizeEngine.StateCoresGap, sized.State);
+        Assert.Equal(0, sized.CountedHours);
+        Assert.Equal(new ResizeHoursLeftOut(0, 200, 0), sized.HoursLeftOut);
+        Assert.Equal(2, Present(sized.Gap).GapCores);
+        Assert.StartsWith("No lookback hour could be placed on one CPU count, so the history could not be read for a CPU count change. At 1.3x queries,", sized.Sentence, StringComparison.Ordinal);
+        Assert.DoesNotContain("No CPU count change is in the lookback", sized.Sentence, StringComparison.Ordinal);
+        Assert.Equal(ResizeEngine.StateProjectionUnavailable, unavailable.State);
+        Assert.Equal("No lookback hour could be placed on one CPU count, so the history could not be read for a CPU count change. The CPU projection is unavailable, so the capacity gap in cores is not sized.", unavailable.Sentence);
     }
 
     [Fact]
@@ -160,66 +294,117 @@ public sealed class PerfCastResizeEngineTests
     {
         /* The 8 CPU side collected no query CPU and no executions. The 16 CPU side collected both and measured 0: its figures are 0,
            and its CPU per execution, with nothing to divide by, is null. */
-        var history = Run(Start, 50, 8, 60.0, 70.0, null, null).Concat(Run(Start.AddHours(50), 50, 16, 30.0, 35.0, 0.0, 0.0));
+        var history = Run(Start, 50, 60.0, 70.0, null, null).Concat(Run(Start.AddHours(51), 50, 30.0, 35.0, 0.0, 0.0));
 
-        var result = Compute(history, today: 16);
+        var result = Compute(history, Readings(8, (Start.AddHours(50).AddMinutes(40), 16)), today: 16);
 
         var resize = Present(result.Resize);
-        Assert.Equal(0, resize.Before.QueryCpuHours);
+        Assert.Equal(0, resize.Before.QueryHours);
         Assert.Null(resize.Before.QueryCpuSecondsPerHour);
-        Assert.Equal(0, resize.Before.ExecutionHours);
         Assert.Null(resize.Before.ExecutionsPerHour);
         Assert.Null(resize.Before.CpuMsPerExecution);
         Assert.Equal(70.0, resize.Before.P95Percent);
         Assert.Equal(0.0, resize.After.QueryCpuSecondsPerHour);
         Assert.Equal(0.0, resize.After.ExecutionsPerHour);
         Assert.Null(resize.After.CpuMsPerExecution);
-        Assert.Contains("On 8 CPUs (11-02 00:00 to 11-04 02:00 UTC, 50 hours), at a load not measured (no executions collected), SQL Server CPU was 70% of the box at the 95th percentile and 60% on average, and query CPU was not collected.", result.Sentence, StringComparison.Ordinal);
+        Assert.Contains("On 8 CPUs (11-02 00:00 to 11-04 02:00 UTC, 50 hours), at a load not measured (no hour collected both query CPU and executions), SQL Server CPU was 70% of the box at the 95th percentile and 60% on average.", result.Sentence, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void ASideWithSomeHoursCollected_ReadsOnlyThoseHours_AndCountsThem()
+    public void ASideWithSomeHoursCollected_ReadsOnlyThoseHours_AndSaysOverHowMuch()
     {
         // Half the 8 CPU side's hours collected query CPU and executions: its rates are over those 25 hours, not diluted by the rest.
         var small = Enumerable.Range(0, 50).Select(i => new ResizeLookbackHour(
-            Start.AddHours(i), 8, 60, 60.0, 70.0, i % 2 == 0 ? 800.0 : null, i % 2 == 0 ? 4000.0 : null));
-        var history = small.Concat(Run(Start.AddHours(50), 50, 16, 30.0, 35.0, 900.0, 9000.0));
+            Start.AddHours(i), 60, 60.0, 70.0, i % 2 == 0 ? 800.0 : null, i % 2 == 0 ? 4000.0 : null, 60));
+        var history = small.Concat(Run(Start.AddHours(51), 50, 30.0, 35.0, 900.0, 9000.0));
 
-        var resize = Present(Compute(history, today: 16).Resize);
+        var result = Compute(history, Readings(8, (Start.AddHours(50).AddMinutes(40), 16)), today: 16);
 
-        Assert.Equal(25, resize.Before.QueryCpuHours);
+        var resize = Present(result.Resize);
+        Assert.Equal(25, resize.Before.QueryHours);
+        Assert.Equal(1500, resize.Before.QueryMinutes);
         Assert.Equal(800.0, resize.Before.QueryCpuSecondsPerHour);
-        Assert.Equal(25, resize.Before.ExecutionHours);
         Assert.Equal(4000.0, resize.Before.ExecutionsPerHour);
         Assert.Equal(200.0, resize.Before.CpuMsPerExecution);
+        Assert.Contains("at 4000 executions per hour (over 1500 collected minutes in 25 of its 50 hours)", result.Sentence, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AHalfHourOfQueryStats_CountsAsHalfAnHour()
+    {
+        // One whole hour at 1000 seconds and 10000 executions and one with 30 minutes collected at half that: both run at the same rate.
+        var small = new[]
+        {
+            new ResizeLookbackHour(Start, 60, 50.0, 60.0, 1000.0, 10000.0, 60),
+            new ResizeLookbackHour(Start.AddHours(1), 60, 50.0, 60.0, 500.0, 5000.0, 30),
+        };
+        var history = small.Concat(Run(Start.AddHours(3), 10, 30.0, 35.0, 900.0, 9000.0));
+
+        var result = Compute(history, Readings(8, (Start.AddHours(2).AddMinutes(40), 16)), today: 16);
+
+        var resize = Present(result.Resize);
+        Assert.Equal(2, resize.Before.QueryHours);
+        Assert.Equal(90, resize.Before.QueryMinutes);
+        Assert.Equal(1000.0, resize.Before.QueryCpuSecondsPerHour);
+        Assert.Equal(10000.0, resize.Before.ExecutionsPerHour);
+        Assert.Equal(100.0, resize.Before.CpuMsPerExecution);
+        Assert.Contains("at 10000 executions per hour (over 90 collected minutes in 2 of its 2 hours)", result.Sentence, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void QueryCpuAndExecutionsFromDisjointHours_AreNotPaired_AndAreGivenApart()
+    {
+        // The 8 CPU side collected query CPU only in its first 25 hours and executions only in its last 25.
+        var small = Enumerable.Range(0, 50).Select(i => new ResizeLookbackHour(
+            Start.AddHours(i), 60, 60.0, 70.0, i < 25 ? 800.0 : null, i < 25 ? null : 4000.0, 60));
+        var history = small.Concat(Run(Start.AddHours(51), 50, 30.0, 35.0, 900.0, 9000.0));
+
+        var result = Compute(history, Readings(8, (Start.AddHours(50).AddMinutes(40), 16)), today: 16);
+
+        var resize = Present(result.Resize);
+        Assert.Equal(0, resize.Before.QueryHours);
+        Assert.Null(resize.Before.QueryCpuSecondsPerHour);
+        Assert.Null(resize.Before.ExecutionsPerHour);
+        Assert.Null(resize.Before.CpuMsPerExecution);
+        Assert.Equal(25, resize.Before.QueryCpuOnlyHours);
+        Assert.Equal(800.0, resize.Before.QueryCpuOnlySecondsPerHour);
+        Assert.Equal(25, resize.Before.ExecutionsOnlyHours);
+        Assert.Equal(4000.0, resize.Before.ExecutionsOnlyPerHour);
+        Assert.Contains(
+            "at a load not measured (no hour collected both query CPU and executions), SQL Server CPU was 70% of the box at the 95th percentile and 60% on average. "
+            + "Of its hours, 25 hours collected query CPU only, 800 seconds per hour, with no executions to pair it with. "
+            + "Of its hours, 25 hours collected executions only, 4000 per hour, with no query CPU to pair it with.",
+            result.Sentence, StringComparison.Ordinal);
     }
 
     [Fact]
     public void HoursOffTheHour_DuplicateHours_AndThinHours_AreTakenAsTheHeadroomEngineTakesThem()
     {
         /* Every 8 CPU row is 17 minutes past its hour, and falls in that hour. The 16 CPU side's first hour has a second row at 99% that
-           is not kept, since the first row of an hour is. An hour with 29 sampled minutes, a NaN one and one with no CPU count are left
-           out and counted. */
-        var small = Run(Start.AddMinutes(17), 50, 8, 60.0, 70.0, 1000.0, 10000.0);
-        var big = Run(Start.AddHours(50), 50, 16, 30.0, 35.0, 1100.0, 20000.0).ToList();
+           is not kept, since the first row of an hour is, and its last hour has a thin second row that is not left out, since the hour is
+           counted. An hour with 29 sampled minutes and a NaN one are left out and counted once each, and the switch hour is left out as a
+           change. */
+        var small = Run(Start.AddMinutes(17), 50, 60.0, 70.0, 1000.0, 10000.0);
+        var big = Run(Start.AddHours(51), 50, 30.0, 35.0, 1100.0, 20000.0).ToList();
         var extra = new[]
         {
-            new ResizeLookbackHour(Start.AddHours(50).AddMinutes(30), 16, 60, 99.0, 99.0, 1.0, 1.0),
-            new ResizeLookbackHour(Start.AddHours(100), 16, 29, 99.0, 99.0, 1.0, 1.0),
-            new ResizeLookbackHour(Start.AddHours(101), 16, 60, double.NaN, 99.0, 1.0, 1.0),
-            new ResizeLookbackHour(Start.AddHours(102), null, 60, 99.0, 99.0, 1.0, 1.0),
+            new ResizeLookbackHour(Start.AddHours(51).AddMinutes(30), 60, 99.0, 99.0, 1.0, 1.0, 60),
+            new ResizeLookbackHour(Start.AddHours(100).AddMinutes(30), 10, 99.0, 99.0, 1.0, 1.0, 60),
+            new ResizeLookbackHour(Start.AddHours(101), 29, 99.0, 99.0, 1.0, 1.0, 60),
+            new ResizeLookbackHour(Start.AddHours(102), 60, double.NaN, 99.0, 1.0, 1.0, 60),
+            new ResizeLookbackHour(Start.AddHours(50), 60, 99.0, 99.0, 1.0, 1.0, 60),
         };
 
-        var result = Compute(small.Concat(big).Concat(extra), today: 16);
+        var result = Compute(small.Concat(big).Concat(extra), Readings(8, (Start.AddHours(50).AddMinutes(40), 16)), today: 16);
 
         var resize = Present(result.Resize);
-        Assert.Equal(3, result.HoursLeftOut);
+        Assert.Equal(new ResizeHoursLeftOut(2, 0, 1), result.HoursLeftOut);
         Assert.Equal(Start, resize.Before.FirstHourUtc);
         Assert.Equal(Start.AddHours(49), resize.Before.LastHourUtc);
         Assert.Equal(50, resize.Before.Hours);
-        Assert.Equal(Start.AddHours(50), resize.ChangedAtUtc);
+        Assert.Equal(Start.AddHours(51), resize.ChangedAtUtc);
         Assert.Equal(50, resize.After.Hours);
-        Assert.Equal(Start.AddHours(99), resize.After.LastHourUtc);
+        Assert.Equal(Start.AddHours(100), resize.After.LastHourUtc);
         Assert.Equal(35.0, resize.After.P95Percent);
         Assert.Equal(30.0, resize.After.MeanPercent);
         Assert.Equal(20000.0, resize.After.ExecutionsPerHour);
@@ -231,47 +416,52 @@ public sealed class PerfCastResizeEngineTests
         // A 30 minute hour at 20% and a 60 minute hour at 50%: the mean over their 90 minutes is 40%, not the hours' 35%.
         var small = new[]
         {
-            new ResizeLookbackHour(Start, 8, 30, 20.0, 25.0),
-            new ResizeLookbackHour(Start.AddHours(1), 8, 60, 50.0, 55.0),
+            new ResizeLookbackHour(Start, 30, 20.0, 25.0),
+            new ResizeLookbackHour(Start.AddHours(1), 60, 50.0, 55.0),
         };
-        var big = Run(Start.AddHours(2), 10, 16, 30.0, 35.0, null, null);
+        var big = Run(Start.AddHours(3), 10, 30.0, 35.0, null, null);
 
-        var resize = Present(Compute(small.Concat(big), today: 16).Resize);
+        var resize = Present(Compute(small.Concat(big), Readings(8, (Start.AddHours(2).AddMinutes(40), 16)), today: 16).Resize);
 
         Assert.Equal(40.0, resize.Before.MeanPercent);
     }
 
     [Fact]
-    public void AnEmptyLookback_IsNoResize_AndSizesTheGapFromTheProjection()
+    public void AnEmptyLookback_CannotBeReadForAChange_AndSizesTheGapFromTheProjection()
     {
-        var result = Compute(Array.Empty<ResizeLookbackHour>(), today: 8, projected: Projected(100.0), multiplier: 1.3);
+        var result = Compute(Array.Empty<ResizeLookbackHour>(), today: 8, peak: 100.0, multiplier: 1.3);
 
         Assert.Equal(ResizeEngine.StateCoresGap, result.State);
         Assert.Null(result.Resize);
-        Assert.Equal(2, result.Gap!.GapCores);
-        Assert.Equal(0, result.HoursLeftOut);
+        Assert.Equal(2, Present(result.Gap).GapCores);
+        Assert.Equal(0, result.CountedHours);
+        Assert.Equal(0, result.HoursLeftOut.Total);
+        Assert.StartsWith("No lookback hour could be placed on one CPU count", result.Sentence, StringComparison.Ordinal);
     }
 
     [Fact]
     public void NoResize_AndNoUsableProjection_IsProjectionUnavailable()
     {
-        var hours = Run(Start, 200, 8, 50.0, 60.0, 1000.0, 10000.0).ToList();
-        var nan = Projected(90.0);
-        nan[3] = nan[3] with { ProjectedP95 = double.NaN };
+        var hours = Run(Start, 200, 50.0, 60.0, 1000.0, 10000.0).ToList();
 
-        Assert.Equal(ResizeEngine.StateProjectionUnavailable, Compute(hours, projected: new List<CpuProjectionHour>()).State);
-        Assert.Equal(ResizeEngine.StateProjectionUnavailable, Compute(hours, projected: nan).State);
-        Assert.Equal(ResizeEngine.StateProjectionUnavailable,
-            ResizeEngine.Compute(new ResizeRequest(hours, 8, Projected(90.0), 1.0, double.NaN, true)).State);
-        Assert.Null(Compute(hours, projected: nan).Gap);
+        Assert.Equal(ResizeEngine.StateProjectionUnavailable, Compute(hours, peak: null).State);
+        Assert.Equal(ResizeEngine.StateProjectionUnavailable, Compute(hours, peak: double.NaN).State);
+        Assert.Equal(ResizeEngine.StateProjectionUnavailable, Compute(hours, peak: 90.0, limit: double.NaN).State);
+        Assert.Equal(ResizeEngine.StateProjectionUnavailable, Compute(hours, peak: 90.0, limit: 0.0).State);
+        Assert.Equal(ResizeEngine.StateProjectionUnavailable, Compute(hours, peak: 90.0, multiplier: double.NaN).State);
+        Assert.Equal(ResizeEngine.StateProjectionUnavailable, Compute(hours, peak: 90.0, multiplier: 0.0).State);
+        Assert.Null(Compute(hours, peak: double.NaN).Gap);
     }
 
     [Fact]
-    public void NoGap_AtTodaysQueries_SaysSo()
+    public void NoGap_SaysItIsProjectedSqlServerCpu_NotTheWholeHost()
     {
-        var result = Compute(Run(Start, 200, 8, 30.0, 40.0, 1000.0, 10000.0), projected: Projected(60.0));
+        // SQL Server CPU peaks at 75% and another process uses the other 25% of the host: the engine sees SQL Server's 75% only.
+        var result = Compute(Run(Start, 200, 30.0, 40.0, 1000.0, 10000.0), peak: 75.0);
 
         Assert.Equal(ResizeEngine.StateNoGap, result.State);
-        Assert.Equal("No more cores are needed at today's queries: the projected CPU peak within 4 weeks is 60% of today's 8 CPUs, under the 80% limit.", result.Sentence);
+        Assert.Equal(
+            "No CPU count change is in the lookback. Projected SQL Server CPU needs no more cores at today's queries: its peak within 4 weeks is 75% of today's 8 CPUs, under the 80% limit. CPU used by other processes on the host is not in it.",
+            result.Sentence);
     }
 }
