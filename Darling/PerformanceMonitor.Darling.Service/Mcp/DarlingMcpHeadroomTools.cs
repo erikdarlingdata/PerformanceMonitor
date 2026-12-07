@@ -152,7 +152,9 @@ public sealed class DarlingMcpHeadroomTools
 
             var (resolved, windowEnd, read, projection) = computed;
             var limits = await DarlingMcpHeadroomLimits.ReadAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, computed.Request, projection, database_name, logger, cancellationToken);
-            var ceilingsSection = await DarlingMcpHeadroomCeilings.ReadSectionAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, lookahead_days, projection, DarlingMcpHeadroomCeilings.ReadSeconds, logger, cancellationToken, read.EngineEdition, resolved.ServerName);
+            // #10677: the ceilings take the engine kind the limits read found, and the CPU counts the projection converted its hours at.
+            var ceilingsSection = await DarlingMcpHeadroomCeilings.ReadSectionAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, lookahead_days, projection, DarlingMcpHeadroomCeilings.ReadSeconds, logger, cancellationToken, read.EngineEdition, resolved.ServerName,
+                limits.EngineKind, computed.Request.CpuCounts);
             var ceilingsNode = ceilingsSection.Node;
             /* #10534: the resize section reuses the live projection: nothing the adapter reads is removed by a quiet answer, so a quiet
                server still gets it. A tripped #10531 guardrail, read with the projection, makes it low confidence as it makes the CPU answer. */
