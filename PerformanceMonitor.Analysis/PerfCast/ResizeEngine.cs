@@ -17,7 +17,9 @@ namespace PerformanceMonitor.Analysis.PerfCast;
 /// of SQL Server CPU percent of that hour's box (a <see cref="CpuHourSample"/>), and the query CPU seconds and executions collected in
 /// the hour over <paramref name="QueryCollectedMinutes"/>, the minutes of the hour the query stats intervals cover. A query figure is
 /// null when it was not collected for the hour, and 0 is a measured zero. A negative or non-finite query figure, or a null or
-/// non-positive <paramref name="QueryCollectedMinutes"/>, is read as not collected. Collected minutes over 60 are read as 60.</summary>
+/// non-positive <paramref name="QueryCollectedMinutes"/>, is read as not collected. Collected minutes over 60 are read as 60.
+/// <paramref name="QueryFromUtc"/> is the earliest time the hour's query stats cover: a delta collected in the hour covers the time since
+/// the collection before it, so it can start before the hour. Null reads as the hour's own start.</summary>
 public sealed record ResizeLookbackHour(
     DateTime HourUtc,
     int SampledMinutes,
@@ -25,7 +27,8 @@ public sealed record ResizeLookbackHour(
     double P95Percent,
     double? QueryCpuSeconds = null,
     double? Executions = null,
-    double? QueryCollectedMinutes = null);
+    double? QueryCollectedMinutes = null,
+    DateTime? QueryFromUtc = null);
 
 /// <summary>What the resize engine is asked for (#10534). <paramref name="Hours"/> are the lookback's UTC hours and
 /// <paramref name="CpuCounts"/> the CPU count readings with their times, oldest first, that the projection read
@@ -38,7 +41,9 @@ public sealed record ResizeLookbackHour(
 /// null: it sizes <see cref="ResizeResult.TodayGap"/> when the gap at a multiplier other than 1 cannot be sized. Both are judged against
 /// <paramref name="LimitPercent"/>. <paramref name="LoadCheckPassed"/> and <paramref name="P95FitHolds"/> are v1's per-server load check
 /// (<see cref="QueriesMultiplierCheck.Passed"/>) and its 95th percentile fit (<see cref="QueriesMultiplierCheck.P95FitHolds"/>).
-/// <paramref name="ProjectionLowConfidence"/> is the projection's low-confidence flag (<see cref="PerfCastSummary.LowConfidence"/>).</summary>
+/// <paramref name="ProjectionLowConfidence"/> is the projection's low-confidence flag (<see cref="PerfCastSummary.LowConfidence"/>).
+/// <paramref name="LoadLabel"/> names the load the projection's fit is against (<see cref="CpuProjectionRequest.LoadLabel"/>), batch
+/// requests when null.</summary>
 public sealed record ResizeRequest(
     IReadOnlyList<ResizeLookbackHour> Hours,
     IReadOnlyList<CpuCountSample> CpuCounts,
@@ -50,7 +55,8 @@ public sealed record ResizeRequest(
     bool P95FitHolds,
     bool ProjectionLowConfidence,
     int LookaheadDays = CpuHeadroomEngine.MaxLookaheadDays,
-    double? TodayPeakPercent = null);
+    double? TodayPeakPercent = null,
+    CpuLoadLabel? LoadLabel = null);
 
 /// <summary>
 /// One side of a CPU count change (#10534), from its own counted hours only. <paramref name="FirstHourUtc"/> and
@@ -104,11 +110,13 @@ public sealed record CoresGap(
 /// <summary>The lookback hours the resize engine left out (#10534), each hour once, by reason. <paramref name="CpuNotCounted"/>: no row
 /// of the hour had at least <see cref="CpuHeadroomEngine.MinimumSampledMinutes"/> sampled minutes and a finite mean and 95th percentile.
 /// <paramref name="NoCpuCount"/>: no CPU count reading places the hour. <paramref name="CpuCountChange"/>: the readings around or inside
-/// the hour differ, so the hour holds a change and ran on no one count.</summary>
-public sealed record ResizeHoursLeftOut(int CpuNotCounted, int NoCpuCount, int CpuCountChange)
+/// the hour differ, so the hour holds a change and ran on no one count. <paramref name="QueryCrossesChange"/>: the hour ran on one count,
+/// but its query stats reach back (<see cref="ResizeLookbackHour.QueryFromUtc"/>) across a reading of another count, so they hold the
+/// other count's work.</summary>
+public sealed record ResizeHoursLeftOut(int CpuNotCounted, int NoCpuCount, int CpuCountChange, int QueryCrossesChange = 0)
 {
     /// <summary>Every hour left out.</summary>
-    public int Total => CpuNotCounted + NoCpuCount + CpuCountChange;
+    public int Total => CpuNotCounted + NoCpuCount + CpuCountChange + QueryCrossesChange;
 }
 
 /// <summary>The resize answer (#10534). <paramref name="State"/> is one of the <c>State*</c> constants on <see cref="ResizeEngine"/>.
@@ -139,26 +147,29 @@ public sealed record ResizeResult(
 /// CPU count from the readings: the newest at or before the hour's start, every one inside it and the first at or after its end. When
 /// they all agree the hour ran on that count. When they differ the hour holds a change and is left out, so a change and its way back
 /// inside one hour, or a switch part way through an hour, never put a mixed hour on either side. With no reading at all the hour is
-/// left out.</para>
+/// left out. An hour whose query stats reach back past its start is placed the same way over the whole time they cover, and left out
+/// when the readings there differ.</para>
+/// <para>A CPU count reading after the last counted hour that differs from its count is a change with no counted hour after it: it is
+/// named as not measured and the gap is sized, so no older change is shown as the newest.</para>
 /// </summary>
 public static class ResizeEngine
 {
     /// <summary>The counted lookback hours ran on two or more CPU counts, and the newest change is measured.</summary>
     public const string StateResizeMeasured = "resize_measured";
 
-    /// <summary>No measured CPU count change in the lookback, and the projected SQL Server CPU peak needs more cores than today's.</summary>
+    /// <summary>The newest CPU count change in the lookback is not measured, or there is none, and the projected SQL Server CPU peak needs more cores than today's.</summary>
     public const string StateCoresGap = "cores_gap";
 
-    /// <summary>No measured CPU count change in the lookback, and the projected SQL Server CPU peak stays at or under the limit on today's cores.</summary>
+    /// <summary>The newest CPU count change in the lookback is not measured, or there is none, and the projected SQL Server CPU peak stays at or under the limit on today's cores.</summary>
     public const string StateNoGap = "no_gap";
 
-    /// <summary>No measured CPU count change in the lookback, and the gap cannot be sized: the load check failed at a multiplier other
+    /// <summary>The newest CPU count change in the lookback is not measured, or there is none, and the gap cannot be sized: the load check failed at a multiplier other
     /// than 1, the 95th percentile fit misses its busiest hours at a multiplier other than 1, no CPU count was collected, or the cores needed
     /// are past any whole count. In the first two the gap at today's queries is given beside it when it can be sized
     /// (<see cref="ResizeResult.TodayGap"/>).</summary>
     public const string StateCannotBeSized = "cannot_be_sized";
 
-    /// <summary>No measured CPU count change in the lookback, and no usable projected peak, limit or queries multiplier.</summary>
+    /// <summary>The newest CPU count change in the lookback is not measured, or there is none, and no usable projected peak, limit or queries multiplier.</summary>
     public const string StateProjectionUnavailable = "projection_unavailable";
 
     private const int MinutesPerHour = 60;
@@ -180,7 +191,7 @@ public static class ResizeEngine
             .Select(c => (TimeUtc: ToUtc(c.SampleTimeUtc), c.CpuCount))
             .OrderBy(c => c.TimeUtc)
             .ToList();
-        int cpuNotCounted = 0, noCount = 0, change = 0;
+        int cpuNotCounted = 0, noCount = 0, change = 0, queryCrosses = 0;
         var counted = new List<(ResizeLookbackHour Hour, int CpuCount)>();
         foreach (var g in byHour)
         {
@@ -191,10 +202,16 @@ public static class ResizeEngine
                 continue;
             }
 
-            switch (CountFor(readings, g.Key))
+            DateTime end = g.Key.AddHours(1);
+            switch (CountFor(readings, g.Key, end))
             {
                 case null:
                     noCount++;
+                    break;
+                // A delta collected in the hour covers the time since the collection before it, so the hour's query stats can hold
+                // work from before its start: the hour counts only when that whole time ran on the same count.
+                case int c when c > 0 && row.QueryFromUtc is DateTime from && ToUtc(from) < g.Key && CountFor(readings, ToUtc(from), end) != c:
+                    queryCrosses++;
                     break;
                 case int c when c > 0:
                     counted.Add((row with { HourUtc = g.Key }, c));
@@ -205,7 +222,7 @@ public static class ResizeEngine
             }
         }
 
-        var leftOut = new ResizeHoursLeftOut(cpuNotCounted, noCount, change);
+        var leftOut = new ResizeHoursLeftOut(cpuNotCounted, noCount, change, queryCrosses);
 
         // Runs of one CPU count, oldest first. A change starts a new run.
         var runs = new List<List<(ResizeLookbackHour Hour, int CpuCount)>>();
@@ -219,12 +236,18 @@ public static class ResizeEngine
             runs[^1].Add(hour);
         }
 
-        if (runs.Count >= 2)
+        // A reading after the last counted hour on another count is a change no counted hour follows, so the newest change is not
+        // measured and the older pair is not shown as the newest.
+        (DateTime TimeUtc, int CpuCount)? late = counted.Count == 0
+            ? null
+            : readings.Where(r => r.TimeUtc >= counted[^1].Hour.HourUtc.AddHours(1) && r.CpuCount != counted[^1].CpuCount)
+                .Select(r => ((DateTime, int)?)r).FirstOrDefault();
+        if (late is null && runs.Count >= 2)
         {
             return Measured(runs, counted.Count, leftOut);
         }
 
-        return Gap(request, counted.Count, leftOut);
+        return Gap(request, counted.Count, leftOut, late is { } l ? (l.TimeUtc, counted[^1].CpuCount, l.CpuCount) : null);
     }
 
     /// <summary>A row counts with enough sampled minutes and a finite mean and 95th percentile.</summary>
@@ -232,17 +255,16 @@ public static class ResizeEngine
         h.SampledMinutes >= CpuHeadroomEngine.MinimumSampledMinutes
         && double.IsFinite(h.MeanPercent) && double.IsFinite(h.P95Percent);
 
-    /// <summary>The CPU count the hour starting <paramref name="hour"/> ran on: null with no reading, -1 when the readings around or
-    /// inside the hour differ (the hour holds a change), else the count. The readings taken are the newest at or before the hour's start,
-    /// every one inside the hour and the first at or after its end.</summary>
-    private static int? CountFor(List<(DateTime TimeUtc, int CpuCount)> readings, DateTime hour)
+    /// <summary>The CPU count the time from <paramref name="hour"/> to <paramref name="end"/> ran on: null with no reading, -1 when the
+    /// readings around or inside it differ (it holds a change), else the count. The readings taken are the newest at or before its start,
+    /// every one inside it and the first at or after its end.</summary>
+    private static int? CountFor(List<(DateTime TimeUtc, int CpuCount)> readings, DateTime hour, DateTime end)
     {
         if (readings.Count == 0)
         {
             return null;
         }
 
-        DateTime end = hour.AddHours(1);
         int? seen = null;
         bool differs = false;
         void Take(int c)
@@ -307,7 +329,7 @@ public static class ResizeEngine
                 $" {older.Count} older CPU count change{(older.Count == 1 ? "" : "s")} ({counts}) {(older.Count == 1 ? "is" : "are")} not compared: only the newest is.");
         }
 
-        sentence += ChangeHoursLeftOut(leftOut);
+        sentence += ChangeHoursLeftOut(leftOut) + QueryHoursLeftOut(leftOut);
         return new ResizeResult(StateResizeMeasured, sentence, new ResizeComparison(changedAt, before, after, older), null, countedHours, leftOut, false);
     }
 
@@ -315,6 +337,11 @@ public static class ResizeEngine
         ? ""
         : string.Create(CultureInfo.InvariantCulture,
             $" {leftOut.CpuCountChange} hour{(leftOut.CpuCountChange == 1 ? " holds" : "s hold")} a CPU count change and {(leftOut.CpuCountChange == 1 ? "is" : "are")} left out, so no hour is read on a mix of two counts.");
+
+    private static string QueryHoursLeftOut(ResizeHoursLeftOut leftOut) => leftOut.QueryCrossesChange == 0
+        ? ""
+        : string.Create(CultureInfo.InvariantCulture,
+            $" {leftOut.QueryCrossesChange} hour{(leftOut.QueryCrossesChange == 1 ? " has" : "s have")} query stats that reach back across a CPU count change and {(leftOut.QueryCrossesChange == 1 ? "is" : "are")} left out, so no side holds the other count's work.");
 
     private static ResizeSide Side(List<(ResizeLookbackHour Hour, int CpuCount)> run)
     {
@@ -395,16 +422,21 @@ public static class ResizeEngine
         return string.Create(CultureInfo.InvariantCulture, $"On {side.CpuCount} CPUs ({window}), {load}, {cpu}{query}.{apart}");
     }
 
-    private static ResizeResult Gap(ResizeRequest request, int countedHours, ResizeHoursLeftOut leftOut)
+    private static ResizeResult Gap(ResizeRequest request, int countedHours, ResizeHoursLeftOut leftOut, (DateTime AtUtc, int From, int To)? late)
     {
-        // What the history says before the gap: no change, a change with no whole hour on both sides, or a history no hour of which
-        // could be placed on a CPU count, which is not read as "no change".
+        // What the history says before the gap: no change, a change with no whole hour on both sides, a newest change after the last
+        // counted hour, or a history no hour of which could be placed on a CPU count, which is not read as "no change".
         string lead = countedHours == 0
             ? "No lookback hour could be placed on one CPU count, so the history could not be read for a CPU count change."
-            : leftOut.CpuCountChange > 0
+            : late is { } newest
                 ? string.Create(CultureInfo.InvariantCulture,
-                    $"No CPU count change in the lookback has counted hours on both sides: {leftOut.CpuCountChange} hour{(leftOut.CpuCountChange == 1 ? " holds" : "s hold")} a change and {(leftOut.CpuCountChange == 1 ? "is" : "are")} left out.")
-                : "No CPU count change is in the lookback.";
+                    $"The newest CPU count change, from {newest.From} to {newest.To} CPUs by {newest.AtUtc:MM-dd HH:mm} UTC, came after the last counted CPU hour, so no counted hour is on {newest.To} CPUs and what it bought is not measured.") + ChangeHoursLeftOut(leftOut) + QueryHoursLeftOut(leftOut)
+                : leftOut.CpuCountChange > 0
+                    ? string.Create(CultureInfo.InvariantCulture,
+                        $"No CPU count change in the lookback has counted hours on both sides: {leftOut.CpuCountChange} hour{(leftOut.CpuCountChange == 1 ? " holds" : "s hold")} a change and {(leftOut.CpuCountChange == 1 ? "is" : "are")} left out.") + QueryHoursLeftOut(leftOut)
+                    : leftOut.QueryCrossesChange > 0
+                        ? "No CPU count change in the lookback has counted hours on both sides:" + QueryHoursLeftOut(leftOut)
+                        : "No CPU count change is in the lookback.";
         ResizeResult Answer(string state, string body, CoresGap? gap = null, bool lowConfidence = false, CoresGap? todayGap = null) =>
             new(state, lead + " " + body, null, gap, countedHours, leftOut, lowConfidence, todayGap);
 
@@ -433,7 +465,7 @@ public static class ResizeEngine
                 $"The capacity gap in cores {atLoad} cannot be sized from this data: the server did not pass the per-server load check, so CPU is not known to scale with its load.")
             : multiplier != 1.0 && !request.P95FitHolds
                 ? string.Create(CultureInfo.InvariantCulture,
-                    $"The capacity gap in cores {atLoad} cannot be sized from this data: the hourly 95th percentile's own fit against batch requests misses the busiest 20%, so its projected peak {atLoad} is not known.")
+                    $"The capacity gap in cores {atLoad} cannot be sized from this data: the hourly 95th percentile's own fit against {(request.LoadLabel ?? CpuLoadLabel.BatchRequests).Load} misses the busiest 20%, so its projected peak {atLoad} is not known.")
                 : null;
         if (notSized is not null)
         {

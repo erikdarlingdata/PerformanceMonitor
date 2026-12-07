@@ -249,6 +249,33 @@ public sealed class PerfCastResizeAdapterTests
     }
 
     [Fact]
+    public void AProjectionOnTheCpuTiedToDatabases_NamesThatLoad_InTheWeakFitSentence_ThroughV1()
+    {
+        // #10836: the tenants' request carries the CPU tied to databases as its load, and the resize sentence names the fit against it.
+        var projectionRequest = LoadedProjectionRequest(busyP95Over: 10.0, multiplier: 1.3) with { LoadLabel = CpuLoadLabel.DatabaseCpu };
+
+        var result = Through(projectionRequest, Read(Array.Empty<QueryStatsHour>(), projectionRequest.CpuCounts), out var request, out _);
+
+        Assert.Same(CpuLoadLabel.DatabaseCpu, request.LoadLabel);
+        Assert.Equal(ResizeEngine.StateCannotBeSized, result.State);
+        Assert.Contains("the hourly 95th percentile's own fit against the CPU tied to databases misses the busiest 20%", result.Sentence, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AQueryHoursCoveredStart_IsCarriedOntoItsCpuHour()
+    {
+        // #10836: a delta collected at 05:30 over 60 minutes covers from 04:30, and the engine places the hour over that whole time.
+        var projectionRequest = LoadedProjectionRequest(busyP95Over: 10.0, multiplier: 1.0);
+        var hour = Start.AddHours(5);
+        var read = Read(new[] { new QueryStatsHour(hour, 10.0, 100.0, 60.0, hour.AddMinutes(-30)) }, projectionRequest.CpuCounts);
+
+        Through(projectionRequest, read, out var request, out _);
+
+        Assert.Equal(hour.AddMinutes(-30), request.Hours.Single(h => h.HourUtc == hour).QueryFromUtc);
+        Assert.Null(request.Hours.Single(h => h.HourUtc == hour.AddHours(1)).QueryFromUtc);
+    }
+
+    [Fact]
     public void TheMeanFitPasses_AndThe95thPercentileFitFails_At1Point3x_WithholdsTheShiftedPeak_AndGivesTodaysGapBesideIt_ThroughV1()
     {
         // The busiest hours' 95th percentile runs 10 points over its line, so its own fit fails and it moves by the larger slope, 0.15:

@@ -580,4 +580,85 @@ public sealed class PerfCastResizeEngineTests
             "No CPU count change is in the lookback. Projected SQL Server CPU needs no more cores at today's queries: its peak within 4 weeks is 75% of today's 8 CPUs, under the 80% limit. CPU used by other processes on the host is not in it.",
             result.Sentence);
     }
+
+    [Fact]
+    public void SixtyMinuteDeltasCollectedAtHalfPast_AroundAResizeAtMidnight_PutNoWorkOfOneCountOnTheOtherSide()
+    {
+        /* #10836: 8 CPUs, then 16 from 11-03 00:00, and each hour's query stats are one 60-minute delta collected at :30, so they cover from
+           half past the hour before. The 23:00 hour holds the change. The 00:00 hour runs on 16 CPUs, but its delta covers 23:30 to 00:30,
+           half on each count (1500 s and 25000 executions), so it is left out too. Every other hour is one count's work only. */
+        ResizeLookbackHour At(int i, double mean, double p95, double cpu, double execs) =>
+            new(Start.AddHours(i), 60, mean, p95, cpu, execs, 60, Start.AddHours(i).AddMinutes(-30));
+        var hours = Enumerable.Range(0, 24).Select(i => At(i, 40.0, 50.0, 1000.0, 10000.0))
+            .Append(At(24, 30.0, 35.0, 1500.0, 25000.0))
+            .Concat(Enumerable.Range(25, 23).Select(i => At(i, 20.0, 25.0, 2000.0, 40000.0)));
+
+        var result = Compute(hours, Readings(8, (Start.AddHours(24), 16)), today: 16);
+
+        Assert.Equal(ResizeEngine.StateResizeMeasured, result.State);
+        var resize = Present(result.Resize);
+        Assert.Equal(Start.AddHours(25), resize.ChangedAtUtc);
+        Assert.Equal(new ResizeSide(8, Start, Start.AddHours(22), 23, 50.0, 40.0, 23, 1380, 1000.0, 10000.0, 100.0, 0, null, 0, null), resize.Before);
+        Assert.Equal(new ResizeSide(16, Start.AddHours(25), Start.AddHours(47), 23, 25.0, 20.0, 23, 1380, 2000.0, 40000.0, 50.0, 0, null, 0, null), resize.After);
+        Assert.Equal(new ResizeHoursLeftOut(0, 0, 1, 1), result.HoursLeftOut);
+        Assert.Equal(2, result.HoursLeftOut.Total);
+        Assert.Equal(46, result.CountedHours);
+        Assert.EndsWith(
+            " 1 hour holds a CPU count change and is left out, so no hour is read on a mix of two counts. 1 hour has query stats that reach back across a CPU count change and is left out, so no side holds the other count's work.",
+            result.Sentence, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ACountChangeAfterTheLastCountedCpuHour_IsNotMeasured_AndTheOlderPairIsNotShownAsTheNewest()
+    {
+        /* #10836: 8 CPUs, 16 from hour 100 (that hour holds the switch), and the CPU samples stop after hour 149 while the counts go on:
+           32 CPUs from 11-10 08:00. The 8 to 16 pair is not the newest change, so it is not shown as one. */
+        var hours = Run(Start, 100, 30.0, 40.0, 1000.0, 10000.0)
+            .Concat(Run(Start.AddHours(100), 1, 99.0, 99.0, 9999.0, 99999.0))
+            .Concat(Run(Start.AddHours(101), 49, 20.0, 25.0, 1100.0, 20000.0));
+
+        var result = Compute(hours, Readings(8, (Start.AddHours(100).AddMinutes(40), 16), (Start.AddHours(200), 32)), today: 32);
+
+        Assert.Equal(ResizeEngine.StateNoGap, result.State);
+        Assert.Null(result.Resize);
+        Assert.Equal(149, result.CountedHours);
+        Assert.Equal(new ResizeHoursLeftOut(0, 0, 1), result.HoursLeftOut);
+        Assert.Equal(
+            "The newest CPU count change, from 16 to 32 CPUs by 11-10 08:00 UTC, came after the last counted CPU hour, so no counted hour is on 32 CPUs and what it bought is not measured. "
+            + "1 hour holds a CPU count change and is left out, so no hour is read on a mix of two counts. "
+            + "Projected SQL Server CPU needs no more cores at today's queries: its peak within 4 weeks is 50% of today's 32 CPUs, under the 80% limit. CPU used by other processes on the host is not in it.",
+            result.Sentence);
+    }
+
+    [Fact]
+    public void ACountChangeAfterTheOnlyRunOfCountedHours_IsNamed_NeverReadAsNoChange()
+    {
+        // #10836: 100 hours on 8 CPUs, then the CPU samples stop and the counts show 16 from 11-08 06:00.
+        var result = Compute(Run(Start, 100, 30.0, 40.0, 1000.0, 10000.0), Readings(8, (Start.AddHours(150), 16)), today: 16);
+
+        Assert.Equal(ResizeEngine.StateNoGap, result.State);
+        Assert.Null(result.Resize);
+        Assert.StartsWith(
+            "The newest CPU count change, from 8 to 16 CPUs by 11-08 06:00 UTC, came after the last counted CPU hour, so no counted hour is on 16 CPUs and what it bought is not measured. Projected SQL Server CPU needs no more cores",
+            result.Sentence, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AWeak95thPercentileFit_UnderTheTenants_NamesTheCpuTiedToDatabases_AndWithoutThemBatchRequests()
+    {
+        // #10836: with the tenants applied the projection's fit is against the CPU tied to databases, so the sentence names that load.
+        var hours = Run(Start, 200, 50.0, 60.0, 1000.0, 10000.0).ToList();
+        ResizeResult At(CpuLoadLabel? label) => ResizeEngine.Compute(new ResizeRequest(
+            hours, Readings(8), 8, 120.0, 1.3, Limit, true, false, false, 28, 90.0, label));
+
+        var tenants = At(CpuLoadLabel.DatabaseCpu);
+        var batch = At(null);
+
+        Assert.Equal(ResizeEngine.StateCannotBeSized, tenants.State);
+        Assert.Contains("the hourly 95th percentile's own fit against the CPU tied to databases misses the busiest 20%, so its projected peak at 1.3x queries is not known.", tenants.Sentence, StringComparison.Ordinal);
+        Assert.DoesNotContain("batch requests", tenants.Sentence, StringComparison.Ordinal);
+        Assert.Equal(ResizeEngine.StateCannotBeSized, batch.State);
+        Assert.Contains("the hourly 95th percentile's own fit against batch requests misses the busiest 20%", batch.Sentence, StringComparison.Ordinal);
+        Assert.Equal(At(CpuLoadLabel.BatchRequests).Sentence, batch.Sentence);
+    }
 }

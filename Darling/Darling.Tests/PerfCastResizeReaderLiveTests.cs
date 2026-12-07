@@ -132,7 +132,8 @@ FROM (SELECT DISTINCT collection_time AS at FROM collect.query_stats WHERE serve
 
     private static DateTime Hour(int hoursBeforeAsOf) => AsOf.AddHours(-hoursBeforeAsOf);
 
-    private static QueryStatsHour Full(DateTime hour) => new(hour, 12, 60, 60);
+    /// <summary>A whole hour of <see cref="QueriesAsync"/>: its first collection at :05 covers the 900 s before it, from 10 minutes before the hour.</summary>
+    private static QueryStatsHour Full(DateTime hour) => new(hour, 12, 60, 60, hour.AddMinutes(-10));
 
     private static QueryStatsHour None(DateTime hour) => new(hour, null, null, null);
 
@@ -236,7 +237,7 @@ FROM (SELECT DISTINCT collection_time AS at FROM collect.query_stats WHERE serve
             (c, ct) => QueriesAsync(c, ct, Hour(4), 1, "ARRAY[5, 20]"),
             async (postgres, ct) =>
             {
-                var half = new QueryStatsHour(Hour(4), 6, 30, 30);
+                var half = new QueryStatsHour(Hour(4), 6, 30, 30, Hour(4).AddMinutes(-10));
                 var raw = await ReadAsync(postgres, ct);
                 Assert.Equal(half, raw.QueryHours.Single(h => h.HourUtc == Hour(4)));
 
@@ -269,7 +270,7 @@ FROM collect.query_stats WHERE query_hash = '0x0000000000000001'");
             },
             async (postgres, ct) =>
             {
-                var half = new QueryStatsHour(Hour(4), 8, 50, 30);
+                var half = new QueryStatsHour(Hour(4), 8, 50, 30, Hour(4).AddMinutes(-10));
                 var raw = await ReadAsync(postgres, ct);
                 Assert.Equal(half, raw.QueryHours.Single(h => h.HourUtc == Hour(4)));
 
@@ -374,7 +375,8 @@ FROM collect.query_stats WHERE query_hash = '0x0000000000000001'");
     [Fact]
     public async Task AnHourWhoseCollectionsCarryNoInterval_HasNoCollectedMinutes()
     {
-        /* Rows written before the interval column carry none: the hour's CPU and executions are read, its minutes are not known. */
+        /* Rows written before the interval column carry none: the hour's CPU and executions are read, its minutes are not known, and its
+           deltas may cover any earlier time, so its covered start is 0001-01-01. */
         await WithStoreAsync(
             async (c, ct) =>
             {
@@ -384,7 +386,7 @@ FROM collect.query_stats WHERE query_hash = '0x0000000000000001'");
             async (postgres, ct) =>
             {
                 var read = await ReadAsync(postgres, ct);
-                Assert.Equal(new QueryStatsHour(Hour(4), 12, 60, null), read.QueryHours.Single(h => h.HourUtc == Hour(4)));
+                Assert.Equal(new QueryStatsHour(Hour(4), 12, 60, null, new DateTime(1, 1, 1, 0, 0, 0, DateTimeKind.Utc)), read.QueryHours.Single(h => h.HourUtc == Hour(4)));
             });
     }
 
@@ -407,8 +409,8 @@ FROM collect.query_stats WHERE query_hash = '0x0000000000000001'");
             async (postgres, ct) =>
             {
                 var read = await ReadAsync(postgres, ct);
-                Assert.Equal(new QueryStatsHour(Hour(4), 10, 60, 60), read.QueryHours.Single(h => h.HourUtc == Hour(4)));
-                Assert.Equal(new QueryStatsHour(Hour(3), null, 60, 60), read.QueryHours.Single(h => h.HourUtc == Hour(3)));
+                Assert.Equal(new QueryStatsHour(Hour(4), 10, 60, 60, Hour(4).AddMinutes(-10)), read.QueryHours.Single(h => h.HourUtc == Hour(4)));
+                Assert.Equal(new QueryStatsHour(Hour(3), null, 60, 60, Hour(3).AddMinutes(-10)), read.QueryHours.Single(h => h.HourUtc == Hour(3)));
             });
     }
 
@@ -428,8 +430,47 @@ FROM collect.query_stats WHERE query_hash = '0x0000000000000001'");
             {
                 var read = await ReadAsync(postgres, ct);
                 Assert.Equal(
-                    Enumerable.Range(1, 6).Reverse().Select(h => Full(Hour(h))).Append(new QueryStatsHour(AsOf, 1, 10, 15)),
+                    Enumerable.Range(1, 6).Reverse().Select(h => Full(Hour(h))).Append(new QueryStatsHour(AsOf, 1, 10, 15, AsOf.AddMinutes(-15))),
                     read.QueryHours);
+            });
+    }
+
+    [Fact]
+    public async Task SixtyMinuteDeltasCollectedAtHalfPast_CoverFromHalfPastTheHourBefore_FromRawAndFromTheRollup()
+    {
+        /* #10836: one collection at 20:30 and one at 21:30, each a 60-minute delta, so 20:00's covers from 19:30 and 21:00's from 20:30.
+           The collection log holds the same two runs and one at 19:30, so the rollup's hours read the same starts. */
+        await WithStoreAsync(
+            async (c, ct) =>
+            {
+                await QueriesAsync(c, ct, Hour(4), 2, "ARRAY[30]");
+                await DarlingMcpTestData.ExecAsync(c, ct, "UPDATE collect.query_stats SET sample_interval_seconds = 3600");
+                await DarlingMcpTestData.ExecAsync(c, ct,
+                    @"INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, status)
+SELECT extract(epoch FROM t.at)::bigint, $1, $2, 'query_stats', t.at, 'SUCCESS'
+FROM (VALUES ($3::timestamp - interval '1 hour'), ($3::timestamp), ($3::timestamp + interval '1 hour')) AS t(at)",
+                    ServerId, Server, DarlingMcpTestData.Naive(Hour(4).AddMinutes(30)));
+            },
+            async (postgres, ct) =>
+            {
+                var expected = new[]
+                {
+                    new QueryStatsHour(Hour(4), 3, 15, 60, Hour(4).AddMinutes(-30)),
+                    new QueryStatsHour(Hour(3), 3, 15, 60, Hour(3).AddMinutes(-30)),
+                };
+                var raw = await ReadAsync(postgres, ct);
+                Assert.Equal("raw", raw.QuerySource);
+                Assert.Equal(expected, raw.QueryHours.Where(h => h.HourUtc == Hour(4) || h.HourUtc == Hour(3)));
+
+                await using (var owner = await postgres.OpenConnectionAsync(ct))
+                {
+                    await MaterializeIoHourlyAsync(owner, ct);
+                    await DarlingMcpTestData.ExecAsync(owner, ct, "DELETE FROM collect.query_stats");
+                }
+
+                var rollup = await ReadOverAsync(postgres, Start.AddDays(-1), AsOf, ct);
+                Assert.Equal("stitched", rollup.QuerySource);
+                Assert.Equal(expected, rollup.QueryHours.Where(h => h.HourUtc == Hour(4) || h.HourUtc == Hour(3)));
             });
     }
 
