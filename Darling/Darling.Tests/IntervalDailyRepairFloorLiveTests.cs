@@ -93,9 +93,9 @@ public sealed class IntervalDailyRepairFloorLiveTests
             var before = await SnapshotAsync(connection, Parent, ct);
             var childBefore = await SnapshotAsync(connection, Child, ct);
 
-            await TimescaleSupport.RepairMaterializationHolesAsync(connection, null, D0.AddDays(Days + 1), ct);
+            var summary = await TimescaleSupport.RepairMaterializationHolesAsync(connection, null, D0.AddDays(Days + 1), ct);
 
-            AssertSame(before, await SnapshotAsync(connection, Parent, ct), "the hole repair");
+            AssertSame(before, await SnapshotAsync(connection, Parent, ct), $"the hole repair ({summary})");
             AssertSame(childBefore, await SnapshotAsync(connection, Child, ct), "the hole repair, day-grain");
         });
     }
@@ -131,7 +131,7 @@ public sealed class IntervalDailyRepairFloorLiveTests
 
             await RollupBackfill.RepairAsync(connection, Child, D0, D0.AddDays(Days), Silent(), ct);
             AssertSame(childBefore, await SnapshotAsync(connection, Child, ct), "the day-grain daily over days its source no longer holds");
-        });
+        }, oneDayParentChunks: true);
     }
 
     private static RefreshDisclosure Silent() => new(message => Assert.Fail($"the refresh degraded unexpectedly: {message}"));
@@ -148,7 +148,7 @@ public sealed class IntervalDailyRepairFloorLiveTests
     /// <summary>Seeds eleven whole days, refreshes the chain, drops the interval hourly's days below <paramref name="sourceEdge"/> the way
     /// retention does (its chunks, and the rows a chunk's width leaves), and hands the body a store whose interval daily holds days its
     /// source does not.</summary>
-    private static async Task RunAsync(DateTime sourceEdge, Func<NpgsqlConnection, CancellationToken, Task> body)
+    private static async Task RunAsync(DateTime sourceEdge, Func<NpgsqlConnection, CancellationToken, Task> body, bool oneDayParentChunks = false)
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
@@ -162,6 +162,15 @@ public sealed class IntervalDailyRepairFloorLiveTests
         try
         {
             Assert.SkipWhen(!await PrepareAsync(connection, scratch.ConnectionString, ct), "The live #10684 tests need TimescaleDB.");
+
+            /* The interval daily's materialization is wider than a day, and retention drops whole chunks only. One-day chunks let a
+               test drop the interval daily's oldest days the way its own retention does. */
+            if (oneDayParentChunks)
+            {
+                await using var narrow = new NpgsqlCommand(
+                    $"SELECT set_chunk_time_interval('{await ResolveAsync(connection, Parent, ct)}'::regclass, INTERVAL '1 day')", connection);
+                await narrow.ExecuteScalarAsync(ct);
+            }
 
             for (var i = 0; i < Days; i++)
             {
