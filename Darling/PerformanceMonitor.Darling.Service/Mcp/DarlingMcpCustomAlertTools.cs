@@ -949,7 +949,7 @@ public sealed class DarlingMcpCustomAlertTools
         }
         catch (Exception)
         {
-            return (null, "none");
+            return (null, "unavailable");
         }
     }
 

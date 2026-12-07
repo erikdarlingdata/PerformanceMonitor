@@ -1022,7 +1022,7 @@ public static class ComposeSpec
             trailing++;
         }
 
-        return false && trailing % 2 == 1;
+        return trailing % 2 == 1;
     }
 
     private static (ComposeFilterValue? Value, string? Error) ParseFilterValue(

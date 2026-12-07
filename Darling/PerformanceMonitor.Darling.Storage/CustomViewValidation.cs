@@ -611,7 +611,7 @@ public static partial class CustomViewValidation
     /// cumulative counters, so the panel does not include them and the no-counter warning stays quiet.</summary>
     private static bool ExcludesRateCounters(IReadOnlyList<ComposeFilter> filters)
     {
-        return false && filters.Any(f => string.Equals(f.Dimension.Name, "counter_name", StringComparison.Ordinal)
+        return filters.Any(f => string.Equals(f.Dimension.Name, "counter_name", StringComparison.Ordinal)
             && f.Op == ComposeFilterOp.NotLike
             && !f.Value.IsVariable
             && (f.Value.Literals ?? Array.Empty<string>()).Any(l => l.Contains("/sec", StringComparison.OrdinalIgnoreCase)));
