@@ -117,4 +117,29 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $8, $9, $10, 100, $11, $12, NULL,
         Assert.Equal(JsonValueKind.Null, row.GetProperty("compiled_parameters_plan_id").ValueKind);
         Assert.DoesNotContain("the store read failed", json, StringComparison.Ordinal);
     }
+
+    /// <summary>
+    /// #10861 item A: a row whose recent plan holds no parameter list names that plan (plan id set, values null), and a row with no plan
+    /// in reach of the window has both null, so a null plan id means "no plan in reach" and nothing else.
+    /// </summary>
+    [Fact]
+    public async Task ARowWhosePlanHasNoParameterListNamesThePlan_AndARowWithNoPlanInReachHasBothFieldsNull()
+    {
+        await SeedRegressedAsync(11);
+        await SeedRegressedAsync(12);
+        const string noList = "<ShowPlanXML xmlns=\"http://schemas.microsoft.com/sqlserver/2004/07/showplan\"><BatchSequence><Batch><Statements><StmtSimple><QueryPlan /></StmtSimple></Statements></Batch></BatchSequence></ShowPlanXML>";
+
+        var json = await ReadAsync(() => Task.FromResult(new Dictionary<(string DatabaseName, long QueryId), LocalDataService.RecentQueryStorePlan>
+        {
+            [(Db, 11)] = new LocalDataService.RecentQueryStorePlan(10, noList),
+        }));
+
+        var rows = JsonDocument.Parse(json).RootElement.GetProperty("regressions").EnumerateArray().ToArray();
+        var withPlan = Assert.Single(rows, r => r.GetProperty("query_id").GetInt64() == 11);
+        Assert.Equal(JsonValueKind.Null, withPlan.GetProperty("compiled_parameters").ValueKind);
+        Assert.Equal(10, withPlan.GetProperty("compiled_parameters_plan_id").GetInt64());
+        var noPlan = Assert.Single(rows, r => r.GetProperty("query_id").GetInt64() == 12);
+        Assert.Equal(JsonValueKind.Null, noPlan.GetProperty("compiled_parameters").ValueKind);
+        Assert.Equal(JsonValueKind.Null, noPlan.GetProperty("compiled_parameters_plan_id").ValueKind);
+    }
 }

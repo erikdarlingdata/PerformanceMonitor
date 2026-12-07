@@ -325,6 +325,8 @@ internal static class DarlingStoredPlanReader
     /// be null, which reads as "the plan has no parameter list". The interval pick keeps the read's own first/last execution bounds
     /// (<see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/> before the start, <see cref="QueryStoreIntervalWide.FirstExecUpperSlackSql"/>
     /// after the end) so it stays on the table's first_execution_time index.
+    /// The interval pick is gated on an uncorrelated EXISTS (some wanted group has no raw row), so PostgreSQL evaluates it once as a
+    /// one-time filter and the default path, where raw answers every group, never reads the interval table (#10861 item B).
     /// </para>
     /// </summary>
     public static readonly string QueryStoreRecentPlansSql = $$"""
@@ -362,6 +364,18 @@ internal static class DarlingStoredPlanReader
             AND   i.last_execution_time >= $4
             AND   i.collection_time <= $5
             AND   i.plan_id IS NOT NULL
+            AND   EXISTS
+                  (
+                      SELECT 1
+                      FROM wanted AS w2
+                      WHERE NOT EXISTS
+                            (
+                                SELECT 1
+                                FROM picked_raw AS r2
+                                WHERE r2.database_name = w2.database_name
+                                AND   r2.query_id = w2.query_id
+                            )
+                  )
             AND   NOT EXISTS
                   (
                       SELECT 1

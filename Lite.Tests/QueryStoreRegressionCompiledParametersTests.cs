@@ -120,11 +120,12 @@ public sealed class QueryStoreRegressionCompiledParametersTests : IClassFixture<
 
         var rows = await ReadRowsAsync();
 
-        foreach (var id in new long[] { 13, 15 })
+        /* #10861 item A: the plan exists, so its id is named even though no values came out of it. */
+        foreach (var (id, planId) in new[] { (13L, 41L), (15L, 61L) })
         {
             var row = Row(rows, id);
             Assert.Equal(JsonValueKind.Null, row.GetProperty("compiled_parameters").ValueKind);
-            Assert.Equal(JsonValueKind.Null, row.GetProperty("compiled_parameters_plan_id").ValueKind);
+            Assert.Equal(planId, row.GetProperty("compiled_parameters_plan_id").GetInt64());
         }
     }
 

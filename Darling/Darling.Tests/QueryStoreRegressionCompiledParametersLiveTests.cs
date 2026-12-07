@@ -103,14 +103,14 @@ public sealed class QueryStoreRegressionCompiledParametersLiveTests
     /// Every query below regressed (a baseline interval of plan 1, then slower recent intervals), so each is listed:
     /// 81 ran plan 811 early and plan 812 last in the window, each stored with other values (812 speaks for the query),
     /// 82 ran plans 821 and 822 at the same instant (the higher plan_id, 822), 83's plan has no parameter list, 84's plan is not
-    /// stored, 85's plan lists one parameter twice with two values, and 86 is the interval-table-only case of the last test below.
+    /// stored, 85's plan lists one parameter twice with two values, and 86 is the interval-table-only case of the interval test below, and 87's plan_id is nulled in the last test so it has no plan in reach.
     /// </summary>
     private static Task<QueryStoreRegressionsFailureGroupsLiveTests.Rig> OpenAsync(CancellationToken ct) =>
         QueryStoreRegressionsFailureGroupsLiveTests.OpenAsync(async (runner, server, context, today, start) =>
         {
             long id = 9900;
             await WritePlanAsync(runner, server, context, ++id, start.AddDays(-12), 90, 900, 5, 1_000, ct);
-            foreach (var q in new long[] { 81, 82, 83, 84, 85, 86 })
+            foreach (var q in new long[] { 81, 82, 83, 84, 85, 86, 87 })
                 await WritePlanAsync(runner, server, context, ++id, start.AddDays(-4).AddHours(2), q, 1, 100, 1_000, ct);
             await WritePlanAsync(runner, server, context, ++id, start.AddHours(1), 81, 811, 1_000, 4_000, ct);
             await WritePlanAsync(runner, server, context, ++id, start.AddHours(3), 81, 812, 1_000, 4_000, ct);
@@ -120,6 +120,7 @@ public sealed class QueryStoreRegressionCompiledParametersLiveTests
             await WritePlanAsync(runner, server, context, ++id, start.AddHours(2), 84, 841, 2_000, 4_000, ct);
             await WritePlanAsync(runner, server, context, ++id, start.AddHours(2), 85, 851, 2_000, 4_000, ct);
             await WritePlanAsync(runner, server, context, ++id, start.AddHours(2), 86, 861, 2_000, 4_000, ct);
+            await WritePlanAsync(runner, server, context, ++id, start.AddHours(2), 87, 871, 2_000, 4_000, ct);
         }, ct);
 
     private static async Task<(QueryStoreRegressionsFailureGroupsLiveTests.Rig Rig, string Json)> ReadAsync(CancellationToken ct)
@@ -160,11 +161,13 @@ public sealed class QueryStoreRegressionCompiledParametersLiveTests
         Assert.Equal(822, tied.GetProperty("compiled_parameters_plan_id").GetInt64());
         Assert.Equal("(2)", tied.GetProperty("compiled_parameters").GetProperty("@p1").GetString());
 
-        foreach (var queryId in new long[] { 83, 84, 85 })
+        /* #10861 item A: a group whose recent plan gave no values (no parameter list, not stored, a parameter with two values) still
+           names that plan, so a null plan id can only mean "no plan in reach". */
+        foreach (var (queryId, planId) in new[] { (83L, 831L), (84L, 841L), (85L, 851L) })
         {
             var row = Row(json, queryId);
             Assert.Equal(JsonValueKind.Null, row.GetProperty("compiled_parameters").ValueKind);
-            Assert.Equal(JsonValueKind.Null, row.GetProperty("compiled_parameters_plan_id").ValueKind);
+            Assert.Equal(planId, row.GetProperty("compiled_parameters_plan_id").GetInt64());
         }
     }
 
@@ -249,5 +252,35 @@ public sealed class QueryStoreRegressionCompiledParametersLiveTests
         var row = Row(json, 86);
         Assert.Equal(861, row.GetProperty("compiled_parameters_plan_id").GetInt64());
         Assert.Equal("(86)", row.GetProperty("compiled_parameters").GetProperty("@p1").GetString());
+    }
+
+    /// <summary>
+    /// #10861 item A: a group the read lists but that has no plan in reach of the window (every snapshot of query 87, raw and interval,
+    /// carries a NULL plan_id) has both fields null, which is now different from a group whose plan has no parameter list (query 83:
+    /// plan id set, values null).
+    /// </summary>
+    [Fact]
+    public async Task ARowWithNoPlanInReachHasBothFieldsNull_WhileARowWhosePlanHasNoListNamesThePlan()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the #10842 live tests.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await OpenAsync(ct);
+        await StorePlanAsync(rig.Connection, 831, PlanWith(), rig.Start, ct);
+        foreach (var table in new[] { "query_store_stats", "collect.query_store_interval_wide" })
+        {
+            await using var clear = new NpgsqlCommand($"UPDATE {table} SET plan_id = NULL WHERE server_id = $1 AND query_id = 87", rig.Connection);
+            clear.Parameters.AddWithValue(ServerId);
+            await clear.ExecuteNonQueryAsync(ct);
+        }
+
+        var json = await DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(
+            rig.Postgres, "qsfail", 48, DatabaseFilter.One(Db), 30, false, null, NullLogger.Instance, ct);
+
+        var noPlan = Row(json, 87);
+        Assert.Equal(JsonValueKind.Null, noPlan.GetProperty("compiled_parameters").ValueKind);
+        Assert.Equal(JsonValueKind.Null, noPlan.GetProperty("compiled_parameters_plan_id").ValueKind);
+        var noList = Row(json, 83);
+        Assert.Equal(JsonValueKind.Null, noList.GetProperty("compiled_parameters").ValueKind);
+        Assert.Equal(831, noList.GetProperty("compiled_parameters_plan_id").GetInt64());
     }
 }
