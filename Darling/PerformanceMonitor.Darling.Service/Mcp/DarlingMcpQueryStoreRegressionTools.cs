@@ -166,8 +166,9 @@ public sealed class DarlingMcpQueryStoreRegressionTools
             var shown = rows.Take(limit).ToList();
 
             /* #10842: each shown row's compiled parameters, from the plan its group ran under last in the recent window. One store read for
-               the page. A failed read costs the field, never the rows: the field is null, as for a plan that is not collected. */
-            var recentPlans = await ReadRecentPlansAsync(postgres, resolved.ServerId, shown, start, end, logger, cancellationToken);
+               the page. A failed read costs the field, never the rows: the field is null and compiled_parameters_note says the read failed
+               (#10848 review), so a null is not read as "the plan has no parameter list". */
+            var (recentPlans, recentPlansFailed) = await ReadRecentPlansAsync(postgres, resolved.ServerId, shown, start, end, logger, cancellationToken);
 
             var json = JsonSerializer.Serialize(new
             {
@@ -204,6 +205,8 @@ public sealed class DarlingMcpQueryStoreRegressionTools
                 returned_count = shown.Count,
                 truncated,
                 regressions = shown.Select(r => RegressionRowJson(r, full_text, recentPlans)),
+                /* #10848 review: why every row's compiled_parameters is null when the recent-plan read failed; null otherwise. */
+                compiled_parameters_note = recentPlansFailed ? RecentPlanReadFailedNote : null,
                 /* #6654: the dropped databases this read left out, in the words get_top_procedures_by_cpu uses. */
                 databases_left_out = DatabasesLeftOut.Named(leftOut),
                 databases_left_out_count = DatabasesLeftOut.Count(leftOut),
@@ -331,19 +334,26 @@ public sealed class DarlingMcpQueryStoreRegressionTools
         return (values.ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal), plan.PlanId);
     }
 
-    private static async Task<Dictionary<(string DatabaseName, long QueryId), RecentQueryStorePlan>?> ReadRecentPlansAsync(
+    /// <summary>
+    /// #10848 review: the <c>compiled_parameters_note</c> of a call whose recent-plan read threw. No exception text: it goes to the log.
+    /// Lite's twin emits the same key.
+    /// </summary>
+    internal const string RecentPlanReadFailedNote = "compiled_parameters is null on every row: the recent-plan read failed. See the service log.";
+
+    /// <summary>The recent plans of the page's groups, or null with <c>Failed</c> set when the read threw (the rows still return).</summary>
+    private static async Task<(Dictionary<(string DatabaseName, long QueryId), RecentQueryStorePlan>? Plans, bool Failed)> ReadRecentPlansAsync(
         NpgsqlDataSource postgres, int serverId, List<DarlingQueryStoreRegressionReader.RegressionRow> shown,
         DateTime start, DateTime end, ILogger? logger, CancellationToken cancellationToken)
     {
         try
         {
-            return await DarlingStoredPlanReader.ReadRecentQueryStorePlansAsync(
-                postgres, serverId, shown.Select(r => (r.DatabaseName, r.QueryId)).Distinct().ToList(), start, end, cancellationToken);
+            return (await DarlingStoredPlanReader.ReadRecentQueryStorePlansAsync(
+                postgres, serverId, shown.Select(r => (r.DatabaseName, r.QueryId)).Distinct().ToList(), start, end, cancellationToken), false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            logger?.LogDebug(ex, "#10842 the recent-plan read failed; compiled_parameters is null on every row");
-            return null;
+            logger?.LogWarning(ex, "#10842 the recent-plan read failed; compiled_parameters is null on every row");
+            return (null, true);
         }
     }
 
