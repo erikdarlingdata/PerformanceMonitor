@@ -643,8 +643,10 @@ public sealed class StoreServerCertificateTests
                 TimeSpan.FromSeconds(1),
                 ct).WaitAsync(TimeSpan.FromSeconds(30), ct);
 
+            /* #10633: the deadline's own answer. An early connect error also answers unavailable, with a different message, so a read
+               that ended before the deadline fails here. */
             Assert.Equal("unavailable", report.Tls);
-            Assert.False(string.IsNullOrEmpty(report.Message));
+            Assert.Equal(ReadDeadlineAnswer, report.Message);
         }
         finally
         {
@@ -652,6 +654,58 @@ public sealed class StoreServerCertificateTests
             listener.Stop();
             try { await server; } catch (Exception) { /* the loop ends on cancel or on the closed listener */ }
             held.ForEach(c => c.Dispose());
+        }
+    }
+
+    /// <summary>What <see cref="StoreServerCertificate.ReadBoundedAsync"/> answers when its 1 second deadline ends the read.</summary>
+    private const string ReadDeadlineAnswer = "The certificate read did not finish within 1 seconds.";
+
+    [Fact]
+    public async Task ReadBounded_AReadPendingOnAConnectedSocketThatIgnoresCancellation_IsEndedOnlyByTheDeadline()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        using var client = new TcpClient();
+        TcpClient? accepted = null;
+        Task<int>? pendingRead = null;
+        try
+        {
+            /* #10633: connected before the deadline starts, so a slow connect cannot end the read first. The SSL request is sent and the
+               listener never answers it. */
+            var accepting = listener.AcceptTcpClientAsync(ct);
+            await client.ConnectAsync(IPAddress.Loopback, port, ct);
+            accepted = await accepting;
+            var stream = client.GetStream();
+            await stream.WriteAsync(new byte[] { 0, 0, 0, 8, 4, 210, 22, 47 }, ct);
+
+            /* The read waits for the reply with no token, so cancelling the deadline's token does not end it, and only the wrapper's
+               deadline can answer. The 30 second wait is a hang guard far past the 1 second deadline, not a bound on the box. */
+            var report = await StoreServerCertificate.ReadBoundedAsync(
+                async _ =>
+                {
+                    pendingRead = stream.ReadAsync(new byte[1], CancellationToken.None).AsTask();
+                    try { await pendingRead; } catch (Exception) { /* closing the socket at cleanup ends the read */ }
+                    return StoreServerCertificate.Unavailable("The read ended on its own.");
+                },
+                TimeSpan.FromSeconds(1),
+                ct).WaitAsync(TimeSpan.FromSeconds(30), ct);
+
+            Assert.Equal("unavailable", report.Tls);
+            Assert.Equal(ReadDeadlineAnswer, report.Message);
+            Assert.NotNull(pendingRead);
+            Assert.False(pendingRead.IsCompleted, "the read ended before the deadline answered");
+        }
+        finally
+        {
+            client.Dispose();
+            accepted?.Dispose();
+            listener.Stop();
+            if (pendingRead is not null)
+            {
+                try { await pendingRead; } catch (Exception) { /* closing the socket ends the read */ }
+            }
         }
     }
 

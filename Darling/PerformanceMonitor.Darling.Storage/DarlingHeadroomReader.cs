@@ -28,6 +28,8 @@ namespace PerformanceMonitor.Darling.Storage;
 /// count collected).</item>
 /// <item><see cref="LoadCollectionsWithoutInterval"/> counts the load collections left out of Batch Requests/sec because they carry
 /// no sample interval (rows written before the interval column).</item>
+/// <item><see cref="ClockCaptures"/> are the server_properties captures' UTC offset and time zone id over the window, the same
+/// captures as the count series (#10588), so the projection keys its hours on the server's local clock.</item>
 /// </list>
 /// </summary>
 public sealed record HeadroomCpuRead(
@@ -37,7 +39,8 @@ public sealed record HeadroomCpuRead(
     string? CpuCountSource,
     int? EngineEdition,
     int LoadCollectionsWithoutInterval,
-    bool LoadSourceMissing);
+    bool LoadSourceMissing,
+    IReadOnlyList<ServerClockCapture>? ClockCaptures = null);
 
 /// <summary>
 /// The store read behind <c>get_headroom_projection</c> (#10524): one server's minute CPU aggregated to hours in the store, its CPU
@@ -100,12 +103,15 @@ ORDER BY p.collection_time DESC
 LIMIT 1";
 
     /// <summary>The properties series: every capture inside [start, end) and the newest one before start, oldest first, with its
-    /// vCores and its cpu_count, so a vCore scale or a CPU count change inside the window is a count change.</summary>
+    /// vCores and its cpu_count, so a vCore scale or a CPU count change inside the window is a count change, and its UTC offset
+    /// and time zone id, so each hour takes the offset in effect at it (#10588).</summary>
     internal const string PropertiesSeriesSql = @"
 SELECT
     p.collection_time,
     p.vcore_count,
-    p.cpu_count::integer AS cpu_count
+    p.cpu_count::integer AS cpu_count,
+    p.utc_offset_minutes,
+    p.time_zone_id
 FROM collect.server_properties AS p
 WHERE p.server_id = $1
 AND   p.collection_time >= coalesce(
@@ -186,6 +192,7 @@ ORDER BY b.bucket";
            the window holds no cpu_scheduler_stats row (that collector off or failing), so a CPU count change still reads as one. */
         var vcores = new List<(DateTime At, int? Vcores)>();
         var propertyCounts = new List<(DateTime At, int? CpuCount)>();
+        var clock = new List<ServerClockCapture>();
         bool hostedServer = ServerHardwareScope.HardwareIsTheHosts(engineEdition);
         await using (var command = Command(postgres, PropertiesSeriesSql, serverId, start, end, commandTimeoutSeconds))
         await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
@@ -199,6 +206,7 @@ ORDER BY b.bucket";
                 }
 
                 propertyCounts.Add((at, reader.IsDBNull(2) ? null : reader.GetInt32(2)));
+                clock.Add(new ServerClockCapture(at, reader.IsDBNull(3) ? null : reader.GetInt32(3), reader.IsDBNull(4) ? null : reader.GetString(4)));
             }
         }
 
@@ -226,7 +234,7 @@ ORDER BY b.bucket";
             loadMissing = true;
         }
 
-        return new HeadroomCpuRead(hours, counts, load, source, engineEdition, withoutInterval, loadMissing);
+        return new HeadroomCpuRead(hours, counts, load, source, engineEdition, withoutInterval, loadMissing, clock);
     }
 
     /// <summary>

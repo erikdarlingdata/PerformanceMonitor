@@ -242,6 +242,16 @@ public sealed class BaselineLocalClock
         {
             return null;
         }
+        catch (ArgumentException)
+        {
+            // The id is collected text: one the host cannot use as a zone file or registry key name is no zone here.
+            return null;
+        }
+        catch (System.Security.SecurityException)
+        {
+            // An id that names something the process cannot read (a tz folder on Linux) is no zone here.
+            return null;
+        }
     }
 
     private void NoteOnce(string key, string message)

@@ -64,6 +64,13 @@ public static class CpuHourlyRollup
     /// Written in days, as every retention horizon in the registry is: 396 days is the first whole day past 13 average months.</summary>
     public const string RetentionInterval = "396 days";
 
+    /// <summary>The materialization chunk width of both rollups, in days (#10585). The ensure sweep holds every other off-grid aggregate
+    /// at one day (#3893) so a short horizon is not over-held. These two keep 396 days, where one day left about 396 uncompressed chunks
+    /// each for a 13 month read to plan, so they take 30. A 30 day chunk holds data up to 426 days against the 396 day horizon, because
+    /// <c>drop_chunks</c> removes a chunk only once its whole range is past it. See
+    /// <see cref="TimescaleSupport.OffGridMaterializationChunkIntervalSpanFor"/>.</summary>
+    public const int MaterializationChunkDays = 30;
+
     /// <summary>The most rows one sample hour holds when no minute is stored twice, for a target that writes one row per sampled minute:
     /// a PostgreSQL target, and a SQL Server read from the scheduler ring buffer.</summary>
     public const int MaxRowsPerSampleHour = 60;

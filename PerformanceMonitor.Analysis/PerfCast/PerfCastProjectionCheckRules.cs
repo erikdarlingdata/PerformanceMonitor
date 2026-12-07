@@ -112,27 +112,70 @@ public static class PerfCastProjectionCheckRules
     public static bool HasBand(double point, double innerLow, double innerHigh, double outerLow, double outerHigh) =>
         innerLow != point || innerHigh != point || outerLow != point || outerHigh != point;
 
+    /// <summary>False only when a saved projection's detail carries <c>band_measured</c> false. A detail with no such key (or none to read)
+    /// counts as measured.</summary>
+    public static bool BandMeasured(string? detailJson)
+    {
+        if (string.IsNullOrWhiteSpace(detailJson))
+        {
+            return true;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(detailJson);
+            return !(document.RootElement.ValueKind == JsonValueKind.Object &&
+                     document.RootElement.TryGetProperty("band_measured", out var measured) && measured.ValueKind == JsonValueKind.False);
+        }
+        catch (JsonException)
+        {
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// True when a checked period can miss its band (#10531). <c>cpu_p95</c> has a band exactly when its projection's band was measured
+    /// (<see cref="BandMeasured"/>), so a measured band of zero width (a steady server, inner and outer equal to the point) can miss by more
+    /// than the tolerance. <c>cpu_mean</c> is saved with every band column equal to its point by design, so it never misses. Any other metric
+    /// (a storage day) has a band when some band column differs from its point (<see cref="HasBand"/>).
+    /// </summary>
+    public static bool CanMiss(string metric, bool bandMeasured, bool hasBand) => metric switch
+    {
+        "cpu_p95" => bandMeasured,
+        "cpu_mean" => false,
+        _ => hasBand,
+    };
+
     /// <summary>True when <paramref name="actual"/> is inside the 80% band with no tolerance, ends included.</summary>
     public static bool InInnerBand(double actual, double innerLow, double innerHigh) => actual >= innerLow && actual <= innerHigh;
 
+    /// <summary>The exclusive end of <paramref name="decision"/>'s window. A "crosses" decision's by_utc is the start of the first projected hour
+    /// at or over the limit, so its window runs through the end of that hour. A "does not cross" decision's by_utc is the lookahead's end, so
+    /// its window ends there.</summary>
+    public static DateTime WindowEnd(PerfCastDecision decision)
+    {
+        ArgumentNullException.ThrowIfNull(decision);
+        return decision.Crosses ? decision.ByUtc.AddHours(1) : decision.ByUtc;
+    }
+
     /// <summary>
-    /// The outcome of <paramref name="decision"/>. <paramref name="windowHours"/> is how many projected hours of the decision's metric overlap
-    /// [saved_at, by_utc), and <paramref name="measuredActuals"/> the checked actuals (in the saved box) of those hours. Under
-    /// <see cref="ScoredShare"/> of the window measured, or a window of no hours, it is not scored. Else a "crosses" decision is right when some
-    /// actual is at or over the limit, and a "does not cross" decision is right when none is.
+    /// The outcome of <paramref name="decision"/>. <paramref name="windowHours"/> is how many projected hours of the decision's metric start in
+    /// [saved_at, <see cref="WindowEnd"/>), and <paramref name="measuredActuals"/> the checked actuals (in the saved box) of those hours. A
+    /// measured hour at or over the limit is a crossing, and scores the window once at least <see cref="ScoredShare"/> of its hours are measured.
+    /// With no measured crossing, the window is scored only when every hour of it was measured, since a missing hour may have held the peak.
+    /// Otherwise, or with a window of no hours, it is not scored. A scored "crosses" decision is right when CPU crossed, and a "does not cross"
+    /// decision is right when it did not.
     /// </summary>
     public static PerfCastOutcome Outcome(PerfCastDecision decision, int windowHours, IReadOnlyList<double> measuredActuals)
     {
         ArgumentNullException.ThrowIfNull(decision);
         ArgumentNullException.ThrowIfNull(measuredActuals);
         var measured = measuredActuals.Count;
-        if (windowHours <= 0 || measured < ScoredShare * windowHours)
-        {
-            return new PerfCastOutcome(null, measured, windowHours);
-        }
-
         var crossed = measuredActuals.Any(a => a >= decision.Limit);
-        return new PerfCastOutcome(crossed == decision.Crosses, measured, windowHours);
+        var scored = windowHours > 0 && (crossed ? measured >= ScoredShare * windowHours : measured >= windowHours);
+        return scored
+            ? new PerfCastOutcome(crossed == decision.Crosses, measured, windowHours)
+            : new PerfCastOutcome(null, measured, windowHours);
     }
 
     /// <summary>The sentence an outcome carries.</summary>
@@ -140,7 +183,7 @@ public static class PerfCastProjectionCheckRules
     {
         true => crosses ? "Called right: CPU reached the limit by the date given." : "Called right: CPU stayed under the limit through the date given.",
         false => crosses ? "Called wrong: CPU did not reach the limit by the date given." : "Called wrong: CPU reached the limit before the date given.",
-        null => "Not scored: under 90% of the hours up to the date given were measured.",
+        null => "Not scored: some hours up to the date given were never measured. A crossing is scored with 90% of the hours measured, and staying under only with every hour measured.",
     };
 
     /// <summary>The success sentence over a server's saved projections, as "Of 14 saved projections, 12 called the crossing right."</summary>
@@ -153,7 +196,7 @@ public static class PerfCastProjectionCheckRules
         if (notScored > 0)
         {
             parts.Add(string.Create(CultureInfo.InvariantCulture,
-                $"{notScored} {(notScored == 1 ? "was" : "were")} not scored, with under 90% of {(notScored == 1 ? "its" : "their")} hours measured."));
+                $"{notScored} {(notScored == 1 ? "was" : "were")} not scored, with hours left unmeasured."));
         }
 
         if (whatIfs > 0)
