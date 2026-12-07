@@ -240,7 +240,9 @@ public sealed partial class DarlingWorker : BackgroundService
        counted here: it is the store connection string's Cancellation Timeout (Npgsql's 2 s default, set nowhere in this product, and an
        operator may raise it), not a constant. */
     internal static TimeSpan RetentionCleanupAllowance =>
-        s_seamRereadBudget > TimescaleSupport.RebuiltRollupRefillAfterCutTimeout ? s_seamRereadBudget : TimescaleSupport.RebuiltRollupRefillAfterCutTimeout;
+        RollupBackfill.CopyLockReleaseTimeout
+        + (s_seamRereadBudget > TimescaleSupport.RebuiltRollupRefillAfterCutTimeout ? s_seamRereadBudget : TimescaleSupport.RebuiltRollupRefillAfterCutTimeout)
+        + s_retentionReopenTimeout;
 
     /* #10645: the three bounds the allowance adds, for the test that walks the pass with them. */
     internal static TimeSpan RetentionReopenTimeout => s_retentionReopenTimeout;
