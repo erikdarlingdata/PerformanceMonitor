@@ -28,7 +28,7 @@ internal static class DarlingMcpHeadroomResize
     /// was run on, and <paramref name="read"/> the resize read over the same window
     /// (<see cref="DarlingPerfCastResizeReader.ReadAsync"/>).
     /// <para>The lookback hours are the projection's CPU hours, each in percent of its own hour's box, with the query CPU seconds,
-    /// executions and collected minutes of the same UTC hour from the read. A CPU hour with no query hour, or a query hour with null
+    /// executions, collected minutes and covered start of the same UTC hour from the read. A CPU hour with no query hour, or a query hour with null
     /// figures, is not collected, never 0. The CPU count readings are the projection request's, the one count snapshot today's count,
     /// both peaks and the hours' scale come from, so the engine places each hour on a count from the same samples the projection scales
     /// by, never from a later read that a new count sample could split from it, and an hour that holds a change is left out and counted
@@ -36,7 +36,8 @@ internal static class DarlingMcpHeadroomResize
     /// <para>From the projection: today's CPU count, the unrounded peak at the multiplier applied and at today's queries, the load
     /// check, the 95th percentile fit, the low-confidence flag and the limit, and the lookahead from its request. The gap is asked at
     /// the multiplier the projection applied when the load check passed, else at the multiplier asked for: the projection is then at
-    /// 1x, so the engine withholds that multiplier's gap and sizes today's beside it.</para>
+    /// 1x, so the engine withholds that multiplier's gap and sizes today's beside it. The load label is the request's, so a fit against
+    /// the CPU tied to databases is named so.</para>
     /// </summary>
     internal static ResizeRequest BuildRequest(CpuProjectionRequest projectionRequest, CpuProjection projection, PerfCastResizeRead read)
     {
@@ -52,7 +53,7 @@ internal static class DarlingMcpHeadroomResize
             {
                 queryByHour.TryGetValue(CpuHeadroomEngine.HourOf(h.HourUtc), out var q);
                 return new ResizeLookbackHour(
-                    h.HourUtc, h.SampledMinutes, h.MeanPercent, h.P95Percent, q?.QueryCpuSeconds, q?.Executions, CollectedMinutes(q?.CollectedMinutes));
+                    h.HourUtc, h.SampledMinutes, h.MeanPercent, h.P95Percent, q?.QueryCpuSeconds, q?.Executions, CollectedMinutes(q?.CollectedMinutes), q?.CoveredFromUtc);
             })
             .ToList();
 
@@ -69,7 +70,8 @@ internal static class DarlingMcpHeadroomResize
             projection.Multiplier?.P95FitHolds ?? false,
             projection.Summary.LowConfidence,
             projectionRequest.LookaheadDays,
-            projection.UnroundedTodayPeakPercent);
+            projection.UnroundedTodayPeakPercent,
+            projectionRequest.LoadLabel);
     }
 
     /// <summary>The read's collected minutes, at most 60, part minutes kept so an hour of 90 seconds is 1.5 minutes, never 0 or 2:
