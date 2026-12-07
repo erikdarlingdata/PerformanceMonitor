@@ -99,12 +99,16 @@ VALUES ($1, $2, $3, $4, 'PC10446_BENIGN_WAIT', 50, 100)", connection);
         var budget = TimeSpan.FromSeconds(3);
         var service = ServiceWithBudgets(postgres, budget);
 
+        /* A first call in a process pays for loading the engine's code, which would use up a stage's three seconds and
+           make the control below say something about the runner. A call with no budgets warms it first. */
+        await DarlingMcpTools.AnalyzeServer(new DarlingAnalysisService(postgres).WithNoStageBudgets(), postgres, ServerName).WaitAsync(Limit, ct);
+
         var whole = await DarlingMcpTools.AnalyzeServer(service, postgres, ServerName).WaitAsync(Limit, ct);
         using (var doc = JsonDocument.Parse(whole))
         {
-            Assert.NotEqual("timed_out", doc.RootElement.GetProperty("status").GetString());
-            Assert.False(doc.RootElement.TryGetProperty("reads_left_out", out _));
-            Assert.False(doc.RootElement.TryGetProperty("families_left_out", out _));
+            Assert.True(doc.RootElement.GetProperty("status").GetString() != "timed_out", whole);
+            Assert.False(doc.RootElement.TryGetProperty("reads_left_out", out _), whole);
+            Assert.False(doc.RootElement.TryGetProperty("families_left_out", out _), whole);
         }
 
         /* The same call held up ahead of the pass for longer than the pass end: every instant has passed when the pass
@@ -129,7 +133,7 @@ VALUES ($1, $2, $3, $4, 'PC10446_BENIGN_WAIT', 50, 100)", connection);
         }
 
         using var lateDoc = JsonDocument.Parse(late);
-        Assert.Equal("timed_out", lateDoc.RootElement.GetProperty("status").GetString());
+        Assert.True(lateDoc.RootElement.GetProperty("status").GetString() == "timed_out", late);
         var reads = lateDoc.RootElement.GetProperty("reads_left_out").EnumerateArray()
             .Select(entry => entry.GetProperty("read").GetString()).ToList();
         Assert.Contains(StageTimeBudget.OpeningReads, reads);
