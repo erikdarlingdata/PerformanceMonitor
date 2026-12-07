@@ -43,9 +43,7 @@ def write_scans(folder, rev, *body):
             if rev:
                 f.write(f"rev\t{rev}\n")
             f.write(headers[suite])
-            f.write(f"body	{len(body)}	" + hashlib.sha256("
-".join(body).encode("utf-8")).hexdigest() + "
-")  # #10667: the count and digest of the rows
+            f.write(f"body\t{len(body)}\t" + hashlib.sha256("\n".join(body).encode("utf-8")).hexdigest() + "\n")  # #10667: the count and digest of the rows
             for line in body:
                 f.write(line + "\n")
 
