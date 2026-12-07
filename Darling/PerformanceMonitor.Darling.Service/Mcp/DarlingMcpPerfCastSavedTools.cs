@@ -44,7 +44,7 @@ public sealed class DarlingMcpPerfCastSavedTools
     [McpServerTool(Name = "get_saved_perfcast_projections"), Description(
         "Lists one server's saved PerfCast projections, newest first, with the server's marks of resolved, or with projection_id one saved projection in full: its inputs, its hourly band, per hour the top consumers and per limit the headroom it reported. A projection appears only once save_perfcast_projection saves one, so the list is empty until then. " +
         "<<GUIDE>>" +
-        "Each listed projection: projection_id, saved_at, saved_by, and its inputs (model, lookback_days, lookahead_days, level_shift, queries_multiplier, cpu_count, memory_mb, database, multipliers, detail). " +
+        "Each listed projection: projection_id, saved_at, saved_by, and its inputs (model, lookback_days, lookahead_days, level_shift, queries_multiplier, cpu_count, memory_mb, database (a label longer than 128 characters shows its first 128 and ...), multipliers, detail). " +
         "With projection_id the answer is that projection: hours (metric, hour_start, point, inner_low and inner_high for the 80% band, outer_low and outer_high for the 95% band), consumers (hour_start, kind, rank, name, value, share) and headroom (limit, unit, today_use, limit_value, reached_at_multiplier, not_reached_up_to, reached_on). " +
         "Each projection also carries what_if (true for a projection with no decision, never checked or scored), checks_total and checks_missed (its periods checked against what happened by the hourly check pass, and those that missed: a cpu_p95 hour outside the 80% band, inner_low to inner_high, by more than perfCast.guardrailToleranceCpuPoints, default 2 points, judged from its actual at the tolerance in force now, or a storage day outside it at all. A cpu_p95 band measured at zero width can miss. cpu_mean and the cpu_p95 hours of a projection saved with band_measured false never miss), inner_coverage (the share of its checked cpu_p95 hours, on a projection whose band was measured, that landed inside the 80% band with no tolerance, null with none) and outcome {called_right, at, sentence}: whether its decision (CPU reaching the limit by a date, or not) came true, written once after the date (a crossing decision's window runs through the hour it names). Only whole hours that start at or after saved_at are checked and scored, so a mid-hour save's first hour is neither. A measured hour at or over the limit is a crossing and scores the window once 90% of its hours are measured. With no measured crossing the window is scored only when every hour of it was measured, else it is not scored (called_right null). An unmeasured period has no check. The list carries success {scored, called_right, not_scored, what_ifs, not_decided_yet, sentence} over every saved projection of the server, the same on every page. With projection_id the checks (metric, period_start, actual, missed, checked_at) follow the consumers in the paged sequence, counted by checks_total. " +
         "Its hours, then its consumers, are one sequence cut to the response budget: hours_total and consumers_total count them, offset is where the page starts, and when truncated is true next_offset and budget_note give the call that reads the rest. The marks are in the list, without projection_id. " +
@@ -52,7 +52,7 @@ public sealed class DarlingMcpPerfCastSavedTools
         "Continuation is best effort: offset is a position in the sequence as it stands at each call, so a projection saved, a mark made, removed or seen, or a check recorded between pages shifts what follows, and the next page can repeat or skip an entry. " +
         "Each mark: mark_id, problem_key, marked_at, marked_by, reason, last_seen_at, last_checked_at, and state, which is hidden while the problem has not been in the data 7 days after the mark, came_back once it has (with the sentence marked resolved on MM-DD, still in the data since MM-DD), or dismissed_again after a second dismissal with a reason. " +
         "marks lists at most 500 marks, newest activity (mark, sighting or second dismissal) first. marks_total is the server's count of marks and marks_truncated is true when there are more than the list holds. " +
-        "confirmed_by_data is true when the data confirms the resolution: the rule that raised the problem checked the data at or after 7 days from the mark and has not seen the problem since. It is false when that rule saw the problem at or after day 7, and null while no check at or after day 7 has run, however old the mark is. The service's hourly rule pass checks each CPU and storage mark not dismissed again about once every 20 hours, and confirmation states the rule. A check means the rule evaluated the mark's key and did not raise it: a mark whose key it did not evaluate (no counted CPU hour in the last 3 days, a file left out of the projection, such as one with no size sample in the last 3 days, a file with no date, or a key no rule makes) is not checked, so a gap in collection never confirms a resolution. marks_summary counts the marks the list holds, on every page: confirmed_by_data, and not_confirmed_yet for every other mark. " +
+        "confirmed_by_data is true when the data confirms the resolution: the rule that raised the problem checked the data at or after 7 days from the mark and has not seen the problem since. It is false when that rule saw the problem at or after day 7, and null while no check at or after day 7 has run, however old the mark is. The service's hourly rule pass checks each CPU and storage mark, a mark dismissed again included, about once every 20 hours, and confirmation states the rule. A check means the rule evaluated the mark's key and did not raise it: a mark whose key it did not evaluate (no counted CPU hour in the last 3 days, a file left out of the projection, such as one with no size sample in the last 3 days, a file with no date, or a key no rule makes) is not checked, so a gap in collection never confirms a resolution. marks_summary counts the marks the list holds, on every page: confirmed_by_data, and not_confirmed_yet for every other mark. " +
         "A mark changes only what is highlighted. A saved projection keeps every problem's effect. Reads only the store's configuration.")]
     public static Task<string> GetSavedPerfCastProjections(
         NpgsqlDataSource postgres,
@@ -61,16 +61,28 @@ public sealed class DarlingMcpPerfCastSavedTools
         [Description("Optional: where the page starts, in the projection's hours, consumers, then checks with projection_id, or in the projections then marks without it. A cut answer gives next_offset.")] int offset = 0,
         PerfCastGuardrailSetting? guardrailSetting = null,
         CancellationToken cancellationToken = default) =>
-        GetSavedPerfCastProjectionsAsync(postgres, server_name, projection_id, DateTime.UtcNow, cancellationToken, offset,
+        GetSavedPerfCastProjectionsAsync(postgres, server_name, projection_id, () => DateTime.UtcNow, cancellationToken, offset,
             toleranceCpuPoints: DarlingMcpPerfCastGuardrail.ToleranceOf(guardrailSetting));
+
+    /// <summary>The read behind get_saved_perfcast_projections at a fixed <paramref name="now"/>.</summary>
+    internal static Task<string> GetSavedPerfCastProjectionsAsync(
+        NpgsqlDataSource postgres, string server_name, long? projection_id, DateTime now, CancellationToken cancellationToken,
+        int offset = 0, int responseByteBudget = McpResponseBudget.DefaultBytes,
+        double toleranceCpuPoints = PerfCastProjectionCheckRules.DefaultToleranceCpuPoints) =>
+        GetSavedPerfCastProjectionsAsync(postgres, server_name, projection_id, () => now, cancellationToken, offset, responseByteBudget, toleranceCpuPoints);
 
     /// <summary>The read behind get_saved_perfcast_projections. checks_missed and each check's missed are judged at
     /// <paramref name="toleranceCpuPoints"/>, the tolerance in force now, from each check's stored actual and its saved band (#10531).</summary>
+    /// <param name="clock">The time the marks are judged at, read after the marks read (#10690): a check the rule pass commits while the call
+    /// runs is never later than the time it is judged at, so a confirmed mark never reads as null.</param>
+    /// <param name="beforeMarksRead">Runs before the marks read, so a test can commit a check there. Null in the tool.</param>
     internal static async Task<string> GetSavedPerfCastProjectionsAsync(
-        NpgsqlDataSource postgres, string server_name, long? projection_id, DateTime now, CancellationToken cancellationToken,
+        NpgsqlDataSource postgres, string server_name, long? projection_id, Func<DateTime> clock, CancellationToken cancellationToken,
         int offset = 0, int responseByteBudget = McpResponseBudget.DefaultBytes,
-        double toleranceCpuPoints = PerfCastProjectionCheckRules.DefaultToleranceCpuPoints)
+        double toleranceCpuPoints = PerfCastProjectionCheckRules.DefaultToleranceCpuPoints,
+        Func<CancellationToken, Task>? beforeMarksRead = null)
     {
+        ArgumentNullException.ThrowIfNull(clock);
         try
         {
             if (offset < 0)
@@ -97,8 +109,14 @@ public sealed class DarlingMcpPerfCastSavedTools
                 return DetailReply(resolved.DisplayName, detail, offset, responseByteBudget, checks, detailFacts.GetValueOrDefault(id));
             }
 
+            if (beforeMarksRead is not null)
+            {
+                await beforeMarksRead(cancellationToken);
+            }
+
             var read = await PerfCastSavedProjectionStore.ReadMarksAsync(
                 postgres, resolved.ServerId, PerfCastSavedProjectionStore.MaxMarksRead, McpCommandDeadlines.ReadSeconds, cancellationToken);
+            var now = PerfCastSavedProjectionStore.Utc(clock());
             var listed = await PerfCastSavedProjectionStore.ListAsync(postgres, resolved.ServerId, MaxListed, McpCommandDeadlines.ReadSeconds, cancellationToken);
             if (listed.Total == 0 && read.Total == 0)
             {
@@ -142,8 +160,9 @@ public sealed class DarlingMcpPerfCastSavedTools
         var start = Math.Min(offset, all);
         var left = all - start;
 
-        /* #10531: the stored rule (PerfCastProblemMark.ConfirmedByDataAt) over every mark the read holds, confirmed apart from the rest. */
-        var confirmed = read.Marks.Count(m => m.ConfirmedByDataAt(now));
+        /* #10531: the stored rule (PerfCastProblemMark.ConfirmedByDataAt) over every mark the read holds, confirmed apart from the rest, each
+           judged at the time its row is (#10690, JudgedAt), so the summary and the rows agree. */
+        var confirmed = read.Marks.Count(m => m.ConfirmedByDataAt(JudgedAt(m, now)));
         var marksSummary = new
         {
             confirmed_by_data = confirmed,
@@ -404,14 +423,17 @@ public sealed class DarlingMcpPerfCastSavedTools
                 return DarlingMcpAlertTools.Outcome("unchanged", $"Problem '{key}' on server '{resolved.DisplayName}' has no mark. Mark it with mark_perfcast_problem_resolved. Nothing was changed.");
             }
 
-            var state = before.StateAt(now);
+            /* #10690: the mark is judged at the time its node is (JudgedAt), so a sighting the rule pass recorded after the call took its time
+               decides the answer, its message and its mark alike, and the dismissal is written at that time. */
+            var at = JudgedAt(before, now);
+            var state = before.StateAt(at);
             if (state != PerfCastMarkState.CameBack)
             {
                 return JsonSerializer.Serialize(new
                 {
                     status = "unchanged",
                     server = resolved.DisplayName,
-                    mark = MarkNode(before, now),
+                    mark = MarkNodeAt(before, at),
                     message = state == PerfCastMarkState.DismissedAgain
                         ? "The problem was already dismissed a second time. Nothing changed."
                         : "The mark has not come back, so its highlight is already hidden. Nothing changed.",
@@ -426,7 +448,7 @@ public sealed class DarlingMcpPerfCastSavedTools
             /* The dismissal is of the mark just read, by its mark_id, and only while it still came back: a remove, a new mark of the same
                problem or another dismissal in between leaves the store as it is. */
             var dismissed = await PerfCastSavedProjectionStore.DismissAgainAsync(
-                postgres, resolved.ServerId, key, before.MarkId, now, DarlingMcpServerActionTools.ActorOf(), why, McpCommandDeadlines.ReadSeconds, cancellationToken);
+                postgres, resolved.ServerId, key, before.MarkId, at, DarlingMcpServerActionTools.ActorOf(), why, McpCommandDeadlines.ReadSeconds, cancellationToken);
             if (dismissed)
             {
                 logger?.LogInformation("MCP write dismiss_perfcast_problem by {Identity}: {Server} {Problem}", ReadCaller.WriteIdentity(), resolved.DisplayName, key);
@@ -437,7 +459,7 @@ public sealed class DarlingMcpPerfCastSavedTools
             {
                 status = dismissed ? "dismissed" : "unchanged",
                 server = resolved.DisplayName,
-                mark = after is null ? null : MarkNode(after, now),
+                mark = after is null ? null : MarkNode(after, at),
                 message = dismissed
                     ? "The problem stays dismissed. The projection keeps its effect."
                     : string.Create(CultureInfo.InvariantCulture,
@@ -524,7 +546,7 @@ public sealed class DarlingMcpPerfCastSavedTools
             queries_multiplier = p.Inputs.QueriesMultiplier,
             cpu_count = p.Inputs.CpuCount,
             memory_mb = p.Inputs.MemoryMb,
-            database = p.Inputs.DatabaseName,
+            database = ShownDatabase(p.Inputs.DatabaseName),
             multipliers = JsonOf(p.Inputs.Multipliers),
             detail = JsonOf(p.Inputs.Detail),
             what_if = decision is null,
@@ -543,6 +565,20 @@ public sealed class DarlingMcpPerfCastSavedTools
         };
     }
 
+    /// <summary>The longest database label save_perfcast_projection takes and the answers show: a database name's 128 characters.</summary>
+    internal const int MaxDatabaseLabelLength = DarlingWebEndpoints.MaxDatabaseNameLength;
+
+    /// <summary>#10690: a saved projection's database label as the answers show it, in every page's header: whole up to
+    /// <see cref="MaxDatabaseLabelLength"/> characters, else its first ones and "...", never cut between the halves of a surrogate pair. A label
+    /// saved before the save took at most that many can be any length.</summary>
+    internal static string? ShownDatabase(string? database)
+    {
+        if (database is not { Length: > MaxDatabaseLabelLength })
+            return database;
+        var cut = char.IsHighSurrogate(database[MaxDatabaseLabelLength - 1]) ? MaxDatabaseLabelLength - 1 : MaxDatabaseLabelLength;
+        return database[..cut] + "...";
+    }
+
     private static JsonElement JsonOf(string json)
     {
         using var document = JsonDocument.Parse(json);
@@ -556,7 +592,26 @@ public sealed class DarlingMcpPerfCastSavedTools
         _ => "hidden",
     };
 
-    private static object MarkNode(PerfCastProblemMark m, DateTime now) => new
+    /// <summary>#10690: the time a mark a call read is judged at: the call's <paramref name="now"/>, or the mark's latest sighting or check when
+    /// the rule pass recorded one after the call took its time and before its read, so a fact the read holds is never later than the time it is
+    /// judged at and a confirmed mark never reads as null.</summary>
+    internal static DateTime JudgedAt(PerfCastProblemMark m, DateTime now)
+    {
+        var at = now;
+        if (m.LastCheckedAt is { } checkedAt && checkedAt > at)
+            at = checkedAt;
+        if (m.LastSeenAt is { } seenAt && seenAt > at)
+            at = seenAt;
+        return at;
+    }
+
+    private static object MarkNode(PerfCastProblemMark m, DateTime callNow)
+    {
+        var now = JudgedAt(m, callNow);
+        return MarkNodeAt(m, now);
+    }
+
+    private static object MarkNodeAt(PerfCastProblemMark m, DateTime now) => new
     {
         mark_id = m.MarkId,
         problem_key = m.ProblemKey,

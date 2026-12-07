@@ -597,7 +597,9 @@ ORDER BY c.metric, c.period_start
             return null;
         }
 
-        var series = await DarlingPerfCastStorageReader.GetFileSeriesAsync(postgres, serverId, null, now, McpReadSeconds, token, logger);
+        /* A database dropped after a projection was saved keeps its samples up to the newest database states snapshot, so its saved days
+           before the drop are judged on them (#10793). */
+        var series = (await DarlingPerfCastStorageReader.ReadFileSeriesAsync(postgres, serverId, null, now, McpReadSeconds, token, logger, keepSamplesBeforeDrop: true)).Series;
         /* The server's latest size collection is its newest file row, read in the same statement as the samples, so it is never newer than
            the rows it is compared with. */
         var latest = series.Max(static f => f.LastSeenUtc);
