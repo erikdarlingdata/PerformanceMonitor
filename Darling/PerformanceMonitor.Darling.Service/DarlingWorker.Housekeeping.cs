@@ -1076,7 +1076,6 @@ public sealed partial class DarlingWorker
 
         var bound = reopenTimeout ?? s_retentionReopenTimeout;
         using var reopenBudget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        reopenBudget.CancelAfter(bound);
         try
         {
             if (await TimescaleSupport.ReopenBrokenConnectionAsync(
