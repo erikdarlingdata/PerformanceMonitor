@@ -134,34 +134,7 @@ FROM generate_series(1, 72) AS n", setup);
         {
             await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
             await using var connection = await dataSource.OpenConnectionAsync(ct);
-            await PgMigrations.MigrateAsync(connection, ct);
-            Assert.SkipWhen(!await TimescaleSupport.TryEnableAsync(connection, null, ct), "The live #10645 heal test needs TimescaleDB.");
-            await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-            Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
-            await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
-            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
-            await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
-
-            var interval = TimescaleSupport.QueryStoreStatsIntervalHourlyView;
-            var daily = TimescaleSupport.QueryStoreStatsCorrectedDailyView;
-            var d2 = D0.AddDays(2);
-            var d5 = D0.AddDays(5);
-
-            /* Five whole days of raw, one row an hour, but D2 without its last hour. Both rollups are built over all of it. */
-            var collectionId = 1L;
-            foreach (var day in new[] { D0, D0.AddDays(1), D0.AddDays(3), D0.AddDays(4) })
-            {
-                await InsertAsync(connection, day, 0, 23, collectionId, ct);
-                collectionId += 100_000;
-            }
-
-            await InsertAsync(connection, d2, 0, 22, collectionId, ct);
-            await RefreshAsync(connection, interval, D0, d5, ct);
-            await RefreshAsync(connection, daily, D0, d5, ct);
-
-            /* The defect the heal exists for: the last hour of D2 lands and only the source is refreshed, so D2 of the daily is short. */
-            await InsertAsync(connection, d2, 23, 23, collectionId + 50_000, ct);
-            await RefreshAsync(connection, interval, d2, d2.AddDays(1), ct);
+            var (_, daily, _, _) = await SeedPartialDayAsync(connection, ct);
 
             /* From here this session's unlock fails. The lock take is the catalog's, so the release is what raises. */
             await ExecAsync(connection, FailingUnlockSql, ct);
@@ -195,6 +168,111 @@ FROM generate_series(1, 72) AS n", setup);
         {
             await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
         }
+    }
+
+    /// <summary>
+    /// The service's hole repair runs the partial-daily heal and then the daily-child hole repair (#6070) on one connection. The heal's
+    /// rebuild of the corrected daily completes, its copy-lock release fails and the session closes. The #6070 repair is skipped with ONE
+    /// WARNING that names the closed session, so the start does not log it as "could not run" with an InvalidOperationException
+    /// ("Connection is not open"), which names the wrong cause. Driven through the worker's own hole-repair method.
+    /// </summary>
+    [Fact]
+    public async Task TheHoleRepair_WhenTheHealsCopyLockReleaseClosesTheSession_SkipsTheDailyChildRepair_NamingTheClosedSession()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live #10645 hole repair test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await using (var setup = new NpgsqlConnection(scratch.ConnectionString))
+            {
+                await setup.OpenAsync(ct);
+                await SeedPartialDayAsync(setup, ct);
+                await ExecAsync(setup, FailingUnlockSql, ct);
+            }
+
+            /* The repair's own connection names public first, so its release finds the failing function. The seed above ran on the default
+               search path, where the catalog's function wins. */
+            await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString + ";Search Path=public,pg_catalog");
+
+            var logger = new CapturingTestLogger();
+            var worker = (DarlingWorker)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(DarlingWorker));
+            typeof(DarlingWorker).GetField("_logger", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+                .SetValue(worker, new WorkerLogger(logger));
+            var repair = (Task)typeof(DarlingWorker).GetMethod("RunMaterializationHoleRepairAsync", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+                .Invoke(worker, new object[] { dataSource, ct })!;
+            await repair;
+
+            var lines = logger.Joined;
+            Assert.True(
+                logger.Lines.Count(l => l.StartsWith("Warning: Daily-child hole repair (#6070) did not run on this start because the session closed", StringComparison.Ordinal)) == 1,
+                "the skip must be logged once, at Warning.
+" + lines);
+            Assert.DoesNotContain("Daily-child hole repair (#6070) could not run", lines, StringComparison.Ordinal);
+            Assert.DoesNotContain("InvalidOperationException", lines, StringComparison.Ordinal);
+            Assert.DoesNotContain("Connection is not open", lines, StringComparison.Ordinal);
+            Assert.DoesNotContain("Daily-child hole repair (#6070): ", lines, StringComparison.Ordinal);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>The worker's typed logger over a <see cref="CapturingTestLogger"/>.</summary>
+    private sealed class WorkerLogger(CapturingTestLogger inner) : Microsoft.Extensions.Logging.ILogger<DarlingWorker>
+    {
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter) => inner.Log(logLevel, eventId, state, exception, formatter);
+    }
+
+    /// <summary>
+    /// A migrated store with five whole days of raw (one row an hour) built into the hourly and corrected daily rollups, then the last
+    /// hour of D2 landing with only the hourly source refreshed, so D2 of the corrected daily is short: the day the heal exists for.
+    /// </summary>
+    private static async Task<(string Interval, string Daily, DateTime D2, DateTime D5)> SeedPartialDayAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await PgMigrations.MigrateAsync(connection, ct);
+        Assert.SkipWhen(!await TimescaleSupport.TryEnableAsync(connection, null, ct), "The live #10645 heal tests need TimescaleDB.");
+        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
+        await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
+
+        var interval = TimescaleSupport.QueryStoreStatsIntervalHourlyView;
+        var daily = TimescaleSupport.QueryStoreStatsCorrectedDailyView;
+        var d2 = D0.AddDays(2);
+        var d5 = D0.AddDays(5);
+
+        /* Five whole days of raw, one row an hour, but D2 without its last hour. Both rollups are built over all of it. */
+        var collectionId = 1L;
+        foreach (var day in new[] { D0, D0.AddDays(1), D0.AddDays(3), D0.AddDays(4) })
+        {
+            await InsertAsync(connection, day, 0, 23, collectionId, ct);
+            collectionId += 100_000;
+        }
+
+        await InsertAsync(connection, d2, 0, 22, collectionId, ct);
+        await RefreshAsync(connection, interval, D0, d5, ct);
+        await RefreshAsync(connection, daily, D0, d5, ct);
+
+        /* The defect the heal exists for: the last hour of D2 lands and only the source is refreshed, so D2 of the daily is short. */
+        await InsertAsync(connection, d2, 23, 23, collectionId + 50_000, ct);
+        await RefreshAsync(connection, interval, d2, d2.AddDays(1), ct);
+
+        return (interval, daily, d2, d5);
     }
 
     /// <summary>Raw rows for hours <paramref name="fromHour"/> to <paramref name="toHour"/> of <paramref name="day"/>: one row an hour, each in its own runtime interval.</summary>
