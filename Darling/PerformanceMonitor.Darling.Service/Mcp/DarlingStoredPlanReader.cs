@@ -311,65 +311,6 @@ internal static class DarlingStoredPlanReader
         """;
 
     /// <summary>
-    /// #10842: the plan each of a page of (database, query_id) groups ran under LAST in the recent window, with its stored text, in ONE
-    /// statement (get_query_store_regressions reads this for every row it returns, so a read per row would grow with the page). The
-    /// recent plan of a group is the plan_id of its newest <c>last_execution_time</c> at or after the window start, among snapshots
-    /// collected in [window start, window end]; a tie goes to the higher plan_id. Its text resolves as
-    /// <see cref="ResolveQueryStorePlanAsync"/> does for a pinned plan: the map and the plan dimension, and the inline column only when the
-    /// map has no row for that plan_id. A group with no snapshot in the window has no row. $1 server_id, $2 database names (text[]),
-    /// $3 query ids (bigint[], the same length, paired by position), $4 window start, $5 window end.
-    /// </summary>
-    public const string QueryStoreRecentPlansSql = """
-        WITH wanted AS
-        (
-            SELECT w.database_name, w.query_id
-            FROM unnest($2::text[], $3::bigint[]) AS w(database_name, query_id)
-        ),
-        picked AS
-        (
-            SELECT DISTINCT ON (s.database_name, s.query_id)
-                s.database_name, s.query_id, s.plan_id
-            FROM query_store_stats AS s
-            JOIN wanted AS w
-              ON  w.database_name = s.database_name
-              AND w.query_id = s.query_id
-            WHERE s.server_id = $1
-            AND   s.collection_time >= $4
-            AND   s.collection_time <= $5
-            AND   s.last_execution_time >= $4
-            AND   s.plan_id IS NOT NULL
-            ORDER BY s.database_name, s.query_id, s.last_execution_time DESC, s.plan_id DESC
-        )
-        SELECT
-            p.database_name,
-            p.query_id,
-            p.plan_id,
-            d.query_plan_xml,
-            d.query_plan_gz,
-            CASE WHEN m.plan_id IS NULL THEN
-            (
-                SELECT t.query_plan_text
-                FROM query_store_stats AS t
-                WHERE t.server_id = $1
-                AND   t.database_name = p.database_name
-                AND   t.query_id = p.query_id
-                AND   t.plan_id = p.plan_id
-                AND   t.collection_time >= $4
-                AND   t.collection_time <= $5
-                AND   t.query_plan_text IS NOT NULL
-                ORDER BY t.collection_time DESC
-                LIMIT 1
-            ) END AS inline_plan_text
-        FROM picked AS p
-        LEFT JOIN collect.query_store_plan_map AS m
-          ON  m.server_id = $1
-          AND m.database_name = p.database_name
-          AND m.plan_id = p.plan_id
-        LEFT JOIN query_plan_dim AS d
-          ON d.digest = m.digest
-        """;
-
-    /// <summary>
     /// The plan_ids a query ran under in the last <see cref="UnpinnedLookbackDays"/> days, newest first (ties
     /// broken by plan_id so the answer is deterministic). Used when the caller gave no plan_id: each candidate
     /// is then resolved through <see cref="QueryStorePlanViaMapSql"/>. The time bound is what keeps this off
@@ -733,42 +674,6 @@ internal static class DarlingStoredPlanReader
     }
 
     /// <summary>
-    /// #10842: the recent plan of each (database, query_id) group (<see cref="QueryStoreRecentPlansSql"/>), one statement for the whole
-    /// page. Each plan text passes the statement filter at this seam, as every read here does. A group with no snapshot in the window is
-    /// absent from the answer, and a group whose plan has no stored text carries the plan_id with a null <c>PlanXml</c>.
-    /// </summary>
-    public static async Task<Dictionary<(string DatabaseName, long QueryId), RecentQueryStorePlan>> ReadRecentQueryStorePlansAsync(
-        NpgsqlDataSource postgres, int serverId, IReadOnlyCollection<(string DatabaseName, long QueryId)> groups,
-        DateTime windowStartUtc, DateTime windowEndUtc, CancellationToken cancellationToken = default)
-    {
-        var found = new Dictionary<(string DatabaseName, long QueryId), RecentQueryStorePlan>();
-        if (groups.Count == 0)
-        {
-            return found;
-        }
-
-        await using var command = postgres.CreateCommand(QueryStoreRecentPlansSql);
-        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
-        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = groups.Select(g => g.DatabaseName ?? "").ToArray() });
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = groups.Select(g => g.QueryId).ToArray() });
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(windowStartUtc, DateTimeKind.Unspecified) });
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(windowEndUtc, DateTimeKind.Unspecified) });
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
-        {
-            var plan = PayloadDimensions.ResolveContent(
-                reader.IsDBNull(3) ? null : reader.GetString(3),
-                reader.IsDBNull(4) ? null : reader.GetFieldValue<byte[]>(4))
-                ?? (reader.IsDBNull(5) ? null : reader.GetString(5));
-            found[(reader.GetString(0), reader.GetInt64(1))] =
-                new RecentQueryStorePlan(reader.GetInt64(2), SensitiveStatements.Xml(plan) ?? plan);
-        }
-
-        return found;
-    }
-
-    /// <summary>
     /// One plan_id's plan: the map by its primary key, then (only when the map has no row) the inline column.
     /// </summary>
     public static async Task<string?> ReadQueryStorePlanByIdAsync(
@@ -1012,9 +917,6 @@ internal static class DarlingStoredPlanReader
 
 /// <summary>A Query Store plan and the plan_id it was stored under.</summary>
 internal sealed record QueryStorePlanRead(string PlanXml, long PlanId);
-
-/// <summary>#10842: the plan a (database, query_id) group ran under last in a window: its plan_id and its stored, statement-filtered text (null when none is stored).</summary>
-internal sealed record RecentQueryStorePlan(long PlanId, string? PlanXml);
 
 /// <summary>The victim-plan read's answer (#5236): the plan, or null when no deadlock the key matches captured one.
 /// <see cref="Ambiguous"/> is true, with no plan, when no victim was named and the deadlocks that share both stamps name
