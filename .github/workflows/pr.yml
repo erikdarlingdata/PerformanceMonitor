@@ -888,7 +888,11 @@ jobs:
           SCRIPT_TESTS: ${{ needs.plan.outputs.script_tests }}
           QUARANTINE: ${{ needs.plan.outputs.quarantine }}
           START_PG: ${{ (needs.plan.outputs.darling_scope != 'none' || needs.plan.outputs.areas == 'lite') && 'true' || '' }}
+          # #10674: Darling.Tests starts its collections longest first by this table, so a long class does not start late and run alone.
+          DARLING_TEST_COLLECTION_WEIGHTS: ${{ github.workspace }}/.github/scripts/darling-shard-weights.json
         run: |
+          # #10674: which runner CPU the leg got, to read a slow leg against.
+          Write-Host "runner CPU: $((Get-CimInstance Win32_Processor | Select-Object -First 1 -ExpandProperty Name).Trim()), ProcessorCount $([Environment]::ProcessorCount)"
           $listArgs = @{}
           if ($env:START_PG -eq 'true') { $listArgs.StartPostgres = $true }
           if ($env:QUARANTINE) { $listArgs.QuarantineJson = $env:QUARANTINE }

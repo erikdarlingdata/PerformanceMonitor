@@ -13,7 +13,9 @@ The checks pack small synthetic suites and time each leg with the model above:
   - an unweighted class and an unusable table still put every class in exactly one leg, and the same lists give the same cut
     in any order (every leg derives the partition on its own);
   - the pack-legs command prints, for every shard, a partition of the classes of both suites;
-  - the command places four classes on two legs where the model says (#10636), and prints each leg's modelled seconds.
+  - the command places four classes on two legs where the model says (#10636), and prints each leg's modelled seconds;
+  - pack-legs refuses --shard with --all-shards (with or without K), pack refuses a --shard with no K without a traceback, and
+    `pack --weights FILE` names FILE in its stale-weight warning (#10662).
 CI's scripts leg runs every .py file of this folder when a change touches only .github/scripts/."""
 import importlib.util
 import json
@@ -132,13 +134,17 @@ with tempfile.TemporaryDirectory() as tmp:
             f.write("\n".join(names) + "\n")
         with open(os.path.join(tmp, f"{suite}-parts.txt"), "w", encoding="utf-8", newline="\n") as f:
             f.write("".join(f"{c}\t{p}\n" for c, p in parts.items()))
-    seen = {"darling": [], "lite": []}
-    for shard in range(3):
-        args = [sys.executable, "-I", os.path.join(scripts, "darling-shard-pack.py"), "pack-legs", "--shards", "3", "--shard", str(shard)]
+    def pack_args(*extra):
+        a = [sys.executable, "-I", os.path.join(scripts, "darling-shard-pack.py"), "pack-legs", "--shards", "3", *extra]
         for suite in ("darling", "lite"):
-            args += [f"--{suite}-classes", files[suite], f"--{suite}-parts", os.path.join(tmp, f"{suite}-parts.txt")]
-        r = subprocess.run(args, capture_output=True, text=True)
+            a += [f"--{suite}-classes", files[suite], f"--{suite}-parts", os.path.join(tmp, f"{suite}-parts.txt")]
+        return a
+    seen = {"darling": [], "lite": []}
+    single = {}
+    for shard in range(3):
+        r = subprocess.run(pack_args("--shard", str(shard)), capture_output=True, text=True)
         check(f"pack-legs shard {shard} exit code", r.returncode == 0, r.stderr.strip()[:200])
+        single[shard] = r.stdout.splitlines()
         for line in r.stdout.splitlines():
             if line.startswith("#"):
                 continue
@@ -147,13 +153,8 @@ with tempfile.TemporaryDirectory() as tmp:
     check("pack-legs covers the Darling classes once", sorted(seen["darling"]) == sorted(d_names), f"{len(seen['darling'])} lines for {len(d_names)} classes")
     check("pack-legs covers the Lite classes once", sorted(seen["lite"]) == sorted(l_names), f"{len(seen['lite'])} lines for {len(l_names)} classes")
 
-    # #10636: --all-shards cuts once for every leg of a dry run. Each shard K's lines in it are the lines `--shard K` prints, and the
-    # headers are the same.
-    def pack_args(*extra):
-        a = [sys.executable, "-I", os.path.join(scripts, "darling-shard-pack.py"), "pack-legs", "--shards", "3", *extra]
-        for suite in ("darling", "lite"):
-            a += [f"--{suite}-classes", files[suite], f"--{suite}-parts", os.path.join(tmp, f"{suite}-parts.txt")]
-        return a
+    # #10636: --all-shards cuts once for every leg of a dry run. Each shard K's lines in it are the lines `--shard K` printed above, and
+    # the headers are the same.
     every = subprocess.run(pack_args("--all-shards"), capture_output=True, text=True)
     check("pack-legs --all-shards exit code", every.returncode == 0, every.stderr.strip()[:200])
     by_shard, every_headers = {}, []
@@ -164,11 +165,19 @@ with tempfile.TemporaryDirectory() as tmp:
         suite, k, cls = line.split("\t")
         by_shard.setdefault(int(k), []).append(f"{suite}\t{cls}")
     for shard in range(3):
-        one = subprocess.run(pack_args("--shard", str(shard)), capture_output=True, text=True)
-        one_lines = [ln for ln in one.stdout.splitlines() if not ln.startswith("#")]
+        one_lines = [ln for ln in single[shard] if not ln.startswith("#")]
         check(f"pack-legs --all-shards gives shard {shard} the classes --shard {shard} gives", by_shard.get(shard, []) == one_lines,
               f"{by_shard.get(shard, [])[:3]} vs {one_lines[:3]}")
-    check("pack-legs --all-shards prints the same headers", every_headers == [ln for ln in one.stdout.splitlines() if ln.startswith("#")], str(every_headers)[:200])
+        check(f"pack-legs --all-shards prints the headers --shard {shard} prints", every_headers == [ln for ln in single[shard] if ln.startswith("#")], str(every_headers)[:200])
+
+    # #10662: --shard and --all-shards together are refused, not one of them taken in silence.
+    both = subprocess.run(pack_args("--shard", "0", "--all-shards"), capture_output=True, text=True)
+    check("pack-legs refuses --shard with --all-shards", both.returncode == 2 and "not both" in both.stderr and not both.stdout.strip(),
+          f"exit {both.returncode}, stdout {both.stdout[:120]!r}, stderr {both.stderr.strip()[:200]!r}")
+    # --shard with no K before --all-shards: the same refusal, not a traceback from reading '--all-shards' as K.
+    bare = subprocess.run(pack_args("--shard", "--all-shards"), capture_output=True, text=True)
+    check("pack-legs refuses a bare --shard with --all-shards", bare.returncode == 2 and "not both" in bare.stderr and "Traceback" not in bare.stderr,
+          f"exit {bare.returncode}, stderr {bare.stderr.strip()[:200]!r}")
 
 # #10636: the exact placement the command gives two legs. Darling main 300 s (one class, 0.85 * 300 = 255 s of concurrent time) against
 # Lite main 200 s, Lite P 100 s and Lite M 60 s (Lite runs its main and P classes in one process, so each adds its whole weight).
@@ -178,8 +187,7 @@ with tempfile.TemporaryDirectory() as tmp:
 #                       the class, so 200 < 255 and leg 1 takes it.
 #   Lite P (100)        leg 0 stays at max(255, 100) = 255, leg 1 would run its Lite process to 300: leg 0 takes it.
 #   Lite M (60)         leg 0 would end at 255 + 60 = 315, leg 1 at 200 + 60 = 260: leg 1 takes it, with Lite main.
-# So leg 0 runs Darling main and Lite P (255 s modelled), leg 1 runs Lite main and Lite M (260 s modelled). Without --lite-parts every
-# Lite class is a main class of the one Lite process: Lite M then joins Lite P on leg 0 (max(255, 160) = 255 against 200 + 60 = 260).
+# So leg 0 runs Darling main and Lite P (255 s modelled), leg 1 runs Lite main and Lite M (260 s modelled).
 # The names are real classes, because the packer drops a weight for a class the test sources no longer declare.
 declared = M._lite_pack().declared_class_names()
 with open(os.path.join(scripts, "darling-shard-weights.json"), encoding="utf-8") as f:
@@ -189,7 +197,7 @@ with open(os.path.join(scripts, "lite-shard-weights.json"), encoding="utf-8") as
 D_MAIN, L_MAIN, L_P, L_M = d_real[0], l_real[0], l_real[1], l_real[2]
 
 
-def run_two_legs(tmp, with_lite_parts):
+def run_two_legs(tmp):
     """(shard 0 lines, shard 1 lines, header lines of shard 0) of pack-legs over the four classes above."""
     def write(name, text):
         path = os.path.join(tmp, name)
@@ -205,9 +213,8 @@ def run_two_legs(tmp, with_lite_parts):
     shards = []
     for shard in (0, 1):
         args = [sys.executable, "-I", os.path.join(scripts, "darling-shard-pack.py"), "pack-legs", "--shards", "2", "--shard", str(shard),
-                "--darling-classes", d_classes, "--darling-weights", d_weights, "--lite-classes", l_classes, "--lite-weights", l_weights]
-        if with_lite_parts:
-            args += ["--lite-parts", l_parts]
+                "--darling-classes", d_classes, "--darling-weights", d_weights, "--lite-classes", l_classes, "--lite-weights", l_weights,
+                "--lite-parts", l_parts]
         r = subprocess.run(args, capture_output=True, text=True)
         check(f"two-leg pack-legs shard {shard} exit code", r.returncode == 0, r.stderr.strip()[:200])
         shards.append(r.stdout.splitlines())
@@ -217,7 +224,7 @@ def run_two_legs(tmp, with_lite_parts):
 
 
 with tempfile.TemporaryDirectory() as tmp:
-    placed, headers, warned = run_two_legs(tmp, True)
+    placed, headers, warned = run_two_legs(tmp)
     check("a stale Lite weight is named with the file it came from", "l-weights.json has a weight for Lite.Tests.NoSuchStaleLiteClassTests" in warned
           and "darling-shard-weights.json has a weight for Lite" not in warned, warned[:300])
     check("two legs: leg 0 runs Darling main and Lite P", placed[0] == sorted([D_MAIN, L_P]), f"leg 0 {placed[0]}")
@@ -226,6 +233,26 @@ with tempfile.TemporaryDirectory() as tmp:
     check("the header names the weight sums per leg", "shard_loads=300,0" in by_suite.get("darling", "") and "shard_loads=100,260" in by_suite.get("lite", ""), str(headers))
     check("the header names the modelled seconds per leg, apart from the weight sums", all("leg_secs=255,260" in h for h in headers) and len(headers) == 2, str(headers))
     check("the two-leg cut is by duration", all("method=duration" in h for h in headers), str(headers))
+
+# #10662: `pack --weights FILE` names FILE in its stale-weight warning, not the default table.
+with tempfile.TemporaryDirectory() as tmp:
+    classes_file = os.path.join(tmp, "classes.txt")
+    with open(classes_file, "w", encoding="utf-8", newline="\n") as f:
+        f.write(D_MAIN + "\n")
+    custom = os.path.join(tmp, "custom-weights.json")
+    with open(custom, "w", encoding="utf-8", newline="\n") as f:
+        json.dump({"classes": {D_MAIN: 30, "Darling.Tests.NoSuchStaleDarlingClassTests": 5}}, f)
+    r = subprocess.run([sys.executable, "-I", os.path.join(scripts, "darling-shard-pack.py"), "pack", "--classes", classes_file, "--shards", "1",
+                        "--shard", "0", "--weights", custom], capture_output=True, text=True)
+    check("pack --weights exit code", r.returncode == 0, r.stderr.strip()[:200])
+    check("pack --weights names the given file in its stale-weight warning",
+          "custom-weights.json has a weight for Darling.Tests.NoSuchStaleDarlingClassTests" in r.stderr and "darling-shard-weights.json has a weight" not in r.stderr,
+          r.stderr.strip()[:300])
+    # `--shard` with no K reads the next option as K: the usage line and exit 2, not a traceback.
+    r = subprocess.run([sys.executable, "-I", os.path.join(scripts, "darling-shard-pack.py"), "pack", "--classes", classes_file, "--shard",
+                        "--shards", "1"], capture_output=True, text=True)
+    check("pack refuses a --shard with no K", r.returncode == 2 and "are required" in r.stderr and "Traceback" not in r.stderr,
+          f"exit {r.returncode}, stderr {r.stderr.strip()[:200]!r}")
 
 if failures:
     print("\n".join("FAIL " + f for f in failures))
