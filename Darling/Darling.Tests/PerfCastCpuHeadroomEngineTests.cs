@@ -494,6 +494,20 @@ public sealed class PerfCastCpuHeadroomEngineTests
         Assert.Empty(result.Hours);
     }
 
+    /* #10531: the save and a tripped guardrail ask for a projection that is never quiet. The same quiet server then keeps every hour of the
+       lookahead and is not reached, with no quiet sentence. */
+    [Fact]
+    public void AQuietServer_AskedWithAllowQuietFalse_IsNotQuiet_AndKeepsEveryHour()
+    {
+        var cpu = Cpu((h, i) => 1.0 + 0.02 * LoadWithSpike(h) + Noise(i) * 0.1);
+
+        var result = CpuHeadroomEngine.Project(new CpuProjectionRequest(cpu, FourCpus, LoadHours(), AsOf, AllowQuiet: false));
+
+        Assert.Null(result.Summary!.QuietSentence);
+        Assert.Equal(PerfCastHeadroomState.NotReached, result.Summary.Headroom.State);
+        Assert.True(result.Hours.Count >= CpuHeadroomEngine.MaxLookaheadDays * 24 - 1, $"{result.Hours.Count} hours");
+    }
+
     [Fact]
     public void BusyServerIsNotQuiet()
     {
@@ -1318,6 +1332,61 @@ public sealed class PerfCastCpuHeadroomEngineTests
         Assert.Equal(10.0, next.Lower95, 2);
         Assert.Equal(10.0, next.Upper80, 2);
         Assert.Equal(32.64, next.Upper95, 2);
+    }
+
+    /// <summary>A 28 day window ending at <paramref name="asOf"/> whose oldest week block holds only the older edge half,
+    /// at a 95th percentile of 100%, and whose three newer week blocks hold every hour at a mean and 95th percentile of
+    /// 10%, except 12 hours of week 1 (from 10 days before <see cref="WindowAsOf"/>, each its own hour of the week) at a
+    /// 95th percentile of 100%. Only 95th percentiles move, so no level step is found. Edge minutes come from the as-of
+    /// time.</summary>
+    private static List<CpuHourSample> EdgeHalfAloneInItsWeekHistory(DateTime asOf)
+    {
+        DateTime first = CpuHeadroomEngine.HourOf(asOf.AddDays(-28));
+        DateTime last = CpuHeadroomEngine.HourOf(asOf.AddTicks(-1));
+        DateTime newerWeeksFrom = last.AddHours(-(3 * 168 - 1));
+        DateTime spikeFrom = WindowAsOf.AddDays(-10);
+        var hours = new List<CpuHourSample> { new(first, 60 - asOf.Minute, 10, 100) };
+        for (DateTime h = newerWeeksFrom; h <= last; h = h.AddHours(1))
+        {
+            int minutes = h == last && asOf > last && asOf.Minute > 0 ? asOf.Minute : 60;
+            double p95 = h >= spikeFrom && h < spikeFrom.AddHours(12) ? 100 : 10;
+            hours.Add(new CpuHourSample(h, minutes, 10, p95));
+        }
+
+        return hours;
+    }
+
+    [Fact]
+    public void OlderEdgeHalfAloneInItsWeekIsHeldOutAsItsOwnWeek()
+    {
+        // As-of time 10:30: the older edge half (10:30 to 11:00 four weeks back, 100%) is the only counted hour of week 3,
+        // and the fit takes it as one vote with the newer edge half (10%) at the newest hour, so the fit holds 3 weeks.
+        // The older half still trains the folds, so its week is held out too: predicted from weeks 0 to 2, where its hour of
+        // the week is 10%, it is a residual of 90. With the 12 spikes' 90 each in week 1, 466 zeros, and 26 negatives from
+        // the folds that train on a spike or on the one vote, the 505 residuals' 97.5th percentile, rank 491.4, is
+        // 0 + 0.4 x 90, 36. Week 1 ahead of the 3 weeks widens by sqrt(4 / 3), so the 11:00 hour at 10% has an upper 95%
+        // edge of 10 + 36 x 1.155, 51.57, over half the 80% limit, and the answer is not quiet. Without that fold the 504
+        // residuals' 97.5th percentile, rank 490.425, is 0, and the answer is quiet on an hour no fold scored.
+        DateTime asOf = WindowAsOf.AddMinutes(30);
+        var cpu = EdgeHalfAloneInItsWeekHistory(asOf);
+        Assert.Equal(3 * 168 + 1, cpu.Count);
+        Assert.Equal(30, cpu[0].SampledMinutes);
+        Assert.Equal(30, cpu[^1].SampledMinutes);
+
+        var result = CpuHeadroomEngine.Project(new CpuProjectionRequest(cpu, FourCpus, Array.Empty<LoadHourSample>(), asOf, LookbackDays: 28));
+
+        Assert.Null(result.LevelStep);
+        Assert.True(result.BandMeasured);
+        Assert.Equal(3, result.LookbackWeeksUsed);
+        Assert.Contains(result.Summary.Assumptions, a => a.Key == "edge_hours" && a.Sentence.Contains("30 and 30 sampled minutes", StringComparison.Ordinal));
+        Assert.Equal(PerfCastHeadroomState.NotReached, result.Summary.Headroom.State);
+        Assert.Null(result.Summary.QuietSentence);
+        var next = result.Hours.Single(h => h.HourUtc == WindowAsOf.AddHours(1));
+        Assert.Equal(10.0, next.ProjectedP95, 2);
+        Assert.Equal(10.0, next.Upper80, 2);
+        Assert.Equal(51.57, next.Upper95, 2);
+        // The edges' hour of the week projects the median of 10, 10 and the one vote of 55, 10%.
+        Assert.Equal(10.0, result.Hours.Single(h => h.HourUtc == WindowAsOf).ProjectedP95, 2);
     }
 
     // #10588: a one-hour local peak at 14:00, 70% over a 10% level every day, on the server's local clock.

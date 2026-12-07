@@ -418,14 +418,15 @@ public sealed class ExternalAlertDrainLifecycleLiveTests
     {
         var worker = RepoFile.ReadRepoFile(Path.Combine(RepoRoot(), "Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs"));
 
-        var calls = Regex.Matches(worker, @"\bRunPassAsync\(").Count;
-        Assert.Equal(1, calls);
+        /* The drain's pass is called once, on a drain receiver, inside its own loop. Another store's pass of the same name (the
+           hourly PerfCast checks pass, a static call on its store type) is not the drain's and does not count. */
+        var calls = Regex.Matches(worker, @"\b\w*[dD]rain\w*\.RunPassAsync\(");
+        Assert.Single(calls);
 
         var loopStart = worker.IndexOf("private async Task RunExternalAlertLoopAsync(", StringComparison.Ordinal);
         Assert.True(loopStart > 0, "the external alert loop method is missing");
         var loopEnd = worker.IndexOf("    /// <summary>", loopStart, StringComparison.Ordinal);
-        var call = worker.IndexOf("RunPassAsync(", StringComparison.Ordinal);
-        Assert.InRange(call, loopStart, loopEnd);
+        Assert.InRange(calls[0].Index, loopStart, loopEnd);
 
         /* Started, not awaited, where the drain is built; awaited once at shutdown. */
         Assert.Contains("var externalAlertLoop = RunExternalAlertLoopAsync(externalAlertDrain, stoppingToken);", worker, StringComparison.Ordinal);

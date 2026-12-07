@@ -4234,6 +4234,9 @@ END $$;";
         /* V339 (#10527): config.perfcast_maintenance_jobs, the Agent jobs a user tags as maintenance for PerfCast, with each job's kind and the
            server-local time it must finish by. A new empty table, so no row moves. An older build never reads it: see the rollback list. */
         new Migration(PerfCastMaintenanceJobStore.Version, "perfcast-maintenance-jobs", PerfCastMaintenanceJobStore.MigrationSql),
+        /* V340 (#10531): saved PerfCast projections checked against what happened. A new empty table of checks and two nullable outcome
+           columns on config.perfcast_saved_projections, so no row moves. An older build never reads them. */
+        new Migration(PerfCastProjectionCheckStore.Version, "perfcast-projection-checks", PerfCastProjectionCheckStore.MigrationSql),
     };
 
     /// <summary>
