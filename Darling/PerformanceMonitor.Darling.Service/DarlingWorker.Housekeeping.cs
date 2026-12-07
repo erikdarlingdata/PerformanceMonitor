@@ -1062,7 +1062,9 @@ public sealed partial class DarlingWorker
     /// <para>#10645: the reopen has its own bound, <paramref name="reopenTimeout"/> (<see cref="s_retentionReopenTimeout"/> unless a
     /// test passes a shorter one), linked to the pass token. A reopen that reaches it is the same outcome as one that fails: logged,
     /// not thrown, the connection left closed, and the next step's own catch and the next check decide what that costs. Only the pass's
-    /// own cancel and shutdown still propagate.</para>
+    /// own cancel and shutdown still propagate. The token ends the waits Npgsql lets a token end (the pool slot and the TCP connect).
+    /// Once connected, a server that never answers the handshake ends at the connection string's own Timeout (Npgsql's default is
+    /// 15 s, set nowhere in this product), as the cut statement's cancel drain does (see <see cref="RetentionCleanupAllowance"/>).</para>
     /// </summary>
     internal static async Task ReopenPassConnectionAsync(
         NpgsqlConnection connection, string step, ILogger logger, CancellationToken cancellationToken, TimeSpan? reopenTimeout = null)

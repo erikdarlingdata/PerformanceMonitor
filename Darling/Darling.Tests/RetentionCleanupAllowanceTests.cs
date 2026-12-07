@@ -30,9 +30,10 @@ namespace Darling.Tests;
 public sealed class RetentionCleanupAllowanceTests
 {
     /// <summary>
-    /// A reopen that stalls (a store that accepts the connection and never answers) stops at its bound, logs one warning naming the
-    /// step, throws nothing and leaves the connection closed, which is what a reopen that fails does. Without the bound the reopen
-    /// ends only at the connection's own 60 s timeout, so the elapsed-time assert fails.
+    /// A reopen that waits on a stalled store stops at its bound, logs one warning naming the step, throws nothing and leaves the
+    /// connection closed, which is what a reopen that fails does. The stall here is a pool with one slot, held by a connection
+    /// whose handshake never gets an answer (a listener that accepts and stays silent): the reopen waits for the slot. Without the
+    /// bound the wait ends only at the connection string's own 60 s timeout, so the elapsed-time assert fails.
     /// </summary>
     [Fact]
     public async Task AReopenThatStallsPastItsBound_StopsAtTheBound_LogsOneWarning_AndLeavesTheConnectionClosed()
@@ -40,28 +41,44 @@ public sealed class RetentionCleanupAllowanceTests
         var ct = TestContext.Current.CancellationToken;
         var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
+        var held = new System.Collections.Concurrent.ConcurrentBag<TcpClient>();
+        using var stopAccepting = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var accepting = Task.Run(async () =>
+        {
+            try
+            {
+                while (true)
+                {
+                    held.Add(await listener.AcceptTcpClientAsync(stopAccepting.Token));
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        }, ct);
+
+        Task? holderOpen = null;
         try
         {
             var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-            /* Accepts and never replies: the SSL negotiation and the startup message wait for an answer that does not come. */
-            var held = new System.Collections.Concurrent.ConcurrentBag<TcpClient>();
-            using var stopAccepting = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            var accepting = Task.Run(async () =>
+            var connectionString =
+                $"Host=127.0.0.1;Port={port};Username=probe;Database=probe;Timeout=60;Maximum Pool Size=1;Pooling=true;Application Name=retention-10645";
+
+            /* The slot's holder: connected, never answered, so the one slot stays taken. */
+            var holder = new NpgsqlConnection(connectionString);
+            holderOpen = Task.Run(async () =>
             {
                 try
                 {
-                    while (true)
-                    {
-                        held.Add(await listener.AcceptTcpClientAsync(stopAccepting.Token));
-                    }
+                    await holder.OpenAsync(CancellationToken.None);
                 }
-                catch (OperationCanceledException)
+                catch (Exception)
                 {
                 }
             }, ct);
+            await TestWait.UntilAsync(() => !held.IsEmpty, "the silent listener to accept the slot holder's connection", TimeSpan.FromSeconds(30), ct);
 
-            await using var connection = new NpgsqlConnection(
-                $"Host=127.0.0.1;Port={port};Username=probe;Database=probe;Timeout=60;Pooling=false");
+            await using var connection = new NpgsqlConnection(connectionString);
             var logger = new CapturingTestLogger();
             var bound = TimeSpan.FromMilliseconds(500);
 
@@ -73,17 +90,22 @@ public sealed class RetentionCleanupAllowanceTests
             Assert.NotEqual(System.Data.ConnectionState.Open, connection.State);
             Assert.Equal(1, logger.CountAtLevel(LogLevel.Warning));
             Assert.Contains("the seam repair", logger.Joined, StringComparison.Ordinal);
-
+        }
+        finally
+        {
+            /* Closing the accepted sockets fails the holder's handshake at once. */
             await stopAccepting.CancelAsync();
             await accepting;
             foreach (var client in held)
             {
                 client.Dispose();
             }
-        }
-        finally
-        {
+
             listener.Stop();
+            if (holderOpen is not null)
+            {
+                await holderOpen.WaitAsync(TimeSpan.FromSeconds(30), ct);
+            }
         }
     }
 
