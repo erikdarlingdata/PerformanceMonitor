@@ -6610,8 +6610,8 @@ internal sealed class DarlingSelfAlertEvaluator
             StoreKey(GrowthKey), _storeLabel, StoreGrowthMetric,
             currentValue: StoreGrowthReader.FormatGb(headline.GrowthBytes),
             thresholdValue: floorGb > 0
-                ? $"{multiple} times its own baseline and at least {floorGb.ToString(CultureInfo.InvariantCulture)} GB a day, at a new 14-day high or two days running"
-                : $"{multiple} times its own baseline, at a new 14-day high or two days running",
+                ? $"{multiple} times its own baseline and at least {floorGb.ToString(CultureInfo.InvariantCulture)} GB a day, at a new 14-day high, or two days running and still climbing"
+                : $"{multiple} times its own baseline, at a new 14-day high, or two days running and still climbing",
             detail: BuildStoreGrowthDetail(verdict, freeBytes),
             severity: AlertSeverityLevel.Warning,
             shortMessage: shortMessage,
@@ -6675,9 +6675,10 @@ internal sealed class DarlingSelfAlertEvaluator
             }
             if (freeBytes is long free && store.GrowthBytes > 0)
             {
-                if (verdict.TakingIn)
+                if (verdict.TakingIn || store.Stepped)
                 {
-                    /* #10868: the store's growth holds the part of a change taken in so far, so free space over it is not a count of days. */
+                    /* #10868: the store's growth holds the part of a change taken in so far, so free space over it is not a count of days. That
+                       holds too when the store's own line is a change that has ended, although an object pages (#10881). */
                     text.Append(CultureInfo.InvariantCulture,
                         $"The store volume has {StoreGrowthReader.FormatGb(free)} free. The days until it is full are left out while a day mean is still taking in a change. ");
                 }

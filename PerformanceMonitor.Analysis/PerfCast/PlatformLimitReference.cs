@@ -59,6 +59,11 @@ public enum PerfCastPlatform
 /// For an Azure SQL Managed Instance tier, true when tempdb's files count toward the instance storage: Business Critical, where tempdb
 /// shares the local SSD storage with the data and log files. In General Purpose tempdb is on local SSD storage of its own.
 /// </param>
+/// <param name="LowerRegionInstanceStorageMb">
+/// For an Azure SQL Managed Instance tier whose instance storage cap depends on the region, the lower regional cap, in MB: Business
+/// Critical's 5.5 TB in the regions without 16 TB. The store does not record the region, so a size between this and
+/// <paramref name="MaxInstanceStorageMb"/> gets no verdict (#10891).
+/// </param>
 public sealed record PlatformLimitRow(
     PerfCastPlatform Platform,
     int? MajorVersion,
@@ -76,7 +81,8 @@ public sealed record PlatformLimitRow(
     bool ObjectiveSizeCap = false,
     int? MaxUserDatabases = null,
     double? MaxInstanceStorageMb = null,
-    bool TempdbInInstanceStorage = false);
+    bool TempdbInInstanceStorage = false,
+    double? LowerRegionInstanceStorageMb = null);
 
 /// <summary>One cap of the SQL Server engine itself, the same for every edition (#10526).</summary>
 /// <param name="Name">What is capped, for example "log file size".</param>
@@ -375,14 +381,17 @@ public static class PlatformLimitReference
         // Business Critical, 500 for Next-gen General Purpose (Service tier characteristics comparison, Max number of databases per
         // instance). A Managed Instance's per-database size is up to the instance's available storage, so no row has a database size cap.
         // tempdb uses local SSD storage in General Purpose and shares it with the data and log files in Business Critical (Data and log
-        // storage), so only the Business Critical row counts tempdb in the instance storage.
+        // storage), so only the Business Critical row counts tempdb in the instance storage. sys.server_resource_stats.sku reports General
+        // Purpose for a Next-gen General Purpose instance too (#10891): Next-gen is an option of the General Purpose tier set through the
+        // portal, PowerShell (-IsGeneralPurposeV2) or the CLI (--gpv2), and no collected value names it, so the Next-gen row is the upper
+        // cap a General Purpose instance is also judged against (SqlLimitsEngine), not a row its sku finds.
         rows.Add(ManagedInstance("General Purpose", 80, 16 * MbPerTb, 100,
             "Up to 80 vCores and 16 TB of instance storage, 100 user databases"));
         rows.Add(ManagedInstance("Next-gen General Purpose", 128, 32 * MbPerTb, 500,
             "Up to 128 vCores (premium-series) and 32 TB of instance storage, 500 user databases"));
         rows.Add(ManagedInstance("Business Critical", 128, 16 * MbPerTb, 100,
             "Up to 128 vCores (premium-series) and 16 TB of instance storage (5.5 TB in regions without 16 TB), 100 user databases")
-            with { TempdbInInstanceStorage = true });
+            with { TempdbInInstanceStorage = true, LowerRegionInstanceStorageMb = 5.5 * MbPerTb });
 
         return rows;
     }

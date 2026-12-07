@@ -178,12 +178,13 @@ BEGIN TRY
            fails the hardware read would fail it too, and on a Managed Instance the virtual machine type read does not fail. The view
            exists on a Managed Instance only, so the read is gated on EngineEdition 8 and runs in its own sp_executesql batch inside its
            own nested TRY/CATCH: a missing view or a refused read leaves both NULL and keeps the hardware and virtual machine values, the
-           edition stays SERVERPROPERTY('Edition') and the vCores stay unknown. */
+           edition stays SERVERPROPERTY('Edition') and the vCores stay unknown. The view is named through master (#10891): the connection
+           opens the database the server entry names, master unless one is set, and no Microsoft page says a user database resolves it. */
         IF CONVERT(integer, SERVERPROPERTY(N'EngineEdition')) = 8
         BEGIN
             BEGIN TRY
                 EXEC sys.sp_executesql
-                    N'SELECT TOP (1) /* PerformanceMonitorLite */ @sku = srs.sku, @vcores = srs.virtual_core_count FROM sys.server_resource_stats AS srs ORDER BY srs.start_time DESC;',
+                    N'SELECT TOP (1) /* PerformanceMonitorLite */ @sku = srs.sku, @vcores = srs.virtual_core_count FROM master.sys.server_resource_stats AS srs ORDER BY srs.start_time DESC;',
                     N'@sku nvarchar(128) OUTPUT, @vcores integer OUTPUT', @sku = @mi_sku OUTPUT, @vcores = @mi_vcores OUTPUT;
             END TRY
             BEGIN CATCH
