@@ -12,6 +12,7 @@ using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 using PerformanceMonitor.Analysis.PerfCast;
 using PerformanceMonitor.Common;
@@ -110,10 +111,10 @@ ORDER BY s.database_name, s.file_id, s.collection_time DESC";
     /// <see cref="StorageHeadroomProjection.RecentSampleDays"/> days with no samples, for the engine to name, less every
     /// file of a database the newest database states snapshot no longer lists and none of whose rows is newer than it
     /// (#10651). A file's name, type and volume are from its latest row. Files come back in database and file id order,
-    /// samples oldest first.</summary>
+    /// samples oldest first. <paramref name="logger"/> takes the warning when the snapshot read fails open.</summary>
     public static async Task<List<StorageFileSeries>> GetFileSeriesAsync(
         NpgsqlDataSource dataSource, int serverId, string? databaseName, DateTime asOfUtc, int commandTimeoutSeconds,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, ILogger? logger = null)
     {
         var asOf = DateTime.SpecifyKind(asOfUtc, DateTimeKind.Unspecified);
         var windowStart = asOf.AddDays(-StorageHeadroomProjection.LongLineDays);
@@ -197,7 +198,7 @@ ORDER BY s.database_name, s.file_id, s.collection_time DESC";
            than that snapshot, was dropped, so none of its files is projected or named. The limits read leaves it out by the same rule
            (CurrentDatabaseScope.DroppedBeforeSnapshot). With no snapshot (none stored, older than its horizon, or an Azure SQL
            Database, where database_states is not collected) every database stays, as in the limits read. */
-        var inventory = await CurrentDatabaseScope.ReadSnapshotAsync(dataSource, serverId, asOfUtc: asOf, cancellationToken: cancellationToken);
+        var inventory = await CurrentDatabaseScope.ReadSnapshotAsync(dataSource, serverId, asOfUtc: asOf, logger: logger, cancellationToken: cancellationToken);
         if (inventory is not null)
         {
             var newest = series

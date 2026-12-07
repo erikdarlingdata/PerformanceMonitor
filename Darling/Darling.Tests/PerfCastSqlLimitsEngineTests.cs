@@ -67,7 +67,7 @@ public sealed class PerfCastSqlLimitsEngineTests
         var cores = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.EditionCores);
         Assert.False(cores.Crossed);
         Assert.Equal(32, cores.Limit.Value);
-        Assert.Equal("At 1.6x queries, CPU needs 30 cores, within the 32 this edition can use.", cores.Sentence);
+        Assert.Equal("At 1.6x queries, CPU needs 30 logical CPUs, within the 32 this edition can use.", cores.Sentence);
     }
 
     [Fact]
@@ -1669,7 +1669,7 @@ public sealed class PerfCastSqlLimitsEngineTests
         var cores = Assert.Single(physical.Findings, f => f.Subject == "cores needed");
         Assert.False(cores.Crossed);
         Assert.Equal(24, cores.Used);
-        Assert.Equal("At 2.5x queries, CPU needs 24 logical CPUs, within the 24 this edition can use.", cores.Sentence);
+        Assert.Equal("At 2.5x queries, CPU needs 24 cores, within the 24 this edition can use.", cores.Sentence);
 
         // 12 cores and 24 logical CPUs: the need splits to 12.000000000000002 cores.
         var split = SqlLimitsEngine.Evaluate(Request(
