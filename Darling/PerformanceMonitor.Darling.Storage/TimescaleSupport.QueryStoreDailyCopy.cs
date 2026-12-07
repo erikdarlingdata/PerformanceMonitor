@@ -1450,6 +1450,12 @@ LIMIT 1";
                     shortDay = null;
                 }
             }
+            else if (longBatch && marker.LongDay is DateTime longOnly)
+            {
+                /* #10580: the long-batch step copies the long day and nothing else, so it reads no day list (the sort of every eligible
+                   day would be thrown away) and does not take the short day. */
+                days = [longOnly];
+            }
             else if (!firstCopy && shortDay is DateTime shortOne)
             {
                 /* The short day goes first, once, and its rewrite clears it: it then holds the legacy daily's rows. First, so a pass the
@@ -1475,11 +1481,7 @@ LIMIT 1";
             if (marker.LongDay is DateTime owedLong)
             {
                 var at = days.IndexOf(owedLong);
-                if (longBatch && !onHeldDay)
-                {
-                    days = [owedLong];
-                }
-                else if (at > 0)
+                if (at > 0)
                 {
                     days = days.GetRange(0, at);
                 }
@@ -1496,6 +1498,22 @@ LIMIT 1";
                     "The Query Store corrected daily copy (#10580) leaves {Day:yyyy-MM-dd} to the long-batch step: it holds one server's rows and outran the copy's budget. This pass counts no failure for it.",
                     days[0]);
                 break;
+            }
+
+            /* #10580: the first copy's low edge moves to the long day only when no day between the edge and it is left to copy. A legacy
+               backfill since the day was deferred can add one, and a low edge moved past it would leave that day out of the copy for
+               good. The step then copies the long day alone and leaves the edge where it is: the hourly pass copies the gap days, and
+               the long day is listed again below them. */
+            var lowMoves = firstCopy;
+            if (firstCopy && longBatch && isLongDay)
+            {
+                lowMoves = (await CopyDaysAsync(connection, materialization, days[0].AddDays(1), upper, onlyMissing: false, 1, cancellationToken)).Count == 0;
+                if (!lowMoves)
+                {
+                    logger?.LogInformation(
+                        "The Query Store corrected daily copy's long-batch step (#10580) copies {Day:yyyy-MM-dd} alone and leaves the low edge where it is: days between the edge and it are still to copy.",
+                        days[0]);
+                }
             }
 
             (int? From, int? To) range = (null, null);
@@ -1608,7 +1626,7 @@ LIMIT 1";
                             ? marker with { SliceDay = low, SliceNext = slice + 1, SliceMaterialization = identity }
                             : marker with
                             {
-                                SliceDay = null, SliceNext = 0, SliceMaterialization = null, Low = firstCopy ? low : marker.Low,
+                                SliceDay = null, SliceNext = 0, SliceMaterialization = null, Low = lowMoves ? low : marker.Low,
                                 BoundaryRewrite = owedDone ? null : marker.BoundaryRewrite,
                                 BoundaryDigest = owedDone ? null : marker.BoundaryDigest,
                                 BoundaryMaterialization = owedDone ? null : marker.BoundaryMaterialization,
@@ -1623,7 +1641,7 @@ LIMIT 1";
                     {
                         marker = marker with
                         {
-                            Low = firstCopy ? low : marker.Low,
+                            Low = lowMoves ? low : marker.Low,
                             BoundaryRewritten = rewritten,
                             HealedDay = healedDay,
                             BoundaryRewrite = owedDone ? null : marker.BoundaryRewrite,

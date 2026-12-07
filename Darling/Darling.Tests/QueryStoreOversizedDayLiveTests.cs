@@ -300,7 +300,8 @@ public sealed class QueryStoreOversizedDayLiveTests
             var log = new CapturingTestLogger();
             for (var run = 1; run <= TimescaleSupport.QueryStoreDailyCopyAlertAfter; run++)
             {
-                await FailingLongRunAsync(connection, log, Reached.AddDays(run), budgetCut, ct);
+                var outcome = await FailingLongRunAsync(connection, log, Reached.AddDays(run), budgetCut, ct);
+                Assert.Equal(budgetCut ? QueryStoreDailyCopyOutcome.Copying : QueryStoreDailyCopyOutcome.Refused, outcome);
                 var owed = (await MarkerAsync(connection, ct))!;
                 Assert.Equal(BigDay, owed.LongDay);
                 Assert.Equal(run, owed.LongDayFailures);
@@ -351,6 +352,93 @@ public sealed class QueryStoreOversizedDayLiveTests
             Assert.Null(copied.LongDayFailures);
             Assert.Equal(BigDay, copied.Low);
             Assert.Equal(0, StepLines(log, "Error"));
+        });
+
+    /// <summary>
+    /// A long day runs once per UTC day: a second call on the same UTC day answers NotDue and starts no batch, and the next UTC day
+    /// runs it again. A step that finds the copy's lock held (Busy) keeps its daily attempt, so the next call the same UTC day runs.
+    /// </summary>
+    [Fact]
+    public Task TheLongStep_RunsADayOncePerUtcDay_RetriesTheNext_AndABusyStepKeepsItsAttempt()
+        => RunLiveAsync("long step once per UTC day", async (connection, connectionString, ct) =>
+        {
+            await StartCopyAsync(connection, ct);
+            var done = 0;
+            Assert.Equal(0, await PassAsync(connection, new CapturingTestLogger(), () => done, () => done++, ct));
+
+            await using var holder = new NpgsqlConnection(connectionString);
+            await holder.OpenAsync(ct);
+            await using (var take = new NpgsqlCommand($"SELECT pg_advisory_lock({TimescaleSupport.QueryStoreDailyCopyLockKey})", holder))
+            {
+                await take.ExecuteNonQueryAsync(ct);
+            }
+
+            var batches = 0;
+            Action<int> failing = _ =>
+            {
+                batches++;
+                throw new InvalidOperationException("simulated batch failure");
+            };
+            var day = Reached.AddDays(1);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Busy, await TimescaleSupport.RunQueryStoreDailyCopyLongBatchAsync(
+                connection, null, day, TimescaleSupport.QueryStoreDailyCopyLongBatchBudget, ct, beforeCommit: failing));
+            Assert.Equal(0, batches);
+            Assert.Null((await MarkerAsync(connection, ct))!.LongDayFailures);
+
+            await using (var release = new NpgsqlCommand($"SELECT pg_advisory_unlock({TimescaleSupport.QueryStoreDailyCopyLockKey})", holder))
+            {
+                await release.ExecuteNonQueryAsync(ct);
+            }
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Refused, await TimescaleSupport.RunQueryStoreDailyCopyLongBatchAsync(
+                connection, null, day, TimescaleSupport.QueryStoreDailyCopyLongBatchBudget, ct, beforeCommit: failing));
+            Assert.Equal(1, batches);
+            Assert.Equal(1, (await MarkerAsync(connection, ct))!.LongDayFailures);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.NotDue, await TimescaleSupport.RunQueryStoreDailyCopyLongBatchAsync(
+                connection, null, day.AddHours(5), TimescaleSupport.QueryStoreDailyCopyLongBatchBudget, ct, beforeCommit: failing));
+            Assert.Equal(1, batches);
+            Assert.Equal(1, (await MarkerAsync(connection, ct))!.LongDayFailures);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Refused, await TimescaleSupport.RunQueryStoreDailyCopyLongBatchAsync(
+                connection, null, day.AddDays(1), TimescaleSupport.QueryStoreDailyCopyLongBatchBudget, ct, beforeCommit: failing));
+            Assert.Equal(2, batches);
+            Assert.Equal(2, (await MarkerAsync(connection, ct))!.LongDayFailures);
+        });
+
+    /// <summary>
+    /// During the first copy a legacy day can sit between the low edge and the long day (a backfill after the day was deferred, here
+    /// the days above a long day set well below the edge). The long step copies its day but must not move the low edge past the days
+    /// it left uncopied: the passes after it make the corrected daily equal the legacy daily over the whole range.
+    /// </summary>
+    [Fact]
+    public Task TheLongStep_DuringTheFirstCopy_DoesNotMoveTheLowEdgePastUncopiedDays()
+        => RunLiveAsync("long step leaves the low edge", async (connection, ct) =>
+        {
+            await StartCopyAsync(connection, ct);
+            var started = (await MarkerAsync(connection, ct))!;
+            var deferred = started.Low.AddDays(-8);
+            await WriteMarkerAsync(connection, started with { LongDay = deferred }, ct);
+
+            await TimescaleSupport.RunQueryStoreDailyCopyLongBatchAsync(
+                connection, null, Reached, TimescaleSupport.QueryStoreDailyCopyLongBatchBudget, ct);
+            var after = (await MarkerAsync(connection, ct))!;
+            Assert.Null(after.LongDay);
+            Assert.Equal(started.Low, after.Low);
+
+            var passes = 0;
+            QueryStoreDailyCopyOutcome outcome;
+            do
+            {
+                Assert.True(++passes <= 10, "the copy did not become whole in 10 passes");
+                using var copyBudget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                outcome = await TimescaleSupport.RunQueryStoreDailyCopyStepAsync(connection, null, Reached, copyBudget, TimeSpan.FromHours(1), ct);
+            }
+            while (outcome != QueryStoreDailyCopyOutcome.Done);
+
+            Assert.Equal(
+                await DailyHashAsync(connection, LegacyDaily, D0.AddDays(-70), D0.AddDays(13), ct),
+                await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(-70), D0.AddDays(13), ct));
         });
 
     /// <summary>
