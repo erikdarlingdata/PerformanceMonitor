@@ -21,7 +21,9 @@ using Xunit;
 
 namespace Darling.Tests;
 
-/* #1776 own-store: each test mints its own scratch database through ScratchPostgres. */
+/* #1776 own-store: deliberately NOT [Collection("live-postgres")]. Each test mints its own scratch database through
+   ScratchPostgres. The class sits in the timing collection because the late call asserts its pass and reply finished
+   inside the pass budget, a wall-clock judgment that a parallel class could push past the bound. */
 
 /// <summary>
 /// #10446, against a real store: an on-demand <c>analyze_server</c> call counts its pass instants from the tool's entry,
@@ -29,7 +31,7 @@ namespace Darling.Tests;
 /// ahead of the pass with the tool's test step. The second holds the reply's read with a table lock another session takes
 /// and fires the instant by hand once the store shows the read waiting, so it is the instant that ended the read.
 /// </summary>
-[Collection("live-postgres")]
+[Collection("timing")]
 public sealed class AnalyzeServerPassClockLiveTests
 {
     private const string ServerName = "pass-clock-10446";
