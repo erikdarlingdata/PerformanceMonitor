@@ -122,8 +122,9 @@ public static class SqlLimitsJudge
         }
 
         // The engine gives a finding for every file, so the MCP section's findings_total counts each file evaluated and its findings_note
-        // is the one count of the files it leaves out, and the Viewer's table lists every file.
-        request = request with { ListEveryFile = true };
+        // is the one count of the files it leaves out, and the Viewer's table lists every file. Below 1x on a weak 95th percentile fit the
+        // CPU slice's peak is today's, so the cores needed are labeled at today's queries (#10796).
+        request = request with { ListEveryFile = true, CoresNeededAtTodaysQueries = passed && !check!.P95FitHolds && applied < 1d };
 
         // database_name narrows the file, database size and identity column findings. Worker threads, cores, sockets, memory and the
         // databases per instance are the server's and stay, and the database count stays the whole instance's. The name is matched
@@ -202,7 +203,7 @@ public static class SqlLimitsJudge
 /// objective or an elastic pool), worker thread samples from <c>cpu_scheduler_stats</c>, the newest buffer pool size from
 /// <c>memory_stats</c>, each file of each database's latest <c>database_size_stats</c> collection (less a database the newest
 /// <c>database_states</c> snapshot does not list whose collection is not newer than it, #10651), the database count from those files
-/// and that snapshot, and the identity
+/// and that snapshot, on Azure SQL Database the objective's database's create date from <c>database_protection</c>, and the identity
 /// columns of the newest scans as <see cref="DarlingIdentityCapacityReader"/> reads them for <c>get_identity_capacity</c>.
 /// Every window ends at the <c>asOf</c> the caller passes.
 /// </summary>
@@ -305,6 +306,28 @@ AND   d.collection_time <= $3
 AND   d.file_name IS NOT NULL
 AND   d.total_size_mb IS NOT NULL
 ORDER BY d.database_name, d.file_name";
+
+    /// <summary>
+    /// $1 server_id, $2 database_name, $3 window start (exclusive), $4 as_of (inclusive). The create date (UTC) of the database now
+    /// under that name, from its newest <c>database_protection</c> row in the window (#10651). A row with no create date is skipped.
+    /// </summary>
+    public const string CreateDateSql = @"
+SELECT create_date
+FROM database_protection
+WHERE server_id = $1
+AND   database_name = $2
+AND   collection_time > $3
+AND   collection_time <= $4
+AND   create_date IS NOT NULL
+ORDER BY collection_time DESC
+LIMIT 1";
+
+    /// <summary>
+    /// #10651: true when the database now under a name was created after that name's newest file rows were collected, so the rows may
+    /// be a dropped database's. A create date at the rows' own time is not after them. An unknown create date is never "after".
+    /// </summary>
+    public static bool FilesPredate(DateTime? createdAt, DateTime filesCollectedAt) =>
+        createdAt is { } created && created > filesCollectedAt;
 
     /// <summary>
     /// Where an engine edition runs, from Microsoft's <c>SERVERPROPERTY('EngineEdition')</c> values (<see cref="EngineEditionSourceUrl"/>,
@@ -529,11 +552,10 @@ ORDER BY d.database_name, d.file_name";
         // #10651: a database the snapshot does not list is dropped unless its latest file collection is newer than the snapshot (it may
         // have been created since), the rule the identity read gives a scan marker. A collection at the snapshot's own time is not newer,
         // so it is left out, as the identity read leaves out a marker stamped at the snapshot's time. A dropped database is not counted
-        // and gets no file or database size finding. Without a snapshot every database with file rows stays.
+        // and gets no file or database size finding. Without a snapshot every database with file rows stays. The storage read applies the
+        // same rule (CurrentDatabaseScope.DroppedBeforeSnapshot). Each database's rows share its latest collection's time.
         var surviving = read
-            .Where(r => inventory is null
-                || !CurrentDatabaseScope.IsDropped(inventory.Databases, r.File.DatabaseName)
-                || r.CollectedAt > inventory.TakenAt)
+            .Where(r => !CurrentDatabaseScope.DroppedBeforeSnapshot(inventory, r.File.DatabaseName, r.CollectedAt))
             .ToList();
 
         // The recent-sample rule, anchored on the newest collection of the databases that remain: a database whose latest collection is
@@ -555,6 +577,25 @@ ORDER BY d.database_name, d.file_name";
             && objectiveAt < DateTime.SpecifyKind(sizedAt, DateTimeKind.Utc))
         {
             info = info with { ObjectiveOlderThanFiles = true };
+        }
+
+        // #10651: the objective row names its database only by name (no database_id or create date), so a database dropped and created
+        // again under the same name pairs the new objective with the old files until the next size collection. The newest
+        // database_protection row of that database carries sys.databases.create_date: files collected before it predate the database
+        // now under that name, so the engine claims no size crossing from them.
+        if (platform == PerfCastPlatform.AzureSqlDatabase && info.DatabaseName is { } createdDb && objectiveDbAt is { } filesOfDbAt)
+        {
+            await using var command = postgres.CreateCommand(CreateDateSql);
+            command.CommandTimeout = commandTimeoutSeconds;
+            command.Parameters.AddWithValue(serverId);
+            command.Parameters.AddWithValue(createdDb);
+            command.Parameters.AddWithValue(end.AddDays(-FileSizeDaysBack));
+            command.Parameters.AddWithValue(end);
+            var created = await command.ExecuteScalarAsync(cancellationToken);
+            if (FilesPredate(created is DateTime createdAt ? createdAt : null, filesOfDbAt))
+            {
+                info = info with { FilesPredateDatabase = true };
+            }
         }
 
         var names = new HashSet<string>(files.Select(r => r.File.DatabaseName), StringComparer.Ordinal);
