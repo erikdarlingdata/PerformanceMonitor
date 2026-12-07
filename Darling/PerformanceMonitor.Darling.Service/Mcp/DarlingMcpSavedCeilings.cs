@@ -36,14 +36,16 @@ internal static class DarlingMcpSavedCeilings
     /// consumers note.</summary>
     internal const string StateConsumersNotSaved = "consumers_not_saved";
 
-    /// <summary>#10855: a crossing on a projection keyed on the server's local clock (its saved <c>local_hours</c> assumption). The consumers
-    /// were saved on UTC hours of the week and the save keeps no offsets, so across a daylight saving change in the lookback or the lookahead
-    /// the crossing's UTC slot can hold another local hour's consumers, and a consumer could be shown clearing a crossing it does not run in.</summary>
+    /// <summary>#10855: a crossing with consumers matched to it (the engine's ceilings) on a projection keyed on the server's local clock (its
+    /// saved <c>local_hours</c> assumption). The consumers were saved on UTC hours of the week and the save keeps no offsets, so across a
+    /// daylight saving change in the lookback or the lookahead the crossing's UTC slot can hold another local hour's consumers, and a consumer
+    /// could be shown clearing a crossing it does not run in.</summary>
     internal const string StateConsumersOnUtcHours = "consumers_on_utc_hours";
 
-    /// <summary>#10855: a what-if save (the queries multiplier applied is not 1) whose saved headroom row reaches the limit at today's queries.
-    /// The live section judges that projection's ceilings on its hours at 1x, and the saved hours are at the applied multiplier, which cannot
-    /// be scaled back to 1x.</summary>
+    /// <summary>#10855: a what-if save (the queries multiplier applied is not 1) whose saved hours are not the ones the live section judges: its
+    /// headroom row reaches the limit at today's queries, or its saved multiplier check's 95th percentile fit does not hold and the multiplier is
+    /// over 1x, where live judges the hours at 1x and the saved ones cannot be scaled back, or its hours cross under a reach given with no date,
+    /// where live's do not.</summary>
     internal const string StateHoursAtWhatIf = "hours_at_what_if";
 
     /// <summary>#10855: a crossing with query or procedure rows saved, but the save's sqlserver_cpu read failed, so no hour has the SQL Server
@@ -66,8 +68,9 @@ FROM servers AS s
 WHERE s.server_id = $1";
 
     /// <summary>The node, and the note that says how it differs from the live section. On a state the engine did not answer the note is
-    /// null, except on <see cref="StateConsumersNotSaved"/> and <see cref="StateSplitNotSaved"/> after a failed read, where it names the
-    /// kinds whose read failed at save.</summary>
+    /// null, except after a failed read on every state the saved section answers after the engine runs (<see cref="StateConsumersNotSaved"/>,
+    /// <see cref="StateSplitNotSaved"/>, <see cref="StateConsumersOnUtcHours"/> and <see cref="StateHoursAtWhatIf"/> on a crossing under a reach
+    /// with no date), where it names the kinds whose read failed at save.</summary>
     internal sealed record SavedCeilings(object Node, string? Note);
 
     /// <summary>The ceilings of <paramref name="detail"/>. The engine read runs under one <paramref name="commandTimeoutSeconds"/> deadline, and a
@@ -132,26 +135,42 @@ WHERE s.server_id = $1";
                 "The projection was saved with no CPU headroom row (today's use was not measured), so it has no limit and no ceilings are given."), null);
         }
 
-        /* Live judges the ceilings of a projection already at the limit today on its hours at 1x (CpuHeadroomEngine's headroomMultiplier), and
-           the saved hours are at the applied multiplier, so a what-if there is declined before the engine runs: under 1x its hours can all sit
-           under the limit and answer nothing_to_recommend while the headroom row says the limit is reached today. */
+        /* Live judges the ceilings on its hours at 1x when the limit is reached today or the 95th percentile fit does not hold
+           (CpuHeadroomEngine's headroomMultiplier), and the saved hours are at the applied multiplier. They are the 1x hours only where the
+           engine moves no hour: at 1x, and under 1x on a weak 95th percentile fit (#10796). Elsewhere such a what-if is declined before the
+           engine runs: under 1x its hours can all sit under the limit while the headroom row says the limit is reached today, and over 1x on
+           a weak fit its hours carry the larger slope's upper estimate and can cross where the 1x hours do not. A save that kept no
+           multiplier check is judged on its headroom row alone. */
         double applied = detail.Header.Inputs.QueriesMultiplier;
-        if (applied != 1.0 && ReachedAtToday(detail))
+        var appliedText = AppliedText(applied);
+        bool reachedToday = ReachedAtToday(detail);
+        var (passed, p95FitHolds) = MultiplierCheckOf(detail.Header.Inputs.Detail);
+        bool weakFit = passed == true && p95FitHolds == false;
+        bool hoursAtOneX = applied == 1.0 || passed == false || (weakFit && applied < 1.0);
+        if (!hoursAtOneX && (reachedToday || weakFit))
         {
-            /* In full when 2 places show 1.0 (0.999x), so the applied multiplier never reads as today's queries. */
-            var appliedText = applied.ToString("0.0#", CultureInfo.InvariantCulture);
-            if (appliedText == "1.0")
-            {
-                appliedText = applied.ToString("R", CultureInfo.InvariantCulture);
-            }
-
+            string reason = reachedToday && weakFit
+                ? "The saved headroom row reaches the limit at today's queries and the saved multiplier check's hourly 95th percentile fit does not hold"
+                : reachedToday
+                    ? "The saved headroom row reaches the limit at today's queries"
+                    : "The saved multiplier check's hourly 95th percentile fit does not hold, so its hours over 1x are an upper estimate on the larger slope";
             return new(DarlingMcpHeadroomCeilings.Status(StateHoursAtWhatIf,
-                $"The saved headroom row reaches the limit at today's queries, where get_headroom_projection judges the ceilings on the hours at 1x, but this what-if saved its hours at the applied {appliedText}x queries, so no ceilings are given from them. A save at 1x keeps them."), null);
+                $"{reason}. get_headroom_projection judges the ceilings on the hours at 1x there, but this what-if saved its hours at the applied {appliedText}x queries, so no ceilings are given from them. A save at 1x keeps them."), null);
         }
 
         var result = CeilingsEngine.Compute(request);
         var failed = FailedKinds(detail.Header.Inputs.Detail);
         bool crosses = result.State is not (CeilingsEngine.StateNothingToRecommend or CeilingsEngine.StateProjectionUnavailable);
+
+        /* Under a reach given with no date the applied multiplier does not reach the limit, and live judges hours that do not cross (at the
+           hundredth under the rounded-up reach when the unrounded one is passed). Saved hours at the applied multiplier that cross are
+           declined, never answered with ceilings live would not give. */
+        if (applied != 1.0 && crosses && UnderReachWithNoDate(detail, applied) is double reach)
+        {
+            return new(DarlingMcpHeadroomCeilings.Status(StateHoursAtWhatIf, string.Create(CultureInfo.InvariantCulture,
+                $"The saved headroom row reaches the limit at {reach:0.0#}x queries with no date, so get_headroom_projection judges the ceilings on hours that do not cross, but this what-if's hours saved at the applied {appliedText}x queries cross, so no ceilings are given from them. A save at 1x keeps them.")), FailedNote(failed));
+        }
+
         if (crosses && ConsumersNotSaved(detail, failed))
         {
             /* #10855: a read that failed at save is named, so it never reads as a save that looked and found none. */
@@ -172,11 +191,13 @@ WHERE s.server_id = $1";
         }
 
         /* The save keeps no UTC offsets, so whether the lookback or the lookahead spans an offset change is not known from the saved rows: a
-           crossing on a local-clock projection is declined. Its hours and limit alone decide nothing_to_recommend, so that answer stands. */
-        if (crosses && HasAssumption(detail.Header.Inputs.Detail, LocalHoursKey))
+           local-clock projection whose consumers were matched to the crossing (state ceilings) is declined. Its hours and limit alone decide
+           nothing_to_recommend, and consumers_not_collected and consumers_measured_zero list no consumer, so those answers stand. */
+        if (string.Equals(result.State, CeilingsEngine.StateCeilings, StringComparison.Ordinal) && HasAssumption(detail.Header.Inputs.Detail, LocalHoursKey))
         {
             return new(DarlingMcpHeadroomCeilings.Status(StateConsumersOnUtcHours,
-                "The projection's hours are the server's local clock, but its consumers were saved on UTC hours of the week, so across a daylight saving change in the lookback or the lookahead the crossing's UTC hour can hold the consumers of the local hour beside it, an hour off the crossing. No ceilings are given from them. get_headroom_projection gives today's on the local clock."), null);
+                "The projection's hours are the server's local clock, but its consumers were saved on UTC hours of the week, so across a daylight saving change in the lookback or the lookahead the crossing's UTC hour can hold the consumers of the local hour beside it, an hour off the crossing. No ceilings are given from them. get_headroom_projection gives today's on the local clock."),
+                FailedNote(failed));
         }
 
         /* A saved projection reads and keeps no findings, so its consumers' links are null (not read), never empty (none found). */
@@ -250,6 +271,43 @@ WHERE s.server_id = $1";
     private static bool ReachedAtToday(PerfCastSavedProjectionDetail detail) =>
         detail.Headroom.Any(h => string.Equals(h.LimitName, DarlingMcpPerfCastSaveTools.CpuLimitName, StringComparison.Ordinal)
                                  && h.ReachedAtMultiplier is double at && at <= 1.0);
+
+    /// <summary>The saved <c>cpu</c> headroom row's reach when it is over <paramref name="applied"/> and has no reached_on, else null.</summary>
+    private static double? UnderReachWithNoDate(PerfCastSavedProjectionDetail detail, double applied) =>
+        detail.Headroom.FirstOrDefault(h => string.Equals(h.LimitName, DarlingMcpPerfCastSaveTools.CpuLimitName, StringComparison.Ordinal)
+                                            && h.ReachedAtMultiplier is double at && at > applied && h.ReachedOn is null)?.ReachedAtMultiplier;
+
+    /// <summary>The applied multiplier as the sentences show it, at 2 places, or in full when 2 places would change it (0.999x, never read
+    /// as today's queries, and 1.339x, never read as 1.34x).</summary>
+    private static string AppliedText(double applied)
+    {
+        var text = applied.ToString("0.0#", CultureInfo.InvariantCulture);
+        return double.Parse(text, CultureInfo.InvariantCulture) != applied ? applied.ToString("R", CultureInfo.InvariantCulture) : text;
+    }
+
+    /// <summary>The saved detail's <c>multiplier_check.passed</c> and <c>multiplier_check.p95_fit_holds</c>, each null when the detail is not
+    /// readable or does not keep it.</summary>
+    internal static (bool? Passed, bool? P95FitHolds) MultiplierCheckOf(string detailJson)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(detailJson);
+            if (document.RootElement.ValueKind != JsonValueKind.Object
+                || !document.RootElement.TryGetProperty("multiplier_check", out var check)
+                || check.ValueKind != JsonValueKind.Object)
+            {
+                return (null, null);
+            }
+
+            static bool? Flag(JsonElement o, string name) =>
+                o.TryGetProperty(name, out var v) && v.ValueKind is JsonValueKind.True or JsonValueKind.False ? v.GetBoolean() : null;
+            return (Flag(check, "passed"), Flag(check, "p95_fit_holds"));
+        }
+        catch (JsonException)
+        {
+            return (null, null);
+        }
+    }
 
     /// <summary>True when the saved detail's assumptions name <paramref name="key"/>, false when they do not or the detail is not readable.</summary>
     internal static bool HasAssumption(string detailJson, string key)

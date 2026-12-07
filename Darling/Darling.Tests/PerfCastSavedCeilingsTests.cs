@@ -38,14 +38,14 @@ public sealed class PerfCastSavedCeilingsTests
 
     internal static PerfCastSavedProjectionDetail DetailOf(
         IEnumerable<PerfCastProjectionConsumer> consumers, double crossingPoint = 85, string detail = "{}", bool withCpuRow = true,
-        double queriesMultiplier = 1.0, double? reachedAtMultiplier = null)
+        double queriesMultiplier = 1.0, double? reachedAtMultiplier = null, bool withReachedOn = true)
     {
         var hours = Enumerable.Range(0, 14 * 24)
             .Select(i => Saved.AddHours(i))
             .Select(h => new PerfCastProjectionHour("cpu_p95", h, h == Crossing ? crossingPoint : 50, 0, 0, 0, 0))
             .ToList();
         var header = new PerfCastSavedProjection(1, 7, Saved, "test", new PerfCastProjectionInputs("hour_of_week_median", 28, 14, null, queriesMultiplier, 8, null, Detail: detail));
-        IReadOnlyList<PerfCastProjectionHeadroom> headroom = withCpuRow ? [new PerfCastProjectionHeadroom("cpu", "percent", 60, 80, reachedAtMultiplier, null, Crossing)] : [];
+        IReadOnlyList<PerfCastProjectionHeadroom> headroom = withCpuRow ? [new PerfCastProjectionHeadroom("cpu", "percent", 60, 80, reachedAtMultiplier, null, withReachedOn ? Crossing : null)] : [];
         return new PerfCastSavedProjectionDetail(header, hours, consumers.ToList(), headroom);
     }
 
@@ -245,6 +245,93 @@ public sealed class PerfCastSavedCeilingsTests
 
         var growth = Parse(DarlingMcpSavedCeilings.Of("s", DetailOf(rows, queriesMultiplier: 1.3, reachedAtMultiplier: 1.21), "sqlserver", 16).Node);
         Assert.Equal(CeilingsEngine.StateCeilings, growth.GetProperty("state").GetString());
+    }
+
+    /// <summary>The detail a save keeps of its multiplier check: passed, with the 95th percentile fit holding or not.</summary>
+    private static string CheckDetail(bool p95FitHolds) => JsonSerializer.Serialize(new { multiplier_check = new { passed = true, p95_fit_holds = p95FitHolds } });
+
+    /// <summary>#10855: over 1x on a weak 95th percentile fit the saved hours carry the larger slope's upper estimate and cross, while live
+    /// judges the ceilings on the 1x hours (no crossing), so the section does not answer ceilings from the scaled hours. With the fit holding
+    /// the same what-if keeps its ceilings.</summary>
+    [Fact]
+    public void A_what_if_over_1x_on_a_weak_p95_fit_is_not_answered_from_its_scaled_hours()
+    {
+        var rows = CpuRows(Slot).Append(new PerfCastProjectionConsumer(Slot, "query", 1, "0xA", 900, 0.6)).ToList();
+
+        var weak = Parse(DarlingMcpSavedCeilings.Of("s", DetailOf(rows, detail: CheckDetail(false), queriesMultiplier: 1.5), "sqlserver", 16).Node);
+        Assert.Equal(DarlingMcpSavedCeilings.StateHoursAtWhatIf, weak.GetProperty("state").GetString());
+        Assert.Equal(0, weak.GetProperty("consumers").GetArrayLength());
+        Assert.Contains("95th percentile fit does not hold", weak.GetProperty("sentence").GetString(), StringComparison.Ordinal);
+        Assert.Contains("applied 1.5x queries", weak.GetProperty("sentence").GetString(), StringComparison.Ordinal);
+
+        var holds = Parse(DarlingMcpSavedCeilings.Of("s", DetailOf(rows, detail: CheckDetail(true), queriesMultiplier: 1.5, reachedAtMultiplier: 1.21), "sqlserver", 16).Node);
+        Assert.Equal(CeilingsEngine.StateCeilings, holds.GetProperty("state").GetString());
+
+        /* A multiplier that 2 places would change is given in full. */
+        var full = Parse(DarlingMcpSavedCeilings.Of("s", DetailOf(rows, detail: CheckDetail(false), queriesMultiplier: 1.339), "sqlserver", 16).Node);
+        Assert.Contains("applied 1.339x queries", full.GetProperty("sentence").GetString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>#10855: on the local clock a crossing the engine matched no consumer to (no sqlserver_cpu row, none failed) keeps the
+    /// engine's consumers_not_collected, which lists no consumer, rather than saying its consumers sit an hour off the crossing.</summary>
+    [Fact]
+    public void A_local_clock_crossing_with_no_consumer_matched_keeps_the_engines_answer()
+    {
+        var rows = new[] { new PerfCastProjectionConsumer(Slot, "query", 1, "0xA", 900, 0.6) };
+
+        var node = Parse(DarlingMcpSavedCeilings.Of("s", DetailOf(rows, detail: LocalClockDetail()), "sqlserver", 16).Node);
+
+        Assert.Equal(CeilingsEngine.StateConsumersNotCollected, node.GetProperty("state").GetString());
+    }
+
+    /// <summary>#10855: a local-clock crossing declined as consumers_on_utc_hours still names a read that failed at save in ceilings_note
+    /// (query failed, procedure rows saved).</summary>
+    [Fact]
+    public void A_local_clock_decline_names_a_failed_query_read()
+    {
+        var detail = JsonSerializer.Serialize(new
+        {
+            assumptions = new[] { new { key = "local_hours", sentence = "Hours are the server's local clock." } },
+            consumers_note = DarlingMcpPerfCastSaveTools.ConsumersNote(["query"]),
+        });
+        var rows = CpuRows(Slot).Append(new PerfCastProjectionConsumer(Slot, "procedure", 1, "db.dbo.p", 900, 0.9)).ToList();
+
+        var saved = DarlingMcpSavedCeilings.Of("s", DetailOf(rows, detail: detail), "sqlserver", 16);
+
+        Assert.Equal(DarlingMcpSavedCeilings.StateConsumersOnUtcHours, Parse(saved.Node).GetProperty("state").GetString());
+        Assert.NotNull(saved.Note);
+        Assert.Contains("read failed at save: query", saved.Note, StringComparison.Ordinal);
+    }
+
+    /// <summary>#10855: under 1x on a weak 95th percentile fit the engine moves no hour, so the saved hours are the 1x hours live judges and
+    /// keep their answer, reached today or not.</summary>
+    [Fact]
+    public void A_what_if_under_1x_on_a_weak_p95_fit_keeps_the_answer_of_its_1x_hours()
+    {
+        var rows = CpuRows(Slot).Append(new PerfCastProjectionConsumer(Slot, "query", 1, "0xA", 900, 0.6)).ToList();
+
+        var reached = Parse(DarlingMcpSavedCeilings.Of("s", DetailOf(rows, detail: CheckDetail(false), queriesMultiplier: 0.8, reachedAtMultiplier: 1.0), "sqlserver", 16).Node);
+        Assert.Equal(CeilingsEngine.StateCeilings, reached.GetProperty("state").GetString());
+        Assert.Equal("0xA", Assert.Single(reached.GetProperty("consumers").EnumerateArray()).GetProperty("key").GetString());
+
+        var under = Parse(DarlingMcpSavedCeilings.Of("s", DetailOf(rows, crossingPoint: 60, detail: CheckDetail(false), queriesMultiplier: 0.8), "sqlserver", 16).Node);
+        Assert.Equal(CeilingsEngine.StateNothingToRecommend, under.GetProperty("state").GetString());
+    }
+
+    /// <summary>#10855: a what-if under a reach given with no date (1.205x under a 1.21x reach) does not reach the limit, and live judges hours
+    /// that do not cross, so saved hours that cross are not answered with ceilings. Past the reach, with its date, the ceilings stay.</summary>
+    [Fact]
+    public void A_what_if_crossing_under_a_reach_with_no_date_is_not_answered_from_its_hours()
+    {
+        var rows = CpuRows(Slot).Append(new PerfCastProjectionConsumer(Slot, "query", 1, "0xA", 900, 0.6)).ToList();
+
+        var window = Parse(DarlingMcpSavedCeilings.Of("s", DetailOf(rows, detail: CheckDetail(true), queriesMultiplier: 1.205, reachedAtMultiplier: 1.21, withReachedOn: false), "sqlserver", 16).Node);
+        Assert.Equal(DarlingMcpSavedCeilings.StateHoursAtWhatIf, window.GetProperty("state").GetString());
+        Assert.Contains("1.21x queries with no date", window.GetProperty("sentence").GetString(), StringComparison.Ordinal);
+        Assert.Contains("applied 1.205x queries", window.GetProperty("sentence").GetString(), StringComparison.Ordinal);
+
+        var past = Parse(DarlingMcpSavedCeilings.Of("s", DetailOf(rows, detail: CheckDetail(true), queriesMultiplier: 1.21, reachedAtMultiplier: 1.21), "sqlserver", 16).Node);
+        Assert.Equal(CeilingsEngine.StateCeilings, past.GetProperty("state").GetString());
     }
 
     /// <summary>#10855: query and procedure reads that failed at save are named, never answered as a save that looked and found none.</summary>
