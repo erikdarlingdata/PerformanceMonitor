@@ -113,6 +113,37 @@ with tempfile.TemporaryDirectory() as root:
     if not (rc == 0 and "use\tGoodTests\tgood-one" in out):
         failures.append(f"FAIL readable sources: exit {rc}, stdout {out[-200:]!r}, stderr {err[-200:]!r}")
 
+    # #10820: a class the project links in from outside its folder is one of its classes. The project file writes backslashes. A
+    # trailing comment with a `;` after the attribute (as WpfExitSwitchTests has) must not hide the attribute from its class.
+    link_dir = os.path.join(root, "linkcase", "Fixture.Tests")
+    write(os.path.join(link_dir, "Good.cs"), GOOD)
+    write(os.path.join(root, "linkcase", "Shared", "Timing.cs"), '[Collection("timing")] // a clock; it runs alone, after the parallel classes.\npublic sealed class LinkedTimingTests {}\n')
+    write(os.path.join(root, "linkcase", "Shared", "Plain.cs"), '[Collection("plain-one")]\npublic sealed class LinkedPlainTests {}\n')
+    write(os.path.join(root, "linkcase", "Shared", "NotLinked.cs"), '[Collection("not-linked")]\npublic sealed class NotLinkedTests {}\n')
+    write(os.path.join(link_dir, "Fixture.Tests.csproj"),
+          '<Project Sdk="Microsoft.NET.Sdk">\n  <ItemGroup>\n'
+          '    <Compile Include="..\\Shared\\Timing.cs" Link="Timing.cs" />\n'
+          '    <Compile Include="..\\Shared\\Plain.cs" Link="Plain.cs" />\n'
+          '    <Compile Include="Good.cs" />\n  </ItemGroup>\n</Project>\n')
+    rc, out, err = collections(link_dir)
+    if not (rc == 0 and "use\tLinkedTimingTests\ttiming" in out and "use\tLinkedPlainTests\tplain-one" in out and "use\tGoodTests\tgood-one" in out):
+        failures.append(f"FAIL a class linked in from outside the project folder: exit {rc}, stdout {out[-300:]!r}, stderr {err[-200:]!r}")
+    if "NotLinkedTests" in out:
+        failures.append("FAIL a source the project does not link is read as one of its classes")
+    # A serial collection declared in a linked file is declared for the project too.
+    write(os.path.join(root, "linkcase", "Shared", "Gate.cs"), '[CollectionDefinition("linked-gate", DisableParallelization = true)]\npublic sealed class LinkedGate {}\n')
+    write(os.path.join(link_dir, "Fixture.Tests.csproj"),
+          '<Project Sdk="Microsoft.NET.Sdk">\n  <ItemGroup>\n    <Compile Include="..\\Shared\\Gate.cs" Link="Gate.cs" />\n  </ItemGroup>\n</Project>\n')
+    rc, out, err = collections(link_dir)
+    if not (rc == 0 and "serial\tlinked-gate" in out):
+        failures.append(f"FAIL a serial collection declared in a linked file: exit {rc}, stdout {out[-300:]!r}, stderr {err[-200:]!r}")
+    # A linked file that is not there fails the scan and names the file: a project that does not build has no collections to record.
+    write(os.path.join(link_dir, "Fixture.Tests.csproj"),
+          '<Project Sdk="Microsoft.NET.Sdk">\n  <ItemGroup>\n    <Compile Include="..\\Shared\\Gone.cs" Link="Gone.cs" />\n  </ItemGroup>\n</Project>\n')
+    rc, out, err = collections(link_dir)
+    if not (rc != 0 and "Gone.cs" in err):
+        failures.append(f"FAIL a linked file that does not exist: exit {rc}, stderr {err[-300:]!r}")
+
     # Build output is left out: a .cs file under obj that declares a collection is not in the output, and a .cs path under bin
     # that open() cannot read (a folder) does not fail the scan.
     build_dir = os.path.join(root, "build")

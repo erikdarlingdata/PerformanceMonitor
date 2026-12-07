@@ -485,7 +485,7 @@ ORDER BY c.metric, c.period_start
                     }
 
                     var cpu = await ReadCpuAsync(postgres, server.Key, hours.Values.SelectMany(h => h).Where(h => PerfCastSavedMetricKeys.IsCpu(h.Metric)), now, token);
-                    var storage = await ReadStorageAsync(postgres, server.Key, hours.Values.SelectMany(h => h).Any(h => !PerfCastSavedMetricKeys.IsCpu(h.Metric)), now, token);
+                    var storage = await ReadStorageAsync(postgres, server.Key, hours.Values.SelectMany(h => h).Any(h => !PerfCastSavedMetricKeys.IsCpu(h.Metric)), now, logger, token);
 
                     foreach (var p in projections)
                     {
@@ -590,14 +590,14 @@ ORDER BY c.metric, c.period_start
 
     /// <summary>The server's daily used size per (database, file id, UTC day) by the storage reader's rule, and its latest size collection.</summary>
     private static async Task<(Dictionary<(string Database, int FileId, DateTime Day), double> Used, DateTime? Latest)?> ReadStorageAsync(
-        NpgsqlDataSource postgres, int serverId, bool any, DateTime now, CancellationToken token)
+        NpgsqlDataSource postgres, int serverId, bool any, DateTime now, ILogger logger, CancellationToken token)
     {
         if (!any)
         {
             return null;
         }
 
-        var series = await DarlingPerfCastStorageReader.GetFileSeriesAsync(postgres, serverId, null, now, McpReadSeconds, token);
+        var series = await DarlingPerfCastStorageReader.GetFileSeriesAsync(postgres, serverId, null, now, McpReadSeconds, token, logger);
         /* The server's latest size collection is its newest file row, read in the same statement as the samples, so it is never newer than
            the rows it is compared with. */
         var latest = series.Max(static f => f.LastSeenUtc);
