@@ -206,6 +206,8 @@ public static class AlertChainLink
             "Blocking Detected" or "Blocking Wait Time" or "Deadlocks Detected" => AlertServerTab.Blocking,
             "Poison Wait" => AlertServerTab.WaitStats,
             "Long-Running Query" or "Client Timeouts" or "Forced Plan Failing" => AlertServerTab.Queries,
+            /* #10153: the Queries tab holds the active query snapshots the alert counts. */
+            "Wait Pile-up" => AlertServerTab.Queries,
             "tempdb Space" or "tempdb Log Space" or "tempdb Growth Fit" or "Version Store (PVS)" => AlertServerTab.TempDb,
             "Volume Free Space" => AlertServerTab.FileIo,
             "Database File Growth" => AlertServerTab.SystemEvents,
