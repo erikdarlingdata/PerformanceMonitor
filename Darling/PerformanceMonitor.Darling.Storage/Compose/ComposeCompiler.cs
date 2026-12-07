@@ -2520,7 +2520,7 @@ public static class ComposeCompiler
     ///
     /// <para>On a <see cref="ComposeDimension.TrailingSpaceHistory"/> dimension the predicate answers as if it
     /// compared the clean name, with the column kept bare: <c>eq</c>/<c>neq</c> also list each value plus one
-    /// space, <c>like</c> also tries the pattern plus one space, <c>gt</c> leaves out the spaced spelling of the
+    /// space, <c>like</c> also tries the pattern plus one space (<c>not_like</c> negates that pair), <c>gt</c> leaves out the spaced spelling of the
     /// bound, and <c>lte</c> takes it in. <c>gte</c> and <c>lt</c> need nothing, because a name with one
     /// trailing space sorts directly after its clean form.</para></summary>
     private static string BuildFilterClause(ComposeFilter filter, ComposeRunContext context, ParamList p)
@@ -2541,6 +2541,14 @@ public static class ComposeCompiler
                 return spaced
                     ? $"({column} LIKE {pattern} OR {column} LIKE {pattern} || ' ')"
                     : $"{column} LIKE {pattern}";
+            }
+            case ComposeFilterOp.NotLike:
+            {
+                /* The exact negation of like on both forms (#10165). A NULL column stays NULL and drops the row, as neq does. */
+                var pattern = p.AddText(First(values));
+                return spaced
+                    ? $"NOT ({column} LIKE {pattern} OR {column} LIKE {pattern} || ' ')"
+                    : $"{column} NOT LIKE {pattern}";
             }
             case ComposeFilterOp.Gt:
             {

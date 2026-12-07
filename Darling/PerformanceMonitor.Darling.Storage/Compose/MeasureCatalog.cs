@@ -121,6 +121,11 @@ public enum ComposeFilterOp
     /// <summary><c>col LIKE $n</c> — only on a <see cref="ComposeDimension.Likeable"/> dimension.</summary>
     Like,
 
+    /// <summary>The exact negation of <see cref="Like"/> (#10165): <c>col NOT LIKE $n</c>, one pattern, only on a
+    /// <see cref="ComposeDimension.Likeable"/> dimension. Like <see cref="Neq"/> (<c>&lt;&gt; ALL</c>), a row whose
+    /// dimension value is NULL is dropped, because <c>NULL NOT LIKE x</c> is NULL.</summary>
+    NotLike,
+
     Gt,
     Gte,
     Lt,
@@ -161,7 +166,7 @@ public sealed record ComposeUnitFamily(string Name, IReadOnlyList<ComposeUnit> U
 /// <para><see cref="TrailingSpaceHistory"/> marks the SQL Server wait-name dimensions. SQL Server reports a few
 /// wait names with a trailing space, which the collector stores trimmed from #4884 on, so history from before
 /// the upgrade holds the same wait under a second spelling. The compiler groups such a dimension on
-/// <c>rtrim(column)</c> and widens each <c>eq</c>/<c>neq</c>/<c>like</c> value to also match the value plus one
+/// <c>rtrim(column)</c> and widens each <c>eq</c>/<c>neq</c>/<c>like</c>/<c>not_like</c> value to also match the value plus one
 /// space, keeping the column itself bare in every filter.</para>
 /// </summary>
 public sealed record ComposeDimension(string SourceTable, string Name, string Column, bool Likeable, bool ViaModuleJoin = false, string? FallbackColumn = null, bool TrailingSpaceHistory = false);
@@ -2276,7 +2281,7 @@ public static class MeasureCatalog
 
     private static readonly (ComposeFilterOp Value, string Wire)[] s_opWire =
     {
-        (ComposeFilterOp.Eq, "eq"), (ComposeFilterOp.Neq, "neq"), (ComposeFilterOp.Like, "like"),
+        (ComposeFilterOp.Eq, "eq"), (ComposeFilterOp.Neq, "neq"), (ComposeFilterOp.Like, "like"), (ComposeFilterOp.NotLike, "not_like"),
         (ComposeFilterOp.Gt, "gt"), (ComposeFilterOp.Gte, "gte"), (ComposeFilterOp.Lt, "lt"), (ComposeFilterOp.Lte, "lte"),
     };
 
