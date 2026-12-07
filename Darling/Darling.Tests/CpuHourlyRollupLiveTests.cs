@@ -766,7 +766,7 @@ WHERE ca.view_schema = 'collect' AND ca.view_name = '{CpuHourlyRollup.SqlServerV
         /* A plain store's V337 made plain views. An upgraded store has none: V337 meets a hypertable and no relation by the aggregate's name. */
         await ExecuteAsync(connection, $"DROP VIEW collect.{CpuHourlyRollup.SqlServerView}; DROP VIEW collect.{CpuHourlyRollup.PostgresView};", ct);
 
-        var newest = TimescaleSupport.AlignDown(DateTime.UtcNow, TimeSpan.FromHours(1)).AddDays(-2);
+        var newest = LiveClock.AnchoredEndNotAfterNow().AddDays(-2);
         var sqlRows = new List<(DateTime Collected, DateTime Sample, int Cpu, int? Other)>();
         var pgRows = new List<(DateTime Collected, DateTime Sample, double Cpu)>();
         foreach (var daysBack in new[] { 0, 12, 24, 36 })
