@@ -154,6 +154,55 @@ public sealed class StoreGrowthJudgeTests
     }
 
     [Fact]
+    public async Task OneStepInSize_ThePageSaysTheDayMeanIsStillTakingItIn_AndGivesNoDaysUntilFull()
+    {
+        /* #10868: the same 20 GB step on a 1.2 GB a day table, with the store volume's free space known. The one page comes while the day
+           mean holds a few hours of the step, so a days-until-full figure from that growth would count from a part of the step. */
+        static double Table(int hour) => 100.0 * Gb + 1.2 * Gb * hour / 24.0 + (hour >= 0 ? 20.0 * Gb : 0);
+        static double Store(int hour) => 400.0 * Gb + 2.0 * Gb * hour / 24.0 + Table(hour);
+        var ct = TestContext.Current.CancellationToken;
+        var h = new DarlingSelfAlertTests.Harness();
+        var e = h.Build();
+        var start = h.Now;
+
+        for (var hour = 0; hour < 48; hour++)
+        {
+            h.Now = start.AddHours(hour);
+            await e.ApplyStoreGrowthAsync(ReadingAt(hour, Table, Store), 200 * Gb, ct);
+        }
+
+        var fired = Assert.Single(h.Deliverer.Outcomes);
+        Assert.DoesNotContain("full in about", fired.DetailText);
+        Assert.Contains("The store volume has 200 GB free. The days until it is full are left out while a day mean is still taking in a change.", fired.DetailText);
+        Assert.Contains("Still taking in a change from the last 24 hours: query_stats.", fired.DetailText);
+    }
+
+    [Fact]
+    public async Task ASteadyRunaway_KeepsItsDaysUntilFull()
+    {
+        /* A store on 2 GB a day that has grown 20 GB a day for two days: the day before grew too, so the last day's growth is a daily rate and
+           the text is the one a settled rate has always had. */
+        var sizes = new long?[Days];
+        sizes[Days - 1] = 400 * Gb;
+        for (var day = Days - 2; day >= 0; day--)
+        {
+            sizes[day] = sizes[day + 1] + (day <= 1 ? 20 * Gb : 2 * Gb);
+        }
+
+        var ct = TestContext.Current.CancellationToken;
+        var h = new DarlingSelfAlertTests.Harness();
+        await h.Build().ApplyStoreGrowthAsync(new StoreGrowthReading(new List<StoreGrowthSeries> { new("store", true, sizes) }), 100 * Gb, ct);
+
+        var fired = Assert.Single(h.Deliverer.Outcomes);
+        Assert.Equal(
+            "The store's mean size over the last 24 hours is 20 GB above its mean over the 24 hours before. "
+            + "Its typical day over the 14 days before is 2 GB. "
+            + "The store volume has 100 GB free. At that rate it is full in about 5 days. "
+            + "Find what is writing more than before. Shorten retention (config_collector_schedules), enable TimescaleDB compression, or move the store to a larger disk.",
+            fired.DetailText);
+    }
+
+    [Fact]
     public async Task AStandingAlertWhoseGrowthReallyWorsens_StillPagesAgain()
     {
         /* A table on 1.2 GB a day starts to run away at 6 GB a day, and two days later at 15 GB a day. The first climb pages once, and the

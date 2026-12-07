@@ -138,7 +138,11 @@ public sealed class StoreGrowthAlertLiveTests
         Assert.Contains("query_plan_dim grew 10.5 GB against a typical 1.2 GB", fired.DetailText);
         Assert.Contains("The store's mean size over the last 24 hours is 11.4 GB above", fired.DetailText);
         Assert.Contains("Its typical day over the 14 days before is 2 GB", fired.DetailText);
-        Assert.Contains("about 44 days", fired.DetailText);
+        /* #10868: both ramps began inside the last 24 hours after a usual day, so 11.4 GB is part of a 20 GB day. 500 GB over it (about 44
+           days) is not a count of days, and the text says what the figure is instead. */
+        Assert.DoesNotContain("full in about", fired.DetailText);
+        Assert.Contains("The store volume has 500 GB free. The days until it is full are left out", fired.DetailText);
+        Assert.Contains("Still taking in a change from the last 24 hours: the store, query_plan_dim.", fired.DetailText);
     }
 
     [Fact]
