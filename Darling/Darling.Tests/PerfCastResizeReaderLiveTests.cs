@@ -90,13 +90,26 @@ VALUES (extract(epoch FROM $3::timestamp)::bigint * 10 + 3, $3, $1, $2, 'db_one'
             ServerId, Server, DarlingMcpTestData.Naive(at));
 
     /// <summary>The io hourly as a table holding the select its continuous aggregate runs, so a store without TimescaleDB holds it.</summary>
-    private static Task MaterializeIoHourlyAsync(NpgsqlConnection c, CancellationToken ct) =>
+    private static Task MaterializeIoHourlyAsync(NpgsqlConnection c, CancellationToken ct) => MaterializeAsync(c, ct, TimescaleSupport.CreateQueryStatsIoHourlySql);
+
+    /// <summary>A continuous aggregate's select materialized as a table.</summary>
+    private static Task MaterializeAsync(NpgsqlConnection c, CancellationToken ct, string createSql) =>
         DarlingMcpTestData.ExecAsync(c, ct,
-            TimescaleSupport.CreateQueryStatsIoHourlySql
+            createSql
                 .Replace("CREATE MATERIALIZED VIEW IF NOT EXISTS", "CREATE TABLE", StringComparison.Ordinal)
                 .Replace("WITH (timescaledb.continuous) AS", "AS", StringComparison.Ordinal)
                 .Replace("WITH NO DATA", "", StringComparison.Ordinal)
                 .Replace("time_bucket('1 hour', collection_time)", "date_trunc('hour', collection_time)", StringComparison.Ordinal));
+
+    /// <summary>One successful query_stats run in the collection log for every query_stats collection time of the server, plus one 15
+    /// minutes before the first, so each collection's run is 900 s after the one before it.</summary>
+    private static Task RunsAsync(NpgsqlConnection c, CancellationToken ct) =>
+        DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, status)
+SELECT extract(epoch FROM t.at)::bigint, $1, $2, 'query_stats', t.at, 'SUCCESS'
+FROM (SELECT DISTINCT collection_time AS at FROM collect.query_stats WHERE server_id = $1
+      UNION SELECT min(collection_time) - interval '15 minutes' FROM collect.query_stats WHERE server_id = $1) AS t",
+            ServerId, Server);
 
     /// <summary>A TimescaleDB store's coverage: every rollup present, the legacy hourlies empty, and the interval and io hourlies holding the
     /// buckets from <paramref name="floor"/> to below <paramref name="ceiling"/>.</summary>
@@ -157,6 +170,7 @@ VALUES (extract(epoch FROM $3::timestamp)::bigint * 10 + 3, $3, $1, $2, 'db_one'
             async (c, ct) =>
             {
                 await QueriesAsync(c, ct, Hour(6), 6);
+                await RunsAsync(c, ct);
                 await MaterializeIoHourlyAsync(c, ct);
                 await DarlingMcpTestData.ExecAsync(c, ct, "DELETE FROM collect.query_stats");
             },
@@ -165,7 +179,7 @@ VALUES (extract(epoch FROM $3::timestamp)::bigint * 10 + 3, $3, $1, $2, 'db_one'
                 var expected = Enumerable.Range(1, 6).Reverse().Select(h => Full(Hour(h))).ToList();
 
                 var alone = await ReadAsync(postgres, ct);
-                Assert.Equal("rollup", alone.QuerySource);
+                Assert.Equal("stitched", alone.QuerySource);
                 Assert.Equal(expected, alone.QueryHours);
 
                 var stitched = await ReadOverAsync(postgres, Start.AddDays(-1), AsOf, ct);
@@ -182,13 +196,14 @@ VALUES (extract(epoch FROM $3::timestamp)::bigint * 10 + 3, $3, $1, $2, 'db_one'
             async (c, ct) =>
             {
                 await QueriesAsync(c, ct, Hour(7), 7);
+                await RunsAsync(c, ct);
                 await MaterializeIoHourlyAsync(c, ct);
                 await DarlingMcpTestData.ExecAsync(c, ct, "DELETE FROM collect.query_stats");
             },
             async (postgres, ct) =>
             {
                 var read = await DarlingPerfCastResizeReader.ReadAsync(postgres, ServerId, Hour(1).AddMinutes(30), Lookback, Deadline, ct);
-                Assert.Equal("rollup", read.QuerySource);
+                Assert.Equal("stitched", read.QuerySource);
                 Assert.Equal(
                     new[] { None(Hour(7)), Full(Hour(6)), Full(Hour(5)), Full(Hour(4)), Full(Hour(3)), Full(Hour(2)), None(Hour(1)) },
                     read.QueryHours);
@@ -203,6 +218,7 @@ VALUES (extract(epoch FROM $3::timestamp)::bigint * 10 + 3, $3, $1, $2, 'db_one'
             async (c, ct) =>
             {
                 await QueriesAsync(c, ct, Hour(6), 6);
+                await RunsAsync(c, ct);
                 await MaterializeIoHourlyAsync(c, ct);
             },
             async (postgres, ct) =>
@@ -226,12 +242,132 @@ VALUES (extract(epoch FROM $3::timestamp)::bigint * 10 + 3, $3, $1, $2, 'db_one'
 
                 await using (var owner = await postgres.OpenConnectionAsync(ct))
                 {
+                    await RunsAsync(owner, ct);
                     await MaterializeIoHourlyAsync(owner, ct);
                     await DarlingMcpTestData.ExecAsync(owner, ct, "DELETE FROM collect.query_stats");
                 }
 
                 var rollup = await ReadOverAsync(postgres, Start.AddDays(-1), AsOf, ct);
                 Assert.Equal(half, rollup.QueryHours.Single(h => h.HourUtc == Hour(4)));
+            });
+    }
+
+    [Fact]
+    public async Task AHalfCoveredHour_WithTwoPlanRowsForOneQuery_ReportsItsMinutesOnce_FromRawAndFromTheRollup()
+    {
+        /* 20:05 and 20:20, and query 0x..01 has a second plan row in each collection: one rollup group sums four 900 s intervals, while the
+           hour's two collections cover 30 minutes. */
+        await WithStoreAsync(
+            async (c, ct) =>
+            {
+                await QueriesAsync(c, ct, Hour(4), 1, "ARRAY[5, 20]");
+                await DarlingMcpTestData.ExecAsync(c, ct,
+                    @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
+SELECT collection_id + 4, collection_time, server_id, server_name, database_name, query_hash, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds
+FROM collect.query_stats WHERE query_hash = '0x0000000000000001'");
+                await RunsAsync(c, ct);
+            },
+            async (postgres, ct) =>
+            {
+                var half = new QueryStatsHour(Hour(4), 8, 50, 30);
+                var raw = await ReadAsync(postgres, ct);
+                Assert.Equal(half, raw.QueryHours.Single(h => h.HourUtc == Hour(4)));
+
+                await using (var owner = await postgres.OpenConnectionAsync(ct))
+                {
+                    await MaterializeIoHourlyAsync(owner, ct);
+                    await DarlingMcpTestData.ExecAsync(owner, ct, "DELETE FROM collect.query_stats");
+                }
+
+                var rollup = await ReadOverAsync(postgres, Start.AddDays(-1), AsOf, ct);
+                Assert.Equal("stitched", rollup.QuerySource);
+                Assert.Equal(half, rollup.QueryHours.Single(h => h.HourUtc == Hour(4)));
+            });
+    }
+
+    [Fact]
+    public async Task AnIoHourlyThatHoldsNoRows_WithNoMeasuredCoverage_ReadsRaw()
+    {
+        /* The io hourly exists, made before any row was collected, so it holds nothing: the hours come from raw. */
+        await WithStoreAsync(
+            async (c, ct) =>
+            {
+                await MaterializeIoHourlyAsync(c, ct);
+                await QueriesAsync(c, ct, Hour(5), 4);
+            },
+            async (postgres, ct) =>
+            {
+                var read = await ReadAsync(postgres, ct);
+                Assert.Equal("raw", read.QuerySource);
+                Assert.Equal(new[] { None(Hour(6)), Full(Hour(5)), Full(Hour(4)), Full(Hour(3)), Full(Hour(2)), None(Hour(1)) }, read.QueryHours);
+            });
+    }
+
+    [Fact]
+    public async Task AnIoHourlyBelowTheRawRows_WithNoMeasuredCoverage_ReadsRawAboveItsLastBucket()
+    {
+        /* The io hourly holds 18:00 to 20:00 and raw holds 21:00 to 23:00 only: the hours above the io hourly's last bucket come from raw,
+           and the io hourly's hours take their minutes from the collection log. */
+        await WithStoreAsync(
+            async (c, ct) =>
+            {
+                await QueriesAsync(c, ct, Hour(6), 3);
+                await RunsAsync(c, ct);
+                await MaterializeIoHourlyAsync(c, ct);
+                await DarlingMcpTestData.ExecAsync(c, ct, "DELETE FROM collect.query_stats");
+                await QueriesAsync(c, ct, Hour(3), 3);
+            },
+            async (postgres, ct) =>
+            {
+                var read = await ReadAsync(postgres, ct);
+                Assert.Equal("stitched", read.QuerySource);
+                Assert.Equal(Enumerable.Range(1, 6).Reverse().Select(h => Full(Hour(h))), read.QueryHours);
+            });
+    }
+
+    [Fact]
+    public async Task ASplitRelation_UnderAnIoFloorAboveTheStart_ReadsItsMinColumns_AndTheRunsMinutes()
+    {
+        /* The io hourly's floor is 21:00, above the 18:00 start, so the stitched relation reads the interval hourly below it and the io
+           hourly from it. Raw is gone, so every hour is the relation's. */
+        await WithStoreAsync(
+            async (c, ct) =>
+            {
+                await QueriesAsync(c, ct, Hour(6), 6);
+                await RunsAsync(c, ct);
+                await MaterializeAsync(c, ct, TimescaleSupport.CreateQueryStatsIntervalHourlySql);
+                await MaterializeIoHourlyAsync(c, ct);
+                await DarlingMcpTestData.ExecAsync(c, ct, "DELETE FROM collect.query_stats");
+            },
+            async (postgres, ct) =>
+            {
+                string[] views = [TimescaleSupport.QueryStatsIntervalHourlyView, TimescaleSupport.QueryStatsIoHourlyView];
+                var coverage = new RollupCoverage(
+                    new Dictionary<string, DateTime>(StringComparer.Ordinal)
+                    {
+                        [TimescaleSupport.QueryStatsIntervalHourlyView] = DarlingMcpTestData.Naive(Start.AddDays(-1)),
+                        [TimescaleSupport.QueryStatsIoHourlyView] = DarlingMcpTestData.Naive(Hour(3)),
+                    },
+                    new Dictionary<string, DateTime>(StringComparer.Ordinal),
+                    RollupAvailability.All,
+                    views.ToDictionary(v => v, _ => DarlingMcpTestData.Naive(AsOf), StringComparer.Ordinal));
+                var read = await DarlingPerfCastResizeReader.ReadAsync(
+                    postgres, ServerId, AsOf, Lookback, Deadline, (_, _) => ValueTask.FromResult(coverage), ct);
+                Assert.Equal("stitched", read.QuerySource);
+                Assert.Equal(Enumerable.Range(1, 6).Reverse().Select(h => Full(Hour(h))), read.QueryHours);
+            });
+    }
+
+    [Fact]
+    public async Task ALookbackOverTheEnginesLimit_IsClampedToIt()
+    {
+        await WithStoreAsync(
+            (_, _) => Task.CompletedTask,
+            async (postgres, ct) =>
+            {
+                var read = await DarlingPerfCastResizeReader.ReadAsync(postgres, ServerId, AsOf, TimeSpan.FromDays(60), Deadline, ct);
+                Assert.Equal(CpuHeadroomEngine.MaxLookbackDays * 24, read.QueryHours.Count);
+                Assert.Equal(AsOf.AddDays(-CpuHeadroomEngine.MaxLookbackDays), read.QueryHours[0].HourUtc);
             });
     }
 
@@ -324,6 +460,36 @@ FROM (SELECT g AS at, 8 AS n FROM generate_series($3::timestamp, $4::timestamp, 
                 Assert.Equal(Start.AddHours(-1), read.CpuCounts[0].SampleTimeUtc);
                 Assert.Contains(new CpuCountSample(Hour(4).AddMinutes(10), 16), read.CpuCounts);
                 Assert.Contains(new CpuCountSample(Hour(4).AddMinutes(40), 8), read.CpuCounts);
+            });
+    }
+
+    [Fact]
+    public async Task AStaleCountBeforeTheWindow_IsDropped_AndThePropertiesCapturesAreTheCount_AsTheProjectionReadsThem()
+    {
+        /* The only cpu_scheduler_stats collection is 2 hours before the start, so its 16 is stale and dropped: the server_properties
+           captures, 4 a day before the start and 8 at 21:00, are the count samples. */
+        await WithStoreAsync(
+            async (c, ct) =>
+            {
+                await DarlingMcpTestData.ExecAsync(c, ct,
+                    @"INSERT INTO collect.cpu_scheduler_stats
+    (collection_id, collection_time, server_id, server_name, max_workers_count, scheduler_count, cpu_count,
+     total_runnable_tasks_count, total_work_queue_count, total_current_workers_count, avg_runnable_tasks_count, runnable_percent)
+VALUES (1, $3, $1, $2, 960, 16, 16, 0, 0, 20, 0, 0)",
+                    ServerId, Server, DarlingMcpTestData.Naive(Start.AddHours(-2)));
+                await DarlingMcpTestData.ExecAsync(c, ct,
+                    "INSERT INTO collect.server_properties (collection_id, collection_time, server_id, server_name, edition, engine_edition, cpu_count, vcore_count) VALUES (2, $3, $1, $2, 'Enterprise Edition', 3, 4, NULL), (3, $4, $1, $2, 'Enterprise Edition', 3, 8, NULL)",
+                    ServerId, Server, DarlingMcpTestData.Naive(Start.AddDays(-1)), DarlingMcpTestData.Naive(Hour(3)));
+            },
+            async (postgres, ct) =>
+            {
+                var read = await ReadAsync(postgres, ct);
+                var projection = await DarlingHeadroomReader.ReadAsync(postgres, ServerId, Start, AsOf, 30, ct);
+                Assert.Equal("server_properties", read.CpuCountSource);
+                Assert.Equal(projection.CpuCountSource, read.CpuCountSource);
+                Assert.Equal(projection.CpuCounts, read.CpuCounts);
+                Assert.Equal(new[] { 4, 8 }, read.CpuCounts.Select(s => s.CpuCount).ToArray());
+                Assert.DoesNotContain(read.CpuCounts, s => s.CpuCount == 16);
             });
     }
 

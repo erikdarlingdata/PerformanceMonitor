@@ -196,6 +196,57 @@ ORDER BY b.bucket";
             }
         }
 
+        var (counts, source, engineEdition, clock) = await ReadCpuCountsAsync(postgres, serverId, start, end, commandTimeoutSeconds, cancellationToken);
+
+        /* #10629: a seed with no offset is skipped for the clock, and the newest capture before start that has one seeds it. */
+        if (clock.Count > 0 && clock[0].CapturedAtUtc < start && clock[0].UtcOffsetMinutes is null)
+        {
+            await using var command = postgres.CreateCommand(ClockSeedSql);
+            command.CommandTimeout = commandTimeoutSeconds;
+            command.Parameters.AddWithValue(serverId);
+            command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(start, DateTimeKind.Unspecified));
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            if (await reader.ReadAsync(cancellationToken))
+            {
+                clock.Insert(0, new ServerClockCapture(
+                    DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc), reader.GetInt32(1), reader.IsDBNull(2) ? null : reader.GetString(2)));
+            }
+        }
+
+        var load = new List<LoadHourSample>();
+        int withoutInterval = 0;
+        bool loadMissing = false;
+        try
+        {
+            await using var command = Command(postgres, LoadHoursSql, serverId, start, end, commandTimeoutSeconds);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                withoutInterval += reader.GetInt32(2);
+                if (!reader.IsDBNull(1))
+                {
+                    load.Add(new LoadHourSample(DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc), reader.GetDouble(1)));
+                }
+            }
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)
+        {
+            /* A store whose baseline supply was never set up has no load source: the projection runs without the multiplier. */
+            loadMissing = true;
+        }
+
+        return new HeadroomCpuRead(hours, counts, load, source, engineEdition, withoutInterval, loadMissing, clock);
+    }
+
+    /// <summary>
+    /// The CPU count read over [<paramref name="start"/>, <paramref name="end"/>), shared by the projection and the PerfCast resize read
+    /// (#10534), so both rule the same samples: the cpu_scheduler_stats counts, the engine edition of the newest properties capture, the
+    /// properties series and <see cref="ApplyCountRule"/>. Also returns the series' clock captures, unseeded.
+    /// </summary>
+    internal static async Task<(IReadOnlyList<CpuCountSample> Counts, string? Source, int? EngineEdition, List<ServerClockCapture> Clock)> ReadCpuCountsAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
         var samples = new List<(DateTime At, int Count)>();
         await using (var command = Command(postgres, CpuCountsSql, serverId, start, end, commandTimeoutSeconds))
         await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
@@ -248,46 +299,8 @@ ORDER BY b.bucket";
             }
         }
 
-        /* #10629: a seed with no offset is skipped for the clock, and the newest capture before start that has one seeds it. */
-        if (clock.Count > 0 && clock[0].CapturedAtUtc < start && clock[0].UtcOffsetMinutes is null)
-        {
-            await using var command = postgres.CreateCommand(ClockSeedSql);
-            command.CommandTimeout = commandTimeoutSeconds;
-            command.Parameters.AddWithValue(serverId);
-            command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(start, DateTimeKind.Unspecified));
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            if (await reader.ReadAsync(cancellationToken))
-            {
-                clock.Insert(0, new ServerClockCapture(
-                    DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc), reader.GetInt32(1), reader.IsDBNull(2) ? null : reader.GetString(2)));
-            }
-        }
-
         var (counts, source) = ApplyCountRule(samples, engineEdition, vcores, propertyCounts);
-
-        var load = new List<LoadHourSample>();
-        int withoutInterval = 0;
-        bool loadMissing = false;
-        try
-        {
-            await using var command = Command(postgres, LoadHoursSql, serverId, start, end, commandTimeoutSeconds);
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
-            {
-                withoutInterval += reader.GetInt32(2);
-                if (!reader.IsDBNull(1))
-                {
-                    load.Add(new LoadHourSample(DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc), reader.GetDouble(1)));
-                }
-            }
-        }
-        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)
-        {
-            /* A store whose baseline supply was never set up has no load source: the projection runs without the multiplier. */
-            loadMissing = true;
-        }
-
-        return new HeadroomCpuRead(hours, counts, load, source, engineEdition, withoutInterval, loadMissing, clock);
+        return (counts, source, engineEdition, clock);
     }
 
     /// <summary>
