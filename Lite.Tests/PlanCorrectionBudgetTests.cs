@@ -144,6 +144,54 @@ public sealed class PlanCorrectionBudgetTests : IClassFixture<SharedDuckDbFixtur
         Assert.Contains("\"estimated_gain_seconds\":380.83,", answer, StringComparison.Ordinal);
     }
 
+    /// <summary>#10845, the twin of Darling's: query_id narrows the recommendation rows in the read, before the row limit, so an old row
+    /// past the default page is the whole answer, and the payload echoes it. An id that matches no row lists no recommendation beside the
+    /// per-database automatic tuning state, which ignores it, and an id below 1 is refused.</summary>
+    [Fact]
+    public async Task QueryId_NarrowsTheRowsBeforeTheLimit_AnUnmatchedIdListsNone_AndZeroIsRefused()
+    {
+        await SeedAsync();
+
+        /* Row 3 is the fourth oldest of 51, so the default page of 25 newest rows does not hold it. */
+        const long oldQueryId = 1_000_000_003L;
+        var narrowed = await McpPlanCorrectionTools.GetPlanCorrections(_dataService, _serverManager, ServerName, query_id: oldQueryId);
+        Assert.False(McpHelpers.IsErrorEnvelope(narrowed), narrowed);
+        using (var doc = JsonDocument.Parse(narrowed))
+        {
+            var root = doc.RootElement;
+            var row = Assert.Single(root.GetProperty("recommendations").EnumerateArray());
+            Assert.Equal(oldQueryId, row.GetProperty("query_id").GetInt64());
+            Assert.Equal(1, root.GetProperty("recommendations_returned").GetInt32());
+            Assert.False(root.GetProperty("truncated").GetBoolean());
+            Assert.Equal(oldQueryId, root.GetProperty("query_id").GetInt64());
+            Assert.Equal(4, root.GetProperty("automatic_tuning").GetArrayLength());
+        }
+
+        var unmatched = await McpPlanCorrectionTools.GetPlanCorrections(_dataService, _serverManager, ServerName, query_id: 42);
+        Assert.False(McpHelpers.IsErrorEnvelope(unmatched), unmatched);
+        using (var doc = JsonDocument.Parse(unmatched))
+        {
+            var root = doc.RootElement;
+            Assert.Equal(0, root.GetProperty("recommendations").GetArrayLength());
+            Assert.Equal(0, root.GetProperty("recommendations_returned").GetInt32());
+            Assert.Equal(4, root.GetProperty("automatic_tuning").GetArrayLength());
+        }
+
+        var refused = await McpPlanCorrectionTools.GetPlanCorrections(_dataService, _serverManager, ServerName, query_id: 0);
+        using (var doc = JsonDocument.Parse(refused))
+        {
+            Assert.Equal("invalid", doc.RootElement.GetProperty("status").GetString());
+            Assert.Equal("query_id", doc.RootElement.GetProperty("hints").GetProperty("parameter").GetString());
+        }
+
+        /* Without query_id the echo is null and the default page is the newest 25. */
+        using (var doc = JsonDocument.Parse(await McpPlanCorrectionTools.GetPlanCorrections(_dataService, _serverManager, ServerName)))
+        {
+            Assert.Equal(JsonValueKind.Null, doc.RootElement.GetProperty("query_id").ValueKind);
+            Assert.Equal(25, doc.RootElement.GetProperty("recommendations_returned").GetInt32());
+        }
+    }
+
     private async Task<string> SeedAsync()
     {
         var newest = TruncateToSeconds(DateTime.UtcNow.AddMinutes(-2));

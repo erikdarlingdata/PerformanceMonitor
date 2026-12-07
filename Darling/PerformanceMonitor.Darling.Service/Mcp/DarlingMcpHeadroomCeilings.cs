@@ -301,9 +301,8 @@ internal static class DarlingMcpHeadroomCeilings
         : 0;
 
     /// <summary>One link as the reply carries it: the source, the tool that reads it, and only argument names that tool takes. Every link
-    /// names the server, since a store with more than one target refuses a call without one. A plan correction link asks for the tool's
-    /// largest page (<see cref="McpHelpers.MaxTop"/>): the tool takes no query id and lists one row per open recommendation, newest
-    /// capture first, so a smaller page can end before the consumer's row.</summary>
+    /// names the server, since a store with more than one target refuses a call without one. A forced plan or plan correction link names
+    /// the consumer's Query Store query id, so the tool's default page holds the consumer's rows whatever else its database holds.</summary>
     private static object LinkNode(CeilingConsumerLink link, string queryHash, DateTime? sectionEndUtc, string? serverName)
     {
         var tool = link.Source switch
@@ -320,7 +319,7 @@ internal static class DarlingMcpHeadroomCeilings
             args = tool switch
             {
                 ForcedPlansTool => (object)new { server_name = serverName, database_name = link.DatabaseName, query_id = link.QueryId, hours_back = hoursBack, as_of = asOf },
-                PlanCorrectionsTool => new { server_name = serverName, database_name = link.DatabaseName, hours_back = hoursBack, as_of = asOf, limit = McpHelpers.MaxTop },
+                PlanCorrectionsTool => new { server_name = serverName, database_name = link.DatabaseName, query_id = link.QueryId, hours_back = hoursBack, as_of = asOf },
                 _ => new { server_name = serverName, query_hash = queryHash, database_name = link.DatabaseName, hours_back = hoursBack, as_of = asOf },
             },
         };
