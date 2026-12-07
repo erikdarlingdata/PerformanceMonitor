@@ -2,7 +2,7 @@
 """Duration-balanced shard assignment for the Darling PostgreSQL test matrix (#5669).
 
   darling-shard-pack.py pack    --classes FILE --shards N --shard K [--weights FILE]
-  darling-shard-pack.py pack-legs --shards N --shard K --darling-classes FILE [--darling-weights FILE --darling-parts FILE]
+  darling-shard-pack.py pack-legs --shards N (--shard K | --all-shards) --darling-classes FILE [--darling-weights FILE --darling-parts FILE]
                                   [--lite-classes FILE [--lite-weights FILE --lite-parts FILE]]
   darling-shard-pack.py refresh --timings DIR [DIR ...] --out FILE [--tests-dir DIR]
   darling-shard-pack.py collections --tests-dir DIR
@@ -398,9 +398,12 @@ def main(argv):
         # #10623: `# <suite> method=... classes=... shard_loads=... leg_secs=...` (#10636: the modelled seconds of each leg) for each suite, then `<suite><TAB><class>` for every class
         # of shard K. A suite is given by --<suite>-classes FILE with --<suite>-weights FILE and --<suite>-parts FILE (one
         # `class<TAB>P|M` a line, a class it lacks runs in the main process).
+        # #10636: --all-shards in place of --shard K prints every shard as `<suite><TAB><K><TAB><class>`, so a dry run of every leg
+        # cuts once and not once a leg (the cut is the same on every leg, and each cut scans both test trees).
         shards, shard = int(arg(args, "--shards", "0")), int(arg(args, "--shard", "-1"))
-        if shards < 1 or not 0 <= shard < shards:
-            print("pack-legs: --shards N --shard K (0 <= K < N) are required", file=sys.stderr)
+        all_shards = "--all-shards" in args
+        if shards < 1 or not (all_shards or 0 <= shard < shards):
+            print("pack-legs: --shards N and --shard K (0 <= K < N) or --all-shards are required", file=sys.stderr)
             return 2
         suites, listed, declared = [], {}, None
         for name, merge_p, default_weights in (("darling", False, DEFAULT_WEIGHTS), ("lite", True, os.path.join(HERE, "lite-shard-weights.json"))):
@@ -435,8 +438,9 @@ def main(argv):
                 return 1
             print(f"# {s['name']} method={method} classes={len(set(listed[s['name']]))} shard_loads={','.join(format(x, '.0f') for x in loads)} leg_secs={','.join(format(x, '.0f') for x in leg_secs)}")
         for s in suites:
-            for c in result[s["name"]][0][shard]:
-                print(f"{s['name']}\t{c}")
+            for k in (range(shards) if all_shards else [shard]):
+                for c in result[s["name"]][0][k]:
+                    print(f"{s['name']}\t{k}\t{c}" if all_shards else f"{s['name']}\t{c}")
         return 0
     if cmd == "collections":
         # #10541: `use<TAB>Class<TAB>collection` for every class in a named collection ('?' + the expression when the name

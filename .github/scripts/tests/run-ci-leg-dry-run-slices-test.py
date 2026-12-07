@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks for run-ci-leg.ps1's dry run (#10636). Run: python -I .github/scripts/tests/run-ci-leg-dry-run-test.py
+"""Checks for run-ci-leg.ps1's dry run (#10636). Run: python -I .github/scripts/tests/run-ci-leg-dry-run-slices-test.py
 
   - a suite's slice that is empty on one leg runs nothing and does not fail the leg, in every plan and not only the classes plan:
     the packer places a class where the leg's modelled time grows least, so a leg can get no Lite class while the other legs run
@@ -33,8 +33,15 @@ if not pwsh:
     sys.exit(1)
 
 
+# Empty collection scans (every class is a main class), as the build job hands a leg its own: a dry run that scanned the test
+# sources for collections read both trees, about 20 s, in every run, and the checks here do not depend on which process a class is in.
+scan_dir = tempfile.TemporaryDirectory()
+for suite in ("darling", "lite"):
+    open(os.path.join(scan_dir.name, f"ci-collections-{suite}.txt"), "w").close()
+
+
 def dry_run(args, env=None):
-    return subprocess.Popen([pwsh, "-NoProfile", "-File", leg_script, "-DryRun"] + args, cwd=repo, env=env,
+    return subprocess.Popen([pwsh, "-NoProfile", "-File", leg_script, "-DryRun", "-CollectionScanDir", scan_dir.name] + args, cwd=repo, env=env,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 
 

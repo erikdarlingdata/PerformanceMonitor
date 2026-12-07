@@ -147,6 +147,29 @@ with tempfile.TemporaryDirectory() as tmp:
     check("pack-legs covers the Darling classes once", sorted(seen["darling"]) == sorted(d_names), f"{len(seen['darling'])} lines for {len(d_names)} classes")
     check("pack-legs covers the Lite classes once", sorted(seen["lite"]) == sorted(l_names), f"{len(seen['lite'])} lines for {len(l_names)} classes")
 
+    # #10636: --all-shards cuts once for every leg of a dry run. Each shard K's lines in it are the lines `--shard K` prints, and the
+    # headers are the same.
+    def pack_args(*extra):
+        a = [sys.executable, "-I", os.path.join(scripts, "darling-shard-pack.py"), "pack-legs", "--shards", "3", *extra]
+        for suite in ("darling", "lite"):
+            a += [f"--{suite}-classes", files[suite], f"--{suite}-parts", os.path.join(tmp, f"{suite}-parts.txt")]
+        return a
+    every = subprocess.run(pack_args("--all-shards"), capture_output=True, text=True)
+    check("pack-legs --all-shards exit code", every.returncode == 0, every.stderr.strip()[:200])
+    by_shard, every_headers = {}, []
+    for line in every.stdout.splitlines():
+        if line.startswith("#"):
+            every_headers.append(line)
+            continue
+        suite, k, cls = line.split("\t")
+        by_shard.setdefault(int(k), []).append(f"{suite}\t{cls}")
+    for shard in range(3):
+        one = subprocess.run(pack_args("--shard", str(shard)), capture_output=True, text=True)
+        one_lines = [ln for ln in one.stdout.splitlines() if not ln.startswith("#")]
+        check(f"pack-legs --all-shards gives shard {shard} the classes --shard {shard} gives", by_shard.get(shard, []) == one_lines,
+              f"{by_shard.get(shard, [])[:3]} vs {one_lines[:3]}")
+    check("pack-legs --all-shards prints the same headers", every_headers == [ln for ln in one.stdout.splitlines() if ln.startswith("#")], str(every_headers)[:200])
+
 # #10636: the exact placement the command gives two legs. Darling main 300 s (one class, 0.85 * 300 = 255 s of concurrent time) against
 # Lite main 200 s, Lite P 100 s and Lite M 60 s (Lite runs its main and P classes in one process, so each adds its whole weight).
 # pack_legs places the classes longest-first by the seconds each adds, the M class last, each in the leg whose time grows least:

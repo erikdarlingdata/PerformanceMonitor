@@ -297,8 +297,15 @@ function Get-LiteClasses {
 # the part (P or M) Split-Slice gives them, so every leg derives the same partition from the same lists. Returns Darling and Lite,
 # each the header line and this shard's classes ($null for a suite the leg does not run). A packer failure stops the leg:
 # guessing a cut here could run a class twice or never.
+#
+# #10636: with -DryRun -AllLegs the cut is made once for every leg (pack-legs --all-shards) and not once a leg. Each cut reads both
+# test trees and packs every class, and it is the same on every leg, so a dry run of 62 legs took minutes. The first call cuts, and
+# each later call hands its leg that shard of the one cut.
+$script:allShardSlices = $null
 function Get-LegSlices([string[]] $darling, [string[]] $lite, [int] $shard, [string] $label) {
-    $packArgs = @('pack-legs', '--shards', $LegCount, '--shard', $shard)
+    if ($script:allShardSlices) { return $script:allShardSlices[$shard] }
+    $packArgs = @('pack-legs', '--shards', $LegCount)
+    $packArgs += if ($AllLegs) { @('--all-shards') } else { @('--shard', $shard) }
     foreach ($spec in @(@('darling', $darling, $darlingWeights, $runDarling), @('lite', $lite, $liteWeights, $runLite))) {
         $suite, $classes, $weightsFile, $runs = $spec
         if (-not $runs) { continue }
@@ -312,18 +319,29 @@ function Get-LegSlices([string[]] $darling, [string[]] $lite, [int] $shard, [str
     }
     $packed = @(python -I (Join-Path $scripts 'darling-shard-pack.py') @packArgs)
     if ($LASTEXITCODE -ne 0) { throw "darling-shard-pack.py pack-legs failed for $label with exit code $LASTEXITCODE" }
-    $slices = @{}
+    # `<suite><TAB><class>` for the one shard, `<suite><TAB><shard><TAB><class>` for every shard.
+    $shardCount = if ($AllLegs) { $LegCount } else { 1 }
+    $headers = @{}
+    $lists = @{}
     foreach ($suite in 'darling', 'lite') {
-        $slices[$suite] = $null
-        $header = @($packed | Where-Object { $_ -like "# $suite *" })
-        if ($header.Count -eq 0) { continue }
-        $prefix = "$suite`t"
-        $slices[$suite] = [pscustomobject]@{
-            Header  = ($header -join ' ').Substring(2)
-            Classes = @($packed | Where-Object { $_ -like "$prefix*" } | ForEach-Object { $_.Substring($prefix.Length) })
-        }
+        $headers[$suite] = (@($packed | Where-Object { $_ -like "# $suite *" }) -join ' ')
+        $lists[$suite] = @(foreach ($k in 1..$shardCount) { , [System.Collections.Generic.List[string]]::new() })
     }
-    return [pscustomobject]@{ Darling = $slices['darling']; Lite = $slices['lite'] }
+    foreach ($line in $packed) {
+        if ($line.StartsWith('#')) { continue }
+        $f = $line.Split("`t")
+        if ($AllLegs) { $lists[$f[0]][[int]$f[1]].Add($f[2]) } else { $lists[$f[0]][0].Add($f[1]) }
+    }
+    $perShard = @(foreach ($k in 0..($shardCount - 1)) {
+        $slices = @{}
+        foreach ($suite in 'darling', 'lite') {
+            $slices[$suite] = $null
+            if ($headers[$suite]) { $slices[$suite] = [pscustomobject]@{ Header = $headers[$suite].Substring(2); Classes = @($lists[$suite][$k]) } }
+        }
+        , [pscustomobject]@{ Darling = $slices['darling']; Lite = $slices['lite'] }
+    })
+    if ($AllLegs) { $script:allShardSlices = $perShard; return $perShard[$shard] }
+    return $perShard[0]
 }
 
 # #10636: a suite's slice that is empty on one leg runs nothing and does not fail the leg, in every plan. The packer places a class
