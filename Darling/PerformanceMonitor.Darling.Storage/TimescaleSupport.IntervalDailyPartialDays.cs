@@ -28,7 +28,7 @@ namespace PerformanceMonitor.Darling.Storage;
 /// day is added by <see cref="RecordIntervalDailyPartialDayAsync"/> before the interval daily's refresh that builds it (the refresh is a
 /// <c>CALL</c> that cannot run inside a transaction block, so the record cannot share a transaction with the build: written first, a
 /// build that is cut short leaves a recorded day that is at worst skipped, never an unrecorded partial one). A day is cleared by
-/// <see cref="ClearIntervalDailyWholeDaysAsync"/> when a later forced refresh rebuilds it from an interval hourly that holds the whole day, or
+/// <see cref="ClearIntervalDailyWholeDaysAsync"/> when a later refresh rebuilds it from an interval hourly that holds the whole day, or
 /// pruned by <see cref="ReadIntervalDailyPartialDaysAsync"/> once the interval daily no longer holds it. The row holds at most the days
 /// inside the interval daily's retention.</para>
 /// </summary>
@@ -115,17 +115,17 @@ WHERE server_id = 0 AND collector_name = '{IntervalDailyPartialDaysOwner}' AND s
     /// <summary>
     /// Before the interval daily's refresh of [<paramref name="fromUtc"/>, <paramref name="toUtc"/>): records the interval hourly's partial
     /// first day D when the range reaches it, because the refresh then builds D from the hours the interval hourly holds (#10775). Returns
-    /// true for the interval daily over a non-empty interval hourly, so the caller clears days after the refresh (see
-    /// <see cref="ClearIntervalDailyWholeDaysAsync"/>), and false for another view. A range that starts above D builds nothing of it (the
-    /// floor skips D when the interval daily holds a row for it), so nothing is recorded then.
+    /// the interval hourly's oldest bucket the build reads, for <see cref="ClearIntervalDailyWholeDaysAsync"/>, or null for another view or
+    /// an empty interval hourly. A range that starts above D builds nothing of it (the floor skips D when the interval daily holds a row for
+    /// it), so nothing is recorded then.
     /// </summary>
-    internal static async Task<bool> RecordIntervalDailyPartialDayAsync(
+    internal static async Task<DateTime?> RecordIntervalDailyPartialDayAsync(
         NpgsqlConnection connection, string view, DateTime fromUtc, DateTime toUtc, CancellationToken cancellationToken, DateTime? utcNow = null)
     {
         if (!string.Equals(view, QueryStoreStatsIntervalDailyView, StringComparison.Ordinal)
             || await ReadOldestBucketOfAsync(connection, QueryStoreStatsIntervalHourlyView, cancellationToken) is not DateTime oldest)
         {
-            return false;
+            return null;
         }
 
         if (oldest > oldest.Date && fromUtc <= oldest.Date && toUtc > oldest.Date)
@@ -137,27 +137,20 @@ WHERE server_id = 0 AND collector_name = '{IntervalDailyPartialDaysOwner}' AND s
             await record.ExecuteNonQueryAsync(cancellationToken);
         }
 
-        return true;
+        return oldest;
     }
 
     /// <summary>
-    /// After a FORCED interval daily refresh of [<paramref name="fromUtc"/>, <paramref name="toUtc"/>): clears the recorded days in that
-    /// range the interval hourly holds whole now (#10775). The interval hourly's oldest bucket is read here, after the refresh, because
-    /// the retention only moves it up: a day the hourly holds whole after the refresh was held whole while the refresh built it, while a
-    /// read taken before the refresh can sit below a chunk the retention dropped under a refresh that ran for hours, and would clear a day
-    /// built from part of its hours. A plain refresh is never asked: with no invalidation over the range it rebuilds nothing, so it
-    /// proves nothing about a day. The partial day D (the day of a non-midnight oldest bucket) is below that bucket and stays recorded.
+    /// After the interval daily's refresh of [<paramref name="fromUtc"/>, <paramref name="toUtc"/>): clears the recorded days in that range
+    /// the interval hourly held whole when the refresh read it, <paramref name="oldestRead"/> being its oldest bucket then (#10775). Such a
+    /// day is now built whole, so the day-grain daily's refresh no longer skips it. The partial day D (the day of a non-midnight
+    /// <paramref name="oldestRead"/>) is below it and stays recorded.
     /// </summary>
     internal static async Task ClearIntervalDailyWholeDaysAsync(
-        NpgsqlConnection connection, DateTime fromUtc, DateTime toUtc, CancellationToken cancellationToken, DateTime? utcNow = null)
+        NpgsqlConnection connection, DateTime fromUtc, DateTime toUtc, DateTime oldestRead, CancellationToken cancellationToken, DateTime? utcNow = null)
     {
-        if (await ReadOldestBucketOfAsync(connection, QueryStoreStatsIntervalHourlyView, cancellationToken) is not DateTime oldestAfter)
-        {
-            return;
-        }
-
         var whole = (await ReadIntervalDailyPartialDaysAsync(connection, cancellationToken, utcNow))
-            .Where(day => day >= fromUtc && day < toUtc && day >= oldestAfter)
+            .Where(day => day >= fromUtc && day < toUtc && day >= oldestRead)
             .ToList();
         if (whole.Count > 0)
         {

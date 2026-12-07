@@ -214,7 +214,7 @@ public static partial class TimescaleSupport
            not waited out for the backfill verb's fifty seconds. Plain, never forced: a forced refresh would re-batch
            every bucket in the range and this fill's contract is "the buckets the invalidation log owes". */
         var consumerRefresh = await RollupBackfill.RunSliceResultAsync(connection, consumer, from, to, disclosure, cancellationToken, concurrentRefreshAttempts: 1, dataSource: dataSource);
-        if (consumerRefresh.Skipped)
+        if (consumerRefresh.SkippedBelowFloor is DateTime consumerSkippedAt)
         {
             /* #10720: the consumer's refresh floor left the whole gap out, so nothing was filled. The fill is neither reported as done
                nor chained on to the dailies above it, and the consumer stays short for the operator verb. */
@@ -247,7 +247,7 @@ public static partial class TimescaleSupport
         foreach (var daily in DependentDailiesOf(view))
         {
             var result = await RollupBackfill.RunSliceResultAsync(connection, daily, dayFrom, dayTo, disclosure, cancellationToken, concurrentRefreshAttempts: 1, dataSource: dataSource);
-            if (result.Skipped)
+            if (result.SkippedBelowFloor is DateTime skippedAt)
             {
                 /* #10720: the daily's refresh floor left its days out, so it is not reported as refreshed and what reads it is not chased. */
                 logger?.LogInformation(
