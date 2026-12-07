@@ -1493,7 +1493,7 @@ public sealed class PerfCastCpuHeadroomEngineTests
     }
 
     // #10629: Lord Howe Island's clock moves from +10:30 to +11:00 at its daylight saving start (2026-10-03 15:30 UTC), so the UTC
-    // hour buckets cover different local half hours on either side of it, which is stated. India's +05:30 all through keeps every
+    // hour buckets cover different local spans on either side of it, which is stated. India's +05:30 all through keeps every
     // bucket on the same local span and is not.
     [Fact]
     public void OffsetChangeByPartOfAnHourIsStated()
@@ -1509,6 +1509,79 @@ public sealed class PerfCastCpuHeadroomEngineTests
 
         Assert.Contains(shifted.Summary!.Assumptions, a => a.Key == "part_hour_offset_change" && a.Sentence.Contains("Lord Howe", StringComparison.Ordinal));
         Assert.DoesNotContain(steady.Summary!.Assumptions, a => a.Key == "part_hour_offset_change");
+    }
+
+    // #10629: the part-hour check ends where the projected hours end. as_of at 16:30 UTC projects from 16:00, so a one-day lookahead
+    // ends at 16:00 the next day, the first hour Lord Howe's +11:00 (from 2026-10-03 15:30 UTC) applies to, and states nothing. A
+    // two-day lookahead holds the change and states it.
+    [Fact]
+    public void PartHourCheckEndsWhereTheProjectedHoursEnd()
+    {
+        var asOf = new DateTime(2026, 10, 2, 16, 30, 0, DateTimeKind.Utc);
+        var cpu = LocalPeakHistory(asOf, _ => 630);
+        var counts = new[] { new CpuCountSample(asOf.AddDays(-28), 4) };
+        var lordHowe = new[] { new ServerClockCapture(asOf.AddDays(-29), 630, null), new ServerClockCapture(new DateTime(2026, 10, 3, 15, 30, 0, DateTimeKind.Utc), 660, null) };
+
+        var oneDay = CpuHeadroomEngine.Project(new CpuProjectionRequest(cpu, counts, Array.Empty<LoadHourSample>(), asOf, LookaheadDays: 1, ClockCaptures: lordHowe));
+        var twoDays = CpuHeadroomEngine.Project(new CpuProjectionRequest(cpu, counts, Array.Empty<LoadHourSample>(), asOf, LookaheadDays: 2, ClockCaptures: lordHowe));
+
+        Assert.Equal(new DateTime(2026, 10, 3, 15, 0, 0, DateTimeKind.Utc), oneDay.Hours[^1].HourUtc);
+        Assert.DoesNotContain(oneDay.Summary!.Assumptions, a => a.Key == "part_hour_offset_change");
+        Assert.Contains(twoDays.Summary!.Assumptions, a => a.Key == "part_hour_offset_change");
+    }
+
+    // #10629: Nepal's clock moved from +05:30 to +05:45. A 15-minute change is stated as hours spanning parts of two consecutive
+    // local hours, not as half hours.
+    [Fact]
+    public void OffsetChangeByAQuarterHourIsStatedAsPartsOfTwoLocalHours()
+    {
+        var asOf = new DateTime(2026, 10, 20, 0, 0, 0, DateTimeKind.Utc);
+        var cpu = LocalPeakHistory(asOf, _ => 330);
+        var counts = new[] { new CpuCountSample(asOf.AddDays(-28), 4) };
+        var nepal = new[] { new ServerClockCapture(asOf.AddDays(-29), 330, null), new ServerClockCapture(asOf.AddDays(-10), 345, null) };
+
+        var result = CpuHeadroomEngine.Project(new CpuProjectionRequest(cpu, counts, Array.Empty<LoadHourSample>(), asOf, ClockCaptures: nepal));
+
+        var part = result.Summary!.Assumptions.Single(a => a.Key == "part_hour_offset_change").Sentence;
+        Assert.Contains("each hour spans parts of two consecutive local hours", part, StringComparison.Ordinal);
+        Assert.DoesNotContain("half", part, StringComparison.Ordinal);
+    }
+
+    // #10629: every counted hour falls under an older offset-only capture, and the newest, at 00:15 UTC with as_of at 00:45, names a
+    // zone that resolves. The sentence does not call the lookback two sources, and the first projected hour, 00:00 UTC, starts before
+    // the newest capture and is named as taking the older capture's offset.
+    [Fact]
+    public void NewestZonedCaptureAfterTheAsOfHourStartsNamesTheFirstProjectedHour()
+    {
+        var asOf = new DateTime(2027, 3, 1, 0, 45, 0, DateTimeKind.Utc);
+        var cpu = LocalPeakHistory(asOf, _ => -300);
+        var clock = new[] { new ServerClockCapture(asOf.AddDays(-29), -300, null), new ServerClockCapture(asOf.AddMinutes(-30), -300, "Eastern Standard Time") };
+
+        var result = CpuHeadroomEngine.Project(new CpuProjectionRequest(cpu, new[] { new CpuCountSample(asOf.AddDays(-28), 4) }, Array.Empty<LoadHourSample>(), asOf, ClockCaptures: clock));
+
+        var local = result.Summary!.Assumptions.Single(a => a.Key == "local_hours").Sentence;
+        Assert.DoesNotContain("from two sources", local, StringComparison.Ordinal);
+        Assert.Contains("Every counted hour falls under a clock capture that names no time zone resolving here", local, StringComparison.Ordinal);
+        Assert.Contains("The lookahead takes the newest capture's time zone", local, StringComparison.Ordinal);
+        Assert.Contains("1 projected hour from 03-01 00:00 UTC falls under an older clock capture that names no time zone resolving here and takes that capture's offset", local, StringComparison.Ordinal);
+    }
+
+    // #10629: the other way round. Every counted hour falls under an older capture whose zone resolves, and the newest, at 00:15 UTC
+    // with as_of at 00:45, names none. The first projected hour, 00:00 UTC, is named as taking the zone's offset.
+    [Fact]
+    public void NewestOffsetOnlyCaptureAfterTheAsOfHourStartsNamesTheFirstProjectedHour()
+    {
+        var asOf = new DateTime(2027, 3, 1, 0, 45, 0, DateTimeKind.Utc);
+        var cpu = LocalPeakHistory(asOf, _ => -300);
+        var clock = new[] { new ServerClockCapture(asOf.AddDays(-29), -300, "Eastern Standard Time"), new ServerClockCapture(asOf.AddMinutes(-30), -300, null) };
+
+        var result = CpuHeadroomEngine.Project(new CpuProjectionRequest(cpu, new[] { new CpuCountSample(asOf.AddDays(-28), 4) }, Array.Empty<LoadHourSample>(), asOf, ClockCaptures: clock));
+
+        var local = result.Summary!.Assumptions.Single(a => a.Key == "local_hours").Sentence;
+        Assert.DoesNotContain("from two sources", local, StringComparison.Ordinal);
+        Assert.Contains("Every counted hour falls under a clock capture whose time zone resolves here", local, StringComparison.Ordinal);
+        Assert.Contains("The lookahead takes the newest capture's offset", local, StringComparison.Ordinal);
+        Assert.Contains("1 projected hour from 03-01 00:00 UTC falls under an older clock capture whose time zone resolves here and takes the UTC offset that zone has", local, StringComparison.Ordinal);
     }
 
     // #10588: 30% CPU with one 85% weekly peak at a local hour of the week, on Eastern time at one offset over the lookback.
