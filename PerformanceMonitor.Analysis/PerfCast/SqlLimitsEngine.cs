@@ -755,7 +755,7 @@ public static class SqlLimitsEngine
                 Phrase(db.Key, size),
                 row.SourceUrl,
                 row.CheckedOn,
-                null));
+                null) { Unverified = unverified });
         }
     }
 
@@ -784,7 +784,10 @@ public static class SqlLimitsEngine
             if (r.CoresNeeded is { } vcores)
             {
                 var neededVcores = CeilingOf(vcores);
-                var over = neededVcores > coreCap;
+                // An objective read before the database now under that name was created may be a dropped database's (#10888), so its
+                // family's cap may not be this database's: the need is kept and no verdict is given against it (Unverified).
+                var dropped = row.Platform == PerfCastPlatform.AzureSqlDatabase && r.Edition.ObjectivePredatesDatabase;
+                var over = !dropped && neededVcores > coreCap;
                 // #10891: over the classic General Purpose vCores and within Next-gen's is no crossing, as the option is not recorded.
                 var nextGen = NextGenOption(row);
                 if (over && nextGen?.MaxCores is { } nextGenCores && neededVcores <= nextGenCores)
@@ -804,12 +807,14 @@ public static class SqlLimitsEngine
                     new("cores", coreCap, "cores", $"the most vCores {product} allows on scale-up"),
                     over,
                     Untested: false,
-                    over
-                        ? $"{at}, CPU needs {N(neededVcores)} vCores, more than the {N(coreCap)} that is the most {who} allows on scale-up.{overNextGen}"
-                        : $"{at}, CPU needs {N(neededVcores)} vCores, within the {N(coreCap)} that is the most {who} allows on scale-up.",
+                    dropped
+                        ? $"{at}, CPU needs {N(neededVcores)} vCores. The service objective {r.Edition.ServiceObjective?.Trim() ?? "unknown"} was read before the database now under that name was created, so it may be a dropped database's, and the need is not checked against the {N(coreCap)} that is the most {product} allows on scale-up."
+                        : over
+                            ? $"{at}, CPU needs {N(neededVcores)} vCores, more than the {N(coreCap)} that is the most {who} allows on scale-up.{overNextGen}"
+                            : $"{at}, CPU needs {N(neededVcores)} vCores, within the {N(coreCap)} that is the most {who} allows on scale-up.",
                     row.SourceUrl,
                     row.CheckedOn,
-                    null));
+                    null) { Unverified = dropped });
             }
 
             return;

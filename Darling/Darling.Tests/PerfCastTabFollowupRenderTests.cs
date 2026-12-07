@@ -275,6 +275,37 @@ public sealed class PerfCastTabFollowupRenderTests
         });
     }
 
+    /// <summary>
+    /// #10888: an Azure SQL Database size against a service objective read before the database now under that name was created shows its
+    /// measured size and "not checked", never "not reached", and the cores needed against that objective's family the same.
+    /// </summary>
+    [Fact]
+    public void ASizeAndCoresNeededAgainstADroppedDatabasesObjective_ShowNotChecked()
+    {
+        StaTestThread.Run(() =>
+        {
+            var files = new[] { new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 1024d * 1024d, MaxSizeMb: null) };
+            var edition = new SqlServerEditionInfo(PerfCastPlatform.AzureSqlDatabase, null, "Business Critical", 5, "BC_DC_16", "app",
+                ObjectiveOlderThanFiles: true, ObjectivePredatesDatabase: true);
+            var request = new SqlLimitsRequest(edition, null, 1, true, 12, null, null, Array.Empty<WorkerThreadSample>(), files,
+                Array.Empty<IdentityCapacityLink>());
+            var summaries = SqlLimitsSummaries.Map(SqlLimitsEngine.Evaluate(request), 1, 1, growthHolds: true);
+            var size = summaries.Single(s => s.Finding.Kind == SqlLimitKind.DatabaseSize);
+            var cores = summaries.Single(s => s.Finding.Kind == SqlLimitKind.EditionCores && s.Finding.Subject == SqlLimitsEngine.CoresNeededSubject);
+
+            var tab = new PerfCastTab();
+            tab.Show(new ViewerPerfCastRead(ViewerPerfCastRead.Data, null, Seed(PerfCastHeadroomState.NotReached), null,
+                new ViewerPerfCastLimits(DarlingSqlLimitsReader.StatusOk, null, summaries)));
+
+            var sizeRow = Rows(tab).Single(r => r.Headroom == size.Summary.Headroom.Sentence);
+            Assert.Equal("1,048,576 MB", sizeRow.TodayUse);
+            Assert.Equal("not checked", sizeRow.State);
+            var coresRow = Rows(tab).Single(r => r.Headroom == cores.Summary.Headroom.Sentence);
+            Assert.Equal("12 cores", coresRow.TodayUse);
+            Assert.Equal("not checked", coresRow.State);
+        });
+    }
+
     [Fact]
     public void AFullProjection_At1000By700_CanBringItsLastAssumptionIntoView()
     {

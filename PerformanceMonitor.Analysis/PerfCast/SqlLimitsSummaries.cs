@@ -50,6 +50,8 @@ public static class SqlLimitsSummaries
     /// identity column limit.</item>
     /// <item>A finding whose use was not measured in its limit's unit (<see cref="SqlLimitFinding.UseUnknown"/>) is NoData with no
     /// TodayUse.</item>
+    /// <item>A finding whose use was measured against a limit that may not be its own (<see cref="SqlLimitFinding.Unverified"/>) is
+    /// NoDate, no verdict, with its use as TodayUse.</item>
     /// <item>A limit not crossed is NotReached. ReachedAtUtc is the finding's on every state: an identity column carries the date its own
     /// projection runs out, crossed or not, and every other finding none.</item>
     /// </list>
@@ -86,6 +88,11 @@ public static class SqlLimitsSummaries
             {
                 // No use was measured, so there is no verdict either.
                 state = PerfCastHeadroomState.NoData;
+            }
+            else if (f.Unverified)
+            {
+                // The use was measured, but the limit may not be this database's (#10888), so the use is kept and no verdict is given.
+                state = PerfCastHeadroomState.NoDate;
             }
             else if (!f.Crossed)
             {
