@@ -282,6 +282,7 @@ public sealed class DarlingMcpTools
                 await DarlingForcePlanTargetStateReader.TryReadByAsync(postgres, resolved.ServerId, findings, McpCommandDeadlines.ReadSeconds, passEnd.Token, logger: logger);
             if (forcePlanStateLeftOut)
             {
+                stageCuts = stageCuts with { Reads = [.. stageCuts.Reads, StageTimeBudget.ForcePlanState] };
                 timeBudgetCaveat = CollectionCaveats.Compose(
                     CollectionCaveats.Compose(FamilyTimeBudget.Describe(familiesLeftOut, familyBudget), StageTimeBudget.Describe(stageCuts)),
                     leftOutForTime ? StageTimeBudget.NotStored : null);
