@@ -885,7 +885,7 @@ jobs:
     needs: [plan, build-darling, build-lite]
     if: ${{ needs.plan.outputs.run == 'true' && needs.plan.outputs.legs != '0' }}
     runs-on: windows-latest
-    # The test step has 32 minutes (#10394): the 12 legs of a full run (a dev push) ran the step for 13.0 to 21.9 minutes
+    # The test step has 32 minutes (#10394): the 12 legs of a full run (they were a dev push's, and are now the hourly dispatch's, #10785) ran the step for 13.0 to 21.9 minutes
     # on run 47231139726 and 12.5 to 21.6 on run 47236376945, up to 88% of the old 25. 21.9 is 68% of 32, under the 70%
     # bar. The rest of the job (setup, the artifact fetch and the uploads) took 0.8 to 6.1 minutes on run 47236376945.
     # 47 keeps the 15 minutes beside the step that the old 25 and 40 had, so a step timeout still reaches the uploads.
@@ -1552,6 +1552,23 @@ jobs:
                                    or any((.pull_requests // [])[]; (.number | tostring) == env.PR_NUMBER)))] | length' 2>/dev/null) || newer=""
             if [[ "${newer}" =~ ^[1-9][0-9]*$ ]]; then
               echo "::notice title=CI result left to a newer run::A newer run of this workflow exists on this pull request, so it sets CI result and this run (${failed# }) posts no failure."
+              echo "state=" >> "${GITHUB_OUTPUT}"
+              echo "failed=" >> "${GITHUB_OUTPUT}"
+              exit 0
+            fi
+          fi
+          # #10785: a dev push runs no test legs, so its success says nothing about the tests a run of the same commit ran. The
+          # hourly dispatch on dev's tip can fail a test, and a push run of that commit (a rerun of a push run, or one that sat
+          # queued) can finish later with a success. Writing it would replace the failure, and the "dev is red" commit range
+          # stops at the last green `CI result`, so the range would come out short. The combined status endpoint returns the
+          # newest status per context. A failure whose target is another run stands. A failure whose target is this run (a rerun
+          # attempt of this same run, which has the same run id) is this run's own to clear. A push that fails still writes
+          # its failure, and if the read fails, write as before.
+          if [ "${state}" = "success" ] && [ "${EVENT_NAME}" = "push" ]; then
+            current=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${CI_RESULT_SHA}/status" \
+              --jq '.statuses[] | select(.context == "CI result") | "\(.state) \(.target_url)"' 2>/dev/null) || current=""
+            if [ "${current%% *}" = "failure" ] && [ "${current#* }" != "${TARGET_URL}" ]; then
+              echo "::notice title=CI result failure from another run stands::CI result on this commit is a failure from ${current#* }. This push run ran no test legs, so it posts no success over it."
               echo "state=" >> "${GITHUB_OUTPUT}"
               echo "failed=" >> "${GITHUB_OUTPUT}"
               exit 0

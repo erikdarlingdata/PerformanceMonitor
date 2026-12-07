@@ -125,22 +125,23 @@ TRAIN_BRANCH_PREFIX = "train/"
 # Legs. A pull request is cut for a short wait: MINUTES_PER_LEG test minutes a leg, so a full all-areas run (about 131
 # weighted minutes, from run 40001582504's per-class times) is 16 legs. A leg also pays about 1.3 minutes that are not tests,
 # measured on that run's 9 legs (checkout, build download, .NET and PostgreSQL start: 52 to 103 s, mean 70 s, plus about 7 s
-# of post steps), so a leg is about 8.5 + 1.3 = 9.8 minutes. A dev push uses the same estimate, at least DEV_PUSH_MIN_LEGS
-# legs (4 timed out) and at most DEV_PUSH_MAX_LEGS (GitHub Pro runs 40 jobs at once across the repo, and a busy hour
-# fills them, so a push must leave runners for open PRs). A full push was 8 legs: about 131 / 8 + 1.3 = 17.7 minutes a leg, under the
+# of post steps), so a leg is about 8.5 + 1.3 = 9.8 minutes. The hourly full run (a workflow_dispatch on dev) uses the same estimate,
+# at least DEV_PUSH_MIN_LEGS legs (4 timed out) and at most DEV_PUSH_MAX_LEGS (GitHub Pro runs 40 jobs at once across the repo, and a
+# busy hour fills them, so the full run must leave runners for open PRs). A push to dev plans no legs since #10785, and the numbers
+# below are the push counts that set these constants. A full push was 8 legs: about 131 / 8 + 1.3 = 17.7 minutes a leg, under the
 # 25-minute step timeout, and 12 runners stay free for PRs.
 # By 2026-10-29 the suites had grown to about 152 weighted minutes (the refreshed tables), which made 8 legs 152 / 8 + 1.3 =
 # 20.3 minutes a leg even when perfectly balanced, and the stale tables left the slowest leg at 22.9 weighted minutes: leg 8
 # of dev run 40959511081 took 23.5 minutes and leg 8 of run 40953502699 timed out the 25-minute step (#6941). The same leg's
-# Darling test seconds also moved by up to 270 s between runs (live-postgres contention), so a push is 10 legs: 152 / 10 + 1.3
+# Darling test seconds also moved by up to 270 s between runs (live-postgres contention), so the full run was then 10 legs: 152 / 10 + 1.3
 # = 16.5 minutes a leg and 10 runners stay free for PRs.
-# A fixed 4 legs put a push's Darling.Tests alone at 1266 to 1452 s a leg, and every dev push run (40034434899,
+# A fixed 4 legs put a full run's Darling.Tests alone at 1266 to 1452 s a leg, and every dev push run (40034434899,
 # 40031691584, 40020225933, 40015830041) timed out the 25-minute test step (#6656).
 # #10053: pull request run 46294053431 was 4 legs of 7.7 weighted minutes behind a 7.4 minute build: 20 minutes, with the legs
 # ending at 8.7, 10.5, 9.6 and 12.1 minutes. The wait after the build is the slowest leg, so a pull request is cut for 5 test
 # minutes a leg, which makes the same run 7 legs and about 5 + 1.3 minutes a leg when balanced. The tables were also 8 days stale
 # (about 6 percent of the classes had no weight, and one 237 s class was cut as if it were the mean), so they are refreshed from three
-# full runs: the full suite is now about 182 weighted minutes. A dev push takes at most 12 legs: 182 / 12 + 1.3 = 16.5 minutes a leg
+# full runs: the full suite is now about 182 weighted minutes. The hourly full run takes at most 12 legs: 182 / 12 + 1.3 = 16.5 minutes a leg
 # when balanced, where 10 legs ran 14 to 21 minutes (run 46279229045, 36 minutes in all). 28 runners stay free for pull requests.
 MINUTES_PER_LEG = 5.0
 MAX_LEGS = 16
@@ -390,7 +391,9 @@ def ready_picks(rules, files: "list[str]", base: str, catalog: dict, selection: 
             picks[suite] = _real(catalog, suite, list(dict.fromkeys(names)), test_map["classes"].get(suite, {}))
         if not any(picks.values()):
             return None, f"the map selected no class ({age})"
-        return picks, (f"{who} runs the classes the nightly test map selects, {len(picks['darling'])} Darling "
+        # #10785: a dev push picks the same classes and plans no leg to run them, so its line says "picks".
+        verb = "runs" if event == "pull_request" else "picks"
+        return picks, (f"{who} {verb} the classes the nightly test map selects, {len(picks['darling'])} Darling "
                        f"and {len(picks['lite'])} Lite, with the Darling Guard classes and the classes of its changed test files "
                        f"({age}).")
     except Exception as exc:  # the map is never a reason for a red run
@@ -429,12 +432,13 @@ def classify(rules, event: str, base: str, files: "list[str]", catalog: "dict | 
         # a release) or not. A pull request's own run goes through its changed workflows and scripts, so they add the script tests,
         # the Guard classes of both suites, the classes that read them as text and, for the plan's own scripts or a workflow, the
         # self-test leg, to the plan of the rest of the change.
-        # A push to dev with a workflow or a plan script runs every class and sets `CI full suite`, as it did before (#10543): a
-        # pull request narrows to the classes that read the file, and the push is where the whole suite sees the merged change.
+        # A push to dev with a workflow or a plan script plans every area (#10543), so the script tests run, but it plans no test
+        # legs and sets no `CI full suite` (#10785): a pull request narrows to the classes that read the file, and the next hourly
+        # full run is where the whole suite sees the merged change.
         if event == "push":
             gate_file = next((f for f in ci if f in CI_WORKFLOWS or f in SELF_TEST_TRIGGERS), None)
             if gate_file:
-                return {**everything, "reason": f"{gate_file} is a workflow or a plan script, and a dev push runs every area for it."}
+                return {**everything, "reason": f"{gate_file} is a workflow or a plan script, and a dev push plans every area for it."}
         docs = set(rules._hits(rules.build["docs"], files))
         picks = scripts_only_picks(catalog if catalog is not None else load_catalog())
         if picks is None:
@@ -660,8 +664,10 @@ def estimate(catalog: dict, darling_scope: str, lite_scope: str, picks: "dict | 
 
 
 def leg_count(test_minutes: float, event: str = "pull_request", narrowed: bool = False) -> int:
-    """narrowed (#7819): a dev push the map cut to areas classes takes the pull request count (no DEV_PUSH_MIN_LEGS floor, which
-    exists for the full suite) and keeps the DEV_PUSH_MAX_LEGS cap, so a push leaves runners for open pull requests."""
+    """The leg count of a run that has test minutes. A pull request takes ceil(minutes / MINUTES_PER_LEG), at most MAX_LEGS. Any other
+    event takes at least DEV_PUSH_MIN_LEGS and at most DEV_PUSH_MAX_LEGS, so the hourly full run leaves runners for open pull requests.
+    narrowed (#7819) drops that floor and keeps the cap. plan() passes it for a map-narrowed run and never reaches this function for a
+    dev push (#10785: a push plans no legs), so the push branches here serve the hourly dispatch and direct callers."""
     if test_minutes <= 0:
         return 0
     n = min(MAX_LEGS, max(1, math.ceil(test_minutes / MINUTES_PER_LEG)))
@@ -971,8 +977,9 @@ def quarantine_list_text(event: str, path: str, repo_dir: str = ".") -> "str | N
 def quarantine_for_run(event: str, dev_run: bool, list_text: "str | None", selection: "dict | None", now=None) -> "tuple[str, list[str]]":
     """(decision JSON on one line, job summary lines) of the CI quarantine for this run (#10400), or ("", []) when the run
     honors nothing and has nothing to say. `list_text` is quarantine_list_text()'s answer. A pull request leaves a quarantined
-    test out unless its own selection reaches the test (mode pull_request). A push to dev, and the hourly full run on dev
-    (`dev_run`), run it and tolerate its failure (mode dev). Any other run (a manual full run of another branch) ignores the
+    test out unless its own selection reaches the test (mode pull_request). The hourly full run on dev (`dev_run`) runs it and
+    tolerates its failure (mode dev). A push to dev is in mode dev too, but plans no test legs (#10785), so it runs no test and the
+    summary says the hourly run is where the entry applies. Any other run (a manual full run of another branch) ignores the
     file. Every honored entry is listed in the summary."""
     mode = "pull_request" if event == "pull_request" else "dev" if dev_run and event in ("push", "workflow_dispatch") else ""
     if not mode:
@@ -987,6 +994,8 @@ def quarantine_for_run(event: str, dev_run: bool, list_text: "str | None", selec
     if entries or bad:
         lines.append("### CI quarantine")
         verb = ("left out of this pull request's run" if mode == "pull_request"
+                else "no test runs on a dev push (#10785), the hourly full run runs it and a failure of it alone does not fail that run"
+                if event == "push"
                 else "run here, and a failure of it alone does not fail this dev run")
         for h in decided["honored"]:
             lines.append(f"- {h['name']} ({h['issue']}): {verb}")

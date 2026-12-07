@@ -919,9 +919,10 @@ with tempfile.TemporaryDirectory() as groot:
     check("compiled: a same-named const of another type derives nothing, so the classes that read that type's `All` do not run (#10608)",
           _kgot["named"], {"lite": {"KindsTests", "ListedTests", "JoinedTests"}})
 
-# A dev push and a base other than dev run everything, docs-only and test-only are as before (a draft is planned as a ready pull request, #10387).
-# #7819, rule 10: a dev push with the map picks its classes as a ready pull request does; without the map, or as the hourly
-# workflow_dispatch run, it runs every area. full_suite says which runs set the `CI full suite` status.
+# A dev push plans its areas and no legs (#10785), a base other than dev runs everything, docs-only and test-only are as before (a draft is planned as a ready pull request, #10387).
+# #7819, rule 10: a dev push with the map picks its areas as a ready pull request does, and plans no test legs whatever it picks
+# (#10785); without the map it plans every area. The hourly workflow_dispatch run plans every area and its legs. full_suite says
+# which runs set the `CI full suite` status.
 r = ready_run([SERVICE], event="push")
 # #10785: it still builds and picks its areas, but plans no legs, no class list and no `CI full suite`.
 check("map: a dev push with the map still picks its areas, and builds", (r.get("areas"), r.get("lite_scope"), r.get("build")), ("classes", "none", "true"))
@@ -932,7 +933,7 @@ _push_lists = os.path.join(tmp, "push-lists")
 check("map: a dev push's class_lists is false, and it writes no list file (#10785)",
       (cp.write_class_lists(_push_lists, r)[0], os.path.exists(_push_lists)), ("class_lists=false", False))
 check("map: the pull request of the same file still plans its leg and its classes", (ready_run([SERVICE]).get("legs"), ready_run([SERVICE]).get("darling_classes")), ("1", "D1,D2"))
-check("map: a dev push's why line names the push", "a dev push runs the classes the nightly test map selects" in r.get("why", ""), True)
+check("map: a dev push's why line names the push", "a dev push picks the classes the nightly test map selects" in r.get("why", ""), True)
 check("map: a dev push's why line says no legs run (#10785)", "plans no test legs" in r.get("why", ""), True)
 r = ready_run([SERVICE], event="push", selection={"map": None, "error": "no nightly run has a test-map artifact", "now": NOW})
 check("map: a dev push without a readable map plans its areas in full, as rule 5 says, and no legs (#10785)", (r.get("areas"), r.get("darling_scope"), r.get("legs"), r.get("full_suite")), ("darling", "full", "0", "false"))
