@@ -1354,8 +1354,8 @@ public sealed class TimescaleContinuousAggregateTests
 
         Assert.DoesNotContain("generate_series(", plainSql, StringComparison.Ordinal);
         Assert.DoesNotContain("EXISTS (", plainSql, StringComparison.Ordinal);
-        Assert.Contains($"(SELECT {TimescaleSupport.OldestRowSql(TimescaleSupport.QueryStoreStatsHourlyView, "bucket", string.Empty)}) AS coverage_oldest_0", plainSql, StringComparison.Ordinal);
-        Assert.Contains($"(SELECT {TimescaleSupport.OldestRowSql(TimescaleSupport.QueryStoreStatsIntervalHourlyView, "bucket", string.Empty)}) AS coverage_oldest_1", plainSql, StringComparison.Ordinal);
+        Assert.Contains($"(SELECT min(bucket) FROM collect.{TimescaleSupport.QueryStoreStatsHourlyView}) AS coverage_oldest_0", plainSql, StringComparison.Ordinal);
+        Assert.Contains($"(SELECT min(bucket) FROM collect.{TimescaleSupport.QueryStoreStatsIntervalHourlyView}) AS coverage_oldest_1", plainSql, StringComparison.Ordinal);
     }
 
     /// <summary>
