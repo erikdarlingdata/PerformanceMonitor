@@ -442,7 +442,7 @@ FROM generate_series(-59, 0) AS d",
                 (long)Interlocked.Increment(ref s_sizeIdBase), DarlingMcpTestData.Naive(Now.AddDays(-1)), TwoId, Two);
             /* No CPU row, and one file 16 TB reaches in about 15 days. */
             await FileAsync(c, ct, TwoId, Two, "BigDb", 16_700_000m, 5_000m, 100_000_000m);
-        }, async (postgres, _, ct) =>
+        }, async (postgres, connection, ct) =>
         {
             var anchor = Now.AddHours(-1);
             async Task<JsonElement> FileAtAsync(DateTime? asOf)
