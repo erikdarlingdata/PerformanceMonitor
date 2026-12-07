@@ -29,11 +29,19 @@ head = subprocess.run(["git", "-C", scripts, "rev-parse", "HEAD"], capture_outpu
 OTHER = "0" * 40
 
 
+root = subprocess.run(["git", "-C", scripts, "rev-parse", "--show-toplevel"], capture_output=True, text=True, check=True).stdout.strip()
+# #10655: a scan carries the `dir` and `tree` lines of its tests folder, which the leg checks as it checks `rev`.
+headers = {suite: subprocess.run([sys.executable, "-I", os.path.join(scripts, "ci-collections-scan.py"), "fingerprint", os.path.join(root, d)],
+                                 capture_output=True, text=True, check=True).stdout.replace("\r", "")
+           for suite, d in (("darling", "Darling/Darling.Tests"), ("lite", "Lite.Tests"))}
+
+
 def write_scans(folder, rev, *body):
     for suite in ("darling", "lite"):
         with open(os.path.join(folder, f"ci-collections-{suite}.txt"), "w", encoding="utf-8", newline="\n") as f:
             if rev:
                 f.write(f"rev\t{rev}\n")
+            f.write(headers[suite])
             for line in body:
                 f.write(line + "\n")
 
@@ -76,8 +84,8 @@ with tempfile.TemporaryDirectory() as folder:
         failures.append(f"FAIL a scan with no use or serial line was not refused: exit {bare.returncode}, {(bare.stdout + bare.stderr)[-500:]}")
     write_scans(folder, None, "use\tNoSuchClass\tsome-collection")
     norev = dry_run(folder)
-    if norev.returncode == 0:
-        failures.append("FAIL a scan with no rev line was accepted")
+    if norev.returncode == 0 or "norevline" not in squash(norev.stdout + norev.stderr):
+        failures.append(f"FAIL a scan with no rev line was not refused naming the missing line: exit {norev.returncode}, {(norev.stdout + norev.stderr)[-500:]}")
 
 if failures:
     print("\n".join(failures))
