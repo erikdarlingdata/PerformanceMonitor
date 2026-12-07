@@ -371,7 +371,7 @@ public sealed class QueryStoreOversizedDayLiveTests
             }
 
             var marker = (await MarkerAsync(connection, ct))!;
-            await WriteMarkerAsync(connection, marker with { LongDay = BigDay, SliceDay = BigDay, SliceNext = 2, Slices = 4, BatchDays = 1 }, ct);
+            await WriteMarkerAsync(connection, marker with { LongDay = BigDay, SliceDay = BigDay, SliceNext = 2, SliceMaterialization = marker.HealedMaterialization, Slices = 4, BatchDays = 1 }, ct);
 
             Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 0));
             Assert.Equal(BigDay, (await MarkerAsync(connection, ct))!.LongDay);
