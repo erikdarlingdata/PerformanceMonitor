@@ -600,6 +600,17 @@ AND   ca.user_view_name = '{view}'";
 
         if (!string.Equals(view, TimescaleSupport.QueryStoreStatsCorrectedDailyView, StringComparison.Ordinal))
         {
+            /* #10684: the interval daily and the day-grain daily outlive their source, so the range starts no lower than the first day
+               the source holds whole (a range wholly below it runs nothing). Every other view has no such floor. */
+            if (await TimescaleSupport.ReadIntervalDailyRefreshFloorAsync(connection, view, fromUtc, cancellationToken) is DateTime sourceFloor)
+            {
+                fromUtc = sourceFloor;
+                if (fromUtc >= toUtc)
+                {
+                    return;
+                }
+            }
+
             await RefreshUnclampedAsync(
                 connection, view, fromUtc, toUtc, force, disclosure, cancellationToken, concurrentRefreshAttempts, budgetLeft, concurrentWait);
             return;

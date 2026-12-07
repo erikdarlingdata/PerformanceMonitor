@@ -56,6 +56,10 @@ public static class DarlingThresholdKeys
         new("deadlocks.count_threshold", AlertThresholdKey.DeadlockCountThreshold, AlertThresholdScope.Server, PostgresAlertEvaluator.CountThresholdFloor, int.MaxValue, "deadlock_count_threshold", int.MaxValue),
         new("runnable_queue.warning_per_scheduler", AlertThresholdKey.RunnableQueueWarningPerScheduler, AlertThresholdScope.Server, 1, int.MaxValue, "runnable_queue_warning_per_scheduler", int.MaxValue),
         new("runnable_queue.critical_per_scheduler", AlertThresholdKey.RunnableQueueCriticalPerScheduler, AlertThresholdScope.Server, 1, int.MaxValue, "runnable_queue_critical_per_scheduler", int.MaxValue),
+        /* #10153: the window only says how long a pile-up must last, so no value of it turns the alert off. */
+        new("wait_pileup.warning_requests", AlertThresholdKey.WaitPileupWarningRequests, AlertThresholdScope.Server, 1, int.MaxValue, "wait_pileup_warning_requests", int.MaxValue),
+        new("wait_pileup.critical_requests", AlertThresholdKey.WaitPileupCriticalRequests, AlertThresholdScope.Server, 1, int.MaxValue, "wait_pileup_critical_requests", int.MaxValue),
+        new("wait_pileup.window_minutes", AlertThresholdKey.WaitPileupWindowMinutes, AlertThresholdScope.Server, WaitPileupEvaluator.MinWindowMinutes, WaitPileupEvaluator.MaxWindowMinutes, "wait_pileup_window_minutes", null),
         new("client_timeouts.warning_per_minute", AlertThresholdKey.ClientTimeoutsWarningPerMinute, AlertThresholdScope.Server, 1, int.MaxValue, "client_timeouts_warning_per_minute", int.MaxValue),
         new("client_timeouts.critical_per_minute", AlertThresholdKey.ClientTimeoutsCriticalPerMinute, AlertThresholdScope.Server, 1, int.MaxValue, "client_timeouts_critical_per_minute", int.MaxValue),
         new("long_running_query.threshold_minutes", AlertThresholdKey.LongRunningQueryThresholdMinutes, AlertThresholdScope.Server, 1, int.MaxValue, "long_running_query_threshold_minutes", int.MaxValue),

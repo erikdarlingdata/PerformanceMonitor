@@ -1410,7 +1410,8 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
         InstanceRestartedEnabled: true, MemoryDumpsEnabled: true,
         SelfStoreGrowthEnabled: true, SelfStoreGrowthFloorGb: 5, SelfStoreGrowthObjectFloorGb: 2,
         /* #8890 (V328): deliberately NOT the shipped false. */
-        SevereErrorEnabled: true);
+        SevereErrorEnabled: true,
+        WaitPileupEnabled: true, WaitPileupWarningRequests: 10, WaitPileupCriticalRequests: 20, WaitPileupWindowMinutes: 5);
 
     [Fact]
     public void AlertSettingsSql_ReadsSingleGlobalRow()
