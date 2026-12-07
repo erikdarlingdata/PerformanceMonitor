@@ -86,45 +86,68 @@ public sealed class JobHistoryPageKeysLiveTests
         var cellsHolding = copies.ToDictionary(c => c.Message, _ => 0);
         var cellsWithNullMessage = 0;
 
+        /* #10711: the cross is 432 independent read-only comparisons, each on a connection of its own, four at a time. Run one after another
+           they took 49 s on the hypertable. Every cell keeps its own label and assertions, and the counters are summed under a lock. */
+        var gate = new SemaphoreSlim(4);
+        var tally = new object();
+        var groups = new List<Task>();
         foreach (var window in windows)
         {
             var sinceUtc = DateTime.SpecifyKind(now - window, DateTimeKind.Utc);
             foreach (var (narrow, rollup) in shapes)
             {
-                foreach (var scope in scopes)
+                groups.Add(Task.Run(async () =>
                 {
-                    foreach (var (filterName, category, status) in filters)
+                    await gate.WaitAsync(ct);
+                    try
                     {
-                        foreach (var share in new[] { false, true })
+                        await using var own = new NpgsqlConnection(scratch.ConnectionString);
+                        await own.OpenAsync(ct);
+                        foreach (var scope in scopes)
                         {
-                            foreach (var limit in new[] { 40, 700 })
+                            foreach (var (filterName, category, status) in filters)
                             {
-                                var filter = new JobHistoryFilter(Category: category, RunStatus: status, ShareCapPerServer: share);
-                                var label = $"hypertable={hypertable} window={window} narrow={narrow} rollup={rollup} scope={scope} filter={filterName} share={share} limit={limit}";
-                                var rows = await CompareAsync(connection, sinceUtc, scope, limit, filter, narrow, rollup, label, ct);
-                                cells++;
-
-                                /* The seeded copies on this page: never more of one than the store holds, and the cells that hold one whole are counted. */
-                                foreach (var (message, held) in copies)
+                                foreach (var share in new[] { false, true })
                                 {
-                                    var onPage = rows.Count(r => r.Message == message);
-                                    Assert.True(onPage <= held, $"{label}: {onPage} rows carry the message '{message}', the store holds {held}");
-                                    if (onPage == held)
+                                    foreach (var limit in new[] { 40, 700 })
                                     {
-                                        cellsHolding[message]++;
-                                    }
-                                }
+                                        var filter = new JobHistoryFilter(Category: category, RunStatus: status, ShareCapPerServer: share);
+                                        var label = $"hypertable={hypertable} window={window} narrow={narrow} rollup={rollup} scope={scope} filter={filterName} share={share} limit={limit}";
+                                        var rows = await CompareAsync(own, sinceUtc, scope, limit, filter, narrow, rollup, label, ct);
 
-                                if (rows.Any(r => r.Message is null))
-                                {
-                                    cellsWithNullMessage++;
+                                        /* The seeded copies on this page: never more of one than the store holds, and the cells that hold one whole are counted. */
+                                        lock (tally)
+                                        {
+                                            cells++;
+                                            foreach (var (message, held) in copies)
+                                            {
+                                                var onPage = rows.Count(r => r.Message == message);
+                                                Assert.True(onPage <= held, $"{label}: {onPage} rows carry the message '{message}', the store holds {held}");
+                                                if (onPage == held)
+                                                {
+                                                    cellsHolding[message]++;
+                                                }
+                                            }
+
+                                            if (rows.Any(r => r.Message is null))
+                                            {
+                                                cellsWithNullMessage++;
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
-                }
+                    finally
+                    {
+                        gate.Release();
+                    }
+                }, ct));
             }
         }
+
+        await Task.WhenAll(groups);
 
         /* The filters the cross above leaves out, on the single read: a job name, a minimum duration, and a window that ended in the past. */
         var monthAgo = DateTime.SpecifyKind(now.AddDays(-30), DateTimeKind.Utc);
@@ -387,6 +410,10 @@ FROM (
         (-1011205,  120, 5,   5000000000::bigint)
     ) AS s(server_id, clock_minutes, step, instance_base)
     CROSS JOIN LATERAL generate_series(0, 32 * 24 * 60 / s.step) AS g(k)
+    /* #10711: the 5-minute servers keep every run of their newest 2 days (the 1-hour and 24-hour windows, and the chunks the store leaves
+       uncompressed) and 2 runs in 13 of the older days (the 30-day window and the compressed chunks). 13 shares no factor with the
+       k % 2, 3, 4, 5, 7, 9 and 11 columns below, so the older runs still hold every category, status, NULL message and long message. */
+    WHERE s.step > 5 OR g.k * s.step <= 2 * 24 * 60 OR g.k % 13 < 2
 ) AS r
 CROSS JOIN (VALUES (0), (1)) AS st(step_id);
 
