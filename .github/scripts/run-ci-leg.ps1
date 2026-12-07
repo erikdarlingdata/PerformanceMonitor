@@ -393,11 +393,13 @@ function Get-LegSlices([string[]] $darling, [string[]] $lite, [int] $shard, [str
     if ($script:allShardSlices) { return $script:allShardSlices[$shard] }
     $packArgs = @('pack-legs', '--shards', $LegCount)
     $packArgs += if ($AllLegs) { @('--all-shards') } else { @('--shard', $shard) }
+    $packSuites = 0
     foreach ($spec in @(@('darling', $darling, $darlingWeights, $runDarling), @('lite', $lite, $liteWeights, $runLite))) {
         $suite, $classes, $weightsFile, $runs = $spec
         if (-not $runs) { continue }
         # #10859: the plan job cuts from the weights table, which does not know a class a pull request adds. A suite whose picked classes
-        # are all new has none to cut there, and its legs place every class by name hash (an empty slice below), so the plan still holds.
+        # are all new has none to cut there, and its legs place every class by name hash (an empty slice below). When every suite the
+        # area runs is in that case there is nothing to pack, and pack-legs refuses a call with no class list, so it is not called.
         if ($classes.Count -eq 0) { if ($WriteLegPlan) { continue } else { throw "$suite $label has no classes to cut" } }
         $file = Join-Path $tmp "$label-$suite-classes.txt"
         [System.IO.File]::WriteAllLines($file, [string[]]$classes)
@@ -405,11 +407,15 @@ function Get-LegSlices([string[]] $darling, [string[]] $lite, [int] $shard, [str
         $partsFile = Join-Path $tmp "$label-$suite-parts.txt"
         [System.IO.File]::WriteAllLines($partsFile, [string[]]@(@($split.P | ForEach-Object { "$_`tP" }) + @($split.M | ForEach-Object { "$_`tM" })))
         $packArgs += @("--$suite-classes", $file, "--$suite-weights", $weightsFile, "--$suite-parts", $partsFile)
+        $packSuites++
     }
-    $packWatch = [System.Diagnostics.Stopwatch]::StartNew()
-    $packed = @(python -I (Join-Path $scripts 'darling-shard-pack.py') @packArgs)
-    if ($LASTEXITCODE -ne 0) { throw "darling-shard-pack.py pack-legs failed for $label with exit code $LASTEXITCODE" }
-    Write-SetupPhase 'darling-shard-pack.py pack-legs' $packWatch
+    $packed = @()
+    if ($packSuites -gt 0 -or -not $WriteLegPlan) {
+        $packWatch = [System.Diagnostics.Stopwatch]::StartNew()
+        $packed = @(python -I (Join-Path $scripts 'darling-shard-pack.py') @packArgs)
+        if ($LASTEXITCODE -ne 0) { throw "darling-shard-pack.py pack-legs failed for $label with exit code $LASTEXITCODE" }
+        Write-SetupPhase 'darling-shard-pack.py pack-legs' $packWatch
+    }
     # `<suite><TAB><class>` for the one shard, `<suite><TAB><shard><TAB><class>` for every shard.
     $shardCount = if ($AllLegs) { $LegCount } else { 1 }
     $headers = @{}
@@ -738,7 +744,7 @@ if ($DryRun) {
     $seen = @{}
     $planLegs = @{}
     $planHeaders = @{}
-    $dryPlan = if ($LegPlanFile -and -not $AllLegs) { Read-LegPlan $LegPlanFile } else { $null }
+    $dryPlan = if ($LegPlanFile -and -not $AllLegs -and -not $isSelfTestLeg) { Read-LegPlan $LegPlanFile } else { $null }
     $planned = if ($dryPlan) { Use-LegPlan $dryPlan $darlingClasses $liteClasses ($Leg - 1) } else { $null }
     if ($WriteLegPlan) {
         foreach ($suite in 'darling', 'lite') { if ($(if ($suite -eq 'darling') { $runDarling } else { $runLite })) { $planLegs[$suite] = [System.Collections.Generic.List[object]]::new() } }
