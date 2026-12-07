@@ -877,12 +877,15 @@ ORDER BY p.last_collected DESC, p.query_hash, p.database_name";
             var probeWanted = false;
             var probeRead = false;
             byte[][]? digests = null;
-            void Settle((bool Probe, List<byte[]>? Matched) answer)
+            void Settle((bool Probe, List<byte[]>? Matched) answer, int collectedRows)
             {
                 settled = true;
                 probeWanted = answer.Probe;
-                if (answer.Probe && answer.Matched is { } matched && matched.Count <= ProbeDigestCap)
+                if (answer.Probe && answer.Matched is { } matched && matched.Count <= ProbeDigestCap
+                    && (matched.Count > 0 || collectedRows == 0))
                 {
+                    /* No matching text after a span already found rows by testing its texts means the match read read the store before
+                       those texts were there, so the spans left stay on the span read and the zero-match end is taken only with no row. */
                     digests = matched.ToArray();
                 }
             }
@@ -904,11 +907,11 @@ ORDER BY p.last_collected DESC, p.query_hash, p.database_name";
 
                         if (matchAhead.IsCompleted)
                         {
-                            Settle(await matchAhead);
+                            Settle(await matchAhead, collected.Count);
                         }
                     }
 
-                    /* No text matched, so no sample statement runs. */
+                    /* No text matched and no span found a row, so no sample statement runs. */
                     if (digests is { Length: 0 })
                     {
                         probeRead = true;

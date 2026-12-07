@@ -381,7 +381,7 @@ public sealed class FindQueriesByTextOneServerProbeLiveTests
     /// fails the test rather than hanging it), then runs <paramref name="atFirstSpan"/>. Every span after the first therefore finds the match read's
     /// answer in: no timing decides which read a span takes.</summary>
     private static DarlingMcpFindQueriesByTextTools.SourceBudget HeldUntilTheFirstSpan(
-        DarlingMcpFindQueriesByTextTools.SourceBudget from, Action? atFirstSpan = null)
+        DarlingMcpFindQueriesByTextTools.SourceBudget from, Func<Task>? atFirstSpan = null)
     {
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Task? matchRead = null;
@@ -400,7 +400,10 @@ public sealed class FindQueriesByTextOneServerProbeLiveTests
                 release.TrySetResult();
                 Assert.NotNull(matchRead);
                 await matchRead.WaitAsync(TimeSpan.FromSeconds(30), token);
-                atFirstSpan?.Invoke();
+                if (atFirstSpan is not null)
+                {
+                    await atFirstSpan();
+                }
             },
         };
     }
@@ -436,7 +439,11 @@ public sealed class FindQueriesByTextOneServerProbeLiveTests
         var clock = TimeSpan.Zero;
         var budget = Recording(bound, HeldUntilTheFirstSpan(
             Roomy with { MatchHeadStartMilliseconds = 0, ElapsedClock = () => clock },
-            () => clock = TimeSpan.FromMilliseconds(Roomy.Milliseconds + 1)));
+            () =>
+            {
+                clock = TimeSpan.FromMilliseconds(Roomy.Milliseconds + 1);
+                return Task.CompletedTask;
+            }));
 
         var planCache = await PlanCacheAsync(data, RarePattern, "ix-a", null, 20, tracker, ct, budget).WaitAsync(TimeSpan.FromSeconds(60), ct);
 
@@ -444,6 +451,49 @@ public sealed class FindQueriesByTextOneServerProbeLiveTests
         Assert.Equal(DarlingMcpFindQueriesByTextTools.SampleReadPlain, planCache.GetProperty("sample_read").GetString());
         Assert.Equal(JsonValueKind.Null, planCache.GetProperty("matched_texts").ValueKind);
         Assert.Equal(NpgsqlDbType.Text, Assert.Single(bound));
+    }
+
+    /// <summary>#10916: the match read finds no text, the text arrives after it read the store and before the first span runs, and that span finds
+    /// a row by testing its texts. The zero-match end would stop there with probe and matched_texts 0 beside that row: the spans left stay on the
+    /// span read instead, so the reply says plain and lists what the index-off read lists, an older span's row included.</summary>
+    [Fact]
+    public async Task IndexReady_NoMatchedTextAfterASpanFoundARow_TheSpansLeftStayOnTheSpanRead()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await FindQueriesByTextIndexScopeLiveTests.OpenScratchAsync(ct);
+        await using var data = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var tracker = await FindQueriesByTextIndexScopeLiveTests.BuildIndexAsync(data, ct);
+        var bound = new List<NpgsqlDbType>();
+        const string pattern = "late_arrival_marker";
+
+        async Task TheTextArrives()
+        {
+            await using var c = await data.OpenConnectionAsync(ct);
+            var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.query_text_dim (digest, query_text, last_seen)
+                  VALUES (sha256('late-arrival'::bytea), 'SELECT * FROM dbo.Late_Arrival_Marker WHERE Id = @p', timezone('UTC', now()))");
+            foreach (var (hash, at) in new[] { ("0xC001", now - TimeSpan.FromMinutes(10)), ("0xC002", now - TimeSpan.FromDays(2)) })
+            {
+                await DarlingMcpTestData.ExecAsync(c, ct,
+                    @"INSERT INTO query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, query_text_digest)
+                      VALUES ($1,$2,1,'ix-a','Sales',$3,sha256('late-arrival'::bytea))",
+                    CollectionIdGenerator.Next(), at, hash);
+            }
+        }
+
+        var budget = Recording(bound, HeldUntilTheFirstSpan(Roomy with { MatchHeadStartMilliseconds = 0 }, TheTextArrives));
+
+        var planCache = await PlanCacheAsync(data, pattern, "ix-a", null, 20, tracker, ct, budget).WaitAsync(TimeSpan.FromSeconds(60), ct);
+        var plain = await PlanCacheAsync(data, pattern, "ix-a", null, 20, new QueryTextTrigramIndexTracker(), ct);
+
+        Assert.True(planCache.GetProperty("status").GetString() == "ok", planCache.GetProperty("message").ToString());
+        Assert.Equal(["0xC001@Sales", "0xC002@Sales"], Keys(planCache));
+        AssertSameRows(planCache, plain);
+        Assert.Equal(DarlingMcpFindQueriesByTextTools.SampleReadPlain, planCache.GetProperty("sample_read").GetString());
+        Assert.Equal(JsonValueKind.Null, planCache.GetProperty("matched_texts").ValueKind);
+        Assert.True(bound.Count > 1, "the rows sit in more than one span, so the search ran more than one sample statement");
+        Assert.All(bound, type => Assert.Equal(NpgsqlDbType.Text, type));
     }
 
     [Fact]
