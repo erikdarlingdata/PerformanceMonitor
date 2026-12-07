@@ -40,7 +40,9 @@ internal static class DarlingMcpHeadroomTenants
 
     internal const string StateOk = "ok";
     internal const string StateNotCollected = "not_collected";
-    internal const string StateUnavailable = "unavailable";
+    internal const string StateEmpty = "empty";
+    internal const string StateFailed = "failed";
+    internal const string StateInvalid = "invalid";
 
     /// <summary>The one sentence on IO in the section.</summary>
     internal const string IoSentence =
@@ -50,9 +52,10 @@ internal static class DarlingMcpHeadroomTenants
 
     private static readonly HashSet<string> SystemDatabases = new(StringComparer.OrdinalIgnoreCase) { "master", "model", "msdb", "tempdb" };
 
-    /// <summary>The tenant read and engine for one server. <see cref="Status"/> is ok with <see cref="Result"/>, else not_collected or
-    /// unavailable with <see cref="Note"/> saying why the tenants were not applied. <see cref="Refusal"/> is set when the answer is a
-    /// refusal instead (a template that matches no tenant database).</summary>
+    /// <summary>The tenant read and engine for one server. <see cref="Status"/> is ok with <see cref="Result"/>, else not_collected (a
+    /// PostgreSQL target), empty (the read found no tenant database) or failed (the read threw or passed its deadline) with
+    /// <see cref="Note"/> saying why the tenants were not applied, or invalid with <see cref="Refusal"/> set, the answer instead (a
+    /// template that matches no tenant database).</summary>
     internal sealed record TenantAnswer(string Status, TenantGrowthResult? Result, PerfCastTenantRead? Read, string? Note, string? Refusal);
 
     /// <summary>
@@ -88,12 +91,12 @@ internal static class DarlingMcpHeadroomTenants
             var asOf = DateTime.SpecifyKind(windowEnd, DateTimeKind.Utc);
             var read = await DarlingPerfCastTenantReader.ReadAsync(postgres, serverId, TimeSpan.FromDays(lookbackDays), asOf, deadline, linked.Token);
             var templateName = string.IsNullOrWhiteSpace(template) ? null : template.Trim();
-            var result = TenantGrowthEngine.Project(new TenantGrowthRequest(Inputs(read), cpuRead.CpuHours, cpuRead.CpuCounts, asOf, tenantsToAdd, templateName));
+            var result = TenantGrowthEngine.Project(new TenantGrowthRequest(Inputs(read), cpuRead.CpuHours, cpuRead.CpuCounts, asOf, tenantsToAdd, templateName, read.SizeInventory));
             if (result.RefusalReason is { } reason)
             {
                 return templateName is not null
-                    ? new(StateUnavailable, null, read, null, McpHelpers.Refusal("tenant_template", $"Invalid tenant_template value '{templateName}'. {reason}"))
-                    : new(StateUnavailable, null, read, $"The tenants were not applied, so every section answers at today's queries: {reason}", null);
+                    ? new(StateInvalid, null, read, null, McpHelpers.Refusal("tenant_template", $"Invalid tenant_template value '{templateName}'. {reason}"))
+                    : new(StateEmpty, null, read, $"The tenants were not applied, so every section answers at today's queries: {reason}", null);
             }
 
             return new(StateOk, result, read, null, null);
@@ -102,7 +105,7 @@ internal static class DarlingMcpHeadroomTenants
         {
             logger?.LogWarning(ex, "get_headroom_projection: the tenant read for server {ServerId} failed; the answer goes at today's queries.", serverId);
             var timedOut = ex is TimeoutException || ex.InnerException is TimeoutException || ex is OperationCanceledException;
-            return new(StateUnavailable, null, null, timedOut
+            return new(StateFailed, null, null, timedOut
                 ? string.Create(Inv, $"The tenants were not applied, because their read did not finish within {seconds} s, so every section answers at today's queries.")
                 : $"The tenants were not applied, because their read failed ({ex.GetType().Name}), so every section answers at today's queries.",
                 null);
@@ -133,8 +136,9 @@ internal static class DarlingMcpHeadroomTenants
                     name,
                     name.Length == 0 || SystemDatabases.Contains(name),
                     hours,
-                    Bytes(s?.DataUsedBytes),
-                    s?.DataGrowthBytesPerDay is { } g && double.IsFinite(g) ? g : null);
+                    Bytes(s?.SizeBytes ?? s?.DataUsedBytes),
+                    s?.DataGrowthBytesPerDay is { } g && double.IsFinite(g) ? g : null,
+                    s is null || s.LogFiles > 0);
             })
             .ToList();
     }
@@ -149,13 +153,13 @@ internal static class DarlingMcpHeadroomTenants
     internal static StorageVolumeAddition? Addition(TenantStorageGrowth? storage) =>
         storage is null || (storage.AddedSizeBytes is null && storage.AddedGrowthBytesPerDay is null)
             ? null
-            : new StorageVolumeAddition((decimal)((storage.AddedSizeBytes ?? 0) / BytesPerMb), (storage.AddedGrowthBytesPerDay ?? 0) / BytesPerMb);
+            : new StorageVolumeAddition((decimal)((storage.AddedSizeBytes ?? 0) / BytesPerMb), (storage.AddedGrowthBytesPerDay ?? 0) / BytesPerMb, storage.SizeIncludesLog);
 
     /// <summary>The storage addition for the band's upper edge (the busiest tenth, or the template).</summary>
     internal static StorageVolumeAddition? UpperAddition(TenantStorageGrowth? storage) =>
         storage is null || (storage.UpperAddedSizeBytes is null && storage.UpperAddedGrowthBytesPerDay is null)
             ? null
-            : new StorageVolumeAddition((decimal)((storage.UpperAddedSizeBytes ?? 0) / BytesPerMb), (storage.UpperAddedGrowthBytesPerDay ?? 0) / BytesPerMb);
+            : new StorageVolumeAddition((decimal)((storage.UpperAddedSizeBytes ?? 0) / BytesPerMb), (storage.UpperAddedGrowthBytesPerDay ?? 0) / BytesPerMb, storage.UpperSizeIncludesLog);
 
     /// <summary>The tenants applied to CPU: the projection at the tenant multiplier and at the upper multiplier, or null with the reason
     /// CPU is not offered (the tenant check, or the CPU engine's own check on the CPU tied to databases).</summary>
@@ -194,7 +198,9 @@ internal static class DarlingMcpHeadroomTenants
 
         if (applied is null)
         {
-            list.Add(new("tenants_not_applied", $"{notOffered} CPU is projected at today's queries. Storage still uses the tenants."));
+            list.Add(new("tenants_not_applied", Addition(answer.Result.Storage) is null
+                ? $"{notOffered} CPU is projected at today's queries. Storage does not use the tenants either: no tenant database has a size or growth measured."
+                : $"{notOffered} CPU is projected at today's queries. Storage still uses the tenants."));
             return list;
         }
 
@@ -305,7 +311,8 @@ internal static class DarlingMcpHeadroomTenants
                 upper_added_size_mb = Mb(st.UpperAddedSizeBytes),
                 added_growth_mb_per_day = Mb(st.AddedGrowthBytesPerDay),
                 upper_added_growth_mb_per_day = Mb(st.UpperAddedGrowthBytesPerDay),
-                applied = storageAtTenants is not null,
+                // True only when the tenants moved a file: its first limit with them is not its first limit without them.
+                applied = storageAtTenants is { FilesMovedByAddition: > 0 },
                 nearest_at_tenants = Nearest(storageAtTenants),
                 nearest_at_upper = Nearest(storageAtUpper),
                 databases_without_size = Names(st.DatabasesWithoutSize),

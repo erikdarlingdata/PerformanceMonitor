@@ -108,13 +108,13 @@ CROSS JOIN (VALUES (1, 'alpha', 0.10), (2, 'bravo', 0.15), (3, 'charlie', 0.25))
             BoxId, BoxServer, DarlingMcpTestData.Naive(From), DarlingMcpTestData.Naive(AsOf), DarlingMcpTestData.Naive(BurstDay), against);
 
     /// <summary>One data file per database, a sample a day for 20 days ending an hour before as_of, on a volume with 50,000 MB free.</summary>
-    private static Task SizesAsync(NpgsqlConnection c, CancellationToken ct) =>
+    private static Task SizesAsync(NpgsqlConnection c, CancellationToken ct, bool volumeFree = true) =>
         DarlingMcpTestData.ExecAsync(c, ct,
             @"INSERT INTO collect.database_size_stats (collection_id, collection_time, server_id, server_name, database_name, file_id, file_name, file_type_desc, used_size_mb, total_size_mb, max_size_mb, volume_mount_point, volume_free_mb, auto_growth_mb)
-SELECT 7000 + d.n * 100 + g, $1::timestamp - g * interval '1 day', $2, $3, d.db, 1, d.db || '_data', 'ROWS', d.size - d.growth * g, 8000, -1, 'D:\', 50000, 64
+SELECT 7000 + d.n * 100 + g, $1::timestamp - g * interval '1 day', $2, $3, d.db, 1, d.db || '_data', 'ROWS', d.size - d.growth * g, 8000, -1, 'D:\', CASE WHEN $4 THEN 50000 END, 64
 FROM generate_series(0, 19) AS g
 CROSS JOIN (VALUES (1, 'alpha', 1000, 10), (2, 'bravo', 2000, 20), (3, 'charlie', 4000, 40)) AS d(n, db, size, growth)",
-            DarlingMcpTestData.Naive(AsOf.AddHours(-1)), BoxId, BoxServer);
+            DarlingMcpTestData.Naive(AsOf.AddHours(-1)), BoxId, BoxServer, volumeFree);
 
     private static async Task SeedAsync(NpgsqlConnection c, CancellationToken ct, bool against = false)
     {
@@ -180,10 +180,10 @@ CROSS JOIN (VALUES (1, 'alpha', 1000, 10), (2, 'bravo', 2000, 20), (3, 'charlie'
 
             // Storage: two of bravo's 2,000 MB now and 20 MB a day over 28 days take 5,120 MB of each volume's free space.
             var storage = tenants.GetProperty("storage");
-            Assert.Equal(4000, storage.GetProperty("added_size_mb").GetDouble(), 0);
+            Assert.Equal(16000, storage.GetProperty("added_size_mb").GetDouble(), 0);
             Assert.Equal(40, storage.GetProperty("added_growth_mb_per_day").GetDouble(), 0);
             Assert.True(storage.GetProperty("applied").GetBoolean());
-            Assert.Equal(4000 + 40 * LookaheadDays, VolumeLimit(today, "alpha") - VolumeLimit(root, "alpha"), 0);
+            Assert.Equal(16000 + 40 * LookaheadDays, VolumeLimit(today, "alpha") - VolumeLimit(root, "alpha"), 0);
             Assert.Contains(root.GetProperty("storage").GetProperty("assumptions").EnumerateArray(), a => a.GetProperty("key").GetString() == "added_databases");
             Assert.Equal(DarlingMcpHeadroomTenants.IoSentence, tenants.GetProperty("io").GetString());
         });
@@ -200,8 +200,8 @@ CROSS JOIN (VALUES (1, 'alpha', 1000, 10), (2, 'bravo', 2000, 20), (3, 'charlie'
             Assert.Equal("charlie", tenants.GetProperty("tenant").GetProperty("database").GetString());
             Assert.Equal("charlie", tenants.GetProperty("upper_tenant").GetProperty("database").GetString());
             Assert.Equal(2.0, tenants.GetProperty("cpu").GetProperty("multiplier").GetDouble(), 3);
-            Assert.Equal(8000, tenants.GetProperty("storage").GetProperty("added_size_mb").GetDouble(), 0);
-            Assert.Equal(8000 + 80 * LookaheadDays, VolumeLimit(today, "alpha") - VolumeLimit(root, "alpha"), 0);
+            Assert.Equal(16000, tenants.GetProperty("storage").GetProperty("added_size_mb").GetDouble(), 0);
+            Assert.Equal(16000 + 80 * LookaheadDays, VolumeLimit(today, "alpha") - VolumeLimit(root, "alpha"), 0);
         });
     }
 
@@ -253,7 +253,7 @@ CROSS JOIN (VALUES (1, 'alpha', 1000, 10), (2, 'bravo', 2000, 20), (3, 'charlie'
                 root.GetProperty("cpu").GetProperty("projected_weekly_peak_percent").GetDouble());
             Assert.Contains("Storage still uses the tenants", Assumption(root, "tenants_not_applied"), StringComparison.Ordinal);
             Assert.True(tenants.GetProperty("storage").GetProperty("applied").GetBoolean());
-            Assert.Equal(4000 + 40 * LookaheadDays, VolumeLimit(today, "alpha") - VolumeLimit(root, "alpha"), 0);
+            Assert.Equal(16000 + 40 * LookaheadDays, VolumeLimit(today, "alpha") - VolumeLimit(root, "alpha"), 0);
         });
     }
 
@@ -299,11 +299,76 @@ CROSS JOIN (VALUES (1, 'alpha', 1000, 10), (2, 'bravo', 2000, 20), (3, 'charlie'
         {
             var today = await AnswerAsync(postgres, null, null, ct);
             var root = await AnswerAsync(postgres, 2, null, ct, deadline: TimeSpan.Zero);
-            Assert.Equal("unavailable", Text(root, "tenants_status"));
+            Assert.Equal("failed", Text(root, "tenants_status"));
             Assert.Contains("their read did not finish", Text(root, "tenants_note"), StringComparison.Ordinal);
             Assert.Equal(1.0, root.GetProperty("cpu").GetProperty("queries_multiplier_applied").GetDouble());
             Assert.Contains("their read did not finish", Assumption(root, "tenants_not_applied"), StringComparison.Ordinal);
             Assert.Equal(VolumeLimit(today, "alpha"), VolumeLimit(root, "alpha"));
+        });
+    }
+
+    [Fact]
+    public async Task A_server_with_no_tenant_database_answers_empty_and_says_nothing_was_read()
+    {
+        await WithStoreAsync((c, ct) => CpuAsync(c, ct, BoxId, BoxServer), async (postgres, ct) =>
+        {
+            var root = await AnswerAsync(postgres, 2, null, ct);
+            Assert.Equal("empty", Text(root, "tenants_status"));
+            Assert.Contains("No database statement CPU and no database file size were read", Text(root, "tenants_note"), StringComparison.Ordinal);
+            Assert.DoesNotContain("no database other than the system databases", Text(root, "tenants_note"), StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public async Task With_no_counted_cpu_hour_storage_still_takes_the_tenants()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await DatabaseCpuAsync(c, ct);
+            await SizesAsync(c, ct);
+        }, async (postgres, ct) =>
+        {
+            var today = Parse(await ToolAsync(postgres, BoxServer, null, null, ct));
+            var root = Parse(await ToolAsync(postgres, BoxServer, 2, null, ct));
+            Assert.Equal("unavailable", Text(root, "status"));
+            Assert.Equal("ok", Text(root, "tenants_status"));
+            var tenants = root.GetProperty("tenants");
+            Assert.Contains(DarlingMcpHeadroomTools.NoCpuHourTenantsReason, tenants.ToString(), StringComparison.Ordinal);
+            Assert.True(tenants.GetProperty("storage").GetProperty("applied").GetBoolean());
+            Assert.Equal(16000 + 40 * LookaheadDays, VolumeLimit(today, "alpha") - VolumeLimit(root, "alpha"), 0);
+        });
+    }
+
+    [Fact]
+    public async Task Tenants_that_fill_the_volume_raise_no_problem_and_say_so()
+    {
+        await WithStoreAsync((c, ct) => SeedAsync(c, ct), async (postgres, ct) =>
+        {
+            // Ten tenants of 8,000 MB need 80,000 MB on a volume with 50,000 MB free, so every file is at its limit at the tenants.
+            var today = await AnswerAsync(postgres, null, null, ct);
+            var root = await AnswerAsync(postgres, 10, null, ct);
+            var files = root.GetProperty("storage").GetProperty("files").EnumerateArray().ToList();
+            Assert.Equal(3, files.Count);
+            Assert.True(root.GetProperty("storage").GetProperty("files_reaching_limit").GetInt32() > 0, root.GetProperty("storage").ToString());
+            Assert.All(files, f => Assert.Equal(JsonValueKind.Null, f.GetProperty("problem_key").ValueKind));
+            Assert.All(today.GetProperty("storage").GetProperty("files").EnumerateArray(), f => Assert.Equal(JsonValueKind.Null, f.GetProperty("problem_key").ValueKind));
+            Assert.Contains("short", root.GetProperty("storage").ToString(), StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public async Task Tenants_on_files_with_no_volume_free_move_no_file_and_are_not_applied()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await CpuAsync(c, ct, BoxId, BoxServer);
+            await DatabaseCpuAsync(c, ct);
+            await SizesAsync(c, ct, volumeFree: false);
+        }, async (postgres, ct) =>
+        {
+            var root = await AnswerAsync(postgres, 2, null, ct);
+            Assert.Equal("ok", Text(root, "tenants_status"));
+            Assert.False(root.GetProperty("tenants").GetProperty("storage").GetProperty("applied").GetBoolean());
         });
     }
 

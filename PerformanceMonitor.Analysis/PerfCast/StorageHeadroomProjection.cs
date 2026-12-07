@@ -99,7 +99,12 @@ public sealed record StorageFileProjection(
     string Summary,
     PerfCastLimit Limit,
     PerfCastHeadroom Headroom,
-    bool LowConfidence);
+    bool LowConfidence)
+{
+    /// <summary>#10528: the same file projected without the added databases, set only when an addition took room on the volumes. A
+    /// problem is judged on it, so a limit only the what-if reaches raises no problem key.</summary>
+    public StorageFileProjection? WithoutAddition { get; init; }
+}
 
 /// <summary>Why a file is left out of the projection (#10525).</summary>
 public enum StorageLeftOutKind
@@ -135,7 +140,7 @@ public sealed record StorageFilesLeftOut(StorageLeftOutKind Kind, string Reason,
 /// the lookahead's end (<see cref="RoomByMb"/>), as if they landed on that file's volume. Taking the whole room at as_of is
 /// conservative: a file that reaches its volume limit with them reaches it no later than the projection says.
 /// </summary>
-public sealed record StorageVolumeAddition(decimal SizeMb, double GrowthMbPerDay)
+public sealed record StorageVolumeAddition(decimal SizeMb, double GrowthMbPerDay, bool LogFilesIncluded = true)
 {
     /// <summary>The room the added databases hold by <paramref name="lookaheadDays"/> days after as_of: their size now plus their
     /// growth over the lookahead, never below 0.</summary>
@@ -153,7 +158,12 @@ public sealed record StorageHeadroomResult(
     decimal DataMultiplier,
     IReadOnlyList<StorageFileProjection> Files,
     IReadOnlyList<StorageFilesLeftOut> LeftOut,
-    IReadOnlyList<PerfCastAssumption> Assumptions);
+    IReadOnlyList<PerfCastAssumption> Assumptions)
+{
+    /// <summary>#10528: how many projected files the added databases moved: their first limit with the addition is not the one without
+    /// it. 0 with no addition.</summary>
+    public int FilesMovedByAddition { get; init; }
+}
 
 /// <summary>
 /// PerfCast's storage headroom engine (#10525, part of #10523). Pure: it reads no store and no clock, and the caller
@@ -276,6 +286,7 @@ public static class StorageHeadroomProjection
         }
 
         var volumeTaken = addedOnVolume?.RoomByMb(lookaheadDays) ?? 0m;
+        int moved = 0;
         var projected = new List<StorageFileProjection>();
         var leftOut = new List<(StorageLeftOutKind Kind, string Reason, StorageFileSeries File)>();
         var recentFrom = asOfUtc.AddDays(-RecentSampleDays);
@@ -331,7 +342,18 @@ public static class StorageHeadroomProjection
                     "No limit applies: the file can grow, has no max size and no volume free space was collected, and the 16 TB data file cap is SQL Server's, not this platform's.", file));
                 continue;
             }
-            projected.Add(ProjectFile(file, samples, settings, asOfUtc, lookaheadDays, dataMultiplier, limits, volumeTaken));
+            var projection = ProjectFile(file, samples, settings, asOfUtc, lookaheadDays, dataMultiplier, limits, volumeTaken);
+            if (volumeTaken > 0m)
+            {
+                /* The file without the added databases: a problem is judged on it, and the file moved only when its first limit did. */
+                var without = ProjectFile(file, samples, settings, asOfUtc, lookaheadDays, dataMultiplier, Limits(settings, boxedSqlServer, 0m), 0m);
+                if (without.FirstLimit.Kind != projection.FirstLimit.Kind || without.FirstLimit.LimitUsedMb != projection.FirstLimit.LimitUsedMb)
+                {
+                    moved++;
+                }
+                projection = projection with { WithoutAddition = without };
+            }
+            projected.Add(projection);
         }
 
         var assumptions = new List<PerfCastAssumption>
@@ -347,7 +369,10 @@ public static class StorageHeadroomProjection
         }
         if (addedOnVolume is not null)
         {
-            assumptions.Add(new("added_databases", $"The added databases grow no existing file, so they lower each volume's free space by the {Mb(volumeTaken)} they hold by the lookahead's end ({Mb(Math.Max(0m, addedOnVolume.SizeMb))} now and {(double.IsFinite(addedOnVolume.GrowthMbPerDay) ? Math.Max(0, addedOnVolume.GrowthMbPerDay) : 0).ToString("0.#", CultureInfo.InvariantCulture)} MB a day), taken at as_of and as if they landed on each file's volume, so a date against volume free space comes no later than one with their growth spread over the days."));
+            var held = $"{Mb(volumeTaken)} they hold by the lookahead's end ({Mb(Math.Max(0m, addedOnVolume.SizeMb))} now, allocated{(addedOnVolume.LogFilesIncluded ? " with its log files" : " data only, log files not included, since the size read holds no log file")}, and {(double.IsFinite(addedOnVolume.GrowthMbPerDay) ? Math.Max(0, addedOnVolume.GrowthMbPerDay) : 0).ToString("0.#", CultureInfo.InvariantCulture)} MB a day)";
+            assumptions.Add(new("added_databases", moved > 0
+                ? $"The added databases grow no existing file, so they lower each volume's free space by the {held}, taken at as_of and as if they landed on each file's volume, so a date against volume free space comes no later than one with their growth spread over the days. A file whose volume has less free than that is at its limit now, and its limit names the shortfall."
+                : $"The added databases grow no existing file and take only volume free space, the {held}, and no file's projection moves with them: no projected file has its volume's free space collected, or each one reaches another limit first."));
         }
 
         var grouped = leftOut
@@ -362,7 +387,7 @@ public static class StorageHeadroomProjection
                     .ToList()))
             .ToList();
 
-        return new StorageHeadroomResult(asOfUtc, lookaheadDays, dataMultiplier, projected, grouped, assumptions);
+        return new StorageHeadroomResult(asOfUtc, lookaheadDays, dataMultiplier, projected, grouped, assumptions) { FilesMovedByAddition = moved };
     }
 
     /// <summary>
@@ -438,6 +463,11 @@ public static class StorageHeadroomProjection
         (StorageProjectionStatus status, DateTime? fullBy, string summary) atToday = multiplier == 1m
             ? (status, fullBy, summary)
             : Judge(first.LimitUsedMb - currentUsed, shortLine, longLine, 1, latestDay, asOfUtc, lookaheadDays, limitName);
+        /* #10528: added databases that need more than the volume has free put the file at its limit now, and its sentences say by how much. */
+        var shortfall = VolumeShortfall(settings, volumeTaken);
+        var shortfallClause = shortfall > 0m ? $" The added databases need {Mb(shortfall)} more than the volume's {Mb(settings.VolumeFreeMb ?? 0m)} free." : "";
+        summary += shortfallClause;
+        atToday.summary += shortfallClause;
 
         /* The shared PerfCast shape (#10523), so every resource states its limit and headroom the same way. The
            projection at multiplier x is x times the 1x projection (projectedAt above), a straight line from the latest
@@ -589,6 +619,7 @@ public static class StorageHeadroomProjection
             StorageLimitKind.AllocatedSize => $"The file cannot grow, so its allocated {Mb(allocated)}.",
             StorageLimitKind.MaxSize => $"The file's max size, {Mb(latest.MaxSizeMb ?? 0m)}.",
             StorageLimitKind.EngineCap => "The engine's 16 TB cap on one data file.",
+            _ when VolumeShortfall(latest, volumeTaken) is var shortfall && shortfall > 0m => $"The added databases hold {Mb(volumeTaken)} by the lookahead's end and the volume has {Mb(latest.VolumeFreeMb ?? 0m)} free, {Mb(shortfall)} short, so the volume is full now and the file is at its limit at its used {Mb(latest.UsedSizeMb ?? 0m)}.",
             _ when volumeTaken > 0m => $"The file's allocated {Mb(allocated)} plus the volume's {Mb(latest.VolumeFreeMb ?? 0m)} free, less the {Mb(volumeTaken)} the added databases hold by the lookahead's end.",
             _ => $"The file's allocated {Mb(allocated)} plus the volume's {Mb(latest.VolumeFreeMb ?? 0m)} free.",
         };
@@ -618,11 +649,18 @@ public static class StorageHeadroomProjection
         }
         if (latest.VolumeFreeMb.HasValue)
         {
-            // #10528: added databases take their room from the volume, never below none left.
-            limits.Add(new StorageLimit(StorageLimitKind.VolumeFree, allocated + Math.Max(0m, latest.VolumeFreeMb.Value - volumeTaken), 0m));
+            /* #10528: added databases take their room from the volume. When they need more than it has free, the volume is full now,
+               so the file is at its limit at its used size, and the basis and the sentence name the shortfall. */
+            limits.Add(new StorageLimit(StorageLimitKind.VolumeFree, VolumeShortfall(latest, volumeTaken) > 0m
+                ? latest.UsedSizeMb!.Value
+                : allocated + latest.VolumeFreeMb.Value - volumeTaken, 0m));
         }
         return limits;
     }
+
+    /// <summary>#10528: how much more room the added databases need than the file's volume has free, or 0.</summary>
+    private static decimal VolumeShortfall(StorageFileSample latest, decimal volumeTaken) =>
+        latest.VolumeFreeMb is { } free && volumeTaken > free ? volumeTaken - free : 0m;
 
     /// <summary>A file cannot grow past its allocated size when sys.master_files (or sys.database_files) says
     /// max_size 0 (no growth allowed) or growth 0 (autogrow off), whether the step is fixed or a percent.</summary>
