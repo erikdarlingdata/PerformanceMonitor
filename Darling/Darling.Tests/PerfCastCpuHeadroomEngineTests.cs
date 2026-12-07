@@ -1472,6 +1472,45 @@ public sealed class PerfCastCpuHeadroomEngineTests
         Assert.Contains(result.Summary.Assumptions, a => a.Key == "local_hours" && a.Sentence.Contains("its time zone has at that hour", StringComparison.Ordinal));
     }
 
+    // #10629: an older capture with an offset and no time zone, and a newest one whose zone resolves. The hours under each are
+    // counted apart, so the offset-only part of the lookback is not called zone-aware.
+    [Fact]
+    public void MixedClockSourcesCountTheHoursOnEachSource()
+    {
+        var asOf = new DateTime(2027, 3, 1, 0, 0, 0, DateTimeKind.Utc);
+        var zonedFrom = asOf.AddDays(-10);
+        var cpu = LocalPeakHistory(asOf, _ => -300);
+        var clock = new[] { new ServerClockCapture(asOf.AddDays(-29), -300, null), new ServerClockCapture(zonedFrom, -300, "Eastern Standard Time") };
+
+        var result = CpuHeadroomEngine.Project(new CpuProjectionRequest(cpu, new[] { new CpuCountSample(asOf.AddDays(-28), 4) }, Array.Empty<LoadHourSample>(), asOf, ClockCaptures: clock));
+
+        int zoned = cpu.Count(h => h.HourUtc >= zonedFrom);
+        var local = result.Summary!.Assumptions.Single(a => a.Key == "local_hours");
+        Assert.DoesNotContain("its time zone has at that hour", local.Sentence, StringComparison.Ordinal);
+        Assert.Contains($"{zoned} of the {cpu.Count} counted hours fall under a clock capture whose time zone resolves here", local.Sentence, StringComparison.Ordinal);
+        Assert.Contains($"The other {cpu.Count - zoned} fall under a capture", local.Sentence, StringComparison.Ordinal);
+        Assert.Contains("The lookahead takes the newest capture's time zone", local.Sentence, StringComparison.Ordinal);
+    }
+
+    // #10629: Lord Howe Island's clock moves from +10:30 to +11:00 at its daylight saving start (2026-10-03 15:30 UTC), so the UTC
+    // hour buckets cover different local half hours on either side of it, which is stated. India's +05:30 all through keeps every
+    // bucket on the same local span and is not.
+    [Fact]
+    public void OffsetChangeByPartOfAnHourIsStated()
+    {
+        var asOf = new DateTime(2026, 10, 20, 0, 0, 0, DateTimeKind.Utc);
+        var cpu = LocalPeakHistory(asOf, _ => 630);
+        var counts = new[] { new CpuCountSample(asOf.AddDays(-28), 4) };
+        var lordHowe = new[] { new ServerClockCapture(asOf.AddDays(-29), 630, null), new ServerClockCapture(new DateTime(2026, 10, 3, 15, 30, 0, DateTimeKind.Utc), 660, null) };
+        var india = new[] { new ServerClockCapture(asOf.AddDays(-29), 330, null) };
+
+        var shifted = CpuHeadroomEngine.Project(new CpuProjectionRequest(cpu, counts, Array.Empty<LoadHourSample>(), asOf, ClockCaptures: lordHowe));
+        var steady = CpuHeadroomEngine.Project(new CpuProjectionRequest(cpu, counts, Array.Empty<LoadHourSample>(), asOf, ClockCaptures: india));
+
+        Assert.Contains(shifted.Summary!.Assumptions, a => a.Key == "part_hour_offset_change" && a.Sentence.Contains("Lord Howe", StringComparison.Ordinal));
+        Assert.DoesNotContain(steady.Summary!.Assumptions, a => a.Key == "part_hour_offset_change");
+    }
+
     // #10588: 30% CPU with one 85% weekly peak at a local hour of the week, on Eastern time at one offset over the lookback.
     private static CpuProjection ProjectEasternWeeklyPeak(DateTime asOf, int offsetMinutes, DayOfWeek day, int hour)
     {

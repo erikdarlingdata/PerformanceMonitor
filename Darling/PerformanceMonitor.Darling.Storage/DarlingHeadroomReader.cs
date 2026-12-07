@@ -142,6 +142,21 @@ AND   p.collection_time >= coalesce(
 AND   p.collection_time < $3
 ORDER BY p.collection_time";
 
+    /// <summary>The newest capture before start with a UTC offset (#10629). The properties series' seed is the newest capture
+    /// before start, which the count rule needs whatever its offset, so a seed with no offset would leave the hours before the
+    /// window's first offset to the oldest capture inside it. This one seeds the clock in its place.</summary>
+    internal const string ClockSeedSql = @"
+SELECT
+    p.collection_time,
+    p.utc_offset_minutes,
+    p.time_zone_id
+FROM collect.server_properties AS p
+WHERE p.server_id = $1
+AND   p.collection_time < $2
+AND   p.utc_offset_minutes IS NOT NULL
+ORDER BY p.collection_time DESC
+LIMIT 1";
+
     /// <summary>Hourly Batch Requests/sec from the per-collection baseline: the hour's summed delta over its summed sample
     /// interval, over the collections inside [start, end). The bucket bounds keep the read on the window's chunks. A collection
     /// with no interval is left out of the rate and counted.</summary>
@@ -229,6 +244,21 @@ ORDER BY b.bucket";
 
                 propertyCounts.Add((at, reader.IsDBNull(2) ? null : reader.GetInt32(2)));
                 clock.Add(new ServerClockCapture(at, reader.IsDBNull(3) ? null : reader.GetInt32(3), reader.IsDBNull(4) ? null : reader.GetString(4)));
+            }
+        }
+
+        /* #10629: a seed with no offset is skipped for the clock, and the newest capture before start that has one seeds it. */
+        if (clock.Count > 0 && clock[0].CapturedAtUtc < start && clock[0].UtcOffsetMinutes is null)
+        {
+            await using var command = postgres.CreateCommand(ClockSeedSql);
+            command.CommandTimeout = commandTimeoutSeconds;
+            command.Parameters.AddWithValue(serverId);
+            command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(start, DateTimeKind.Unspecified));
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            if (await reader.ReadAsync(cancellationToken))
+            {
+                clock.Insert(0, new ServerClockCapture(
+                    DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc), reader.GetInt32(1), reader.IsDBNull(2) ? null : reader.GetString(2)));
             }
         }
 

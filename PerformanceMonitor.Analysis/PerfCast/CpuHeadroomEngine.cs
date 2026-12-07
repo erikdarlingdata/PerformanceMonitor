@@ -164,14 +164,22 @@ public static class CpuHeadroomEngine
         // The clock the hours of the week and of the day, and the days, are keyed on (#10588).
         var clock = HeadroomClock.From(request.ClockCaptures);
         string clockWord = clock.IsLocal ? "local" : "UTC";
+        // The counted hours' clock sources are told apart (#10629): a zone that resolves on the newest capture does not make the
+        // hours under older offset-only captures zone-aware.
+        int zonedHours = clock.IsLocal ? counted.Count(h => clock.ZoneAt(h.HourUtc)) : 0;
+        int offsetOnlyHours = clock.IsLocal ? counted.Count - zonedHours : 0;
         var assumptions = new List<PerfCastAssumption>
         {
             new("counted_hours", string.Create(CultureInfo.InvariantCulture, $"An hour counts when at least {MinimumSampledMinutes} of its minutes were sampled.")),
             !clock.IsLocal
                 ? new PerfCastAssumption("utc_hours", "Hours are UTC, because no UTC offset was captured for the server. A daylight saving change inside the lookback moves local-time peaks by an hour, so it can flatten a daily peak by up to half its height.")
-                : clock.ZoneResolved
+                : clock.ZoneResolved && offsetOnlyHours == 0
                     ? new PerfCastAssumption("local_hours", "Hours are the server's local clock: each hour takes the UTC offset its time zone has at that hour, so a daylight saving change inside the lookback or the lookahead keeps a daily peak in its local hour.")
-                    : new PerfCastAssumption("local_hours", "Hours are the server's local clock: each hour takes the UTC offset of the clock capture in effect at it. The newest capture names no time zone that resolves here to its captured offset, so an offset change after the newest capture is not projected, and a change between two captures is applied from the later one."),
+                    : !clock.ZoneResolved && zonedHours == 0
+                        ? new PerfCastAssumption("local_hours", "Hours are the server's local clock: each hour takes the UTC offset of the clock capture in effect at it. The newest capture names no time zone that resolves here to its captured offset, so an offset change after the newest capture is not projected, and a change between two captures is applied from the later one.")
+                        : new PerfCastAssumption("local_hours", string.Create(
+                            CultureInfo.InvariantCulture,
+                            $"Hours are the server's local clock, from two sources. {zonedHours} of the {counted.Count} counted hours fall under a clock capture whose time zone resolves here and take the UTC offset that zone has at each hour. The other {offsetOnlyHours} fall under a capture that names no time zone resolving here to its captured offset and take that capture's offset, so a daylight saving change among them is applied only from the next capture. {(clock.ZoneResolved ? "The lookahead takes the newest capture's time zone, so a daylight saving change inside it keeps a daily peak in its local hour." : "The lookahead takes the newest capture's offset, so an offset change after the newest capture is not projected.")}")),
             todayCount is int c
                 ? new PerfCastAssumption("cores_used", string.Create(CultureInfo.InvariantCulture, $"CPU is cores used, each hour's CPU percent times that hour's CPU count, shown as a percent of today's {c} CPUs."))
                 : new PerfCastAssumption("cores_used", "No CPU count was collected, so CPU percent is used as it was sampled."),
@@ -179,6 +187,13 @@ public static class CpuHeadroomEngine
         if (nonFiniteAssumption is not null)
         {
             assumptions.Add(nonFiniteAssumption);
+        }
+
+        // Hour buckets are UTC hours, so an offset that moves by part of an hour (#10629) leaves them on different local spans
+        // on either side of the change. It is stated, not corrected.
+        if (clock.PartHourShiftBetween(counted[0].HourUtc, (asOf > lookbackEnd ? asOf : lookbackEnd).AddDays(lookaheadDays)))
+        {
+            assumptions.Add(new("part_hour_offset_change", "The server's UTC offset changes by part of an hour inside the lookback or the lookahead (a 30-minute daylight saving change, as on Lord Howe Island). Hours are whole UTC hours, so on one side of the change each hour spans the second half of one local hour and the first half of the next, and a local peak can split over two hours."));
         }
 
         // Level step.
@@ -916,6 +931,11 @@ public static class CpuHeadroomEngine
 
     internal static int HourOfWeek(DateTime hour) => (int)hour.DayOfWeek * 24 + hour.Hour;
 
+    /// <summary>The server's wall-clock time at each UTC time, on the clock <see cref="Project"/> keys its hours and days on
+    /// (#10588): local when a UTC offset was captured, else the UTC time itself. <c>get_headroom_projection</c> groups its days
+    /// at the server's local midnight with it (#10629).</summary>
+    public static Func<DateTime, DateTime> ServerClock(IReadOnlyList<ServerClockCapture>? captures) => HeadroomClock.From(captures).Local;
+
     private static double Median(IEnumerable<double> values)
     {
         var sorted = values.OrderBy(v => v).ToArray();
@@ -1017,6 +1037,38 @@ public static class CpuHeadroomEngine
         /// <summary>True when the newest capture's time zone resolves here, so offset changes in the lookahead are applied.</summary>
         public bool ZoneResolved => _captures.Count > 0 && _captures[^1].Zone is not null;
 
+        /// <summary>True when the capture in effect at <paramref name="utc"/> has a time zone that resolves here, so that hour
+        /// takes the zone's offset, not the captured one (#10629).</summary>
+        public bool ZoneAt(DateTime utc) => IsLocal && CaptureAt(AsUtc(utc)).Zone is not null;
+
+        /// <summary>True when the minutes past the hour of the server's offset take more than one value over the whole UTC hours
+        /// from <paramref name="fromUtc"/> to <paramref name="toUtc"/> (a 30-minute daylight saving change, as on Lord Howe
+        /// Island), so the UTC hour buckets cover different local half hours on either side of the change (#10629). An offset
+        /// that is always a whole hour, or always the same part of one (+05:30), keeps every bucket on the same local span.</summary>
+        public bool PartHourShiftBetween(DateTime fromUtc, DateTime toUtc)
+        {
+            if (!IsLocal)
+            {
+                return false;
+            }
+
+            int? first = null;
+            for (DateTime h = AsUtc(fromUtc); h < AsUtc(toUtc); h = h.AddHours(1))
+            {
+                int part = ((OffsetAt(h) % MinutesPerHour) + MinutesPerHour) % MinutesPerHour;
+                if (first is null)
+                {
+                    first = part;
+                }
+                else if (part != first)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         /// <summary>The server's wall-clock time at <paramref name="utc"/>, or <paramref name="utc"/> itself on UTC.</summary>
         public DateTime Local(DateTime utc)
         {
@@ -1076,6 +1128,15 @@ public static class CpuHeadroomEngine
                 return known;
             }
 
+            var capture = CaptureAt(utc);
+            int offset = capture.Zone is TimeZoneInfo zone ? (int)zone.GetUtcOffset(utc).TotalMinutes : capture.Offset;
+            _offsets[utc] = offset;
+            return offset;
+        }
+
+        // The capture in effect at utc: the newest at or before it, else the oldest.
+        private (DateTime At, int Offset, TimeZoneInfo? Zone) CaptureAt(DateTime utc)
+        {
             var capture = _captures[0];
             foreach (var c in _captures)
             {
@@ -1087,9 +1148,7 @@ public static class CpuHeadroomEngine
                 capture = c;
             }
 
-            int offset = capture.Zone is TimeZoneInfo zone ? (int)zone.GetUtcOffset(utc).TotalMinutes : capture.Offset;
-            _offsets[utc] = offset;
-            return offset;
+            return capture;
         }
 
         // A time that is not Local is UTC: an Unspecified one is read as UTC, never as the zone's own wall clock.
