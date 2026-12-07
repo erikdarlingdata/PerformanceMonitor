@@ -1358,9 +1358,12 @@ public static class SqlLimitsEngine
     /// files of the user and system databases in the instance storage size, so every collected data and log file is summed, tempdb's only
     /// where the tier keeps it on the instance storage (<see cref="PlatformLimitRow.TempdbInInstanceStorage"/>). FILESTREAM containers are
     /// left out, as a Managed Instance has no FILESTREAM. The files are the whole instance's (<see cref="SqlLimitsRequest.InstanceFiles"/>)
-    /// even when the request is narrowed to one database. When some user databases have no collected size (the user database count is
-    /// unknown, a lower bound, or above the user databases with files), the sum is a floor: it can cross the cap but never clears it, so
-    /// under the cap it is stated as an assumption, not as a finding. With no tier row, or no files, nothing is stated.
+    /// even when the request is narrowed to one database. When some databases have no collected size (the user database count is above the
+    /// user databases with files, or a system database the tier counts has no file rows, #10891), the sum is a floor: it can cross the cap
+    /// but never clears it, so under the cap it is stated as an assumption, not as a finding. When the user database count is unknown or a
+    /// lower bound, the coverage cannot be checked, and under the cap that is stated the same way. A size between two caps the store cannot
+    /// choose between (Business Critical's regional caps, General Purpose's and Next-gen General Purpose's) gets no verdict (#10891). With
+    /// no tier row, or no files, nothing is stated.
     /// </summary>
     private static void ManagedInstanceStorage(
         SqlLimitsRequest r, PlatformLimitRow? row, List<SqlLimitFinding> findings, List<SqlLimitAssumption> assumptions)
@@ -1382,7 +1385,15 @@ public static class SqlLimitsEngine
         var databases = files.Select(f => f.DatabaseName).Distinct(StringComparer.Ordinal).Count();
         var userDatabasesWithFiles = files.Select(f => f.DatabaseName).Where(n => !ManagedInstanceSystemDatabases.Contains(n))
             .Distinct(StringComparer.Ordinal).Count();
-        var partial = r.DatabaseCount is not { } userDatabases || r.DatabaseCountIsLowerBound || userDatabasesWithFiles < userDatabases;
+        // #10891: a system database the tier counts (tempdb only where it is on the instance storage) with no file rows leaves the sum a
+        // floor, as a user database with no collected size does. With no full user database count, the coverage cannot be checked.
+        var missingSystem = new[] { "master", "model", "msdb", "tempdb" }
+            .Where(n => row.TempdbInInstanceStorage || !string.Equals(n, "tempdb", StringComparison.Ordinal))
+            .Where(n => !files.Any(f => string.Equals(f.DatabaseName, n, StringComparison.Ordinal)))
+            .ToList();
+        var countUnknown = r.DatabaseCount is null || r.DatabaseCountIsLowerBound;
+        var userMissing = !countUnknown && userDatabasesWithFiles < r.DatabaseCount;
+        var partial = countUnknown || userMissing || missingSystem.Count > 0;
         var (sizeShown, capShown) = MbShown(size, cap);
         var databasesShown = databases == 1 ? "1 database" : N(databases) + " databases";
         // #10891: storage between two caps the store cannot choose between gets no verdict. Business Critical's cap is 16 TB in the regions
@@ -1391,9 +1402,8 @@ public static class SqlLimitsEngine
         var nextGen = NextGenOption(row);
         if (row.LowerRegionInstanceStorageMb is { } lowerRegion && size >= lowerRegion && size < cap)
         {
-            var (regionSizeShown, regionCapShown) = MbShown(size, cap);
             assumptions.Add(new("managed_instance_storage_between_caps",
-                $"The data and log files of the {databasesShown} with collected sizes total {regionSizeShown}, at or over the {Mb(lowerRegion)} {row.ProductName} allows in the regions without {Tb(cap)} and under the {regionCapShown} it allows on scale-up in the regions that offer it. The store does not record the instance's region, so no crossing is claimed."));
+                $"The data and log files of the {databasesShown} with collected sizes total {sizeShown}, at or over the {Mb(lowerRegion)} {row.ProductName} allows in the regions without {Tb(cap)} and under the {capShown} it allows on scale-up in the regions that offer it. The store does not record the instance's region, so no crossing is claimed."));
             return;
         }
 
@@ -1407,8 +1417,23 @@ public static class SqlLimitsEngine
 
         if (partial && size < cap)
         {
-            assumptions.Add(new("instance_storage_partial",
-                $"The data and log files of the {(databases == 1 ? "1 database" : N(databases) + " databases")} with collected sizes total {sizeShown}, but not every user database's size was collected, so {sizeShown} is a floor of the instance's storage and it is not compared with the {capShown} {row.ProductName} allows on scale-up."));
+            var missing = new List<string>();
+            if (userMissing)
+            {
+                missing.Add("not every user database's size was collected");
+            }
+
+            if (missingSystem.Count > 0)
+            {
+                var names = missingSystem.Count == 1
+                    ? missingSystem[0]
+                    : string.Join(", ", missingSystem.Take(missingSystem.Count - 1)) + " and " + missingSystem[^1];
+                missing.Add($"no file sizes were collected for {names}");
+            }
+
+            assumptions.Add(new("instance_storage_partial", missing.Count > 0
+                ? $"The data and log files of the {databasesShown} with collected sizes total {sizeShown}, but {string.Join(", and ", missing)}, so {sizeShown} is a floor of the instance's storage and it is not compared with the {capShown} {row.ProductName} allows on scale-up."
+                : $"The data and log files of the {databasesShown} with collected sizes total {sizeShown}, but the store holds no full count of the instance's user databases, so whether every user database's size was collected could not be checked, and {sizeShown} is not compared with the {capShown} {row.ProductName} allows on scale-up."));
             return;
         }
 
