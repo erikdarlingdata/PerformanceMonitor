@@ -79,7 +79,7 @@ internal static class PerfCastMarkRulePass
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
         var token = linked.Token;
         var now = PerfCastSavedProjectionStore.Utc(nowUtc);
-        raise ??= (serverId, ct) => ReadRaisedAsync(postgres, serverId, now, ct);
+        raise ??= (serverId, ct) => ReadRaisedAsync(postgres, serverId, now, logger, ct);
         int seen = 0, checkedCount = 0, skipped = 0, failed = 0, done = 0;
         IReadOnlyList<PerfCastProblemMark> due = [];
         bool PastDeadline() => clock.GetElapsedTime(started) >= budget || deadline.IsCancellationRequested;
@@ -164,7 +164,7 @@ internal static class PerfCastMarkRulePass
         return [.. servers.Skip(start), .. servers.Take(start)];
     }
 
-    private static async Task<PerfCastRaisedProblems> ReadRaisedAsync(NpgsqlDataSource postgres, int serverId, DateTime now, CancellationToken token)
+    private static async Task<PerfCastRaisedProblems> ReadRaisedAsync(NpgsqlDataSource postgres, int serverId, DateTime now, ILogger logger, CancellationToken token)
     {
         string name, display;
         await using (var command = postgres.CreateCommand(ServerNameSql))
@@ -182,6 +182,6 @@ internal static class PerfCastMarkRulePass
             display = reader.GetString(1);
         }
 
-        return await DarlingMcpHeadroomTools.RaisedProblemsAsync(postgres, (serverId, name, display), now, token);
+        return await DarlingMcpHeadroomTools.RaisedProblemsAsync(postgres, (serverId, name, display), now, token, logger);
     }
 }

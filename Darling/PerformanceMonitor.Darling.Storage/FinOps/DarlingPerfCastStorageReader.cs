@@ -12,6 +12,7 @@ using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 using PerformanceMonitor.Analysis.PerfCast;
 using PerformanceMonitor.Common;
@@ -87,8 +88,9 @@ WINDOW newest AS (PARTITION BY s.database_name, s.file_id ORDER BY s.collection_
 ORDER BY s.database_name, s.file_id, " + DayBucket + @", (s.used_size_mb IS NULL), s.collection_time DESC, s.collection_id DESC";
 
     /// <summary>The latest row of every other file (log, tempdb, FILESTREAM, full text, a blank type) over the recent
-    /// window, only so the engine can name them as left out. $1 server_id, $2 the recent window start (exclusive), $3
-    /// the as-of instant (inclusive), $4 one database or NULL.</summary>
+    /// window, so the engine can name them as left out and the tenant read can size a database's log from its allocated
+    /// size. $1 server_id, $2 the recent window start (exclusive), $3 the as-of instant (inclusive), $4 one database or
+    /// NULL.</summary>
     public const string OtherFilesSql = @"
 SELECT DISTINCT ON (s.database_name, s.file_id)
     s.database_name,
@@ -96,7 +98,8 @@ SELECT DISTINCT ON (s.database_name, s.file_id)
     s.file_name,
     s.file_type_desc,
     " + VolumeKey.Sql + @" AS volume_mount_point,
-    s.collection_time
+    s.collection_time,
+    s.total_size_mb
 FROM v_database_size_stats AS s
 WHERE s.server_id = $1
 AND   s.collection_time > $2 AND s.collection_time <= $3
@@ -107,12 +110,30 @@ ORDER BY s.database_name, s.file_id, s.collection_time DESC";
 
     /// <summary>Each data file's daily samples over the last <see cref="StorageHeadroomProjection.LongLineDays"/> days
     /// up to <paramref name="asOfUtc"/>, for one server or one of its databases, plus every other file seen in the last
-    /// <see cref="StorageHeadroomProjection.RecentSampleDays"/> days with no samples, for the engine to name. A file's
-    /// name, type and volume are from its latest row. Files come back in database and file id order, samples oldest
-    /// first.</summary>
+    /// <see cref="StorageHeadroomProjection.RecentSampleDays"/> days with no samples and a newest row holding only its
+    /// latest stamp and allocated size, for the engine to name, less every file of a database the newest database states
+    /// snapshot no longer lists and none of whose rows is newer than it (#10651). A file's name, type and volume are from
+    /// its latest row. Files come back in database and file id order, samples oldest first. <paramref name="logger"/> takes
+    /// the warning when the snapshot read fails open.</summary>
     public static async Task<List<StorageFileSeries>> GetFileSeriesAsync(
         NpgsqlDataSource dataSource, int serverId, string? databaseName, DateTime asOfUtc, int commandTimeoutSeconds,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, ILogger? logger = null) =>
+        (await ReadFileSeriesAsync(dataSource, serverId, databaseName, asOfUtc, commandTimeoutSeconds, cancellationToken, logger)).Series;
+
+    /// <summary>The files <see cref="GetFileSeriesAsync"/> reads, and the databases the snapshot rule left out (#10651).</summary>
+    /// <param name="Series">The files kept, in database and file id order.</param>
+    /// <param name="DroppedDatabases">Every database with rows in the windows that the newest database states snapshot no longer
+    /// lists and none of whose rows is newer than it, in name order. Empty with no snapshot.</param>
+    public sealed record FileSeriesRead(List<StorageFileSeries> Series, IReadOnlyList<string> DroppedDatabases);
+
+    /// <summary><see cref="GetFileSeriesAsync"/> with the databases its snapshot rule left out, so a caller whose series is empty
+    /// because of that rule can say so rather than say no rows were collected (#10651). With <paramref name="keepSamplesBeforeDrop"/>
+    /// (the saved projection check, #10793) a database the snapshot does not list keeps its files and its samples not newer than the
+    /// snapshot, the days before the drop, and loses every sample newer than it. It is still named in
+    /// <see cref="FileSeriesRead.DroppedDatabases"/> when the default rule would leave it out.</summary>
+    public static async Task<FileSeriesRead> ReadFileSeriesAsync(
+        NpgsqlDataSource dataSource, int serverId, string? databaseName, DateTime asOfUtc, int commandTimeoutSeconds,
+        CancellationToken cancellationToken, ILogger? logger = null, bool keepSamplesBeforeDrop = false)
     {
         var asOf = DateTime.SpecifyKind(asOfUtc, DateTimeKind.Unspecified);
         var windowStart = asOf.AddDays(-StorageHeadroomProjection.LongLineDays);
@@ -185,29 +206,61 @@ ORDER BY s.database_name, s.file_id, s.collection_time DESC";
             while (await reader.ReadAsync(cancellationToken))
             {
                 var db = reader.IsDBNull(0) ? "" : reader.GetString(0);
+                var seen = DateTime.SpecifyKind(reader.GetDateTime(5), DateTimeKind.Utc);
+                /* The engine leaves every other file out before it reads a sample or newest row, so the newest row carries only
+                   the allocated size the tenant read sizes a log from (#10787). */
                 series.Add(ReadFile(reader, db, reader.GetInt32(1), Array.Empty<StorageFileSample>()) with
                 {
-                    LastSeenUtc = DateTime.SpecifyKind(reader.GetDateTime(5), DateTimeKind.Utc),
+                    LastSeenUtc = seen,
+                    NewestRow = new StorageFileSample(seen, UsedSizeMb: null, TotalSizeMb: DecimalOrNull(reader, 6), MaxSizeMb: null, VolumeFreeMb: null),
                 });
             }
         }
 
-        return series
+        /* #10651: a database the newest database_states snapshot at or before as_of does not list, whose newest file row is not newer
+           than that snapshot, was dropped, so none of its files is projected or named. The limits read leaves it out by the same rule
+           (CurrentDatabaseScope.DroppedBeforeSnapshot). With no snapshot (none stored, older than its horizon, or an Azure SQL
+           Database, where database_states is not collected) every database stays, as in the limits read. */
+        var inventory = await CurrentDatabaseScope.ReadSnapshotAsync(dataSource, serverId, asOfUtc: asOf, logger: logger, cancellationToken: cancellationToken);
+        var dropped = new List<string>();
+        if (inventory is not null)
+        {
+            var newest = series
+                .GroupBy(s => s.DatabaseName, StringComparer.Ordinal)
+                .ToDictionary(g => g.Key, g => g.Max(s => s.DatabaseLatestUtc ?? s.LastSeenUtc ?? DateTime.MinValue), StringComparer.Ordinal);
+            dropped.AddRange(newest
+                .Where(n => CurrentDatabaseScope.DroppedBeforeSnapshot(inventory, SnapshotName(n.Key), n.Value))
+                .Select(n => n.Key)
+                .OrderBy(n => n, StringComparer.Ordinal));
+            // The drop is judged by name against the newest snapshot only, so a database the snapshot lists keeps every sample.
+            series = keepSamplesBeforeDrop
+                ? series.ConvertAll(s => CurrentDatabaseScope.IsDropped(inventory.Databases, SnapshotName(s.DatabaseName))
+                    ? s with { Samples = s.Samples.Where(x => !(x.CollectionTimeUtc > inventory.TakenAt)).ToList() }
+                    : s)
+                : series.FindAll(s => !CurrentDatabaseScope.DroppedBeforeSnapshot(inventory, SnapshotName(s.DatabaseName), newest[s.DatabaseName]));
+        }
+
+        return new(series
             .OrderBy(s => s.DatabaseName, StringComparer.Ordinal)
             .ThenBy(s => s.FileId)
-            .ToList();
+            .ToList(), dropped);
     }
 
     /// <summary>Reads the series and projects it: the storage headroom for one server or one database. A file missing
-    /// from its own database's latest size collection is left out.</summary>
+    /// from its own database's latest size collection is left out. <paramref name="logger"/> takes the warning when the
+    /// database states snapshot read fails open.</summary>
     public static async Task<StorageHeadroomResult> ProjectAsync(
         NpgsqlDataSource dataSource, int serverId, string? databaseName, DateTime asOfUtc, int lookaheadDays,
-        decimal dataMultiplier, int commandTimeoutSeconds, CancellationToken cancellationToken)
+        decimal dataMultiplier, int commandTimeoutSeconds, CancellationToken cancellationToken, ILogger? logger = null)
     {
-        var series = await GetFileSeriesAsync(dataSource, serverId, databaseName, asOfUtc, commandTimeoutSeconds, cancellationToken);
+        var series = await GetFileSeriesAsync(dataSource, serverId, databaseName, asOfUtc, commandTimeoutSeconds, cancellationToken, logger);
         return StorageHeadroomProjection.Project(
             series, DateTime.SpecifyKind(asOfUtc, DateTimeKind.Utc), lookaheadDays, dataMultiplier);
     }
+
+    /// <summary>The name the snapshot rule judges a file's database by. A row collected with no database name is read as "" and keeps that
+    /// label: no snapshot can list it, so it is never taken for a dropped database (#10793).</summary>
+    private static string? SnapshotName(string databaseName) => databaseName.Length == 0 ? null : databaseName;
 
     private static NpgsqlCommand CreateCommand(
         NpgsqlDataSource dataSource, string sql, int serverId, DateTime windowStart, DateTime asOf, string? databaseName,

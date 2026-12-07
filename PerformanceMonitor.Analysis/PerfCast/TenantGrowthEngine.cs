@@ -58,7 +58,7 @@ public static class TenantGrowthEngine
             .ToList();
         if (candidates.Count == 0)
         {
-            return RefusedResult("The server has no database other than the system databases, so there is no tenant to add more of.");
+            return RefusedResult(NoTenantReason(request));
         }
 
         TenantDatabaseInput? template = null;
@@ -67,9 +67,16 @@ public static class TenantGrowthEngine
             template = candidates.FirstOrDefault(d => string.Equals(d.DatabaseName, request.TemplateDatabaseName, StringComparison.OrdinalIgnoreCase));
             if (template is null)
             {
-                return RefusedResult(string.Create(
-                    CultureInfo.InvariantCulture,
-                    $"The template database {request.TemplateDatabaseName} matches no tenant database on this server. The tenant databases are: {string.Join(", ", candidates.Select(d => d.DatabaseName))}."));
+                // A database whose every file the size read left out, with no statement CPU, is on the server but cannot stand for the tenants.
+                var leftOut = request.SizeInventory?.DatabasesLeftOut.FirstOrDefault(n => string.Equals(n, request.TemplateDatabaseName, StringComparison.OrdinalIgnoreCase));
+                string names = NamesOf(candidates.Select(d => d.DatabaseName).ToList());
+                return RefusedResult(leftOut is not null
+                    ? string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"The template database {leftOut} is on this server, but it has no statement CPU and no file size in the window (every file of it was left out of the size read: no recent sample, no used or allocated size, or not in its database's latest size collection), so it cannot stand for the tenants. The tenant databases are: {names}.")
+                    : string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"The template database {request.TemplateDatabaseName} matches no tenant database on this server. The tenant databases are: {names}.")) with { TemplateMismatch = true };
             }
         }
 
@@ -98,9 +105,9 @@ public static class TenantGrowthEngine
                 return g.First().MeanPercent * then / todayCount;
             });
 
-        // Each database's collected hours, in percent of today's CPUs. A null, non-finite or negative value is not collected.
+        /* Each database's collected hours, in percent of today's CPUs. A null, non-finite or negative value is not collected. Statement
+           CPU with no database name (read as '') counts toward the CPU tied to databases and is never a tenant. */
         var byDatabase = request.Databases
-            .Where(d => !string.IsNullOrEmpty(d.DatabaseName))
             .Select(d => (Database: d, Hours: d.CpuHours
                 .Where(h => h.CpuMs is double ms && double.IsFinite(ms) && ms >= 0)
                 .GroupBy(h => CpuHeadroomEngine.HourOf(h.HourUtc))
@@ -117,12 +124,13 @@ public static class TenantGrowthEngine
         int databaseNotCollected = serverByHour.Keys.Count(h => !attributedByHour.ContainsKey(h));
         var share = AttributedShare(countedHours, attributedByHour, serverByHour, serverNotCounted, databaseNotCollected);
 
-        // Each tenant database's mean over the counted hours it was collected in.
+        /* Each tenant database's mean over every counted hour, the hours attributedMean runs over: a counted hour where the database has
+           no statement rows is 0 CPU for it, not an hour left out. A database with no CPU in any counted hour is not a CPU tenant. */
         var profiles = byDatabase
-            .Where(d => !d.Database.IsSystemDatabase)
+            .Where(d => !d.Database.IsSystemDatabase && !string.IsNullOrEmpty(d.Database.DatabaseName))
             .Select(d => (d.Database.DatabaseName, Values: d.Hours.Where(kv => counted.Contains(kv.Key)).Select(kv => kv.Value).ToList()))
             .Where(d => d.Values.Count > 0)
-            .Select(d => new TenantProfile(d.DatabaseName, d.Values.Average(), d.Values.Count))
+            .Select(d => new TenantProfile(d.DatabaseName, d.Values.Sum() / countedHours.Count, countedHours.Count))
             .OrderBy(p => p.MeanCpuPercent)
             .ThenBy(p => p.DatabaseName, StringComparer.Ordinal)
             .ToList();
@@ -158,6 +166,35 @@ public static class TenantGrowthEngine
     }
 
     private static TenantGrowthResult RefusedResult(string reason) => new(reason, null, null, null, null, null, null, null);
+
+    /// <summary>The most database names a sentence lists. Every count is kept.</summary>
+    public const int SentenceNamesShown = 10;
+
+    /// <summary>Up to <see cref="SentenceNamesShown"/> names, then how many more.</summary>
+    private static string NamesOf(IReadOnlyList<string> names) => names.Count <= SentenceNamesShown
+        ? string.Join(", ", names)
+        : string.Create(CultureInfo.InvariantCulture, $"{string.Join(", ", names.Take(SentenceNamesShown))} and {names.Count - SentenceNamesShown} more");
+
+    /// <summary>Why there is no tenant database. "Only the system databases" is said only when the size read held files and every database
+    /// it and the CPU read name is a system database. Collectors that read nothing, and databases whose every file was left out, say so.</summary>
+    private static string NoTenantReason(TenantGrowthRequest request)
+    {
+        var inventory = request.SizeInventory;
+        if (inventory is { DatabasesLeftOut.Count: > 0 } leftOut)
+        {
+            return string.Create(CultureInfo.InvariantCulture,
+                $"Every file of {(leftOut.DatabasesLeftOut.Count == 1 ? "the 1 database" : $"the {leftOut.DatabasesLeftOut.Count} databases")} other than the system databases was left out of the size read (no recent sample, no used or allocated size, or not in its database's latest size collection: {NamesOf(leftOut.DatabasesLeftOut)}), and no other database has statement CPU, so there is no tenant to add more of.");
+        }
+
+        if (request.Databases.Count == 0)
+        {
+            return "No database statement CPU and no database file size were read for this server in the window, so there is no tenant to add more of. The query_stats and database_size_stats collectors have not run in it.";
+        }
+
+        return inventory is { FilesRead: 0 }
+            ? "No database file size was read for this server, so its databases are not known, and the statement CPU names no database other than the system databases, so there is no tenant to add more of. The database_size_stats collector has not run in the window."
+            : "The server has no database other than the system databases, so there is no tenant to add more of.";
+    }
 
     private static DateTime Utc(DateTime time) => time.Kind == DateTimeKind.Local ? time.ToUniversalTime() : time;
 
@@ -252,8 +289,10 @@ public static class TenantGrowthEngine
         long? size, upperSize;
         double? growth, upperGrowth;
         string sizeName, upperSizeName, growthName, upperGrowthName;
+        bool sizeLog, upperSizeLog;
         if (template is not null)
         {
+            sizeLog = upperSizeLog = template.SizeIncludesLog;
             size = upperSize = template.SizeBytesNow is long s && s >= 0 ? s : null;
             growth = upperGrowth = template.GrowthBytesPerDay is double g && double.IsFinite(g) ? g : null;
             sizeName = upperSizeName = growthName = upperGrowthName = template.DatabaseName;
@@ -268,6 +307,8 @@ public static class TenantGrowthEngine
             var growthUpper = byGrowth.Count == 0 ? null : byGrowth[NearestRank(byGrowth.Count, UpperFraction)];
             size = sizeTenant?.SizeBytesNow;
             upperSize = sizeUpper?.SizeBytesNow;
+            sizeLog = sizeTenant?.SizeIncludesLog ?? true;
+            upperSizeLog = sizeUpper?.SizeIncludesLog ?? true;
             growth = growthTenant?.GrowthBytesPerDay;
             upperGrowth = growthUpper?.GrowthBytesPerDay;
             sizeName = sizeTenant?.DatabaseName ?? "";
@@ -307,15 +348,19 @@ public static class TenantGrowthEngine
         };
         if (template is null && withoutSize.Count > 0)
         {
-            parts.Add(string.Create(CultureInfo.InvariantCulture, $"Left out of the size, with no size measured: {string.Join(", ", withoutSize)}."));
+            parts.Add(string.Create(CultureInfo.InvariantCulture, $"Left out of the size, with no size measured: {NamesOf(withoutSize)}."));
         }
 
         if (template is null && withoutGrowth.Count > 0)
         {
-            parts.Add(string.Create(CultureInfo.InvariantCulture, $"Left out of the growth, with no growth measured: {string.Join(", ", withoutGrowth)}."));
+            parts.Add(string.Create(CultureInfo.InvariantCulture, $"Left out of the growth, with no growth measured: {NamesOf(withoutGrowth)}."));
         }
 
-        return new TenantStorageGrowth(addedSize, upperAddedSize, addedGrowth, upperAddedGrowth, withoutSize, withoutGrowth, string.Join(" ", parts));
+        return new TenantStorageGrowth(addedSize, upperAddedSize, addedGrowth, upperAddedGrowth, withoutSize, withoutGrowth, string.Join(" ", parts))
+        {
+            SizeIncludesLog = sizeLog,
+            UpperSizeIncludesLog = upperSizeLog,
+        };
     }
 
     private static long TenantBytes(long bytes, int tenants) => (long)Math.Min((decimal)bytes * tenants, long.MaxValue);

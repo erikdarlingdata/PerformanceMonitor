@@ -277,6 +277,60 @@ public sealed class PerfCastTabRenderTests
     }
 
     [Fact]
+    public void CoresNeededInLogicalCpusOverACapInCores_AreNotInTheLimitsUnit_AndAFileOfUnknownUseIsNotMeasured()
+    {
+        StaTestThread.Run(() =>
+        {
+            /* #10651: a physical host of 8 sockets of 4 cores (Standard's cap 16 cores) with no logical CPU count, whose 20 logical CPUs
+               needed do not convert to cores (UseUnknown), beside a file whose growth is disabled with no used space collected. */
+            var request = LimitsRequest(new[] { new DatabaseFileSize("db1", "db1_fixed", IsLog: false, SizeMb: 100, MaxSizeMb: 0) }) with
+            {
+                CoresNeeded = 20,
+                SocketCount = 8,
+                CoresPerSocket = 4,
+                VirtualMachineType = "NONE",
+            };
+            var summaries = SqlLimitsSummaries.Map(SqlLimitsEngine.Evaluate(request), 1, 1, growthHolds: false);
+            Assert.True(summaries.Single(s => s.Finding.Subject == "cores needed").Finding.UseUnknown);
+            var rows = ShowLimits(summaries);
+
+            var cores = rows[RowOf(rows, summaries, "cores needed")];
+            Assert.Equal("not in the limit's unit", cores.TodayUse);
+            Assert.Equal("no data", cores.State);
+            Assert.False(cores.IsCurrentProblem);
+            Assert.Equal("not measured", rows[RowOf(rows, summaries, "db1 db1_fixed")].TodayUse);
+        });
+    }
+
+    [Fact]
+    public void CoresNeededOverTheLogicalCpusOfAVirtualMachineWithFewerThanItsSockets_SayTheSocketSizeIsNotKnown()
+    {
+        StaTestThread.Run(() =>
+        {
+            /* #10793: a virtual machine of 8 sockets showing 4 logical CPUs (Standard uses 4 sockets), whose need of 6 logical CPUs is over
+               the 4 it shows. Its limit is in logical CPUs, the need's own unit, and is not known because the socket size is not. */
+            var request = LimitsRequest() with
+            {
+                CpuCount = 4,
+                CoresNeeded = 6,
+                SocketCount = 8,
+                CoresPerSocket = 4,
+                VirtualMachineType = "HYPERVISOR",
+            };
+            var summaries = SqlLimitsSummaries.Map(SqlLimitsEngine.Evaluate(request), 1, 1, growthHolds: false);
+            var finding = summaries.Single(s => s.Finding.Subject == "cores needed").Finding;
+            Assert.True(finding.UseUnknown);
+            Assert.Equal("logical CPUs", finding.Limit.Unit);
+            var rows = ShowLimits(summaries);
+
+            var cores = rows[RowOf(rows, summaries, "cores needed")];
+            Assert.Equal("socket size not known", cores.TodayUse);
+            Assert.Equal("no data", cores.State);
+            Assert.False(cores.IsCurrentProblem);
+        });
+    }
+
+    [Fact]
     public void SqlLimits_AreListedCrossedFirstThenNearestTheirLimit_UncappedInTheMcpSectionsOrder()
     {
         StaTestThread.Run(() =>

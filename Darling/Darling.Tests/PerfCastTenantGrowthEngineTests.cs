@@ -287,4 +287,76 @@ public sealed class PerfCastTenantGrowthEngineTests
         Assert.Equal(5.0 * Mb * 2, storage.UpperAddedGrowthBytesPerDay!.Value, 6);
         Assert.Contains("They add no growth, since bravo, the median database by growth, is not growing", storage.Sentence);
     }
+
+    [Fact]
+    public void TenantMean_RunsOverEveryCountedHour_SoAnHourOfCpuInTenIsATenth()
+    {
+        // alpha has CPU in every hour, so every hour of the window is counted. bravo has 10% in one hour and no rows in the rest.
+        var alpha = Db("alpha", 2, size: 100 * Mb, growth: Mb);
+        var bravo = new TenantDatabaseInput("bravo", false, [new TenantDatabaseCpuHour(Hours().First(), Ms(10))], 100 * Mb, Mb);
+        var dbs = new List<TenantDatabaseInput> { alpha, bravo };
+        var result = Run(dbs, 1, template: "bravo", server: Server([alpha]));
+
+        Assert.Equal(28 * 24, result.Tenant!.CountedHours);
+        Assert.Equal(10.0 / (28 * 24), result.Tenant.MeanCpuPercent, 9);
+    }
+
+    [Fact]
+    public void Share_CountsTheCpuWithNoDatabaseName_ButItIsNeverATenant()
+    {
+        // alpha 3, bravo 1 and the unnamed 4 together are half of server CPU. Without the unnamed CPU the share would be a quarter.
+        var dbs = new List<TenantDatabaseInput> { Db("alpha", 3), Db("bravo", 1), Db("", 4) };
+        var result = Run(dbs, 1, server: Server(dbs));
+
+        Assert.InRange(result.Share!.SharePercent!.Value, 49.0, 51.0);
+        Assert.NotEqual("", result.Tenant!.DatabaseName);
+        Assert.NotEqual("", result.UpperTenant!.DatabaseName);
+    }
+
+    [Fact]
+    public void NoDatabaseRead_SaysNothingWasRead_NotThatTheServerHasOnlySystemDatabases()
+    {
+        var none = Run([], 2, server: Server([]));
+        Assert.Contains("No database statement CPU and no database file size were read", none.RefusalReason);
+        Assert.DoesNotContain("no database other than the system databases", none.RefusalReason);
+
+        var tempdbOnly = new List<TenantDatabaseInput> { Db("tempdb", 1, system: true) };
+        var noSizes = TenantGrowthEngine.Project(new TenantGrowthRequest(tempdbOnly, Server(tempdbOnly), Counts(), AsOf, 2, SizeInventory: new TenantSizeInventory(0, [])));
+        Assert.Contains("No database file size was read", noSizes.RefusalReason);
+    }
+
+    [Fact]
+    public void Storage_NamesAtMostTenDatabasesLeftOut_AndCountsTheRest()
+    {
+        var dbs = Enumerable.Range(0, 300).Select(i => Db($"db{i:000}", 1, size: 100 * Mb)).ToList();
+        var result = Run(dbs, 1);
+
+        var storage = result.Storage!;
+        Assert.Equal(300, storage.DatabasesWithoutGrowth.Count);
+        Assert.Contains("and 290 more", storage.Sentence);
+        Assert.DoesNotContain("db299", storage.Sentence);
+        Assert.True(storage.Sentence.Length < 2000, storage.Sentence.Length.ToString(System.Globalization.CultureInfo.InvariantCulture));
+    }
+
+    [Fact]
+    public void An_unknown_template_among_300_databases_names_10_and_counts_the_rest_inside_the_reply_budget()
+    {
+        // #10787: names 120 characters long, so 300 of them alone pass the 32,768 byte reply budget.
+        var dbs = Enumerable.Range(0, 300).Select(i => new TenantDatabaseInput($"db{i:000}" + new string('x', 115), false, [], 100 * Mb, Mb)).ToList();
+        var result = TenantGrowthEngine.Project(new TenantGrowthRequest(dbs, [], Counts(), AsOf, 2, "zulu"));
+        Assert.Contains("and 290 more", result.RefusalReason);
+        Assert.Contains("db009", result.RefusalReason);
+        Assert.DoesNotContain("db010", result.RefusalReason);
+        Assert.True(System.Text.Encoding.UTF8.GetByteCount(result.RefusalReason!) < 32_768, result.RefusalReason!.Length.ToString(System.Globalization.CultureInfo.InvariantCulture));
+    }
+
+    [Fact]
+    public void A_template_whose_every_file_was_left_out_says_it_has_no_cpu_or_size_in_the_window()
+    {
+        var dbs = new List<TenantDatabaseInput> { new("alpha", false, [], 100 * Mb, Mb) };
+        var result = TenantGrowthEngine.Project(new TenantGrowthRequest(dbs, [], Counts(), AsOf, 2, "Bravo", new TenantSizeInventory(3, ["bravo"])));
+        Assert.Contains("The template database bravo is on this server, but it has no statement CPU and no file size in the window", result.RefusalReason);
+        Assert.DoesNotContain("matches no tenant database", result.RefusalReason);
+        Assert.Contains("The tenant databases are: alpha.", result.RefusalReason);
+    }
 }

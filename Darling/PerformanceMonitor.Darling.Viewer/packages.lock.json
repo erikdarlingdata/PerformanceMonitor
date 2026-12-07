@@ -16,13 +16,13 @@
       },
       "ModelContextProtocol": {
         "type": "Direct",
-        "requested": "[2.4.0, )",
-        "resolved": "2.4.0",
-        "contentHash": "3oMhK5W0G3H8+1SbMosV7meE6sKQfmzLKSNtjQ3dGZ+IJU5RomKTs/bKWHFyOJQNMWk//+iClQJfcMpHnwCFsg==",
+        "requested": "[2.4.1, )",
+        "resolved": "2.4.1",
+        "contentHash": "12asNu6jYqePI7hYq6JaH4NkUhaX4PCYRPEzCTI7wb70NR85wTSlsVqyJVZ1meXgRyrliricRro9p4+QN9srMQ==",
         "dependencies": {
           "Microsoft.Extensions.Caching.Abstractions": "10.0.14",
           "Microsoft.Extensions.Hosting.Abstractions": "10.0.14",
-          "ModelContextProtocol.Core": "[2.4.0]"
+          "ModelContextProtocol.Core": "[2.4.1]"
         }
       },
       "ScottPlot.WPF": {
@@ -275,8 +275,8 @@
       },
       "ModelContextProtocol.Core": {
         "type": "Transitive",
-        "resolved": "2.4.0",
-        "contentHash": "q98pZMlcxhsh0LpGXcT2ow7sGNveCPhDlJT3zJ7Cz5nNyPmPkm8P57dUIUpzv1w6qWbdSZcR/Z+RbZtNYjEmXQ==",
+        "resolved": "2.4.1",
+        "contentHash": "wo7SzY5Ro6+YEPFpONnODZVz5rQQ/mKw0NziJr0iM6fvMpmbUAvlVBdK8DlXDeQS93YS3EmYCt4UueCxPSYzBg==",
         "dependencies": {
           "Microsoft.Extensions.AI.Abstractions": "10.11.0",
           "Microsoft.Extensions.Logging.Abstractions": "10.0.14"
@@ -502,7 +502,7 @@
         "dependencies": {
           "CredentialManagement": "[1.0.2, )",
           "Microsoft.Extensions.Logging.Abstractions": "[11.0.0, )",
-          "ModelContextProtocol": "[2.4.0, )"
+          "ModelContextProtocol": "[2.4.1, )"
         }
       },
       "performancemonitor.darling.analysis": {
@@ -510,7 +510,7 @@
         "dependencies": {
           "Microsoft.Data.SqlClient": "[8.0.0, )",
           "Microsoft.Data.SqlClient.Extensions.Azure": "[8.0.0, )",
-          "ModelContextProtocol": "[2.4.0, )",
+          "ModelContextProtocol": "[2.4.1, )",
           "PerformanceMonitor.Analysis": "[3.15.0, )",
           "PerformanceMonitor.Collectors": "[3.15.0, )",
           "PerformanceMonitor.Common": "[3.15.0, )",
@@ -523,7 +523,7 @@
         "type": "Project",
         "dependencies": {
           "Microsoft.Extensions.Logging.Abstractions": "[11.0.0, )",
-          "ModelContextProtocol": "[2.4.0, )",
+          "ModelContextProtocol": "[2.4.1, )",
           "Npgsql": "[11.0.0, )",
           "PerformanceMonitor.Alerting": "[3.15.0, )",
           "PerformanceMonitor.Analysis": "[3.15.0, )",

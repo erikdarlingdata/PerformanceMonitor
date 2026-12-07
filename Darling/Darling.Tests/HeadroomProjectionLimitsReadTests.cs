@@ -526,9 +526,12 @@ FROM generate_series(-27, -1) AS k",
                 int Size(JsonElement e) => System.Text.Encoding.UTF8.GetByteCount(e.GetRawText());
                 var ceilings = root.GetProperty("ceilings");
                 var size = string.Create(CultureInfo.InvariantCulture,
-                    $"page at offset {offset}: {bytes} bytes, cpu {Size(root.GetProperty("cpu"))}, storage {Size(root.GetProperty("storage"))}, limits {Size(root.GetProperty("limits"))}, maintenance {Size(root.GetProperty("maintenance"))}, ceilings {Size(ceilings)}, days {root.GetProperty("cpu").GetProperty("days").GetArrayLength()}");
+                    $"page at offset {offset}: {bytes} bytes, cpu {Size(root.GetProperty("cpu"))}, storage {Size(root.GetProperty("storage"))}, limits {Size(root.GetProperty("limits"))}, maintenance {Size(root.GetProperty("maintenance"))}, ceilings {Size(ceilings)}, resize {Size(root.GetProperty("resize"))}, days {root.GetProperty("cpu").GetProperty("days").GetArrayLength()}");
                 TestContext.Current.TestOutputHelper?.WriteLine(size);
                 Assert.True(bytes <= McpResponseBudget.DefaultBytes, size + $", over the {McpResponseBudget.DefaultBytes}-byte reply budget");
+                // #10534: the resize section rides in every page inside its own cap.
+                Assert.False(string.IsNullOrEmpty(root.GetProperty("resize").GetProperty("state").GetString()), size);
+                Assert.True(Size(root.GetProperty("resize")) <= DarlingMcpHeadroomResizeSection.SectionBytes, size);
 
                 Assert.Equal("ceilings", ceilings.GetProperty("state").GetString());
                 Assert.InRange(Size(ceilings), 3072, DarlingMcpHeadroomCeilings.SectionBytes);
@@ -588,27 +591,116 @@ FROM generate_series(-27, -1) AS k",
                 return (string.Join("\n", root.GetProperty("storage").GetRawText(), root.GetProperty("limits").GetRawText(), root.GetProperty("ceilings").GetRawText()), root);
             }
 
+            /* marked_by grows the reply in steps under the reason's 480 bytes, both with the reason and without it, so the room the cut
+               leaves moves by less than the reason each step and at some step and lookahead the reason would cost a listed entry. */
             int dropped = 0;
-            for (int lookahead = 21; lookahead <= DarlingMcpHeadroomTools.MaxLookaheadDays; lookahead++)
+            foreach (int pad in new[] { 0, 400, 800, 1200, 1600 })
             {
-                var (listedWithout, _) = await ReadAsync(lookahead, "");
-                var (listedWith, root) = await ReadAsync(lookahead, reason);
-                Assert.True(listedWithout == listedWith, string.Create(CultureInfo.InvariantCulture, $"lookahead {lookahead}: the reply with the reason lists other entries than without it"));
-                var mark = root.GetProperty("cpu").GetProperty("mark");
-                string? marksNote = root.TryGetProperty("marks_note", out var n) && n.ValueKind == JsonValueKind.String ? n.GetString() : null;
-                if (mark.GetProperty("reason").ValueKind == JsonValueKind.Null)
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "UPDATE config.perfcast_problem_marks SET marked_by = 'mcp' || repeat('x', $1) WHERE problem_key = 'cpu:crossed'", pad);
+                for (int lookahead = 21; lookahead <= DarlingMcpHeadroomTools.MaxLookaheadDays; lookahead++)
                 {
-                    dropped++;
-                    Assert.Equal(DarlingMcpHeadroomTools.ReasonsLeftOutNote, marksNote);
+                    var (listedWithout, _) = await ReadAsync(lookahead, "");
+                    var (listedWith, root) = await ReadAsync(lookahead, reason);
+                    Assert.True(listedWithout == listedWith, string.Create(CultureInfo.InvariantCulture, $"marked_by pad {pad}, lookahead {lookahead}: the reply with the reason lists other entries than without it"));
+                    var mark = root.GetProperty("cpu").GetProperty("mark");
+                    string? marksNote = root.TryGetProperty("marks_note", out var n) && n.ValueKind == JsonValueKind.String ? n.GetString() : null;
+                    if (mark.GetProperty("reason").ValueKind == JsonValueKind.Null)
+                    {
+                        dropped++;
+                        Assert.Equal(DarlingMcpHeadroomTools.ReasonsLeftOutNote, marksNote);
+                    }
+                    else
+                    {
+                        Assert.Equal(reason, mark.GetProperty("reason").GetString());
+                        Assert.NotEqual(DarlingMcpHeadroomTools.ReasonsLeftOutNote, marksNote);
+                    }
                 }
-                else
+
+                if (dropped > 0)
                 {
-                    Assert.Equal(reason, mark.GetProperty("reason").GetString());
-                    Assert.NotEqual(DarlingMcpHeadroomTools.ReasonsLeftOutNote, marksNote);
+                    break;
                 }
             }
 
-            Assert.True(dropped > 0, "at no lookahead would the reason cost a listed entry, so the fixture does not reach the rule");
+            Assert.True(dropped > 0, "at no marked_by pad and lookahead would the reason cost a listed entry, so the fixture does not reach the rule");
+        });
+    }
+
+    /* #10534: the fixture above with the CPU count flipping between 8 and 4 every 4 hours, so the resize section compares the newest change
+       with more than 100 older ones behind it, cut to its own 4,096 bytes. The 8-CPU hours run at half the percent, so every hour uses the
+       same cores as in the fixture above and the Wednesday 14:00 hours, on 4 CPUs as today is, still cross. Beside every other section at
+       its cap every page fits the reply budget with the resize section at its own cap, lists no more older changes than the section alone,
+       counts the rest as left off and adds the listed and left-off ones up to all of them. Storage and limits can give up more bytes than
+       every section at its cap passes the reply by, so the reply's cut of the older changes is a fail-safe no page here reaches, and
+       PerfCastResizeSectionTests covers how Fitted cuts them. */
+    [Fact]
+    public async Task ManyOlderCpuCountChangesBesideEverySectionAtItsCap_AreCutAgainToFitTheReply()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await SeedEverySectionAtItsCapAsync(c, ct);
+            await DarlingMcpTestData.ExecAsync(c, ct, "DELETE FROM collect.cpu_scheduler_stats WHERE server_id = $1", BoxId);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.cpu_scheduler_stats
+    (collection_id, collection_time, server_id, server_name, max_workers_count, scheduler_count, cpu_count,
+     total_runnable_tasks_count, total_work_queue_count, total_current_workers_count, avg_runnable_tasks_count, runnable_percent)
+SELECT extract(epoch FROM s.t)::bigint * 10 + ($1::bigint % 10 + 10) % 10, s.t, $1, $2, 960, s.n, s.n, 0, 0, 20, 0, 0
+FROM (SELECT t, CASE WHEN (extract(epoch FROM t - $3::timestamp)::bigint / 14400) % 2 = 1 THEN 4 ELSE 8 END AS n
+      FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval '1 hour') AS t) AS s",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(AsOf.AddDays(-28)), DarlingMcpTestData.Naive(AsOf));
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"UPDATE collect.cpu_utilization_stats SET sqlserver_cpu_utilization = sqlserver_cpu_utilization / 2
+WHERE server_id = $1 AND (extract(epoch FROM collection_time - $2::timestamp)::bigint / 14400) % 2 = 0",
+                BoxId, DarlingMcpTestData.Naive(AsOf.AddDays(-28)));
+        }, async (postgres, ct) =>
+        {
+            await TagLongJobsAsync(postgres, ct);
+
+            // The section alone, at its own cap, from the projection the reply answers from.
+            var answer = await DarlingMcpHeadroomTools.ComputeProjectionAsync(
+                postgres, BoxServer, DarlingMcpHeadroomTools.MaxLookbackDays, DarlingMcpHeadroomTools.MaxLookaheadDays, 1.0, null, AsOfText, NameClash.StoredNameWins, ct);
+            var computed = Assert.IsType<DarlingMcpHeadroomTools.HeadroomComputation>(answer.Computation);
+            var own = await DarlingMcpHeadroomResizeSection.ReadSectionAsync(
+                postgres, BoxId, BoxServer, computed.WindowEnd, DarlingMcpHeadroomTools.MaxLookbackDays, computed.Request, computed.Projection,
+                DarlingMcpHeadroomResizeSection.ReadSeconds, null, ct);
+            int older = Assert.IsType<PerformanceMonitor.Analysis.PerfCast.ResizeComparison>(Assert.IsType<PerformanceMonitor.Analysis.PerfCast.ResizeResult>(own.Result).Resize).OlderChanges.Count;
+            Assert.True(older > 100, string.Create(CultureInfo.InvariantCulture, $"{older} older changes"));
+            var ownResize = JsonSerializer.SerializeToElement(own.Node, McpHelpers.JsonOptions).GetProperty("resize");
+            int ownListed = ownResize.GetProperty("older_changes").GetArrayLength();
+            Assert.True(ownResize.GetProperty("older_changes_left_off").GetInt32() > 0);
+
+            int offset = 0;
+            int pages = 0;
+            while (true)
+            {
+                var json = await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, as_of: AsOfText, offset: offset, cancellationToken: ct);
+                var bytes = System.Text.Encoding.UTF8.GetByteCount(json);
+                var root = Parse(json);
+                Assert.False(root.TryGetProperty("status", out _), root.ToString());
+                int Size(JsonElement e) => System.Text.Encoding.UTF8.GetByteCount(e.GetRawText());
+                var resize = root.GetProperty("resize");
+                Assert.Equal("resize_measured", resize.GetProperty("state").GetString());
+                var measured = resize.GetProperty("resize");
+                int listed = measured.GetProperty("older_changes").GetArrayLength();
+                int leftOff = measured.GetProperty("older_changes_left_off").GetInt32();
+                var size = string.Create(CultureInfo.InvariantCulture,
+                    $"page at offset {offset}: {bytes} bytes, cpu {Size(root.GetProperty("cpu"))}, storage {Size(root.GetProperty("storage"))}, limits {Size(root.GetProperty("limits"))}, maintenance {Size(root.GetProperty("maintenance"))}, ceilings {Size(root.GetProperty("ceilings"))}, resize {Size(resize)}, older listed {listed} of {older}, {ownListed} at the section's own cap");
+                TestContext.Current.TestOutputHelper?.WriteLine(size);
+                Assert.True(bytes <= McpResponseBudget.DefaultBytes, size + $", over the {McpResponseBudget.DefaultBytes}-byte reply budget");
+                Assert.Equal(older, listed + leftOff);
+                Assert.True(leftOff > 0, size);
+                Assert.True(listed <= ownListed, size);
+                Assert.Contains("older_changes_left_off counts", measured.GetProperty("older_changes_note").GetString(), StringComparison.Ordinal);
+                pages++;
+                if (!root.GetProperty("truncated").GetBoolean())
+                {
+                    break;
+                }
+
+                offset = root.GetProperty("next_offset").GetInt32();
+                Assert.True(pages < 30, "paging does not end");
+            }
         });
     }
 
@@ -761,6 +853,94 @@ FROM generate_series(-27, -1) AS k",
         });
     }
 
+    /* #10651: one answer after a routine drop. droppeddb's full data file was collected an hour before as_of, and the database states
+       snapshot 5 minutes before as_of lists only keptdb, so droppeddb was dropped and neither section lists it. newdb's files were collected
+       a minute before as_of, after that snapshot, so it may have been created since and both sections keep it. */
+    [Fact]
+    public async Task ADatabaseTheNewerInventoryOmits_IsInNeitherTheStorageNorTheLimitsSection()
+    {
+        var from = AsOf.AddDays(-14);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await FlatMinutesAsync(c, ct, BoxId, BoxServer, from, AsOf, Busy);
+            await CountsAsync(c, ct, BoxId, BoxServer, from, AsOf, 8);
+            await StandardPropertiesAsync(c, ct, 8, 1, 8);
+            foreach (var (database, fileId, collectedAt) in new[] { ("droppeddb", 1, AsOf.AddHours(-1)), ("keptdb", 2, AsOf.AddHours(-1)), ("newdb", 3, AsOf.AddMinutes(-1)) })
+            {
+                /* Full with growth disabled: used 100 of 100 MB. */
+                await DarlingMcpTestData.ExecAsync(c, ct,
+                    @"INSERT INTO collect.database_size_stats
+    (collection_id, collection_time, server_id, server_name, database_name, file_id, file_type_desc, file_name, total_size_mb, max_size_mb,
+     used_size_mb, auto_growth_mb, is_percent_growth, growth_pct)
+VALUES ($1, $2, $3, $4, $5, $6, 'ROWS', $5 || '_data', 100, -1, 100, 0, false, 0)",
+                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(collectedAt), BoxId, BoxServer, database, fileId);
+            }
+
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO collect.database_states (collection_id, collection_time, server_id, server_name, database_name, state_desc) VALUES ($1, $2, $3, $4, 'keptdb', 'ONLINE')",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddMinutes(-5)), BoxId, BoxServer);
+        }, async (postgres, ct) =>
+        {
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 14, as_of: AsOfText, cancellationToken: ct));
+            // A file of one day's sample is listed or named in left_out, either way in the section's text.
+            var storage = root.GetProperty("storage").ToString();
+            Assert.Contains("keptdb", storage, StringComparison.Ordinal);
+            Assert.Contains("newdb", storage, StringComparison.Ordinal);
+            Assert.DoesNotContain("droppeddb", storage, StringComparison.Ordinal);
+
+            var limits = root.GetProperty("limits");
+            var fileSubjects = Findings(limits).Where(f => f.GetProperty("kind").GetString() == "file_size").Select(f => f.GetProperty("subject").GetString()).ToList();
+            Assert.Contains("keptdb keptdb_data", fileSubjects);
+            Assert.Contains("newdb newdb_data", fileSubjects);
+            Assert.DoesNotContain("droppeddb", limits.ToString(), StringComparison.Ordinal);
+            // Nor any problem key or other section of the answer.
+            Assert.DoesNotContain("droppeddb", root.ToString(), StringComparison.Ordinal);
+        });
+    }
+
+    /* #10651: a database the snapshot rule leaves out is never read as one whose rows were not collected. droppeddb's and goneb's data
+       files were collected an hour before as_of, and the database states snapshot 5 minutes before as_of lists only keptdb, which has no
+       file rows, so every database with file rows was dropped. */
+    [Fact]
+    public async Task EveryDatabaseWithFileRowsDropped_SaysTheSnapshotNoLongerListsIt_NotThatNoRowsWereCollected()
+    {
+        var from = AsOf.AddDays(-14);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await FlatMinutesAsync(c, ct, BoxId, BoxServer, from, AsOf, Busy);
+            await CountsAsync(c, ct, BoxId, BoxServer, from, AsOf, 8);
+            await StandardPropertiesAsync(c, ct, 8, 1, 8);
+            foreach (var (database, fileId) in new[] { ("droppeddb", 1), ("goneb", 2) })
+            {
+                await DarlingMcpTestData.ExecAsync(c, ct,
+                    @"INSERT INTO collect.database_size_stats
+    (collection_id, collection_time, server_id, server_name, database_name, file_id, file_type_desc, file_name, total_size_mb, max_size_mb,
+     used_size_mb, auto_growth_mb, is_percent_growth, growth_pct)
+VALUES ($1, $2, $3, $4, $5, $6, 'ROWS', $5 || '_data', 100, -1, 50, 64, false, 0)",
+                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddHours(-1)), BoxId, BoxServer, database, fileId);
+            }
+
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO collect.database_states (collection_id, collection_time, server_id, server_name, database_name, state_desc) VALUES ($1, $2, $3, $4, 'keptdb', 'ONLINE')",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddMinutes(-5)), BoxId, BoxServer);
+        }, async (postgres, ct) =>
+        {
+            var one = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, database_name: "droppeddb", lookback_days: 14, as_of: AsOfText, cancellationToken: ct));
+            Assert.True(!one.TryGetProperty("storage", out var oneStorage) || oneStorage.ValueKind == JsonValueKind.Null, one.ToString());
+            var oneNote = one.GetProperty("storage_note").GetString();
+            Assert.Contains("database states snapshot", oneNote, StringComparison.Ordinal);
+            Assert.Contains("no longer lists database droppeddb, so its file size rows are left out as a dropped database's", oneNote, StringComparison.Ordinal);
+            Assert.DoesNotContain("No file size rows", oneNote, StringComparison.Ordinal);
+
+            var whole = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 14, as_of: AsOfText, cancellationToken: ct));
+            Assert.True(!whole.TryGetProperty("storage", out var wholeStorage) || wholeStorage.ValueKind == JsonValueKind.Null, whole.ToString());
+            var wholeNote = whole.GetProperty("storage_note").GetString();
+            Assert.Contains("lists none of the 2 databases with file size rows in the 60 days before it, so their rows are left out as dropped databases'", wholeNote, StringComparison.Ordinal);
+            Assert.DoesNotContain("collector has not run", wholeNote, StringComparison.Ordinal);
+            Assert.DoesNotContain("No database file size rows", wholeNote, StringComparison.Ordinal);
+        });
+    }
+
     /// <summary>A 128-character name of 2-byte characters (<paramref name="fill"/>), which the reply escapes to 6 bytes each, distinct by
     /// <paramref name="n"/>.</summary>
     private static string Escaped(char fill, int n) => n.ToString("00", CultureInfo.InvariantCulture) + new string(fill, 126);
@@ -856,7 +1036,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'int', 10, $9::numeric, 1::numeric, 1::n
                no file and then to no left_out name, and every count is kept. */
             var answer = await DarlingMcpHeadroomTools.ComputeProjectionAsync(postgres, BoxServer, DarlingMcpHeadroomTools.MaxLookbackDays, DarlingMcpHeadroomTools.MaxLookaheadDays, 1.0, null, AsOfText, NameClash.StoredNameWins, ct);
             var computed = Assert.IsType<DarlingMcpHeadroomTools.HeadroomComputation>(answer.Computation);
-            var (result, note) = await DarlingMcpHeadroomTools.StorageProjectAsync(
+            var (result, note, _) = await DarlingMcpHeadroomTools.StorageProjectAsync(
                 postgres, computed.Server.ServerId, null, computed.WindowEnd, DarlingMcpHeadroomTools.MaxLookaheadDays, boxedSqlServer: true, cpuAnswered: true, null, ct);
             Assert.NotNull(result);
             var section = DarlingMcpHeadroomTools.StorageSectionOf(result, note, DarlingMcpHeadroomTools.OrderedFiles(result), _ => null, computed.WindowEnd, withReasons: true);
