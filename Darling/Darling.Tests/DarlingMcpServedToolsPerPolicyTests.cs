@@ -451,7 +451,8 @@ public sealed class DarlingMcpServedToolsPerPolicyTests
     };
 
     /// <summary>Per policy: the served count, the hash of its tools/list answer sorted by name, and the hash of its instructions, as captured at the
-    /// base the per-class registration was proved against. Written out by the capture, not asserted.</summary>
+    /// base the per-class registration was proved against. Written out by the capture, not asserted. The counts below predate later tools
+    /// and are stale: the served count under a policy is the number of <see cref="ExpectedRows"/> that name it (220 with the write tools off).</summary>
     private static readonly string[] ExpectedHashes =
     {
         "off: 213 tools 7153F759705297B5A26526CEF227483A3852ED4F53AF8A8D6241949753ADFE0B instructions 0ECF401F25F759A7FC61FE7B1DB5B51D09E1DB3099E66E7D2EF6B67E972BF796",

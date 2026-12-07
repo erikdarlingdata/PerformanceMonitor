@@ -1191,8 +1191,19 @@ check("script tests: a product file that plans every area on a pull request does
 for u in ("unknown/changed-files-unavailable", "unknown/changed-files-cut-off"):
     r = scripts_run([u], sc_map)
     check("script tests: a pull request with an untrusted file list (" + u + ") runs them", (r.get("areas", ""), r.get("script_tests", "")), ("all", "true"))
+# #10735: the same untrusted list turns on the workflow, web JS and old PostgreSQL target checks, which otherwise look only at listed files.
+for u in ("unknown/changed-files-unavailable", "unknown/changed-files-cut-off"):
+    r = scripts_run([u], sc_map)
+    check("untrusted file list (" + u + ") on a pull request: actionlint, check_web_js and pg_old_targets run",
+          (r.get("actionlint", ""), r.get("check_web_js", ""), r.get("pg_old_targets", "")), ("true", "true", "true"))
+r = scripts_run(["unknown/changed-files-unavailable"], sc_map, event="push")
+check("untrusted file list on a push: actionlint and check_web_js run, pg_old_targets stays for pull requests",
+      (r.get("actionlint", ""), r.get("check_web_js", ""), r.get("pg_old_targets", "")), ("true", "true", "false"))
+r = scripts_run([SERVICE], sc_map)
+check("a trusted list with no workflow, web JS or old target file runs none of the three",
+      (r.get("actionlint", ""), r.get("check_web_js", ""), r.get("pg_old_targets", "")), ("false", "false", "false"))
 r = scripts_run([SERVICE, "unknown/odd.bin"], sc_map, event="push")
-check("script tests: a dev push that plans every area runs them", (r.get("areas", ""), r.get("script_tests", "")), ("all", "true"))
+check("script tests: a dev push that plans every area runs them",(r.get("areas", ""), r.get("script_tests", "")), ("all", "true"))
 check("script tests: a dev push of every area runs them", scripts_run([SERVICE], event="push").get("script_tests", ""), "true")
 check("script tests: the hourly full run runs them", scripts_run([], event="workflow_dispatch").get("script_tests", ""), "true")
 r = scripts_run([".github/workflows/pr.yml"], sc_map)
