@@ -347,6 +347,37 @@ public sealed class QueryStoreOversizedDayLiveTests
         });
 
     /// <summary>
+    /// #10649: the first slice of a several-server day is the one that outruns the budget. The deferral names it in the marker even though
+    /// no slice of the day has committed yet: the long day is BigDay and the cursor sits at slice 0, so the long-batch step copies slice 0
+    /// and not the day's first slice by accident of an absent cursor.
+    /// </summary>
+    [Fact]
+    public Task TheFirstSliceOfASeveralServerDay_WhenItOutrunsTheBudget_IsNamedByTheCursorAtSliceZero()
+        => RunLiveAsync("first slice outruns the budget", async (connection, ct) =>
+        {
+            await StartThreeServerCopyAsync(connection, ct);
+            var done = 0;
+            var log = new CapturingTestLogger();
+            Assert.Equal(0, await PassAsync(connection, log, () => done, () => done++, ct, cancelAfterCommits: 2));
+
+            var deferred = (await MarkerAsync(connection, ct))!;
+            Assert.Equal(BigDay, deferred.LongDay);
+            Assert.Equal(BigDay, deferred.SliceDay);
+            Assert.Equal(0, deferred.SliceNext);
+            Assert.Null(deferred.LongDayFailures);
+            Assert.Equal(BigDay.AddDays(1), deferred.Low);
+            Assert.DoesNotContain("passes in a row", log.Joined, StringComparison.Ordinal);
+            Assert.Equal(string.Empty, await CorrectedServersAsync(connection, BigDay, ct));
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Copying, await TimescaleSupport.RunQueryStoreDailyCopyLongBatchAsync(
+                connection, null, Reached, TimescaleSupport.QueryStoreDailyCopyLongBatchBudget, ct));
+            var stepped = (await MarkerAsync(connection, ct))!;
+            Assert.Null(stepped.LongDay);
+            Assert.Equal(1, stepped.SliceNext);
+            Assert.Equal(Servers(ServerId - 2), await CorrectedServersAsync(connection, BigDay, ct));
+        });
+
+    /// <summary>
     /// #10649: on a done copy (the heal's path) a long slice's day already holds the rows of the slices before it, so the heal's day
     /// list reads it as present. The marker's cursor names the slice that is still owed, so the long day survives the check that clears
     /// a long day the copy no longer needs, and the long-batch step copies the slice that was left.
