@@ -65,7 +65,7 @@ public sealed class DeltaFamilyIntervalColumnTests
     {
         var families = CollectorDeltaCalculator.DeltaFamilyCollectors.OrderBy(f => f, StringComparer.Ordinal).ToList();
         Assert.NotEmpty(families);
-        Assert.Equal(10, families.Count); /* the floor that makes "every family" mean something */
+        Assert.Equal(11, families.Count); /* the floor that makes "every family" mean something */
 
         /* Rule 4 is complete: nothing is exempt. A family added to the list has to be a deliberate diff. */
         Assert.Empty(StillNaked);

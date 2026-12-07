@@ -1013,12 +1013,13 @@ public class CollectorDeltaCalculator : ICollectorDeltaCalculator
                        and this is the one case where that claim would be false. That invariant
                        (interval 0 <=> no delta knowable) is what lets a reader tell a fabricated zero
                        from an idle one — and since Darling V128 / Lite v61 the interval REACHES the store
-                       for EVERY delta family: all ten members of DeltaFamilyCollectors persist a
+                       for EVERY delta family: all eleven members of DeltaFamilyCollectors persist a
                        sample_interval_seconds column beside their deltas (perfmon_stats and query_stats
                        from the start; wait_stats, file_io_stats,
                        latch_stats and spinlock_stats since Darling V127 / Lite v60, #3540;
                        procedure_stats, memory_grant_stats, pg_wait_stats and pg_statement_stats since
-                       Darling V128 / Lite v61, #3540), and every per-second reader maps the 0 to NULL
+                       Darling V128 / Lite v61, #3540; resource_governor_stats, Darling only, since
+                       Darling V345, #10539), and every per-second reader maps the 0 to NULL
                        via NULLIF(sample_interval_seconds, 0) or filters it out of an aggregate with
                        sample_interval_seconds IS DISTINCT FROM 0. Before #3540 this comment
                        claimed "every consumer" while four of six SQL Server families discarded the

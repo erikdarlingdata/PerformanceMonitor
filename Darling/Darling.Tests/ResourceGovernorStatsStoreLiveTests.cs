@@ -69,6 +69,34 @@ VALUES ($1, $2, $3, $4, 2, 'default', 2, 1000, 10, 100, 1, 100, 300)",
     }
 
     [Fact]
+    public Task ARestartSeedsTheLatestStoredRowAsEachFamilysBaseline() => RunAsync(async (connection, dataSource, ct) =>
+    {
+        var stored = DateTime.SpecifyKind(DateTime.UtcNow.AddMinutes(-1), DateTimeKind.Unspecified);
+        /* A millisecond the datetime epoch can hold, so the key read back from the store is the key the collector builds. */
+        var epoch = new DateTime(2026, 12, 1, 8, 0, 0, 123, DateTimeKind.Unspecified);
+        await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO collect.resource_governor_stats
+    (collection_id, collection_time, server_id, server_name, group_id, group_name, pool_id, statistics_start_time, total_cpu_usage_ms,
+     total_request_count, pool_name, pool_statistics_start_time, pool_total_cpu_usage_ms, delta_cpu_usage_ms, delta_request_count,
+     delta_pool_cpu_usage_ms, sample_interval_seconds)
+VALUES ($1, $2, $3, $4, 2, 'default', 2, $5, 1000, 10, 'default', $5, 5000, 0, 0, 0, 0)",
+            CollectionIdGenerator.Next(), stored, ServerId, ServerName, epoch);
+
+        var deltas = new DarlingDeltaCalculator();
+        await deltas.SeedFromStoreAsync(dataSource, null, ct);
+
+        /* Unseeded, the first pass after a restart is a baseline: delta 0 and interval 0 for every group and pool. */
+        var key = ResourceGovernorStatsCollector.SeriesKey(2, "default", epoch);
+        var now = DateTime.UtcNow;
+        Assert.Equal(500, deltas.CalculateDeltaWithInterval(ServerId, "rg_group_cpu", key, 1500, out var cpuInterval, now, CollectorDeltaCalculator.DefaultMaxGapSeconds));
+        Assert.True(cpuInterval > 0, $"rg_group_cpu interval {cpuInterval}");
+        Assert.Equal(4, deltas.CalculateDeltaWithInterval(ServerId, "rg_group_requests", key, 14, out var requestsInterval, now, CollectorDeltaCalculator.DefaultMaxGapSeconds));
+        Assert.True(requestsInterval > 0, $"rg_group_requests interval {requestsInterval}");
+        Assert.Equal(700, deltas.CalculateDeltaWithInterval(ServerId, "rg_pool_cpu", key, 5700, out var poolInterval, now, CollectorDeltaCalculator.DefaultMaxGapSeconds));
+        Assert.True(poolInterval > 0, $"rg_pool_cpu interval {poolInterval}");
+    });
+
+    [Fact]
     public Task TheConfiguredRetentionPurgesTheTable() => RunAsync(async (connection, dataSource, ct) =>
     {
         /* timestamp without time zone: Npgsql writes only an Unspecified DateTime there. */
@@ -98,5 +126,16 @@ VALUES ($1, $2, $3, $4, 2, 'default', 2, 1000, 10, 100, 1, 100, 300)",
 
         Assert.Equal(0L, await CountOlderThanAsync(connection, now.AddDays(-30), ct));
         Assert.Equal(2L, await CountAsync(connection, ct));
+    });
+
+    [Fact]
+    public Task StoreHealthSizesListTheTable() => RunAsync(async (connection, dataSource, ct) =>
+    {
+        await SeedAsync(connection, DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified), ct);
+
+        var rows = await DarlingStoreTableHealthReader.GetAsync(dataSource, ct);
+
+        var table = Assert.Single(rows, r => r.SchemaName == "collect" && r.TableName == "resource_governor_stats");
+        Assert.True(table.TotalBytes > 0, $"resource_governor_stats total bytes {table.TotalBytes}");
     });
 }
