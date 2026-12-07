@@ -1860,12 +1860,12 @@ public sealed partial class DarlingCollectorRunner
                 /* #10800: a divide by zero raised inside a Query Store view fails the normal read for the whole database. The read runs
                    once more in the shape where that average reads as NULL (BuildDivideByZeroTolerantPerItemQuery), so the database ships
                    its rows. A second failure, or any other one, fails the database as before. The normal read's text is unchanged. */
-                async Task<List<TRow>> ReadQueryStoreItemOrRetryAsync(
+                async Task<List<TRow>> ReadQueryStoreItemAsync(
                     string item, DbConnection readConnection, QueryStoreRouteDecision? decision, CancellationToken ct)
                 {
                     try
                     {
-                        return await ReadQueryStoreItemAsync(item, readConnection, decision, ct, divideByZeroTolerant: false);
+                        return await ReadQueryStoreItemInShapeAsync(item, readConnection, decision, ct, divideByZeroTolerant: false);
                     }
                     catch (Exception ex) when (!ct.IsCancellationRequested
                         && string.Equals(definition.Name, QueryStoreCollector.Instance.Name, StringComparison.Ordinal)
@@ -1876,14 +1876,14 @@ public sealed partial class DarlingCollectorRunner
                             server.Config.DisplayName, item, QueryStoreReadFault.Stage(ex) ?? "unknown");
                     }
 
-                    var rows = await ReadQueryStoreItemAsync(item, readConnection, decision, ct, divideByZeroTolerant: true);
+                    var rows = await ReadQueryStoreItemInShapeAsync(item, readConnection, decision, ct, divideByZeroTolerant: true);
                     _logger?.LogWarning(
                         "query_store on '{Server}' database [{Database}]: shipped {Rows} row(s) on the retry; rows whose averages Query Store could not compute carry 0 for those averages.",
                         server.Config.DisplayName, item, rows.Count);
                     return rows;
                 }
 
-                async Task<List<TRow>> ReadQueryStoreItemAsync(
+                async Task<List<TRow>> ReadQueryStoreItemInShapeAsync(
                     string item, DbConnection readConnection, QueryStoreRouteDecision? decision, CancellationToken ct, bool divideByZeroTolerant)
                 {
     var batch = new List<TRow>();
@@ -2074,7 +2074,7 @@ public sealed partial class DarlingCollectorRunner
                         {
                             try
                             {
-                                return await ReadQueryStoreItemOrRetryAsync(item, replicaConnection, decision, ct);
+                                return await ReadQueryStoreItemAsync(item, replicaConnection, decision, ct);
                             }
                             catch (Exception ex) when (!ct.IsCancellationRequested && ex is not OutOfMemoryException)
                             {
@@ -2089,7 +2089,7 @@ public sealed partial class DarlingCollectorRunner
                             }
                         }
 
-                        return await ReadQueryStoreItemOrRetryAsync(item, targetConnection, decision, ct);
+                        return await ReadQueryStoreItemAsync(item, targetConnection, decision, ct);
                     },
                     writeBatch: (batch, ct) => WriteBatchAsync(pgConnection, definition, batch, server, collectionTime, context, ct),
                     onItemComplete: (item, batchCount, itemSqlMs, itemStorageMs) =>
