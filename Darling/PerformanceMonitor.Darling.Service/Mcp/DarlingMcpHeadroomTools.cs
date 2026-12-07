@@ -81,9 +81,9 @@ public sealed class DarlingMcpHeadroomTools
         "storage projects each data file (ROWS, tempdb left out) from the database_size_stats rows of the 60 days ending at as_of, one sample per UTC day (the last with a used size), over lookahead_days: a least-squares line over the last 14 days and one over the last 60. The projection starts at the latest used size and follows the 14-day slope, held at 0 MB, as is the fitted value. Its 80% and 95% bands are the 14-day line's prediction interval, the Student t quantile at n - 2 degrees of freedom times the residual standard error, widened with days ahead, centered on the fitted line's value (fitted_used_mb), not on projected_used_mb. A file's limits are its allocated size when it cannot grow (max size 0 or autogrow off), its max size, the 16 TB data file cap (boxed SQL Server only, never an Azure SQL Database or managed instance) and its allocated size plus its volume's free space, read from its newest row (a later failed used-space probe included, rows with one stamp ordered by collection), and the first reached is its limit. file_name is the newest row's, and so is volume when that row read the volume's free space. A file with none of them is left out (no_limit). A date (reached_at_utc on reached_at_today) needs at least 7 samples in the 14-day line and the 60-day fitted line inside the 14-day fitted line's 95% band, or within 1% of the room left, at the day the projection reaches the limit or the lookahead's end. Otherwise the state is no_date, and a slope under 0.000001 MB a day is not growing. A file's state is judged at today's data. Its reached_at_multiplier is the data multiplier at which the projection, which scales used size and its growth together, reaches the file's limit by the lookahead's end, rounded up to the hundredth: at or below 1 on reached_at_today, 1.01 to 1000 on reached_with_growth (reached_at_utc null, since today's data does not reach the limit), and null on not_reached (over 1000) and no_date. A file that is not growing reaches its limit at its limit over today's used size, so it is reached_with_growth up to 1000 and not_reached above. headroom_multiplier is the file's limit over today's used size, with no growth. Each file is judged as if it were the only file growing on its volume, so headrooms on one volume must not be summed. storage.files lists every file reaching its limit inside the lookahead by date, up to 25, else 10: those first, then files that grow or cannot be dated by headroom, then files that are not growing by headroom. storage.low_confidence is the nearest file's, or true when no listed file reaches its limit and any listed file is low confidence. storage.left_out gives one entry per reason with a count and the first 5 files (fewer for every reason when the names would pass 6,144 bytes, which storage.files_note says, every count kept): log files, tempdb, FILESTREAM, full-text and unknown types, files with no used size, files with no sample in the 3 days before as_of (a dropped database), and files missing from their own database's latest size collection, read in the same statement as the samples. storage is null with storage_note when there are no file size rows or the storage read fails, and the CPU answer still returns. With no counted CPU hour in the window the status is unavailable with no cpu or limits section, and storage and storage_note are still read and returned. " +
         "limits holds the SQL Server and edition limits, read from the newest server_properties row at or before as_of, cpu_scheduler_stats worker threads and memory_stats over the lookback ending at as_of, each database's latest database_size_stats collection in the 7 days before it (a database the newest database_states snapshot does not list whose latest collection is not newer than that snapshot is left out, and so is a database more than 3 days older than the newest of those that remain), the newest database_states snapshot for the databases per instance (without one the count is a lower bound and no verdict is given) and the identity columns get_identity_capacity reads over the 7 days before it (with today's identity column exclusions, which an as_of answer applies to its historical samples too), and is the same in every page: worker threads against max_workers_count, each file's size against its max size or the engine's file cap, each database's data size (on an Azure SQL Database, its service objective's own max data size where the reference table holds a row for the whole objective, as it does for every standard-series (Gen5) objective under 24 vCores, provisioned and serverless, and the DC-series objectives under their hardware's largest size, else the most its hardware allows on scale-up, and only the database the server_properties row was read in is checked: every other database on the logical server is named in database_size_other_databases), the cores, sockets and buffer pool memory the edition or tier can use, databases per instance, and identity columns. The edition, tier and engine caps come from a hand-written reference table, with its source_url and checked_on on each finding, and limits.edition is the edition or tier row matched (null when none is). A file's own max size, max_workers_count and the identity projection carry no source_url. The cores needed are the CPU slice's projected weekly 95th percentile peak at the multiplier applied, as a share of today's CPU count. Worker threads and the cores needed move with the queries multiplier applied, the others are today's. One of those two crossed at today's queries as well as at the multiplier applied is reached_at_today: its used is today's, and its sentence gives today's finding, says today's queries already reach the limit, then gives the finding at the multiplier applied. A file that cannot grow with no used space collected has used null and state no_data, ranked after the measured files, so the cap of 10 cuts it first, and a file with no max size off boxed SQL Server has no file size finding (file_cap_not_applicable). The cores needed, in logical CPUs, above a limit in cores they do not convert to (the store has no logical CPU count, fewer logical CPUs than cores, or no socket and core count) have used null and state no_data too. Each other finding's state is reached_at_today (crossed at today's queries, or crossed with no multiplier to move it), reached_with_growth (crossed only at the multiplier applied, reached_at_multiplier) or not_reached, and untested rides beside the state: worker threads are untested, and a crossing at growth is untested until the CPU check passes with p95_fit_holds true. Files, databases and identity columns are listed crossed first and then nearest their limit, at most 10, 5 and 5, and findings_total, findings_crossed and findings_note count every finding, listed or not. database_name narrows the file, database size and identity column findings, and the server limits (worker threads, cores, sockets, memory, databases per instance) stay whole. limits_status is ok, not_collected (a PostgreSQL target, or an engine edition the reference does not cover), unavailable (no server_properties row with an engine edition at or before as_of) or failed (the read threw or timed out), and limits is null with limits_note saying why on all but ok, while the CPU section still returns. " +
         "maintenance projects the Agent jobs tagged with set_maintenance_job (the tags as stored now) over the same lookback_days ending at as_of as the CPU section, at today's data, as get_maintenance_jobs does: a run counts by its start, (start, as_of], and only job history collected by as_of is read. Each job has job_name, kind, must_finish_by, status (crosses_window, fits_up_to, past_window_today, not_growing_with_size, weak_fit, no_growth_number, too_few_runs or no_size_spread), crossing_growth, crossing_beyond_measured_size, fitted_runs, r_squared (2 decimals, null with no fit), fit_quality and summary, and the section has assumptions and untested, true until a lab window scores the duration fit. It lists at most 5 jobs, past the window today first, then crossing it by the lowest growth, then fitting up to 10x, then the rest by name, and jobs_total and jobs_note count the rest. It is the same in every page and takes at most 5,120 bytes, listing fewer jobs while it would pass them, which jobs_note says. maintenance_status is ok, empty (no job tagged), not_collected (the engine has no Agent job history, as on an Azure SQL Database, tagged or not) or failed (a read threw or the section's reads passed their 20 s deadline), and maintenance is null with maintenance_note saying why on all but ok, while the CPU, storage and limits sections still return. With no counted CPU hour the whole answer is unavailable and maintenance is not read. " +
-        "storage and limits are the same in every page and together take at most 20,480 bytes, and less while a page of one day beside the cpu, maintenance and ceilings sections would pass the reply budget: while they would pass their share, the larger of the two lists one fewer file, database or identity column (the farthest from its limit), down to one of each, and storage.files_note and limits.findings_note say so and count the rest. " +
-        "ceilings says which work is behind a CPU crossing and the most removing it could buy, judged on the hours cpu.headroom judged, so ceilings.crossing_utc is cpu.headroom.reached_at_utc: the query_stats CPU by query hash and the procedure_stats CPU by database.schema.name in the lookback's UTC hours at the crossing hours of the week (the same clock as the projection) that also hold a cpu_utilization_stats sample, the 25 of each kind with the most CPU there by name and the rest of each kind counted. A consumer's share is of its own kind's CPU, because query CPU already holds the statements inside procedures. Each listed consumer's crossing_utc is the first hour still at or over the limit with its share of each crossing hour removed, a proportional scenario and not a bound, null when it clears (clears true), and at most 10 are listed, clearing first, then the latest crossing, then the most CPU, with consumers_left_off counting the rest. ceilings.split is SQL Server's and the other processes' mean percent of the box over those hours, context only, and the sentence says the box is busier than the projection shows when other processes hold 25% of it or more. ceilings.state is ceilings, nothing_to_recommend (no hour reaches the limit, the store is not read), consumers_not_collected (no consumer CPU in an hour with a CPU sample at the crossing hours of the week), consumers_measured_zero (collected and all zero), projection_unavailable, not_collected (a PostgreSQL target) or failed (the read threw or ran past its own 15 s deadline, and the rest of the answer is complete). Every state carries the same fields. The section takes at most 6,144 bytes, listing fewer consumers when it would pass it, and consumers_note then says so. split.cpu_scope is database_quota on an Azure SQL Database, where the percent is of the database's CPU quota and no other-process CPU is shown, else box. attribution_unknown_hours_of_week counts the crossing hours of the week no consumer CPU above zero explains, which no ceiling lowers. " +
-        "Problems and marks of resolved: a problem is a limit crossed or projected to be crossed inside the lookahead at today's queries. The CPU section raises cpu:crossed when its state is reached_at_today, and each listed data file at or projected to reach its limit raises storage:database:file (its database and logical file name, escaped as mark_perfcast_problem_resolved takes them). The key holds no date or number, so the same problem has the same key on every read. cpu.problem_key and each file's problem_key name it (null where nothing is raised), and highlighted is false while the problem's mark is hidden or dismissed_again and true when it came back or has no mark (null with no problem). mark carries mark_id, state, text (for came_back, marked resolved on MM-DD, still in the data since MM-DD), marked_at, marked_by and the reason's first 80 characters (get_saved_perfcast_projections has it whole), the state as of as_of (now by default). With as_of each mark is taken as it stood then, with or without a counted CPU hour: a mark made after as_of is no mark (the problem is highlighted), a sighting or second dismissal after it does not count, and a mark removed since is not shown. When the storage and limits sections would pass their shared budget with every reason, or the answer would pass its budget, the reasons are left out before any file is, and marks_note says so. A mark never changes a number: a marked problem keeps every figure. When the marks read fails or times out every problem is highlighted, mark is null and marks_note says why. A file whose database or logical file name was collected empty raises no problem. The SQL Server limits raise no problem yet. " +
+        "storage and limits are the same in every page and together take at most 20,480 bytes, and less while a page of one day beside the cpu, maintenance and ceilings sections would pass the reply budget: while they would pass their share, the larger of the two lists one fewer file, database or identity column (the farthest from its limit), and once storage lists no file, storage.left_out names one fewer file for each reason, down to none of each, and storage.files_note and limits.findings_note say so and count the rest. A storage section cut to no file keeps its state and low_confidence, and its sentence names the byte budget. Only when storage and limits list nothing and the page still passes the reply budget does the ceilings section list fewer consumers, down to none, which consumers_note says. With no counted CPU hour the storage section is cut the same way at 20,480 bytes on its own. " +
+        "ceilings says which work is behind a CPU crossing and the most removing it could buy, judged on the hours cpu.headroom judged, so ceilings.crossing_utc is cpu.headroom.reached_at_utc: the query_stats CPU by query hash and the procedure_stats CPU by database.schema.name in the lookback's UTC hours at the crossing hours of the week (the same clock as the projection) that also hold a cpu_utilization_stats sample, the 25 of each kind with the most CPU there by name and the rest of each kind counted. A consumer's share is of its own kind's CPU, because query CPU already holds the statements inside procedures. Each listed consumer's crossing_utc is the first hour still at or over the limit with its share of each crossing hour removed, a proportional scenario and not a bound, null when it clears (clears true), and at most 10 are listed, clearing first, then the latest crossing, then the most CPU, with consumers_left_off counting the rest. ceilings.split is SQL Server's and the other processes' mean percent of the box over those hours, context only, and the sentence says the box is busier than the projection shows when other processes hold 25% of it or more. ceilings.state is ceilings, nothing_to_recommend (no hour reaches the limit, the store is not read), consumers_not_collected (no consumer CPU in an hour with a CPU sample at the crossing hours of the week), consumers_measured_zero (collected and all zero), projection_unavailable, not_collected (a PostgreSQL target) or failed (the read threw or ran past its own 15 s deadline, and the rest of the answer is complete). Every state carries the same fields. The section takes at most 6,144 bytes, listing fewer consumers when it would pass it, and consumers_note then counts every consumer left off, and the sentence gives no count of its own. split.cpu_scope is database_quota on an Azure SQL Database, where the percent is of the database's CPU quota and no other-process CPU is shown, else box. attribution_unknown_hours_of_week counts the crossing hours of the week no consumer CPU above zero explains, which no ceiling lowers. " +
+        "Problems and marks of resolved: a problem is a limit crossed or projected to be crossed inside the lookahead at today's queries. The CPU section raises cpu:crossed when its state is reached_at_today, and each listed data file at or projected to reach its limit raises storage:database:file (its database and logical file name, escaped as mark_perfcast_problem_resolved takes them). The key holds no date or number, so the same problem has the same key on every read. cpu.problem_key and each file's problem_key name it (null where nothing is raised), and highlighted is false while the problem's mark is hidden or dismissed_again and true when it came back or has no mark (null with no problem). mark carries mark_id, state, text (for came_back, marked resolved on MM-DD, still in the data since MM-DD), marked_at, marked_by and the reason's first 80 characters (get_saved_perfcast_projections has it whole), the state as of as_of (now by default). With as_of each mark is taken as it stood then, with or without a counted CPU hour: a mark made after as_of is no mark (the problem is highlighted), a sighting or second dismissal after it does not count, and a mark removed since is not shown. When the reply with every reason would list fewer files, left_out names, limits findings or ceilings consumers than without them, or would pass its budget, the reasons are left out and marks_note says so. A mark never changes a number: a marked problem keeps every figure. When the marks read fails or times out every problem is highlighted, mark is null and marks_note says why. A file whose database or logical file name was collected empty raises no problem. The SQL Server limits raise no problem yet. " +
         "Status words: unavailable (no counted CPU hour in the window, storage still answered with its problem keys and marks), not_collected (the engine has no such data, as on a PostgreSQL target).")]
     public static async Task<string> GetHeadroomProjection(
         NpgsqlDataSource postgres,
@@ -112,7 +112,8 @@ public sealed class DarlingMcpHeadroomTools
             if (computed is null) return refusal!;
             var (resolved, windowEnd, read, projection) = computed;
             var limits = await DarlingMcpHeadroomLimits.ReadAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, computed.Request, projection, database_name, logger, cancellationToken);
-            var ceilings = await DarlingMcpHeadroomCeilings.ReadAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, lookahead_days, projection, DarlingMcpHeadroomCeilings.ReadSeconds, logger, cancellationToken, read.EngineEdition);
+            var ceilingsSection = await DarlingMcpHeadroomCeilings.ReadSectionAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, lookahead_days, projection, DarlingMcpHeadroomCeilings.ReadSeconds, logger, cancellationToken, read.EngineEdition);
+            var ceilingsNode = ceilingsSection.Node;
 
             /* #10531: the guardrail over the server's saved projection checks, read as of the window's end before the projection. Tripped, the
                answer is low confidence, never quiet, and shows its hours with the 95% band only, or with no band when the band was not
@@ -262,7 +263,7 @@ public sealed class DarlingMcpHeadroomTools
                     maintenance_status = maintenance.Status,
                     maintenance = maintenance.Maintenance,
                     maintenance_note = maintenance.Note,
-                    ceilings,
+                    ceilings = ceilingsNode,
                     offset = first,
                     truncated = cut,
                     next_offset = cut ? end : (int?)null,
@@ -277,40 +278,65 @@ public sealed class DarlingMcpHeadroomTools
 
             /* The storage, limits, maintenance and ceilings sections and the CPU node without its days are the same in every page. Storage
                and limits are cut to SectionsBytes together, then, while the page of one day or hour passes the reply budget beside the
-               maintenance and ceilings sections as measured, cut again to their bytes less what the page passes (#10686). Every page then
-               fits with the CPU node whole and at least one day, and a page lists fewer days before storage and limits list fewer. */
+               maintenance and ceilings sections as measured, cut again to their bytes less what the page passes (#10686), down to no file,
+               database, identity column or left_out name (#10677). Only then does the ceilings section list fewer consumers, down to none.
+               A page lists fewer days before storage and limits list fewer. */
             int sectionsBytes = SectionsBytes;
+            int storageShown = storage.Shown;
             void FitToReply()
             {
                 sectionsBytes = SectionsBytes;
-                (storageNode, limitsNode) = FitSections(storage, limits, sectionsBytes);
+                ceilingsNode = ceilingsSection.Node;
+                (storageNode, limitsNode, storageShown) = FitSections(storage, limits, sectionsBytes);
                 int shortest = Math.Min(1, left);
                 for (int over = Encoding.UTF8.GetByteCount(Reply(shortest)) - McpResponseBudget.DefaultBytes; over > 0;
                      over = Encoding.UTF8.GetByteCount(Reply(shortest)) - McpResponseBudget.DefaultBytes)
                 {
                     int before = Bytes(storageNode) + Bytes(limitsNode);
                     sectionsBytes = before - over;
-                    (storageNode, limitsNode) = FitSections(storage, limits, sectionsBytes);
-                    if (Bytes(storageNode) + Bytes(limitsNode) >= before)
+                    (storageNode, limitsNode, storageShown) = FitSections(storage, limits, sectionsBytes);
+                    if (Bytes(storageNode) + Bytes(limitsNode) < before)
+                    {
+                        continue;
+                    }
+
+                    int ceilingsBefore = Bytes(ceilingsNode);
+                    if (ceilingsSection.Result is not { } ceilingsResult)
+                    {
+                        break;
+                    }
+
+                    ceilingsNode = DarlingMcpHeadroomCeilings.Fitted(ceilingsResult, ceilingsBefore - over, floor: 0);
+                    if (Bytes(ceilingsNode) >= ceilingsBefore)
                     {
                         break;
                     }
                 }
             }
 
-            /* #10531: a reason shows up to MarkReasonShown characters, and a non-ASCII one serializes at up to 6 bytes a character. When
-               the storage and limits sections with every mark's reason pass their budget (FitToReply listed fewer files for them), or
-               the answer with every reason is over the budget at its shortest page, the reasons are left out and marks_note says so, so
-               a reason never costs a listed problem. */
+            /* What the fitted reply lists: the storage cut's step (its files, then its left_out names) and the limits and ceilings nodes,
+               which carry no reason, so the same text is the same findings and consumers. */
+            string Listed() => string.Create(CultureInfo.InvariantCulture,
+                $"{storageShown}|{JsonSerializer.Serialize(limitsNode, McpHelpers.JsonOptions)}|{JsonSerializer.Serialize(ceilingsNode, McpHelpers.JsonOptions)}");
+
+            /* #10531: a reason shows up to MarkReasonShown characters, and a non-ASCII one serializes at up to 6 bytes a character. The reply
+               is fitted with every mark's reason and again without them, and the reasons stay only when both fits list the same files,
+               left_out names, limits findings and ceilings consumers and the answer with them fits the budget at its shortest page.
+               Otherwise they are left out and marks_note says so, so a reason, on cpu:crossed or on a listed file, never costs a listed
+               problem, and one that frees nothing stays (#10690, #10677). */
             FitToReply();
             var fit = McpResponseBudget.FitPrefix(left, Reply);
-            bool anyReason = marks.Values.Any(m => !string.IsNullOrEmpty(m.Reason));
-            if (anyReason && (Bytes(storage.Node) + Bytes(limits.Limits) > sectionsBytes || Encoding.UTF8.GetByteCount(fit.Json) > McpResponseBudget.DefaultBytes))
+            if (marks.Values.Any(m => !string.IsNullOrEmpty(m.Reason)))
             {
+                var fitWith = fit;
+                string listedWith = Listed();
                 withReasons = false;
-                storage = StorageSectionOf(storageResult, storageNote, orderedFiles, MarkOf, marksNow, withReasons);
+                storage = StorageSectionOf(storageResult, storageNote, orderedFiles, MarkOf, marksNow, withReasons: false);
                 FitToReply();
-                fit = McpResponseBudget.FitPrefix(left, Reply);
+                var fitWithout = McpResponseBudget.FitPrefix(left, Reply);
+                bool reasonsCost = !string.Equals(Listed(), listedWith, StringComparison.Ordinal)
+                    || Encoding.UTF8.GetByteCount(fitWith.Json) > McpResponseBudget.DefaultBytes;
+                fit = reasonsCost ? fitWithout : fitWith;
             }
 
             return fit.Json;
@@ -339,8 +365,8 @@ public sealed class DarlingMcpHeadroomTools
 
     /// <summary>
     /// The most storage.left_out takes, in bytes, inside <see cref="SectionsBytes"/> (#10643). The sections' cut shortens the files
-    /// list, never left_out, so its names have their own share, under a third of the sections' budget, which leaves the files list
-    /// and the limits section the rest.
+    /// list first and left_out's names only once no file is listed (#10677), so its names have their own share, under a third of the
+    /// sections' budget, which leaves the files list and the limits section the rest.
     /// </summary>
     internal const int LeftOutNamesBytes = 6 * 1024;
 
@@ -348,11 +374,12 @@ public sealed class DarlingMcpHeadroomTools
 
     /// <summary>
     /// The storage and limits sections cut to <paramref name="maxBytes"/> together (<see cref="SectionsBytes"/> unless given): while they
-    /// pass it, the larger lists one fewer of its files, databases or identity columns (the last listed, the farthest from its limit),
-    /// down to one of each, and each section's note counts what it leaves out. A section that is null, or already at one of each, is left
-    /// as it is.
+    /// pass it, the larger gives up one step: storage lists one fewer file (the last listed, the farthest from its limit), and once it lists
+    /// none, storage.left_out names one fewer file for each reason, and limits lists one fewer file, database or identity column, down to
+    /// none of each (#10677). Each section's note counts what it leaves out, and every count is kept. A section that is null, or already at
+    /// its floor, is left as it is. StorageShown is the storage cut's step the node is at (<see cref="StorageSection.Shown"/> uncut).
     /// </summary>
-    internal static (object? Storage, object? Limits) FitSections(StorageSection storage, HeadroomLimitsSection limits, int maxBytes = SectionsBytes)
+    internal static (object? Storage, object? Limits, int StorageShown) FitSections(StorageSection storage, HeadroomLimitsSection limits, int maxBytes = SectionsBytes)
     {
         var storageNode = storage.Node;
         var limitsNode = limits.Limits;
@@ -362,8 +389,8 @@ public sealed class DarlingMcpHeadroomTools
         int limitsBytes = Bytes(limitsNode);
         while (storageBytes + limitsBytes > maxBytes)
         {
-            bool storageCan = storage.Relist is not null && shown > 1;
-            bool limitsCan = limits.Relist is not null && (listing.Files > 1 || listing.Databases > 1 || listing.IdentityColumns > 1);
+            bool storageCan = storage.Relist is not null && shown > 0;
+            bool limitsCan = limits.Relist is not null && (listing.Files > 0 || listing.Databases > 0 || listing.IdentityColumns > 0);
             if (storageCan && (storageBytes >= limitsBytes || !limitsCan))
             {
                 shown--;
@@ -374,7 +401,7 @@ public sealed class DarlingMcpHeadroomTools
             {
                 // The group listing the most gives one up first: files, then databases, then identity columns on a tie.
                 var (f, d, i) = (listing.Files, listing.Databases, listing.IdentityColumns);
-                int most = Math.Max(f > 1 ? f : 0, Math.Max(d > 1 ? d : 0, i > 1 ? i : 0));
+                int most = Math.Max(f, Math.Max(d, i));
                 listing = f == most ? listing with { Files = f - 1 }
                     : d == most ? listing with { Databases = d - 1 }
                     : listing with { IdentityColumns = i - 1 };
@@ -387,15 +414,23 @@ public sealed class DarlingMcpHeadroomTools
             }
         }
 
-        return (storageNode, limitsNode);
+        return (storageNode, limitsNode, shown);
     }
 
-    /// <summary>storage.files_note: null when every file is listed, else how the <paramref name="shown"/> files listed were chosen.</summary>
-    internal static string? StorageFilesNote(int shown, int total, bool budgetCut) => shown < total
-        ? string.Create(CultureInfo.InvariantCulture, $"{(shown == 1 ? "The 1 file nearest its limit is listed" : $"The {shown} files nearest their limit are listed")}: every file that reaches its limit inside the lookahead, up to {StorageFilesShownMost}, else {StorageFilesShown}, growing or undated files by headroom before files that are not growing{(budgetCut ? $", and fewer here, because the storage and limits sections together would pass their share of the reply, at most {SectionsBytes:N0} bytes and less beside long cpu, maintenance and ceilings sections" : "")}. database_name narrows the list to one database.")
+    /// <summary>storage.files_note: null when every file is listed, else how the <paramref name="shown"/> files listed were chosen.
+    /// <paramref name="storageOnly"/> is the reply with no counted CPU hour, which has no limits section, so its budget cut names the storage
+    /// section alone (#10677).</summary>
+    internal static string? StorageFilesNote(int shown, int total, bool budgetCut, bool storageOnly = false) => shown < total
+        ? string.Create(CultureInfo.InvariantCulture, $"{(shown == 0 ? "No file is listed" : shown == 1 ? "The 1 file nearest its limit is listed" : $"The {shown} files nearest their limit are listed")}: every file that reaches its limit inside the lookahead, up to {StorageFilesShownMost}, else {StorageFilesShown}, growing or undated files by headroom before files that are not growing{(budgetCut ? $", and fewer here, because {BudgetCutReason(storageOnly)}" : "")}. database_name narrows the list to one database.")
         : null;
 
-    /// <summary>The storage section: the node or null, the note when it is null, the files listed, and the node listing fewer.</summary>
+    /// <summary>Why a budget cut listed fewer: the storage and limits sections' shared share, or on the storage-only reply the storage section's own.</summary>
+    internal static string BudgetCutReason(bool storageOnly) => storageOnly
+        ? string.Create(CultureInfo.InvariantCulture, $"the storage section would pass its share of the reply, at most {SectionsBytes:N0} bytes")
+        : string.Create(CultureInfo.InvariantCulture, $"the storage and limits sections together would pass their share of the reply, at most {SectionsBytes:N0} bytes and less beside long cpu, maintenance and ceilings sections");
+
+    /// <summary>The storage section: the node or null, the note when it is null, the cut steps the node takes (each listed file, then each
+    /// name storage.left_out gives per reason, #10677), and the node at fewer steps.</summary>
     internal sealed record StorageSection(object? Node, string? Note, int Shown, Func<int, object>? Relist);
 
     private static double? Round(double? value, int digits) => value is { } v && double.IsFinite(v) ? Math.Round(v, digits) : null;
@@ -492,7 +527,7 @@ public sealed class DarlingMcpHeadroomTools
     /// <summary>#10525: the storage projection of <c>get_headroom_projection</c>, or null with a note saying why. A read that
     /// throws or times out gives null and a note naming that, never the whole call's error. <paramref name="cpuAnswered"/> is
     /// whether the reply carries a CPU answer: only then does the note say the CPU answer is complete (#10630).</summary>
-    private static async Task<(StorageHeadroomResult? Result, string? Note)> StorageProjectAsync(
+    internal static async Task<(StorageHeadroomResult? Result, string? Note)> StorageProjectAsync(
         NpgsqlDataSource postgres, int serverId, string? databaseName, DateTime windowEnd, int lookaheadDays, bool boxedSqlServer, bool cpuAnswered,
         ILogger? logger, CancellationToken cancellationToken)
     {
@@ -522,7 +557,7 @@ public sealed class DarlingMcpHeadroomTools
 
     /// <summary>#10525: the files in the order the storage section lists them. Files reaching a limit first, by date. Then every file that
     /// grows or cannot be dated, by headroom, and files that are not growing last, so a small static file never pushes a growing one off the list.</summary>
-    private static List<StorageFileProjection> OrderedFiles(StorageHeadroomResult result) => result.Files
+    internal static List<StorageFileProjection> OrderedFiles(StorageHeadroomResult result) => result.Files
         .OrderBy(f => ReachesLimit(f) ? 0 : f.Status == StorageProjectionStatus.NotGrowing ? 2 : 1)
         .ThenBy(f => f.Status == StorageProjectionStatus.AtLimit ? DateTime.MinValue : f.FullByUtc ?? DateTime.MaxValue)
         .ThenBy(f => f.HeadroomMb)
@@ -538,15 +573,16 @@ public sealed class DarlingMcpHeadroomTools
     /// <summary>#10525: the storage section of <c>get_headroom_projection</c> over <paramref name="ordered"/>, or null with
     /// <paramref name="note"/> when there is no projection. Each file that reaches its limit carries its problem key and its mark (#10531),
     /// the reason left out when <paramref name="withReasons"/> is false.</summary>
-    private static StorageSection StorageSectionOf(
+    internal static StorageSection StorageSectionOf(
         StorageHeadroomResult? result, string? note, List<StorageFileProjection> ordered, Func<string?, PerfCastProblemMark?> markOf,
-        DateTime marksNow, bool withReasons)
+        DateTime marksNow, bool withReasons, bool storageOnly = false)
     {
         if (result is null)
             return new StorageSection(null, note, 0, null);
 
         int reaching = ordered.Count(ReachesLimit);
         int listed = ListedFiles(ordered);
+        var listedFiles = ordered.Take(listed).ToList();
 
         /* #10643: left_out names files outside the files list the sections' cut shortens, so its names get their own share
            of the section budget. While they would pass it, every reason names one fewer file, and every count is kept. */
@@ -558,39 +594,47 @@ public sealed class DarlingMcpHeadroomTools
             first_files = l.FirstFiles.Take(perReason).Select(f => new { database = f.DatabaseName, file_id = f.FileId, file_name = f.FileName }).ToList(),
         }).ToList();
         int names = StorageHeadroomProjection.LeftOutNamesPerReason;
-        var leftOut = LeftOut(names);
-        while (names > 0 && Bytes(leftOut) > LeftOutNamesBytes)
+        while (names > 0 && Bytes(LeftOut(names)) > LeftOutNamesBytes)
         {
             names--;
-            leftOut = LeftOut(names);
-        }
-        string? namesNote = result.LeftOut.Any(l => l.FirstFiles.Count > names)
-            ? string.Create(CultureInfo.InvariantCulture, $"left_out names {(names == 1 ? "1 file" : $"{names} files")} for each reason, not {StorageHeadroomProjection.LeftOutNamesPerReason}, because the names would pass {LeftOutNamesBytes:N0} bytes of the section. Every count is kept.")
-            : null;
-
-        object Node(int count)
-        {
-            var shown = ordered.Take(count).ToList();
-            return Render(shown, count < listed);
         }
 
-        object Render(List<StorageFileProjection> shown, bool budgetCut)
+        string? NamesNote(int perReason) => !result.LeftOut.Any(l => l.FirstFiles.Count > perReason)
+            ? null
+            : perReason < names
+                ? string.Create(CultureInfo.InvariantCulture, $"left_out names {(perReason == 1 ? "1 file" : $"{perReason} files")} for each reason, not {StorageHeadroomProjection.LeftOutNamesPerReason}, because {BudgetCutReason(storageOnly)}. Every count is kept.")
+                : string.Create(CultureInfo.InvariantCulture, $"left_out names {(perReason == 1 ? "1 file" : $"{perReason} files")} for each reason, not {StorageHeadroomProjection.LeftOutNamesPerReason}, because the names would pass {LeftOutNamesBytes:N0} bytes of the section. Every count is kept.");
+
+        /* #10677: the budget cut's steps. Each listed file is one, cut from the last, and once no file is listed each name left_out gives
+           per reason is one, so the cut can take the section to no file and no name, and every count is kept. */
+        object Node(int step)
         {
-            var nearest = shown.FirstOrDefault();
+            int files = Math.Clamp(step - names, 0, listed);
+            int perReason = Math.Clamp(step, 0, names);
+            return Render(ordered.Take(files).ToList(), files < listed, perReason);
+        }
+
+        object Render(List<StorageFileProjection> shown, bool budgetCut, int perReason)
+        {
+            /* A cut to no file keeps the state and low_confidence of the files it would list, and its sentence names the budget. */
+            var judged = shown.Count == 0 && budgetCut ? listedFiles : shown;
+            var nearest = judged.FirstOrDefault();
             return new
             {
                 state = Snake((nearest?.Headroom.State ?? PerfCastHeadroomState.NoData).ToString()),
                 sentence = nearest is null
                     ? "No data file is projected: every file is left out, as left_out says."
-                    : $"Nearest: {nearest.DatabaseName} file {nearest.FileName}. {nearest.Summary}",
+                    : shown.Count == 0
+                        ? $"No data file is listed here, because {BudgetCutReason(storageOnly)}. files_total and files_reaching_limit count them, and a call with database_name lists one database's."
+                        : $"Nearest: {nearest.DatabaseName} file {nearest.FileName}. {nearest.Summary}",
                 /* The nearest file's, or true when no listed file reaches its limit and any listed file is low confidence. */
-                low_confidence = nearest is null || nearest.LowConfidence || (reaching == 0 && shown.Any(f => f.LowConfidence)),
+                low_confidence = nearest is null || nearest.LowConfidence || (reaching == 0 && judged.Any(f => f.LowConfidence)),
                 files_total = result.Files.Count,
                 files_reaching_limit = reaching,
                 files_shown = shown.Count,
-                files_note = StorageFilesNote(shown.Count, result.Files.Count, budgetCut) is { } filesNote
-                    ? namesNote is null ? filesNote : $"{filesNote} {namesNote}"
-                    : namesNote,
+                files_note = StorageFilesNote(shown.Count, result.Files.Count, budgetCut, storageOnly) is { } filesNote
+                    ? NamesNote(perReason) is { } namesNote ? $"{filesNote} {namesNote}" : filesNote
+                    : NamesNote(perReason),
                 files = shown.Select(f =>
                 {
                     var key = StorageProblemKey(f);
@@ -629,12 +673,12 @@ public sealed class DarlingMcpHeadroomTools
                         sentence = f.Summary,
                     };
                 }).ToList(),
-                left_out = leftOut,
+                left_out = LeftOut(perReason),
                 assumptions = result.Assumptions.Select(a => new { key = a.Key, sentence = a.Sentence }).ToList(),
             };
         }
 
-        return new StorageSection(Node(listed), null, listed, Node);
+        return new StorageSection(Node(listed + names), null, listed + names, Node);
     }
 
     /// <summary>
@@ -655,15 +699,15 @@ public sealed class DarlingMcpHeadroomTools
         var (storedMarks, marksNote) = await ReadMarksAsync(postgres, noCpu.Server.ServerId, raisedKeys, logger, cancellationToken);
         var marks = anchored ? AnchoredMarks(storedMarks, noCpu.WindowEnd) : storedMarks;
         PerfCastProblemMark? MarkOf(string? key) => key is not null && marks.TryGetValue(key, out var m) ? m : null;
-        var storage = StorageSectionOf(storageResult, storageNote, orderedFiles, MarkOf, noCpu.WindowEnd, withReasons: true);
+        var storage = StorageSectionOf(storageResult, storageNote, orderedFiles, MarkOf, noCpu.WindowEnd, withReasons: true, storageOnly: true);
         if (marks.Values.Any(m => !string.IsNullOrEmpty(m.Reason)) && Bytes(storage.Node) > SectionsBytes)
         {
-            storage = StorageSectionOf(storageResult, storageNote, orderedFiles, MarkOf, noCpu.WindowEnd, withReasons: false);
+            storage = StorageSectionOf(storageResult, storageNote, orderedFiles, MarkOf, noCpu.WindowEnd, withReasons: false, storageOnly: true);
             marksNote ??= ReasonsLeftOutNote;
         }
 
         var storageNode = storage.Node;
-        for (int shown = storage.Shown; storage.Relist is not null && shown > 1 && Bytes(storageNode) > SectionsBytes;)
+        for (int shown = storage.Shown; storage.Relist is not null && shown > 0 && Bytes(storageNode) > SectionsBytes;)
         {
             shown--;
             storageNode = storage.Relist(shown);
@@ -756,7 +800,7 @@ public sealed class DarlingMcpHeadroomTools
         var validation = DarlingReadWindow.Validate(lookback_days * 24, as_of, MaxLookbackDays * 24, out var windowEnd);
         if (validation != null) return new(null, validation);
 
-        return await ComputeResolvedAsync(postgres, resolved, lookback_days, lookahead_days, queries_multiplier, choice, windowEnd, forSave, guardrailSetting, cancellationToken);
+        return await ComputeResolvedAsync(postgres, resolved, lookback_days, lookahead_days, queries_multiplier, choice, windowEnd, forSave, guardrailSetting, readGuardrail: true, cancellationToken);
     }
 
     /// <summary>#10531: what the rule that raised each kind sees in one server's data as of <paramref name="nowUtc"/>, through the read's own path
@@ -776,8 +820,10 @@ public sealed class DarlingMcpHeadroomTools
         var now = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
         var keys = new HashSet<string>(StringComparer.Ordinal);
         var evaluated = new HashSet<string>(StringComparer.Ordinal);
+        /* The guardrail turns only the quiet answer and the band off, never the CPU state cpu:crossed is raised from, so the pass does
+           not read it (#10690). */
         var computed = await ComputeResolvedAsync(
-            postgres, server, MaxLookbackDays, MaxLookaheadDays, 1.0, LevelShiftChoice.Unresolved, now, forSave: false, null, cancellationToken);
+            postgres, server, MaxLookbackDays, MaxLookaheadDays, 1.0, LevelShiftChoice.Unresolved, now, forSave: false, null, readGuardrail: false, cancellationToken);
         var recentFrom = now.AddDays(-StorageHeadroomProjection.RecentSampleDays);
         if (computed.Computation is { } c && HasVerdict(c.Projection.Summary.Headroom.State)
             && c.Read.CpuHours.Any(h => h.SampledMinutes >= CpuHeadroomEngine.MinimumSampledMinutes && h.HourUtc >= recentFrom))
@@ -824,7 +870,7 @@ public sealed class DarlingMcpHeadroomTools
     private static async Task<HeadroomComputeAnswer> ComputeResolvedAsync(
         NpgsqlDataSource postgres, (int ServerId, string ServerName, string DisplayName) resolved, int lookback_days, int lookahead_days,
         double queries_multiplier, LevelShiftChoice choice, DateTime windowEnd, bool forSave, PerfCastGuardrailSetting? guardrailSetting,
-        CancellationToken cancellationToken)
+        bool readGuardrail, CancellationToken cancellationToken)
     {
         var start = windowEnd.AddDays(-lookback_days);
 
@@ -841,7 +887,7 @@ public sealed class DarlingMcpHeadroomTools
             return new(null, McpHelpers.Status("unavailable", message)) { NoCountedCpuHour = new(resolved, windowEnd, read, message) };
         }
 
-        var guardrail = forSave ? null : await DarlingMcpPerfCastGuardrail.ReadAsync(postgres, resolved.ServerId, windowEnd, guardrailSetting, cancellationToken);
+        var guardrail = forSave || !readGuardrail ? null : await DarlingMcpPerfCastGuardrail.ReadAsync(postgres, resolved.ServerId, windowEnd, guardrailSetting, cancellationToken);
         var request = new CpuProjectionRequest(
             read.CpuHours, read.CpuCounts, read.LoadHours, windowEnd, lookahead_days, queries_multiplier, choice,
             CpuHeadroomEngine.DefaultLimitPercent, resolved.DisplayName, lookback_days, read.ClockCaptures,

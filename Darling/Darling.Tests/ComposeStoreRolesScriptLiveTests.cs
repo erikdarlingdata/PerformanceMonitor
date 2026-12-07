@@ -247,7 +247,7 @@ public sealed class ComposeStoreRolesScriptLiveTests
 
     /// <summary>
     /// The caller's own <c>ON_ERROR_STOP</c> survives the guard (#4746). Run against the cluster's <c>postgres</c>
-    /// database, which has no store schema, the script's grants fail one after another. Left alone, psql goes on
+    /// database, which has empty config and collect schemas and none of the store's tables, the script's grants fail one after another. Left alone, psql goes on
     /// through them and exits 0. Started with <c>-v ON_ERROR_STOP=1</c>, it must stop at the first one and exit 3:
     /// the guard puts the caller's setting back after it, instead of switching the stop off.
     /// </summary>
@@ -264,6 +264,12 @@ public sealed class ComposeStoreRolesScriptLiveTests
             using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(10));
             var ct = timeout.Token;
             var owner = await BootMigratedAsync(cluster, ct);
+
+            /* The two empty schemas get the run past the store guard (#10737), which refuses a database with neither. The
+               tables are still missing, so the grants that name one fail as before. */
+            await ExecAsync(
+                new NpgsqlConnectionStringBuilder(owner) { Database = "postgres" }.ConnectionString,
+                "CREATE SCHEMA IF NOT EXISTS config; CREATE SCHEMA IF NOT EXISTS collect", ct);
 
             var goesOn = await RunFilledScriptAsync(runtimeRoot, root.FullName, owner, "postgres", new[] { "OnA6991", "OnV6991", "OnM6991" }, ct);
             Assert.True(goesOn.ExitCode == 0,
