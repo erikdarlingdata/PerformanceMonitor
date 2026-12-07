@@ -293,8 +293,18 @@ public sealed class DarlingMcpHeadroomTools
         text = mark.CameBackText(now),
         marked_at = Format(mark.MarkedAt),
         marked_by = mark.MarkedBy,
-        reason = mark.Reason is { Length: > MarkReasonShown } r ? r[..MarkReasonShown] + "..." : mark.Reason,
+        reason = ShownReason(mark.Reason),
     };
+
+    /// <summary>A mark's reason as the projection shows it: whole up to <see cref="MarkReasonShown"/> characters, else its first ones and
+    /// "...", never cut between the two halves of a surrogate pair.</summary>
+    internal static string? ShownReason(string? reason)
+    {
+        if (reason is not { Length: > MarkReasonShown })
+            return reason;
+        var cut = char.IsHighSurrogate(reason[MarkReasonShown - 1]) ? MarkReasonShown - 1 : MarkReasonShown;
+        return reason[..cut] + "...";
+    }
 
     /// <summary>#10531: one server's marks of <paramref name="keys"/>, or none with a note when the read fails or times out, so a failed marks
     /// read leaves every problem highlighted and never fails the projection.</summary>

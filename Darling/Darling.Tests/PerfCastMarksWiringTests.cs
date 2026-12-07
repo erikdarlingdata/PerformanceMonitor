@@ -25,6 +25,23 @@ using Xunit;
 
 namespace Darling.Tests;
 
+/// <summary>#10531: the reason a projection's mark shows.</summary>
+public sealed class PerfCastMarkReasonShownTests
+{
+    [Fact]
+    public void AReasonPastTheCap_IsCutWithDots_NeverBetweenTheHalvesOfASurrogatePair_AndAShortOneIsWhole()
+    {
+        var cap = DarlingMcpHeadroomTools.MarkReasonShown;
+        Assert.Null(DarlingMcpHeadroomTools.ShownReason(null));
+        Assert.Equal("fixed", DarlingMcpHeadroomTools.ShownReason("fixed"));
+        Assert.Equal(new string('a', cap), DarlingMcpHeadroomTools.ShownReason(new string('a', cap)));
+        Assert.Equal(new string('a', cap) + "...", DarlingMcpHeadroomTools.ShownReason(new string('a', cap + 1)));
+        /* A pair whose high half is the last character the cap keeps is left out whole. */
+        var pair = new string('a', cap - 1) + "\U0001F600" + "tail";
+        Assert.Equal(new string('a', cap - 1) + "...", DarlingMcpHeadroomTools.ShownReason(pair));
+    }
+}
+
 /// <summary>
 /// #10531: the problem keys <c>get_headroom_projection</c> raises, the marks it joins by key, the rule pass that records sightings and
 /// checks, and <c>confirmed_by_data</c> answered from the stored rule. The pass runs as of the wall clock, so the data is laid out relative
