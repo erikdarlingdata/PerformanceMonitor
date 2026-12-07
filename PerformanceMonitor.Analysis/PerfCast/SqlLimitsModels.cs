@@ -173,6 +173,29 @@ public sealed record SqlLimitsRequest(
     /// storage is the instance's, so its check sums these and never one database's files (#10566).
     /// </summary>
     public IReadOnlyList<DatabaseFileSize>? InstanceFiles { get; init; }
+
+    /// <summary>
+    /// On an Azure SQL Managed Instance, the instance's vCores as <c>server_properties</c> records them (<c>vcore_count</c>, from
+    /// sys.server_resource_stats), or null on every other platform or when none was recorded. Over the classic General Purpose cap it
+    /// proves the Next-gen General Purpose option (#10905).
+    /// </summary>
+    public int? InstanceVcores { get; init; }
+
+    /// <summary>
+    /// On an Azure SQL Managed Instance, the user databases the newest <c>database_states</c> snapshot lists, or null with no snapshot.
+    /// They coexisted at the snapshot's time, so over the classic General Purpose cap they prove the Next-gen General Purpose option
+    /// (#10905). <see cref="DatabaseCount"/> adds the databases whose file rows are newer than the snapshot, so with a database dropped and
+    /// another created after it, it reads more than the instance held at once, and it never proves the option.
+    /// </summary>
+    public int? SnapshotUserDatabaseCount { get; init; }
+
+    /// <summary>
+    /// True when every file of the instance's storage sum (<see cref="InstanceFiles"/>, else <see cref="Files"/>) comes from one collection
+    /// run, so the sizes coexisted. Only then can the sum prove the Next-gen General Purpose option (#10905): each database's newest rows
+    /// can be days apart, and one database's older, larger size added to another's newer growth can read over a cap the instance never
+    /// reached.
+    /// </summary>
+    public bool FilesFromOneRun { get; init; }
 }
 
 /// <summary>
@@ -216,9 +239,11 @@ public sealed record SqlLimitFinding(
     /// <summary>
     /// True when the use was measured but the limit it is read against is not known to be this database's or server's (#10888): an Azure
     /// SQL Database size against a service objective read before the database now under that name was created, at any size, or read
-    /// before the files were sized and not confirmed by them, at or over its cap, and the cores needed against the family of an objective
+    /// before the files were sized and not confirmed by them, at or over its cap, the cores needed against the family of an objective
     /// read before that create date, or read before the files and not confirmed by them (with <see cref="UseUnknown"/> beside it, because
-    /// the need is counted from that objective's vCores, #10895). <see cref="Used"/> is the measured use, <see cref="Crossed"/> is false and is not a verdict, and the summary's state is
+    /// the need is counted from that objective's vCores, #10895), and a General Purpose Managed Instance's cores needed, user databases or
+    /// instance storage between the classic and Next-gen caps, or a Business Critical instance's storage between its regional caps (#10905).
+    /// <see cref="Used"/> is the measured use, <see cref="Crossed"/> is false and is not a verdict, and the summary's state is
     /// <see cref="PerfCastHeadroomState.NoDate"/>, no verdict, with the use kept as today's use, unless <see cref="UseUnknown"/> is set too.
     /// </summary>
     public bool Unverified { get; init; }

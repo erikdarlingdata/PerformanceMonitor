@@ -278,6 +278,25 @@ public sealed class HeadroomLimitsSectionTests
         Assert.Equal("no row yet", section.Note);
     }
 
+    /* #10905: a General Purpose Managed Instance at the classic 100 user databases and under Next-gen's 500 keeps its row in the section:
+       no date, with its count as used, no crossing, and counted in findings_total, beside the between-caps assumption. */
+    [Fact]
+    public void AManagedInstanceRowBetweenTheCaps_ReachesTheSectionAsNoDate_WithItsUse()
+    {
+        var generalPurpose = new SqlServerEditionInfo(PerfCastPlatform.AzureSqlManagedInstance, null, "General Purpose", 8);
+        var files = new[] { "master", "model", "msdb", "tempdb", "Sales" }.Select(d => new DatabaseFileSize(d, d + "_data", false, 25, null)).ToList();
+        var facts = new SqlLimitsStoreFacts(DarlingSqlLimitsReader.StatusOk, null, generalPurpose, 8, 8, null, 100, [], files, [], null, null,
+            AsOf.AddDays(-1), null, AsOf.AddDays(-1));
+        var root = Section(DarlingMcpHeadroomLimits.Build(facts, CpuRequest, Projection(), null));
+
+        var row = Assert.Single(Findings(root, "databases_per_instance"));
+        Assert.Equal("no_date", row.GetProperty("state").GetString());
+        Assert.Equal(100d, row.GetProperty("used").GetDouble());
+        Assert.False(row.GetProperty("crossed").GetBoolean());
+        Assert.Equal(root.GetProperty("findings").GetArrayLength(), root.GetProperty("findings_total").GetInt32());
+        Assert.Contains(root.GetProperty("assumptions").EnumerateArray(), a => a.GetProperty("key").GetString() == "managed_instance_databases_between_caps");
+    }
+
     [Fact]
     public void CoresNeededAreTheProjectedPeakShareOfTodaysCpus()
     {
