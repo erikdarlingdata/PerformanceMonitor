@@ -25,8 +25,11 @@ outside = [k for k in table if k.startswith("PerformanceMonitor.Darling.Tests.")
 
 failures = []
 with tempfile.TemporaryDirectory() as empty:
-    done = subprocess.run([pwsh, "-NoProfile", "-File", os.path.join(scripts, "run-ci-leg.ps1"), "-LegCount", "2", "-DryRun", "-AllLegs"],
-                          cwd=empty, capture_output=True, text=True, timeout=300)
+    # Empty collection scans (every class is a main class): the empty working directory has no test sources to scan.
+    for suite in ("darling", "lite"):
+        open(os.path.join(empty, f"ci-collections-{suite}.txt"), "w").close()
+    done = subprocess.run([pwsh, "-NoProfile", "-File", os.path.join(scripts, "run-ci-leg.ps1"), "-LegCount", "2", "-DryRun", "-AllLegs",
+                           "-CollectionScanDir", empty], cwd=empty, capture_output=True, text=True, timeout=300)
     text = done.stdout
     if done.returncode != 0:
         failures.append(f"FAIL the dry run exited {done.returncode}: {text[-400:]} {done.stderr[-400:]}")

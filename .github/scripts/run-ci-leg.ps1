@@ -97,6 +97,35 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
+# #10625: PostgreSQL starts in its own process now and is waited for before the first test process, so the 20 s the clusters take
+# overlap the class listings and the packing below. Every failure still fails the leg: a start that exits non-zero throws in
+# Wait-PostgresStart, and a throw in the setup below waits for the start first, so the always() Stop step does not race initdb.
+$script:pgStart = $null
+function Start-PostgresBeside {
+    $outFile = Join-Path $tmp 'start-pg.out'
+    $errFile = Join-Path $tmp 'start-pg.err'
+    $pwshPath = (Get-Process -Id $PID).Path
+    $process = Start-Process -FilePath $pwshPath -ArgumentList @('-NoProfile', '-File', (Join-Path $scripts 'start-test-pg.ps1'), '-Mode', 'Start') `
+        -RedirectStandardOutput $outFile -RedirectStandardError $errFile -PassThru -NoNewWindow
+    $null = $process.Handle   # keeps the exit code readable after the process ends
+    $script:pgStart = @{ Process = $process; Out = $outFile; Err = $errFile; Watch = [System.Diagnostics.Stopwatch]::StartNew() }
+}
+function Wait-PostgresStart([bool] $quiet = $false) {
+    if (-not $script:pgStart) { return }
+    $start = $script:pgStart
+    $script:pgStart = $null
+    $waited = [System.Diagnostics.Stopwatch]::StartNew()
+    $start.Process.WaitForExit()
+    if ($quiet) { return }
+    Write-Host "::group::Start PostgreSQL (beside the class listing and packing, #10625)"
+    foreach ($f in @($start.Out, $start.Err)) { if (Test-Path -LiteralPath $f) { Get-Content -LiteralPath $f } }
+    Write-Host '::endgroup::'
+    Write-Host "PostgreSQL start: took $([int]$start.Watch.Elapsed.TotalSeconds) s in all, the leg waited $([int]$waited.Elapsed.TotalSeconds) s for it"
+    if ($start.Process.ExitCode -ne 0) { throw "start-test-pg.ps1 -Mode Start failed with exit code $($start.Process.ExitCode)" }
+}
+# A trap covers its whole scope, the parameter checks and the dry run included, so the functions it calls come first in the script.
+trap { Wait-PostgresStart $true; break }
+
 if ($LegCount -lt 1) { throw "-LegCount must be at least 1, got $LegCount" }
 if ($AllLegs -and -not $DryRun) { throw '-AllLegs is only for -DryRun' }
 if (-not $AllLegs -and ($Leg -lt 1 -or $Leg -gt $LegCount)) { throw "-Leg must be 1..$LegCount, got $Leg" }
@@ -475,33 +504,6 @@ Enable-CrashDumps
 
 # The slices and their parts first, so a log that dies early still names what the leg was to run. Each part's class list is
 # handed to its process as it is (the shard script lists nothing and cuts nothing with -ShardCount 1, #7098).
-# #10625: PostgreSQL starts in its own process now and is waited for before the first test process, so the 20 s the clusters take
-# overlap the class listings and the packing below. Every failure still fails the leg: a start that exits non-zero throws in
-# Wait-PostgresStart, and a throw in the setup below waits for the start first, so the always() Stop step does not race initdb.
-$script:pgStart = $null
-function Start-PostgresBeside {
-    $outFile = Join-Path $tmp 'start-pg.out'
-    $errFile = Join-Path $tmp 'start-pg.err'
-    $pwshPath = (Get-Process -Id $PID).Path
-    $process = Start-Process -FilePath $pwshPath -ArgumentList @('-NoProfile', '-File', (Join-Path $scripts 'start-test-pg.ps1'), '-Mode', 'Start') `
-        -RedirectStandardOutput $outFile -RedirectStandardError $errFile -PassThru -NoNewWindow
-    $null = $process.Handle   # keeps the exit code readable after the process ends
-    $script:pgStart = @{ Process = $process; Out = $outFile; Err = $errFile; Watch = [System.Diagnostics.Stopwatch]::StartNew() }
-}
-function Wait-PostgresStart([bool] $quiet = $false) {
-    if (-not $script:pgStart) { return }
-    $start = $script:pgStart
-    $script:pgStart = $null
-    $waited = [System.Diagnostics.Stopwatch]::StartNew()
-    $start.Process.WaitForExit()
-    if ($quiet) { return }
-    Write-Host "::group::Start PostgreSQL (beside the class listing and packing, #10625)"
-    foreach ($f in @($start.Out, $start.Err)) { if (Test-Path -LiteralPath $f) { Get-Content -LiteralPath $f } }
-    Write-Host '::endgroup::'
-    Write-Host "PostgreSQL start: took $([int]$start.Watch.Elapsed.TotalSeconds) s in all, the leg waited $([int]$waited.Elapsed.TotalSeconds) s for it"
-    if ($start.Process.ExitCode -ne 0) { throw "start-test-pg.ps1 -Mode Start failed with exit code $($start.Process.ExitCode)" }
-}
-trap { Wait-PostgresStart $true; break }
 $setupWatch = [System.Diagnostics.Stopwatch]::StartNew()
 if ($StartPostgres) { Start-PostgresBeside }
 
