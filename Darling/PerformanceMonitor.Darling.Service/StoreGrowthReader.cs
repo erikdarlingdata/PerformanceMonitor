@@ -174,7 +174,7 @@ internal static class StoreGrowthJudge
     /// sawtooth is back at a size it has held before and does not grow two days running, so it does not fire. A table that runs away is at a
     /// new high, or, when it starts below an older high (after a purge, a truncate or a cut in retention), grows two days running and is
     /// still growing. The climb check starts a below-high alert and does not end one (#10897): an <paramref name="open"/> line (one that
-    /// crossed on the alert still standing and has crossed or been held at every reading since) stays crossed while it grows two days
+    /// crossed on the alert still standing, and no reading since judged it neither crossed nor held) stays crossed while it grows two days
     /// running over its line, as every line did before #10881, so it never crosses where that rule would not. Its growth then is not shown
     /// to be a daily rate, so it is taking in. An unknown rise below an older high keeps the line's state: crossed when open, held otherwise.</summary>
     internal static StoreGrowthLine? Judge(StoreGrowthSeries series, int floorGb, bool open = false)

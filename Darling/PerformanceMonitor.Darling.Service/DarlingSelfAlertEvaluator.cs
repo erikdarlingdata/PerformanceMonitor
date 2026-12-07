@@ -6555,7 +6555,8 @@ internal sealed class DarlingSelfAlertEvaluator
             {
                 /* #10871: a line below an older high would cross but its day before (48 to 72 hours back) has too few hourly samples to give
                    a growth, or (#10897) it grew two days running and a span of its last day's rise has too few samples. An unknown rate is
-                   not the usual rate: no resolution, no alert, and every mark stays. */
+                   not the usual rate: no resolution, no alert, and every mark keeps its growth and its time. A held line stays open, and
+                   another line judged neither crossed nor held is no longer open (above). */
                 return;
             }
 
