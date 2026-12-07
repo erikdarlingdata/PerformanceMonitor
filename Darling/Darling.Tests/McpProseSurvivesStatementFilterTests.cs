@@ -66,7 +66,7 @@ public sealed class McpProseSurvivesStatementFilterTests
     public void TheProseJudge_StillNamesACredentialStatementWrittenWithEntities()
     {
         const string flagged = "CREATE&#32;LOGIN [a] WITH PASSWORD = 'p'";
-        Assert.Equal(SensitiveStatements.Verdict.Clean, StatementScrubHeldJudge.Judge.Value(flagged));
+        Assert.True(StatementScrubHeldJudge.Judge.Value(flagged) == SensitiveStatements.Verdict.Clean, "raw " + StatementScrubHeldJudge.Judge.Value(flagged));
         Assert.Equal(SensitiveStatements.PlaceholderText, SensitiveStatements.Text(flagged));
         Assert.Equal(SensitiveStatements.Verdict.Named, StatementFilterProseJudge.Verdict(flagged));
     }
