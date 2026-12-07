@@ -40,10 +40,30 @@ for suite in ("darling", "lite"):
     open(os.path.join(scan_dir.name, f"ci-collections-{suite}.txt"), "w").close()
 
 
-def dry_run(args, env=None):
-    return subprocess.Popen([pwsh, "-NoProfile", "-File", leg_script, "-DryRun", "-CollectionScanDir", scan_dir.name] + args, cwd=repo, env=env,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+out_dir = tempfile.TemporaryDirectory()
 
+
+def dry_run(name, args, env=None):
+    """Starts a dry run with its output in a file of its own, so the runs below go at once and none blocks on a full pipe."""
+    log = open(os.path.join(out_dir.name, name + ".log"), "w", encoding="utf-8")
+    p = subprocess.Popen([pwsh, "-NoProfile", "-File", leg_script, "-DryRun", "-CollectionScanDir", scan_dir.name] + args, cwd=repo, env=env,
+                         stdout=log, stderr=subprocess.STDOUT, text=True)
+    log.close()
+    return p
+
+
+def finish(name, p):
+    """(exit code, the run's output)."""
+    code = p.wait()
+    with open(os.path.join(out_dir.name, name + ".log"), encoding="utf-8", errors="replace") as f:
+        return code, f.read()
+
+
+# Two runs at once, each with a temp folder the test owns: each leaves its own folder of class lists. They start first and run
+# while the first check reads its leg count and runs.
+temp = tempfile.TemporaryDirectory()
+env = dict(os.environ, TMP=temp.name, TEMP=temp.name, TMPDIR=temp.name)
+runs = {leg: dry_run(f"leg{leg}", ["-Leg", str(leg), "-LegCount", "2", "-Areas", "darling"], env) for leg in (1, 2)}
 
 # The Lite classes that read a Darling file are few (the -Areas darling scope). With more legs than there are such classes, some
 # leg gets none of them, whatever the cut is.
@@ -51,28 +71,27 @@ reads = subprocess.run([sys.executable, "-I", os.path.join(scripts, "ci-select.p
                        cwd=repo, capture_output=True, text=True)
 lite_reads = [ln for ln in reads.stdout.splitlines() if ln.strip()]
 check("ci-select.py reads-classes lists Lite classes", reads.returncode == 0 and lite_reads, reads.stderr.strip()[:200])
+every = None
 if lite_reads:
     legs = len(lite_reads) + 3
-    p = dry_run(["-LegCount", str(legs), "-Areas", "darling", "-AllLegs"])
-    out = p.communicate()[0]
+    every = dry_run("all-legs", ["-LegCount", str(legs), "-Areas", "darling", "-AllLegs"])
+
+for leg, p in runs.items():
+    code, out = finish(f"leg{leg}", p)
+    check(f"dry run of leg {leg} exits 0", code == 0, f"exit {code}; output tail: {out[-300:]!r}")
+folders = [d for d in os.listdir(temp.name)
+           if os.path.isdir(os.path.join(temp.name, d)) and any(f.endswith("-classes.txt") for f in os.listdir(os.path.join(temp.name, d)))]
+check("each run writes its class lists in a folder of its own", len(folders) == 2, f"folders with class lists: {folders}")
+
+if every is not None:
+    code, out = finish("all-legs", every)
     empty = re.findall(r"^lite shard \d+: no class in this slice", out, re.M)
     check("an empty Lite slice on a leg of the darling plan runs no test and does not fail", len(empty) >= legs - len(lite_reads),
           f"{len(empty)} empty Lite slices over {legs} legs for {len(lite_reads)} classes; output tail: {out[-300:]!r}")
-    check("the partition check passes with empty slices", p.returncode == 0 and "0 in more than one slice" in out and "FAILED" not in out,
-          f"exit {p.returncode}; output tail: {out[-300:]!r}")
-
-# Two runs at once, each with a temp folder the test owns: each leaves its own folder of class lists.
-with tempfile.TemporaryDirectory() as temp:
-    env = dict(os.environ, TMP=temp, TEMP=temp, TMPDIR=temp)
-    runs = [dry_run(["-Leg", str(leg), "-LegCount", "2", "-Areas", "darling"], env) for leg in (1, 2)]
-    for leg, p in enumerate(runs, 1):
-        out = p.communicate()[0]
-        check(f"dry run of leg {leg} exits 0", p.returncode == 0, f"exit {p.returncode}; output tail: {out[-300:]!r}")
-    folders = [d for d in os.listdir(temp)
-               if os.path.isdir(os.path.join(temp, d)) and any(f.endswith("-classes.txt") for f in os.listdir(os.path.join(temp, d)))]
-    check("each run writes its class lists in a folder of its own", len(folders) == 2, f"folders with class lists: {folders}")
+    check("the partition check passes with empty slices", code == 0 and "0 in more than one slice" in out and "FAILED" not in out,
+          f"exit {code}; output tail: {out[-300:]!r}")
 
 if failures:
     print("\n".join("FAIL " + f for f in failures))
     sys.exit(1)
-print("run-ci-leg-dry-run-test passed")
+print("run-ci-leg-dry-run-slices-test passed")
