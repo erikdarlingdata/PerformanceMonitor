@@ -752,6 +752,27 @@ ALTER TABLE collect.query_store_compose_stamp_built
     ADD COLUMN IF NOT EXISTS top_built_seq bigint;
 """;
 
+    /// <summary>The store schema version that has <c>start_hour</c> on <see cref="TopHourlyTable"/> and <c>top_start_built_seq</c> on the ledger (#10929).</summary>
+    public const int TopStartHourRungVersion = 344;
+
+    /// <summary>
+    /// The rung of <see cref="TopStartHourRungVersion"/> (#10929): <c>start_hour</c> on <c>collect.query_store_top_hourly</c>, the hour of the row's
+    /// interval start (<c>COALESCE(interval_start_time_utc, collection_time)</c>) as a finer grain inside the collection hour, and
+    /// <c>top_start_built_seq</c> on <c>collect.query_store_compose_stamp_built</c>, the <c>late_seq</c> a pair's top rows were built against with
+    /// <c>start_hour</c> filled. Both nullable with no default, so catalog only. NULL on every pair built before the rung and on a pair a build that does
+    /// not know the column rebuilt, so the planner rebuilds those hours through the ordinary tick and the interval-start read does not trust them.
+    /// The ledger ALTER takes an ACCESS EXCLUSIVE lock on the table the late-row triggers write, so the rung runs it under V296's lock timeout.
+    /// </summary>
+    public const string TopStartHourSql = """
+/* #10929: the hour of the row's interval start, a grain column inside the collection hour. NULL on rows a build that predates it wrote. */
+ALTER TABLE collect.query_store_top_hourly
+    ADD COLUMN IF NOT EXISTS start_hour timestamp;
+
+/* The ledger's fifth sequence: the late_seq the pair's top rows were built against with start_hour filled. NULL on a pair built before this rung. */
+ALTER TABLE collect.query_store_compose_stamp_built
+    ADD COLUMN IF NOT EXISTS top_start_built_seq bigint;
+""";
+
     /// <summary>Clears the hour's top-hourly rows before they are rebuilt: $1 the hour, $2 the servers to clear (NULL: every server of the hour). Served by the (hour, server_id) index.</summary>
     public const string DeleteTopHourSql = @"
 DELETE FROM collect.query_store_top_hourly
@@ -763,17 +784,20 @@ WHERE hour = $1
     /// the <c>first_execution_time</c> floor included), grouped by the key of <c>collect.query_store_top_daily</c> plus <c>server_id</c>. The measure
     /// expressions are <see cref="QueryStoreTopDaily.BuildDaySql"/>'s, so a day of these rows sums to the day table's. The key columns hold NULLs and two
     /// NULLs are one group, as GROUP BY has it. <c>ORDER BY server_id</c> lays each (hour, server) down together for the read's per-server probe.
+    /// <c>start_hour</c> (#10929) is a grain column inside the collection hour: the hour of the row's interval start, so the read by interval-start hour
+    /// takes the rows of a whole start hour from the collection hours that hold them, and the edges read, which sums an hour's rows, reads the same totals.
     /// </summary>
     public static readonly string BuildTopHourInsertSql = $@"
 INSERT INTO collect.query_store_top_hourly
 (
-    hour, server_id, database_name, query_id, plan_id, query_hash, execution_type_desc, replica_role, module_name,
+    hour, start_hour, server_id, database_name, query_id, plan_id, query_hash, execution_type_desc, replica_role, module_name,
     wide_rows, execution_count_sum,
     avg_duration_us_wsum, avg_cpu_time_us_wsum, avg_logical_io_reads_wsum, avg_logical_io_writes_wsum,
     avg_physical_io_reads_wsum, avg_rowcount_wsum,
     last_execution_time_max, query_plan_hash_max
 )
-SELECT $1, {FactAlias}.server_id, {FactAlias}.database_name, {FactAlias}.query_id, {FactAlias}.plan_id, {FactAlias}.query_hash,
+SELECT $1, date_trunc('hour', COALESCE({FactAlias}.interval_start_time_utc, {FactAlias}.collection_time)), {FactAlias}.server_id, {FactAlias}.database_name,
+       {FactAlias}.query_id, {FactAlias}.plan_id, {FactAlias}.query_hash,
        {FactAlias}.execution_type_desc, {FactAlias}.replica_role, {FactAlias}.module_name,
        count(*), sum({FactAlias}.execution_count),
        sum({FactAlias}.avg_duration_us::numeric * {FactAlias}.execution_count), sum({FactAlias}.avg_cpu_time_us::numeric * {FactAlias}.execution_count),
@@ -785,7 +809,8 @@ WHERE {FactAlias}.collection_time >= $1
   AND {FactAlias}.collection_time < $1 + interval '1 hour'
   AND {FactAlias}.first_execution_time >= $1 - {QueryStoreIntervalWide.PurgeEdgeMarginSql}
   AND {ServerFilterSql}
-GROUP BY {FactAlias}.server_id, {FactAlias}.database_name, {FactAlias}.query_id, {FactAlias}.plan_id, {FactAlias}.query_hash,
+GROUP BY {FactAlias}.server_id, date_trunc('hour', COALESCE({FactAlias}.interval_start_time_utc, {FactAlias}.collection_time)), {FactAlias}.database_name,
+         {FactAlias}.query_id, {FactAlias}.plan_id, {FactAlias}.query_hash,
          {FactAlias}.execution_type_desc, {FactAlias}.replica_role, {FactAlias}.module_name
 ORDER BY {FactAlias}.server_id;";
 
@@ -797,7 +822,8 @@ ORDER BY {FactAlias}.server_id;";
     /// </summary>
     public const string MarkTopBuiltSql = @"
 UPDATE collect.query_store_compose_stamp_built AS b
-SET top_built_seq = u.late_seq
+SET top_built_seq = u.late_seq,
+    top_start_built_seq = u.late_seq
 FROM unnest($2::integer[], $3::bigint[]) AS u (server_id, late_seq)
 WHERE b.hour = $1
   AND b.server_id = u.server_id;";
@@ -940,8 +966,8 @@ LIMIT 1;";
     /// </summary>
     public const string ReadPairsSql = @"
 SELECT server_id, late_seq,
-       (built_seq IS DISTINCT FROM late_seq OR hash_built_seq IS DISTINCT FROM late_seq OR fleet_built_seq IS DISTINCT FROM late_seq OR top_built_seq IS DISTINCT FROM late_seq) AS stale,
-       (top_built_seq IS DISTINCT FROM late_seq) AS top_stale
+       (built_seq IS DISTINCT FROM late_seq OR hash_built_seq IS DISTINCT FROM late_seq OR fleet_built_seq IS DISTINCT FROM late_seq OR top_built_seq IS DISTINCT FROM late_seq OR top_start_built_seq IS DISTINCT FROM late_seq) AS stale,
+       (top_built_seq IS DISTINCT FROM late_seq OR top_start_built_seq IS DISTINCT FROM late_seq) AS top_stale
 FROM collect.query_store_compose_stamp_built
 WHERE hour = $1
 ORDER BY server_id;";
@@ -1006,8 +1032,9 @@ WHERE collection_time >= $1
     /// is written with the same value when the top-hourly rows built in the same pass ($5 true) and left NULL when their insert failed (the savepoint in <see cref="BuildHourAsync"/>), so the top-only path builds them later.
     /// </summary>
     public const string UpsertBuiltSql = @"
-INSERT INTO collect.query_store_compose_stamp_built AS b (server_id, hour, late_seq, built_seq, hash_built_seq, fleet_built_seq, top_built_seq, built_at, source_rows, stamp_rows)
-SELECT x.server_id, $1, 0, COALESCE(l.late_seq, 0), COALESCE(l.late_seq, 0), COALESCE(l.late_seq, 0), CASE WHEN $5 THEN COALESCE(l.late_seq, 0) END, $2, COALESCE(r.source_rows, 0), COALESCE(r.stamp_rows, 0)
+INSERT INTO collect.query_store_compose_stamp_built AS b (server_id, hour, late_seq, built_seq, hash_built_seq, fleet_built_seq, top_built_seq, top_start_built_seq, built_at, source_rows, stamp_rows)
+SELECT x.server_id, $1, 0, COALESCE(l.late_seq, 0), COALESCE(l.late_seq, 0), COALESCE(l.late_seq, 0), CASE WHEN $5 THEN COALESCE(l.late_seq, 0) END,
+       CASE WHEN $5 THEN COALESCE(l.late_seq, 0) END, $2, COALESCE(r.source_rows, 0), COALESCE(r.stamp_rows, 0)
 FROM
 (
     SELECT u.server_id FROM unnest($3::integer[]) AS u (server_id)
@@ -1033,6 +1060,7 @@ SET built_seq = EXCLUDED.built_seq,
     hash_built_seq = EXCLUDED.hash_built_seq,
     fleet_built_seq = EXCLUDED.fleet_built_seq,
     top_built_seq = EXCLUDED.top_built_seq,
+    top_start_built_seq = EXCLUDED.top_start_built_seq,
     built_at = EXCLUDED.built_at,
     source_rows = EXCLUDED.source_rows,
     stamp_rows = EXCLUDED.stamp_rows;";
@@ -1110,13 +1138,15 @@ stale AS
 (
     SELECT b.hour, true AS stale, (b.hour" + BlockedByWriterTail + @") AS blocked,
            NOT bool_or(b.built_seq IS DISTINCT FROM b.late_seq) AS backlog,
-           NOT bool_or(b.built_seq IS DISTINCT FROM b.late_seq OR b.hash_built_seq IS DISTINCT FROM b.late_seq OR b.top_built_seq IS DISTINCT FROM b.late_seq) AS fleet_only,
+           NOT bool_or(b.built_seq IS DISTINCT FROM b.late_seq OR b.hash_built_seq IS DISTINCT FROM b.late_seq OR b.top_built_seq IS DISTINCT FROM b.late_seq
+                       OR b.top_start_built_seq IS DISTINCT FROM b.late_seq) AS fleet_only,
            NOT bool_or(b.built_seq IS DISTINCT FROM b.late_seq OR b.hash_built_seq IS DISTINCT FROM b.late_seq OR b.fleet_built_seq IS DISTINCT FROM b.late_seq) AS top_only
     FROM collect.query_store_compose_stamp_built AS b
     JOIN collect.query_store_compose_stamp_hours AS h ON h.hour = b.hour
     CROSS JOIN bounds
     CROSS JOIN cutoff
-    WHERE (b.built_seq IS DISTINCT FROM b.late_seq OR b.hash_built_seq IS DISTINCT FROM b.late_seq OR b.fleet_built_seq IS DISTINCT FROM b.late_seq OR b.top_built_seq IS DISTINCT FROM b.late_seq)
+    WHERE (b.built_seq IS DISTINCT FROM b.late_seq OR b.hash_built_seq IS DISTINCT FROM b.late_seq OR b.fleet_built_seq IS DISTINCT FROM b.late_seq OR b.top_built_seq IS DISTINCT FROM b.late_seq
+           OR b.top_start_built_seq IS DISTINCT FROM b.late_seq)
       AND b.hour >= bounds.floor_hour
     GROUP BY b.hour, cutoff.since
 ),

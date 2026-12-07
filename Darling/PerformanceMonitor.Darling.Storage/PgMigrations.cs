@@ -4247,6 +4247,12 @@ END $$;";
         /* V343 (#10597): collect.database_size_stats.service_objective and max_size_bytes, an Azure SQL Database's own objective and max size on
            its file rows. Nullable, no DEFAULT, no backfill. An older build writes NULL there and reads nothing different, so no rollback line. */
         new Migration(DatabaseSizeStatsObjective.Version, "database-size-stats-objective", DatabaseSizeStatsObjective.MigrationSql),
+        /* V344 (#10929): collect.query_store_top_hourly.start_hour and collect.query_store_compose_stamp_built.top_start_built_seq, the interval-start
+           hour as a finer grain of the hourly summary and the sequence that says which hours hold it. Nullable, no DEFAULT, no backfill in the rung:
+           every pair reads stale for the new sequence and the ordinary tick rebuilds it, newest first. An older build writes NULL in both and reads
+           the summary as before, so no rollback line. */
+        new Migration(QueryStoreComposeStamp.TopStartHourRungVersion, "query-store-top-start-hour",
+            "SET LOCAL lock_timeout = '" + (MigrationCommandTimeoutSeconds - 20) + "s';\n" + QueryStoreComposeStamp.TopStartHourSql),
     };
 
     /// <summary>

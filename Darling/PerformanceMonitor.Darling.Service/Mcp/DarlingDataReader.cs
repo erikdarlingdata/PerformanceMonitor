@@ -3512,6 +3512,9 @@ internal static partial class DarlingDataReader
 
         """;
 
+    /// <summary><see cref="QueryStoreTopTail"/> for the interval-start-hour read (#10929, <see cref="QueryStoreTopStartHours.BuildSql"/>), which shares it.</summary>
+    internal const string QueryStoreTopTailSql = QueryStoreTopTail;
+
     /// <summary>The outer read from <c>txt AS</c> (#10417) down: the batch text lookup, the WAITFOR self-exclusion,
     /// the final <c>ORDER BY</c> and <c>LIMIT $4</c>. It reads only <c>ranked</c>'s column list, so
     /// <see cref="QueryStoreTopSuffix"/> (the raw and the interval-table reads) and <see cref="QueryStoreTopDailyTableSql"/>
@@ -4182,7 +4185,25 @@ internal static partial class DarlingDataReader
                arm is built. The daily read is placed by collection_time and keeps its statement. */
             var splitBuilt = dailySpan is null && await QueryStoreBackgroundIndexes.IsBuiltAsync(
                 connection, transaction, QueryStoreBackgroundIndexes.WideNullStartFirstExec, McpCommandDeadlines.ReadSeconds, cancellationToken);
-            var topSql = hourly is not null ? QueryStoreTopHourlyEdges.BuildSql(hourly) : dailySpan is not null ? QueryStoreTopDailyTableSql : splitBuilt ? QueryStoreTopTableSplitSql : QueryStoreTopTableSql;
+
+            /* #5882: the first_execution_time floor of both reads reaches PurgeEdgeMargin (26 hours) before the window,
+               because an interval may span a day. When the server's own intervals are shorter, the floor shrinks to what
+               they need (three hours at 60-minute intervals), so the day before the window is no longer read whole. The
+               planner is left alone: a narrower range may flip it to a plain scan of first_execution_time_idx, and that is
+               a separate change if the field shows it (slow, never wrong). The resolve is one extra round trip per
+               table-served read, including the ones it cannot narrow. #10929: resolved before the statement is chosen, with
+               the longest span from the same statement, because the interval-start-hour read takes its collection hours from
+               the margin and bounds its leading edge by the span. */
+            var (edgeMargin, longestSpan) = await QueryStoreIntervalWide.ResolveEdgeMarginAndLongestSpanAsync(
+                connection, serverId, plan.ReadStart, endUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
+
+            /* #10929: a window with no whole built day reads its whole interval-start hours from the hourly summary, for each collection hour the
+               ledger says holds them exactly, and the rest from the wide table. With no such hour the split statement is read as it is. */
+            var startHours = splitBuilt ? await ReadQueryStoreTopStartHoursAsync(connection, transaction, serverId, plan.ReadStart, endUtc, edgeMargin, longestSpan, cancellationToken) : null;
+            var topSql = hourly is not null ? QueryStoreTopHourlyEdges.BuildSql(hourly)
+                : dailySpan is not null ? QueryStoreTopDailyTableSql
+                : startHours is not null ? QueryStoreTopStartHours.BuildSql(startHours)
+                : splitBuilt ? QueryStoreTopTableSplitSql : QueryStoreTopTableSql;
 
             /* #10102: the days of the summary as one range arm per whole day, so the daily table is read by a bitmap heap scan in page order. */
             if (dailySpan is var (armStart, armEnd))
@@ -4190,14 +4211,6 @@ internal static partial class DarlingDataReader
                 topSql = WithDayArms(topSql, armEnd.DayNumber - armStart.DayNumber);
             }
 
-            /* #5882: the first_execution_time floor of both reads reaches PurgeEdgeMargin (26 hours) before the window,
-               because an interval may span a day. When the server's own intervals are shorter, the floor shrinks to what
-               they need (three hours at 60-minute intervals), so the day before the window is no longer read whole. The
-               planner is left alone: a narrower range may flip it to a plain scan of first_execution_time_idx, and that is
-               a separate change if the field shows it (slow, never wrong). The resolve is one extra round trip per
-               table-served read, including the ones it cannot narrow. */
-            var edgeMargin = await QueryStoreIntervalWide.ResolveEdgeMarginAsync(
-                connection, serverId, plan.ReadStart, endUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
             if (edgeMargin < QueryStoreIntervalWide.PurgeEdgeMargin)
             {
                 topSql = QueryStoreIntervalWide.WithEdgeMargin(topSql, QueryStoreIntervalWide.EdgeMarginSqlFor(edgeMargin));
@@ -4234,8 +4247,22 @@ internal static partial class DarlingDataReader
                     command.Parameters.Add(new NpgsqlParameter<DateOnly> { TypedValue = spanStart, NpgsqlDbType = NpgsqlDbType.Date });
                     command.Parameters.Add(new NpgsqlParameter<DateOnly> { TypedValue = spanEnd, NpgsqlDbType = NpgsqlDbType.Date });
                 }
+                else if (startHours is not null)
+                {
+                    AddTimestamp(command, startHours.S);
+                    AddTimestamp(command, startHours.E);
+                }
 
                 AddInt(command, TopFill.FinalCandidates(top));
+                if (startHours is not null)
+                {
+                    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Timestamp, Value = QueryStoreTopStartHours.HourValues(startHours) });
+                    foreach (var bound in QueryStoreTopStartHours.RangeValues(startHours))
+                    {
+                        AddTimestamp(command, bound);
+                    }
+                }
+
                 if (hourly is not null)
                 {
                     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Timestamp, Value = QueryStoreTopHourlyEdges.HourValues(hourly) });
@@ -4253,6 +4280,7 @@ internal static partial class DarlingDataReader
             var statement = hourly is not null
                 ? (ReadScope.SourceHourlyEdges, $"{hourly.SummaryHours.Count} summary hours, {spanDays} days")
                 : dailySpan is not null ? (ReadScope.SourceIntervalTable, $"daily table, {spanDays} days")
+                : startHours is not null ? (ReadScope.SourceHourlySummary, QueryStoreTopStartHours.Reason(startHours))
                 : splitBuilt ? (ReadScope.SourceIntervalTable, "split arms")
                 : (ReadScope.SourceIntervalTable, "whole window");
             return (rows, plan, spanDays, dailySpan, statement);
@@ -4262,6 +4290,39 @@ internal static partial class DarlingDataReader
             ReadScope.NoteFallback(gateDecided ? ReadFallback.FallbackRaw : ReadFallback.GateFailed, "#3953 MCP top-queries table read", ex);
             return null;
         }
+    }
+
+    /// <summary>
+    /// #10929: the interval-start-hour plan for a window with no built whole day, or null when the window holds no whole hour or none of the
+    /// collection hours it needs is valid (<see cref="QueryStoreTopStartHours.ValidHoursSql"/>), so the caller reads the split statement. "Now" is
+    /// the service's clock: it only decides whether the needed hours reach the current one, which leaves the last wide run open, so a skew reads
+    /// more wide hours and never fewer. Read in the caller's snapshot.
+    /// </summary>
+    private static async Task<QueryStoreTopStartHours.Plan?> ReadQueryStoreTopStartHoursAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, DateTime readStart, DateTime endUtc, TimeSpan edgeMargin,
+        TimeSpan longestSpan, CancellationToken cancellationToken)
+    {
+        var now = DateTime.UtcNow;
+        if (QueryStoreTopStartHours.Needed(readStart, endUtc, now, edgeMargin) is not var (_, _, neededStart, neededEnd, _))
+        {
+            return null;
+        }
+
+        var valid = new List<DateTime>();
+        await using (var command = new NpgsqlCommand(QueryStoreTopStartHours.ValidHoursSql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds })
+        {
+            AddInt(command, serverId);
+            AddTimestamp(command, neededStart);
+            AddTimestamp(command, neededEnd);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                valid.Add(reader.GetDateTime(0));
+            }
+        }
+
+        var startPlan = QueryStoreTopStartHours.Segment(readStart, endUtc, now, edgeMargin, longestSpan, valid);
+        return startPlan is { UsesSummary: true } ? startPlan : null;
     }
 
     /// <summary>The longest run of built whole days inside <c>[readStart, endUtc)</c> (<see cref="QueryStoreTopBuiltDaysSql"/>,
