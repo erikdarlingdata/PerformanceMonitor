@@ -25,7 +25,7 @@ import tempfile
 here = os.path.dirname(os.path.abspath(__file__))
 # RUN_SCRIPT_TESTS_RUNNER names another copy of the script, so a copy with one rule broken can be run through these checks
 # to see them fail. The copy sits beside the script, where the real weights table is.
-runner = os.environ.get("RUN_SCRIPT_TESTS_RUNNER") or os.path.normpath(os.path.join(here, "..", "run-script-tests.ps1"))
+runner = os.path.abspath(os.environ.get("RUN_SCRIPT_TESTS_RUNNER") or os.path.normpath(os.path.join(here, "..", "run-script-tests.ps1")))
 pwsh = shutil.which("pwsh")
 if not pwsh:
     print("FAIL pwsh is not on the PATH: run-script-tests.ps1 needs PowerShell 7")
