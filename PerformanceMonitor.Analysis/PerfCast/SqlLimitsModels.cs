@@ -50,9 +50,13 @@ public enum SqlLimitKind
 /// null when it is not known. Only that database's size is checked against the tier, because every other database on the logical
 /// server has its own service objective.
 /// </param>
+/// <param name="ObjectiveOlderThanFiles">
+/// On Azure SQL Database, true when the service objective was read before the file sizes it is checked against, so the database may
+/// have been scaled to another objective in between. A size over the cap is then reported as an assumption, not a crossing.
+/// </param>
 public sealed record SqlServerEditionInfo(
     PerfCastPlatform Platform, int? MajorVersion, string? Edition, int? EngineEdition = null, string? ServiceObjective = null,
-    string? DatabaseName = null);
+    string? DatabaseName = null, bool ObjectiveOlderThanFiles = false);
 
 /// <summary>
 /// One sample of worker threads: <c>total_current_workers_count</c>, that sample's own <c>max_workers_count</c>, and
@@ -99,7 +103,9 @@ public sealed record IdentityCapacityLink(
 /// the CPU slice's per-server queries check: the multiplier scales worker threads only where it passes.
 /// <paramref name="BufferPoolMb"/> is the newest buffer pool size, or null when none was collected.
 /// <paramref name="CpuCount"/> is the logical CPU count. <paramref name="SocketCount"/> and <paramref name="CoresPerSocket"/> are
-/// the sockets the server presents and the cores in each, or null.
+/// the sockets the server presents and the cores in each, or null. <paramref name="VirtualMachineType"/> is
+/// <c>sys.dm_os_sys_info.virtual_machine_type_desc</c>: NONE on a physical host, HYPERVISOR or OTHER in a virtual machine, or null when the
+/// row does not carry it (#10573).
 /// </summary>
 public sealed record SqlLimitsRequest(
     SqlServerEditionInfo Edition,
@@ -113,7 +119,8 @@ public sealed record SqlLimitsRequest(
     IReadOnlyList<DatabaseFileSize> Files,
     IReadOnlyList<IdentityCapacityLink> IdentityColumns,
     int? SocketCount = null,
-    int? CoresPerSocket = null)
+    int? CoresPerSocket = null,
+    string? VirtualMachineType = null)
 {
     /// <summary>
     /// True to get a file size finding for every file. False, the default, lists every crossed or unmeasured file and the

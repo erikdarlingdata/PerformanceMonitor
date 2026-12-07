@@ -644,6 +644,9 @@ public sealed partial class DarlingCollectorRunner
            at procedure_stats that is not the catalog's ProcedureStatsCollector (an import or backfill) writes its totals too. */
         var totalsBatch = string.Equals(definition.TargetTable, ProcedureStatsCollector.Instance.TargetTable, StringComparison.OrdinalIgnoreCase);
 
+        /* #10573: a server_properties batch stamps the host type and connected database (V341) onto the row it copies. */
+        var hostFactsBatch = string.Equals(definition.TargetTable, ServerPropertiesCollector.Instance.TargetTable, StringComparison.OrdinalIgnoreCase);
+
         /* #9357: a procedure_stats batch also adds its non-restart row count to the procedure hour ledger (V300), tallied and written exactly
            as the query_stats ledger above is: the writer's tally of the value sent into sample_interval_seconds, one upsert on the COPY's own
            transaction. Chosen by the table this COPY writes, so an import or backfill aimed at procedure_stats is counted too, or fails loudly. */
@@ -692,11 +695,13 @@ public sealed partial class DarlingCollectorRunner
         var commitSent = false;
         try
         {
-            /* Only the diverting collectors, Query Store (#3953) and the ledger's query_stats batches (#4605) need a
-               transaction; everything else keeps the pre-#1767 single-COPY commit and pays nothing. query_stats diverts
-               its text and plans today, so the ledger term does not add a transaction; it is named so that the ledger
-               upsert can never be left without the transaction its atomicity with the COPY depends on. */
-            await using var transaction = diversionPlan.Count > 0 || queryStoreDatabases is not null || ledgerBatch || totalsBatch || watermarkBatch
+            /* Only the diverting collectors, Query Store (#3953), the ledger's query_stats batches (#4605) and the
+               server_properties host-facts stamp (#10573) need a transaction; everything else keeps the pre-#1767
+               single-COPY commit and pays nothing. query_stats diverts its text and plans today, so the ledger term does
+               not add a transaction; it is named so that the ledger upsert can never be left without the transaction its
+               atomicity with the COPY depends on. server_properties diverts nothing, so its term is what opens one for the
+               stamp, which runs behind its own savepoint and never fails the batch. */
+            await using var transaction = diversionPlan.Count > 0 || queryStoreDatabases is not null || ledgerBatch || totalsBatch || watermarkBatch || hostFactsBatch
                 ? await pgConnection.BeginTransactionAsync(cancellationToken)
                 : null;
 
@@ -909,6 +914,15 @@ public sealed partial class DarlingCollectorRunner
                     await ProcedureStatsModuleDates.StampAsync(
                         pgConnection, transaction, server.ServerId, storedCollectionTime,
                         rows.OfType<ProcedureStatsCollector.Row>(), ServiceCommandDeadlines.CollectionSweepSeconds, _logger, cancellationToken);
+                }
+
+                /* #10573: the host type and connected database, onto the server_properties row just copied, on this transaction behind
+                   its own savepoint. A fault leaves both NULL on that row, which the limits read as an older collection. */
+                if (hostFactsBatch)
+                {
+                    await ServerPropertiesHostFacts.StampAsync(
+                        pgConnection, transaction, server.ServerId, storedCollectionTime,
+                        rows.OfType<ServerPropertiesCollector.Row>(), ServiceCommandDeadlines.CollectionSweepSeconds, _logger, cancellationToken);
                 }
 
                 /* #5638: the collection's per-database totals, read back from the rows the store now holds for this
