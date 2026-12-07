@@ -324,7 +324,8 @@ LIMIT 1";
 
     /// <summary>
     /// #10651: true when the database now under a name was created after that name's newest file rows were collected, so the rows may
-    /// be a dropped database's. A create date at the rows' own time is not after them. An unknown create date is never "after".
+    /// be a dropped database's. A create date at the rows' own time is not after them. An unknown create date is never "after". The
+    /// objective row's read time is compared the same way (#10878).
     /// </summary>
     public static bool FilesPredate(DateTime? createdAt, DateTime filesCollectedAt) =>
         createdAt is { } created && created > filesCollectedAt;
@@ -582,7 +583,8 @@ LIMIT 1";
         // #10651: the objective row names its database only by name (no database_id or create date), so a database dropped and created
         // again under the same name pairs the new objective with the old files until the next size collection. The newest
         // database_protection row of that database carries sys.databases.create_date: files collected before it predate the database
-        // now under that name, so the engine claims no size crossing from them.
+        // now under that name, so the engine claims no size crossing from them. An objective row read before that create date may be the
+        // dropped database's too (#10878), so the engine's scale-up sentence and size notes do not call it that database's.
         if (platform == PerfCastPlatform.AzureSqlDatabase && info.DatabaseName is { } createdDb && objectiveDbAt is { } filesOfDbAt)
         {
             await using var command = postgres.CreateCommand(CreateDateSql);
@@ -592,9 +594,15 @@ LIMIT 1";
             command.Parameters.AddWithValue(end.AddDays(-FileSizeDaysBack));
             command.Parameters.AddWithValue(end);
             var created = await command.ExecuteScalarAsync(cancellationToken);
-            if (FilesPredate(created is DateTime createdAt ? createdAt : null, filesOfDbAt))
+            DateTime? createdAt = created is DateTime createdValue ? createdValue : null;
+            if (FilesPredate(createdAt, filesOfDbAt))
             {
                 info = info with { FilesPredateDatabase = true };
+            }
+
+            if (propertiesAt is { } objectiveReadAt && FilesPredate(createdAt, objectiveReadAt))
+            {
+                info = info with { ObjectivePredatesDatabase = true };
             }
         }
 

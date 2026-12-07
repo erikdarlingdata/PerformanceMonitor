@@ -59,9 +59,15 @@ public enum SqlLimitKind
 /// collected (#10651), so those files may be a dropped database's of the same name. The database size and those files then claim no
 /// size and no crossing, whatever their size.
 /// </param>
+/// <param name="ObjectivePredatesDatabase">
+/// On Azure SQL Database, true when the database now under <paramref name="DatabaseName"/> was created after the service objective was
+/// read (#10878), so the objective may be a dropped database's of the same name. The scale-up sentence and the database size notes then
+/// say so and do not call it the database's.
+/// </param>
 public sealed record SqlServerEditionInfo(
     PerfCastPlatform Platform, int? MajorVersion, string? Edition, int? EngineEdition = null, string? ServiceObjective = null,
-    string? DatabaseName = null, bool ObjectiveOlderThanFiles = false, bool FilesPredateDatabase = false);
+    string? DatabaseName = null, bool ObjectiveOlderThanFiles = false, bool FilesPredateDatabase = false,
+    bool ObjectivePredatesDatabase = false);
 
 /// <summary>
 /// One sample of worker threads: <c>total_current_workers_count</c>, that sample's own <c>max_workers_count</c>, and
