@@ -162,7 +162,7 @@ ORDER BY 1, 3, 2";
     private const string ProcedureKeyRaw = "coalesce(s.database_name, '') || '.' || coalesce(s.schema_name, '') || '.' || s.object_name";
     private const string ProcedureFilter = "s.object_name IS NOT NULL";
 
-    /// <summary>Query CPU by query hash, from the raw query_stats rows only: a store whose rollup coverage is not measured, or whose rollup
+    /// <summary>Query CPU by query hash, from the raw query_stats rows only: a store that holds no io hourly, or whose measured rollup
     /// serves no whole hour of the window.</summary>
     internal static readonly string CeilingsQuerySql = CeilingsListingSql(CeilingsRawPerHour("collect.query_stats", QueryKey, QueryFilter));
 
@@ -195,8 +195,9 @@ ORDER BY 1, 3, 2";
 
     /// <summary><see cref="ReadCeilingsAsync(NpgsqlDataSource, int, DateTime, DateTime, IReadOnlyList{DateTime}, int, int, CancellationToken)"/>
     /// with the query and procedure reads routed on the coverage <paramref name="coverageOf"/> answers, as the PerfCast consumer reads route
-    /// (<see cref="PerfCastConsumerReader.PlanHourly"/>): the stitched hourly for the whole hours it serves and the raw rows at the edges, and
-    /// the raw rows alone where the coverage is not measured or the rollup serves no whole hour of the window.</summary>
+    /// (<see cref="PerfCastConsumerReader.PlanHourly"/>): the stitched hourly for the whole hours it serves and the raw rows at the edges, the
+    /// raw rows alone where a measured rollup serves no whole hour of the window, and where the coverage is not measured the io hourly alone
+    /// where the store holds it, else the raw rows alone.</summary>
     internal static async Task<HeadroomCeilingsRead> ReadCeilingsAsync(
         NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, IReadOnlyList<DateTime> hoursUtc, int consumersPerKind,
         int commandTimeoutSeconds, Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> coverageOf,
@@ -232,19 +233,33 @@ ORDER BY 1, 3, 2";
         }
 
         var coverage = await coverageOf(postgres, cancellationToken);
-        foreach (var (kind, legacyHourly, stitchedSql, rawSql) in new[]
+        foreach (var (kind, legacyHourly, ioHourly, stitchedSql, rawSql) in new[]
                  {
-                     (QueryKind, TimescaleSupport.QueryStatsHourlyView, CeilingsQueryStitchedSql, CeilingsQuerySql),
-                     (ProcedureKind, TimescaleSupport.ProcedureStatsHourlyView, CeilingsProcedureStitchedSql, CeilingsProcedureSql),
+                     (QueryKind, TimescaleSupport.QueryStatsHourlyView, TimescaleSupport.QueryStatsIoHourlyView, CeilingsQueryStitchedSql, CeilingsQuerySql),
+                     (ProcedureKind, TimescaleSupport.ProcedureStatsHourlyView, TimescaleSupport.ProcedureStatsIoHourlyView, CeilingsProcedureStitchedSql, CeilingsProcedureSql),
                  })
         {
-            var (_, plan) = PerfCastConsumerReader.PlanHourly(coverage, legacyHourly, start, end);
-            var sql = plan is null ? rawSql : stitchedSql.Replace(CeilingsRollupPlaceholder, plan.Relation, StringComparison.Ordinal);
-            await using var command = CeilingsCommand(postgres, sql, serverId, start, end, matchedHours, Math.Max(consumersPerKind, 0), commandTimeoutSeconds);
-            if (plan is not null)
+            var (measured, plan) = PerfCastConsumerReader.PlanHourly(coverage, legacyHourly, start, end);
+            string? relation = plan?.Relation;
+            DateTime rollupFrom = plan?.From ?? default;
+            DateTime rollupTo = plan?.To ?? default;
+            if (plan is null && !measured && await HasRelationAsync(postgres, ioHourly, commandTimeoutSeconds, cancellationToken))
             {
-                command.Parameters.AddWithValue(DateTime.SpecifyKind(plan.From, DateTimeKind.Unspecified));
-                command.Parameters.AddWithValue(DateTime.SpecifyKind(plan.To, DateTimeKind.Unspecified));
+                /* Coverage not measured (a failed probe on a TimescaleDB store): the io hourly alone where the store holds it, as
+                   PerfCastConsumerReader.Hourly reads it, so a crossing hour past raw retention still lists its consumers. Its hours
+                   [start's hour, the hour after end's) hold every matched hour, so both raw edge ranges, [start, start's hour) and
+                   [the hour after end's, end), are empty. */
+                relation = "collect." + ioHourly + " AS f";
+                rollupFrom = new DateTime(start.Year, start.Month, start.Day, start.Hour, 0, 0, DateTimeKind.Unspecified);
+                rollupTo = new DateTime(end.Year, end.Month, end.Day, end.Hour, 0, 0, DateTimeKind.Unspecified).AddHours(1);
+            }
+
+            var sql = relation is null ? rawSql : stitchedSql.Replace(CeilingsRollupPlaceholder, relation, StringComparison.Ordinal);
+            await using var command = CeilingsCommand(postgres, sql, serverId, start, end, matchedHours, Math.Max(consumersPerKind, 0), commandTimeoutSeconds);
+            if (relation is not null)
+            {
+                command.Parameters.AddWithValue(DateTime.SpecifyKind(rollupFrom, DateTimeKind.Unspecified));
+                command.Parameters.AddWithValue(DateTime.SpecifyKind(rollupTo, DateTimeKind.Unspecified));
             }
 
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -259,6 +274,15 @@ ORDER BY 1, 3, 2";
         }
 
         return new HeadroomCeilingsRead(split, consumers);
+    }
+
+    /// <summary>Does the store hold the relation collect.<paramref name="name"/>? A store without TimescaleDB builds no io hourly.</summary>
+    private static async Task<bool> HasRelationAsync(NpgsqlDataSource postgres, string name, int timeoutSeconds, CancellationToken cancellationToken)
+    {
+        await using var probe = postgres.CreateCommand("SELECT to_regclass($1) IS NOT NULL");
+        probe.CommandTimeout = timeoutSeconds;
+        probe.Parameters.AddWithValue("collect." + name);
+        return await probe.ExecuteScalarAsync(cancellationToken) is true;
     }
 
     private static NpgsqlCommand CeilingsCommand(

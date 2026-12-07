@@ -678,6 +678,26 @@ public sealed class PerfCastCpuHeadroomEngineTests
         Assert.NotNull(atReach.Summary.Headroom.ReachedAtUtc);
     }
 
+    /// <summary>#10686: the ceilings' crossing is reached_at_utc. At 1.205x, past the unrounded 1.204x reach and under the 1.21x given, the
+    /// peak is just over the limit and no date is given, so the headroom hours cross nowhere either. At 1.21x both name the same hour.</summary>
+    [Fact]
+    public void BetweenTheUnroundedAndTheGivenReachTheCeilingsCrossingIsTheHeadroomDate()
+    {
+        double SpikeTo160(DateTime h) => h == SpikeHour ? 160.0 : Load(h);
+        var load = LookbackHours().Select(h => new LoadHourSample(h.Hour, SpikeTo160(h.Hour))).ToList();
+        var cpu = Cpu((h, i) => 14.8 + 0.4 * SpikeTo160(h));
+
+        foreach (var multiplier in new[] { 1.205, 1.21 })
+        {
+            var result = Project(cpu, load: load, multiplier: multiplier);
+            Assert.Equal(PerfCastHeadroomState.ReachedWithGrowth, result.Summary!.Headroom.State);
+            var ceilings = CeilingsEngine.Compute(new CeilingsRequest(
+                result.HeadroomHours, result.Summary.Limit.Value, [], [], result.HeadroomMultiplier, 28, result.HourOfWeek));
+            Assert.Equal(result.Summary.Headroom.ReachedAtUtc, ceilings.CrossingUtc);
+            Assert.Equal(multiplier == 1.21, ceilings.CrossingUtc is not null);
+        }
+    }
+
     [Fact]
     public void UnresolvedStepOnAQuietServerKeepsItsHoursAndGetsNoQuietSentence()
     {

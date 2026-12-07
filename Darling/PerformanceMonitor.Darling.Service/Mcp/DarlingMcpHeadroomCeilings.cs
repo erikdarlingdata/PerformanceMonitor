@@ -129,8 +129,9 @@ internal static class DarlingMcpHeadroomCeilings
         consumers_note = (string?)null,
     };
 
-    /// <summary>The most the ceilings section takes in the reply, in bytes (#10686). It is the same in every page and comes out of the CPU
-    /// days' share of the reply budget, so with long escaped labels it lists fewer consumers instead of crowding out the CPU days.</summary>
+    /// <summary>The most the ceilings section takes in the reply, in bytes (#10686). It is the same in every page, so with long escaped labels
+    /// it lists fewer consumers, and the storage and limits sections are cut by what it leaves the page of one day short of the reply
+    /// budget.</summary>
     internal const int SectionBytes = 6 * 1024;
 
     /// <summary><paramref name="result"/>'s node cut to <paramref name="maxBytes"/>: while it passes them it lists one fewer consumer (the
