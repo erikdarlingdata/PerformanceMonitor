@@ -28,8 +28,11 @@ public sealed record PerfCastTenantDatabaseCpu(string DatabaseName, IReadOnlyLis
 /// (<see cref="DarlingPerfCastStorageReader"/> and <see cref="StorageHeadroomProjection"/>): <paramref name="DataUsedBytes"/> is the
 /// sum of its projected data files' <c>CurrentUsedMb</c>, and <paramref name="DataGrowthBytesPerDay"/> the sum of their 14-day slopes
 /// (<c>Slope14dMbPerDay</c>), both in bytes. Each is null where it was not measured: a database with no projected data file, or with
-/// one whose 14-day line has too few samples. <paramref name="DataFiles"/> is the projected data files counted.</summary>
-public sealed record PerfCastTenantDatabaseSize(string DatabaseName, double? DataUsedBytes, double? DataGrowthBytesPerDay, int DataFiles);
+/// one whose 14-day line has too few samples. <paramref name="DataFiles"/> is the projected data files counted.
+/// <paramref name="SizeBytes"/> is what a new database like it takes on disk: its data files' allocated size plus its log files' when the
+/// size read holds them (<paramref name="LogFiles"/> counts those), null where the read gives none.</summary>
+public sealed record PerfCastTenantDatabaseSize(
+    string DatabaseName, double? DataUsedBytes, double? DataGrowthBytesPerDay, int DataFiles, double? SizeBytes = null, int LogFiles = 0);
 
 /// <summary>
 /// What the query stats collection left out of this window (#10528), as facts the attributed share can be stated beside. The collector
@@ -87,7 +90,11 @@ public sealed record PerfCastTenantRead(
     IReadOnlyList<PerfCastTenantDatabaseCpu> DatabaseCpu,
     IReadOnlyList<PerfCastTenantDatabaseSize> DatabaseSizes,
     PerfCastTenantCollectorFacts Collector,
-    string CpuSource);
+    string CpuSource)
+{
+    /// <summary>What the size read found: every file it read and the databases whose every file was left out, or null when not read.</summary>
+    public TenantSizeInventory? SizeInventory { get; init; }
+}
 
 /// <summary>
 /// The store read behind PerfCast's tenants-as-databases growth unit (#10528). CPU per database is the statement CPU
@@ -216,7 +223,8 @@ ORDER BY 1, 2";
             var runsRead = ReadRunsAsync(postgres, serverId, start, end, timeoutSeconds, ct);
             await Task.WhenAll(cpuRead, sizeRead, runsRead);
 
-            return Assemble(start, end, await cpuRead, await sizeRead, await runsRead);
+            var (sizes, inventory) = await sizeRead;
+            return Assemble(start, end, await cpuRead, sizes, await runsRead) with { SizeInventory = inventory };
         }
         catch (OperationCanceledException) when (deadlineSource.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
@@ -327,19 +335,61 @@ ORDER BY 1, 2";
 
     /// <summary>Each database's data size and 14-day growth from the storage section's file series and engine, at a one-day lookahead
     /// and no data multiplier (neither changes the size now or the slope).</summary>
-    private static async Task<List<PerfCastTenantDatabaseSize>> ReadSizesAsync(
+    private static async Task<(List<PerfCastTenantDatabaseSize> Sizes, TenantSizeInventory Inventory)> ReadSizesAsync(
         NpgsqlDataSource postgres, int serverId, DateTime asOfUtc, int timeoutSeconds, CancellationToken ct)
     {
         var series = await DarlingPerfCastStorageReader.GetFileSeriesAsync(postgres, serverId, null, asOfUtc, timeoutSeconds, ct);
+        return SizesOf(series, asOfUtc);
+    }
+
+    private static readonly HashSet<string> SystemDatabases = new(StringComparer.OrdinalIgnoreCase) { "master", "model", "msdb", "tempdb" };
+
+    /// <summary>
+    /// Each database's sizes from its file series (#10528). A new database like it takes its allocated size on disk, so
+    /// <see cref="PerfCastTenantDatabaseSize.SizeBytes"/> is its projected data files' allocated size (from each file's newest row at or before
+    /// as_of, its used size where none was collected) plus its log files' allocated size, a log counted when it has a row in the
+    /// <see cref="StorageHeadroomProjection.RecentSampleDays"/> days before as_of. The used size and 14-day slope are the projection's. The
+    /// inventory counts every file read and names the databases other than the system databases whose every file the projection left out.
+    /// </summary>
+    internal static (List<PerfCastTenantDatabaseSize> Sizes, TenantSizeInventory Inventory) SizesOf(IReadOnlyList<StorageFileSeries> series, DateTime asOfUtc)
+    {
         var projection = StorageHeadroomProjection.Project(series, asOfUtc, 1, 1m);
-        return projection.Files
+        var recentFrom = asOfUtc.AddDays(-StorageHeadroomProjection.RecentSampleDays);
+        StorageFileSample? Newest(StorageFileSeries f) =>
+            f.NewestRow is { } row && row.CollectionTimeUtc <= asOfUtc
+                ? row
+                : f.Samples.Where(s => s.CollectionTimeUtc <= asOfUtc).MaxBy(s => s.CollectionTimeUtc);
+        var files = series
+            .GroupBy(f => (f.DatabaseName, f.FileId))
+            .ToDictionary(g => g.Key, g => g.First());
+        var logs = series
+            .Where(f => string.Equals(f.FileTypeDesc, "LOG", StringComparison.OrdinalIgnoreCase) && !string.Equals(f.DatabaseName, "tempdb", StringComparison.OrdinalIgnoreCase))
+            .Select(f => (f.DatabaseName, Row: Newest(f)))
+            .Where(l => l.Row is { } r && r.CollectionTimeUtc >= recentFrom && (r.TotalSizeMb ?? r.UsedSizeMb).HasValue)
+            .GroupBy(l => l.DatabaseName, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => (Mb: g.Sum(l => (double)(l.Row!.TotalSizeMb ?? l.Row.UsedSizeMb!.Value)), Count: g.Count()), StringComparer.Ordinal);
+        var sizes = projection.Files
             .GroupBy(f => f.DatabaseName, StringComparer.Ordinal)
-            .Select(g => new PerfCastTenantDatabaseSize(
-                g.Key,
-                g.Sum(f => (double)f.CurrentUsedMb) * BytesPerMb,
-                g.All(f => f.Slope14dMbPerDay.HasValue) ? g.Sum(f => f.Slope14dMbPerDay!.Value) * BytesPerMb : null,
-                g.Count()))
+            .Select(g =>
+            {
+                double dataAllocatedMb = g.Sum(f => (double)(files.TryGetValue((f.DatabaseName, f.FileId), out var s) && Newest(s)?.TotalSizeMb is { } total ? total : f.CurrentUsedMb));
+                var log = logs.TryGetValue(g.Key, out var l) ? l : (Mb: 0.0, Count: 0);
+                return new PerfCastTenantDatabaseSize(
+                    g.Key,
+                    g.Sum(f => (double)f.CurrentUsedMb) * BytesPerMb,
+                    g.All(f => f.Slope14dMbPerDay.HasValue) ? g.Sum(f => f.Slope14dMbPerDay!.Value) * BytesPerMb : null,
+                    g.Count(),
+                    (dataAllocatedMb + log.Mb) * BytesPerMb,
+                    log.Count);
+            })
             .ToList();
+        var projected = new HashSet<string>(sizes.Select(s => s.DatabaseName), StringComparer.Ordinal);
+        var leftOut = series.Select(f => f.DatabaseName)
+            .Where(n => n.Length > 0 && !SystemDatabases.Contains(n) && !projected.Contains(n))
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(n => n, StringComparer.Ordinal)
+            .ToList();
+        return (sizes, new TenantSizeInventory(series.Count, leftOut));
     }
 
     /// <summary>The collector run facts <see cref="CollectorFactsSql"/> reads.</summary>

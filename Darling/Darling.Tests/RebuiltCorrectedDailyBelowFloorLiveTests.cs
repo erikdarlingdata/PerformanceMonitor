@@ -142,7 +142,7 @@ public sealed class RebuiltCorrectedDailyBelowFloorLiveTests
             Assert.All(wholeDays, d => Assert.NotEqual(legacyDays[d], after[d]));
 
             /* The clamp for a refresh that starts at the source's oldest row: the first midnight the source and raw both hold whole. */
-            Assert.Equal(firstWhole, await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, oldestRaw, default));
+            Assert.Equal(await RaisedPastTheDroppableChunkAsync(connection, firstWhole), await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, oldestRaw, default));
         });
     }
 
@@ -197,7 +197,7 @@ public sealed class RebuiltCorrectedDailyBelowFloorLiveTests
 
             await WriteMarkerAsync(connection, new QueryStoreDailyCopyMarker(floor, floor, floor, QueryStoreDailyCopyMarker.Done));
             /* Raw's oldest row falls mid-day on `below`, so the clamp drops to the next midnight, the first day raw and the source hold whole. */
-            Assert.Equal(below.AddDays(1), await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, below, default));
+            Assert.Equal(await RaisedPastTheDroppableChunkAsync(connection, below.AddDays(1)), await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, below, default));
             Assert.Equal(floor, await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, floor.AddDays(1), default));
         });
     }
@@ -313,6 +313,242 @@ public sealed class RebuiltCorrectedDailyBelowFloorLiveTests
         });
     }
 
+    /// <summary>
+    /// #10692 item 1: the interval hourly holds no row (a rebuild that has not refilled, or retention that took every bucket) while the
+    /// corrected daily holds days at and above F. A forced repair over those days used to clamp only to F, recompute each day from an
+    /// empty source and delete its rows. The floor is now past every range (#10720 gives MaxValue ahead of the newest-day floor this item
+    /// first gave, and the test above reads it), so the days are unchanged
+    /// and the repair reports the floor it was skipped for.
+    /// </summary>
+    [Fact]
+    public async Task AForcedRepair_WhenTheIntervalHourlyIsEmpty_LeavesTheCorrectedDailyDaysAtOrAboveF_AsTheyAre()
+    {
+        await RunAsync(async connection =>
+        {
+            var now = await FillEveryRollupAsync(connection);
+            var floor = now.Date.AddDays(-FloorDaysBack);
+            await WriteMarkerAsync(connection, new QueryStoreDailyCopyMarker(floor, floor, floor, QueryStoreDailyCopyMarker.Done));
+
+            await ExecuteAsync(connection, $"DELETE FROM {await LegacyQueryStoreHourlyFreezeTests.MaterializationAsync(connection, TimescaleSupport.QueryStoreStatsIntervalHourlyView, default)}");
+            Assert.Null(await ScalarAsync(connection, $"SELECT min(bucket) FROM collect.{TimescaleSupport.QueryStoreStatsIntervalHourlyView}"));
+
+            var from = now.Date.AddDays(-6);
+            var to = now.Date.AddDays(-2);
+            Assert.True(from >= floor, "the days must sit at or above F");
+            var before = await DaysHashAsync(connection, from, to);
+            Assert.True(before.Rows >= 4, $"the corrected daily must hold the days; it holds {before.Rows} rows");
+
+            var result = await RollupBackfill.RepairResultAsync(connection, CorrectedDaily, from, to, new RefreshDisclosure(_ => { }), default);
+
+            Assert.Equal(before, await DaysHashAsync(connection, from, to));
+            Assert.True(result.Skipped, "a range the floor leaves out entirely is reported as skipped");
+        });
+    }
+
+    /// <summary>
+    /// #10692 item 2: a range wholly below the floor runs nothing. The refresh used to return as if it had run, so the backfill
+    /// command printed that the range was re-materialized and the hole repair counted it as repaired. The result now says it was
+    /// skipped and names the floor. The hole repair's own counting (deferred, not repaired, no forced attempt) has no live test: its scan
+    /// does not report a hole in a daily's interior in this fixture, so that path is covered by the result type only.
+    /// </summary>
+    [Fact]
+    public async Task ARangeWhollyBelowTheFloor_IsReportedAsSkipped_AndARangeThatReachesTheFloorIsNot()
+    {
+        await RunAsync(async connection =>
+        {
+            var now = await FillEveryRollupAsync(connection);
+            var floor = now.Date.AddDays(-FloorDaysBack);
+            await WriteMarkerAsync(connection, new QueryStoreDailyCopyMarker(floor, floor, floor, QueryStoreDailyCopyMarker.Done));
+
+            var from = now.Date.AddDays(-20);
+            var to = now.Date.AddDays(-15);
+            var disclosure = new RefreshDisclosure(_ => { });
+            var slice = await RollupBackfill.RunSliceResultAsync(connection, CorrectedDaily, from, to, disclosure, default);
+            var repair = await RollupBackfill.RepairResultAsync(connection, CorrectedDaily, from, to, disclosure, default);
+            Assert.True(slice.Skipped && repair.Skipped, "a range wholly below the floor is skipped");
+            Assert.Equal(floor, slice.SkippedBelowFloor);
+            Assert.Equal(floor, repair.SkippedBelowFloor);
+
+            /* A range that reaches the floor still runs: it is clamped, not skipped. */
+            var reaching = await RollupBackfill.RepairResultAsync(connection, CorrectedDaily, from, floor.AddDays(2), disclosure, default);
+            Assert.False(reaching.Skipped);
+        });
+    }
+
+    /// <summary>
+    /// #10692 item 3: the interval hourly's retention job does not take the copy's lock, so the oldest chunk, once its range end passes
+    /// the retention age, can be dropped while a forced refresh runs, and the refresh then recomputes the floor day from nothing. The
+    /// floor now moves past an oldest chunk the retention could drop. A repair over days in that chunk leaves the corrected daily
+    /// rows as they are (the rows are changed here, so a refresh over them would be seen), and a repair over days in a chunk the
+    /// retention cannot drop still refreshes them.
+    /// </summary>
+    [Fact]
+    public async Task AForcedRepair_LeavesTheDaysOfASourceChunkTheRetentionCanDrop_AndStillRefreshesTheDaysOfAChunkItCannot()
+    {
+        await RunAsync(async connection =>
+        {
+            var now = await FillEveryRollupAsync(connection);
+            var interval = await LegacyQueryStoreHourlyFreezeTests.MaterializationAsync(connection, TimescaleSupport.QueryStoreStatsIntervalHourlyView, default);
+            var corrected = await LegacyQueryStoreHourlyFreezeTests.MaterializationAsync(connection, CorrectedDaily, default);
+            var oldestRaw = (DateTime)(await ScalarAsync(connection, $"SELECT min(collection_time) FROM collect.{Raw}"))!;
+
+            /* F is the first whole day, so the floor reaches into the source's oldest chunk only through the source's own edge. */
+            var floor = oldestRaw.Date.AddDays(1);
+            await WriteMarkerAsync(connection, new QueryStoreDailyCopyMarker(floor, floor, floor, QueryStoreDailyCopyMarker.Done));
+
+            var chunkEnd = (DateTime)(await ScalarAsync(connection, $@"
+SELECT c.range_end::timestamp FROM timescaledb_information.chunks AS c
+WHERE format('%I.%I', c.hypertable_schema, c.hypertable_name) = '{interval}' ORDER BY c.range_start LIMIT 1"))!;
+            var retentionEdge = DateTime.UtcNow - TimescaleSupport.IntervalRetentionSpan + TimeSpan.FromHours(1);
+            Assert.True(chunkEnd <= retentionEdge, $"the oldest chunk must be one the retention can drop; it ends {chunkEnd:O}");
+            Assert.True(chunkEnd.AddDays(-2) >= floor, $"two days of the oldest chunk must sit at or above F {floor:O}; it ends {chunkEnd:O}");
+
+            var dropFrom = chunkEnd.Date.AddDays(-2);
+            var dropTo = chunkEnd.Date;
+            var openFrom = now.Date.AddDays(-4);
+            var openTo = now.Date.AddDays(-2);
+            var openChunkEnd = (DateTime)(await ScalarAsync(connection, $@"
+SELECT c.range_end::timestamp FROM timescaledb_information.chunks AS c
+WHERE format('%I.%I', c.hypertable_schema, c.hypertable_name) = '{interval}' AND c.range_start <= '{openFrom:yyyy-MM-dd HH:mm:ss}'::timestamp
+ORDER BY c.range_start DESC LIMIT 1"))!;
+            Assert.True(openChunkEnd > retentionEdge && openFrom > chunkEnd, $"the days {openFrom:yyyy-MM-dd} on must sit in a chunk the retention cannot drop; it ends {openChunkEnd:O}");
+
+            /* Change both ranges' corrected daily rows, so a refresh over one is told apart from none. */
+            await ExecuteAsync(connection, $"UPDATE {corrected} SET execution_count_sum = execution_count_sum + 1000 WHERE bucket >= '{dropFrom:yyyy-MM-dd HH:mm:ss}'::timestamp AND bucket < '{dropTo:yyyy-MM-dd HH:mm:ss}'::timestamp");
+            await ExecuteAsync(connection, $"UPDATE {corrected} SET execution_count_sum = execution_count_sum + 1000 WHERE bucket >= '{openFrom:yyyy-MM-dd HH:mm:ss}'::timestamp AND bucket < '{openTo:yyyy-MM-dd HH:mm:ss}'::timestamp");
+            var droppedBefore = await DaysHashAsync(connection, dropFrom, dropTo);
+            var openBefore = await DaysHashAsync(connection, openFrom, openTo);
+            Assert.True(droppedBefore.Rows >= 2 && openBefore.Rows >= 2, "the corrected daily must hold both ranges");
+
+            var disclosure = new RefreshDisclosure(_ => { });
+            var droppable = await RollupBackfill.RepairResultAsync(connection, CorrectedDaily, dropFrom, dropTo, disclosure, default);
+            Assert.Equal(droppedBefore, await DaysHashAsync(connection, dropFrom, dropTo));
+            Assert.True(droppable.Skipped, "a range in a chunk the retention can drop is left out by the floor");
+
+            var open = await RollupBackfill.RepairResultAsync(connection, CorrectedDaily, openFrom, openTo, disclosure, default);
+            Assert.False(open.Skipped);
+            Assert.NotEqual(openBefore, await DaysHashAsync(connection, openFrom, openTo));
+        });
+    }
+
+    /// <summary>
+    /// #10692 round two: the retention guard covers every chunk the retention could drop, not only the oldest. With the job behind, two
+    /// chunks are eligible, and a repair over the days of the second one used to run and rebuild them. The second chunk's day is changed
+    /// first, so a refresh over it would show. Then the margin: with the clock set so the chunk that holds day now-4 becomes eligible 12
+    /// hours later (the retention job can run inside a long repair), the floor is already past it. The one-hour margin was not.
+    /// </summary>
+    [Fact]
+    public async Task AForcedRepair_LeavesTheDaysOfEveryChunkTheRetentionCanDrop_AndOfAChunkEligibleWithinADay()
+    {
+        await RunAsync(async connection =>
+        {
+            var now = await FillEveryRollupAsync(connection);
+            var interval = await LegacyQueryStoreHourlyFreezeTests.MaterializationAsync(connection, TimescaleSupport.QueryStoreStatsIntervalHourlyView, default);
+            var corrected = await LegacyQueryStoreHourlyFreezeTests.MaterializationAsync(connection, CorrectedDaily, default);
+            var oldestRaw = (DateTime)(await ScalarAsync(connection, $"SELECT min(collection_time) FROM collect.{Raw}"))!;
+            var floor = oldestRaw.Date.AddDays(1);
+            await WriteMarkerAsync(connection, new QueryStoreDailyCopyMarker(floor, floor, floor, QueryStoreDailyCopyMarker.Done));
+
+            var chunks = new List<(DateTime Start, DateTime End)>();
+            await using (var read = new NpgsqlCommand($@"
+SELECT c.range_start::timestamp, c.range_end::timestamp FROM timescaledb_information.chunks AS c
+WHERE format('%I.%I', c.hypertable_schema, c.hypertable_name) = '{interval}' ORDER BY c.range_start", connection))
+            await using (var reader = await read.ExecuteReaderAsync())
+            {
+                while (await reader.ReadAsync())
+                {
+                    chunks.Add((reader.GetDateTime(0), reader.GetDateTime(1)));
+                }
+            }
+
+            var oneHourEdge = DateTime.UtcNow - TimescaleSupport.IntervalRetentionSpan + TimeSpan.FromHours(1);
+            Assert.True(chunks.Count >= 3, $"the interval hourly must hold several chunks; it holds {chunks.Count}");
+            var second = chunks[1];
+            Assert.True(second.End <= oneHourEdge, $"the second chunk must be one the retention can drop; it ends {second.End:O}");
+            Assert.True(second.Start >= floor, $"the second chunk must start at or above F {floor:O}; it starts {second.Start:O}");
+            var from = second.Start;
+            var to = second.Start.AddDays(1);
+            Assert.True(to <= second.End);
+
+            await ExecuteAsync(connection, $"UPDATE {corrected} SET execution_count_sum = execution_count_sum + 1000 WHERE bucket >= '{from:yyyy-MM-dd HH:mm:ss}'::timestamp AND bucket < '{to:yyyy-MM-dd HH:mm:ss}'::timestamp");
+            var before = await DaysHashAsync(connection, from, to);
+            Assert.True(before.Rows >= 1, "the corrected daily must hold the day");
+
+            var result = await RollupBackfill.RepairResultAsync(connection, CorrectedDaily, from, to, new RefreshDisclosure(_ => { }), default);
+            Assert.True(result.Skipped, "a range in the second chunk the retention can drop is left out by the floor");
+            Assert.Equal(before, await DaysHashAsync(connection, from, to));
+
+            /* The margin: the chunk that holds day now-4 is not eligible now, and is eligible within the day the clock is moved to. */
+            var openDay = now.Date.AddDays(-4);
+            var open = chunks.Last(c => c.Start <= openDay);
+            Assert.True(open.End > oneHourEdge && open.Start >= floor, $"the chunk of {openDay:yyyy-MM-dd} must not be eligible now; it ends {open.End:O}");
+            var asOf = open.End.AddDays(7).AddHours(-12);
+            Assert.True(await ReadFloorAtAsync(connection, openDay, open.End, asOf) >= open.End, "the floor must be past a chunk that is eligible within a day");
+        });
+    }
+
+    private static Task<DateTime?> ReadFloorAtAsync(NpgsqlConnection connection, DateTime from, DateTime to, DateTime asOf)
+        => TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, from, default, utcNow: asOf, toUtc: to);
+
+    /// <summary>
+    /// #10692 round two: the dependent-daily chase chains only the days it refreshed. The interval hourly's oldest day starts mid-day and
+    /// the interval daily holds it whole, so a refresh of it is skipped by the interval daily's floor. The chase over that day and the next
+    /// refreshes the next day only, and its refreshed list and the day-grain daily's chain name no refresh of the skipped day. The
+    /// skipped day used to be chained on, and the day-grain daily (whose source holds it whole) refreshed it.
+    /// </summary>
+    [Fact]
+    public async Task TheDependentDailyChase_ChainsOnlyTheDaysItRefreshed_NotADayTheFloorSkipped()
+    {
+        await RunAsync(async connection =>
+        {
+            /* Four days of rows, all inside the hourly's retention, so no chunk counts as droppable and the only skip is the partial day. */
+            var now = await FillEveryRollupAsync(connection, rawDays: 4);
+            var skippedDay = now.Date.AddDays(-3);
+            var refreshedDay = skippedDay.AddDays(1);
+            await ExecuteAsync(connection, $"DELETE FROM {await LegacyQueryStoreHourlyFreezeTests.MaterializationAsync(connection, TimescaleSupport.QueryStoreStatsIntervalHourlyView, default)} WHERE bucket < '{skippedDay.AddHours(12):yyyy-MM-dd HH:mm:ss}'::timestamp");
+            var sourceOldest = (DateTime)(await ScalarAsync(connection, $"SELECT min(bucket) FROM collect.{TimescaleSupport.QueryStoreStatsIntervalHourlyView}"))!;
+            Assert.True(sourceOldest.Date == skippedDay && sourceOldest > skippedDay, $"the source must start in the middle of {skippedDay:yyyy-MM-dd}; it starts {sourceOldest:O}");
+
+            var refreshed = await TimescaleSupport.RefreshDependentDailiesAsync(
+                connection, null, new RefreshDisclosure(_ => { }), TimescaleSupport.QueryStoreStatsIntervalHourlyView,
+                new[] { skippedDay, refreshedDay }, default);
+
+            Assert.Contains((TimescaleSupport.QueryStoreStatsIntervalDailyView, refreshedDay), refreshed);
+            Assert.Contains((TimescaleSupport.QueryStoreStatsDayGrainDailyView, refreshedDay), refreshed);
+            Assert.DoesNotContain((TimescaleSupport.QueryStoreStatsIntervalDailyView, skippedDay), refreshed);
+            Assert.DoesNotContain((TimescaleSupport.QueryStoreStatsDayGrainDailyView, skippedDay), refreshed);
+        });
+    }
+
+    /// <summary>#10692: the floor a refresh clamps to once the corrected daily holds rows below the interval hourly's newest chunk the
+    /// retention could drop. Those chunks are past the retention age in these stores (their rows run thirty days back and the retention
+    /// keeps seven), and every chunk whose range end is within a day of the retention edge counts (#10720 item 6), so the floor is at
+    /// least the first midnight at or after the newest such chunk's range end. <paramref name="floor"/> is the floor the rule before
+    /// #10692 gave.</summary>
+    private static async Task<DateTime> RaisedPastTheDroppableChunkAsync(NpgsqlConnection connection, DateTime floor)
+    {
+        var interval = await LegacyQueryStoreHourlyFreezeTests.MaterializationAsync(connection, TimescaleSupport.QueryStoreStatsIntervalHourlyView, default);
+        var cutoff = DateTime.UtcNow - TimescaleSupport.IntervalRetentionSpan + TimescaleSupport.RetentionEligibleMargin;
+        var chunkEnd = (DateTime)(await ScalarAsync(connection, $@"
+SELECT max(c.range_end::timestamp) FROM timescaledb_information.chunks AS c
+WHERE format('%I.%I', c.hypertable_schema, c.hypertable_name) = '{interval}' AND c.range_end::timestamp <= '{cutoff:yyyy-MM-dd HH:mm:ss.ffffff}'::timestamp"))!;
+        var edge = chunkEnd == chunkEnd.Date ? chunkEnd : chunkEnd.Date.AddDays(1);
+        return edge > floor ? edge : floor;
+    }
+
+    /// <summary>The row count and an md5 of every corrected daily row from <paramref name="from"/> up to <paramref name="to"/>.</summary>
+    private static async Task<(long Rows, string Hash)> DaysHashAsync(NpgsqlConnection connection, DateTime from, DateTime to)
+    {
+        await using var read = new NpgsqlCommand(
+            $"SELECT count(*), coalesce(md5(string_agg(f::text, '|' ORDER BY f.bucket, f.server_id, f.database_name, f.module_name, f.query_hash)), '') FROM collect.{CorrectedDaily} AS f WHERE f.bucket >= $1 AND f.bucket < $2",
+            connection) { CommandTimeout = SetupTimeoutSeconds };
+        read.Parameters.AddWithValue(DateTime.SpecifyKind(from, DateTimeKind.Unspecified));
+        read.Parameters.AddWithValue(DateTime.SpecifyKind(to, DateTimeKind.Unspecified));
+        await using var reader = await read.ExecuteReaderAsync();
+        Assert.True(await reader.ReadAsync());
+        return (reader.GetInt64(0), reader.GetString(1));
+    }
+
     private static async Task AssertRepairLeavesADayTheSourceHoldsInPartAsync(NpgsqlConnection connection, DateTime now, DateTime floor)
     {
         var day = now.Date.AddDays(-5);
@@ -390,7 +626,7 @@ public sealed class RebuiltCorrectedDailyBelowFloorLiveTests
     /// <summary>Raw rows, then every rollup filled from them by the refill the sweep marks (the interval hourly dropped and rebuilt
     /// with the rollups on it), so the interval hourly and the corrected daily hold every day raw holds. The legacy hourly and daily
     /// stay empty, as a frozen store's do after the legacy hourly's CASCADE. Returns the hour-aligned anchor of the rows.</summary>
-    private static async Task<DateTime> FillEveryRollupAsync(NpgsqlConnection connection)
+    private static async Task<DateTime> FillEveryRollupAsync(NpgsqlConnection connection, int rawDays = RawDays)
     {
         var now = LiveClock.AnchoredEndNotAfterNow();
         await using (var seed = new NpgsqlCommand($@"
@@ -407,7 +643,7 @@ SELECT
 FROM generate_series(1, $2) AS n", connection) { CommandTimeout = SetupTimeoutSeconds })
         {
             seed.Parameters.AddWithValue(DateTime.SpecifyKind(now, DateTimeKind.Unspecified));
-            seed.Parameters.AddWithValue(RawDays * 2);
+            seed.Parameters.AddWithValue(rawDays * 2);
             await seed.ExecuteNonQueryAsync();
         }
 
