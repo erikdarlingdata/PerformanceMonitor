@@ -630,13 +630,15 @@ function Write-Parts([string] $title, $split) {
 # runs (the packer's cut) and the simple names of the classes that run in the P and M processes (Split-Slice's answer for every
 # class a collection scan or $classSort names). A leg still lists the built assemblies, so a class the file does not know
 # (new since the tables were made, or a Stage=Guard class a dry run cannot list) is placed by the packer's own hash cut
-# (SHA-256, first byte, modulo the leg count) and takes its part from the same two key sets. Every leg derives the same owner for
-# every class from the same file, so each class runs on exactly one leg.
+# (the first four SHA-256 bytes read as a little-endian uint32, modulo the leg count, hash_shard in darling-shard-pack.py) and
+# takes its part from the same two key sets. Every leg derives the same owner for every class from the same file, so each class
+# runs on exactly one leg.
 function Get-TextDigest([string] $text) {
     return -join ([System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes($text)) | ForEach-Object { $_.ToString('x2') })
 }
 function Get-NameHashShard([string] $name, [int] $shards) {
-    return [int]([System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes($name))[0] % $shards)
+    $head = [System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes($name))[0..3] -as [byte[]]
+    return [int]([System.Buffers.Binary.BinaryPrimitives]::ReadUInt32LittleEndian($head) % [uint32]$shards)
 }
 function Get-HeadSha {
     $sha = (git -C $scripts rev-parse HEAD 2>&1 | Out-String).Trim()
