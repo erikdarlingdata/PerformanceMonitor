@@ -6482,7 +6482,7 @@ internal sealed class DarlingSelfAlertEvaluator
     /// Edge-applies the fleet-level Store Growth condition (#9000) from one reading. Fires on entry and re-fires while it stands only when the
     /// growth is <see cref="StoreGrowthWorseningFactor"/> times what the last alert reported and the shared cooldown has run out. The first
     /// reading with the store line judged and no line crossed clears the state and, when the alert had fired, writes ONE "Store Growth Resolved" row.
-    /// A null reading is a read that failed, and a reading whose store line cannot be judged (no sample near 24 hours back) is a missing sample: nothing changes. Internal so it pins directly with a recording deliverer and a controllable clock.
+    /// A null reading is a read that failed, and a reading whose store line cannot be judged (the last day or the day before has too few hourly samples) is a missing day: nothing changes. Internal so it pins directly with a recording deliverer and a controllable clock.
     /// </summary>
     internal async Task ApplyStoreGrowthAsync(StoreGrowthReading? reading, long? freeBytes, CancellationToken cancellationToken)
     {
@@ -6496,8 +6496,9 @@ internal sealed class DarlingSelfAlertEvaluator
         var verdict = StoreGrowthJudge.Judge(reading, growthSettings);
         if (verdict.Store is null)
         {
-            /* The store line has no growth value for the last day: no sample sits near 24 hours back (a restart, a skipped sweep).
-               That is a missing reading, not a recovery. No resolution, no alert, and the worsening marker stays. */
+            /* The store line has no growth value for the last day: the last 24 hours or the 24 hours before have fewer than
+               StoreGrowthJudge.MinDaySamples hourly samples (a restart, skipped sweeps). That is a missing reading, not a recovery.
+               No resolution, no alert, and the worsening marker stays. */
             return;
         }
 
@@ -6560,7 +6561,7 @@ internal sealed class DarlingSelfAlertEvaluator
         var parts = new List<string>();
         if (verdict.Store is { Crossed: true } store)
         {
-            parts.Add($"The store grew {StoreGrowthReader.FormatGb(store.GrowthBytes)} in the last 24 hours against a typical {StoreGrowthReader.FormatGb(store.BaselineBytes ?? 0)}");
+            parts.Add($"The store grew {StoreGrowthReader.FormatGb(store.GrowthBytes)} in a day against a typical {StoreGrowthReader.FormatGb(store.BaselineBytes ?? 0)}");
         }
 
         if (verdict.Objects.Count > 0)
@@ -6577,8 +6578,24 @@ internal sealed class DarlingSelfAlertEvaluator
         var text = new StringBuilder();
         if (verdict.Store is { } store)
         {
-            text.Append(CultureInfo.InvariantCulture,
-                $"The store grew {StoreGrowthReader.FormatGb(store.GrowthBytes)} in the last 24 hours. Its typical day over the 14 days before is {StoreGrowthReader.FormatGb(store.BaselineBytes ?? 0)}. ");
+            if (store.GrowthBytes > 0)
+            {
+                text.Append(CultureInfo.InvariantCulture,
+                    $"The store's mean size over the last 24 hours is {StoreGrowthReader.FormatGb(store.GrowthBytes)} above its mean over the 24 hours before. ");
+            }
+            else
+            {
+                text.Append("The store's mean size over the last 24 hours is no higher than over the 24 hours before. ");
+            }
+
+            if (store.BaselineBytes is long baseline)
+            {
+                text.Append(CultureInfo.InvariantCulture, $"Its typical day over the 14 days before is {StoreGrowthReader.FormatGb(baseline)}. ");
+            }
+            else
+            {
+                text.Append(CultureInfo.InvariantCulture, $"It has no typical day yet: fewer than {StoreGrowthJudge.MinBaselineDays} daily changes in its history. ");
+            }
             if (freeBytes is long free && store.GrowthBytes > 0)
             {
                 var days = free / (double)store.GrowthBytes;
@@ -6589,7 +6606,7 @@ internal sealed class DarlingSelfAlertEvaluator
 
         if (verdict.Objects.Count > 0)
         {
-            text.Append("Objects growing at least 3 times faster than their own typical day: ");
+            text.Append("Objects at a new high and growing at least 3 times faster than their own typical day: ");
             text.Append(string.Join(", ", verdict.Objects.Take(5).Select(DescribeStoreGrowthLine)));
             text.Append(". ");
         }

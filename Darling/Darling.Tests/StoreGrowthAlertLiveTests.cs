@@ -39,15 +39,16 @@ public sealed class StoreGrowthAlertLiveTests
     /// restart, a skipped sweep).</summary>
     private sealed record Series(string Name, string Kind, double[] DailyGrowthGb, Func<int, bool>? SkipHoursAgo = null);
 
+    private static DateTime NewestHour()
+    {
+        var now = DateTime.UtcNow;
+        return new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0, DateTimeKind.Unspecified);
+    }
+
     private static async Task<StoreGrowthReading> SeedAndReadAsync(string connectionString, CancellationToken ct, params Series[] series)
     {
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString, ct, emptyStore: true);
-        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
-        await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-        var newest = DateTime.UtcNow;
-        newest = new DateTime(newest.Year, newest.Month, newest.Day, newest.Hour, 0, 0, DateTimeKind.Unspecified);
-
+        var newest = NewestHour();
+        var rows = new List<(string Name, string Kind, DateTime[] Times, long[] Sizes)>();
         foreach (var s in series)
         {
             var times = new List<DateTime>();
@@ -72,13 +73,28 @@ public sealed class StoreGrowthAlertLiveTests
                 sizes.Add((long)((nowSizeGb - back) * Gb));
             }
 
+            rows.Add((s.Name, s.Kind, times.ToArray(), sizes.ToArray()));
+        }
+
+        return await SeedRowsAndReadAsync(connectionString, ct, rows);
+    }
+
+    private static async Task<StoreGrowthReading> SeedRowsAndReadAsync(
+        string connectionString, CancellationToken ct, IEnumerable<(string Name, string Kind, DateTime[] Times, long[] Sizes)> rows)
+    {
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        foreach (var (name, kind, times, sizes) in rows)
+        {
             await using var insert = new NpgsqlCommand(
                 "INSERT INTO collect.store_metrics (metric_time, object_name, object_kind, total_bytes) " +
                 "SELECT t, $1, $2, b FROM unnest($3::timestamp[], $4::bigint[]) AS u(t, b)", connection);
-            insert.Parameters.AddWithValue(s.Name);
-            insert.Parameters.AddWithValue(s.Kind);
-            insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Timestamp, Value = times.ToArray() });
-            insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = sizes.ToArray() });
+            insert.Parameters.AddWithValue(name);
+            insert.Parameters.AddWithValue(kind);
+            insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Timestamp, Value = times });
+            insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = sizes });
             await insert.ExecuteNonQueryAsync(ct);
         }
 
@@ -117,11 +133,12 @@ public sealed class StoreGrowthAlertLiveTests
         Assert.Equal(AlertSeverityLevel.Warning, fired.Severity);
         Assert.Contains("query_plan_dim", fired.DetailText);
         Assert.DoesNotContain("query_text_dim", fired.DetailText);
-        Assert.Contains("19 GB", fired.DetailText);
-        Assert.Contains("1.2 GB", fired.DetailText);
-        Assert.Contains("20 GB", fired.DetailText);
-        Assert.Contains("2 GB", fired.DetailText);
-        Assert.Contains("about 25 days", fired.DetailText);
+        /* #10789: a day is the mean of its hourly sizes, so a day that ramps by 19 GB after a day of 1.2 GB has a mean 10.5 GB above the day
+           before (19 - 19 x 11.5 / 24 + 1.2 x 11.5 / 24), and the store's 20 GB day after 2 GB days is 11.4 GB. */
+        Assert.Contains("query_plan_dim grew 10.5 GB against a typical 1.2 GB", fired.DetailText);
+        Assert.Contains("The store's mean size over the last 24 hours is 11.4 GB above", fired.DetailText);
+        Assert.Contains("Its typical day over the 14 days before is 2 GB", fired.DetailText);
+        Assert.Contains("about 44 days", fired.DetailText);
     }
 
     [Fact]
@@ -224,13 +241,13 @@ public sealed class StoreGrowthAlertLiveTests
     }
 
     [Fact]
-    public async Task AMissingSampleAtTheDayAnchor_IsNotARecovery_NoResolutionAndNoSecondAlert()
+    public async Task ADayWithFewerThanTwelveSamples_IsNotARecovery_NoResolutionAndNoSecondAlert()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), Skip);
         var ct = TestContext.Current.CancellationToken;
         var spike = await SeedAndReadAsync(ConnectionString!, ct, Store(Days(16, 2.0, 20.0)), Dimension("query_plan_dim", Days(16, 1.2, 19.0)));
-        /* The same spike, but nothing was written from 21 to 27 hours back, so no sample sits within 3 hours of the 24-hour anchor. */
-        static bool Gap(int hoursAgo) => hoursAgo is >= 21 and <= 27;
+        /* The same spike, but nothing was written from 24 to 36 hours back, so the day before the last has 11 of its 24 samples. */
+        static bool Gap(int hoursAgo) => hoursAgo is >= 24 and <= 36;
         var missing = await SeedAndReadAsync(ConnectionString!, ct,
             Store(Days(16, 2.0, 20.0), Gap), Dimension("query_plan_dim", Days(16, 1.2, 19.0), Gap));
 
@@ -238,6 +255,7 @@ public sealed class StoreGrowthAlertLiveTests
         var e = h.Build();
         await e.ApplyStoreGrowthAsync(spike, null, ct);
         Assert.Single(h.Deliverer.Outcomes);
+        Assert.Null(missing.Series.Single(s => s.IsStore).Sizes[1]);
 
         h.Now = h.Now.AddHours(1);
         await e.ApplyStoreGrowthAsync(missing, null, ct);
@@ -252,12 +270,12 @@ public sealed class StoreGrowthAlertLiveTests
     }
 
     [Fact]
-    public async Task ASampleTwoHoursOffTheDayAnchor_IsUsed()
+    public async Task ADayWithTwelveOfItsSamples_IsJudged()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), Skip);
         var ct = TestContext.Current.CancellationToken;
-        /* Nothing from 23 to 25 hours back, so the nearest rows to the 24-hour anchor sit 2 hours off it. */
-        static bool Gap(int hoursAgo) => hoursAgo is >= 23 and <= 25;
+        /* Nothing from 24 to 35 hours back, so the day before the last has 12 of its 24 samples, enough for a day. */
+        static bool Gap(int hoursAgo) => hoursAgo is >= 24 and <= 35;
         var reading = await SeedAndReadAsync(ConnectionString!, ct,
             Store(Days(16, 2.0, 20.0), Gap), Dimension("query_plan_dim", Days(16, 1.2, 19.0), Gap));
 
@@ -267,6 +285,30 @@ public sealed class StoreGrowthAlertLiveTests
         var fired = Assert.Single(h.Deliverer.Outcomes);
         Assert.Equal("Store Growth", fired.MetricName);
         Assert.Contains("query_plan_dim", fired.DetailText);
+    }
+
+    [Fact]
+    public async Task ASawtoothObject_ReadsAsTheMeanOfEachDaysHourlySamples_NotTheSampleAtTheAnchor()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+        /* #10789: a compressed table climbs 600 MB an hour and drops 3,000 MB every 6 hours. Every anchor lands on the top of a tooth, so the
+           sample at the anchor is 3,000 MB over the floor of the tooth, and every day's mean is 1,500 MB over it. */
+        const long Mb = 1024L * 1024;
+        const long Floor = 20 * 1024 * Mb;
+        var newest = NewestHour();
+        var hours = Enumerable.Range(0, 16 * 24).ToArray();
+        var times = hours.Select(h => newest.AddHours(-h)).ToArray();
+        var reading = await SeedRowsAndReadAsync(ConnectionString!, ct, new[]
+        {
+            ("store", StoreSelfMetrics.StoreObjectKind, times, hours.Select(_ => 500L * 1024 * Mb).ToArray()),
+            ("query_store_stats", StoreSelfMetrics.HypertableObjectKind, times, hours.Select(h => Floor + (5 - h % 6) * 600 * Mb).ToArray()),
+        });
+
+        var sizes = reading.Series.Single(s => s.Name == "query_store_stats").Sizes;
+        Assert.Equal(16, sizes.Length);
+        Assert.All(sizes, size => Assert.Equal((long?)(Floor + 1500 * Mb), size));
+        Assert.False(StoreGrowthJudge.Judge(reading.Series.Single(s => s.Name == "query_store_stats"), 2)?.Crossed ?? true);
     }
 
     [Fact]
