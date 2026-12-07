@@ -421,6 +421,64 @@ AND c.range_start <= $1 AND c.range_end > $1 ORDER BY c.range_start LIMIT 1", co
         });
     }
 
+    /// <summary>#10813: the newer part waits on a concurrent refresh (55P03) and the interval hourly's retention moves its oldest bucket
+    /// to the midnight after the partial day D during the wait. D is then no longer the partial day, so the older part is planned again.
+    /// The interval daily holds no row for D, so a plan that reaches D rebuilds it from nothing and deletes the totals the day-grain daily
+    /// holds. The older part is planned again up to D, so D keeps its row and the days below it are still refreshed.</summary>
+    [Fact]
+    public async Task ForcedRepair_OfTheDayGrainDaily_WhenThePartialDayMovesBeforeTheOlderPart_KeepsTheDayItWasLeftAlone()
+    {
+        var day = D0.AddDays(5);
+        await RunAsync(PartialEdge, async (connection, ct) =>
+        {
+            var snapshotBefore = await SnapshotAsync(connection, Child, ct);
+            var before = await XminByDayAsync(connection, Child, ct);
+            Assert.True(snapshotBefore.ContainsKey(day));
+            var relation = await ResolveAsync(connection, Child, ct);
+
+            await using var other = new NpgsqlConnection(ScratchConnectionString.Value);
+            await other.OpenAsync(ct);
+            /* SHARE mode blocks the refresh's writes to the day-grain daily and lets the partial-day and floor reads through. */
+            var hold = await other.BeginTransactionAsync(ct);
+            await using (var lockChild = new NpgsqlCommand($"LOCK TABLE {relation} IN SHARE MODE", other, hold))
+            {
+                await lockChild.ExecuteNonQueryAsync(ct);
+            }
+
+            await using (var timeout = new NpgsqlCommand("SET lock_timeout = '100ms'", connection))
+            {
+                await timeout.ExecuteNonQueryAsync(ct);
+            }
+
+            var waits = 0;
+            await RollupBackfill.RunSliceResultAtAsync(
+                connection, Child, D0, D0.AddDays(Days), PartialDayNotice(day), RetentionClock, ct, concurrentRefreshAttempts: 3, force: true,
+                concurrentWait: _ =>
+                {
+                    waits++;
+                    if (waits > 1)
+                    {
+                        return;
+                    }
+
+                    hold.Rollback();
+                    RetainFromAsync(other, day.AddDays(1), ct).GetAwaiter().GetResult();
+                });
+
+            Assert.Equal(1, waits);
+            Assert.Equal(day.AddDays(1), await OldestAsync(connection, Hourly, ct));
+
+            var snapshotAfter = await SnapshotAsync(connection, Child, ct);
+            Assert.True(snapshotAfter.ContainsKey(day), "the day the refresh left alone lost its row");
+            Assert.Equal(snapshotBefore[day], snapshotAfter[day]);
+
+            var after = await XminByDayAsync(connection, Child, ct);
+            Assert.Equal(before[day], after[day]);
+            Assert.NotEqual(before[D0], after[D0]);
+            Assert.NotEqual(before[day.AddDays(1)], after[day.AddDays(1)]);
+        }, dropParentDayAfterChild: day);
+    }
+
     /// <summary>#10720 item 3: the corrected hourly keeps 90 days and reads the 7-day interval hourly, so a forced repair over the days the
     /// interval hourly no longer holds must not empty them.</summary>
     [Fact]

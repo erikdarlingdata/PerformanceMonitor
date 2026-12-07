@@ -192,7 +192,8 @@ with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as map
     def ready(files, with_files=True):
         selection = cp.build_selection(map_path, "", root, "push", files=files if with_files else None)
         selection["now"] = now
-        return cp.plan("push", "dev", "", [], files, rules, catalog, selection=selection)
+        # #10785: a dev push plans no class list, so the picks are read from the pull request plan, which takes the same map selection.
+        return cp.plan("pull_request", "dev", "feature/x", [], files, rules, catalog, selection=selection)
 
     def picked(plan, suite):
         return set(filter(None, plan[f"{suite}_classes"].split(",")))

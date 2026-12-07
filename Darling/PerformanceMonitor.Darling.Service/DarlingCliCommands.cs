@@ -10573,6 +10573,7 @@ AND   cst.collector_name = ANY($2)", connection) { CommandTimeout = ServiceComma
 
             var completed = 0L;
             var sliceFailed = false;
+            string? sliceFailure = null;
             var forceUnavailable = false;
             var floorSkippedSlices = 0;
             var sliceSkipReasons = new List<string>();
@@ -10615,8 +10616,17 @@ AND   cst.collector_name = ANY($2)", connection) { CommandTimeout = ServiceComma
                 {
                     error.WriteLine($"    FAILED at {from:yyyy-MM-dd}: {ex.Message}");
                     sliceFailed = true;
+                    sliceFailure = ex.Message;
                     break;
                 }
+            }
+
+            /* #10645: a slice that completed and then could not release the corrected daily copy's lock closed the session, so the floor
+               read and the probe below would end the verb in "Connection is not open" instead of this report. Nothing more runs on it. */
+            if (connection.State != System.Data.ConnectionState.Open)
+            {
+                shortfalls.Add($"{plan.View} and the rollups after it were not finished: the session closed after a failed slice ({FirstLineOf(sliceFailure ?? "the connection is no longer open")})");
+                break;
             }
 
             /* CONVERGENCE IS MEASURED, NEVER INFERRED. A refresh that stops on its internal batch cap logs

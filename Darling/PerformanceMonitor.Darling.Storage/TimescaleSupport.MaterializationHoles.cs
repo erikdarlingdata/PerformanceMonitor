@@ -954,14 +954,14 @@ ORDER BY c.bucket";
                        refreshed. The range is not repaired and not remaining: it is deferred, the way a range the cap leaves is, and the
                        next pass judges it again. It is not escalated to a forced refresh, which the same floor would skip, so a pass
                        makes one attempt and stops. The hole stands, so a seam walk reads it as remaining and goes no further down. */
-                    (int Remaining, IReadOnlyList<(string Daily, DateTime Day)> Refreshed) DeferFloorSkippedRange(DateTime floor)
+                    (int Remaining, IReadOnlyList<(string Daily, DateTime Day)> Refreshed) DeferFloorSkippedRange(string skipReason)
                     {
                         var skippedBuckets = (int)((end - start).Ticks / target.BucketWidth.Ticks);
                         holesDeferred++;
                         bucketsDeferred += skippedBuckets;
                         logger?.LogInformation(
                             "Materialization-hole repair (#10692): {View} has {Buckets} bucket(s) of hole in [{Start}, {End}) that cannot be refreshed because {Reason}, so nothing was refreshed and the range is not counted as repaired.",
-                            target.View, skippedBuckets, start.ToString("O", CultureInfo.InvariantCulture), end.ToString("O", CultureInfo.InvariantCulture), RollupBackfill.FloorSkipReason(floor));
+                            target.View, skippedBuckets, start.ToString("O", CultureInfo.InvariantCulture), end.ToString("O", CultureInfo.InvariantCulture), skipReason);
                         return (skippedBuckets, Array.Empty<(string Daily, DateTime Day)>());
                     }
 
@@ -973,9 +973,9 @@ ORDER BY c.bucket";
                     /* Plain first: on the outage shape this IS the repair (measured on 2.28.1 — see the type
                        summary), and it runs on every TimescaleDB version. */
                     var plain = await RollupBackfill.RunSliceResultAsync(connection, target.View, start, end, disclosure, cancellationToken, dataSource: dataSource);
-                    if (plain.SkippedBelowFloor is DateTime plainFloor)
+                    if (plain.Skipped)
                     {
-                        return DeferFloorSkippedRange(plainFloor);
+                        return DeferFloorSkippedRange(plain.SkipReason);
                     }
 
                     var remaining = (await ScanHolesAsync(connection, target, materialization.Value, start, lastBucket, cancellationToken)).Count;
@@ -988,9 +988,9 @@ ORDER BY c.bucket";
                            the backfill's rule, never speculative. */
                         forced = true;
                         var repair = await RollupBackfill.RepairResultAsync(connection, target.View, start, end, disclosure, cancellationToken, dataSource);
-                        if (repair.SkippedBelowFloor is DateTime repairFloor)
+                        if (repair.Skipped)
                         {
-                            return DeferFloorSkippedRange(repairFloor);
+                            return DeferFloorSkippedRange(repair.SkipReason);
                         }
 
                         /* #10692: counted once the forced refresh ran, so a forced repair the floor skipped is not counted as forced. */
@@ -1079,7 +1079,7 @@ ORDER BY c.bucket";
                         }
                     }
 
-                    if (chase.SkippedBelowFloor is DateTime chaseSkippedAt)
+                    if (chase.Skipped)
                     {
                         /* #10720: the daily's refresh floor left the range out, so the chase ran nothing: it is not logged as chained, it adds
                            no day to the pass's count, and the hourly's retention stays held until a refresh that can run reaches those days. */

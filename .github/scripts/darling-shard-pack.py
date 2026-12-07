@@ -349,18 +349,25 @@ _CONST = re.compile(r'\bconst\s+string\s+([A-Za-z_]\w*)\s*=\s*"([^"]*)"')
 
 def _source_texts(dirs):
     """The .cs sources under dirs, with every line that starts as a comment blanked: a doc comment quotes attributes.
-    A file under a bin or obj folder is build output, not a test class, and a build writes there while the scan runs, so it is
-    left out. A source that cannot be read raises the OSError, which names the file (#10655): a scan that skipped it would report
-    success without the collections it declares."""
+    The walk is lite-shard-pack.py's source_files, which leaves out a bin or obj folder (build output, which a build writes while
+    the scan runs). A source or a folder that cannot be read, or a source that is not valid UTF-8, raises an OSError that names
+    it (#10655, #10667): a scan that skipped it would report success without the collections it declares."""
+    lite = _lite_pack()
     out = []
     for d in dirs:
-        for p in sorted(glob.glob(os.path.join(d, "**", "*.cs"), recursive=True)) if os.path.isdir(d) else []:
-            if {"bin", "obj"} & set(os.path.relpath(os.path.dirname(p), d).replace("\\", "/").split("/")):
-                continue
-            with open(p, encoding="utf-8-sig") as f:
-                text = f.read()
-            out.append("\n".join("" if ln.lstrip().startswith("//") else ln for ln in text.split("\n")))
+        for p in lite.source_files(d):
+            out.append(_blank_comments(lite.read_source(p)))
     return out
+
+
+_LINE_OR_STRING = re.compile(r'@?"(?:[^"\\\n]|\\.)*"|//[^\n]*')
+
+
+def _blank_comments(text):
+    """The text with every comment line blanked, and the trailing `// ...` of a code line cut (#10820): `[Collection("timing")] // a clock; ...`
+    put the comment's `;` between the attribute and its class, and the scan took the attribute for one that belongs to no class."""
+    return "\n".join("" if ln.lstrip().startswith("//") else _LINE_OR_STRING.sub(lambda m: "" if m.group(0).startswith("//") else m.group(0), ln)
+                     for ln in text.split("\n"))
 
 
 def class_collections(tests_dir):
@@ -368,7 +375,9 @@ def class_collections(tests_dir):
     the set of collection expressions it could not resolve (each kept in the map as '?' + the expression). The name is a
     string literal, a `Holder.Member` constant (`const string Member = "..."` in a class Holder, in either test tree, as
     lite-shard-pack.py's serial_collection_names reads it) or a bare `Member` constant of the class the attribute sits on."""
-    texts = _source_texts([tests_dir])
+    lite = _lite_pack()
+    # #10820: the files the tests project compiles in from outside its folder are its classes too, so a linked [Collection] class gets its row.
+    texts = _source_texts([tests_dir]) + [_blank_comments(lite.read_source(p)) for p in lite.project_linked_sources(tests_dir)]
     every = texts + _source_texts([os.path.join(REPO_ROOT, "Darling", "Darling.Tests"), os.path.join(REPO_ROOT, "Lite.Tests")])
     consts = {}
     for text in every:
@@ -649,4 +658,9 @@ def self_test():
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except OSError as e:
+        # #10667: a source the scan cannot read is named on one line, not left to a traceback.
+        print(f"darling-shard-pack: cannot read {e.filename}: {e.strerror or e}", file=sys.stderr)
+        sys.exit(1)

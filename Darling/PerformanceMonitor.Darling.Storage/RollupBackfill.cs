@@ -758,11 +758,25 @@ AND   ca.user_view_name = '{view}'";
     /// returned, not thrown, so it cannot replace the cut's own exception on its way out of the <c>finally</c>, and the session is
     /// closed (<see cref="CloseSessionAsync"/>) because a session lock that was not released stays held until the session ends, and
     /// every copy pass would answer Busy until then. The caller decides whether the returned failure is thrown: the retention pass's
-    /// reopen right after opens a new session on the Closed connection. Null when the lock was released.
+    /// reopen right after opens a new session on the Closed connection. A connection that is not Open on entry (#10824) is returned as a failure too, but is only a <see cref="RefreshDisclosure.Notice"/>, never <see cref="RefreshDisclosure.CopyLockReleaseFailed"/>, because the release did not close it. Null when the lock was released. On the service path,
+    /// <c>dataSource.Clear()</c> turns over the service's whole shared pool (idle sessions close now, leased ones close when
+    /// returned), which is acceptable because a failed unlock is rare and the pool refills on demand (#10645).
     /// </summary>
     internal static async Task<Exception?> ReleaseCopyLockAsync(
         NpgsqlConnection connection, RefreshDisclosure disclosure, NpgsqlDataSource? dataSource = null)
     {
+        /* #10824: a session that is no longer open (a failover, a 57P01, a network cut) released its advisory locks when it went, so there
+           is no unlock to fail and no lock to free. Running the unlock anyway raised "Connection is not open", which set
+           CopyLockReleaseFailed and made the worker name #10645 for a closure the release did not cause. A notice says what happened,
+           and the returned exception keeps a completed refresh from carrying on with a closed session as before. */
+        if (connection.State != System.Data.ConnectionState.Open)
+        {
+            var closed = new InvalidOperationException(
+                "the store session was no longer open when the Query Store corrected daily copy's lock was due for release");
+            disclosure.Notice($"{closed.Message}, and a closed session holds no advisory lock (#10824)");
+            return closed;
+        }
+
         try
         {
             using var release = new NpgsqlCommand("SELECT pg_advisory_unlock($1)", connection)
@@ -775,9 +789,10 @@ AND   ca.user_view_name = '{view}'";
         }
         catch (Exception ex)
         {
-            disclosure.Notice(
-                $"the Query Store corrected daily copy's lock could not be released ({ex.GetType().Name}: {ex.Message}), so its session is closed to free it (#10645)");
+            /* The session closes before the disclosure is told: a sink that throws must not leave the lock held (#10645). */
             await CloseSessionAsync(connection, dataSource);
+            disclosure.CopyLockReleaseFailure(
+                $"the Query Store corrected daily copy's lock could not be released ({ex.GetType().Name}: {ex.Message}), so its session is closed to free it (#10645)");
             return ex;
         }
     }
@@ -868,13 +883,24 @@ AND   ca.user_view_name = '{view}'";
 
             var again = await RefreshAboveSourceFloorAsync(
                 connection, view, part.From, to, force, disclosure, concurrentRefreshAttempts, budgetLeft, concurrentWait, cancellationToken, utcNow);
-            leftAlone.UnionWith(again.SkippedDays);
+            NoteReplan(again, to);
             return again.SkippedBelowFloor is DateTime floor ? (false, floor) : (true, again.RefreshedFrom);
+        }
+
+        /* #10775 review: a replan reads the days again. A day it refreshed is no longer left alone, so it comes out of the set, and a
+           day it left alone goes in. A replan that ran nothing refreshed no day. */
+        void NoteReplan((DateTime? SkippedBelowFloor, DateTime RefreshedFrom, IReadOnlyList<DateTime> SkippedDays) replanned, DateTime rangeEnd)
+        {
+            leftAlone.UnionWith(replanned.SkippedDays);
+            if (replanned.SkippedBelowFloor is null)
+            {
+                leftAlone.RemoveWhere(day => day >= replanned.RefreshedFrom && day < rangeEnd && !replanned.SkippedDays.Contains(day));
+            }
         }
 
         bool Reaches(DateTime day) => fromUtc < day.AddDays(1) && toUtc > day;
 
-        var firstPartialDays = await readPartialDays(cancellationToken);
+        var (firstPartialDays, recordedDays) = await TimescaleSupport.ReadDayGrainDailyPartialDaySourcesAsync(connection, view, cancellationToken, utcNow);
         var skipDays = firstPartialDays.Where(Reaches).OrderBy(day => day).ToList();
         if (skipDays.Count > 0)
         {
@@ -883,8 +909,12 @@ AND   ca.user_view_name = '{view}'";
                never ran. */
             foreach (var skipDay in skipDays)
             {
-                disclosure.Notice(
-                    $"{view} was not refreshed for {skipDay.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)}: the interval daily holds only part of that day (built from the part the interval hourly held) and {view} already holds it, so a refresh would replace its totals with the partial day's (#10720, #10775)");
+                /* #10775 review: worded by where the day came from. A recorded day is one the interval daily built from part of the
+                   day. The interval hourly's own oldest day is partial in the hourly, and the interval daily may hold it whole. */
+                var dayText = skipDay.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+                disclosure.Notice(recordedDays.Contains(skipDay)
+                    ? $"{view} was not refreshed for {dayText}: the interval daily holds only part of that day (built from the part the interval hourly held) and {view} already holds it, so a refresh would replace its totals with the partial day's (#10720, #10775)"
+                    : $"{view} was not refreshed for {dayText}: the interval hourly holds only part of that day and {view} already holds it, so a refresh would replace its totals with the partial day's (#10720, #10775)");
             }
 
             leftAlone.UnionWith(skipDays);
@@ -899,11 +929,14 @@ AND   ca.user_view_name = '{view}'";
             {
                 var partialDay = skipDays[i];
                 var after = partialDay.AddDays(1);
-                var upperBefore = upper;
                 (bool Ran, DateTime From) part;
                 if (after < upper)
                 {
-                    part = await RunPartAsync(after, upper, firstPartialDays);
+                    /* #10775 review: the floor is read before every part but the first, which the plan's own read covers. A part before
+                       this one can run for minutes and the interval daily's retention can move its oldest day past this part's start, and a
+                       forced refresh from the old start would empty the day-grain rows of the days it no longer holds. */
+                    var partFrom = i == skipDays.Count - 1 ? after : await floorFrom(after, cancellationToken);
+                    part = partFrom >= upper ? (false, partFrom) : await RunPartAsync(partFrom, upper, firstPartialDays);
                     if (part.Ran)
                     {
                         ranFrom = part.From;
@@ -922,7 +955,9 @@ AND   ca.user_view_name = '{view}'";
 
                 /* A part can run for minutes, and the retention can move the interval hourly's oldest bucket under it, so the partial days
                    and the floor are read again before the older part. A set of days that changed is no longer the one the plan was made
-                   for: the older part is planned again, through this day, and the floor and the days it finds are the ones it uses. */
+                   for: the older part is planned again up to this day (#10813), and the floor and the days it finds are the ones it uses. Up
+                   to the day and not through it: the day is left as it is, and a plan that reached it would rebuild it from a source that
+                   holds part of it or none. */
                 var current = await readPartialDays(cancellationToken);
                 var currentBelow = current.Where(day => day <= partialDay && Reaches(day)).ToList();
                 if (currentBelow.SequenceEqual(skipDays.Take(i + 1)))
@@ -938,9 +973,9 @@ AND   ca.user_view_name = '{view}'";
                 else
                 {
                     var replanned = await RefreshAboveSourceFloorAsync(
-                        connection, view, fromUtc, after < upperBefore ? after : upperBefore, force, disclosure, concurrentRefreshAttempts, budgetLeft,
+                        connection, view, fromUtc, partialDay, force, disclosure, concurrentRefreshAttempts, budgetLeft,
                         concurrentWait, cancellationToken, utcNow);
-                    leftAlone.UnionWith(replanned.SkippedDays);
+                    NoteReplan(replanned, partialDay);
                     part = replanned.SkippedBelowFloor is DateTime replannedFloor ? (false, replannedFloor) : (true, replanned.RefreshedFrom);
                 }
 
@@ -1001,7 +1036,7 @@ AND   ca.user_view_name = '{view}'";
             /* #10775: the interval daily's refresh builds the interval hourly's partial first day from the hours the hourly holds. The
                day is recorded before the CALL (it cannot run in a transaction block, so the record cannot share one with the build): a
                build cut short then leaves a day that is at worst skipped later, never a partial day nobody recorded. */
-            var hourlyOldest = await TimescaleSupport.RecordIntervalDailyPartialDayAsync(connection, view, fromUtc, toUtc, cancellationToken, utcNow);
+            var isIntervalDaily = await TimescaleSupport.RecordIntervalDailyPartialDayAsync(connection, view, fromUtc, toUtc, cancellationToken, utcNow);
 
             var attemptClock = Stopwatch.StartNew();
             try
@@ -1017,10 +1052,11 @@ AND   ca.user_view_name = '{view}'";
 
                 await refresh.ExecuteNonQueryAsync(cancellationToken);
 
-                /* #10775: a recorded day this refresh rebuilt from an interval hourly that held the whole day is whole now. */
-                if (hourlyOldest is DateTime oldestRead)
+                /* #10775: a recorded day a FORCED refresh rebuilt from an interval hourly that holds the whole day is whole now. A plain
+                   refresh with no invalidation over the range rebuilt nothing, and the hourly's oldest bucket is read after the refresh. */
+                if (isIntervalDaily && force)
                 {
-                    await TimescaleSupport.ClearIntervalDailyWholeDaysAsync(connection, fromUtc, toUtc, oldestRead, cancellationToken, utcNow);
+                    await TimescaleSupport.ClearIntervalDailyWholeDaysAsync(connection, fromUtc, toUtc, cancellationToken, utcNow);
                 }
 
                 return (true, fromUtc, false);
@@ -1265,6 +1301,19 @@ public sealed class RefreshDisclosure
     /// <summary>#10645: a degradation told every time it happens, not once per run like <see cref="OptionsUnavailable"/>.</summary>
     public void Notice(string message) => _sink(message);
 
+    /// <summary>#10807: true once a corrected daily copy lock release failed on this run, which closes the session
+    /// (<see cref="RollupBackfill.ReleaseCopyLockAsync"/>). A caller that finds its session closed afterwards reads this to tell that
+    /// cause (#10645) from a session another failure broke. No other exception's type or code says it.</summary>
+    public bool CopyLockReleaseFailed { get; private set; }
+
+    /// <summary>#10807: <see cref="Notice"/> for a failed copy lock release, which also sets <see cref="CopyLockReleaseFailed"/>
+    /// first, so a sink that throws cannot hide the cause.</summary>
+    internal void CopyLockReleaseFailure(string message)
+    {
+        CopyLockReleaseFailed = true;
+        _sink(message);
+    }
+
     /// <summary>Records that this store cannot take the option, and tells the operator — once, however many
     /// slices and rollups follow.</summary>
     public void OptionsUnavailable(string message)
@@ -1309,7 +1358,7 @@ public sealed record RefreshResult(
     /// after it), otherwise the refresh floor (<see cref="RollupBackfill.FloorSkipReason"/>). Call it for a skipped result.</summary>
     public string SkipReason
         => SkippedBelowFloor is DateTime floor && LeftAloneDays.Count > 0 && floor == LeftAloneDays[^1].AddDays(1)
-            ? $"the interval daily holds only part of {LeftAloneDays[^1].ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)}, which the day-grain daily keeps as it is"
+            ? $"the interval daily or the interval hourly holds only part of {string.Join(", ", LeftAloneDays.Select(day => day.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)))}, which the day-grain daily keeps as {(LeftAloneDays.Count == 1 ? "it is" : "they are")}"
             : RollupBackfill.FloorSkipReason(SkippedBelowFloor!.Value);
 }
 

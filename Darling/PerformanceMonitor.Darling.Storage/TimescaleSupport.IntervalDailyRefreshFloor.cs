@@ -46,7 +46,7 @@ public static partial class TimescaleSupport
     /// </summary>
     public static async Task<DateTime?> ReadIntervalDailyRefreshFloorAsync(
         NpgsqlConnection connection, string view, DateTime fromUtc, CancellationToken cancellationToken,
-        DateTime? utcNow = null, DateTime? toUtc = null)
+        DateTime? utcNow = null, DateTime? toUtc = null, Func<Task>? betweenChunkAndBucketReads = null)
     {
         string source;
         TimeSpan sourceRetention;
@@ -73,6 +73,14 @@ public static partial class TimescaleSupport
             return null;
         }
 
+        /* #10830: the droppable-chunk bound is read before the oldest bucket, so a chunk the retention job drops between the two reads
+           shows in the oldest-bucket read (see ReadQueryStoreDailyRefreshFloorAsync). */
+        var droppable = await ReadDroppableSourceChunkEndAsync(connection, source, sourceRetention, utcNow, cancellationToken);
+        if (betweenChunkAndBucketReads is not null)
+        {
+            await betweenChunkAndBucketReads();
+        }
+
         /* The oldest bucket is read from the materialization's oldest chunk, not a min(bucket) over the view planned over every chunk;
            a view that is not a continuous aggregate, or whose materialization holds no row, reads the view itself. */
         var oldestSource = await ReadOldestBucketOfAsync(connection, source, cancellationToken);
@@ -89,7 +97,7 @@ public static partial class TimescaleSupport
         {
             /* The corrected hourly's source is the interval hourly, so its retention job can drop a chunk under a long repair here as it
                does under the dailies' (#10720 item 6): the floor is the higher of the oldest bucket and the droppable chunk's end. */
-            var hourlyFloor = await RaiseFloorPastDroppableSourceChunksAsync(connection, source, sourceRetention, view, oldest, fromUtc, toUtc, utcNow, cancellationToken);
+            var hourlyFloor = await RaiseFloorPastDroppableSourceChunksAsync(connection, droppable, view, oldest, fromUtc, toUtc, cancellationToken);
             return fromUtc < hourlyFloor ? hourlyFloor : null;
         }
 
@@ -104,7 +112,7 @@ public static partial class TimescaleSupport
             }
         }
 
-        floor = await RaiseFloorPastDroppableSourceChunksAsync(connection, source, sourceRetention, view, floor, fromUtc, toUtc, utcNow, cancellationToken);
+        floor = await RaiseFloorPastDroppableSourceChunksAsync(connection, droppable, view, floor, fromUtc, toUtc, cancellationToken);
         return fromUtc < floor ? floor : null;
     }
 
@@ -122,13 +130,25 @@ public static partial class TimescaleSupport
     /// </summary>
     public static async Task<IReadOnlyList<DateTime>> ReadDayGrainDailyPartialDaysAsync(
         NpgsqlConnection connection, string view, CancellationToken cancellationToken, DateTime? utcNow = null)
+        => (await ReadDayGrainDailyPartialDaySourcesAsync(connection, view, cancellationToken, utcNow)).Days;
+
+    /// <summary>
+    /// <see cref="ReadDayGrainDailyPartialDaysAsync"/> with each day's source (#10775 review): <c>Recorded</c> holds the days the record
+    /// names, which the interval daily built from part of the day, and a day not in it is the interval hourly's own non-midnight oldest
+    /// day, which the interval hourly holds in part whether or not the interval daily built it partial. A caller's notice words the two
+    /// apart.
+    /// </summary>
+    internal static async Task<(IReadOnlyList<DateTime> Days, IReadOnlySet<DateTime> Recorded)> ReadDayGrainDailyPartialDaySourcesAsync(
+        NpgsqlConnection connection, string view, CancellationToken cancellationToken, DateTime? utcNow = null)
     {
+        var none = (Array.Empty<DateTime>() as IReadOnlyList<DateTime>, new HashSet<DateTime>() as IReadOnlySet<DateTime>);
         if (!string.Equals(view, QueryStoreStatsDayGrainDailyView, StringComparison.Ordinal))
         {
-            return Array.Empty<DateTime>();
+            return none;
         }
 
-        var candidates = new SortedSet<DateTime>(await ReadIntervalDailyPartialDaysAsync(connection, cancellationToken, utcNow));
+        var recorded = await ReadIntervalDailyPartialDaysAsync(connection, cancellationToken, utcNow);
+        var candidates = new SortedSet<DateTime>(recorded);
         if (await ReadOldestBucketOfAsync(connection, QueryStoreStatsIntervalHourlyView, cancellationToken) is DateTime oldest && oldest > oldest.Date)
         {
             candidates.Add(oldest.Date);
@@ -136,7 +156,7 @@ public static partial class TimescaleSupport
 
         if (candidates.Count == 0)
         {
-            return Array.Empty<DateTime>();
+            return none;
         }
 
         var materialization = await ReadMaterializationFromCatalogAsync(connection, view, cancellationToken);
@@ -152,7 +172,7 @@ public static partial class TimescaleSupport
             }
         }
 
-        return candidates.Where(held.Contains).ToList();
+        return (candidates.Where(held.Contains).ToList(), recorded.Where(held.Contains).ToHashSet());
     }
 
     private static async Task<bool> AggregateHoldsDayAsync(

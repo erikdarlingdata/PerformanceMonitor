@@ -94,7 +94,7 @@ public static class SqlLimitsEngine
         }
 
         WorkerThreads(request, findings, assumptions);
-        FileSizes(request.Files, e.Platform == PerfCastPlatform.SqlServer, request.ListEveryFile ? int.MaxValue : NearestFilesListed, findings, assumptions);
+        FileSizes(request.Files, e, e.Platform == PerfCastPlatform.SqlServer, request.ListEveryFile ? int.MaxValue : NearestFilesListed, findings, assumptions);
         DatabaseSizes(request, row, findings, assumptions);
         EditionCores(request, row, findings, assumptions);
         EditionMemory(request, row, findings, assumptions);
@@ -258,8 +258,15 @@ public static class SqlLimitsEngine
             null));
     }
 
+    /// <summary>#10651: true for the database an Azure SQL Database's service objective describes when it was created after its newest file
+    /// rows were collected, so those files may be a dropped database's of the same name.</summary>
+    private static bool PredatesDatabase(SqlServerEditionInfo edition, string database) =>
+        edition.Platform == PerfCastPlatform.AzureSqlDatabase && edition.FilesPredateDatabase
+        && string.Equals(edition.DatabaseName, database, StringComparison.Ordinal);
+
     private static void FileSizes(
-        IReadOnlyList<DatabaseFileSize> files, bool boxed, int nearestListed, List<SqlLimitFinding> findings, List<SqlLimitAssumption> assumptions)
+        IReadOnlyList<DatabaseFileSize> files, SqlServerEditionInfo edition, bool boxed, int nearestListed, List<SqlLimitFinding> findings,
+        List<SqlLimitAssumption> assumptions)
     {
         var dataCap = PlatformLimitReference.EngineCap("data file size")!;
         var logCap = PlatformLimitReference.EngineCap("log file size")!;
@@ -274,6 +281,19 @@ public static class SqlLimitsEngine
         var usedUnknown = 0;
         var containers = 0;
         var noFileCap = 0;
+
+        // #10651: a file of the database an Azure SQL Database's service objective describes, collected before the database now under
+        // that name was created, may be a dropped database's, so it claims no size and no verdict and ranks with the unmeasured files.
+        (SqlLimitFinding, double, bool) Ranked(SqlLimitFinding finding, double ratio, DatabaseFileSize f, string kind) =>
+            PredatesDatabase(edition, f.DatabaseName)
+                ? (finding with
+                {
+                    Used = 0d,
+                    Crossed = false,
+                    Sentence = $"The {kind} file {f.FileName} in {f.DatabaseName} was collected before the database now under that name was created, so its size is not known.",
+                    UseUnknown = true,
+                }, -1d, true)
+                : (finding, ratio, false);
         foreach (var f in files)
         {
             if (f.IsFilestream)
@@ -310,7 +330,7 @@ public static class SqlLimitsEngine
                 }
 
                 var (usedText, sizeText) = MbShown(used, f.SizeMb);
-                ranked.Add((new(
+                ranked.Add(Ranked(new(
                     SqlLimitKind.FileSize,
                     subject,
                     used,
@@ -320,7 +340,7 @@ public static class SqlLimitsEngine
                     $"The {kind} file {f.FileName} in {f.DatabaseName} has {usedText} used of {sizeText} and cannot grow past {sizeText}, because its growth is disabled.",
                     null,
                     null,
-                    null), f.SizeMb > 0d ? used / f.SizeMb : 1d, false));
+                    null), f.SizeMb > 0d ? used / f.SizeMb : 1d, f, kind));
                 continue;
             }
 
@@ -340,7 +360,7 @@ public static class SqlLimitsEngine
             var basis = useOwn
                 ? $"the file's max size of {capShown}"
                 : $"the engine's {Tb(engine.Value)} {kind} file cap";
-            ranked.Add((new(
+            ranked.Add(Ranked(new(
                 SqlLimitKind.FileSize,
                 subject,
                 f.SizeMb,
@@ -350,7 +370,7 @@ public static class SqlLimitsEngine
                 $"The {kind} file {f.FileName} in {f.DatabaseName} is {sizeShown} of {basis}.",
                 useOwn ? null : engine.SourceUrl,
                 useOwn ? null : engine.CheckedOn,
-                null), f.SizeMb / cap, false));
+                null), f.SizeMb / cap, f, kind));
         }
 
         // Crossed first, then measured files nearest their cap, then the unmeasured files, which every listing keeps.
@@ -442,6 +462,26 @@ public static class SqlLimitsEngine
         foreach (var db in databases)
         {
             var size = Settled(db.Sum(f => f.SizeMb));
+            // Files collected before the database now under this name was created may be a dropped database's (#10651), so they say
+            // nothing about the database's size: at any total the finding claims no size and no verdict (UseUnknown).
+            if (azure && PredatesDatabase(r.Edition, db.Key))
+            {
+                assumptions.Add(new("database_size_objective_unverified",
+                    $"The data files of {db.Key} were collected before the database now under that name was created, so they may be a dropped database's, and no size of the database and no crossing of the size cap of its service objective {objective ?? "unknown"} is claimed."));
+                findings.Add(new(
+                    SqlLimitKind.DatabaseSize,
+                    db.Key,
+                    0d,
+                    new("database size", cap, "MB", basis),
+                    Crossed: false,
+                    Untested: false,
+                    $"The data files of {db.Key} were collected before the database now under that name was created, so its size is not known.",
+                    row.SourceUrl,
+                    row.CheckedOn,
+                    null) { UseUnknown = true });
+                continue;
+            }
+
             // A service objective read before these files may not be the one they were sized under (a scale-up in between raises the
             // cap), so a size over it is an assumption rather than a crossing.
             var unverified = azure && r.Edition.ObjectiveOlderThanFiles && size >= cap;
@@ -482,7 +522,8 @@ public static class SqlLimitsEngine
 
         var product = row.ProductName;
         var who = row.Platform == PerfCastPlatform.SqlServer ? "this edition" : "this tier";
-        var at = r.QueriesMultiplier == 1d ? "At today's queries" : $"At {Multiplier(r.QueriesMultiplier)} queries";
+        // A need that stays at today's below 1x (the CPU slice's drop is not known, #10796) is labeled at today's queries.
+        var at = r.QueriesMultiplier == 1d || r.CoresNeededAtTodaysQueries ? "At today's queries" : $"At {Multiplier(r.QueriesMultiplier)} queries";
         if (row.Platform != PerfCastPlatform.SqlServer)
         {
             // An Azure tier's cap and the need are both in vCores.
@@ -526,15 +567,17 @@ public static class SqlLimitsEngine
                 physicalCap = Math.Min(coreCap, maxSockets * c);
             }
 
-            if (logical is { } l)
+            // Fewer logical CPUs than sockets has no per-socket reading in logical CPUs (it would be 0), so the socket cap is not read and
+            // virtualCap stays the core cap, an upper bound only (virtualAtMost below).
+            if (logical is { } l && l >= s)
             {
                 virtualCap = Math.Min(coreCap, maxSockets * (l / s));
             }
 
             // A virtual machine's socket size is in logical CPUs, the unit its core limit counts, so the two findings agree. A virtual
             // machine with no logical CPU count has no socket size in that unit, and its cores per socket are not one, so only a socket
-            // count over the edition's is stated for it.
-            int? vmSocketSize = isVirtual == true && logical is { } vl ? vl / s : null;
+            // count over the edition's is stated for it, as for one showing fewer logical CPUs than sockets.
+            int? vmSocketSize = isVirtual == true && logical is { } vl && vl >= s ? vl / s : null;
             if (isVirtual == true && vmSocketSize is null)
             {
                 if (s > maxSockets)
@@ -546,7 +589,9 @@ public static class SqlLimitsEngine
                         new("sockets", maxSockets, "sockets", $"the most sockets {product} can use"),
                         Crossed: true,
                         Untested: false,
-                        $"This server presents {Count(s, "socket")}, and {product} can use {Count(maxSockets, "socket")}. The store has no logical CPU count for this virtual machine, so its socket size in logical CPUs is not known.",
+                        logical is { } fewVmCpus
+                            ? $"This server presents {Count(s, "socket")}, and {product} can use {Count(maxSockets, "socket")}. This virtual machine shows {N(fewVmCpus)} logical CPUs for its {Count(s, "socket")}, so its socket size in logical CPUs is not known."
+                            : $"This server presents {Count(s, "socket")}, and {product} can use {Count(maxSockets, "socket")}. The store has no logical CPU count for this virtual machine, so its socket size in logical CPUs is not known.",
                         row.SourceUrl,
                         row.CheckedOn,
                         null));
@@ -588,7 +633,10 @@ public static class SqlLimitsEngine
             ? $"the most logical CPUs {product} can use in a virtual machine on {(bl / bs).ToString(Inv)} logical CPUs per socket"
             : $"the most logical CPUs {product} can use in a virtual machine";
         var virtualLimit = new SqlLimitValue("cores", virtualCap, "logical CPUs", virtualBasis);
-        var both = $"{who} can use {Count(physicalCap, "core")} on a physical host or {N(virtualCap)} logical CPUs in a virtual machine";
+        // With sockets and no logical CPU count, or fewer logical CPUs than sockets, the socket size in logical CPUs is not known, so the
+        // socket cap in a virtual machine is not known and may bind below the core cap, and virtualCap is only an upper bound there.
+        var virtualAtMost = (logical is null || logical < sockets) && sockets is not null && row.MaxSockets is not null;
+        var both = $"{who} can use {Count(physicalCap, "core")} on a physical host or {(virtualAtMost ? "at most " : "")}{N(virtualCap)} logical CPUs in a virtual machine";
         const string NotRecorded = "the store does not record whether this server is a physical host or a virtual machine, so no crossing is claimed";
 
         if (isVirtual == false && cores is { } hostCores)
@@ -662,13 +710,32 @@ public static class SqlLimitsEngine
         var neededLimit = limit;
         if (isVirtual == true)
         {
-            // A virtual machine's limit is in logical CPUs, the unit the need is in.
+            // A virtual machine's limit is in logical CPUs, the unit the need is in. With no logical CPU count, or fewer logical CPUs than
+            // sockets, its socket size in logical CPUs is not known, so virtualCap is only the most the limit can be (virtualAtMost): a
+            // need over it crosses, a need over the logical CPUs the machine shows carries no verdict (UseUnknown), and any other need
+            // names virtualCap as an upper bound, never as a known cap.
             used = neededCpus;
             crossed = neededCpus > virtualCap;
             neededLimit = virtualLimit;
-            text = crossed
-                ? $"{at}, CPU needs {Cpus(neededCpus)}, more than the {N(virtualCap)} {who} can use in a virtual machine."
-                : $"{at}, CPU needs {Cpus(neededCpus)}, within the {N(virtualCap)} {who} can use in a virtual machine.";
+            if (crossed || !virtualAtMost)
+            {
+                text = crossed
+                    ? $"{at}, CPU needs {Cpus(neededCpus)}, more than the {N(virtualCap)} {who} can use in a virtual machine."
+                    : $"{at}, CPU needs {Cpus(neededCpus)}, within the {N(virtualCap)} {who} can use in a virtual machine.";
+            }
+            else if (logical is { } fewVmCpus && neededCpus > fewVmCpus)
+            {
+                text = $"{at}, CPU needs {Cpus(neededCpus)}, more than the {N(fewVmCpus)} logical CPUs this virtual machine shows for its {Count(sockets!.Value, "socket")}. Its socket size in logical CPUs is not known, so {who} can use at most {N(virtualCap)} logical CPUs in it, and no crossing is claimed.";
+                assumptions.Add(new("edition_cores_needed_socket_size_unknown",
+                    "The cores needed are more than the logical CPUs this virtual machine shows, which are fewer than its sockets, so its socket size in logical CPUs and the edition's limit in it are not known, and no crossing is claimed."));
+                useUnknown = true;
+            }
+            else
+            {
+                text = logical is { } shownVmCpus
+                    ? $"{at}, CPU needs {Cpus(neededCpus)}, within the {N(shownVmCpus)} logical CPUs this virtual machine shows. It shows them for its {Count(sockets!.Value, "socket")}, so its socket size in logical CPUs is not known, and {who} can use at most {N(virtualCap)} logical CPUs in it."
+                    : $"{at}, CPU needs {Cpus(neededCpus)}. The store has no logical CPU count for this virtual machine, so its socket size in logical CPUs is not known, and {who} can use at most {N(virtualCap)} logical CPUs in it.";
+            }
         }
         else if (isVirtual == false && cores is { } hc && logical is { } hl && hl >= hc)
         {
@@ -756,6 +823,10 @@ public static class SqlLimitsEngine
                         "The cores needed are in logical CPUs, and the store has no logical CPU count for this server and does not record whether it is a physical host or a virtual machine, so no crossing is claimed."));
                     useUnknown = true;
                 }
+                else if (virtualAtMost)
+                {
+                    text = $"{at}, CPU needs {Cpus(neededCpus)}, within the {Count(physicalCap, "core")} {who} can use on a physical host. In a virtual machine it can use at most {N(virtualCap)} logical CPUs.";
+                }
                 else
                 {
                     text = $"{at}, CPU needs {Cpus(neededCpus)}, within the {Count(physicalCap, "core")} on a physical host and the {N(virtualCap)} logical CPUs in a virtual machine {who} can use.";
@@ -765,9 +836,32 @@ public static class SqlLimitsEngine
             {
                 // No host type, and fewer logical CPUs than cores (an affinity mask or disabled cores, more is read above). The virtual
                 // machine reading's limit is in logical CPUs, the need's unit, and the physical reading's in cores. Fewer logical CPUs than
-                // cores is fewer logical CPUs than cores per socket, so virtualCap is at most physicalCap.
+                // cores is fewer logical CPUs than cores per socket, so virtualCap is at most physicalCap, except with fewer logical CPUs
+                // than sockets, where the socket cap is not read and virtualCap is the core cap, an upper bound only (virtualAtMost): a need
+                // over the logical CPUs the server shows then carries no verdict on that reading, and virtualCap is never named as a known cap.
                 var shows = $"this server shows {N(fewHostCpus)} logical CPUs for its {Count(fewHostCores, "core")}";
-                if (neededCpus <= virtualCap)
+                var vmAtMost = $"In a virtual machine its socket size in logical CPUs is not known, because {shows} and {Count(sockets ?? 0, "socket")}, so {who} can use at most {N(virtualCap)} logical CPUs there.";
+                if (neededCpus > physicalCap && neededCpus <= virtualCap)
+                {
+                    text = virtualAtMost
+                        ? $"{at}, CPU needs {Cpus(neededCpus)}, more than the {Count(physicalCap, "core")} {who} can use on a physical host, and {shows}, so the need does not convert to cores. {vmAtMost} The store does not record whether this server is a physical host or a virtual machine, so no crossing is claimed."
+                        : $"{at}, CPU needs {Cpus(neededCpus)}, within the {N(virtualCap)} logical CPUs {who} can use in a virtual machine and more than the {Count(physicalCap, "core")} it can use on a physical host. {Capital(shows)}, so the need does not convert to cores. The store does not record whether this server is a physical host or a virtual machine, so no crossing is claimed.";
+                    assumptions.Add(new("edition_cores_needed_host_type_unknown",
+                        "The cores needed are in logical CPUs, this server shows fewer logical CPUs than cores, so on a physical host the need does not convert to cores, and the store does not record whether it is a physical host or a virtual machine, so no crossing is claimed."));
+                    useUnknown = true;
+                }
+                else if (neededCpus <= virtualCap && virtualAtMost && neededCpus > fewHostCpus)
+                {
+                    text = $"{at}, CPU needs {Cpus(neededCpus)}, within the {Count(physicalCap, "core")} {who} can use on a physical host and more than the {N(fewHostCpus)} logical CPUs this server shows. {vmAtMost} The store does not record whether this server is a physical host or a virtual machine, so no crossing is claimed.";
+                    assumptions.Add(new("edition_cores_needed_socket_size_unknown",
+                        "The cores needed are more than the logical CPUs this server shows, which are fewer than its sockets, so in a virtual machine its socket size in logical CPUs and the edition's limit there are not known, and no crossing is claimed."));
+                    useUnknown = true;
+                }
+                else if (neededCpus <= virtualCap && virtualAtMost)
+                {
+                    text = $"{at}, CPU needs {Cpus(neededCpus)}, within the {Count(physicalCap, "core")} {who} can use on a physical host. {vmAtMost}";
+                }
+                else if (neededCpus <= virtualCap)
                 {
                     text = $"{at}, CPU needs {Cpus(neededCpus)}, within the {Count(physicalCap, "core")} on a physical host and the {N(virtualCap)} logical CPUs in a virtual machine {who} can use.";
                 }
@@ -801,7 +895,7 @@ public static class SqlLimitsEngine
             }
             else
             {
-                text = $"{at}, CPU needs {N(neededCpus)} cores, within the {N(coreCap)} {who} can use.";
+                text = $"{at}, CPU needs {Cpus(neededCpus)}, within the {N(coreCap)} {who} can use.";
             }
         }
 
