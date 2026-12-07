@@ -1238,8 +1238,10 @@ LIMIT 1";
                and the source's retention logs an invalidation over each range it drops, so the cut recomputes those days from nothing
                and the boundary day from what is left of it. The heal's day list comes from the legacy daily, so a day the corrected daily
                holds and the legacy daily lacks would be left short or empty with nothing to put back. The cut skips those days: it runs
-               once per sub-range between them, so every other day still loses its invalidation. A skipped day keeps its corrected rows
-               and any invalidation over it. The refresh policy starts DailyRefreshStartOffset back, inside the source's retention, so it
+               once per sub-range between them, so every other day still loses its invalidation. #10692: a skipped day is one the legacy
+               daily has no row on, and also a mixed day, one where the legacy daily holds some rows and the corrected daily also holds a
+               key the legacy daily lacks, since the cut would delete that key and the heal copies back only the legacy daily's keys. A
+               skipped day keeps its corrected rows and any invalidation over it. The refresh policy starts DailyRefreshStartOffset back, inside the source's retention, so it
                never reaches a day below the source floor. The hole walk refreshes only buckets the corrected daily lacks, and a skipped
                day holds rows. A slice or repair refresh (RollupBackfill.RefreshAsync) is clamped to ReadQueryStoreDailyRefreshFloorAsync,
                which is F here, so it can still reach a skipped day at or above F and recompute it from its source, as it could before
@@ -2013,10 +2015,13 @@ LIMIT 1";
             cancellationToken) as string;
     }
 
-    /// <summary>The days in [<paramref name="fromUtc"/>, <paramref name="toUtc"/>) that the corrected daily's materialization
-    /// <paramref name="materialization"/> holds and the legacy daily lacks, oldest first (#10560). A skip scan over the materialization's
-    /// bucket index (one probe per day it holds in the range) with one probe of the legacy daily's bucket index per such day, so the read
-    /// is bounded by the days of the range.</summary>
+    /// <summary>The days in [<paramref name="fromUtc"/>, <paramref name="toUtc"/>) on which the corrected daily's materialization
+    /// <paramref name="materialization"/> holds a key the legacy daily lacks, oldest first (#10560, #10692): a day the legacy daily has no
+    /// row on, or a mixed day where some corrected row has no legacy row of the same key. The key is the corrected daily's group-by
+    /// columns, compared NULL-safe, as <see cref="QueryStoreDailyCopyDayHoldsKeyTheLegacyDailyLacksAsync"/> compares it. A skip scan over
+    /// the materialization's bucket index (one probe per day it holds in the range), then per such day an anti join of that day's
+    /// corrected rows against that day's legacy rows that stops at the first corrected row with no legacy key, so the read is bounded
+    /// by the days of the range.</summary>
     internal static string QueryStoreDailyCopyCorrectedOnlyDaysSql(string materialization) => $@"
 WITH RECURSIVE d(day) AS (
     SELECT (SELECT min(m.bucket) FROM {materialization} AS m WHERE m.bucket >= $1 AND m.bucket < $2)
@@ -2026,7 +2031,14 @@ WITH RECURSIVE d(day) AS (
 )
 SELECT d.day FROM d
 WHERE d.day IS NOT NULL
-AND NOT EXISTS (SELECT 1 FROM collect.{QueryStoreStatsDailyView} AS l WHERE l.bucket = d.day)
+AND EXISTS (
+    SELECT 1 FROM {materialization} AS m
+    WHERE m.bucket = d.day
+    AND NOT EXISTS (
+        SELECT 1 FROM collect.{QueryStoreStatsDailyView} AS l
+        WHERE l.bucket = d.day AND l.server_id IS NOT DISTINCT FROM m.server_id AND l.server_name IS NOT DISTINCT FROM m.server_name
+        AND l.database_name IS NOT DISTINCT FROM m.database_name AND l.module_name IS NOT DISTINCT FROM m.module_name
+        AND l.query_hash IS NOT DISTINCT FROM m.query_hash))
 ORDER BY d.day";
 
     private static async Task<List<DateTime>> QueryStoreDailyCopyCorrectedOnlyDaysAsync(
