@@ -24,9 +24,14 @@
   network exception are logged in one line and the call is made again after -PollSeconds, or after the Retry-After seconds (at most
   -MaxRetryAfterSeconds). The wait gives up, with the last error in the message, after -MaxTransient of them in a row or -GiveUpSeconds of
   nothing but them. Any other answer that is not 200 or 304 (a 404, a 401) fails the wait at once. The download is tried up to
-  -DownloadAttempts times (5), -DownloadPauseSeconds apart (5), so the retries span 20 s, again on a network exception, a 404, a 5xx or
-  a SHA-256 mismatch (#10889). A 401 or 403 on the download fails at once. The count of
-  transient errors is logged beside the count of calls.
+  -DownloadAttempts times (5), -DownloadPauseSeconds apart (5), again on a network exception, a 404, a 5xx, a 429, a 403 that carries
+  X-RateLimit-Remaining 0 or a Retry-After (waited, at most -MaxRetryAfterSeconds) or a SHA-256 mismatch (#10889). A plain 401 or 403
+  on the download fails at once. The count of transient errors is logged beside the count of calls.
+
+  Deadline: one -MaxWaitSeconds (1600) covers the wait for the build and every download try, from the script's start. It sits under the
+  leg's run step timeout, so a build that never ends fails this script, and the leg then still waits for its Lite processes and runs
+  Lite M, instead of the step timeout killing run-ci-leg.ps1 with their results unsaved. Each download try is cut at
+  -DownloadTimeoutSeconds (180), and never runs past the deadline.
 
   -OnPoll is a script block called once a poll: the leg uses it to print its Lite processes' output while it waits.
 #>
@@ -55,6 +60,8 @@ param(
     [double] $ApiTimeoutSeconds = 60,
     [int] $DownloadAttempts = 5,
     [double] $DownloadPauseSeconds = 5,
+    [double] $MaxWaitSeconds = 1600,
+    [double] $DownloadTimeoutSeconds = 180,
     [scriptblock] $OnPoll = $null
 )
 
@@ -162,6 +169,10 @@ try {
     $succeededAt = $null
     while ($null -eq $artifact) {
         if ($OnPoll) { & $OnPoll }
+        # #10889: one deadline for the whole wait. A build job that stays queued or running must end this script before the leg's step timeout.
+        if ($startedAt.Elapsed.TotalSeconds -ge $MaxWaitSeconds) {
+            throw "no Darling build artifact after $([int]$startedAt.Elapsed.TotalSeconds) s (-MaxWaitSeconds $([int]$MaxWaitSeconds)): the build job '$BuildJobName' is $($job.status)$(if ($job.conclusion) { ' ' + $job.conclusion }) ($($job.html_url))"
+        }
         # The build job's state, no more often than every -JobCheckSeconds (the first look is the listing above).
         if ($lastJobCheck.Elapsed.TotalSeconds -ge $JobCheckSeconds) {
             $job = (Invoke-ApiPolling "/repos/$Repository/actions/jobs/$jobId").Body
@@ -197,25 +208,39 @@ try {
     # Up to -DownloadAttempts tries, each into a temp file of its own. A network exception, a 5xx and a SHA-256 mismatch are tried
     # again, and so is a 404 (the artifact is listed before it can be downloaded). Any other status is not.
     $attempt = 0
+    $lastRetryReason = $null
     $unpackedOk = $false
     while (-not $unpackedOk) {
         $attempt++
         $stage = 'downloading the build'
         $zip = Join-Path ([System.IO.Path]::GetTempPath()) "darling-build-$([guid]::NewGuid().ToString('N')).zip"
         $retryReason = $null
+        $retryAfter = 0.0
+        $timeLeft = $MaxWaitSeconds - $startedAt.Elapsed.TotalSeconds
+        if ($timeLeft -le 0) { throw "no time left for download attempt $attempt after $([int]$startedAt.Elapsed.TotalSeconds) s (-MaxWaitSeconds $([int]$MaxWaitSeconds))$(if ($lastRetryReason) { ", the last failure: $lastRetryReason" })" }
         try {
             try {
                 # Invoke-WebRequest drops the Authorization header when the answer redirects to another host (the blob store), which is what
                 # the redirect needs: the signed URL carries its own credential.
                 $script:counted++
-                Invoke-WebRequest -Uri $artifact.archive_download_url -Headers @{ Authorization = "Bearer $Token"; Accept = 'application/vnd.github+json' } -OutFile $zip -UseBasicParsing -TimeoutSec 600
+                Invoke-WebRequest -Uri $artifact.archive_download_url -Headers @{ Authorization = "Bearer $Token"; Accept = 'application/vnd.github+json' } -OutFile $zip -UseBasicParsing -TimeoutSec ([int][math]::Ceiling([math]::Min($DownloadTimeoutSeconds, $timeLeft)))
             }
             catch {
                 $httpStatus = 0
-                if ($null -ne $_.Exception.Response) { $httpStatus = [int]$_.Exception.Response.StatusCode }
-                # A 404 is tried again: an artifact is listed a few seconds before its download answers (#10889, seen 4 s early). A 401 or
-                # 403 and any other 4xx stay a hard failure.
-                if ($httpStatus -gt 0 -and $httpStatus -lt 500 -and $httpStatus -ne 404) { throw }
+                $limitLeft = ''
+                if ($null -ne $_.Exception.Response) {
+                    $httpStatus = [int]$_.Exception.Response.StatusCode
+                    $errorHeaders = $null
+                    $retryAfterText = ''
+                    if ($_.Exception.Response.Headers.TryGetValues('Retry-After', [ref] $errorHeaders)) { $retryAfterText = "$(@($errorHeaders)[0])" }
+                    if ($_.Exception.Response.Headers.TryGetValues('X-RateLimit-Remaining', [ref] $errorHeaders)) { $limitLeft = "$(@($errorHeaders)[0])" }
+                    if (-not [double]::TryParse($retryAfterText, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref] $retryAfter)) { $retryAfter = 0.0 }
+                }
+                # The same rule as Invoke-Api: a network exception, a 5xx, a 429 and a 403 that says the rate limit is used up are transient.
+                # Every leg asks for the download when the build ends, so a 429 is likely. A 404 is tried again too: an artifact is listed a
+                # few seconds before its download answers (#10889, seen 4 s early). A plain 401 or 403 and any other 4xx stay a hard failure.
+                $transientDownload = $httpStatus -eq 0 -or $httpStatus -ge 500 -or $httpStatus -eq 404 -or $httpStatus -eq 429 -or ($httpStatus -eq 403 -and ($limitLeft -eq '0' -or $retryAfter -gt 0))
+                if (-not $transientDownload) { throw }
                 $retryReason = "the download failed: $($_.Exception.Message)"
             }
             if ($null -eq $retryReason) {
@@ -232,9 +257,13 @@ try {
         finally { if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue } }
         if (-not $unpackedOk) {
             $script:transient++
+            $lastRetryReason = $retryReason
             if ($attempt -ge $DownloadAttempts) { throw "$retryReason (gave up after $attempt download attempts)" }
-            Write-Host "Darling build wait: download attempt $attempt of $DownloadAttempts failed ($retryReason), trying again in $DownloadPauseSeconds s"
-            Start-Sleep -Milliseconds ([int]($DownloadPauseSeconds * 1000))
+            $pause = $DownloadPauseSeconds
+            if ($retryAfter -gt 0) { $pause = [math]::Min($retryAfter, $MaxRetryAfterSeconds) }
+            $pause = [math]::Max(0, [math]::Min($pause, $MaxWaitSeconds - $startedAt.Elapsed.TotalSeconds))
+            Write-Host "Darling build wait: download attempt $attempt of $DownloadAttempts failed ($retryReason), trying again in $pause s"
+            Start-Sleep -Milliseconds ([int]($pause * 1000))
         }
     }
     Write-Host "Darling build download: $([math]::Round($size / 1MB, 1)) MB in $([math]::Round($downloadWatch.Elapsed.TotalSeconds, 1)) s (download, SHA-256 check and unpack)"

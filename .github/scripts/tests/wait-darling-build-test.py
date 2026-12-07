@@ -14,8 +14,11 @@ run id of its own, and each case's artifacts and job state change on a timeline 
   origin     a build made for another workspace or commit fails the wait
   transient  a 5xx, a 429 or a rate-limit 403 from the API is logged and polled through (a Retry-After is waited, capped), the wait gives
              up after -MaxTransient in a row or -GiveUpSeconds of them with the last error in the message, and a 404 fails at once
-  download   a 500 or a 404 on the download is tried again with a fresh file, a zip that never matches its digest and a download that
-             always answers 404 fail after 5 tries, and a 403 fails at once
+  download   a 500, a 404, a 429 and a 403 with a Retry-After on the download are tried again with a fresh file (a Retry-After is
+             waited, capped), a zip that never matches its digest and a download that always answers 404 fail after 5 tries, and a
+             plain 403 fails at once
+  deadline   a build job that stays queued ends the script at -MaxWaitSeconds with a message naming the job state, and a download
+             that keeps answering 429 with a long Retry-After ends at the deadline too
 
 Each check fails on a script without it (the change's own proof was run by hand, with the check taken out of a copy of the script).
 WAIT_DARLING_SCRIPT points the test at such a copy.
@@ -389,6 +392,52 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     code, text = run(case, root)
     check("download 403: nonzero exit", code is not None and code != 0, f"exit {code}: {text[-300:]}")
     check("download 403: asked once", sum(1 for r in case.requests if r[0] == "download") == 1, case.requests)
+
+    # download: every leg asks at the moment the build ends, so a 429 is likely. It is tried again, then the right zip.
+    case = Case(118, [(0, job("completed", "success"))], [(0, [(1, FRESH, digest_of(new_zip))])], {1: new_zip})
+    case.faults["download"] = iter([429])
+    root = os.path.join(tmp, "download-429-then-ok")
+    os.makedirs(root)
+    code, text = run(case, root)
+    check("download 429 once: exit code", code == 0, f"exit {code}: {text[-500:]}")
+    check("download 429 once: unpacked", unpacked(root) and read(root, REQUIRED[3]) == "new build", text[-300:])
+    check("download 429 once: two download requests", [r for r in case.requests if r[0] == "download"] == [("download", 429), ("download", 200)], case.requests)
+
+    # download: a 403 that carries a Retry-After is the rate limit, as Invoke-Api reads it. The Retry-After is waited up to the cap.
+    case = Case(119, [(0, job("completed", "success"))], [(0, [(1, FRESH, digest_of(new_zip))])], {1: new_zip})
+    case.faults["download"] = iter([(403, {"Retry-After": "30"})])
+    root = os.path.join(tmp, "download-403-retry-after")
+    os.makedirs(root)
+    started = time.monotonic()
+    code, text = run(case, root, timeout=25, extra="-MaxRetryAfterSeconds 0.5")
+    check("download 403 with Retry-After: exit code", code == 0, f"exit {code}: {text[-500:]}")
+    check("download 403 with Retry-After: unpacked", unpacked(root) and read(root, REQUIRED[3]) == "new build", text[-300:])
+    check("download 403 with Retry-After: two download requests", [r for r in case.requests if r[0] == "download"] == [("download", 403), ("download", 200)], case.requests)
+    check("download 403 with Retry-After: capped", time.monotonic() - started < 20, f"took {time.monotonic() - started:.1f} s")
+
+    # deadline: a build job that stays queued ends the script at -MaxWaitSeconds, with the job state and the seconds waited.
+    case = Case(120, [(0, job("queued"))], [(0, [])], {})
+    root = os.path.join(tmp, "deadline-queued")
+    os.makedirs(root)
+    started = time.monotonic()
+    code, text = run(case, root, timeout=40, extra="-MaxWaitSeconds 3")
+    took = time.monotonic() - started
+    check("deadline queued: nonzero exit", code is not None and code != 0, f"exit {code}: {text[-300:]}")
+    check("deadline queued: the message names the job state and the seconds", "::error" in text and "no Darling build artifact after 3 s" in text and "is queued" in text, text[-500:])
+    check("deadline queued: ended near the deadline", took < 20, f"took {took:.1f} s")
+    check("deadline queued: nothing unpacked", not unpacked(root), "files were unpacked")
+
+    # deadline: the download's pauses and tries stay inside the same deadline. A 429 with a 30 s Retry-After on every try is not waited out.
+    case = Case(121, [(0, job("completed", "success"))], [(0, [(1, FRESH, digest_of(new_zip))])], {1: new_zip})
+    case.faults["download"] = itertools.repeat((429, {"Retry-After": "30"}))
+    root = os.path.join(tmp, "deadline-download")
+    os.makedirs(root)
+    started = time.monotonic()
+    code, text = run(case, root, timeout=40, extra="-MaxWaitSeconds 3")
+    took = time.monotonic() - started
+    check("deadline download: nonzero exit", code is not None and code != 0, f"exit {code}: {text[-300:]}")
+    check("deadline download: ended near the deadline", took < 20, f"took {took:.1f} s: {text[-300:]}")
+    check("deadline download: nothing unpacked", not unpacked(root), "files were unpacked")
 
 server.shutdown()
 if failures:
