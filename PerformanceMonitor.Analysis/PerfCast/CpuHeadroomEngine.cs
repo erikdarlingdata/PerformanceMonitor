@@ -282,11 +282,14 @@ public static class CpuHeadroomEngine
 
         // Each fold splits the hours used, not the fit's one vote, so neither edge half is on both sides of a fold: the
         // held-out week's hours are predicted as they are, and the other weeks take the two halves as one vote only when
-        // both are among them (a fold that holds out neither edge week).
+        // both are among them (a fold that holds out neither edge week). The folds are the weeks of the hours used, so an
+        // oldest week whose only counted hour is the older edge half, which the fit's one vote moves to the newest hour, is
+        // held out like the weeks it trains (#10628). The model, the thin check and the widening count the fit's weeks.
+        var foldWeeks = used.Select(h => WeekOf(h.HourUtc)).Distinct().OrderBy(w => w).ToList();
         var residuals = new List<double>();
         if (!thin)
         {
-            foreach (int w in weeks)
+            foreach (int w in foldWeeks)
             {
                 var others = OneVoteForEdgeHalves(used.Where(h => WeekOf(h.HourUtc) != w).ToList(), lookbackEnd, lastWeek, clock);
                 var model = HourOfWeekModel.Fit(others, clock, h => h.P95);
