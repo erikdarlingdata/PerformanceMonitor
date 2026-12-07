@@ -119,10 +119,14 @@ public sealed class ResourceGovernorStatsCollector : CollectorDefinitionBase<Res
         internal string Key => SeriesKey(GroupId, GroupName, StatisticsStartTime);
     }
 
-    /// <summary>The series key: the id, the name and the counter epoch, so a reset or a re-created object under a reused id is a new series.</summary>
-    internal static string SeriesKey(int id, string? name, DateTime? statisticsStartTime)
+    /// <summary>
+    /// The series key: the id, the name and the counter epoch, so a reset or a re-created object under a reused id is a new series. The epoch
+    /// is a datetime (1/300 s ticks) that the store keeps to the microsecond, so the key carries it to the millisecond: the restart seed in
+    /// DarlingDeltaCalculator builds the same key from the stored row.
+    /// </summary>
+    public static string SeriesKey(int id, string? name, DateTime? statisticsStartTime)
         => id.ToString(CultureInfo.InvariantCulture) + ":" + (name ?? string.Empty) + ":"
-           + (statisticsStartTime?.ToString("o", CultureInfo.InvariantCulture) ?? "none");
+           + (statisticsStartTime?.ToString("yyyy-MM-ddTHH:mm:ss.fff", CultureInfo.InvariantCulture) ?? "none");
 
     private const string QueryText = @"
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
@@ -153,11 +157,17 @@ SELECT /* PerformanceMonitorLite */
     used_memory_kb = rp.used_memory_kb,
     out_of_memory_count = rp.out_of_memory_count,
     resource_governor_enabled = rgc.is_enabled,
-    classifier_function_id = rgc.classifier_function_id
+    classifier_function_id = drgc.classifier_function_id
 FROM sys.dm_resource_governor_workload_groups AS wg
 JOIN sys.dm_resource_governor_resource_pools AS rp
   ON rp.pool_id = wg.pool_id
-CROSS JOIN sys.resource_governor_configuration AS rgc
+CROSS JOIN sys.dm_resource_governor_configuration AS drgc
+OUTER APPLY
+(
+    SELECT
+        c.is_enabled
+    FROM sys.resource_governor_configuration AS c
+) AS rgc
 ORDER BY
     wg.pool_id,
     wg.group_id
@@ -277,13 +287,13 @@ OPTION(RECOMPILE);";
 
     public override void WritePayload(Row row, ICollectorRowWriter writer, CollectorContext context)
     {
-        var deltaCpu = context.Deltas.CalculateDeltaWithInterval(context.ServerId, GroupCpuFamily, row.Key, row.TotalCpuUsageMs, out var cpuInterval, collectionTime: context.CollectionTime, maxGapSeconds: CollectorDeltaCalculator.DefaultMaxGapSeconds);
-        var deltaRequests = context.Deltas.CalculateDeltaWithInterval(context.ServerId, GroupRequestsFamily, row.Key, row.TotalRequestCount, out var requestsInterval, collectionTime: context.CollectionTime, maxGapSeconds: CollectorDeltaCalculator.DefaultMaxGapSeconds);
+        var deltaCpu = context.Deltas.CalculateDeltaWithInterval(context.ServerId, "rg_group_cpu", row.Key, row.TotalCpuUsageMs, out var cpuInterval, collectionTime: context.CollectionTime, maxGapSeconds: CollectorDeltaCalculator.DefaultMaxGapSeconds);
+        var deltaRequests = context.Deltas.CalculateDeltaWithInterval(context.ServerId, "rg_group_requests", row.Key, row.TotalRequestCount, out var requestsInterval, collectionTime: context.CollectionTime, maxGapSeconds: CollectorDeltaCalculator.DefaultMaxGapSeconds);
 
         var pool = row.Pool;
         if (!pool.Differenced)
         {
-            var deltaPool = context.Deltas.CalculateDeltaWithInterval(context.ServerId, PoolCpuFamily, pool.Key, pool.TotalCpuUsageMs, out var poolInterval, collectionTime: context.CollectionTime, maxGapSeconds: CollectorDeltaCalculator.DefaultMaxGapSeconds);
+            var deltaPool = context.Deltas.CalculateDeltaWithInterval(context.ServerId, "rg_pool_cpu", pool.Key, pool.TotalCpuUsageMs, out var poolInterval, collectionTime: context.CollectionTime, maxGapSeconds: CollectorDeltaCalculator.DefaultMaxGapSeconds);
             pool.Set(deltaPool, poolInterval);
         }
 

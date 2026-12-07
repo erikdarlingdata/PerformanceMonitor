@@ -262,6 +262,8 @@ public sealed class ResourceGovernorStatsCollectorTests
         Assert.NotNull(azure);
         Assert.NotNull(CollectorEngineCapability.NotCollectedMessage("example-pg-01", 0, MonitoredEngineKind.Postgres, "resource_governor_stats", AwsRdsKind.None));
         Assert.Null(CollectorEngineCapability.NotCollectedMessage("example-sql-01", 8, null, "resource_governor_stats", AwsRdsKind.None));
+        Assert.Null(CollectorEngineCapability.NotCollectedMessage("example-sql-01", 3, null, "resource_governor_stats", AwsRdsKind.Rds));
+        Assert.Null(CollectorEngineCapability.NotCollectedMessage("example-sql-01", 2, null, "resource_governor_stats", AwsRdsKind.RdsWebOrExpress));
     }
 
     [Fact]

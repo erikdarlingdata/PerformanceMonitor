@@ -21,15 +21,20 @@ namespace Darling.Tests;
 /// <summary>
 /// The resource_governor_stats collector's real statement against a live SQL Server (#10539): the rows it reads, a statistics reset and a
 /// group created or re-created under a reused id between runs, and what a login without VIEW SERVER STATE gets. Runs only with
-/// DARLING_TEST_SQL set, on a throwaway instance: it changes the instance's Resource Governor configuration.
+/// DARLING_TEST_SQL set, on a throwaway instance: it changes the instance's Resource Governor configuration. The collector reads run as
+/// DARLING_TEST_SQL_USER, the monitoring login, and the groups and the test login are made with the admin pair
+/// (DARLING_TEST_SQL_ADMIN_USER and DARLING_TEST_SQL_ADMIN_PASSWORD) when it is set.
 /// </summary>
+[Trait("LiveSql", "leg")]
 public sealed class ResourceGovernorStatsLiveSqlTests
 {
     private const int GroupName = 1;
     private const int StatisticsStartTime = 3;
     private const int Interval = 29;
 
-    private static SqlConnectionStringBuilder? Builder(string applicationName)
+    private static bool AdminPairIsSet() => !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DARLING_TEST_SQL_ADMIN_USER"));
+
+    private static SqlConnectionStringBuilder? Builder(string applicationName, bool admin = false)
     {
         var host = Environment.GetEnvironmentVariable("DARLING_TEST_SQL");
         if (string.IsNullOrEmpty(host))
@@ -38,6 +43,13 @@ public sealed class ResourceGovernorStatsLiveSqlTests
         }
 
         var user = Environment.GetEnvironmentVariable("DARLING_TEST_SQL_USER");
+        var password = Environment.GetEnvironmentVariable("DARLING_TEST_SQL_PASSWORD");
+        if (admin && AdminPairIsSet())
+        {
+            user = Environment.GetEnvironmentVariable("DARLING_TEST_SQL_ADMIN_USER");
+            password = Environment.GetEnvironmentVariable("DARLING_TEST_SQL_ADMIN_PASSWORD");
+        }
+
         var builder = new SqlConnectionStringBuilder
         {
             DataSource = host,
@@ -51,7 +63,7 @@ public sealed class ResourceGovernorStatsLiveSqlTests
         if (!string.IsNullOrEmpty(user))
         {
             builder.UserID = user;
-            builder.Password = Environment.GetEnvironmentVariable("DARLING_TEST_SQL_PASSWORD") ?? string.Empty;
+            builder.Password = password ?? string.Empty;
         }
 
         return builder;
@@ -103,6 +115,7 @@ public sealed class ResourceGovernorStatsLiveSqlTests
         var builder = Builder("pm-10539-rg-live-test");
         Assert.SkipWhen(builder is null, "Set DARLING_TEST_SQL (and, for SQL auth, DARLING_TEST_SQL_USER / DARLING_TEST_SQL_PASSWORD) to run the live Resource Governor collector test.");
         var cs = builder!.ConnectionString;
+        var adminCs = Builder("pm-10539-rg-live-test", admin: true)!.ConnectionString;
         var ct = TestContext.Current.CancellationToken;
         try
         {
@@ -120,21 +133,21 @@ public sealed class ResourceGovernorStatsLiveSqlTests
             Assert.All(second, r => Assert.True((long)r[26]! >= 0 && (long)r[27]! >= 0 && (long)r[28]! >= 0));
 
             /* A group created between runs is a baseline, the others keep their interval. */
-            await ExecuteAsync(cs, "CREATE WORKLOAD GROUP pm_10539_a; ALTER RESOURCE GOVERNOR RECONFIGURE;", ct);
+            await ExecuteAsync(adminCs, "CREATE WORKLOAD GROUP pm_10539_a; ALTER RESOURCE GOVERNOR RECONFIGURE;", ct);
             var third = await RunAsync(cs, deltas, t0.AddMinutes(10), ct);
             Assert.Equal(0, Named(third, "pm_10539_a")[Interval]);
             Assert.Equal(300, Named(third, "default")[Interval]);
             Assert.Equal(300, Named(third, "internal")[Interval]);
 
             /* The group dropped and another created in its place, which may take its freed id: a baseline either way. */
-            await ExecuteAsync(cs, "DROP WORKLOAD GROUP pm_10539_a; ALTER RESOURCE GOVERNOR RECONFIGURE; CREATE WORKLOAD GROUP pm_10539_b; ALTER RESOURCE GOVERNOR RECONFIGURE;", ct);
+            await ExecuteAsync(adminCs, "DROP WORKLOAD GROUP pm_10539_a; ALTER RESOURCE GOVERNOR RECONFIGURE; CREATE WORKLOAD GROUP pm_10539_b; ALTER RESOURCE GOVERNOR RECONFIGURE;", ct);
             var fourth = await RunAsync(cs, deltas, t0.AddMinutes(15), ct);
             Assert.Equal(0, Named(fourth, "pm_10539_b")[Interval]);
             Assert.DoesNotContain(fourth, r => (string?)r[GroupName] == "pm_10539_a");
             Assert.Equal(300, Named(fourth, "default")[Interval]);
 
             /* ALTER RESOURCE GOVERNOR RESET STATISTICS moves every epoch, so every row is a baseline. */
-            await ExecuteAsync(cs, "ALTER RESOURCE GOVERNOR RESET STATISTICS;", ct);
+            await ExecuteAsync(adminCs, "ALTER RESOURCE GOVERNOR RESET STATISTICS;", ct);
             var fifth = await RunAsync(cs, deltas, t0.AddMinutes(20), ct);
             Assert.All(fifth, r => Assert.Equal(0, r[Interval]));
             Assert.NotEqual(Named(fourth, "default")[StatisticsStartTime], Named(fifth, "default")[StatisticsStartTime]);
@@ -145,7 +158,7 @@ public sealed class ResourceGovernorStatsLiveSqlTests
         finally
         {
             await ExecuteAsync(
-                cs,
+                adminCs,
                 "IF EXISTS (SELECT 1 FROM sys.resource_governor_workload_groups WHERE name = N'pm_10539_a') DROP WORKLOAD GROUP pm_10539_a; "
                 + "IF EXISTS (SELECT 1 FROM sys.resource_governor_workload_groups WHERE name = N'pm_10539_b') DROP WORKLOAD GROUP pm_10539_b; "
                 + "ALTER RESOURCE GOVERNOR RECONFIGURE;",
@@ -156,7 +169,7 @@ public sealed class ResourceGovernorStatsLiveSqlTests
     [Fact]
     public async Task ALoginWithoutViewServerStateIsAPermissionsFault()
     {
-        var builder = Builder("pm-10539-rg-perm-test");
+        var builder = Builder("pm-10539-rg-perm-test", admin: true);
         Assert.SkipWhen(builder is null, "Set DARLING_TEST_SQL (and, for SQL auth, DARLING_TEST_SQL_USER / DARLING_TEST_SQL_PASSWORD) to run the live Resource Governor permission test.");
         Assert.SkipWhen(builder!.IntegratedSecurity, "The permission test needs SQL auth to create its own login.");
         var cs = builder.ConnectionString;
@@ -169,6 +182,8 @@ public sealed class ResourceGovernorStatsLiveSqlTests
             var limited = new SqlConnectionStringBuilder(cs) { UserID = login, Password = password };
 
             var refused = await Assert.ThrowsAsync<SqlException>(() => RunAsync(limited.ConnectionString, new CollectorDeltaCalculator(), DateTime.UtcNow, ct));
+            /* The worker's catch for a denial (the PERMISSIONS collection_log row) filters on this set. */
+            Assert.True(SqlServerPermissionErrors.IsPermissionDenied(refused.Number), $"error {refused.Number} is not a permission denial: {refused.Message}");
             Assert.Equal(CollectorTargetFault.Permissions, SqlServerTargetProvider.Instance.Classify(refused, CollectorCatalog.YieldsOnLockTimeout("resource_governor_stats")));
 
             /* The same login with the permission the other server-state collectors take reads the rows. */
