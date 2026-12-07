@@ -896,14 +896,14 @@ jobs:
       # Dev pushes save the obj folders and a manifest of the commit they were built from. A dev build restores nothing, so its
       # outputs are a full build of that commit with the analyzers on. A pull request never saves.
       - name: Write the manifest of this build
-        if: true
+        if: github.event_name != 'trial-never'
         shell: bash
         env:
           MANIFEST: ${{ matrix.manifest }}
         run: python -I .github/scripts/ci-build-cache.py manifest "${MANIFEST}"
 
       - name: Save the ${{ matrix.project }} analyzer build outputs
-        if: true
+        if: github.event_name != 'trial-never'
         uses: actions/cache/save@v6
         with:
           path: ${{ matrix.cache_paths }}
