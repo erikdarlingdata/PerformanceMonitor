@@ -312,8 +312,9 @@ public static partial class TimescaleSupport
     /// <summary>Days per batch.</summary>
     public const int QueryStoreDailyCopyBatchDays = 30;
 
-    /// <summary>The most slices a 1-day batch is cut into (#10560). A slice that still outruns the budget at this count fails the pass
-    /// as a 1-day batch did, and the slice under way is retried on the next pass.</summary>
+    /// <summary>The most slices a 1-day batch is cut into (#10560). A slice that still outruns the budget at this count cannot be cut
+    /// smaller, so the hourly pass leaves it to the long-batch step (#10649) and counts no failure, whatever number of servers its
+    /// range holds.</summary>
     public const int QueryStoreDailyCopyMaxSlices = 64;
 
     /// <summary>
@@ -431,10 +432,16 @@ WHERE ca.user_view_schema = 'collect' AND ca.user_view_name = '{QueryStoreStatsC
     /// (its CASCADE emptied the legacy daily, and a frozen hourly is never refilled) leaves the copy nothing to heal them from. Those
     /// days still have source rows, so the floor drops to the first day the source and raw both hold whole: the midnight at or after
     /// the later of their oldest rows, the same edge the copy's heal uses. The day those rows fall in is held only in part, so it
-    /// stays as the copy has it. A rebuilt corrected daily holds every whole day raw holds. Reads nothing beyond the marker unless
-    /// the caller's range starts below F (<paramref name="fromUtc"/>), so a refresh above F, or on a store whose raw starts at or
-    /// above F (the default raw retention is far shorter than the corrected hourly's reach, which is what the freeze waits for),
-    /// clamps to F as before.
+    /// stays as the copy has it. A rebuilt corrected daily holds every whole day raw holds. Raw is read only when the caller's range
+    /// starts below F (<paramref name="fromUtc"/>), so a store whose raw starts at or above F (the default raw retention is far
+    /// shorter than the corrected hourly's reach, which is what the freeze waits for) clamps to F as before.
+    /// <para>#10626: every store with a marker, frozen or not, also raises the floor above F to the first midnight at or after the
+    /// interval hourly's oldest row, whatever the range's start. Source retention can leave a day at or above F held in part by the
+    /// source while the corrected daily holds it whole, and a refresh over it would replace its totals with the sums of the hours the
+    /// source still holds. The copy's heal covers only the days below F on a store that is not frozen, so nothing would put them back.
+    /// That day stays as it is, but only when the corrected daily holds a row for it: with no row there (a rebuilt corrected daily)
+    /// nothing whole can be overwritten, so the floor is that day's midnight and the refresh materializes it from the part the source
+    /// holds. Only the #10343 lowering below F is gated on a frozen store.</para>
     /// <para>What changes on an intact store: when the legacy daily is still whole (the legacy hourly was not rebuilt), the copy
     /// has already put every day below F in the corrected daily from the legacy daily. A refresh that starts below F now
     /// re-materializes the whole days in [that lowest day, F) from the source, replacing the copied legacy rows with corrected
@@ -448,20 +455,66 @@ WHERE ca.user_view_schema = 'collect' AND ca.user_view_name = '{QueryStoreStatsC
             return null;
         }
 
-        if (fromUtc >= marker.Floor || !marker.IsDone
-            || await ScalarAsync(connection, "SELECT min(collection_time) FROM collect.query_store_stats", cancellationToken) is not DateTime raw
-            || raw >= marker.Floor
-            || await ReadLegacyQueryStoreHourlyPolicyAttachedAsync(connection, cancellationToken) != false
-            || await ReadOldestBucketAsync(connection, QueryStoreStatsIntervalHourlyView, cancellationToken) is not DateTime source)
+        /* The interval hourly's oldest bucket, read the way ReadCorrectedHourlyOldestBucketAsync reads the corrected hourly's: the
+           materialization's min below its oldest chunk's edge, not a min(bucket) over the compressed view planned over every chunk.
+           A view that is not a continuous aggregate, or whose materialization holds no row, reads the view itself, so the answer is the
+           one the view gives. */
+        DateTime? oldestSource = null;
+        if (await ReadMaterializationFromCatalogAsync(connection, QueryStoreStatsIntervalHourlyView, cancellationToken) is { } intervalMaterialization)
+        {
+            oldestSource = await ReadMaterializationOldestBucketAsync(connection, intervalMaterialization, cancellationToken);
+        }
+
+        oldestSource ??= await ReadOldestBucketAsync(connection, QueryStoreStatsIntervalHourlyView, cancellationToken);
+        if (oldestSource is not DateTime source)
         {
             return marker.Floor;
         }
 
         /* The heal's rule (see "The heal's upper edge" in CopyUnderLockAsync): a day the source or raw holds only in part, the day the
            later of their oldest rows falls in, is left to the copy (it came from the legacy daily), and only a day both hold whole is
-           rebuilt from the source. CeilDay leaves a midnight oldest row as it is, so that day is whole and rebuilt. */
-        var lowest = CeilDay(source > raw ? source : raw);
-        return lowest < marker.Floor ? lowest : marker.Floor;
+           rebuilt from the source. CeilDay leaves a midnight oldest row as it is, so that day is whole and rebuilt. Only a frozen store
+           (the copy whole and the legacy hourly's policy detached) lowers the floor this way (#10343). */
+        var floor = marker.Floor;
+        if (fromUtc < marker.Floor && marker.IsDone
+            && await ReadLegacyQueryStoreHourlyPolicyAttachedAsync(connection, cancellationToken) == false
+            && await ScalarAsync(connection, "SELECT min(collection_time) FROM collect.query_store_stats", cancellationToken) is DateTime raw
+            && raw < marker.Floor)
+        {
+            var lowest = CeilDay(source > raw ? source : raw);
+            floor = lowest < marker.Floor ? lowest : marker.Floor;
+        }
+
+        /* #10626: source retention can move the interval hourly's oldest row to the middle of a day at or above F, from the day after a
+           copy starts. The corrected daily still holds that day whole (from when the source held all of it), and a refresh over it
+           recomputes it from the hours the source still holds, so its good totals are lost. The copy's heal covers only the days below
+           F on a store that is not frozen, so nothing puts the earlier hours back. The source alone sets this edge: a refresh of the
+           daily reads the source's rows, so a day raw holds only in part (the default raw retention starts mid-day above F) is still
+           whole in the source and stays rebuilt from F.
+           The day is skipped only when the corrected daily holds a row for it. With no row there (a rebuilt corrected daily, or a
+           CASCADE that emptied it) nothing whole can be overwritten, and a floor past the day would leave it out for good: the interval
+           hourly's retention coverage gate would read the corrected daily as starting after the source and stay Short on every run.
+           A partial day below F is left to the copy as before, so only a source day at or above F is read here. */
+        var sourceWhole = CeilDay(source);
+        if (source > source.Date && source.Date >= marker.Floor
+            && !await QueryStoreCorrectedDailyHoldsDayAsync(connection, source.Date, cancellationToken))
+        {
+            sourceWhole = source.Date;
+        }
+
+        return sourceWhole > floor ? sourceWhole : floor;
+    }
+
+    /// <summary>Does the corrected daily hold a row for the day <paramref name="day"/> (#10626)? The day is written into the statement
+    /// as a literal, so the planner's chunk exclusion keeps one chunk. The materialization is read from the catalog, and a view that is
+    /// not a continuous aggregate is read as the view itself.</summary>
+    private static async Task<bool> QueryStoreCorrectedDailyHoldsDayAsync(NpgsqlConnection connection, DateTime day, CancellationToken cancellationToken)
+    {
+        var relation = await ReadMaterializationFromCatalogAsync(connection, QueryStoreStatsCorrectedDailyView, cancellationToken) is { } mat
+            ? $"\"{mat.Schema}\".\"{mat.Name}\""
+            : $"collect.{QueryStoreStatsCorrectedDailyView}";
+        var at = day.ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture);
+        return await ScalarAsync(connection, $"SELECT EXISTS (SELECT 1 FROM {relation} WHERE bucket = '{at}'::timestamp)", cancellationToken) is true;
     }
 
     private static async Task WriteQueryStoreDailyCopyStateAsync(
@@ -575,7 +628,7 @@ LIMIT $3";
 
     /// <summary>
     /// #10580: the long-batch step, outside the hourly retention pass. When the marker owes a long day (<see cref="QueryStoreDailyCopyMarker.LongDay"/>:
-    /// one server's day whose 1-day batch outran the copy's budget, which the hourly pass then leaves alone), it runs that one batch on
+    /// a day, or one slice of it, that cannot be cut smaller and outran the copy's budget, which the hourly pass then leaves alone), it runs that one batch on
     /// <paramref name="budget"/> (<see cref="QueryStoreDailyCopyLongBatchBudget"/>), linked to <paramref name="stoppingToken"/>, and logs its
     /// start, its finish and the duration. It takes the copy's own lock through <see cref="CopyLegacyQueryStoreDailyAsync"/>, so it never
     /// runs beside the hourly pass's copy or the slice runner: a held lock answers <see cref="QueryStoreDailyCopyOutcome.Busy"/> and
@@ -612,7 +665,7 @@ LIMIT $3";
         }
 
         logger?.LogInformation(
-            "The Query Store corrected daily copy's long-batch step (#10580) starts on {Day:yyyy-MM-dd}: one server's day that outran the hourly pass's copy budget, on its own {Minutes:F0} minutes.",
+            "The Query Store corrected daily copy's long-batch step (#10580) starts on {Day:yyyy-MM-dd}: a day, or one slice of it, that cannot be cut smaller and outran the hourly pass's copy budget, on its own {Minutes:F0} minutes.",
             day, budget.TotalMinutes);
         using var longBudget = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
         // #10580: a budget of nothing cuts before any work. CancelAfter(0) only starts a timer, and a batch can commit before it fires.
@@ -752,12 +805,14 @@ LIMIT $3";
     /// <summary>
     /// The next smaller batch after one outran the copy's budget, written under the copy's lock: the batch size halves down to 1 day, and
     /// from 1 day the slice count doubles up to <see cref="QueryStoreDailyCopyMaxSlices"/> (#10560), so a day too large for the budget is
-    /// still copied, a slice at a time. A batch of one day (<paramref name="failedDays"/>) goes straight to slices, whatever the batch
+    /// still copied, a slice at a time (#10649: a slice that outruns the budget at the most slices, or one whose range holds one server, is
+    /// deferred to the long-batch step before this runs). A batch of one day (<paramref name="failedDays"/>) goes straight to slices, whatever the batch
     /// size: halving a day count cannot make it smaller, and each halving would cost one more failed pass. At 1 day with no batch under
     /// way (<paramref name="failedDays"/> 0: the heal's cut or a read before a batch outran the budget) the marker stays as it is, since
     /// more slices cannot make those shorter. A new slice count keeps the day
     /// under way and starts it again at slice 0 (a slice of one count is not a slice of another, and a heal lists only days with no row,
-    /// so a cursor dropped here would leave the day in part for good). At the most slices the cursor stays, so the slice that outran the
+    /// so a cursor dropped here would leave the day in part for good). At the most slices the cursor stays. The deferral to the long-batch step
+    /// takes that case first, so the step-down sees it only when the deferral's marker write failed, and then the slice that outran the
     /// budget is the next pass's first batch. Returns the new batch's description (<see cref="DescribeQueryStoreDailyCopyBatch"/>), or
     /// null when there is no marker or the lock or the write could not be had (the size then stays as it is), and whether the marker says
     /// the copy is whole (the batch was the heal's), read before the lock so a busy lock still names the heal.
@@ -1241,9 +1296,11 @@ LIMIT 1";
                once per sub-range between them, so every other day still loses its invalidation. A skipped day keeps its corrected rows
                and any invalidation over it. The refresh policy starts DailyRefreshStartOffset back, inside the source's retention, so it
                never reaches a day below the source floor. The hole walk refreshes only buckets the corrected daily lacks, and a skipped
-               day holds rows. A slice or repair refresh (RollupBackfill.RefreshAsync) is clamped to ReadQueryStoreDailyRefreshFloorAsync,
-               which is F here, so it can still reach a skipped day at or above F and recompute it from its source, as it could before
-               the cut ran. A skipped boundary day is not changed, so it is not owed. */
+               day holds rows. A slice or repair refresh (RollupBackfill.RefreshAsync) is clamped to ReadQueryStoreDailyRefreshFloorAsync
+               (#10626), which is F or the first midnight after the source's partial oldest day when the corrected daily holds a row for
+               that day. So a skipped day the source holds in part is not recomputed from its source, and a skipped day at or above F
+               that the source holds whole can still be, as it could before the cut ran. A skipped boundary day is not changed, so it
+               is not owed. */
             var correctedOnly = await QueryStoreDailyCopyCorrectedOnlyDaysAsync(connection, materialization, healFirst, healUpper, cancellationToken);
             var boundaryKept = correctedOnly.Contains(boundaryDay);
             string? beforeCut = null;
@@ -1526,7 +1583,7 @@ LIMIT 1";
             if (isLongDay && !longBatch)
             {
                 logger?.LogInformation(
-                    "The Query Store corrected daily copy (#10580) leaves {Day:yyyy-MM-dd} to the long-batch step: it holds one server's rows and outran the copy's budget. This pass counts no failure for it.",
+                    "The Query Store corrected daily copy (#10580) leaves {Day:yyyy-MM-dd} to the long-batch step: it cannot be cut smaller and outran the copy's budget. This pass counts no failure for it.",
                     days[0]);
                 break;
             }
@@ -1718,12 +1775,14 @@ LIMIT 1";
                    transaction started from, so the work after the batches never writes the day's uncommitted low edge. */
                 marker = markerBeforeBatch;
                 var oneServer = false;
+                var sliceCount = 1;
                 using (var shortWait = AfterCutTimeout(pass))
                 {
                     try
                     {
                         var dayServers = await QueryStoreDailyCopyServerIdsAsync(connection, days[0], shortWait.Token);
                         var inSlice = dayServers.Count(id => (range.From is not int lo || id >= lo) && (range.To is not int hi || id < hi));
+                        sliceCount = QueryStoreDailyCopyServerRanges(dayServers, marker.Slices).Count;
                         oneServer = sliced ? inSlice <= 1 || marker.Slices >= QueryStoreDailyCopyMaxSlices : dayServers.Count <= 1;
                         if (oneServer)
                         {
@@ -1767,9 +1826,18 @@ LIMIT 1";
                     batchUnderWay.Value = 0;
                 }
 
-                logger?.LogInformation(
-                    "The Query Store corrected daily copy (#10580) leaves {Day:yyyy-MM-dd} to the long-batch step: it holds one server's rows, so it cannot be cut into smaller slices, and it outran the copy's budget. This pass counts no failure for it.",
-                    days[0]);
+                if (sliced)
+                {
+                    logger?.LogInformation(
+                        "The Query Store corrected daily copy (#10580) leaves {Day:yyyy-MM-dd} to the long-batch step: its slice {Slice} of {SliceCount} cannot be cut smaller, and it outran the copy's budget. This pass counts no failure for it.",
+                        days[0], slice + 1, sliceCount);
+                }
+                else
+                {
+                    logger?.LogInformation(
+                        "The Query Store corrected daily copy (#10580) leaves {Day:yyyy-MM-dd} to the long-batch step: it holds one server's rows, so it cannot be cut into smaller slices, and it outran the copy's budget. This pass counts no failure for it.",
+                        days[0]);
+                }
                 break;
             }
 
