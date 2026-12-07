@@ -179,6 +179,10 @@ public sealed class CustomAlertEvaluator
     /// unbounded text; the name has its own <see cref="CustomAlertRuleStore.MaxNameLength"/> bound).</summary>
     private const int MaxDetailDescriptionLength = 500;
 
+    /// <summary>#10165: the cap on the <c>labelBy</c> value a fire names. A job or object name is short, and a longer one is monitored-server text
+    /// that has no business filling an alert line.</summary>
+    internal const int MaxLabelValueLength = 128;
+
     /// <summary>Length cap on a broken-rule catalog error / never-firing reason before it enters the aggregated
     /// self-health alert's detail_text — the same newline-strip + cap discipline as the rule name, since the
     /// error can echo a user-supplied measure key.</summary>
@@ -367,7 +371,10 @@ public sealed class CustomAlertEvaluator
         _noDataSinceUtc.TryRemove(row.Id, out _);
 
         var newState = await ApplyValueAsync(
-            row, def, serverId, displayName, now, nextDue, value.Value, state, cancellationToken);
+            row, def, serverId, displayName, now, nextDue, value.Value, state, cancellationToken,
+            def.LabelBy is null
+                ? null
+                : ct => ReadExtremeLabelAsync(_viewer, def, storageName, now, rollups, coverage, composedSeconds, _logger, ct, unregistered, serverIds));
 
         await _stateStore.SaveAsync(row.Id, serverId, newState, cancellationToken);
     }
@@ -428,7 +435,8 @@ public sealed class CustomAlertEvaluator
     /// </summary>
     internal async Task<CustomAlertRuleState> ApplyValueAsync(
         CustomAlertRule row, CustomAlertRuleDefinition def, int serverId, string displayName,
-        DateTime now, DateTime nextDue, double? value, CustomAlertRuleState state, CancellationToken cancellationToken)
+        DateTime now, DateTime nextDue, double? value, CustomAlertRuleState state, CancellationToken cancellationToken,
+        Func<CancellationToken, Task<string?>>? readLabel = null)
     {
         /* #10193: a null value is a window with no rows on a source whose rows exist only while something happens: never a breach,
            so it runs the gate as a clear sample. Every value below is read only when breaching, which needs a value. */
@@ -445,7 +453,7 @@ public sealed class CustomAlertEvaluator
                 // fire again while the condition holds, after 1, 2, 4 ... minutes, and a resolve never goes out for
                 // it. A muted or throttled fire, a partial failure and a null report all read as delivered.
                 var severity = def.SeverityFor(current);
-                var fireDelivery = await DeliverFireAsync(row, def, serverId, displayName, current, severity, cancellationToken);
+                var fireDelivery = await DeliverFireAsync(row, def, serverId, displayName, current, severity, cancellationToken, readLabel);
                 newState = newState with
                 {
                     FiredSeverity = RecordSendResult(row, serverId, displayName, now, fireDelivery) ? severity.ToString() : null,
@@ -479,7 +487,7 @@ public sealed class CustomAlertEvaluator
                     if (RetryIsDue(row.Id, serverId, now))
                     {
                         var retrySeverity = def.SeverityFor(current);
-                        var retryDelivery = await DeliverFireAsync(row, def, serverId, displayName, current, retrySeverity, cancellationToken);
+                        var retryDelivery = await DeliverFireAsync(row, def, serverId, displayName, current, retrySeverity, cancellationToken, readLabel);
                         if (RecordSendResult(row, serverId, displayName, now, retryDelivery))
                         {
                             newState = newState with { FiredSeverity = retrySeverity.ToString() };
@@ -500,7 +508,7 @@ public sealed class CustomAlertEvaluator
                     is { } changedSeverity
                     && RetryIsDue(row.Id, serverId, now))
                 {
-                    var changeDelivery = await DeliverFireAsync(row, def, serverId, displayName, current, changedSeverity, cancellationToken);
+                    var changeDelivery = await DeliverFireAsync(row, def, serverId, displayName, current, changedSeverity, cancellationToken, readLabel);
                     if (RecordSendResult(row, serverId, displayName, now, changeDelivery))
                     {
                         newState = newState with { FiredSeverity = changedSeverity.ToString() };
@@ -606,6 +614,58 @@ public sealed class CustomAlertEvaluator
         return scalar is null or DBNull ? null : Convert.ToDouble(scalar, CultureInfo.InvariantCulture);
     }
 
+    /// <summary>
+    /// #10165: reads the <see cref="CustomAlertRuleDefinition.LabelBy"/> value of the row that produced the rule's max or min on ONE server, with the
+    /// rule's own source, window, filters and server scope (<see cref="EvaluateScalarNowAsync"/>'s context and compile). The rule's metric is
+    /// compiled as a ranked panel grouped by the label dimension, which groups by the same value the scalar aggregates over, then read
+    /// largest first for a max and smallest first for a min, NULL measures last, the label value ascending breaking a tie. The group
+    /// holding the extreme row is the first group, and its label is the extreme row's label. Returns null when the read found no row or a NULL
+    /// label. Call it only when the rule fires: it is one more read of the window.
+    /// </summary>
+    public static async Task<string?> ReadExtremeLabelAsync(
+        NpgsqlDataSource pool, CustomAlertRuleDefinition definition, string storageName, DateTime nowUtc,
+        RollupAvailability rollups, RollupCoverage coverage, int composedQuerySeconds,
+        ILogger? logger, CancellationToken cancellationToken, IReadOnlyList<string>? resolvedUnregistered = null,
+        IReadOnlyList<int>? resolvedServerIds = null)
+    {
+        if (definition.LabelBy is not { } dimension)
+        {
+            return null;
+        }
+
+        var start = nowUtc.AddHours(-definition.WindowHours);
+        var servers = new[] { storageName };
+        var unregistered = resolvedUnregistered ?? await ComposeServerScope.FindUnregisteredAsync(pool, servers, cancellationToken, logger);
+        var context = new ComposeRunContext(
+            servers, start, nowUtc, ComposeRunContext.NoVariables, rollups, nowUtc, coverage, UnregisteredServers: unregistered, ScopeByResolvedIds: true);
+
+        /* Every group is kept (TopN is the int ceiling): a min reads the smallest group, which the compiler's own largest-first ranking
+           would cut off under a small limit. */
+        var ranked = definition.Plan with { Mode = PanelMode.Ranked, TopN = int.MaxValue, GroupBy = new[] { dimension } };
+        var (compiled, compileError) = ComposeCompiler.Compile(ranked, context);
+        if (compileError is not null || compiled is null)
+        {
+            logger?.LogWarning("Custom alert label read failed to compile: {Error}", compileError);
+            return null;
+        }
+
+        var direction = definition.Plan.Aggregate == ComposeAggregate.Min ? "ASC" : "DESC";
+        compiled = compiled with
+        {
+            Sql = $"SELECT {dimension.Name} FROM (\n{compiled.Sql}\n) AS ranked ORDER BY value {direction} NULLS LAST, {dimension.Name} ASC NULLS LAST LIMIT 1",
+        };
+
+        if (resolvedServerIds is not null)
+        {
+            ComposePanelRunner.BindServerIds(compiled, resolvedServerIds);
+        }
+
+        var label = compiled.FoldsAdHocHandles || compiled.ServerIdsParameter is { Value: null }
+            ? await ReadScalarInTransactionAsync(pool, compiled, composedQuerySeconds, cancellationToken)
+            : await ReadScalarAsync(pool.CreateCommand(compiled.Sql), compiled, composedQuerySeconds, cancellationToken);
+        return label is null or DBNull ? null : Convert.ToString(label, CultureInfo.InvariantCulture);
+    }
+
     /// <summary>Runs <paramref name="command"/> (the compiled statement, in autocommit or in the transaction it was built on) with the
     /// compose deadline and the compiled parameters, and disposes it.</summary>
     private static async Task<object?> ReadScalarAsync(
@@ -666,17 +726,51 @@ public sealed class CustomAlertEvaluator
     /// </summary>
     private async Task<AlertDelivery?> DeliverFireAsync(
         CustomAlertRule row, CustomAlertRuleDefinition def, int serverId, string displayName, double value,
-        AlertSeverityLevel severity, CancellationToken cancellationToken)
+        AlertSeverityLevel severity, CancellationToken cancellationToken, Func<CancellationToken, Task<string?>>? readLabel = null)
     {
         var metricName = MetricNameFor(row.Id);
         var serverKey = serverId.ToString(CultureInfo.InvariantCulture);
+        var label = await ReadFireLabelAsync(row, def, displayName, readLabel, cancellationToken);
         /* #7083: a mute rule wins; else a digest rule's open window holds the fire for the daily digest. */
         var mute = MuteJudgment.Judge(_isAlertMuted ?? (_ => false), _digestWindowReason,
             new AlertMuteContext { ServerName = displayName, ServerId = serverId, MetricName = metricName });
 
         return await _deliverer.DeliverAndReportAsync(
-            BuildFireOutcome(row, def, serverKey, displayName, value, severity, mute.Muted, mute.Hold),
+            BuildFireOutcome(row, def, serverKey, displayName, value, severity, mute.Muted, mute.Hold, label),
             cancellationToken);
+    }
+
+    /// <summary>#10165: the one extra read a fire of a <c>labelBy</c> rule makes (never an evaluation that does not fire). A read that fails or
+    /// finds no row leaves the fire as it was and logs a warning: the label is a help for the reader, and the page it rides must still go out.
+    /// A cancelled sweep still stops.</summary>
+    private async Task<string?> ReadFireLabelAsync(
+        CustomAlertRule row, CustomAlertRuleDefinition def, string displayName, Func<CancellationToken, Task<string?>>? readLabel,
+        CancellationToken cancellationToken)
+    {
+        if (def.LabelBy is null || readLabel is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            var label = await readLabel(cancellationToken);
+            if (label is null)
+            {
+                _logger.LogDebug("[{Server}] custom alert rule {Id}: the labelBy read found no row, so the fire names no {Dimension}", displayName, row.Id, def.LabelBy.Name);
+            }
+
+            return label;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning("[{Server}] custom alert rule {Id}: the labelBy read failed, so the fire names no {Dimension}: {Message}", displayName, row.Id, def.LabelBy.Name, ex.Message);
+            return null;
+        }
     }
 
     /// <summary>
@@ -687,9 +781,12 @@ public sealed class CustomAlertEvaluator
     /// <c>metric_name = "Custom:&lt;id&gt;"</c> stays the immutable history / mute / cooldown key.
     /// </summary>
     /// <param name="serverDisplayName">The monitored server's display name (<see cref="AlertOutcome.ServerName"/>).</param>
+    /// <param name="label">#10165: the <see cref="CustomAlertRuleDefinition.LabelBy"/> value of the row behind the max or min, read when
+    /// the rule fires, or null for a rule without <c>labelBy</c> or a read that found nothing. It is monitored-server text, so it goes
+    /// through <see cref="SanitizeDisplayText"/> like the rule name before it enters the short message or the detail.</param>
     public static AlertOutcome BuildFireOutcome(
         CustomAlertRule row, CustomAlertRuleDefinition def, string serverKey, string serverDisplayName,
-        double value, AlertSeverityLevel severity, bool muted, AlertHold? hold = null)
+        double value, AlertSeverityLevel severity, bool muted, AlertHold? hold = null, string? label = null)
     {
         var metricName = MetricNameFor(row.Id);
         var currentText = value.ToString("0.###", CultureInfo.InvariantCulture);
@@ -704,10 +801,24 @@ public sealed class CustomAlertEvaluator
            delivery layer renders the human name instead of the "Custom:<id>" metric key. */
         var safeName = SanitizeDisplayText(row.Name, CustomAlertRuleStore.MaxNameLength);
         var safeDescription = SanitizeDisplayText(row.Description, MaxDetailDescriptionLength);
+        /* #10165: the label is text a monitored server supplied (a job name), so it gets the rule name's treatment: no line break or
+           control char survives, so a value holding "Database: x" on its own line cannot become a label line the mute pre-fill parses. */
+        var safeLabel = def.LabelBy is { } labelDimension && label is not null
+            ? SanitizeDisplayText(label, MaxLabelValueLength)
+            : string.Empty;
+        var labelClause = safeLabel.Length == 0
+            ? string.Empty
+            : string.Create(CultureInfo.InvariantCulture, $"{def.LabelBy!.Name} {safeLabel}, ");
         var shortMessage = string.Create(CultureInfo.InvariantCulture,
-            $"{safeName}: {def.MeasureDisplayName} {currentText} (threshold {thresholdText})");
+            $"{safeName}: {def.MeasureDisplayName} {currentText} ({labelClause}threshold {thresholdText})");
         /* Plain " - " separator (never an em dash — a style tell to keep out of delivered text). */
         var detail = safeDescription.Length == 0 ? safeName : $"{safeName} - {safeDescription}";
+        if (safeLabel.Length > 0)
+        {
+            /* The same one-line form as the short message, appended to the detail's single line (not a line of its own), so no label
+               line exists for the mute pre-fill to read. */
+            detail += string.Create(CultureInfo.InvariantCulture, $" - {def.LabelBy!.Name}: {safeLabel}");
+        }
 
         return new AlertOutcome(
             serverKey,

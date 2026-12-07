@@ -738,7 +738,7 @@ public sealed partial class DarlingWorker
                 /* #10609: the width rule and the 55P03 wait judge a cut against the refill's full budget, not the capped one. A cut the tail
                    cap caused then counts as "reached with seconds left" (RebuiltRollupRefill's contract), exactly as when the pass's own
                    budget cut the refill, instead of halving the width or writing the once-a-day no-progress WARNING that blames the rollup. */
-                s_rebuiltRollupRefillBudget, refillBudget.Token, _rebuiltRollupRefillWarnings);
+                s_rebuiltRollupRefillBudget, refillBudget.Token, _rebuiltRollupRefillWarnings, dataSource: _postgres);
             if (refill.SlicesRun > 0 || refill.Failures > 0 || refill.MarkersLeft > 0)
             {
                 _logger.LogInformation(
@@ -874,7 +874,7 @@ public sealed partial class DarlingWorker
 
                 try
                 {
-                    var seamSummary = await TimescaleSupport.RepairMaterializationSeamsAsync(connection, _logger, DateTime.UtcNow, seamBudget.Token);
+                    var seamSummary = await TimescaleSupport.RepairMaterializationSeamsAsync(connection, _logger, DateTime.UtcNow, seamBudget.Token, _postgres);
                     if (seamSummary.BucketsRepaired > 0 || seamSummary.BucketsDeferred > 0 || seamSummary.Failures > 0 || seamSummary.DailyBucketsChained > 0)
                     {
                         _logger.LogInformation(
@@ -965,7 +965,7 @@ public sealed partial class DarlingWorker
 
             await TimescaleSupport.EnsureRetentionPoliciesAsync(
                 connection, _logger, TimescaleSupport.RetentionSweepPass.Periodic,
-                otherRepairRunning: () => _materializationHoleRepairRunning, budget.Token);
+                otherRepairRunning: () => _materializationHoleRepairRunning, budget.Token, dataSource: _postgres);
             await ReopenPassConnectionAsync(connection, "the retention policy sweep", _logger, budget.Token);
 
             /* #4299: the service's own raw-purge trigger — ONLY reached from this Periodic pass, never

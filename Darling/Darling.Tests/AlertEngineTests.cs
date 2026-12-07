@@ -364,6 +364,7 @@ public sealed class AlertEngineTests
         public DateTime? LastWaitPileupNow { get; private set; }
         public int? LastWaitPileupWindowMinutes { get; private set; }
         public DateTime? LastWaitPileupRequestsCollection { get; private set; }
+        public IReadOnlyList<string>? LastWaitPileupRequestsExcludedDatabases { get; private set; }
         public IReadOnlyList<string>? LastWaitPileupRequestsWaitTypes { get; private set; }
         public bool ThrowOnWaitPileup { get; set; }
         public bool ThrowOnWaitPileupRequests { get; set; }
@@ -383,9 +384,10 @@ public sealed class AlertEngineTests
         }
 
         public Task<IReadOnlyList<WaitPileupRequest>> GetWaitPileupRequestsAsync(
-            string serverKey, DateTime collectionTimeUtc, IReadOnlyList<string> waitTypes, int maxRows, CancellationToken cancellationToken = default)
+            string serverKey, DateTime collectionTimeUtc, IReadOnlyList<string> waitTypes, IReadOnlyList<string> excludedDatabases, int maxRows, CancellationToken cancellationToken = default)
         {
             LastWaitPileupRequestsCollection = collectionTimeUtc;
+            LastWaitPileupRequestsExcludedDatabases = excludedDatabases;
             LastWaitPileupRequestsWaitTypes = waitTypes;
             if (ThrowOnWaitPileupRequests)
             {
@@ -5839,7 +5841,7 @@ public sealed class AlertEngineTests
         public Task<WaitPileupWindow> GetWaitPileupWindowAsync(string serverKey, int lookbackMinutes, DateTime now, int windowMinutes, CancellationToken cancellationToken = default) =>
             Task.FromResult(WaitPileupWindow.Empty);
         public Task<IReadOnlyList<WaitPileupRequest>> GetWaitPileupRequestsAsync(
-            string serverKey, DateTime collectionTimeUtc, IReadOnlyList<string> waitTypes, int maxRows, CancellationToken cancellationToken = default) =>
+            string serverKey, DateTime collectionTimeUtc, IReadOnlyList<string> waitTypes, IReadOnlyList<string> excludedDatabases, int maxRows, CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<WaitPileupRequest>>(Array.Empty<WaitPileupRequest>());
         public Task<List<PvsPressureInfo>> GetPvsPressureAsync(string serverKey, CancellationToken cancellationToken = default) =>
             throw new InvalidOperationException("store down");

@@ -3202,7 +3202,7 @@ public sealed class AlertEngine
         try
         {
             return await _readAdapter.GetWaitPileupRequestsAsync(
-                key, collectionTime, findings.Select(f => f.WaitType).ToList(), WaitPileupEvaluator.DetailMaxRows, ct);
+                key, collectionTime, findings.Select(f => f.WaitType).ToList(), _settings.ExcludedDatabases, WaitPileupEvaluator.DetailMaxRows, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
