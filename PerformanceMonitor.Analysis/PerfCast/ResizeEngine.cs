@@ -43,7 +43,8 @@ public sealed record ResizeLookbackHour(
 /// (<see cref="QueriesMultiplierCheck.Passed"/>) and its 95th percentile fit (<see cref="QueriesMultiplierCheck.P95FitHolds"/>).
 /// <paramref name="ProjectionLowConfidence"/> is the projection's low-confidence flag (<see cref="PerfCastSummary.LowConfidence"/>).
 /// <paramref name="LoadLabel"/> names the load the projection's fit is against (<see cref="CpuProjectionRequest.LoadLabel"/>), batch
-/// requests when null.</summary>
+/// requests when null. <paramref name="P95FitFailure"/> is the part of the 95th percentile fit's check that failed
+/// (<see cref="QueriesMultiplierCheck.P95FitFailure"/>), which the not-sized sentence names, and None gives the busiest hours' words.</summary>
 public sealed record ResizeRequest(
     IReadOnlyList<ResizeLookbackHour> Hours,
     IReadOnlyList<CpuCountSample> CpuCounts,
@@ -56,7 +57,8 @@ public sealed record ResizeRequest(
     bool ProjectionLowConfidence,
     int LookaheadDays = CpuHeadroomEngine.MaxLookaheadDays,
     double? TodayPeakPercent = null,
-    CpuLoadLabel? LoadLabel = null);
+    CpuLoadLabel? LoadLabel = null,
+    P95FitFailure P95FitFailure = P95FitFailure.None);
 
 /// <summary>
 /// One side of a CPU count change (#10534), from its own counted hours only. <paramref name="FirstHourUtc"/> and
@@ -466,7 +468,7 @@ public static class ResizeEngine
                 $"The capacity gap in cores {atLoad} cannot be sized from this data: the server did not pass the per-server load check, so CPU is not known to scale with its load.")
             : multiplier != 1.0 && !request.P95FitHolds
                 ? string.Create(CultureInfo.InvariantCulture,
-                    $"The capacity gap in cores {atLoad} cannot be sized from this data: the hourly 95th percentile's own fit against {(request.LoadLabel ?? CpuLoadLabel.BatchRequests).Load} misses the busiest 20%, so its projected peak {atLoad} is not known.")
+                    $"The capacity gap in cores {atLoad} cannot be sized from this data: {P95FitFailureWords.Words(request.P95FitFailure, request.LoadLabel ?? CpuLoadLabel.BatchRequests)}, so its projected peak {atLoad} is not known.")
                 : null;
         if (notSized is not null)
         {

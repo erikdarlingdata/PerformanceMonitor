@@ -295,6 +295,8 @@ public sealed class DarlingMcpHeadroomTools
                             // The slope that moves the projected 95th percentile and headroom, and whether its own fit holds.
                             p95_slope = Math.Round(check.P95Slope, 4),
                             p95_fit_holds = check.P95FitHolds,
+                            // The part of that fit's check that failed (#10852): slope, busiest_hours or both, null when it holds or was not run.
+                            p95_fit_failure = check.P95FitFailure == P95FitFailure.None ? null : Snake(check.P95FitFailure.ToString()),
                             // The fit's mean miss in CPU points, numbers and never error text.
                             in_sample_fit_error_points = Math.Round(check.InSampleError, 2),
                             busy_hour_fit_error_points = Math.Round(check.BusyHourError, 2),

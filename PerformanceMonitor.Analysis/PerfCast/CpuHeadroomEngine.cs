@@ -452,6 +452,8 @@ public static class CpuHeadroomEngine
             check.Passed && m != 1.0 && (check.P95FitHolds || m > 1.0) ? check.P95Slope * (m - 1.0) * loadModel.Predict(hour) : 0.0;
         // Below 1x with a weak 95th percentile fit the drop is not known.
         bool dropNotKnown = check.Passed && !check.P95FitHolds && multiplier < 1.0;
+        // The weak fit's reason, its slope, its busiest hours or both, in the words the resize sentence uses too (#10852).
+        string p95Reason = P95FitFailureWords.Words(check.P95FitFailure, label);
 
         // Headroom: the multiplier at which the projected peak of the hourly 95th percentile over the lookahead reaches the
         // limit, up to the highest offered. The projected 95th percentile of an hour and its move at a multiplier depend only
@@ -512,7 +514,7 @@ public static class CpuHeadroomEngine
             headroomSentence = multiplier == 1.0
                 ? string.Create(CultureInfo.InvariantCulture, $"The {peakName} ({peakAtMultiplier:0.#}%) already reaches the {limitPercent:0.#}% limit at today's queries{first}.")
                 : dropNotKnown
-                    ? string.Create(CultureInfo.InvariantCulture, $"The {peakName} ({peakToday:0.#}%) already reaches the {limitPercent:0.#}% limit at today's queries{first}. Its drop {dropAt} is not known, because the hourly 95th percentile's own fit against {label.Load} misses the busiest 20%, so today's peak is shown.")
+                    ? string.Create(CultureInfo.InvariantCulture, $"The {peakName} ({peakToday:0.#}%) already reaches the {limitPercent:0.#}% limit at today's queries{first}. Its drop {dropAt} is not known, because {p95Reason}, so today's peak is shown.")
                     : string.Create(CultureInfo.InvariantCulture, $"The {peakName} is {peakAtMultiplier:0.#}% {atApplied}. It already reaches the {limitPercent:0.#}% limit at today's queries{first}.");
         }
         else if (growthHolds)
@@ -553,12 +555,12 @@ public static class CpuHeadroomEngine
         {
             // Above 1x the hours move by the larger slope, an upper estimate, and below 1x the 95th percentile stays at today's (#10796).
             // A reach with growth, its date, a drop below 1x and a quiet past today's queries would come from a 95th percentile fit
-            // that missed its own busiest hours, so none is given.
+            // that failed its own check, so none is given, and the sentence names the part that failed.
             headroomSentence = multiplier == 1.0
-                ? string.Create(CultureInfo.InvariantCulture, $"The {peakName} is {peakToday:0.#}%, under the {limitPercent:0.#}% limit at today's queries. No reach with growth is given, because the hourly 95th percentile's own fit against {label.Load} misses the busiest 20%.")
+                ? string.Create(CultureInfo.InvariantCulture, $"The {peakName} is {peakToday:0.#}%, under the {limitPercent:0.#}% limit at today's queries. No reach with growth is given, because {p95Reason}.")
                 : dropNotKnown
-                    ? string.Create(CultureInfo.InvariantCulture, $"The {peakName} is {peakToday:0.#}%, under the {limitPercent:0.#}% limit at today's queries. Its drop {dropAt} is not known, so today's peak is shown, and no reach with growth is given, because the hourly 95th percentile's own fit against {label.Load} misses the busiest 20%.")
-                    : string.Create(CultureInfo.InvariantCulture, $"The {peakName} is {peakToday:0.#}%, under the {limitPercent:0.#}% limit at today's queries, and {peakAtMultiplier:0.#}% {atApplied} on the larger of the two slopes. No reach with growth or date is given, because the hourly 95th percentile's own fit against {label.Load} misses the busiest 20%.");
+                    ? string.Create(CultureInfo.InvariantCulture, $"The {peakName} is {peakToday:0.#}%, under the {limitPercent:0.#}% limit at today's queries. Its drop {dropAt} is not known, so today's peak is shown, and no reach with growth is given, because {p95Reason}.")
+                    : string.Create(CultureInfo.InvariantCulture, $"The {peakName} is {peakToday:0.#}%, under the {limitPercent:0.#}% limit at today's queries, and {peakAtMultiplier:0.#}% {atApplied} on the larger of the two slopes. No reach with growth or date is given, because {p95Reason}.");
         }
         else
         {
@@ -980,7 +982,7 @@ public static class CpuHeadroomEngine
             : slope <= 0
                 ? $"The queries multiplier is not offered: CPU does not rise with {label.Load} on this server."
                 : string.Create(CultureInfo.InvariantCulture, $"The queries multiplier is not offered: CPU fitted against {label.Load} on the quieter 80% of hours misses the busiest 20% by {busyError:0.##} points against {inError:0.##} in sample, more than {BusyErrorRatioLimit:0.#} times.");
-        return new QueriesMultiplierCheck(passed, pairs.Count, slope, intercept, inError, busyError, highestLoad, passed ? highestMultiplier : 1.0, sentence, p95Slope, p95Holds);
+        return new QueriesMultiplierCheck(passed, pairs.Count, slope, intercept, inError, busyError, highestLoad, passed ? highestMultiplier : 1.0, sentence, p95Slope, p95Holds, p95Line.Failure);
     }
 
     /// <summary>One line of a multiplier check: CPU fitted against a load by least squares, its mean absolute error on the fitted hours
@@ -989,7 +991,16 @@ public static class CpuHeadroomEngine
     /// <see cref="InSampleErrorFloor"/>.</summary>
     internal readonly record struct MultiplierLine(double Slope, double Intercept, double InError, double BusyError)
     {
-        public bool PassesCheck => Slope > 0 && BusyError <= BusyErrorRatioLimit * Math.Max(InError, InSampleErrorFloor);
+        public bool PassesCheck => SlopeRises && BusiestHoursHold;
+
+        /// <summary>The slope half of the check: the line rises with the load.</summary>
+        public bool SlopeRises => Slope > 0;
+
+        /// <summary>The busy-hour half of the check: the busiest 20% are predicted within the limit times the floored in-sample error.</summary>
+        public bool BusiestHoursHold => BusyError <= BusyErrorRatioLimit * Math.Max(InError, InSampleErrorFloor);
+
+        /// <summary>Which half of the check failed (#10852), None when it passes.</summary>
+        public P95FitFailure Failure => P95FitFailureWords.Of(SlopeRises, BusiestHoursHold);
     }
 
     /// <summary>The multiplier check's line on <paramref name="pairsByLoad"/>, ordered by load ascending: fitted on the quieter 80% of

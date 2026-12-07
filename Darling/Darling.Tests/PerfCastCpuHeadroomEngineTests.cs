@@ -1029,6 +1029,79 @@ public sealed class PerfCastCpuHeadroomEngineTests
         Assert.Equal(
             "The projected weekly CPU peak is 73.2%, under the 80% limit at today's queries, and 88.2% at 1.2x queries on the larger of the two slopes. No reach with growth or date is given, because the hourly 95th percentile's own fit against batch requests misses the busiest 20%. The queries multiplier 1.5x is past the highest the server offers, so the projection is at 1.2x.",
             at15.Summary.Headroom.Sentence);
+        Assert.Equal(P95FitFailure.BusiestHours, at1.Multiplier!.P95FitFailure);
+    }
+
+    /// <summary>#10852: the mean rises 0.2 points per batch request/sec and holds, and the hourly 95th percentile falls 0.1 from
+    /// <paramref name="p95Base"/>, so its own fit predicts its busiest hours but its slope is not above 0. <paramref name="busyJump"/> lifts
+    /// it at 110/sec and over, among the busiest 20% the fit is judged on, so a jump fails that half too.</summary>
+    private static List<CpuHourSample> FallingNinetyFifthPercentileHours(double p95Base, double busyJump = 0.0) =>
+        LookbackHours()
+            .Select(h => new CpuHourSample(
+                h.Hour,
+                60,
+                5.0 + 0.2 * LoadWithSpike(h.Hour) + Noise(h.Index),
+                p95Base - 0.1 * LoadWithSpike(h.Hour) + (LoadWithSpike(h.Hour) >= 110.0 ? busyJump : 0.0) + Noise(h.Index)))
+            .ToList();
+
+    [Fact]
+    public void AFallingNinetyFifthPercentileFit_SaysItDoesNotRiseWithTheLoad_NotThatItMissesTheBusiestHours()
+    {
+        // #10852: the 95th percentile peaks at 69% at 10/sec and falls to 57.5% at 125/sec while the mean rises, and its busiest hours sit
+        // on its line. The fit fails on its slope alone, so each sentence names the slope, never a miss of the busiest 20%.
+        var cpu = FallingNinetyFifthPercentileHours(p95Base: 70.0);
+        var at1 = Project(cpu, load: LoadHours());
+        var half = Project(cpu, load: LoadHours(), multiplier: 0.5);
+        var grow = Project(cpu, load: LoadHours(), multiplier: 1.2);
+
+        Assert.True(at1.Multiplier!.Passed, at1.Multiplier.Sentence);
+        Assert.False(at1.Multiplier.P95FitHolds);
+        Assert.Equal(P95FitFailure.Slope, at1.Multiplier.P95FitFailure);
+        Assert.Equal(PerfCastHeadroomState.NotReached, at1.Summary.Headroom.State);
+        Assert.EndsWith(
+            "under the 80% limit at today's queries. No reach with growth is given, because the hourly 95th percentile does not rise with batch requests.",
+            at1.Summary.Headroom.Sentence,
+            StringComparison.Ordinal);
+        Assert.Equal(0.5, half.QueriesMultiplierApplied);
+        Assert.EndsWith(
+            "Its drop at 0.5x queries is not known, so today's peak is shown, and no reach with growth is given, because the hourly 95th percentile does not rise with batch requests.",
+            half.Summary.Headroom.Sentence,
+            StringComparison.Ordinal);
+        Assert.Equal(1.2, grow.QueriesMultiplierApplied);
+        Assert.EndsWith(
+            "at 1.2x queries on the larger of the two slopes. No reach with growth or date is given, because the hourly 95th percentile does not rise with batch requests.",
+            grow.Summary.Headroom.Sentence,
+            StringComparison.Ordinal);
+
+        // A peak already over the limit today: at 0.5x the drop is not known for the same reason.
+        var overHalf = Project(FallingNinetyFifthPercentileHours(p95Base: 90.0), load: LoadHours(), multiplier: 0.5);
+        Assert.Equal(PerfCastHeadroomState.ReachedAtToday, overHalf.Summary.Headroom.State);
+        Assert.EndsWith(
+            " UTC. Its drop at 0.5x queries is not known, because the hourly 95th percentile does not rise with batch requests, so today's peak is shown.",
+            overHalf.Summary.Headroom.Sentence,
+            StringComparison.Ordinal);
+        Assert.All(new[] { at1, half, grow, overHalf }, p => Assert.DoesNotContain("busiest 20%", p.Summary.Headroom.Sentence, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ANinetyFifthPercentileFitThatFailsBothHalves_NamesBoth()
+    {
+        // #10852: the 95th percentile falls 0.1 on the quieter hours and jumps 30 points at 110/sec and over, so its fit fails on its slope
+        // and on its busiest hours, and the sentence names both. Its peak is 69% at 110/sec, under the limit.
+        var cpu = FallingNinetyFifthPercentileHours(p95Base: 50.0, busyJump: 30.0);
+        var at1 = Project(cpu, load: LoadHours());
+        var half = Project(cpu, load: LoadHours(), multiplier: 0.5);
+
+        Assert.True(at1.Multiplier!.Passed, at1.Multiplier.Sentence);
+        Assert.Equal(P95FitFailure.Both, at1.Multiplier.P95FitFailure);
+        Assert.EndsWith(
+            "No reach with growth is given, because the hourly 95th percentile does not rise with batch requests, and its own fit misses the busiest 20%.",
+            at1.Summary.Headroom.Sentence,
+            StringComparison.Ordinal);
+        Assert.EndsWith(
+            "and no reach with growth is given, because the hourly 95th percentile does not rise with batch requests, and its own fit misses the busiest 20%.",
+            half.Summary.Headroom.Sentence,
+            StringComparison.Ordinal);
     }
 
     [Fact]
