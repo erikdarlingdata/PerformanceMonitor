@@ -170,6 +170,11 @@ public sealed class RebuiltCorrectedDailyBelowFloorLiveTests
             var slices = await RebuildTheCorrectedDailyAsync(connection);
 
             Assert.True(slices.Count > 0, "the refill must run slices over the rebuilt corrected daily");
+
+            /* #10720: a slice wholly below F runs nothing, so the refill does not count it as a slice run or hand it to the slice hook. */
+            var belowF = slices.Where(s => s.To <= floor).ToList();
+            Assert.True(belowF.Count == 0,
+                "the refill reported slices wholly below F as run: " + string.Join(", ", belowF.Select(s => $"{s.From:yyyy-MM-dd}..{s.To:yyyy-MM-dd}")));
             var held = await DayCountsAsync(connection, $"collect.{CorrectedDaily}", "bucket", "execution_count_sum", now.Date);
             Assert.True(held.Count > 0, "the corrected daily must hold the days from F up");
             Assert.True(held.Keys.All(d => d >= floor), $"the corrected daily must hold nothing below F {floor:O}; it holds {held.Keys.Min():O}");

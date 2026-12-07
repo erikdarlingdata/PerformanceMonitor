@@ -5,6 +5,7 @@ only `Darling.Tests.` keys left them out of the partition it printed, so it show
 from an empty working directory, so no assembly is found and the weights path is the one that runs, even on a runner that
 holds the fetched build.
 """
+import hashlib
 import json
 import os
 import re
@@ -42,6 +43,7 @@ def write_scans(folder, rev, *body):
             if rev:
                 f.write(f"rev\t{rev}\n")
             f.write(headers[suite])
+            f.write(f"body\t{len(body)}\t" + hashlib.sha256("\n".join(body).encode("utf-8")).hexdigest() + "\n")  # #10667: the count and digest of the rows
             for line in body:
                 f.write(line + "\n")
 
