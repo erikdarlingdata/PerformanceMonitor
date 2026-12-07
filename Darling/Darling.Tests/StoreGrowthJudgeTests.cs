@@ -607,11 +607,11 @@ public sealed class StoreGrowthJudgeTests
     }
 
     [Fact]
-    public void ABelowHighClimbWithNoRiseForItsLastDay_StillCrosses_ButIsNotADailyRate()
+    public void ABelowHighClimbWithNoRiseForItsLastDay_IsHeld()
     {
-        /* #10881: a table purged below an older high climbs 6 GB a day, judged at hour 60 with its last day's rise and without it (too few
-           samples at the end of a day). With it, the line crosses and its growth is a daily rate. Without it, the line crosses as before,
-           but nothing shows the last day still climbs, so it is taking in and gives no days until full. */
+        /* #10881, #10897: a table purged below an older high climbs 6 GB a day, judged at hour 60 with its last day's rise and without it
+           (too few samples at the end of a day). With it, the line crosses and its growth is a daily rate. Without it, nothing shows the
+           last day still climbs, so with no open alert the line is held: it neither starts an alert nor ends one. */
         static double Purged(int hour) => hour < -7 * 24 ? 100.0 * Gb : hour < 0 ? 50.0 * Gb : 50.0 * Gb + 6.0 * Gb * hour / 24.0;
 
         var known = StoreGrowthJudge.Judge(SeriesAt("query_stats", false, 60, Purged), floorGb: 2);
@@ -621,15 +621,15 @@ public sealed class StoreGrowthJudgeTests
         Assert.True(known.Crossed);
         Assert.False(known.TakingIn);
         Assert.NotNull(unknown);
-        Assert.True(unknown.Crossed);
-        Assert.True(unknown.TakingIn);
+        Assert.False(unknown.Crossed);
+        Assert.True(unknown.Held);
     }
 
     [Fact]
-    public void ARiseOverTooFewSamples_IsUnknown_SoABelowHighClimbCrossesAsBefore()
+    public void ARiseOverTooFewSamples_IsUnknown_SoABelowHighClimbIsHeld()
     {
-        /* #10881: a mean of one sample is not a span's level. One sample in either span gives no rise, two do. The 6 GB a day climb at
-           hour 60 with the day before's end left one sample (hours 33 to 35 missing): no rise, so it crosses as before, as taking in. */
+        /* #10881, #10897: a mean of one sample is not a span's level. One sample in either span gives no rise, two do. The 6 GB a day climb
+           at hour 60 with the day before's end left one sample (hours 33 to 35 missing): no rise, so with no open alert it is held. */
         Assert.Null(StoreGrowthJudge.LastDayRise(10.0 * Gb, 1, 10.0 * Gb, 4));
         Assert.Null(StoreGrowthJudge.LastDayRise(10.0 * Gb, 4, 10.0 * Gb, 1));
         Assert.Equal((long?)0, StoreGrowthJudge.LastDayRise(10.0 * Gb, 2, 10.0 * Gb, 2));
@@ -641,8 +641,25 @@ public sealed class StoreGrowthJudgeTests
 
         Assert.Null(rise);
         Assert.NotNull(line);
-        Assert.True(line.Crossed);
-        Assert.True(line.TakingIn);
+        Assert.False(line.Crossed);
+        Assert.True(line.Held);
+    }
+
+    [Fact]
+    public async Task AStraddlingStepWithItsNewestThreeHoursMissing_DoesNotPage()
+    {
+        /* #10897: the 24 GB straddling step, with a 16 GB floor, judged hourly with the samples of hours 29 to 31 missing. At hour 31 the
+           newest 4 hours hold one sample, so the rise is unknown. The day means still grow two days running, but an unknown rise starts no
+           alert, so no hour to 72 pages. */
+        static double Store(int hour) => BelowHighStore(hour) + (hour >= 0 ? 24.0 * Gb : 0);
+        static bool Gap(int hour) => hour is >= 29 and <= 31;
+        StoreGrowthReading Reading(int hour) =>
+            new(new List<StoreGrowthSeries> { new("store", true, DaySizesAt(hour, Store, Gap), LastDayRiseAt(hour, Store, Gap)) });
+        Assert.Null(LastDayRiseAt(31, Store, Gap));
+        var h = new DarlingSelfAlertTests.Harness { StoreGrowth = new StoreGrowthSettings(true, 16, 2) };
+        var firedAt = await ApplyHourlyAsync(h, h.Build(), 73, Reading, 500 * Gb);
+
+        Assert.True(firedAt.Count == 0, $"paged at hours {string.Join(", ", firedAt)}");
     }
 
     [Fact]
@@ -768,6 +785,13 @@ public sealed class StoreGrowthJudgeTests
         series.Sizes[2] = null;
         Assert.False(StoreGrowthJudge.Judge(series, floorGb: 16)?.Held);
         Assert.True(StoreGrowthJudge.Judge(series, floorGb: 16, open: true)?.Held);
+
+        /* An open line whose rise is unknown (too few samples at a span) stays crossed, taking in. */
+        static double Purged(int h) => h < -7 * 24 ? 100.0 * Gb : h < 0 ? 50.0 * Gb : 50.0 * Gb + 6.0 * Gb * h / 24.0;
+        var unknown = StoreGrowthJudge.Judge(new StoreGrowthSeries("query_stats", false, DaySizesAt(60, Purged)), floorGb: 2, open: true);
+        Assert.NotNull(unknown);
+        Assert.True(unknown.Crossed);
+        Assert.True(unknown.TakingIn);
     }
 
     [Fact]

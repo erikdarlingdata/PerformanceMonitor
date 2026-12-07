@@ -35,7 +35,8 @@ internal sealed record StoreGrowthReading(IReadOnlyList<StoreGrowthSeries> Serie
 /// known to climb (#10881). A usual day before, a smaller unrelated one, or one with no growth value leaves it taking in (#10868,
 /// #10871). A day mean takes a change in over the 24 hours after it, so the last day's mean then may hold only part of the change.
 /// <see cref="Held"/> is true when the line did not cross but would have on every test except the day before, and that day has no growth
-/// value: the rate is unknown, not usual (#10871). <see cref="Stepped"/> is true when, below an older high, the line grew two days running
+/// value, or, below an older high, it grew two days running and its last day's rise is unknown: the rate is unknown, not usual (#10871,
+/// #10897). <see cref="Stepped"/> is true when, below an older high, the line grew two days running
 /// over its line but its last day is known not to climb and no open alert holds it: a change that has ended, still being taken into the day
 /// mean, so its growth is not a daily rate either (#10881). An open line in that state stays crossed, as taking in (#10897).</summary>
 internal sealed record StoreGrowthLine(string Name, bool IsStore, long GrowthBytes, long? BaselineBytes, bool Crossed, bool TakingIn = false, bool Held = false, bool Stepped = false);
@@ -168,7 +169,8 @@ internal static class StoreGrowthJudge
     /// new high, or, when it starts below an older high (after a purge, a truncate or a cut in retention), grows two days running and is
     /// still growing. The climb check starts a below-high alert and does not end one (#10897): an <paramref name="open"/> line (one that
     /// crossed on the alert still standing) stays crossed while it grows two days running over its line, as every line did before #10881,
-    /// so it never crosses where that rule would not. Its growth then is not shown to be a daily rate, so it is taking in.</summary>
+    /// so it never crosses where that rule would not. Its growth then is not shown to be a daily rate, so it is taking in. An unknown rise
+    /// below an older high keeps the line's state: crossed when open, held otherwise.</summary>
     internal static StoreGrowthLine? Judge(StoreGrowthSeries series, int floorGb, bool open = false)
     {
         if (DayGrowth(series.Sizes, 0) is not long growth)
@@ -185,21 +187,22 @@ internal static class StoreGrowthJudge
         var grewBefore = baseline is long gb && GrewTheDayBefore(series.Sizes, gb, floorGb);
         /* #10881: a one-off step that straddles a day boundary puts part of itself in the day before's mean and the rest in the last day's,
            so day means alone read it as growth two days running. Its newest hours sit where they sat a day before, while a climb's sit a
-           day's growth higher. Null when either span has too few samples: the line crosses as before, but its growth is not shown to be a
-           daily rate. Limit: a large step that lands in the first hours of a day (under RiseHours before the last day began) can still
+           day's growth higher. Null when either span has too few samples: the line is held (#10897). Limit: a large step that lands in the first hours of a day (under RiseHours before the last day began) can still
            cross for about an hour, as taking in, with no days-until-full figure. */
         bool? climbing = series.LastDayRise is long rise ? rise > 0 && rise >= ClimbRiseShare * growth : null;
         /* #10897: the climb check reads a 4-hour rise against a day-mean growth that still carries yesterday's rate, and one sample that
            jitters across a span edge moves the rise. On an open line it would end the alert while the line still grows two days running,
            and page again when the check passes. An open line keeps the rule it crossed under without the climb check: overLine and
-           grewBefore, never more than the rule before #10881. */
-        var crossed = overLine && (atNewHigh || (grewBefore && (climbing != false || open)));
+           grewBefore, never more than the rule before #10881. A rise that is unknown (a span with too few samples) neither starts nor
+           ends one: a line with no open alert is held, not crossed, so a finished step with a sweep gap at a span does not page. */
+        var crossed = overLine && (atNewHigh || (grewBefore && (climbing == true || open)));
         var stepped = overLine && !atNewHigh && grewBefore && climbing == false && !open;
         var dayBefore = DayGrowth(series.Sizes, 1);
         /* #10871: below an older high the line crosses only on the day before, so with no growth value for that day the rate is unknown,
            not usual. The evaluator keeps its state, as it does for a missing last day or baseline. A last day known to be flat would not
-           cross whatever the day before did, so it is not held (#10881), unless the line is open, which the climb check does not end (#10897). */
-        var held = overLine && !crossed && dayBefore is null && (climbing != false || open);
+           cross whatever the day before did, so it is not held (#10881), unless the line is open, which the climb check does not end (#10897).
+           A line that grew two days running with an unknown rise is held too (#10897). */
+        var held = overLine && !crossed && ((dayBefore is null && (climbing != false || open)) || (grewBefore && climbing is null));
         /* A day mean takes in a change over the 24 hours after it. The growth is a daily rate only when the day before grew too and carried
            at least half of the last day's growth (a steady climb that starts at a day's edge shows half its rate in that first day). A usual
            day before, a smaller unrelated one, or one with no growth value leaves the growth as possibly the part taken in so far (#10868,

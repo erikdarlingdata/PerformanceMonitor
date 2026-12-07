@@ -6504,7 +6504,7 @@ internal sealed class DarlingSelfAlertEvaluator
     /// last day's climb check starts a below-high alert and does not end one. The first reading with the store line judged against a typical day and no line crossed or held clears the state and, when the
     /// alert had fired, writes ONE "Store Growth Resolved" row. A null reading is a read that failed, a reading whose store line cannot be
     /// judged (the last 24 hours or the 24 hours before have too few hourly samples) is a missing day, a store line with no typical day is an
-    /// unknown rate, and a line held for a day before with no growth value is an unknown rate: nothing changes. Internal so it pins directly
+    /// unknown rate, and a line held for a day before with no growth value or for an unknown rise is an unknown rate: nothing changes. Internal so it pins directly
     /// with a recording deliverer and a controllable clock.
     /// </summary>
     internal async Task ApplyStoreGrowthAsync(StoreGrowthReading? reading, long? freeBytes, CancellationToken cancellationToken)
@@ -6540,7 +6540,8 @@ internal sealed class DarlingSelfAlertEvaluator
             if (verdict.Held)
             {
                 /* #10871: a line below an older high would cross but its day before (48 to 72 hours back) has too few hourly samples to give
-                   a growth. An unknown rate is not the usual rate: no resolution, no alert, and every mark stays. */
+                   a growth, or (#10897) it grew two days running and a span of its last day's rise has too few samples. An unknown rate is
+                   not the usual rate: no resolution, no alert, and every mark stays. */
                 return;
             }
 
