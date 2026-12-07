@@ -145,7 +145,7 @@ public static partial class SensitiveStatements
         switch (node)
         {
             case JsonObject obj:
-                WalkObject(obj, text, xml, keyText, ref changed);
+                WalkObject(obj, key, text, xml, keyText, ref changed);
                 return obj;
             case JsonArray arr:
                 for (int i = 0; i < arr.Count; i++)
@@ -172,7 +172,7 @@ public static partial class SensitiveStatements
     }
 
     private static void WalkObject(
-        JsonObject obj, Func<string?, string?, string?> text, Func<string?, string?, string?> xml,
+        JsonObject obj, string? parentKey, Func<string?, string?, string?> text, Func<string?, string?, string?> xml,
         Func<string?, string?> keyText, ref bool changed)
     {
         // An alert context field ({"label": ..., "value": ...}): the label says what the value holds.
@@ -212,6 +212,8 @@ public static partial class SensitiveStatements
 
             bool childChanged = false;
             string valueKey = label is not null && string.Equals(key, "value", StringComparison.Ordinal) ? label : key;
+            // #10842: an object of name to value (compiled_parameters) is judged by its own key, so each value is a parameter value.
+            if (parentKey is not null && McpDataDetailKeys.IsValueMap(parentKey)) valueKey = parentKey;
             JsonNode? newValue = Walk(value, valueKey, text, xml, keyText, ref childChanged);
             if (childChanged) objectChanged = true;
             rebuilt.Add(new KeyValuePair<string, JsonNode?>(newKey, newValue));
