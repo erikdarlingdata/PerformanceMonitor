@@ -891,7 +891,9 @@ ORDER BY p.last_collected DESC, p.query_hash, p.database_name";
                 postgres, planCacheBudget, limit,
                 async (_, _, step, collected, elapsed, ct) =>
                 {
-                    if (!settled)
+                    /* The match read is taken up only while a span is left to read by it, so a probe in the reply means a span was read by
+                       the digests. */
+                    if (!settled && step < spans.Count && collected.Count <= limit)
                     {
                         var left = headStart - (long)elapsed().TotalMilliseconds;
                         if (step == 0 && left > 0 && !matchAhead.IsCompleted)
