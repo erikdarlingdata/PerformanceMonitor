@@ -114,6 +114,16 @@ public static class StageTimeBudget
     /// which are muted.</summary>
     public const string MuteFilter = "mute_filter";
 
+    /// <summary>
+    /// #10446: the read of the forcing and automatic-plan-correction state behind each force-plan target. The tool makes it
+    /// after the pass's drill-downs, to say whether a plan can be forced now, and it stops at the pass's last instant. A
+    /// reply without it says so in each target's <c>state_note</c>, and the findings are the pass's whole answer.
+    /// </summary>
+    public const string ForcePlanState = "force_plan_state";
+
+    /// <summary>Where a left-out force-plan state read's <c>read_it_with</c> sends the reader. An as_of pass stores no findings, so the stored ones are no answer.</summary>
+    public const string ForcePlanStateReadItWith = "the same call again";
+
     /// <summary>Where a left-out configuration change check's <c>read_it_with</c> sends the reader for the changes.</summary>
     public const string ConfigChangeCheckReadItWith =
         "get_server_config_changes, get_database_config_changes and get_trace_flag_changes, or the scheduled pass's finding in get_analysis_findings";
@@ -174,6 +184,8 @@ public static class StageTimeBudget
                 $"The recurrence labels were left out for time: this call stops reading the prior weeks' findings {seconds} s from its start, so no finding in this answer says whether it recurs at this hour or whether a maintenance window moved. Each finding is otherwise complete.",
             MuteFilter =>
                 $"This call ended before it could read the mute rules: it gives that read {seconds} s from its start, and a finding cannot be shown without knowing whether it is muted. No finding is in this answer and that is not an all-clear. The same call again often finishes, and the scheduled pass has no time limit.",
+            ForcePlanState =>
+                $"The forcing and automatic-plan-correction state read was left out for time: this call stops it {seconds} s from its start, so each force-plan target's state_note says the state was not read and eligible rests only on the finding's own evidence. The findings in this answer are whole.",
             _ => null
         };
     }
@@ -239,7 +251,9 @@ public static class StageTimeBudget
                 ["read"] = read,
                 ["reason"] = Reason,
                 ["budget_seconds"] = seconds,
-                ["read_it_with"] = string.Equals(read, ConfigChangeCheck, StringComparison.Ordinal) ? ConfigChangeCheckReadItWith : $"the same call again, or {LastWholePass}"
+                ["read_it_with"] = string.Equals(read, ConfigChangeCheck, StringComparison.Ordinal) ? ConfigChangeCheckReadItWith
+                    : string.Equals(read, ForcePlanState, StringComparison.Ordinal) ? ForcePlanStateReadItWith
+                    : $"the same call again, or {LastWholePass}"
             }).ToArray());
         }
 

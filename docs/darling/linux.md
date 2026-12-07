@@ -119,7 +119,9 @@ The keys are added `NOT VALID`, so `convalidated` is false for both in `pg_const
 - A Linux x64 host with systemd, and `sudo` on it.
 - PostgreSQL for the store. The minimum is PostgreSQL 16, and the service is developed and validated against PostgreSQL 18. TimescaleDB is optional. With it the service converts the collector tables to hypertables with compression. Without it the service runs in plain PostgreSQL mode. This page sets up PostgreSQL 18 with TimescaleDB.
 - A store host sized for your estate. The [store sizing guide](../darling-store-sizing.md) gives the disk, RAM and vCPUs by server count.
-- A monitored SQL Server and a login on it with the [monitoring grants](monitored-servers.md#permissions-on-monitored-servers). On Linux the login is a SQL login (`"auth": "sql"`).
+- At least one monitored server and a login on it. A server is a SQL Server or a PostgreSQL server, and a store can watch both.
+  - For a SQL Server, the login has the [monitoring grants](monitored-servers.md#permissions-on-monitored-servers). On Linux the login is a SQL login (`"auth": "sql"`).
+  - For a PostgreSQL server, the login has `pg_monitor` and `pg_read_all_data`. See [Permissions on a PostgreSQL target](postgresql-targets.md#permissions-on-a-postgresql-target) and the [first-target runbook](../postgres-first-target-runbook.md).
 
 ## Step 2: Install the .NET runtime
 
@@ -145,12 +147,16 @@ Ubuntu's own repositories do not carry PostgreSQL 18 or TimescaleDB. PostgreSQL 
 
 ```bash
 sudo apt-get install -y postgresql-common
-sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh
+sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
 echo "deb https://packagecloud.io/timescale/timescaledb/ubuntu/ $(lsb_release -c -s) main" | sudo tee /etc/apt/sources.list.d/timescaledb.list
 wget --quiet -O - https://packagecloud.io/timescale/timescaledb/gpgkey | sudo gpg --dearmor -o /etc/apt/trusted.gpg.d/timescaledb.gpg
 sudo apt-get update
 sudo apt-get install -y postgresql-18 timescaledb-2-postgresql-18
 ```
+
+The `-y` option of the PGDG script skips its "Press Enter to continue" prompt. Without it the script waits for a key, so a run with no terminal, such as cloud-init, hangs or stops.
+
+The `_apt` user must be able to read the Timescale key file. A root shell with `umask 077` writes the file so that only root can read it. Then `apt-get update` prints `key(s) ... are ignored as the file is not readable by user '_apt'` and `repository is not signed`. Run these commands with `umask 022`. Or run `sudo chmod 644 /etc/apt/trusted.gpg.d/timescaledb.gpg` after the `gpg` command.
 
 **Proof:** `sudo -u postgres psql -c "SELECT version()"` answers with PostgreSQL 18.
 
@@ -184,7 +190,7 @@ This table says what each setting is for, and what the service does or logs with
 | `listen_addresses` | `'localhost'` | Enough when the service runs on the store host. Name another address only when the service or a Viewer connects from another machine, and then read [Opt-in Network Endpoints](network-endpoints.md). |
 | `timezone` | `'UTC'` | The service pins its own connections to UTC. TimescaleDB's own jobs follow the server's time zone, so a window measured in days starts and ends off UTC midnight on any other zone. |
 | `random_page_cost` | `1.1` | For SSD storage. With the default of 4 the planner can pick a sequential scan over a BRIN index for windows of 12 hours or more. |
-| `timescaledb.max_background_workers` and `max_worker_processes` | `128` and `139` | The stock `max_worker_processes = 8` cannot run the compression, retention and refresh policies. This pair is a safe start for a new install. Re-size it after the first start, as [Size the workers after the first start](#size-the-workers-after-the-first-start) says. |
+| `timescaledb.max_background_workers` and `max_worker_processes` | `128` and `139` | The stock `max_worker_processes = 8` cannot run the compression, retention and refresh policies. This pair is a safe start for a new install. Re-size it after the first start, as [Size the workers after the first start](#size-the-workers-after-the-first-start) says. On a host with 14 GB of RAM or more, expect to move up to the ceiling then. That takes a second PostgreSQL restart. |
 | `timescaledb.telemetry_level` | `off` | Stops TimescaleDB's own telemetry job. The managed store sets it. |
 | `pg_stat_statements.track_utility` | `off` | With it on, utility statements are recorded with their literals, a password in a role statement among them. The service warns about it. |
 | `log_lock_waits` | `on` | A store session that waits on a lock for longer than `deadlock_timeout` (one second by default) leaves a line in the store log, so a slow store write can be told apart as a lock wait or as I/O. `get_store_lock_waits` reads those lines, and with the setting off it answers `precondition`. The service does not warn about it at start. A reload is enough. The managed store sets it. |
@@ -239,11 +245,21 @@ A superuser login for the service also clears all of this, and [Security](securi
 
 ### The least-privilege roles, when the web dashboard or MCP is on
 
-The tarball ships `provision-roles.sql`. It creates the `admin`, `viewer`, `web` and `mcp` logins on a store that you bring. You can skip it while the web dashboard and MCP are both off, which is the default. With either one on and no `postgres.webConnectionString` or `postgres.mcpConnectionString` set, that surface connects as the owner and the service warns about it. When to run the script, its placeholders and what it grants are in [Security](security.md#security--least-privilege-roles).
+The tarball ships `provision-roles.sql`. It creates the `admin`, `viewer`, `web` and `mcp` logins on a store that you bring. You can skip it while the web dashboard and MCP are both off, which is the default. With either one on and no `postgres.webConnectionString` or `postgres.mcpConnectionString` set, that surface connects as the owner and the service warns about it. Its placeholders and what it grants are in [Security](security.md#security--least-privilege-roles).
+
+Run the script after the first start, not before. The script grants rights on the `config` and `collect` schemas. The service creates them at its first start (step 8). If the database has neither schema, the script stops at its first guard. It prints one error that says to start the service once and run the script again. It creates no login and changes nothing, and `psql` exits with code `3`. So the order on a new install is:
+
+1. Do steps 5 to 8 with `web.enabled` and `mcp.enabled` both `false`, as step 6 writes them. Wait for the `Postgres store ready` line of step 9.
+2. Run the script, as below.
+3. Set `postgres.webConnectionString` and `postgres.mcpConnectionString` in `darling.json`. Give each as a `file:` reference to a file that holds that login's connection string.
+4. Set `web.enabled` or `mcp.enabled` to `true`, as [The web dashboard and MCP](#the-web-dashboard-and-mcp) says.
+5. Restart the service, because the connection strings are read at start.
 
 Custom alerts run on the `web` role, so they need the script and `postgres.webConnectionString`. With the setting unset, the service logs `Custom alert evaluator not started` and names the setting ([#9700](https://github.com/erikdarlingdata/PerformanceMonitor/issues/9700)). With it set, the service signs in with that login once at start. If the store refuses it, the service logs a warning that names the setting, the login and the store's error, and the evaluator stays down until the next start ([#9760](https://github.com/erikdarlingdata/PerformanceMonitor/issues/9760)). The built-in alerts are not affected.
 
 Run the script on the store host as the `postgres` OS user. The `darling` owner from the step above is not a superuser and has no `CREATEROLE`, so the script stops at its guard (`is not a superuser and does not have CREATEROLE`) and changes nothing. Work on a copy, so that the four passwords never sit under `/opt/darling`, where the next [upgrade by hand](#upgrade-by-hand) moves them to `/opt/darling.previous`. The run needs all four placeholders replaced, `web` and `mcp` included, even when only the custom alert evaluator's `web` login is used. Make the copy in a folder that only you can read:
+
+The script is in the folder that holds the build. By the time you run it, the service is installed, so on both routes it is `/opt/darling/provision-roles.sql`. The install scripts extract the tarball into `/opt/darling-new` first. If you need the file before `install-darling.sh` has put the build in `/opt/darling`, use `/opt/darling-new/provision-roles.sql`.
 
 ```bash
 work=$(mktemp -d)
@@ -257,7 +273,15 @@ sudo -u postgres psql -X -q -d darling -f - < "$work/provision-roles.sql"
 rm -rf "$work"
 ```
 
-**Proof:** `sudo -u postgres psql -X -d darling -At -c "SELECT rolname FROM pg_roles WHERE rolname IN ('admin', 'viewer', 'web', 'mcp') ORDER BY rolname"` lists all four. Then set `postgres.webConnectionString` in `darling.json`, and `postgres.mcpConnectionString` when MCP is on.
+A guard that stops the script, such as the one for a missing store, ends the run with a `psql` exit code of `3`. A run that has no stop but prints errors still exits with `0`, so read the output.
+
+**Proof:** this prints `t` for the `web` role, which can use the `config` schema only when the script made its grants. A run that stopped at a guard, or that lists the four roles but made no grants, prints `f` or fails.
+
+```bash
+sudo -u postgres psql -X -d darling -At -c "SELECT has_schema_privilege('web', 'config', 'USAGE')"
+```
+
+Then step 3 of the order above: set `postgres.webConnectionString` in `darling.json`, and `postgres.mcpConnectionString` when MCP is on.
 
 ### Store log capture
 
@@ -369,8 +393,30 @@ Notes on the file:
 - **Nothing secret goes in `darling.json`.** Every secret slot takes a `file:/path` or an `env:NAME` reference. A literal `password` works, and the service warns about it on every use. systemd's `LoadCredential=` pairs with `file:`.
 - **Keep the secret files in `/etc/darling`, not in `darling-keys`.** The key folder is for the service's own keys.
 - **`servers` is only a seed.** The service copies the list into the store on its first start, and later edits to the list in the file do nothing. Get each entry right before the first start. See [Changing a registered server](#changing-a-registered-server) and [`darling.json` is only a seed](install.md#darlingjson-is-only-a-seed).
-- **A PostgreSQL target** sets `"engine": "postgres"` on its entry. See [PostgreSQL Targets](postgresql-targets.md#postgresql-targets).
+- **A PostgreSQL target** sets `"engine": "postgres"` on its entry. See the box below and [PostgreSQL Targets](postgresql-targets.md#postgresql-targets).
 - The file is JSONC, so `//` comments are allowed. Every field is in the [Configuration Reference](configuration.md).
+
+### PostgreSQL targets
+
+A store that watches only PostgreSQL servers needs no SQL Server entry. Put each PostgreSQL server in `servers` with `"engine": "postgres"`:
+
+```json
+{
+  "name": "<display-name>",
+  "engine": "postgres",
+  "host": "<postgres-host>",
+  "auth": "sql",
+  "username": "<monitoring-login>",
+  "password": "file:/etc/darling/sql_password",
+  "trustServerCertificate": true
+}
+```
+
+- **The file name is only a name.** `sql_password` can hold the password of a PostgreSQL login, the same as a SQL Server login. If the PostgreSQL login has a different password, put it in a second file.
+- **`auth` must be `"sql"`.** PostgreSQL has no integrated sign-in here.
+- **The login needs two grants.** `GRANT pg_monitor` covers most collectors. `GRANT pg_read_all_data` is also needed on PostgreSQL 14 and later. Without it the statistics reads succeed and store nothing. The statements and the reason are in [Permissions on a PostgreSQL target](postgresql-targets.md#permissions-on-a-postgresql-target).
+- **Aurora usually needs `"trustServerCertificate": true`.** The default is full certificate verification, and Aurora presents an RDS CA that a stock trust store does not know. Without the flag the connect fails on the certificate and looks like a network fault. Take the flag out for a server whose certificate chain your host trusts. See [the first-target runbook](../postgres-first-target-runbook.md) for this and for a server with TLS off.
+- **Add the entry before the first start.** `servers` is only a seed, as the notes above say. A store that has already started takes a new target through the `add_servers` tool or the Viewer's Add Server dialog, as [PostgreSQL Targets](postgresql-targets.md#postgresql-targets) says.
 
 **Proof:** `sudo ls -l /etc/darling` shows each file you created as `-rw-------` and owned by `darling`.
 
@@ -390,10 +436,18 @@ Validating connectivity to <count> server(s)...
 All servers reachable.
 ```
 
+For a PostgreSQL target the `[PASS]` line reports the PostgreSQL version, the role of the server and how many PostgreSQL collectors will run. It does not show a SQL Server edition or `msdb access`:
+
+```
+  [PASS] <display-name>: PostgreSQL <major> (server_version_num <number>), <writer or reader (in recovery)>, <Aurora or not Aurora>: all <count> PostgreSQL collectors apply
+```
+
+On a server that lacks something, the end of the line reads `<n> of <count> PostgreSQL collectors apply (skipped: <names>)`. Each name is a collector that this server does not support. See [Oldest PostgreSQL version per collector](postgresql-targets.md#oldest-postgresql-version-per-collector).
+
 Two things to expect here:
 
 - **A note about the registry on a new store.** Before the first start the store has no tables, so the command prints `NOTE: the store has no server registry yet, so validating darling.json's own server list instead.` That is expected on a store that has never been started ([#9695](https://github.com/erikdarlingdata/PerformanceMonitor/issues/9695)).
-- **A certificate failure names the certificate.** An untrusted certificate fails with `[FAIL] <display-name>: A connection was successfully established with the server, but then an error occurred during the pre-login handshake. (provider: TCP Provider, error: 35 - An internal exception was caught) The server's certificate chain is not trusted by this machine, so add the issuing CA to the system trust store, or set trustServerCertificate for this server knowing that it skips the check.` The SQL Server's certificate chains to a CA that is not in the Linux trust store. Amazon RDS for SQL Server is one such case. When the certificate was not issued to the name in `host`, the last sentence says that instead, or as well. The secure fix is to add the CA: put each CA certificate as its own `.crt` file under `/usr/local/share/ca-certificates/`, run `sudo update-ca-certificates`, and run the pre-flight again. The other fix is `"trustServerCertificate": true` on the server's entry, which keeps the connection encrypted and accepts any certificate. Choose before the first start, because `servers` is only a seed. For a server that is already registered, editing `darling.json` and restarting the service changes nothing, so use one of two ways out. Add the CA to the trust store as described. Or run `--edit-server sql01 --set trustServerCertificate=true`, or `--set encryptMode=<mode>`, in the form shown under [Changing a registered server](#changing-a-registered-server). The verb works while the service runs and needs no restart, and a server with a SQL login asks for its password again.
+- **A certificate failure names the certificate.** An untrusted certificate fails with `[FAIL] <display-name>: A connection was successfully established with the server, but then an error occurred during the pre-login handshake. (provider: TCP Provider, error: 35 - An internal exception was caught) The server's certificate chain is not trusted by this machine, so add the issuing CA to the system trust store, or set trustServerCertificate for this server knowing that it skips the check.` The SQL Server's certificate chains to a CA that is not in the Linux trust store. Amazon RDS for SQL Server is one such case. When the certificate was not issued to the name in `host`, the last sentence says that instead, or as well. The secure fix is to add the CA: put each CA certificate as its own `.crt` file under `/usr/local/share/ca-certificates/`, run `sudo update-ca-certificates`, and run the pre-flight again. The other fix is `"trustServerCertificate": true` on the server's entry, which keeps the connection encrypted and accepts any certificate. Choose before the first start, because `servers` is only a seed. For a server that is already registered, editing `darling.json` and restarting the service changes nothing, so use one of two ways out. Add the CA to the trust store as described. Or run `--edit-server sql01 --set trustServerCertificate=true`, or `--set encryptMode=<mode>`, in the form shown under [Changing a registered server](#changing-a-registered-server). The verb works while the service runs and needs no restart, and a server with a SQL login asks for its password again. A PostgreSQL target, such as Aurora, fails on an untrusted certificate in the same way. Its fix is `"trustServerCertificate": true` on the entry, as the [PostgreSQL targets box in step 6](#postgresql-targets) says.
 
 ## Step 8: Write the unit and start the service
 
@@ -560,9 +614,47 @@ Both are off in the example. `--enable-web` and `--enable-mcp` are Windows only,
 - **Before the first start**, set `web.enabled` or `mcp.enabled` to `true` in `darling.json`. The first start copies the value into the store.
 - **After the first start**, the store holds the switch, in `config.config_service.web_enabled` and `mcp_enabled`, and the file's value is ignored. Change it there as the store owner, for example `UPDATE config.config_service SET web_enabled = true WHERE id = 1`. No restart is needed. The service reads the switch on each collection sweep, and it starts or stops the surface when the value changes. On the Docker Compose shape, run the statement through psql in the store container, as the [quick start](../darling-quick-start.md#run-on-linux-docker-compose-or-systemd-1804) shows for MCP.
 
-The `network` block of each surface (`listen`, `allowFrom`, `token`) is read from the file at every start. Give the token as a `file:` reference. The settings are in [Web dashboard configuration](configuration-web.md) and [MCP configuration](configuration-mcp.md), and the exposure rules are in [Opt-in Network Endpoints](network-endpoints.md). Run `provision-roles.sql` before you turn either surface on (see [The least-privilege roles](#the-least-privilege-roles-when-the-web-dashboard-or-mcp-is-on)).
+The `network` block of each surface (`listen`, `allowFrom`, `token`) is read from the file at every start. Give the token as a `file:` reference. The settings are in [Web dashboard configuration](configuration-web.md) and [MCP configuration](configuration-mcp.md), and the exposure rules are in [Opt-in Network Endpoints](network-endpoints.md). Run `provision-roles.sql` after the first start and before you turn either surface on, in the order set out in [The least-privilege roles](#the-least-privilege-roles-when-the-web-dashboard-or-mcp-is-on).
 
 A Linux install with its own PostgreSQL can expose either surface to the network. Set the surface's `network` block (`listen`, `allowFrom` and a token). Then set the surface's connection string to the login that `provision-roles.sql` creates for it: `postgres.webConnectionString` for the web dashboard, or `postgres.mcpConnectionString` for MCP. That login must not be the owner login that `postgres.connectionString` uses, and `postgres.connectionString` must name its user (`Username=...`) so the service can tell them apart. Before it binds the network, the service connects once with the surface's login, and keeps the surface on loopback if that login, or the login the session started as, is a superuser, a member of a role that is a superuser or has `BYPASSRLS`, a member of the database owner or the store owner role (the role that owns the `config` schema or any table in it, or the user that `postgres.connectionString` names), a member of `pg_read_all_data`, `pg_write_all_data`, `pg_read_server_files`, `pg_write_server_files` or `pg_execute_server_program` (the roles that read or write every table or the server's files), a login that can read the stored connection secrets (the `admin` role can, and so can any login with SELECT on a secret column of the `config` tables), a login with `REPLICATION`, or, before PostgreSQL 16, a login with `CREATEROLE`, or if the session runs as a different user than the login it connected with (for example a session switched at connect, or a connection pooler that maps the user name). A surface with no login of its own stays on loopback, and so does one whose owner string names no user, and the service logs a critical line that names the connection string to set. The `web` and `mcp` roles the script creates hold none of those. The two surfaces are judged separately, so you can expose one and keep the other on loopback. TLS is optional. Without a `tls` block the listener is plain HTTP, and the service warns about it at every start. The service runs this check once, at start, so a grant made after the start (for example `GRANT pg_read_all_data TO web`) is not seen until the next start. Do not set `DOTNET_RUNNING_IN_CONTAINER=true` outside a container, for example in an `Environment=` line of a systemd unit: the service then takes the container rules, which skip this check.
+
+### Read-only access for one person
+
+Without OpenID Connect, the dashboard has two kinds of sign-in token for a host with no Windows machine, and one more that needs the Viewer.
+
+- **The shared token** (`web.network.token`) always signs in as an edit seat. Keep it to the operator.
+- **A named token** with `"role": "reader"` in `web.network.tokens` signs in to a read-only seat. Use this for a person who should only look. The dashboard refuses every change from this seat.
+- **A web access group** is managed in the Windows Viewer. It does not fit a host that has no Windows machine.
+
+Make the token file the way step 6 makes the other secret files, then add an entry that points at it. Give each token a name that nobody else signs in with:
+
+```bash
+sudo install -o darling -g darling -m 600 /dev/null /etc/darling/web_reader_token
+openssl rand -hex 24 | sudo tee /etc/darling/web_reader_token > /dev/null
+```
+
+```jsonc
+"web": {
+  "network": {
+    "token": "file:/etc/darling/web_token",
+    "tokens": [
+      { "name": "<person>", "token": "file:/etc/darling/web_reader_token", "role": "reader" }
+    ]
+  }
+}
+```
+
+The shared token stays required. The service reads the named tokens at start, so restart it after a change. The full rules, with scoped tokens, are in [Web dashboard configuration](configuration-web.md).
+
+MCP has the same shape in `mcp.tokens`. Each entry has a `name`, a `token` and a `role`, and the role is `operator`, `agent` or `reader`. A `reader` entry gives a person the reads and nothing else. See [MCP configuration](configuration-mcp.md).
+
+```jsonc
+"mcp": {
+  "tokens": [
+    { "name": "<person>", "token": "file:/etc/darling/mcp_reader_token", "role": "reader" }
+  ]
+}
+```
 
 ### Open the port with ufw
 

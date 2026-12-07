@@ -405,9 +405,9 @@ jobs:
           path: |
             Darling/*/obj
             PerformanceMonitor.*/obj
-          key: darling-build-v2-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Build.props', 'Directory.Packages.props', 'nuget.config', '**/packages.lock.json') }}-${{ github.sha }}
+          key: darling-build-v2-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Build.props', 'Directory.Packages.props', 'nuget.config', '**/packages.lock.json', '.gitattributes', '.github/workflows/pr.yml') }}-${{ github.sha }}
           restore-keys: |
-            darling-build-v2-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Build.props', 'Directory.Packages.props', 'nuget.config', '**/packages.lock.json') }}-
+            darling-build-v2-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Build.props', 'Directory.Packages.props', 'nuget.config', '**/packages.lock.json', '.gitattributes', '.github/workflows/pr.yml') }}-
 
       - name: Set the files unchanged since the cached build to an old time
         id: build-stamp
@@ -478,7 +478,7 @@ jobs:
           path: |
             Darling/*/obj
             PerformanceMonitor.*/obj
-          key: darling-build-v2-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Build.props', 'Directory.Packages.props', 'nuget.config', '**/packages.lock.json') }}-${{ github.sha }}
+          key: darling-build-v2-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Build.props', 'Directory.Packages.props', 'nuget.config', '**/packages.lock.json', '.gitattributes', '.github/workflows/pr.yml') }}-${{ github.sha }}
 
       - name: Wait for the darling test collection scan
         if: steps.go.outputs.go == 'true'
@@ -660,9 +660,9 @@ jobs:
             Lite/obj
             Lite.Tests/obj
             PerformanceMonitor.*/obj
-          key: lite-build-v1-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Build.props', 'Directory.Packages.props', 'nuget.config', '**/packages.lock.json') }}-${{ github.sha }}
+          key: lite-build-v1-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Build.props', 'Directory.Packages.props', 'nuget.config', '**/packages.lock.json', '.gitattributes', '.github/workflows/pr.yml') }}-${{ github.sha }}
           restore-keys: |
-            lite-build-v1-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Build.props', 'Directory.Packages.props', 'nuget.config', '**/packages.lock.json') }}-
+            lite-build-v1-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Build.props', 'Directory.Packages.props', 'nuget.config', '**/packages.lock.json', '.gitattributes', '.github/workflows/pr.yml') }}-
 
       - name: Set the files unchanged since the cached build to an old time
         id: build-stamp
@@ -721,7 +721,7 @@ jobs:
             Lite/obj
             Lite.Tests/obj
             PerformanceMonitor.*/obj
-          key: lite-build-v1-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Build.props', 'Directory.Packages.props', 'nuget.config', '**/packages.lock.json') }}-${{ github.sha }}
+          key: lite-build-v1-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Build.props', 'Directory.Packages.props', 'nuget.config', '**/packages.lock.json', '.gitattributes', '.github/workflows/pr.yml') }}-${{ github.sha }}
 
       - name: Wait for the lite test collection scan
         if: steps.go.outputs.go == 'true'

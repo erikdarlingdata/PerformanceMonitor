@@ -518,7 +518,8 @@ SELECT EXISTS (
         Action<string, DateTime, DateTime>? afterSlice = null,
         Action<string, DateTime, DateTime>? beforeSlice = null,
         Func<TimeSpan>? clock = null,
-        DateTime? utcNow = null)
+        DateTime? utcNow = null,
+        NpgsqlDataSource? dataSource = null)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(freeSpace);
@@ -722,7 +723,7 @@ SELECT EXISTS (
                                has a quarter of the budget to run, and one that cannot defers the rollup at the width this pass learned. */
                             await RollupBackfill.RunSliceAsync(
                                 connection, target.View, start, end, disclosure, cancellationToken, force: force,
-                                budgetLeft: () => budget - elapsed() - (budget / 4), concurrentWait: w => waited += w);
+                                budgetLeft: () => budget - elapsed() - (budget / 4), concurrentWait: w => waited += w, dataSource: dataSource);
                         }
                         catch (OperationCanceledException)
                         {
