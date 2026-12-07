@@ -192,11 +192,13 @@ public sealed class DarlingMcpHeadroomTools
             /* #10525: the storage section, read after the CPU projection so a storage failure never costs the CPU answer. */
             var boxed = BoxedSqlServer(read);
             var tenantStorage = tenants?.Result?.Storage;
+            var tenantAddition = DarlingMcpHeadroomTenants.Addition(tenantStorage);
             var (storageResult, storageNote, storageUpper) = await StorageProjectAsync(postgres, resolved.ServerId, database_name, windowEnd, lookahead_days, boxed, cpuAnswered: true, logger, cancellationToken,
-                DarlingMcpHeadroomTenants.Addition(tenantStorage), DarlingMcpHeadroomTenants.UpperAddition(tenantStorage));
+                tenantAddition, DarlingMcpHeadroomTenants.UpperAddition(tenantStorage));
             var orderedFiles = storageResult is null ? [] : OrderedFiles(storageResult);
+            // storage.applied in the section is true only when the tenants added a size or growth to a projection that was made.
             var tenantsNode = DarlingMcpHeadroomTenants.Node(tenants, tenants_to_add ?? 0, tenant_template, tenantCpu, tenantCpuNotOffered,
-                tenantStorage is null ? null : storageResult, storageUpper);
+                tenantAddition is null ? null : storageResult, storageUpper);
 
             /* #10531: the server's marks of the problems this answer raises, joined by key. A mark changes only the highlight: every number
                stays. A marks read that fails or times out leaves every problem highlighted and marks_note says so. Each mark's state is as of

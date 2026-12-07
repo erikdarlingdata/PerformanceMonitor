@@ -230,7 +230,9 @@ CROSS JOIN (VALUES (1, 'alpha', 1000, 10), (2, 'bravo', 2000, 20), (3, 'charlie'
         var templateAlone = await ToolAsync(postgres, BoxServer, null, "alpha", ct);
         Assert.Contains("tenant_template needs tenants_to_add", templateAlone, StringComparison.Ordinal);
         var none = await ToolAsync(postgres, BoxServer, 0, null, ct);
-        Assert.Contains("Invalid tenants_to_add value '0'", none, StringComparison.Ordinal);
+        // The reply is JSON, which escapes the quotes around the value, so the test reads the words on either side.
+        Assert.Contains("Invalid tenants_to_add value", none, StringComparison.Ordinal);
+        Assert.Contains("Must be a whole number from 1 to 10000", none, StringComparison.Ordinal);
     }
 
     [Fact]
