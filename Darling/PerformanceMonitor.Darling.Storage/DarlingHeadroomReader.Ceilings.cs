@@ -27,7 +27,8 @@ public static partial class DarlingHeadroomReader
     /// has room. Every other consumer's CPU still counts, in its kind's rest sample per hour.</summary>
     public const int CeilingsConsumersPerKind = 25;
 
-    /// <summary>The longest key or label the ceilings read returns, in characters. A procedure key is database.schema.name, never text.</summary>
+    /// <summary>The longest label the ceilings read returns, in characters. The key is the consumer's whole identity (a procedure key is
+    /// database.schema.name, never text), so two consumers whose first 128 characters match stay two consumers.</summary>
     public const int CeilingsLabelLength = 128;
 
     /// <summary>The kind of a query consumer.</summary>
@@ -57,8 +58,9 @@ ORDER BY hour_utc";
     /// <summary>
     /// One kind's CPU per UTC hour (collection_time's hour, worker time in microseconds summed and turned to milliseconds) at the hours in
     /// $4 inside [$2, $3), with the PerfCast consumer reader's filters. Each hour is its own range on collection_time, so the read stays
-    /// on the crossing hours' rows. The $5 consumers with the most CPU over those hours are listed per hour, and every other consumer's
-    /// CPU is one rest row per hour (rest true, key null). A NULL or negative delta is left out, a zero is a measured zero.
+    /// on the crossing hours' rows. Consumers are grouped by their whole key. The $5 consumers with the most CPU over those hours are
+    /// listed per hour with the key and its first <see cref="CeilingsLabelLength"/> characters as the label, and every other consumer's
+    /// CPU is one rest row per hour (rest true, key and label null). A NULL or negative delta is left out, a zero is a measured zero.
     /// </summary>
     private static string CeilingsConsumerSql(string relation, string key, string filter) => $@"
 WITH hours AS (
@@ -70,7 +72,7 @@ WITH hours AS (
 per AS (
     SELECT
         h.hour_utc,
-        left({key}, {CeilingsLabelLength}) AS consumer_key,
+        {key} AS consumer_key,
         sum(s.delta_worker_time)::double precision / 1000.0 AS cpu_ms
     FROM hours AS h
     JOIN {relation} AS s
@@ -82,7 +84,7 @@ per AS (
     AND   s.delta_worker_time >= 0
     AND   s.sample_interval_seconds IS DISTINCT FROM 0
     AND   {filter}
-    GROUP BY h.hour_utc, left({key}, {CeilingsLabelLength})
+    GROUP BY h.hour_utc, {key}
 ),
 listed AS (
     SELECT p.consumer_key
@@ -92,11 +94,11 @@ listed AS (
     ORDER BY sum(p.cpu_ms) DESC, p.consumer_key
     LIMIT $5
 )
-SELECT p.hour_utc, p.consumer_key, false AS rest, p.cpu_ms
+SELECT p.hour_utc, p.consumer_key, false AS rest, p.cpu_ms, left(p.consumer_key, {CeilingsLabelLength}) AS label
 FROM per AS p
 WHERE p.consumer_key IN (SELECT l.consumer_key FROM listed AS l)
 UNION ALL
-SELECT p.hour_utc, NULL, true, sum(p.cpu_ms)
+SELECT p.hour_utc, NULL, true, sum(p.cpu_ms), NULL
 FROM per AS p
 WHERE p.consumer_key NOT IN (SELECT l.consumer_key FROM listed AS l)
 GROUP BY p.hour_utc
@@ -112,7 +114,10 @@ ORDER BY 1, 3, 2";
     /// <summary>
     /// Reads one server's hourly CPU split and its query and procedure CPU per UTC hour inside [<paramref name="start"/>,
     /// <paramref name="end"/>), at <paramref name="hoursUtc"/> only (the lookback hours at the crossing hours of the week, on the clock the
-    /// projection keyed them on). Rows are bounded: at most the hours given times <paramref name="consumersPerKind"/> plus one per kind.
+    /// projection keyed them on). Query and procedure CPU is read only at the hours the split returned, the hours that hold a SQL Server
+    /// CPU sample: those are the hours the ceilings engine matches, so the top consumers are ranked over matched hours only, and a CPU
+    /// collection gap cannot fill the list with consumers the engine then drops. Rows are bounded: at most the hours given times
+    /// <paramref name="consumersPerKind"/> plus one per kind.
     /// </summary>
     public static async Task<HeadroomCeilingsRead> ReadCeilingsAsync(
         NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, IReadOnlyList<DateTime> hoursUtc, int consumersPerKind,
@@ -139,17 +144,23 @@ ORDER BY 1, 3, 2";
             }
         }
 
+        var matchedHours = split.Select(s => DateTime.SpecifyKind(s.HourUtc, DateTimeKind.Unspecified)).Distinct().ToArray();
         var consumers = new List<ConsumerHourSample>();
+        if (matchedHours.Length == 0)
+        {
+            return new HeadroomCeilingsRead(split, consumers);
+        }
+
         foreach (var (kind, sql) in new[] { (QueryKind, CeilingsQuerySql), (ProcedureKind, CeilingsProcedureSql) })
         {
-            await using var command = CeilingsCommand(postgres, sql, serverId, start, end, hours, Math.Max(consumersPerKind, 0), commandTimeoutSeconds);
+            await using var command = CeilingsCommand(postgres, sql, serverId, start, end, matchedHours, Math.Max(consumersPerKind, 0), commandTimeoutSeconds);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
                 var hour = DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc);
                 bool rest = reader.GetBoolean(2);
                 string key = rest ? "" : reader.GetString(1);
-                string label = rest ? $"every other {kind}" : key;
+                string label = rest ? $"every other {kind}" : reader.GetString(4);
                 consumers.Add(new ConsumerHourSample(hour, kind, key, label, reader.GetDouble(3), rest));
             }
         }

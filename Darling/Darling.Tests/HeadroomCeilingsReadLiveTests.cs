@@ -24,7 +24,8 @@ namespace Darling.Tests;
 /// #10533: the ceilings section of get_headroom_projection on a live scratch store, through the tool: a crossing with query and procedure
 /// CPU gives ceilings whose crossing is cpu.headroom's reached_at_utc, no consumer rows give consumers_not_collected, zero deltas give
 /// consumers_measured_zero, no crossing gives nothing_to_recommend, and a PostgreSQL target gives not_collected. The section's read timing
-/// out gives unavailable and a caller's cancel propagates.
+/// out gives unavailable and a caller's cancel propagates. The read ranks consumers over the hours with a CPU sample only, and two
+/// procedures whose first 128 characters match stay two consumers.
 /// </summary>
 [Collection("live-postgres")]
 public sealed class HeadroomCeilingsReadLiveTests
@@ -216,6 +217,68 @@ WHERE extract(dow FROM t) = 3 AND extract(hour FROM t) = 14",
             var ceilings = (await ProjectAsync(postgres, PostgresServer, ct)).GetProperty("ceilings");
             Assert.Equal("not_collected", ceilings.GetProperty("state").GetString());
             Assert.StartsWith(PostgresServer + " runs ", ceilings.GetProperty("sentence").GetString(), StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>Minute SQL Server CPU rows over one hour starting at <paramref name="hour"/> only, so that is the one hour the engine can match.</summary>
+    private static Task CpuHourAsync(NpgsqlConnection c, CancellationToken ct, DateTime hour) => DarlingMcpTestData.ExecAsync(c, ct,
+        @"INSERT INTO collect.cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization)
+SELECT (extract(epoch FROM t)::bigint / 60) * 1000 + 7, t, $1, $2, t, 90, 5
+FROM generate_series($3::timestamp, $3::timestamp + interval '59 minutes', interval '1 minute') AS t",
+        BoxId, BoxServer, DarlingMcpTestData.Naive(hour));
+
+    [Fact]
+    public async Task TheTopConsumersAreRankedOverHoursWithACpuSampleOnly()
+    {
+        var matched = new DateTime(2026, 11, 25, 14, 0, 0, DateTimeKind.Utc);
+        var gap = new DateTime(2026, 11, 18, 14, 0, 0, DateTimeKind.Utc);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await CpuHourAsync(c, ct, matched);
+
+            /* 25 queries with far more CPU, all of it in an hour with no CPU sample (a CPU collection gap), and one smaller query in the
+               matched hour. */
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
+SELECT extract(epoch FROM $3::timestamp)::bigint * 100 + n, $3::timestamp + interval '30 minutes', $1, $2, 'db', '0xA' || lpad(n::text, 2, '0'), '0xA' || n::text, 900000000, 900000000, 10, 3600
+FROM generate_series(1, 25) AS n",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(gap));
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
+VALUES (extract(epoch FROM $3::timestamp)::bigint * 100 + 99, $3::timestamp + interval '30 minutes', $1, $2, 'db', '0xB01', '0xB01', 1000000, 1000000, 10, 3600)",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(matched));
+        }, async (postgres, ct) =>
+        {
+            var read = await DarlingHeadroomReader.ReadCeilingsAsync(postgres, BoxId, From, AsOf, [gap, matched], DarlingHeadroomReader.CeilingsConsumersPerKind, 30, ct);
+            Assert.Equal(matched, Assert.Single(read.Split).HourUtc);
+            var listed = Assert.Single(read.Consumers, x => !x.Rest);
+            Assert.Equal("0xB01", listed.Key);
+            Assert.Equal(matched, listed.HourUtc);
+            Assert.Equal(1000.0, listed.CpuMs);
+            Assert.DoesNotContain(read.Consumers, x => x.HourUtc == gap);
+        });
+    }
+
+    [Fact]
+    public async Task TwoProceduresWhoseNamesShareTheirFirst128CharactersStayTwoConsumers()
+    {
+        var matched = new DateTime(2026, 11, 25, 14, 0, 0, DateTimeKind.Utc);
+        var stem = new string('p', 140);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await CpuHourAsync(c, ct, matched);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.procedure_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
+SELECT extract(epoch FROM $3::timestamp)::bigint * 100 + p.n, $3::timestamp + interval '30 minutes', $1, $2, 'db', 'dbo', $4 || p.suffix, '0x1' || p.n::text, p.cpu, p.cpu, 4, 3600
+FROM (VALUES (1, '_a', 30000000::bigint), (2, '_b', 70000000::bigint)) AS p(n, suffix, cpu)",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(matched), stem);
+        }, async (postgres, ct) =>
+        {
+            var read = await DarlingHeadroomReader.ReadCeilingsAsync(postgres, BoxId, From, AsOf, [matched], DarlingHeadroomReader.CeilingsConsumersPerKind, 30, ct);
+            var listed = read.Consumers.Where(x => !x.Rest).OrderBy(x => x.Key, StringComparer.Ordinal).ToList();
+            Assert.Equal(new[] { "db.dbo." + stem + "_a", "db.dbo." + stem + "_b" }, listed.Select(x => x.Key));
+            Assert.Equal(new[] { 30_000.0, 70_000.0 }, listed.Select(x => x.CpuMs));
+            Assert.All(listed, x => Assert.Equal(("db.dbo." + stem)[..DarlingHeadroomReader.CeilingsLabelLength], x.Label));
         });
     }
 
