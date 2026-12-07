@@ -91,8 +91,7 @@ with tempfile.TemporaryDirectory() as tmp:
     files = ("root.txt", "app/App.csproj", "app/Main.cs", "app/Themes/a.xaml", "app/Themes/b.xaml", "app/Themes/sub/c.xaml",
              "lib/Lib.csproj", "lib/Lib.cs", "lib/Gone.cs", "lib/Keep.cs", "other/Other.csproj", "other/Other.cs")
     for rel in files:
-        write(repo, rel, "// " + rel + "
-")
+        write(repo, rel, "// " + rel + "\n")
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "cached")
     manifest = os.path.join(tmp, "manifest.txt")
