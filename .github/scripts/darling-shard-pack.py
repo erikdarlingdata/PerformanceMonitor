@@ -324,11 +324,15 @@ def class_weights(timing_dirs, serial, named=None):
     return {c: sum(v) / len(v) for c, v in total.items()}, len(per_run)
 
 
-def write_table(path, weights, runs):
+def write_table(path, weights, runs, named=None):
     body = ",\n".join("    " + json.dumps(c) + ": " + format(round(weights[c], 2), "g") for c in sorted(weights))
+    # #10699: the classes in a named collection (the chain, or another that runs its classes one after another), for the floor of a leg.
+    extra = ""
+    if named:
+        extra = ',\n  "collections": {\n%s\n  }' % ",\n".join("    " + json.dumps(c) + ": " + json.dumps(named[c]) for c in sorted(named) if c in weights)
     text = ('{\n  "note": "Per-class wall-second weights for darling-shard-pack.py (#5669); rebuild with its `refresh` subcommand. '
             'live-postgres classes x %s, DisableParallelization classes x 1, any other class / %s; mean of %d full runs.",\n'
-            '  "classes": {\n%s\n  }\n}\n') % (CHAIN_WEIGHT, PARALLEL_CONCURRENCY, runs, body)
+            '  "classes": {\n%s\n  }%s\n}\n') % (CHAIN_WEIGHT, PARALLEL_CONCURRENCY, runs, body, extra)
     with open(path, "w", encoding="utf-8", newline="\n") as f:
         f.write(text)
     json.loads(text)
@@ -600,8 +604,14 @@ def self_test():
                     '<collection name="serial-one"><test type="N.Ser" time="10"/></collection>'
                     '<collection name="other"><test type="N.Par" time="8"/><test type="N.Par" time="2"/></collection>'
                     '</assembly></assemblies>')
-        w, runs = class_weights([tmp], {"serial-one"})
+        named = {}
+        w, runs = class_weights([tmp], {"serial-one"}, named)
         assert runs == 1 and w == {"N.Live": 8.0, "N.Ser": 10.0, "N.Par": 2.5}, w
+        # #10699: the chain and another named collection are kept for the floor of a leg, a serial one is not (it is a P or M class).
+        assert named == {"N.Live": "live-postgres", "N.Par": "other"}, named
+        table_path = os.path.join(tmp, "table.json")
+        write_table(table_path, w, runs, named)
+        assert load_table(table_path) == {"N.Live": 8.0, "N.Ser": 10.0, "N.Par": 2.5} and load_collections(table_path) == named
     # A weight for a class no test source declares is left out (with its warning line on stderr).
     err = io.StringIO()
     kept = without_missing_classes({"Darling.Tests.DarlingShardPackNoSuchClassTests": 1.0}, err)
