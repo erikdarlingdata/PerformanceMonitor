@@ -205,11 +205,17 @@ public static class PlatformLimitReference
     /// <see cref="Find"/> picks within a tier. Every row's prefix names its tier (GP_, BC_ or HS_), so no tier text is needed. An elastic
     /// pool or DTU objective, or one no row's prefix fits, has no row.
     /// </summary>
-    public static PlatformLimitRow? FindAzureDatabaseObjective(string? serviceObjective) =>
-        string.IsNullOrWhiteSpace(serviceObjective) || NonVcoreObjectiveKind(serviceObjective) is not null
-            ? null
-            : Rows.Where(r => r.Platform == PerfCastPlatform.AzureSqlDatabase && MatchesObjective(r, serviceObjective.Trim()))
-                .MaxBy(r => r.ServiceObjectivePrefix!.Length);
+    public static PlatformLimitRow? FindAzureDatabaseObjective(string? serviceObjective)
+    {
+        var objective = serviceObjective?.Trim();
+        if (string.IsNullOrEmpty(objective) || NonVcoreObjectiveKind(objective) is not null)
+        {
+            return null;
+        }
+
+        return Rows.Where(r => r.Platform == PerfCastPlatform.AzureSqlDatabase && MatchesObjective(r, objective))
+            .MaxBy(r => r.ServiceObjectivePrefix!.Length);
+    }
 
     /// <summary>True when the table holds rows for this Azure tier text, whatever the service objective.</summary>
     public static bool HasTier(PerfCastPlatform platform, string? tier) =>
