@@ -144,10 +144,9 @@ AND   l.collection_time <= $3";
 
     /// <summary>The raw arm over <paramref name="time"/>: per database and hour of collection_time, the counted CPU in ms (rows with a
     /// sample interval, as get_cpu_by_database's raw route filters, and a delta at or above 0), null where no row counts, plus the rows
-    /// left out and the longest sample interval. A row counts only the part of its interval inside the window and, in a last hour that
-    /// as_of cuts short, inside that hour (<see cref="PerfCastRawCpu.Part"/>, the ceilings' rule), so an edge hour holds no CPU from
-    /// outside the part of it the window covers. A whole hour counts each row whole unless its interval reaches back before the window
-    /// start.</summary>
+    /// left out and the longest sample interval. In an edge hour a row counts only the part of its interval inside the window and inside
+    /// that hour (<see cref="PerfCastRawCpu.Part"/>, the ceilings' rule), so an edge hour holds no CPU from outside the part of it the
+    /// window covers. A whole hour counts each row whole, as a rollup bucket does.</summary>
     private static string RawArm(string time) => $@"
 SELECT coalesce(database_name, '') AS database_name, date_trunc('hour', collection_time) AS hour_utc,
        sum(delta_worker_time * {PerfCastRawCpu.Part("")}) FILTER (WHERE sample_interval_seconds IS DISTINCT FROM 0 AND delta_worker_time >= 0 AND {PerfCastRawCpu.Counts("")})::double precision / 1000.0 AS cpu_ms,
@@ -163,8 +162,8 @@ GROUP BY 1, 2";
     /// interval filter in their own definitions, and the legacy hourly carries none, so its hours are named in
     /// <see cref="PerfCastTenantCollectorFacts.LegacyHourlyHoursUtc"/>. Every rollup sums negative deltas where the raw arm leaves them
     /// out, and the class relies on the collector clamping a drop to 0, so a store it wrote holds none. A bucket holds no per-row interval,
-    /// so a rollup hour counts each row whole: a row in the first whole rollup hour whose interval reaches back before the window start is
-    /// not trimmed.</summary>
+    /// so it cannot be trimmed: a rollup hour counts each row whole, the raw arm's rule for a whole hour, and an edge hour is read from
+    /// raw.</summary>
     private static string RollupArm(string buckets) => $@"
 SELECT coalesce(f.database_name, '') AS database_name, f.bucket AS hour_utc,
        sum(f.worker_time_sum)::double precision / 1000.0 AS cpu_ms,

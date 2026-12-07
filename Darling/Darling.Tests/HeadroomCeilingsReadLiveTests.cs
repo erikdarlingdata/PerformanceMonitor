@@ -267,18 +267,19 @@ VALUES (extract(epoch FROM $3::timestamp)::bigint * 100 + 99, $3::timestamp + in
     [Fact]
     public async Task ARowCollectedExactlyAtTheWindowStartWithAnIntervalIsNotAConsumerSample()
     {
-        /* #10899: collected at the window start over 900 s, every second of its interval is before the window, so the hour has no consumer
-           row at all, not a measured zero. */
+        /* #10899: a window starting 20 minutes into its first hour. Collected at the window start over 900 s, every second of its interval
+           is before the window, so the hour has no consumer row at all, not a measured zero. */
+        var start = From.AddMinutes(20);
         await WithStoreAsync(async (c, ct) =>
         {
             await CpuHourAsync(c, ct, From);
             await DarlingMcpTestData.ExecAsync(c, ct,
                 @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
 VALUES (extract(epoch FROM $3::timestamp)::bigint * 100 + 98, $3::timestamp, $1, $2, 'db', '0xC01', '0xC01', 9000000, 9000000, 10, 900)",
-                BoxId, BoxServer, DarlingMcpTestData.Naive(From));
+                BoxId, BoxServer, DarlingMcpTestData.Naive(start));
         }, async (postgres, ct) =>
         {
-            var read = await DarlingHeadroomReader.ReadCeilingsAsync(postgres, BoxId, From, AsOf, [From], DarlingHeadroomReader.CeilingsConsumersPerKind, 30, ct);
+            var read = await DarlingHeadroomReader.ReadCeilingsAsync(postgres, BoxId, start, AsOf, [From], DarlingHeadroomReader.CeilingsConsumersPerKind, 30, ct);
             Assert.DoesNotContain(read.Consumers, x => x.HourUtc == From);
         });
     }

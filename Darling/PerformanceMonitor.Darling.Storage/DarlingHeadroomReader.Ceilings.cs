@@ -60,8 +60,9 @@ ORDER BY hour_utc";
 
     /// <summary>
     /// A raw row's CPU in milliseconds inside the window and inside its hour (#10892, #10899), by the rule the tenants and consumers share
-    /// (<see cref="PerfCastRawCpu.SumMs"/>): a row collected just after the window start ($2) counts only the part of its interval at or
-    /// after $2, and a row in a last hour that as_of cuts short counts only the part inside that hour.
+    /// (<see cref="PerfCastRawCpu.SumMs"/>): with a window start ($2) inside its hour, a row in that hour counts only the part of its
+    /// interval at or after $2, a row in a last hour that as_of cuts short counts only the part inside that hour, and a row in a whole
+    /// hour counts whole.
     /// </summary>
     private static string CeilingsRawCpuMs => PerfCastRawCpu.SumMs("s.");
 
@@ -101,12 +102,14 @@ ORDER BY 1, 3, 2";
     /// <summary>
     /// The raw rows of one kind at the hours in $4 (collection_time's hour), each hour its own range on collection_time inside [$2, $3], so
     /// the read stays on the crossing hours' rows. A row collected at as_of ($3) is in and one after it is out (#10677): rows are instants,
-    /// read to as_of inclusive. A row at $2 with a positive interval holds no CPU inside the window, so it is left out, not read as a
-    /// measured zero (<see cref="PerfCastRawCpu.Counts"/>), and a row at $2 with a NULL or negative interval stays in. The rollup's bucket at
-    /// an on-the-hour start counts a row at $2 whole, as a bucket holds no per-row interval. The raw filters are the hourly
+    /// read to as_of inclusive. With a window start inside its hour, a row at $2 with a positive interval holds no CPU inside the window,
+    /// so it is left out, not read as a measured zero (<see cref="PerfCastRawCpu.Counts"/>), and a row at $2 with a NULL or negative
+    /// interval stays in. With an on-the-hour start, a row at $2 is in a whole hour and counts whole, as the rollup's bucket counts it,
+    /// since a bucket holds no per-row interval. The raw filters are the hourly
     /// rollups' own (#10686): a NULL delta or a zero sample interval is left out and a negative delta counts, as the io hourlies sum it, so
-    /// an hour reads the same CPU from raw and from the rollup. A zero is a measured zero. A row whose sample interval starts before $2,
-    /// or before the start of a last hour that as_of cuts short, counts only its part inside the window and that hour (<see cref="CeilingsRawCpuMs"/>).
+    /// an hour reads the same CPU from raw and from the rollup. A zero is a measured zero. In an edge hour, a row whose sample interval
+    /// starts before a window start inside that hour, or before the start of a last hour that as_of cuts short, counts only its part
+    /// inside the window and that hour, and a whole hour counts each row whole (<see cref="CeilingsRawCpuMs"/>).
     /// </summary>
     private static string CeilingsRawPerHour(string relation, string key, string filter) => $@"
     SELECT

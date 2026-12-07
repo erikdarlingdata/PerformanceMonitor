@@ -143,9 +143,7 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval 
             ServerId, Server, DarlingMcpTestData.Naive(From), DarlingMcpTestData.Naive(Now));
 
     /// <summary>
-    /// One collection at half past every hour of the lookback for each consumer source. A query or procedure row covers the half hour before
-    /// it, so no row reaches back before the window start, where the raw read counts only its part inside the window and a rollup bucket
-    /// counts it whole (#10899), and the raw and rollup reads agree. Per hour: queries 0x..01 to 0x..06 at their number
+    /// One collection at half past every hour of the lookback for each consumer source. Per hour: queries 0x..01 to 0x..06 at their number
     /// in CPU seconds, 0x..01 at 7 s split over two plans (so its hash is re-summed); 0x..01, 03 and 05 in db_odd, the rest in db_even;
     /// dbo.p_one in db_odd at 2 s and dbo.p_one in db_even at 1 s (one name in two databases, two consumers); SOS_SCHEDULER_YIELD at 500 ms, PAGEIOLATCH_SH (padded) at 300 ms and CXPACKET at 0;
     /// db_odd reading 3 MB and writing 1 MB, beside a row with no reads or writes and a row with no interval that are not counted; db_even
@@ -157,13 +155,13 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval 
         await DarlingMcpTestData.ExecAsync(c, ct,
             @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
 SELECT extract(epoch FROM t)::bigint * 10 + p.n, t + interval '30 minutes', $1, $2, CASE WHEN p.q % 2 = 1 THEN 'db_odd' ELSE 'db_even' END,
-       '0x' || lpad(p.q::text, 16, '0'), '0x0' || p.n::text, p.cpu, p.cpu, 10, 1800
+       '0x' || lpad(p.q::text, 16, '0'), '0x0' || p.n::text, p.cpu, p.cpu, 10, 3600
 FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval '1 hour') AS t
 CROSS JOIN (VALUES (1, 1, 3500000), (1, 7, 3500000), (2, 2, 2000000), (3, 3, 3000000), (4, 4, 4000000), (5, 5, 5000000), (6, 6, 6000000)) AS p(q, n, cpu)",
             window);
         await DarlingMcpTestData.ExecAsync(c, ct,
             @"INSERT INTO collect.procedure_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
-SELECT extract(epoch FROM t)::bigint * 10 + p.n, t + interval '30 minutes', $1, $2, p.d, p.s, p.o, '0x1' || p.n::text, p.cpu, p.cpu, 4, 1800
+SELECT extract(epoch FROM t)::bigint * 10 + p.n, t + interval '30 minutes', $1, $2, p.d, p.s, p.o, '0x1' || p.n::text, p.cpu, p.cpu, 4, 3600
 FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval '1 hour') AS t
 CROSS JOIN (VALUES (1, 'db_odd', 'dbo', 'p_one', 2000000), (2, 'db_even', 'dbo', 'p_one', 1000000)) AS p(n, d, s, o, cpu)",
             window);

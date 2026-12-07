@@ -92,10 +92,10 @@ ORDER BY how, rn";
     /// <summary>The whole window over the raw rows: collection_time in ($2, $3].</summary>
     private const string RawWindow = "collection_time > $2 AND collection_time <= $3";
 
-    /* The raw arms (QueryRaw, ProcedureRaw, DatabaseCpuRaw) count each row by the ceilings' rule (PerfCastRawCpu.SumMs, #10899): only the
-       part of its interval inside the window and, in a last hour that as_of cuts short, inside that hour. The rollup arms (QueryRollup,
-       ProcedureRollup, DatabaseCpuRollup) sum whole buckets, which hold no per-row interval, so a row in the first whole rollup hour whose
-       interval reaches back before the window start counts whole. */
+    /* The raw arms (QueryRaw, ProcedureRaw, DatabaseCpuRaw) count each row by the ceilings' rule (PerfCastRawCpu.SumMs, #10899): in an edge
+       hour, only the part of its interval inside the window and inside that hour, and in a whole hour the whole row. The rollup arms
+       (QueryRollup, ProcedureRollup, DatabaseCpuRollup) sum whole buckets, which hold no per-row interval, so they cannot be trimmed: a
+       rollup hour counts each row whole, the raw rule for a whole hour. */
     private static string QueryRaw(string time) => $@"
 SELECT {HowOf("collection_time")} AS how, query_hash AS name, {PerfCastRawCpu.SumMs("")} AS v
 FROM collect.query_stats
