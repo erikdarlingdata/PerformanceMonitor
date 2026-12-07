@@ -188,15 +188,23 @@ public sealed class LivePostgresStoreFixture : IAsyncLifetime
         }
 
         string[] leaked;
+        string[] removed;
         await using (var connection = new NpgsqlConnection(ConnectionString))
         {
             await connection.OpenAsync(CancellationToken.None);
-            leaked = [.. (await RelationsAsync(connection, CancellationToken.None))
+            var relations = await RelationsAsync(connection, CancellationToken.None);
+            leaked = [.. relations
                 .Except(_baselineRelations, StringComparer.Ordinal)
+                .OrderBy(name => name, StringComparer.Ordinal)];
+
+            /* #10593: the reverse comparison, over the same schemas and relation kinds. A class that drops a relation it found and does
+               not put it back leaves every later class on the store without it, and the additions-only diff above never named it. */
+            removed = [.. _baselineRelations
+                .Except(relations, StringComparer.Ordinal)
                 .OrderBy(name => name, StringComparer.Ordinal)];
         }
 
-        var report = BuildResidueReport(leaked, ledger);
+        var report = BuildResidueReport(leaked, ledger, removed);
         if (report is not null)
         {
             throw new LiveStoreResidueException(report);
@@ -213,9 +221,10 @@ public sealed class LivePostgresStoreFixture : IAsyncLifetime
     /// failure: an armed retention policy that could not be removed leaves no relation behind and will drop
     /// another test's chunks on its own schedule.</para>
     /// </summary>
-    internal static string? BuildResidueReport(IReadOnlyList<string> leaked, IReadOnlyList<string> ledger)
+    internal static string? BuildResidueReport(IReadOnlyList<string> leaked, IReadOnlyList<string> ledger, IReadOnlyList<string>? removed = null)
     {
-        if (leaked.Count == 0 && ledger.Count == 0)
+        removed ??= [];
+        if (leaked.Count == 0 && ledger.Count == 0 && removed.Count == 0)
         {
             return null;
         }
@@ -236,6 +245,20 @@ public sealed class LivePostgresStoreFixture : IAsyncLifetime
             {
                 report.AppendLine(CultureInfo.InvariantCulture, $"  - {relation}");
             }
+        }
+
+        if (removed.Count > 0)
+        {
+            report.AppendLine();
+            report.AppendLine(CultureInfo.InvariantCulture, $"Relations the store held when the run began and the run removed ({removed.Count}):");
+            foreach (var relation in removed)
+            {
+                report.AppendLine(CultureInfo.InvariantCulture, $"  - {relation}");
+            }
+
+            report.AppendLine(
+                "A class that drops a relation it found has to put it back, or run the drop on its own ScratchPostgres database (#10593). "
+                + "The next class on this store starts without it.");
         }
 
         if (ledger.Count > 0)
