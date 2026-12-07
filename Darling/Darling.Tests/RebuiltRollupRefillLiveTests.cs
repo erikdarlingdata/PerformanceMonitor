@@ -980,6 +980,7 @@ public sealed class RebuiltRollupRefillLiveTests
             var oldest = now.AddHours(-RawHours);
             var older = now.AddHours(-RawHours - 48);
             var inserted = false;
+            var seen = new List<string>();
             var logger = new ListLogger();
             for (var pass = 1; pass <= 20; pass++)
             {
@@ -987,6 +988,7 @@ public sealed class RebuiltRollupRefillLiveTests
                     connection, logger, TimescaleSupport.RebuiltRollupRefillSlicesPerPass, Plenty, Budget, default,
                     afterSlice: (view, from, _) =>
                     {
+                        seen.Add($"{view}@{from:O}");
                         if (!inserted && string.Equals(view, Dropped, StringComparison.Ordinal) && from <= oldest)
                         {
                             inserted = true;
@@ -1000,6 +1002,7 @@ public sealed class RebuiltRollupRefillLiveTests
                 }
             }
 
+            System.IO.File.WriteAllText(System.IO.Path.Combine(AppContext.BaseDirectory, "diag10809.txt"), $"inserted={inserted} oldest={oldest:O}\nW: {string.Join(" | ", logger.Warnings)}\nI: {string.Join(" | ", logger.Informations)}\nSL: {string.Join(" ; ", seen)}");
             Assert.True(inserted, "the last slice of the hourly's plan must have run");
             Assert.True(logger.Warnings.Any(w => w.Contains(Dropped, StringComparison.Ordinal) && w.Contains("after every slice", StringComparison.Ordinal)),
                 $"a rollup that ends short must warn of it; warned: {string.Join(" | ", logger.Warnings)}");
