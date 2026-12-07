@@ -73,7 +73,7 @@ public static class TenantGrowthEngine
                 return RefusedResult(leftOut is not null
                     ? string.Create(
                         CultureInfo.InvariantCulture,
-                        $"The template database {leftOut} is on this server, but it has no statement CPU and no file size in the window (every file of it was left out of the size read: no recent sample, no used size, or not in its database's latest size collection), so it cannot stand for the tenants. The tenant databases are: {names}.")
+                        $"The template database {leftOut} is on this server, but it has no statement CPU and no file size in the window (every file of it was left out of the size read: no recent sample, no used or allocated size, or not in its database's latest size collection), so it cannot stand for the tenants. The tenant databases are: {names}.")
                     : string.Create(
                         CultureInfo.InvariantCulture,
                         $"The template database {request.TemplateDatabaseName} matches no tenant database on this server. The tenant databases are: {names}.")) with { TemplateMismatch = true };
@@ -183,7 +183,7 @@ public static class TenantGrowthEngine
         if (inventory is { DatabasesLeftOut.Count: > 0 } leftOut)
         {
             return string.Create(CultureInfo.InvariantCulture,
-                $"Every file of {(leftOut.DatabasesLeftOut.Count == 1 ? "the 1 database" : $"the {leftOut.DatabasesLeftOut.Count} databases")} other than the system databases was left out of the size read (no recent sample, no used size, or not in its database's latest size collection: {NamesOf(leftOut.DatabasesLeftOut)}), and no other database has statement CPU, so there is no tenant to add more of.");
+                $"Every file of {(leftOut.DatabasesLeftOut.Count == 1 ? "the 1 database" : $"the {leftOut.DatabasesLeftOut.Count} databases")} other than the system databases was left out of the size read (no recent sample, no used or allocated size, or not in its database's latest size collection: {NamesOf(leftOut.DatabasesLeftOut)}), and no other database has statement CPU, so there is no tenant to add more of.");
         }
 
         if (request.Databases.Count == 0)

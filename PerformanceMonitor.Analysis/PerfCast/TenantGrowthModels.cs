@@ -31,7 +31,8 @@ public sealed record TenantDatabaseInput(
 
 /// <summary>What the size read found for one server (#10528), so a request with no tenant database says why: <paramref name="FilesRead"/>
 /// is every file the size read holds, of any type, and <paramref name="DatabasesLeftOut"/> names the databases other than the system
-/// databases whose every file the storage projection left out (no recent sample, no used size, not in the latest collection).</summary>
+/// databases with no size: every file the storage projection left out (no recent sample, no used size, not in the latest collection)
+/// and no data file with an allocated size in a recent row.</summary>
 public sealed record TenantSizeInventory(int FilesRead, IReadOnlyList<string> DatabasesLeftOut);
 
 /// <summary>What the tenant unit is asked for, for one server (#10528). <paramref name="ServerCpuHours"/> and
