@@ -231,13 +231,43 @@ function Get-WeightedNames([string] $weightsFile, [string] $prefix) {
 }
 
 # One test host listing: the same `-list classes/json` call the shard scripts make (see run-darling-pg-shard.ps1).
+# #10859: a leg that lists both suites starts the listings at once (Start-ClassListings) and leaves each result here by exe and
+# arguments. A listing nobody started (the quarantine's -method- listings) runs here, one at a time as before.
+$script:listedRaw = @{}
+function Get-ListingKey([string] $exe, [string[]] $extra) { return "$exe|$($extra -join ' ')" }
 function Get-ListedClasses([string] $exe, [string[]] $extra) {
     if (-not (Test-Path -LiteralPath $exe)) { throw "no built test executable at $exe - the build artifact was not unpacked" }
-    $lines = @(& $exe -list classes/json @extra)
-    if ($LASTEXITCODE -ne 0) { throw "class listing of $exe failed with exit code $LASTEXITCODE" }
-    $json = @($lines | Where-Object { $_ -match '^\s*\[' })
+    $key = Get-ListingKey $exe $extra
+    if ($script:listedRaw.ContainsKey($key)) { $raw = $script:listedRaw[$key] }
+    else {
+        $lines = @(& $exe -list classes/json @extra)
+        $raw = [pscustomobject]@{ Exit = $LASTEXITCODE; Lines = $lines }
+    }
+    if ($raw.Exit -ne 0) { throw "class listing of $exe failed with exit code $($raw.Exit)" }
+    $json = @($raw.Lines | Where-Object { $_ -match '^\s*\[' })
     if ($json.Count -ne 1) { throw "expected one JSON array line from the class listing of $exe, got $($json.Count)" }
     return @($json[0] | ConvertFrom-Json)
+}
+
+# #10859: the listings a leg's class lists start from, run at the same time. Each test host listing costs about 9 s on its own
+# (it loads the assembly and reads every test class), so a leg that listed Darling.Tests and Lite.Tests one after the other paid
+# the sum. A listing whose executable is missing is left out, and Get-ListedClasses then throws its usual message. The results are
+# the raw exit code and lines: Get-ListedClasses checks both exactly as it does for a listing it runs itself.
+function Start-ClassListings {
+    $wanted = @()
+    if ($runDarling -and (Test-Path -LiteralPath $darlingDll)) {
+        $wanted += , @($darlingExe, @())
+        if ($Areas -eq 'lite') { $wanted += , @($darlingExe, @('-trait', 'Stage=Guard')) }
+    }
+    if ($runLite -and (Test-Path -LiteralPath 'Lite.Tests/bin/Release') -and (Test-Path -LiteralPath $liteExe)) { $wanted += , @($liteExe, @()) }
+    if ($wanted.Count -lt 2) { return }
+    $done = @($wanted | ForEach-Object -ThrottleLimit $wanted.Count -Parallel {
+        $exe = $_[0]
+        $extra = [string[]]$_[1]
+        $lines = @(& $exe -list classes/json @extra)
+        [pscustomobject]@{ Exe = $exe; Extra = $extra; Exit = $LASTEXITCODE; Lines = $lines }
+    })
+    foreach ($one in $done) { $script:listedRaw[(Get-ListingKey $one.Exe $one.Extra)] = [pscustomobject]@{ Exit = $one.Exit; Lines = $one.Lines } }
 }
 
 # #10400 the CI quarantine's helpers (Get-QuarantineArgs), here so the dry run below can use them too.
@@ -745,6 +775,7 @@ $liteClasses = @()
 $darlingSlice = $null
 $darlingSplit = $null
 $phaseWatch = [System.Diagnostics.Stopwatch]::StartNew()
+Start-ClassListings
 if ($runDarling) { $darlingClasses = @(Get-DarlingClasses) }
 if ($runLite) { $liteClasses = @(Get-LiteClasses) }
 Write-SetupPhase 'listing the classes' $phaseWatch
