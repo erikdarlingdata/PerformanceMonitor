@@ -429,10 +429,13 @@ WHERE ca.user_view_schema = 'collect' AND ca.user_view_name = '{QueryStoreStatsC
     /// (its CASCADE emptied the legacy daily, and a frozen hourly is never refilled) leaves the copy nothing to heal them from. Those
     /// days still have source rows, so the floor drops to the first day the source and raw both hold whole: the midnight at or after
     /// the later of their oldest rows, the same edge the copy's heal uses. The day those rows fall in is held only in part, so it
-    /// stays as the copy has it. A rebuilt corrected daily holds every whole day raw holds. Reads nothing beyond the marker unless
-    /// the caller's range starts below F (<paramref name="fromUtc"/>), so a refresh above F, or on a store whose raw starts at or
-    /// above F (the default raw retention is far shorter than the corrected hourly's reach, which is what the freeze waits for),
-    /// clamps to F as before.
+    /// stays as the copy has it. A rebuilt corrected daily holds every whole day raw holds. Raw is read only when the caller's range
+    /// starts below F (<paramref name="fromUtc"/>), so a store whose raw starts at or above F (the default raw retention is far
+    /// shorter than the corrected hourly's reach, which is what the freeze waits for) clamps to F as before.
+    /// <para>#10626: a frozen store also raises the floor above F to the first midnight at or after the source's oldest row, whatever
+    /// the range's start. Source retention can leave a day at or above F held in part by the source while the corrected daily holds it
+    /// whole, and a refresh over it would replace its totals with the sums of the hours the source still holds. That day stays as it
+    /// is. A store that is not frozen (the copy still running, or the legacy hourly's policy attached) clamps to F as before.</para>
     /// <para>What changes on an intact store: when the legacy daily is still whole (the legacy hourly was not rebuilt), the copy
     /// has already put every day below F in the corrected daily from the legacy daily. A refresh that starts below F now
     /// re-materializes the whole days in [that lowest day, F) from the source, replacing the copied legacy rows with corrected
@@ -446,9 +449,7 @@ WHERE ca.user_view_schema = 'collect' AND ca.user_view_name = '{QueryStoreStatsC
             return null;
         }
 
-        if (fromUtc >= marker.Floor || !marker.IsDone
-            || await ScalarAsync(connection, "SELECT min(collection_time) FROM collect.query_store_stats", cancellationToken) is not DateTime raw
-            || raw >= marker.Floor
+        if (!marker.IsDone
             || await ReadLegacyQueryStoreHourlyPolicyAttachedAsync(connection, cancellationToken) != false
             || await ReadOldestBucketAsync(connection, QueryStoreStatsIntervalHourlyView, cancellationToken) is not DateTime source)
         {
@@ -458,8 +459,22 @@ WHERE ca.user_view_schema = 'collect' AND ca.user_view_name = '{QueryStoreStatsC
         /* The heal's rule (see "The heal's upper edge" in CopyUnderLockAsync): a day the source or raw holds only in part, the day the
            later of their oldest rows falls in, is left to the copy (it came from the legacy daily), and only a day both hold whole is
            rebuilt from the source. CeilDay leaves a midnight oldest row as it is, so that day is whole and rebuilt. */
-        var lowest = CeilDay(source > raw ? source : raw);
-        return lowest < marker.Floor ? lowest : marker.Floor;
+        var floor = marker.Floor;
+        if (fromUtc < marker.Floor
+            && await ScalarAsync(connection, "SELECT min(collection_time) FROM collect.query_store_stats", cancellationToken) is DateTime raw
+            && raw < marker.Floor)
+        {
+            var lowest = CeilDay(source > raw ? source : raw);
+            floor = lowest < marker.Floor ? lowest : marker.Floor;
+        }
+
+        /* #10626: a frozen store's source retention can move the interval hourly's oldest row to the middle of a day at or above F. The
+           corrected daily still holds that day whole (from when the source held all of it), and a refresh over it recomputes it from the
+           hours the source still holds, so its good totals are lost, and nothing puts the earlier hours back: a frozen legacy daily is
+           not read by a refresh. The source alone sets this edge: a refresh of the daily reads the source's rows, so a day raw holds
+           only in part (the default raw retention starts mid-day above F) is still whole in the source and stays rebuilt from F. */
+        var sourceWhole = CeilDay(source);
+        return sourceWhole > floor ? sourceWhole : floor;
     }
 
     private static async Task WriteQueryStoreDailyCopyStateAsync(
