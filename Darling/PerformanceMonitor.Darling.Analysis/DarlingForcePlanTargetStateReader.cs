@@ -323,11 +323,12 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
     }
 
     /// <summary>
-    /// Whether a failed read's exception is a cancellation: the token's own <see cref="OperationCanceledException"/>, or the
-    /// server's answer to the cancel Npgsql sends for a running statement (SQLSTATE 57014, query_canceled).
+    /// Whether a failed read's exception is the token's own <see cref="OperationCanceledException"/>. Npgsql reports a statement it
+    /// cancels for a token as that exception, with the server's 57014 inside it. A bare 57014 (a server statement_timeout, or a
+    /// pg_cancel_backend from another session) is a fault of its own, so the read keeps its failed reason (#10446 review).
     /// </summary>
     private static bool IsCancellation(Exception? failure) =>
-        failure is OperationCanceledException or PostgresException { SqlState: PostgresErrorCodes.QueryCanceled };
+        failure is OperationCanceledException;
 
     /// <summary>Runs the statement. Distinct targets only (a finding can carry one key twice across
     /// replicas, #1882).</summary>
