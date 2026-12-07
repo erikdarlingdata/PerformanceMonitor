@@ -312,7 +312,7 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
             var (states, reason, failure) = await TryReadWithFailureAsync(postgres, serverId, findings, commandTimeoutSeconds, null, logger, passEnd);
             /* A read is left out for time only when the instant ended it. One that failed for its own reason just before the
                instant fired keeps its failed reason, so the reply does not say time ended a read that a fault ended. */
-            return states is null && passEnd.IsCancellationRequested && IsCancellation(failure)
+            return states is null && passEnd.IsCancellationRequested
                 ? (null, LeftOutForTimeReason, true)
                 : (states, reason, false);
         }
