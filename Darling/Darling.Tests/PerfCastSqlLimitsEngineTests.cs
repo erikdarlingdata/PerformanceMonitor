@@ -274,7 +274,7 @@ public sealed class PerfCastSqlLimitsEngineTests
         Assert.Null(none.EditionRow);
         Assert.DoesNotContain(none.Findings, f => f.Kind == SqlLimitKind.EditionCores);
         Assert.Equal(
-            "The store has no service objective for this General Purpose database, so its hardware is not known and no tier limit is stated.",
+            "The server properties name no service objective for this General Purpose database, so its hardware is not known and no tier limit is stated.",
             Assert.Single(none.Assumptions, a => a.Key == "service_objective_not_in_reference").Sentence);
     }
 
@@ -318,11 +318,11 @@ public sealed class PerfCastSqlLimitsEngineTests
         var skipped = Assert.Single(known.Assumptions, a => a.Key == "database_size_other_databases");
         Assert.Equal("The service objective GP_Gen5_8 describes app only, so no database size is checked against the tier for master and sibling.", skipped.Sentence);
 
-        // The store does not record which database the service objective describes: no database is checked against the tier.
+        // The server properties do not record which database the service objective describes: no database is checked against the tier.
         var unknown = SqlLimitsEngine.Evaluate(Request(AzureDb("General Purpose", "GP_Gen5_8"), files: files));
         Assert.DoesNotContain(unknown.Findings, f => f.Kind == SqlLimitKind.DatabaseSize);
         var none = Assert.Single(unknown.Assumptions, a => a.Key == "database_size_other_databases");
-        Assert.Equal("The store does not record which database the service objective GP_Gen5_8 describes, so no database size is checked against the tier for app, master and sibling.", none.Sentence);
+        Assert.Equal("The server properties do not record which database the service objective GP_Gen5_8 describes, so no database size is checked against the tier for app, master and sibling.", none.Sentence);
 
         // No file has a max size of its own, and the engine's file caps are boxed SQL Server's, so no file size is checked.
         Assert.DoesNotContain(unknown.Findings, f => f.Kind == SqlLimitKind.FileSize);
@@ -2180,8 +2180,153 @@ public sealed class PerfCastSqlLimitsEngineTests
             "The vCore limit is the most Azure SQL Database General Purpose standard-series (Gen5) allows on scale-up, not the vCores of the service objective GP_Gen5_40 the database had when it was read. The database's files were sized after that read, so it may have been scaled since.",
             ownPair);
         Assert.Equal(
-            "The vCore limit is the most Azure SQL Database General Purpose standard-series (Gen5) allows on scale-up, not the vCores of the service objective GP_Gen5_40 the database had when it was read, and the data size limit is the most it allows, which the service objective GP_Gen5_40 allows too. The database's files were sized after that read, so it may have been scaled since.",
+            "The vCore limit is the most Azure SQL Database General Purpose standard-series (Gen5) allows on scale-up, not the vCores of the service objective GP_Gen5_40 the database had when it was read, and the data size limit is the most it allows, which the service objective GP_Gen5_40 allowed too. The database's files were sized after that read, so it may have been scaled since.",
             familyRow);
+    }
+
+    /// <summary>
+    /// #10878: an objective read before its files and before the database now under that name was created may be a dropped database's,
+    /// so no scale-up sentence says the database had it, at the family's top objective or below it, on its own pair or the family row,
+    /// and the size note over the cap says the objective may be a dropped database's.
+    /// </summary>
+    [Fact]
+    public void AnObjectiveReadBeforeTheDatabaseWasCreatedIsNeverCreditedToTheDatabase()
+    {
+        const string product = "Azure SQL Database General Purpose standard-series (Gen5)";
+        const long fourTb = 4L * 1024 * 1024 * 1024 * 1024;
+        var paired = new[]
+        {
+            new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 1 * Tb, MaxSizeMb: null, ServiceObjective: "GP_Gen5_40", MaxSizeBytes: fourTb),
+        };
+        var unpaired = new[] { new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 1 * Tb, MaxSizeMb: null) };
+        string ScaleUp(string objective, DatabaseFileSize[] files) => Assert.Single(SqlLimitsEngine.Evaluate(Request(
+            AzureDb("General Purpose", objective, "app") with { ObjectiveOlderThanFiles = true, ObjectivePredatesDatabase = true }, files: files))
+            .Assumptions, a => a.Key == "azure_tier_scale_up").Sentence;
+
+        Assert.Equal(
+            $"The service objective GP_Gen5_128 was read before the database now under that name was created, so it may be a dropped database's. It had the 128 vCores that are the most {product} allows on scale-up, so the vCore limit was the vCores it had then.",
+            ScaleUp("GP_Gen5_128", paired));
+        Assert.Equal(
+            $"The service objective GP_Gen5_128 was read before the database now under that name was created, so it may be a dropped database's. It had the 128 vCores that are the most {product} allows on scale-up, so the vCore and data size limits were the limits it had then.",
+            ScaleUp("GP_Gen5_128", unpaired));
+        Assert.Equal(
+            $"The vCore limit is the most {product} allows on scale-up, not the vCores of the service objective GP_Gen5_40. The service objective GP_Gen5_40 was read before the database now under that name was created, so it may be a dropped database's.",
+            ScaleUp("GP_Gen5_40", paired));
+        Assert.Equal(
+            $"The vCore limit is the most {product} allows on scale-up, not the vCores of the service objective GP_Gen5_40, and the data size limit is the most it allows, which the service objective GP_Gen5_40 allowed too. The service objective GP_Gen5_40 was read before the database now under that name was created, so it may be a dropped database's.",
+            ScaleUp("GP_Gen5_40", unpaired));
+
+        var over = new[] { new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 3.5 * Tb, MaxSizeMb: null) };
+        var stale = SqlLimitsEngine.Evaluate(Request(
+            AzureDb("Business Critical", "BC_DC_16", "app") with { ObjectiveOlderThanFiles = true, ObjectivePredatesDatabase = true }, files: over));
+        Assert.False(Assert.Single(stale.Findings, f => f.Kind == SqlLimitKind.DatabaseSize).Crossed);
+        Assert.Equal(
+            "The data files of app were sized after the service objective BC_DC_16 was read, which was before the database now under that name was created, so the objective may be a dropped database's, and the size is not checked against the size cap of the service objective BC_DC_16.",
+            Assert.Single(stale.Assumptions, a => a.Key == "database_size_objective_unverified").Sentence);
+
+        // Objective, then files, then the create date: both may be a dropped database's, so the objective is not called the database's.
+        var both = SqlLimitsEngine.Evaluate(Request(AzureDb("Business Critical", "BC_DC_16", "app")
+            with { ObjectiveOlderThanFiles = true, FilesPredateDatabase = true, ObjectivePredatesDatabase = true }, files: over));
+        Assert.True(Assert.Single(both.Findings, f => f.Kind == SqlLimitKind.DatabaseSize).UseUnknown);
+        Assert.Equal(
+            "The data files of app were collected before the database now under that name was created, so they may be a dropped database's, and no size of the database and no crossing of the size cap of the service objective BC_DC_16 is claimed.",
+            Assert.Single(both.Assumptions, a => a.Key == "database_size_objective_unverified").Sentence);
+    }
+
+    /// <summary>
+    /// #10878 round 2: files read at or before the objective, then the database created again after both, so the objective is not older
+    /// than the files but predates the database. No scale-up sentence speaks of it in the present tense, at the family's top objective or
+    /// below it.
+    /// </summary>
+    [Fact]
+    public void AnObjectiveNotOlderThanTheFilesButReadBeforeTheDatabaseWasCreatedIsNeverCreditedToIt()
+    {
+        const string product = "Azure SQL Database General Purpose standard-series (Gen5)";
+        var files = new[] { new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 1 * Tb, MaxSizeMb: null) };
+        string ScaleUp(string objective) => Assert.Single(SqlLimitsEngine.Evaluate(Request(
+            AzureDb("General Purpose", objective, "app") with { FilesPredateDatabase = true, ObjectivePredatesDatabase = true, ObjectiveOlderThanFiles = false },
+            files: files)).Assumptions, a => a.Key == "azure_tier_scale_up").Sentence;
+
+        Assert.Equal(
+            $"The service objective GP_Gen5_128 was read before the database now under that name was created, so it may be a dropped database's. It had the 128 vCores that are the most {product} allows on scale-up, so the vCore limit was the vCores it had then.",
+            ScaleUp("GP_Gen5_128"));
+        Assert.Equal(
+            $"The vCore limit is the most {product} allows on scale-up, not the vCores of the service objective GP_Gen5_40. The service objective GP_Gen5_40 was read before the database now under that name was created, so it may be a dropped database's.",
+            ScaleUp("GP_Gen5_40"));
+    }
+
+    /// <summary>
+    /// #10878 round 2: an objective read before the database now under that name was created, with files sized after the create date,
+    /// checks no size against its own cap, under the cap too, and the finding and its basis say the objective may be a dropped
+    /// database's.
+    /// </summary>
+    [Fact]
+    public void ASizeUnderADroppedDatabasesObjectiveCapIsNotCheckedAgainstIt()
+    {
+        var under = new[] { new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 1 * Tb, MaxSizeMb: null) };
+
+        var result = SqlLimitsEngine.Evaluate(Request(
+            AzureDb("Business Critical", "BC_DC_16", "app") with { ObjectiveOlderThanFiles = true, ObjectivePredatesDatabase = true }, files: under));
+
+        var size = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize);
+        Assert.True(result.EditionRow?.ObjectiveSizeCap);
+        Assert.False(size.Crossed);
+        Assert.EndsWith(
+            "is what the service objective BC_DC_16 allows, which was read before the database now under that name was created, so it may be a dropped database's.",
+            size.Sentence);
+        Assert.Equal("the largest database the service objective BC_DC_16 allows, which may be a dropped database's", size.Limit.Basis);
+        Assert.Equal(
+            "The data files of app were sized after the service objective BC_DC_16 was read, which was before the database now under that name was created, so the objective may be a dropped database's, and the size is not checked against the size cap of the service objective BC_DC_16.",
+            Assert.Single(result.Assumptions, a => a.Key == "database_size_objective_unverified").Sentence);
+    }
+
+    /// <summary>
+    /// #10878 round 2: the over-the-cap note against a family row names the cap the finding holds, the most the hardware allows on
+    /// scale-up, never "its size cap", with the objective read before the files only and before the database too.
+    /// </summary>
+    [Fact]
+    public void AnOverTheCapNoteAgainstAFamilyRowNamesTheScaleUpCap()
+    {
+        const string cap = "the size cap that is the most Azure SQL Database General Purpose standard-series (Gen5) allows on scale-up";
+        var over = new[] { new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 10 * Tb, MaxSizeMb: null) };
+        string Note(SqlServerEditionInfo edition)
+        {
+            var result = SqlLimitsEngine.Evaluate(Request(edition, files: over));
+            Assert.False(result.EditionRow?.ObjectiveSizeCap);
+            Assert.False(Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize).Crossed);
+            return Assert.Single(result.Assumptions, a => a.Key == "database_size_objective_unverified").Sentence;
+        }
+
+        var older = AzureDb("General Purpose", "GP_Gen5_40", "app") with { ObjectiveOlderThanFiles = true };
+        Assert.Equal(
+            $"The data files of app were sized after the service objective GP_Gen5_40 was read, so the database may have been scaled since, and no crossing of {cap} is claimed.",
+            Note(older));
+        Assert.Equal(
+            $"The data files of app were sized after the service objective GP_Gen5_40 was read, which was before the database now under that name was created, so the objective may be a dropped database's, and the size is not checked against {cap}.",
+            Note(older with { ObjectivePredatesDatabase = true }));
+    }
+
+    /// <summary>
+    /// #10878 round 2: an elastic pool objective and the sibling sentence's objective read before the database now under that name was
+    /// created do not say this database is in the pool or that the objective describes it.
+    /// </summary>
+    [Fact]
+    public void ADroppedDatabasesPoolAndSiblingObjectiveIsNotCalledThisDatabases()
+    {
+        var files = new[]
+        {
+            new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 1 * Gb, MaxSizeMb: null),
+            new DatabaseFileSize("sibling_a", "sibling_a_data", IsLog: false, SizeMb: 1 * Gb, MaxSizeMb: null),
+        };
+
+        var pool = SqlLimitsEngine.Evaluate(Request(AzureDb("General Purpose", "ElasticPool", "app") with { ObjectivePredatesDatabase = true }, files: files));
+
+        Assert.Equal(
+            "The service objective ElasticPool is an elastic pool's and was read before the database now under that name was created, so it may be a dropped database's, and the reference table holds single database limits only, so no tier limit is stated.",
+            Assert.Single(pool.Assumptions, a => a.Key == "service_objective_not_vcore").Sentence);
+        Assert.Equal(
+            "The service objective ElasticPool was read for app only, before the database now under that name was created (it may be a dropped database's), so no database size is checked against the tier for sibling_a, and with no tier limit stated for ElasticPool, none is checked for app either.",
+            Assert.Single(pool.Assumptions, a => a.Key == "database_size_other_databases").Sentence);
     }
 
     /// <summary>
@@ -2231,6 +2376,25 @@ public sealed class PerfCastSqlLimitsEngineTests
                 "The vCore limit is the most Azure SQL Database General Purpose standard-series (Gen5) allows on scale-up, not the vCores the service objective GP_Gen5_40 has today.",
                 Assert.Single(result.Assumptions, a => a.Key == "azure_tier_scale_up").Sentence);
         }
+    }
+
+    /// <summary>
+    /// #10878: a recreated database checked against a family row (its objective has no row of its own) names the cap its finding holds,
+    /// the most the hardware allows on scale-up, never the size cap of its service objective.
+    /// </summary>
+    [Fact]
+    public void ARecreatedDatabaseAgainstAFamilyRowNamesTheScaleUpCapItsFindingHolds()
+    {
+        var files = new[] { new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 300 * Gb, MaxSizeMb: null) };
+
+        var result = SqlLimitsEngine.Evaluate(Request(AzureDb("General Purpose", "GP_Gen5_40", "app") with { FilesPredateDatabase = true }, files: files));
+
+        Assert.False(result.EditionRow?.ObjectiveSizeCap);
+        Assert.Equal("the most Azure SQL Database General Purpose standard-series (Gen5) allows on scale-up",
+            Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize).Limit.Basis);
+        Assert.Equal(
+            "The data files of app were collected before the database now under that name was created, so they may be a dropped database's, and no size of the database and no crossing of the size cap that is the most Azure SQL Database General Purpose standard-series (Gen5) allows on scale-up is claimed.",
+            Assert.Single(result.Assumptions, a => a.Key == "database_size_objective_unverified").Sentence);
     }
 
     /// <summary>#10875: with no tier row, a connected database its own pair checked is not named as unchecked in the sibling sentence.</summary>
@@ -2305,11 +2469,36 @@ public sealed class PerfCastSqlLimitsEngineTests
 
         Assert.Null(known.EditionRow);
         Assert.Equal(
-            "The store has no service objective for app, and one would describe app only, so no database size is checked against the tier for sibling_a, and none is checked for app either.",
+            "The server properties name no service objective for app, and one would describe app only, so no database size is checked against the tier for sibling_a, and none is checked for app either.",
             Assert.Single(known.Assumptions, a => a.Key == "database_size_other_databases").Sentence);
         Assert.Equal(
-            "The store records no service objective and not which database one describes, so no database size is checked against the tier for app and sibling_a.",
+            "The server properties record no service objective and not which database one describes, so no database size is checked against the tier for app and sibling_a.",
             Assert.Single(unknown.Assumptions, a => a.Key == "database_size_other_databases").Sentence);
+    }
+
+    /// <summary>
+    /// #10878: with no service objective in server_properties, a connected database checked on its own file pair (an objective and a max
+    /// size on its file rows) is not said to have no objective in the store, and is not named as unchecked, beside one sibling.
+    /// </summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("  ")]
+    public void ASiblingSentenceWithNoPropertiesObjectiveAndTheConnectedDatabasesOwnPairNamesTheServerProperties(string? objective)
+    {
+        const long twoFiftyGb = 250L * 1024 * 1024 * 1024;
+        var files = new[]
+        {
+            new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 1 * Gb, MaxSizeMb: null, ServiceObjective: "S0", MaxSizeBytes: twoFiftyGb),
+            new DatabaseFileSize("sibling_a", "sibling_a_data", IsLog: false, SizeMb: 1 * Gb, MaxSizeMb: null),
+        };
+
+        var result = SqlLimitsEngine.Evaluate(Request(AzureDb("General Purpose", objective, "app"), files: files));
+
+        Assert.Null(result.EditionRow);
+        Assert.Equal("app", Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize).Subject);
+        Assert.Equal(
+            "The server properties name no service objective for app, and one would describe app only, so no database size is checked against the tier for sibling_a.",
+            Assert.Single(result.Assumptions, a => a.Key == "database_size_other_databases").Sentence);
     }
 
     /// <summary>#10799: with no tier row, the sibling sentence says the connected database is not checked either.</summary>
