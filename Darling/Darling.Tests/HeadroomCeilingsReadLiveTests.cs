@@ -1,0 +1,255 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Globalization;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #10533: the ceilings section of get_headroom_projection on a live scratch store, through the tool: a crossing with query and procedure
+/// CPU gives ceilings whose crossing is cpu.headroom's reached_at_utc, no consumer rows give consumers_not_collected, zero deltas give
+/// consumers_measured_zero, no crossing gives nothing_to_recommend, and a PostgreSQL target gives not_collected. The section's read timing
+/// out gives unavailable and a caller's cancel propagates.
+/// </summary>
+[Collection("live-postgres")]
+public sealed class HeadroomCeilingsReadLiveTests
+{
+    private const string BoxServer = "darling-headroom-ceilings-box";
+    private const string PostgresServer = "darling-headroom-ceilings-pg";
+    private static readonly int BoxId = ServerIdHelper.GetDeterministicHashCode(BoxServer);
+    private static readonly int PostgresId = ServerIdHelper.GetDeterministicHashCode(PostgresServer);
+
+    /* The clock: every read is anchored at as_of (a Monday), never the wall clock. */
+    private static readonly DateTime AsOf = new(2026, 11, 30, 0, 0, 0, DateTimeKind.Utc);
+    private static string AsOfText => AsOf.ToString("o", CultureInfo.InvariantCulture);
+    private static readonly DateTime From = AsOf.AddDays(-21);
+
+    /// <summary>The first Wednesday 14:00 after as_of, where the 95% hour of the week is first projected.</summary>
+    private static readonly DateTime Crossing = new(2026, 12, 2, 14, 0, 0, DateTimeKind.Utc);
+
+    private static async Task WithStoreAsync(Func<NpgsqlConnection, CancellationToken, Task> seed, Func<NpgsqlDataSource, CancellationToken, Task> body)
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the headroom ceilings live tests (they mint their own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await using (var probe = new NpgsqlCommand("SELECT to_regclass('collect." + TimescaleSupport.PerfmonIntervalBaselineView + "') IS NULL", connection))
+        {
+            if (await probe.ExecuteScalarAsync(ct) is true)
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct, TimescaleSupport.CreateBaselineFallbackViewSql(TimescaleSupport.PerfmonIntervalBaselineView, TimescaleSupport.CreatePerfmonIntervalBaselineSql));
+            }
+        }
+
+        await DarlingMcpTestData.RegisterServerAsync(connection, BoxId, BoxServer, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await seed(connection, ct);
+            await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+            await body(postgres, ct);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>Minute CPU rows over the lookback: <paramref name="peak"/>% of SQL Server CPU at Wednesday 14:00, 40% at every other hour,
+    /// other processes at 10%, and 8 CPUs counted each hour.</summary>
+    private static async Task CpuAsync(NpgsqlConnection c, CancellationToken ct, int serverId, string server, int peak)
+    {
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization)
+SELECT (extract(epoch FROM t)::bigint / 60) * 1000 + ($1::bigint % 1000 + 1000) % 1000, t, $1, $2, t,
+       CASE WHEN extract(dow FROM t) = 3 AND extract(hour FROM t) = 14 THEN $5 ELSE 40 END, 10
+FROM generate_series($3::timestamp, $4::timestamp - interval '1 minute', interval '1 minute') AS t",
+            serverId, server, DarlingMcpTestData.Naive(From), DarlingMcpTestData.Naive(AsOf), peak);
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.cpu_scheduler_stats
+    (collection_id, collection_time, server_id, server_name, max_workers_count, scheduler_count, cpu_count,
+     total_runnable_tasks_count, total_work_queue_count, total_current_workers_count, avg_runnable_tasks_count, runnable_percent)
+SELECT extract(epoch FROM t)::bigint * 10 + ($1::bigint % 10 + 10) % 10, t, $1, $2, 960, 8, 8, 0, 0, 20, 0, 0
+FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval '1 hour') AS t",
+            serverId, server, DarlingMcpTestData.Naive(From), DarlingMcpTestData.Naive(AsOf));
+    }
+
+    /// <summary>Query and procedure CPU at every lookback hour, collected at half past: at Wednesday 14:00 query 0x02 holds 70% and 0x01
+    /// 30% of the query CPU, and procedure db.dbo.p_big 70% and db.dbo.p_small 30% of the procedure CPU. Every other hour has a small query
+    /// 0x09. <paramref name="scale"/> 0 makes every delta a measured zero.</summary>
+    private static async Task ConsumersAsync(NpgsqlConnection c, CancellationToken ct, long scale)
+    {
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
+SELECT extract(epoch FROM t)::bigint * 10 + p.n, t + interval '30 minutes', $1, $2, 'db', p.q, '0x0' || p.n::text, p.cpu * $5, p.cpu * $5, 10, 3600
+FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval '1 hour') AS t
+CROSS JOIN (VALUES (1, '0x01', 30000000::bigint), (2, '0x02', 70000000::bigint), (3, '0x09', 1000000::bigint)) AS p(n, q, cpu)
+WHERE (extract(dow FROM t) = 3 AND extract(hour FROM t) = 14) = (p.q <> '0x09')",
+            BoxId, BoxServer, DarlingMcpTestData.Naive(From), DarlingMcpTestData.Naive(AsOf), scale);
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.procedure_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
+SELECT extract(epoch FROM t)::bigint * 10 + p.n, t + interval '30 minutes', $1, $2, 'db', 'dbo', p.o, '0x1' || p.n::text, p.cpu * $5, p.cpu * $5, 4, 3600
+FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval '1 hour') AS t
+CROSS JOIN (VALUES (1, 'p_small', 30000000::bigint), (2, 'p_big', 70000000::bigint)) AS p(n, o, cpu)
+WHERE extract(dow FROM t) = 3 AND extract(hour FROM t) = 14",
+            BoxId, BoxServer, DarlingMcpTestData.Naive(From), DarlingMcpTestData.Naive(AsOf), scale);
+    }
+
+    private static JsonElement Parse(string json) => JsonDocument.Parse(json).RootElement;
+
+    private static async Task<JsonElement> ProjectAsync(NpgsqlDataSource postgres, string server, CancellationToken ct)
+    {
+        var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, server, lookback_days: 21, as_of: AsOfText, cancellationToken: ct));
+        Assert.False(root.TryGetProperty("status", out _), root.ToString());
+        return root;
+    }
+
+    [Fact]
+    public async Task ACrossingGivesCeilingsAtTheHeadroomDate()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await CpuAsync(c, ct, BoxId, BoxServer, 95);
+            await ConsumersAsync(c, ct, 1);
+        }, async (postgres, ct) =>
+        {
+            var root = await ProjectAsync(postgres, BoxServer, ct);
+            var headroom = root.GetProperty("cpu").GetProperty("headroom");
+            Assert.Equal("reached_at_today", headroom.GetProperty("state").GetString());
+            var ceilings = root.GetProperty("ceilings");
+            Assert.Equal("ceilings", ceilings.GetProperty("state").GetString());
+            Assert.Equal(headroom.GetProperty("reached_at_utc").GetString(), ceilings.GetProperty("crossing_utc").GetString());
+            Assert.Equal(Crossing, DateTime.Parse(ceilings.GetProperty("crossing_utc").GetString()!, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal));
+            Assert.Equal(0, ceilings.GetProperty("attribution_unknown_hours_of_week").GetInt32());
+
+            // Each share is of its own kind's CPU, and the small query at other hours of the week is not read.
+            var consumers = ceilings.GetProperty("consumers").EnumerateArray().ToList();
+            Assert.Equal(4, consumers.Count);
+            Assert.DoesNotContain(consumers, x => x.GetProperty("key").GetString() == "0x09");
+            var big = Assert.Single(consumers, x => x.GetProperty("key").GetString() == "0x02");
+            Assert.Equal(70.0, big.GetProperty("share_of_kind_cpu_percent").GetDouble());
+            Assert.True(big.GetProperty("clears").GetBoolean());
+            Assert.Equal(3 * 70_000.0, big.GetProperty("cpu_ms").GetDouble());
+            var procedure = Assert.Single(consumers, x => x.GetProperty("key").GetString() == "db.dbo.p_small");
+            Assert.Equal("procedure", procedure.GetProperty("kind").GetString());
+            Assert.Equal(30.0, procedure.GetProperty("share_of_kind_cpu_percent").GetDouble());
+            Assert.Equal(3, ceilings.GetProperty("split").GetProperty("hours").GetInt32());
+        });
+    }
+
+    [Fact]
+    public async Task NoConsumerRowsIsConsumersNotCollected()
+    {
+        await WithStoreAsync((c, ct) => CpuAsync(c, ct, BoxId, BoxServer, 95), async (postgres, ct) =>
+        {
+            var ceilings = (await ProjectAsync(postgres, BoxServer, ct)).GetProperty("ceilings");
+            Assert.Equal("consumers_not_collected", ceilings.GetProperty("state").GetString());
+            Assert.Empty(ceilings.GetProperty("consumers").EnumerateArray());
+            Assert.Equal(3, ceilings.GetProperty("split").GetProperty("hours").GetInt32());
+        });
+    }
+
+    [Fact]
+    public async Task ZeroDeltasAreConsumersMeasuredZero()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await CpuAsync(c, ct, BoxId, BoxServer, 95);
+            await ConsumersAsync(c, ct, 0);
+        }, async (postgres, ct) =>
+        {
+            var ceilings = (await ProjectAsync(postgres, BoxServer, ct)).GetProperty("ceilings");
+            Assert.Equal("consumers_measured_zero", ceilings.GetProperty("state").GetString());
+            Assert.Empty(ceilings.GetProperty("consumers").EnumerateArray());
+            Assert.Equal(1, ceilings.GetProperty("attribution_unknown_hours_of_week").GetInt32());
+        });
+    }
+
+    [Fact]
+    public async Task NoCrossingIsNothingToRecommend()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await CpuAsync(c, ct, BoxId, BoxServer, 60);
+            await ConsumersAsync(c, ct, 1);
+        }, async (postgres, ct) =>
+        {
+            var root = await ProjectAsync(postgres, BoxServer, ct);
+            Assert.Equal(JsonValueKind.Null, root.GetProperty("cpu").GetProperty("headroom").GetProperty("reached_at_utc").ValueKind);
+            var ceilings = root.GetProperty("ceilings");
+            Assert.Equal("nothing_to_recommend", ceilings.GetProperty("state").GetString());
+            Assert.True(ceilings.GetProperty("nothing_to_recommend").GetBoolean());
+            Assert.Equal("No change needed for 1.0x queries within 4 weeks: the limit is not reached.", ceilings.GetProperty("sentence").GetString());
+            Assert.Empty(ceilings.GetProperty("consumers").EnumerateArray());
+        });
+    }
+
+    [Fact]
+    public async Task APostgreSqlTargetIsNotCollected()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await DarlingMcpTestData.RegisterServerAsync(c, PostgresId, PostgresServer, ct);
+            await DarlingMcpTestData.ExecAsync(c, ct, "UPDATE servers SET engine_kind = 'postgres' WHERE server_id = $1", PostgresId);
+            await CpuAsync(c, ct, PostgresId, PostgresServer, 95);
+        }, async (postgres, ct) =>
+        {
+            var ceilings = (await ProjectAsync(postgres, PostgresServer, ct)).GetProperty("ceilings");
+            Assert.Equal("not_collected", ceilings.GetProperty("state").GetString());
+            Assert.StartsWith(PostgresServer + " runs ", ceilings.GetProperty("sentence").GetString(), StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public async Task ATimedOutReadIsUnavailableAndACancelPropagates()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await CpuAsync(c, ct, BoxId, BoxServer, 95);
+            await ConsumersAsync(c, ct, 1);
+        }, async (postgres, ct) =>
+        {
+            var answer = await DarlingMcpHeadroomTools.ComputeProjectionAsync(postgres, BoxServer, 21, 28, 1.0, null, AsOfText, NameClash.StoredNameWins, ct);
+            var computed = Assert.IsType<DarlingMcpHeadroomTools.HeadroomComputation>(answer.Computation);
+            var windowEnd = computed.WindowEnd;
+
+            /* Another session holds query_stats, so the ceilings read waits on its lock until the 1 s command deadline. */
+            await using var holder = await postgres.OpenConnectionAsync(ct);
+            await using var tx = await holder.BeginTransactionAsync(ct);
+            await using (var lockCommand = new NpgsqlCommand("LOCK TABLE collect.query_stats IN ACCESS EXCLUSIVE MODE", holder, tx))
+            {
+                await lockCommand.ExecuteNonQueryAsync(ct);
+            }
+
+            var node = JsonSerializer.SerializeToElement(await DarlingMcpHeadroomCeilings.ReadAsync(
+                postgres, BoxId, BoxServer, windowEnd, 21, 28, computed.Projection, 1, null, ct));
+            Assert.Equal("unavailable", node.GetProperty("state").GetString());
+            Assert.Equal("The ceilings read timed out after 1 s, so no ceilings are given. The CPU answer is complete.", node.GetProperty("sentence").GetString());
+            await tx.RollbackAsync(ct);
+
+            using var cancelled = new CancellationTokenSource();
+            await cancelled.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => DarlingMcpHeadroomCeilings.ReadAsync(
+                postgres, BoxId, BoxServer, windowEnd, 21, 28, computed.Projection, 30, null, cancelled.Token));
+        });
+    }
+}

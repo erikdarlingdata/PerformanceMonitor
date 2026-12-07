@@ -47,7 +47,7 @@ public sealed class PerfCastCeilingsEngineTests
 
     /// <summary>A consumer using <paramref name="units"/> of CPU time in each lookback hour <paramref name="when"/> picks.</summary>
     private static IEnumerable<ConsumerHourSample> Consumer(string key, Func<DateTime, bool> when, double units) =>
-        LookbackHours().Where(when).Select(h => new ConsumerHourSample(h, "query", key, "query " + key, units * Unit));
+        LookbackHours().Where(when).Select(h => new ConsumerHourSample(h, "query", key, key, units * Unit));
 
     private static CeilingsResult Compute(
         List<CeilingHour> hours, List<CeilingSplitHour> split, IEnumerable<ConsumerHourSample> consumers, double multiplier = 1.0,
@@ -114,7 +114,7 @@ public sealed class PerfCastCeilingsEngineTests
         Assert.Equal(85.0, result.Split.OtherProcessSharePercent);
         Assert.True(result.Split.BoxBusier);
         Assert.Equal(
-            "The limit is first reached at 12-02 14:00 UTC. If this query cost nothing and the rest of the hour kept its shape, the limit is not reached within 4 weeks, from 12-02 14:00 UTC. The box is busier than this SQL Server projection shows: other processes use 85.0% of it in the matched crossing hours.",
+            "The limit is first reached at 12-02 14:00 UTC. If query most cost nothing and the rest of the hour kept its shape, the limit is not reached within 4 weeks. The box is busier than this SQL Server projection shows: other processes use 85.0% of it in the matched crossing hours.",
             result.Sentence);
     }
 
@@ -205,7 +205,7 @@ public sealed class PerfCastCeilingsEngineTests
         Assert.False(q.Clears, "q clears a crossing at an hour of the week with no matched hour");
         Assert.Equal(Utc(12, 2, 14), q.CrossingUtc);
         Assert.Equal(4 * 10.0 * Unit, q.CpuMs);
-        Assert.Contains("1 of the 2 crossing hours of the week have no hour with both consumer CPU and a SQL Server CPU sample, so their attribution is unknown", result.Sentence, StringComparison.Ordinal);
+        Assert.Contains("1 of the 2 crossing hours of the week has no hour with both a SQL Server CPU sample and consumer CPU above zero, so attribution there is unknown and no ceiling lowers it.", result.Sentence, StringComparison.Ordinal);
 
         // With Wednesday the only crossing hour of the week, no consumer hour is matched at all.
         var wednesdayOnly = Compute(Lookahead(h => IsWednesday14(h) ? 85.0 : 50.0), split, consumers);
@@ -213,7 +213,7 @@ public sealed class PerfCastCeilingsEngineTests
         Assert.Equal(CeilingsEngine.StateConsumersNotCollected, wednesdayOnly.State);
         Assert.Equal(1, wednesdayOnly.AttributionUnknownHoursOfWeek);
         Assert.Empty(wednesdayOnly.Consumers);
-        Assert.Null(wednesdayOnly.Split);
+        Assert.Equal(1, wednesdayOnly.Split!.MatchedHours);
     }
 
     [Fact]
@@ -288,5 +288,142 @@ public sealed class PerfCastCeilingsEngineTests
         Assert.False(under.Split!.BoxBusier);
         Assert.Equal(24.0, under.Split.OtherProcessSharePercent);
         Assert.DoesNotContain("busier", under.Sentence, StringComparison.Ordinal);
+    }
+
+    /// <summary>A sample of <paramref name="kind"/> in each lookback hour <paramref name="when"/> picks, of <paramref name="ms"/> milliseconds.</summary>
+    private static IEnumerable<ConsumerHourSample> Samples(string kind, string key, Func<DateTime, bool> when, double ms, bool rest = false) =>
+        LookbackHours().Where(when).Select(h => new ConsumerHourSample(h, kind, key, key, ms, rest));
+
+    [Fact]
+    public void AProcedureShareIsOfProcedureCpuNotOfQueryCpuToo()
+    {
+        /* Wednesday 14:00 is 95% and all its work is two procedures, P1 30,000 ms and P2 70,000 ms. Their statements are 100,000 ms of query
+           CPU, which already holds the procedures' CPU. P1's share is 30%, so removing it lowers the hour to 66.5% and clears it. Summing
+           both kinds would give P1 15% and leave the hour at 80.75%. */
+        var hours = Lookahead(h => IsWednesday14(h) ? 95.0 : 50.0);
+        var split = Split(_ => (60.0, 10.0));
+        var consumers = Samples("procedure", "db.dbo.P1", IsWednesday14, 30_000)
+            .Concat(Samples("procedure", "db.dbo.P2", IsWednesday14, 70_000))
+            .Concat(Samples("query", "0x01", IsWednesday14, 30_000))
+            .Concat(Samples("query", "0x02", IsWednesday14, 70_000));
+
+        var result = Compute(hours, split, consumers);
+
+        var p1 = result.Consumers.Single(c => c.Key == "db.dbo.P1");
+        Assert.Equal(30.0, p1.ShareOfConsumerCpuPercent);
+        Assert.True(p1.Clears, $"P1 moves the crossing to {p1.CrossingUtc:o} instead of clearing it");
+        Assert.Equal(30.0, result.Consumers.Single(c => c.Key == "0x01").ShareOfConsumerCpuPercent);
+    }
+
+    [Fact]
+    public void TheRestOfAKindCountsInItsTotalAndIsNeverListed()
+    {
+        /* A bounded read lists one query by name and sends the rest of the query CPU in each hour as one rest sample. The rest is 70% of the
+           hour's query CPU, so the listed query's share is 30%, it clears the 95% hour, and the rest is never listed. */
+        var hours = Lookahead(h => IsWednesday14(h) ? 95.0 : 50.0);
+        var split = Split(_ => (60.0, 10.0));
+        var consumers = Samples("query", "0x01", IsWednesday14, 30_000)
+            .Concat(Samples("query", "", IsWednesday14, 70_000, rest: true));
+
+        var result = Compute(hours, split, consumers);
+
+        var listed = Assert.Single(result.Consumers);
+        Assert.Equal("0x01", listed.Key);
+        Assert.Equal(30.0, listed.ShareOfConsumerCpuPercent);
+        Assert.True(listed.Clears);
+        Assert.Equal(0, result.ConsumersLeftOff);
+    }
+
+    [Fact]
+    public void ANullOtherProcessPercentKeepsTheSqlServerSample()
+    {
+        /* On SQL Server on Linux other_process_cpu_utilization is NULL when SystemIdle is 0 (#1048). The hour is still a SQL Server CPU
+           sample, so its consumers are matched, and the split says other-process CPU was not measured. */
+        var hours = Lookahead(h => IsWednesday14(h) ? 85.0 : 50.0);
+        var split = Split(_ => (60.0, double.NaN));
+        var consumers = Consumer("a", IsWednesday14, 1.0);
+
+        var result = Compute(hours, split, consumers);
+
+        Assert.Equal(CeilingsEngine.StateCeilings, result.State);
+        Assert.Equal(0, result.AttributionUnknownHoursOfWeek);
+        Assert.Equal(4, result.Split!.MatchedHours);
+        Assert.Null(result.Split.OtherProcessSharePercent);
+        Assert.False(result.Split.BoxBusier);
+        Assert.Equal("In the matched crossing hours SQL Server uses 60.0% of the box, and other-process CPU was not measured.", result.Split.Sentence);
+    }
+
+    [Fact]
+    public void TheAnswerNamesTheTopConsumerAndGivesTheCrossingOnce()
+    {
+        var hours = Lookahead(h => IsWednesday14(h) ? 85.0 : 50.0);
+        var split = Split(_ => (60.0, 10.0));
+        var consumers = Consumer("0xAB", IsWednesday14, 9.0).Concat(Consumer("0xCD", IsWednesday14, 1.0));
+
+        var result = Compute(hours, split, consumers);
+
+        Assert.Equal("The limit is first reached at 12-02 14:00 UTC. If query 0xAB cost nothing and the rest of the hour kept its shape, the limit is not reached within 4 weeks.", result.Sentence);
+    }
+
+    [Fact]
+    public void NotCollectedKeepsTheCrossingHoursSplitAndSaysEachSentenceOnce()
+    {
+        /* No consumer CPU at all. The crossing hours' own SQL Server CPU samples still give the split, other processes hold 30% of the box
+           there, so the answer says the box is busier, once, and does not repeat that no hour is attributed. */
+        var hours = Lookahead(h => IsWednesday14(h) ? 85.0 : 50.0);
+        var split = Split(h => IsWednesday14(h) ? (50.0, 30.0) : (40.0, 0.0));
+
+        var result = Compute(hours, split, []);
+
+        Assert.Equal(CeilingsEngine.StateConsumersNotCollected, result.State);
+        Assert.NotNull(result.Split);
+        Assert.Equal(4, result.Split!.MatchedHours);
+        Assert.True(result.Split.BoxBusier);
+        Assert.Equal(
+            "The limit is first reached at 12-02 14:00 UTC. No query or procedure CPU was collected in an hour with a SQL Server CPU sample at the crossing hours of the week, so no ceiling is given. The box is busier than this SQL Server projection shows: other processes use 30.0% of it in the crossing hours of the week.",
+            result.Sentence);
+    }
+
+    [Fact]
+    public void ALimitLookaheadOrMultiplierOutOfRangeIsProjectionUnavailable()
+    {
+        var hours = Lookahead(h => IsWednesday14(h) ? 85.0 : 50.0);
+        var split = Split(_ => (60.0, 10.0));
+        var consumers = Consumer("a", IsWednesday14, 1.0).ToList();
+        var requests = new[]
+        {
+            new CeilingsRequest(hours, 0.0, split, consumers, 1.0, 28),
+            new CeilingsRequest(hours, -5.0, split, consumers, 1.0, 28),
+            new CeilingsRequest(hours, Limit, split, consumers, 1.0, 0),
+            new CeilingsRequest(hours, Limit, split, consumers, 1.0, -1),
+            new CeilingsRequest(hours, Limit, split, consumers, double.NaN, 28),
+            new CeilingsRequest(hours, Limit, split, consumers, 0.0, 28),
+        };
+
+        foreach (var request in requests)
+        {
+            var result = CeilingsEngine.Compute(request);
+
+            Assert.Equal(CeilingsEngine.StateProjectionUnavailable, result.State);
+            Assert.DoesNotContain("weeks", result.Sentence, StringComparison.Ordinal);
+            Assert.Empty(result.Consumers);
+        }
+    }
+
+    [Fact]
+    public void AMeasuredZeroHourOfTheWeekIsAttributionUnknown()
+    {
+        /* Monday 10:00 and Wednesday 14:00 both cross. The query has CPU at Monday 10:00 and measured zero at Wednesday 14:00, so nothing
+           explains Wednesday's CPU and no ceiling lowers it: it is counted as attribution unknown. */
+        var hours = Lookahead(h => IsWednesday14(h) || IsMonday10(h) ? 85.0 : 50.0);
+        var split = Split(_ => (60.0, 10.0));
+        var consumers = Consumer("q", IsMonday10, 10.0).Concat(Consumer("q", IsWednesday14, 0.0));
+
+        var result = Compute(hours, split, consumers);
+
+        Assert.Equal(CeilingsEngine.StateCeilings, result.State);
+        Assert.Equal(1, result.AttributionUnknownHoursOfWeek);
+        Assert.Contains("1 of the 2 crossing hours of the week has no hour with both a SQL Server CPU sample and consumer CPU above zero", result.Sentence, StringComparison.Ordinal);
+        Assert.False(Assert.Single(result.Consumers).Clears);
     }
 }

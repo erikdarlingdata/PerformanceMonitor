@@ -163,4 +163,20 @@ public sealed record CpuProjection(
     CpuLevelStep? LevelStep,
     QueriesMultiplierCheck? Multiplier,
     PerfCastSummary Summary,
-    bool BandMeasured);
+    bool BandMeasured)
+{
+    /// <summary>
+    /// The lookahead hours the headroom was judged on (#10533), unrounded, so the first at or over the limit is the headroom's
+    /// reached_at_utc: at today's queries on ReachedAtToday, at the multiplier applied when a reach with growth carries a date, and at
+    /// today's queries otherwise, where no hour reaches the limit. Every hour, also on a quiet answer. Empty with no projection.
+    /// </summary>
+    public IReadOnlyList<CeilingHour> HeadroomHours { get; init; } = [];
+
+    /// <summary>The queries multiplier <see cref="HeadroomHours"/> are at (#10533): the one applied when a reach with growth carries a date,
+    /// else 1.</summary>
+    public double HeadroomMultiplier { get; init; } = 1.0;
+
+    /// <summary>The hour of the week the projection keys a UTC hour on (#10533): the server's local clock when its UTC offset was captured,
+    /// else UTC.</summary>
+    public Func<DateTime, int> HourOfWeek { get; init; } = CpuHeadroomEngine.HourOfWeek;
+}

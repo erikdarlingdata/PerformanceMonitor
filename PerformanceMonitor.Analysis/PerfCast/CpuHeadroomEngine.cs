@@ -584,7 +584,13 @@ public static class CpuHeadroomEngine
             levelStep,
             check,
             summary,
-            !thin);
+            !thin)
+        {
+            // #10533: the hours FirstHourOver judged reached_at_utc on, unrounded, and the clock the hours of the week are keyed on.
+            HeadroomMultiplier = reachedAtUtc is not null && peakToday < limitPercent ? multiplier : 1.0,
+            HeadroomHours = peakHours.Select(h => new CeilingHour(h, p95Model.Predict(h) + P95Shift(h, reachedAtUtc is not null && peakToday < limitPercent ? multiplier : 1.0))).ToList(),
+            HourOfWeek = h => HourOfWeek(clock.Local(h)),
+        };
     }
 
     /// <summary>The UTC hour that holds <paramref name="time"/>.</summary>

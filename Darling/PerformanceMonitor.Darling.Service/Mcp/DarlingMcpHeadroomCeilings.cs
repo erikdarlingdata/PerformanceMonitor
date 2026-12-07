@@ -1,0 +1,140 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Globalization;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
+using Npgsql;
+using PerformanceMonitor.Analysis.PerfCast;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Storage;
+
+namespace PerformanceMonitor.Darling.Service.Mcp;
+
+/// <summary>
+/// #10533: the ceilings section of <c>get_headroom_projection</c>. The CPU projection's headroom hours (the hours cpu.headroom judged,
+/// so the ceilings' crossing is its reached_at_utc) go to the pure <see cref="CeilingsEngine"/> with the lookback's CPU split and query and
+/// procedure CPU at the crossing hours of the week, read through <see cref="DarlingHeadroomReader.ReadCeilingsAsync"/>. The store is read
+/// only when a projected hour reaches the limit.
+/// </summary>
+internal static class DarlingMcpHeadroomCeilings
+{
+    /// <summary>A PostgreSQL target: no query or procedure CPU is collected, and the engine is not called.</summary>
+    internal const string StateNotCollected = "not_collected";
+
+    /// <summary>The ceilings read threw or timed out. The rest of the answer is complete.</summary>
+    internal const string StateUnavailable = "unavailable";
+
+    private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+
+    private static string? Format(DateTime? t) =>
+        t is { } v ? DateTime.SpecifyKind(v, DateTimeKind.Utc).ToString("o", Inv) : null;
+
+    /// <summary>
+    /// The section for one projection. A PostgreSQL target answers <see cref="StateNotCollected"/>, a read that throws or times out answers
+    /// <see cref="StateUnavailable"/>, and only the caller's own cancellation propagates.
+    /// </summary>
+    internal static async Task<object> ReadAsync(
+        NpgsqlDataSource postgres, int serverId, string serverName, DateTime windowEnd, int lookbackDays, int lookaheadDays,
+        CpuProjection projection, int commandTimeoutSeconds, ILogger? logger, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(projection);
+        try
+        {
+            string? engineKind;
+            await using (var command = postgres.CreateCommand(DarlingSqlLimitsReader.EngineKindSql))
+            {
+                command.CommandTimeout = commandTimeoutSeconds;
+                command.Parameters.AddWithValue(serverId);
+                var value = await command.ExecuteScalarAsync(cancellationToken);
+                engineKind = value is null or DBNull ? null : (string)value;
+            }
+
+            if (MonitoredEngineKind.IsPostgres(engineKind))
+            {
+                return Status(StateNotCollected,
+                    $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}, which collects no SQL Server query or procedure CPU, so no ceilings are given. This is a permanent engine gap, not a collection outage.");
+            }
+
+            var hours = projection.HeadroomHours;
+            if (hours.Count == 0)
+            {
+                return Status(CeilingsEngine.StateProjectionUnavailable, "The CPU projection has no hours, so no ceilings are given.");
+            }
+
+            double limit = projection.Summary.Limit.Value;
+            var request = new CeilingsRequest(hours, limit, [], [], projection.HeadroomMultiplier, lookaheadDays, projection.HourOfWeek);
+            var weekHours = hours.Where(h => h.CpuPercent >= limit).Select(h => projection.HourOfWeek(h.HourUtc)).ToHashSet();
+            if (weekHours.Count > 0)
+            {
+                // The lookback's UTC hours at the crossing hours of the week, keyed on the projection's clock.
+                var end = DateTime.SpecifyKind(windowEnd, DateTimeKind.Utc);
+                var start = end.AddDays(-lookbackDays);
+                var lookbackHours = Enumerable.Range(0, lookbackDays * 24 + 1)
+                    .Select(i => CpuHeadroomEngine.HourOf(start).AddHours(i))
+                    .Where(h => h < end && weekHours.Contains(projection.HourOfWeek(h)))
+                    .ToList();
+                var read = await DarlingHeadroomReader.ReadCeilingsAsync(
+                    postgres, serverId, start, end, lookbackHours, DarlingHeadroomReader.CeilingsConsumersPerKind, commandTimeoutSeconds, cancellationToken);
+                request = request with { Split = read.Split, Consumers = read.Consumers };
+            }
+
+            return Node(CeilingsEngine.Compute(request));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            logger?.LogWarning(ex, "get_headroom_projection: the ceilings read for server {ServerId} failed; the answer goes without its ceilings.", serverId);
+            var timedOut = ex is TimeoutException || ex.InnerException is TimeoutException;
+            return Status(StateUnavailable, timedOut
+                ? string.Create(Inv, $"The ceilings read timed out after {commandTimeoutSeconds} s, so no ceilings are given. The CPU answer is complete.")
+                : $"The ceilings read failed ({ex.GetType().Name}), so no ceilings are given. The CPU answer is complete.");
+        }
+    }
+
+    private static object Status(string state, string sentence) => new
+    {
+        state,
+        nothing_to_recommend = false,
+        crossing_utc = (string?)null,
+        sentence,
+    };
+
+    /// <summary>The engine's answer as the reply carries it.</summary>
+    internal static object Node(CeilingsResult result) => new
+    {
+        state = result.State,
+        nothing_to_recommend = result.NothingToRecommend,
+        crossing_utc = Format(result.CrossingUtc),
+        crossing_hours = result.CrossingHours,
+        attribution_unknown_hours_of_week = result.AttributionUnknownHoursOfWeek,
+        sentence = result.Sentence,
+        split = result.Split is not { } s ? null : new
+        {
+            sqlserver_percent_of_box = s.SqlServerSharePercent,
+            other_process_percent_of_box = s.OtherProcessSharePercent,
+            hours = s.MatchedHours,
+            box_busier = s.BoxBusier,
+            sentence = s.Sentence,
+        },
+        consumers = result.Consumers.Select(c => new
+        {
+            kind = c.Kind,
+            key = c.Key,
+            label = c.Label,
+            cpu_ms = c.CpuMs,
+            share_of_kind_cpu_percent = c.ShareOfConsumerCpuPercent,
+            crossing_utc = Format(c.CrossingUtc),
+            clears = c.Clears,
+            sentence = c.Sentence,
+        }).ToList(),
+        consumers_left_off = result.ConsumersLeftOff,
+    };
+}

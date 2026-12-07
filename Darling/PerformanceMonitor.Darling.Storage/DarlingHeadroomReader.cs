@@ -72,7 +72,7 @@ public sealed record HeadroomCpuRead(
 /// <para>A window that does not start on the hour has a partial first and last hour: each holds only the samples inside
 /// [start, end), and counts, like every hour, only when 30 distinct minutes of it were sampled.</para>
 /// </summary>
-public static class DarlingHeadroomReader
+public static partial class DarlingHeadroomReader
 {
     /// <summary>Hourly CPU by sample time (<c>sample_time_utc</c>, else <c>collection_time</c> on rows written before that column):
     /// the distinct sampled minutes in each hour, their mean and their continuous 95th percentile (percentile_cont, the same as
