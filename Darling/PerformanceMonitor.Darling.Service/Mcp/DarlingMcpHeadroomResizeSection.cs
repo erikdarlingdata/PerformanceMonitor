@@ -24,9 +24,10 @@ using PerformanceMonitor.Darling.Storage.FinOps;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #10534: the resize section of <c>get_headroom_projection</c>. The live CPU projection and its request, with the query hours and CPU
-/// count samples <see cref="DarlingPerfCastResizeReader.ReadAsync"/> reads over the projection's window, go through
-/// <see cref="DarlingMcpHeadroomResize.BuildRequest"/> to the pure <see cref="ResizeEngine"/>: what the newest CPU count change in the
+/// #10534: the resize section of <c>get_headroom_projection</c>. The live CPU projection and its request, with the query hours
+/// <see cref="DarlingPerfCastResizeReader.ReadAsync"/> reads over the projection's window, go through
+/// <see cref="DarlingMcpHeadroomResize.BuildRequest"/> (which places each hour on the projection request's CPU count readings, not the
+/// read's) to the pure <see cref="ResizeEngine"/>: what the newest CPU count change in the
 /// lookback bought, else the capacity gap in cores, a best case. Capacity only, never cost. A quiet projection still gets the section:
 /// nothing the adapter reads is removed by a quiet answer.
 /// </summary>
@@ -41,7 +42,7 @@ internal static class DarlingMcpHeadroomResizeSection
     /// <summary>The resize read's own deadline in seconds, one bound over every statement the section runs, as the ceilings section's.</summary>
     internal const int ReadSeconds = DarlingMcpHeadroomCeilings.ReadSeconds;
 
-    /// <summary>The most the resize section takes in the reply, in bytes. Two sides, both gaps and the engine's sentence fit in it, and only
+    /// <summary>The most the resize section takes in the reply, in bytes. Two sides or a gap, with the engine's sentence, fit in it, and only
     /// the older CPU count changes grow with the history, so while the section would pass it, older_changes lists one fewer (the oldest)
     /// and the sentence names their count only.</summary>
     internal const int SectionBytes = 4 * 1024;
