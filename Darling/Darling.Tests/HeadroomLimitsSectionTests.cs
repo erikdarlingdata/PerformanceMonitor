@@ -128,6 +128,51 @@ public sealed class HeadroomLimitsSectionTests
     }
 
     [Fact]
+    public void TwoUnmeasuredFilesAreRankedAfterTheMeasuredFilesInThePlural()
+    {
+        var files = new[]
+        {
+            new DatabaseFileSize("db1", "half", false, 50, 100),
+            new DatabaseFileSize("db1", "fixed_1", false, 100, -1, null, GrowthDisabled: true),
+            new DatabaseFileSize("db1", "fixed_2", false, 100, -1, null, GrowthDisabled: true),
+        };
+        var root = Section(DarlingMcpHeadroomLimits.Build(Facts(files), CpuRequest, Projection(), null));
+        Assert.Equal(
+            "The used space of 2 files whose growth is disabled was not collected, so their use and whether they reached their size are not known, and they are ranked after the measured files.",
+            UnmeasuredSentence(root));
+    }
+
+    private static List<string?> Keys(JsonElement section) =>
+        section.GetProperty("assumptions").EnumerateArray().Select(a => a.GetProperty("key").GetString()).ToList();
+
+    [Fact]
+    public void ADatabaseLeftOutAsDroppedGetsItsSentence_EvenWhenEveryFileRowWasLeftOut()
+    {
+        /* #10651: database_name names Gone, whose rows the reader left out as a dropped database's. */
+        var expected = $"No file size collection of Gone is read: none in the {SqlLimitsEngine.FileSizeDaysBack} days before as_of falls within {StorageHeadroomProjection.RecentSampleDays} days of the newest collection of the databases that remain, or the newest database states snapshot no longer lists it and none is newer than that snapshot, so no file or database size is checked for it.";
+        string NotInFiles(JsonElement section) =>
+            section.GetProperty("assumptions").EnumerateArray()
+                .Single(a => a.GetProperty("key").GetString() == "database_not_in_files").GetProperty("sentence").GetString()!;
+
+        // Kept's files are read.
+        var some = Section(DarlingMcpHeadroomLimits.Build(
+            Facts([new DatabaseFileSize("Kept", "Kept_data", false, 50, 100)]) with { FilesLeftOutAsDropped = true }, CpuRequest, Projection(), "Gone"));
+        Assert.Equal(expected, NotInFiles(some));
+        Assert.DoesNotContain("files_not_collected", Keys(some));
+
+        // Every file row was Gone's, so no file is read, and file sizes were still collected.
+        var all = Section(DarlingMcpHeadroomLimits.Build(Facts([]) with { FilesLeftOutAsDropped = true }, CpuRequest, Projection(), "Gone"));
+        Assert.Equal(expected, NotInFiles(all));
+        Assert.DoesNotContain("files_not_collected", Keys(all));
+        Assert.Empty(Findings(all, "file_size"));
+
+        // With no file row read at all, no file size was collected.
+        var none = Section(DarlingMcpHeadroomLimits.Build(Facts([]), CpuRequest, Projection(), "Gone"));
+        Assert.Contains("files_not_collected", Keys(none));
+        Assert.DoesNotContain("database_not_in_files", Keys(none));
+    }
+
+    [Fact]
     public void TheStorageFilesNoteReadsRightForOneFile()
     {
         Assert.StartsWith("The 1 file nearest its limit is listed: ", DarlingMcpHeadroomTools.StorageFilesNote(1, 2, budgetCut: true), StringComparison.Ordinal);

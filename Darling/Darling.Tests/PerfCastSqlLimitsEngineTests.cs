@@ -805,6 +805,57 @@ public sealed class PerfCastSqlLimitsEngineTests
     }
 
     [Fact]
+    public void AVirtualMachineWithNoLogicalCpuCount_StatesNoSocketSizeInCores()
+    {
+        /* #10651: 6 sockets of 4 cores on a virtual machine whose cpu_count is missing. Its limit counts logical CPUs, and its cores per
+           socket are not that unit, so the socket finding states the socket count over Standard's 4 and no socket size in cores. */
+        var over = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), cpuCount: null, sockets: 6, coresPerSocket: 4,
+            virtualMachineType: "HYPERVISOR"));
+        var sockets = Assert.Single(over.Findings, f => f.Kind == SqlLimitKind.EditionSockets);
+        Assert.True(sockets.Crossed);
+        Assert.Equal(6, sockets.Used);
+        Assert.Equal(4, sockets.Limit.Value);
+        Assert.Equal(
+            "This server presents 6 sockets, and SQL Server 2022 Standard can use 4 sockets. The store has no logical CPU count for this virtual machine, so its socket size in logical CPUs is not known.",
+            sockets.Sentence);
+
+        // 2 sockets of 4 cores, within Standard's 4 sockets: no socket size in logical CPUs is known, so no size is said to bind.
+        var within = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), cpuCount: null, sockets: 2, coresPerSocket: 4,
+            virtualMachineType: "HYPERVISOR"));
+        Assert.DoesNotContain(within.Findings, f => f.Kind == SqlLimitKind.EditionSockets);
+    }
+
+    [Fact]
+    public void APhysicalHostWithSocketsAndCoresButNoLogicalCpuCount_NamesThePhysicalCapItsLimitIs()
+    {
+        /* #10651: 8 sockets of 4 cores on a physical host with no cpu_count. Standard can use 4 sockets, so its cap is 16 cores, below
+           its 24. The need is in logical CPUs and does not convert to cores, so a need over 16 claims no crossing, and its sentence names
+           the 16 cores its limit's value is. */
+        foreach (var need in new[] { 30d, 20d })
+        {
+            var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), cpuCount: null, coresNeeded: need, sockets: 8,
+                coresPerSocket: 4, virtualMachineType: "NONE"));
+            var needed = Assert.Single(result.Findings, f => f.Subject == "cores needed");
+            Assert.False(needed.Crossed);
+            Assert.Equal(16, needed.Limit.Value);
+            Assert.Equal(
+                $"At today's queries, CPU needs {need:0} logical CPUs on this physical host, more than the 16 cores this edition can use. The store has no logical CPU count for this server, so the need does not convert to cores and no crossing is claimed.",
+                needed.Sentence);
+            Assert.Contains(result.Assumptions, a => a.Key == "edition_cores_needed_unconverted");
+            Assert.DoesNotContain(result.Assumptions, a => a.Key == "edition_cores_needed_no_core_count");
+        }
+
+        // A need within the 16 cores in logical CPUs is within them in cores, since a logical CPU is at most one core.
+        var within = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"), cpuCount: null, coresNeeded: 12, sockets: 8,
+            coresPerSocket: 4, virtualMachineType: "NONE"));
+        var withinNeeded = Assert.Single(within.Findings, f => f.Subject == "cores needed");
+        Assert.False(withinNeeded.Crossed);
+        Assert.Equal(16, withinNeeded.Limit.Value);
+        Assert.Equal("At today's queries, CPU needs 12 logical CPUs on this physical host, within the 16 cores this edition can use.", withinNeeded.Sentence);
+        Assert.DoesNotContain(within.Assumptions, a => a.Key == "edition_cores_needed_unconverted");
+    }
+
+    [Fact]
     public void APhysicalHostShowingFewerLogicalCpusThanCores_NamesBothCounts_AndClaimsNoUnconvertedCrossing()
     {
         // 4 sockets of 4 cores (16, Standard's socket cap) with 8 logical CPUs visible (an affinity mask or disabled cores).

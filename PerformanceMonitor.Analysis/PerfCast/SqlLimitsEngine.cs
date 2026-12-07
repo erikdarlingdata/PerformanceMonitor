@@ -531,9 +531,28 @@ public static class SqlLimitsEngine
                 virtualCap = Math.Min(coreCap, maxSockets * (l / s));
             }
 
-            // A virtual machine's socket size is in logical CPUs, the unit its core limit counts, so the two findings agree.
+            // A virtual machine's socket size is in logical CPUs, the unit its core limit counts, so the two findings agree. A virtual
+            // machine with no logical CPU count has no socket size in that unit, and its cores per socket are not one, so only a socket
+            // count over the edition's is stated for it.
             int? vmSocketSize = isVirtual == true && logical is { } vl ? vl / s : null;
-            if ((vmSocketSize ?? perSocket) is { } size)
+            if (isVirtual == true && vmSocketSize is null)
+            {
+                if (s > maxSockets)
+                {
+                    findings.Add(new(
+                        SqlLimitKind.EditionSockets,
+                        "sockets",
+                        s,
+                        new("sockets", maxSockets, "sockets", $"the most sockets {product} can use"),
+                        Crossed: true,
+                        Untested: false,
+                        $"This server presents {Count(s, "socket")}, and {product} can use {Count(maxSockets, "socket")}. The store has no logical CPU count for this virtual machine, so its socket size in logical CPUs is not known.",
+                        row.SourceUrl,
+                        row.CheckedOn,
+                        null));
+                }
+            }
+            else if ((vmSocketSize ?? perSocket) is { } size)
             {
                 var unit = vmSocketSize is null ? "core" : "logical CPU";
                 var socketsCrossed = s > maxSockets;
@@ -701,6 +720,22 @@ public static class SqlLimitsEngine
                     text = $"{at}, CPU needs {N(neededCpus)} logical CPUs on this physical host, more than the {Count(physicalCap, "core")} {who} can use. This server shows {N(fewCpus)} logical CPUs for its {Count(fewCores, "core")}, so the need does not convert to cores and no crossing is claimed.";
                     assumptions.Add(new("edition_cores_needed_unconverted",
                         "The cores needed are in logical CPUs, and this physical host shows fewer logical CPUs than cores, so the need does not convert to cores and no crossing is claimed."));
+                }
+                else
+                {
+                    text = $"{at}, CPU needs {N(neededCpus)} logical CPUs on this physical host, within the {Count(physicalCap, "core")} {who} can use.";
+                }
+            }
+            else if (isVirtual == false && cores is not null)
+            {
+                // A physical host with sockets and cores per socket and no logical CPU count: its limit is the physical cap, in cores.
+                // A logical CPU is at most one core, so a need within that cap in logical CPUs is within it in cores, and a need above it
+                // does not convert to cores.
+                if (neededCpus > physicalCap)
+                {
+                    text = $"{at}, CPU needs {N(neededCpus)} logical CPUs on this physical host, more than the {Count(physicalCap, "core")} {who} can use. The store has no logical CPU count for this server, so the need does not convert to cores and no crossing is claimed.";
+                    assumptions.Add(new("edition_cores_needed_unconverted",
+                        "The cores needed are in logical CPUs, and the store has no logical CPU count for this physical host, so the need does not convert to cores and no crossing is claimed."));
                 }
                 else
                 {
