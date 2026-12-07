@@ -26,8 +26,8 @@ public enum PerfCastPlatform
 }
 
 /// <summary>
-/// One row of the edition and platform reference table (#10526): the cores, sockets, memory and database size one SQL Server edition
-/// or one Azure SQL Database hardware generation can use. A null cap means the source names no cap below the operating system's, so
+/// One row of the edition and platform reference table (#10526): the cores, sockets, memory and database size one SQL Server edition,
+/// one Azure SQL Database hardware generation or one of its service objectives can use. A null cap means the source names no cap below the operating system's, so
 /// PerfCast states no edition limit for it. Every row carries the Microsoft page it was read from and the date it was checked, because
 /// the caps change between versions and tiers.
 /// </summary>
@@ -87,6 +87,9 @@ public static class PlatformLimitReference
 
     private static readonly DateOnly Checked = new(2026, 12, 6);
 
+    /// <summary>The date the standard-series (Gen5) objective rows were checked against the vCore resource limits page (#10597).</summary>
+    private static readonly DateOnly CheckedGen5Objectives = new(2026, 12, 7);
+
     private const string Url2016 = "https://learn.microsoft.com/en-us/previous-versions/sql/sql-server/editions-and-components-of-sql-server-2016";
     private const string Url2017 = "https://learn.microsoft.com/en-us/sql/sql-server/editions-and-components-of-sql-server-2017";
     private const string Url2019 = "https://learn.microsoft.com/en-us/sql/sql-server/editions-and-components-of-sql-server-2019";
@@ -119,8 +122,9 @@ public static class PlatformLimitReference
     /// Developer and Evaluation include all of Enterprise edition's functionality), and any other Enterprise text is Server + CAL
     /// licensing, which the compute capacity page limits to 20 cores. Engine edition 2 with "Web" is Web, and any other text (Business
     /// Intelligence) has no row. With no engine edition the text alone decides.</para>
-    /// <para>Azure SQL Database: the tier from the edition text, then the row whose service objective prefix the objective starts with
-    /// (the longest one). An objective no row's prefix fits, or no objective, has no row: another hardware's caps are never borrowed.
+    /// <para>Azure SQL Database: the tier from the edition text, then the row for the whole service objective where the table holds one
+    /// (<see cref="PlatformLimitRow.ObjectiveSizeCap"/>), else the row whose service objective prefix the objective starts with (the longest
+    /// one). An objective no row's prefix fits, or no objective, has no row: another hardware's caps are never borrowed.
     /// An elastic pool or DTU objective (<see cref="NonVcoreObjectiveKind"/>) has no row, because every Azure row is a vCore single
     /// database limit.</para>
     /// </summary>
@@ -277,14 +281,16 @@ public static class PlatformLimitReference
 
         // Azure SQL Database single databases, one row per hardware generation at its largest service objective: the most it allows on
         // scale-up. DC-series General Purpose and Business Critical objectives above 8 vCores are a preview offering (the resource limits
-        // page, footnote 4). Every Business Critical DC-series objective under BC_DC_32 allows less than 4 TB of data (768 GB for BC_DC_2
-        // to BC_DC_8, 2048 GB for BC_DC_10, 3072 GB for BC_DC_12 to BC_DC_20), and GP_DC_2 and GP_DC_4 allow less than the 3 TB of
-        // GP_DC_6 and up (1024 GB and 1536 GB, from the page's part 1 of 2 table), so each has its own row, matched on the whole objective.
+        // page, footnote 4). Where the page gives a smaller objective of a hardware generation less data than the generation's largest,
+        // that objective has its own row, matched on the whole objective (#10597): every Business Critical DC-series objective under
+        // BC_DC_32 (768 GB for BC_DC_2 to BC_DC_8, 2048 GB for BC_DC_10, 3072 GB for BC_DC_12 to BC_DC_20), GP_DC_2 and GP_DC_4 under the
+        // 3 TB of GP_DC_6 and up (1024 GB and 1536 GB, from the page's part 1 of 2 table), and every standard-series (Gen5) objective under
+        // 24 vCores, provisioned and serverless, under the generation's 4 TB.
         rows.Add(Azure("General Purpose", "GP_Gen5_", "standard-series (Gen5)", 128, 4 * MbPerTb));
         rows.Add(Azure("General Purpose", "GP_S_", "serverless, standard-series (Gen5)", 80, 4 * MbPerTb));
         rows.Add(Azure("General Purpose", "GP_DC_", "DC-series", 40, 3 * MbPerTb) with { GenerallyAvailableCores = 8 });
-        rows.Add(Azure("General Purpose", "GP_DC_2", "DC-series", 40, 1_024 * MbPerGb) with { GenerallyAvailableCores = 8, ObjectiveSizeCap = true });
-        rows.Add(Azure("General Purpose", "GP_DC_4", "DC-series", 40, 1_536 * MbPerGb) with { GenerallyAvailableCores = 8, ObjectiveSizeCap = true });
+        rows.Add(Objective("General Purpose", "GP_DC_2", "DC-series", 40, 1_024 * MbPerGb) with { GenerallyAvailableCores = 8 });
+        rows.Add(Objective("General Purpose", "GP_DC_4", "DC-series", 40, 1_536 * MbPerGb) with { GenerallyAvailableCores = 8 });
         rows.Add(Azure("Business Critical", "BC_Gen5_", "standard-series (Gen5)", 128, 4 * MbPerTb));
         rows.Add(Azure("Business Critical", "BC_DC_", "DC-series", 40, 4 * MbPerTb) with { GenerallyAvailableCores = 8 });
         foreach (var (objective, maxDataMb) in new[]
@@ -294,7 +300,29 @@ public static class PlatformLimitReference
             ("BC_DC_14", 3 * MbPerTb), ("BC_DC_16", 3 * MbPerTb), ("BC_DC_18", 3 * MbPerTb), ("BC_DC_20", 3 * MbPerTb),
         })
         {
-            rows.Add(Azure("Business Critical", objective, "DC-series", 40, maxDataMb) with { GenerallyAvailableCores = 8, ObjectiveSizeCap = true });
+            rows.Add(Objective("Business Critical", objective, "DC-series", 40, maxDataMb) with { GenerallyAvailableCores = 8 });
+        }
+
+        // Provisioned standard-series (Gen5): General Purpose and Business Critical give the same max data size to each vCore count
+        // (part 1 to 3 of 3 of each tier's table). GP_Gen5_24 to GP_Gen5_128 and BC_Gen5_24 to BC_Gen5_128 allow the 4 TB of the family row.
+        foreach (var (vcores, maxDataMb) in new[]
+        {
+            (2, 1_024 * MbPerGb), (4, 1_024 * MbPerGb), (6, 1_536 * MbPerGb), (8, 2_048 * MbPerGb), (10, 2_048 * MbPerGb),
+            (12, 3 * MbPerTb), (14, 3 * MbPerTb), (16, 3 * MbPerTb), (18, 3 * MbPerTb), (20, 3 * MbPerTb),
+        })
+        {
+            rows.Add(Objective("General Purpose", $"GP_Gen5_{vcores}", "standard-series (Gen5)", 128, maxDataMb) with { CheckedOn = CheckedGen5Objectives });
+            rows.Add(Objective("Business Critical", $"BC_Gen5_{vcores}", "standard-series (Gen5)", 128, maxDataMb) with { CheckedOn = CheckedGen5Objectives });
+        }
+
+        // Serverless standard-series (Gen5), part 1 to 3 of 3 of its table. GP_S_Gen5_24 to GP_S_Gen5_80 allow the 4 TB of the family row.
+        foreach (var (vcores, maxDataMb) in new[]
+        {
+            (1, 512 * MbPerGb), (2, 1_024 * MbPerGb), (4, 1_024 * MbPerGb), (6, 1_024 * MbPerGb), (8, 2_048 * MbPerGb), (10, 2_048 * MbPerGb),
+            (12, 3 * MbPerTb), (14, 3 * MbPerTb), (16, 3 * MbPerTb), (18, 3 * MbPerTb), (20, 3 * MbPerTb),
+        })
+        {
+            rows.Add(Objective("General Purpose", $"GP_S_Gen5_{vcores}", "serverless, standard-series (Gen5)", 80, maxDataMb) with { CheckedOn = CheckedGen5Objectives });
         }
 
         rows.Add(Azure("Hyperscale", "HS_Gen5_", "standard-series (Gen5)", 80, 128 * MbPerTb));
@@ -313,4 +341,8 @@ public static class PlatformLimitReference
     private static PlatformLimitRow Azure(string tier, string prefix, string hardware, int vcores, double maxDataMb) =>
         new(PerfCastPlatform.AzureSqlDatabase, null, tier, prefix, $"Azure SQL Database {tier} {hardware}", vcores, null, null, maxDataMb,
             $"Service objectives {prefix}*", UrlAzureDb, Checked);
+
+    /// <summary>An Azure SQL Database row for one whole service objective, whose size cap is that objective's own max data size.</summary>
+    private static PlatformLimitRow Objective(string tier, string objective, string hardware, int vcores, double maxDataMb) =>
+        Azure(tier, objective, hardware, vcores, maxDataMb) with { ObjectiveSizeCap = true, Note = $"Service objective {objective}" };
 }
