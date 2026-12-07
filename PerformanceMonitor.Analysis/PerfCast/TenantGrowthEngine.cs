@@ -52,19 +52,59 @@ public static class TenantGrowthEngine
             return RefusedResult(string.Create(CultureInfo.InvariantCulture, $"Tenants to add must be a whole number from 1 to {MaxTenantsToAdd}, and {tenants} is not."));
         }
 
-        var candidates = request.Databases
-            .Where(d => !d.IsSystemDatabase && !string.IsNullOrEmpty(d.DatabaseName))
+        var w = WordsFor(request.Unit);
+        var all = request.Databases
+            .Where(d => !NeverTenant(d, request.Unit) && !string.IsNullOrEmpty(d.DatabaseName))
+            .Where(d => request.Unit != TenantUnitKind.Schema
+                || string.IsNullOrEmpty(request.HostDatabaseName)
+                || string.Equals(d.HostDatabaseName, request.HostDatabaseName, StringComparison.OrdinalIgnoreCase))
             .OrderBy(d => d.DatabaseName, StringComparer.Ordinal)
             .ToList();
+        if (all.Count == 0)
+        {
+            return RefusedResult(request.Unit == TenantUnitKind.Schema ? NoSchemaReason(request) : NoTenantReason(request));
+        }
+
+        // #10539: a unit the include or exclude list leaves out still counts toward the CPU tied to units, but is never a tenant or a template.
+        var include = Patterns(request.Include);
+        var exclude = Patterns(request.Exclude);
+        if (include.Count > 0 && !all.Any(d => include.Any(p => MatchesPattern(d.DatabaseName, p))))
+        {
+            return RefusedResult(string.Create(
+                CultureInfo.InvariantCulture,
+                $"tenant_include ({string.Join(", ", include)}) matches no tenant {w.Noun} on this server. The tenant {w.Noun}s are: {NamesOf(all.Select(d => d.DatabaseName).ToList())}.")) with { ListMismatch = true };
+        }
+
+        var candidates = all.Where(d => Listed(d.DatabaseName, include, exclude)).ToList();
         if (candidates.Count == 0)
         {
-            return RefusedResult(NoTenantReason(request));
+            return RefusedResult(string.Create(
+                CultureInfo.InvariantCulture,
+                $"tenant_include and tenant_exclude leave out every tenant {w.Noun} on this server ({NamesOf(all.Select(d => d.DatabaseName).ToList())}), so there is no tenant to add more of.")) with { ListMismatch = true };
         }
 
         TenantDatabaseInput? template = null;
         if (!string.IsNullOrEmpty(request.TemplateDatabaseName))
         {
-            template = candidates.FirstOrDefault(d => string.Equals(d.DatabaseName, request.TemplateDatabaseName, StringComparison.OrdinalIgnoreCase));
+            template = candidates.FirstOrDefault(d => IsTemplate(d, request));
+            var listedOut = template is null ? all.FirstOrDefault(d => IsTemplate(d, request)) : null;
+            if (listedOut is not null)
+            {
+                string why = include.Count > 0 && !include.Any(p => MatchesPattern(listedOut.DatabaseName, p))
+                    ? string.Create(CultureInfo.InvariantCulture, $"it matches no tenant_include entry ({string.Join(", ", include)})")
+                    : string.Create(CultureInfo.InvariantCulture, $"tenant_exclude entry {exclude.First(p => MatchesPattern(listedOut.DatabaseName, p))} matches it");
+                return RefusedResult(string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"The template {w.Noun} {listedOut.DatabaseName} is left out of the tenants: {why}. A template must be a tenant {w.Noun}.")) with { ListMismatch = true };
+            }
+
+            if (template is null && request.Unit == TenantUnitKind.Schema)
+            {
+                return RefusedResult(string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"The template schema {request.TemplateDatabaseName} matches no tenant schema on this server. A template schema is database.schema, or the schema alone with database_name. The tenant schemas are: {NamesOf(candidates.Select(d => d.DatabaseName).ToList())}.")) with { TemplateMismatch = true };
+            }
+
             if (template is null)
             {
                 // A database whose every file the size read left out, with no statement CPU, is on the server but cannot stand for the tenants.
@@ -80,7 +120,7 @@ public static class TenantGrowthEngine
             }
         }
 
-        var storage = StorageGrowth(candidates, template, tenants);
+        var storage = StorageGrowth(candidates, template, tenants, w, request);
 
         // CPU counts as the CPU engine reads them: positive counts, UTC, oldest first. Today's count is the count at the as-of time.
         var counts = request.CpuCounts
@@ -91,7 +131,7 @@ public static class TenantGrowthEngine
         int? today = counts.Count == 0 ? null : CpuHeadroomEngine.CpuCountForHour(counts, Utc(request.AsOfUtc).AddHours(-1));
         if (today is not int todayCount)
         {
-            const string noCount = "The tenant unit is not offered for CPU: no CPU count was collected in this window, so the CPU tied to databases cannot be put in percent of the server's CPUs.";
+            string noCount = $"The tenant unit is not offered for CPU: no CPU count was collected in this window, so the CPU tied to {w.Tied} cannot be put in percent of the server's CPUs.";
             return new TenantGrowthResult(null, null, null, null, null, null, noCount, storage);
         }
 
@@ -119,11 +159,13 @@ public static class TenantGrowthEngine
             return covered > 0 ? covered : MsPerHour;
         }
 
+        Dictionary<DateTime, double> PercentByHour(IReadOnlyList<TenantDatabaseCpuHour> hours) => hours
+            .Where(h => h.CpuMs is double ms && double.IsFinite(ms) && ms >= 0)
+            .GroupBy(h => CpuHeadroomEngine.HourOf(h.HourUtc))
+            .ToDictionary(g => g.Key, g => g.First().CpuMs!.Value / (CoveredMs(g.Key) * todayCount) * 100.0);
+
         var byDatabase = request.Databases
-            .Select(d => (Database: d, Hours: d.CpuHours
-                .Where(h => h.CpuMs is double ms && double.IsFinite(ms) && ms >= 0)
-                .GroupBy(h => CpuHeadroomEngine.HourOf(h.HourUtc))
-                .ToDictionary(g => g.Key, g => g.First().CpuMs!.Value / (CoveredMs(g.Key) * todayCount) * 100.0)))
+            .Select(d => (Database: d, Hours: PercentByHour(d.CpuHours)))
             .ToList();
         var attributedByHour = byDatabase
             .SelectMany(d => d.Hours)
@@ -134,12 +176,19 @@ public static class TenantGrowthEngine
         var counted = new HashSet<DateTime>(countedHours);
         int serverNotCounted = attributedByHour.Keys.Count(h => !serverByHour.ContainsKey(h));
         int databaseNotCollected = serverByHour.Keys.Count(h => !attributedByHour.ContainsKey(h));
-        var share = AttributedShare(countedHours, attributedByHour, serverByHour, serverNotCounted, databaseNotCollected);
+        var share = AttributedShare(countedHours, attributedByHour, serverByHour, serverNotCounted, databaseNotCollected, w);
+
+        /* #10539: the schema unit's placement floor, over the counted hours that also have statement CPU. Every schema counts toward the
+           CPU tied to schemas, a never-tenant or listed-out one too. */
+        TenantPlacedShare? placed = request.Unit == TenantUnitKind.Schema
+            ? Placement(countedHours, attributedByHour, serverByHour, request.StatementCpuHours is { } st ? PercentByHour(st) : null, byDatabase.Select(d => (d.Database.DatabaseName, d.Hours)).ToList())
+            : null;
 
         /* Each tenant database's mean over every counted hour, the hours attributedMean runs over: a counted hour where the database has
            no statement rows is 0 CPU for it, not an hour left out. A database with no CPU in any counted hour is not a CPU tenant. */
+        var tenantNames = new HashSet<string>(candidates.Select(d => d.DatabaseName), StringComparer.Ordinal);
         var profiles = byDatabase
-            .Where(d => !d.Database.IsSystemDatabase && !string.IsNullOrEmpty(d.Database.DatabaseName))
+            .Where(d => tenantNames.Contains(d.Database.DatabaseName))
             .Select(d => (d.Database.DatabaseName, Values: d.Hours.Where(kv => counted.Contains(kv.Key)).Select(kv => kv.Value).ToList()))
             .Where(d => d.Values.Count > 0)
             .Select(d => new TenantProfile(d.DatabaseName, d.Values.Sum() / countedHours.Count, countedHours.Count))
@@ -158,23 +207,143 @@ public static class TenantGrowthEngine
             upper = profiles.Count == 0 ? null : profiles[NearestRank(profiles.Count, UpperFraction)];
         }
 
-        var check = Check(countedHours, attributedByHour, serverByHour);
-        string? notOffered = !check.Passed
+        var check = Check(countedHours, attributedByHour, serverByHour, w);
+        string? notOffered = placed is { Passed: false }
+            ? placed.Sentence
+            : !check.Passed
             ? check.Sentence
             : tenant is null || upper is null
                 ? template is not null
-                    ? string.Create(CultureInfo.InvariantCulture, $"The tenant unit is not offered for CPU: the template database {template.DatabaseName} has no CPU in a counted hour.")
-                    : "The tenant unit is not offered for CPU: no tenant database has CPU in a counted hour."
+                    ? string.Create(CultureInfo.InvariantCulture, $"The tenant unit is not offered for CPU: the template {w.Noun} {template.DatabaseName} has no CPU in a counted hour.")
+                    : $"The tenant unit is not offered for CPU: no tenant {w.Noun} has CPU in a counted hour."
                 : null;
         TenantCpuGrowth? cpu = notOffered is null
-            ? CpuGrowth(countedHours, attributedByHour, tenant!, upper!, tenants, template is not null)
+            ? CpuGrowth(countedHours, attributedByHour, tenant!, upper!, tenants, template is not null, w)
             : null;
         if (cpu is null && notOffered is null)
         {
-            notOffered = "The tenant unit is not offered for CPU: the CPU tied to databases is 0 over the counted hours.";
+            notOffered = $"The tenant unit is not offered for CPU: the CPU tied to {w.Tied} is 0 over the counted hours.";
         }
 
-        return new TenantGrowthResult(null, tenant, upper, share, check, cpu, notOffered, storage);
+        return new TenantGrowthResult(null, tenant, upper, share, check, cpu, notOffered, storage) { Placed = placed };
+    }
+
+    /// <summary>#10539: the schema unit is offered for CPU only when at least this percent of the statement CPU over the counted hours
+    /// is tied to schemas. Fixed before any data was read. Below it, more than half of the work the tenants add would move only because
+    /// it correlates with module CPU.</summary>
+    public const double SchemaPlacedFloorPercent = 50;
+
+    /// <summary>The most entries <see cref="TenantGrowthRequest.Include"/> or <see cref="TenantGrowthRequest.Exclude"/> may hold.</summary>
+    public const int MaxListEntries = 50;
+
+    /// <summary>The longest entry a list may hold: a 128-character database name, a dot and a 128-character schema name.</summary>
+    public const int MaxListEntryLength = 257;
+
+    private static readonly string[] SystemDatabaseNames = ["master", "model", "msdb", "tempdb"];
+
+    private static readonly string[] NeverTenantSchemas = ["sys", "INFORMATION_SCHEMA", "guest"];
+
+    /// <summary>The words a unit's sentences take.</summary>
+    private sealed record Words(string Noun, string Tied);
+
+    private static Words WordsFor(TenantUnitKind unit) => unit == TenantUnitKind.Schema ? new("schema", "schemas") : new("database", "databases");
+
+    /// <summary>A unit that is never a tenant: a system database, and for the schema unit any schema in a system database, and the
+    /// sys, INFORMATION_SCHEMA and guest schemas. dbo is a tenant unless the request excludes it.</summary>
+    public static bool NeverTenant(TenantDatabaseInput unit, TenantUnitKind kind)
+    {
+        ArgumentNullException.ThrowIfNull(unit);
+        if (unit.IsSystemDatabase)
+        {
+            return true;
+        }
+
+        return kind == TenantUnitKind.Schema
+            && (SystemDatabaseNames.Contains(unit.HostDatabaseName ?? "", StringComparer.OrdinalIgnoreCase)
+                || NeverTenantSchemas.Contains(unit.SchemaName ?? "", StringComparer.OrdinalIgnoreCase));
+    }
+
+    /// <summary>True when <paramref name="name"/> matches the LIKE <paramref name="pattern"/>: <c>%</c> is any run of characters,
+    /// <c>_</c> any one character, case-insensitive. No escape character.</summary>
+    public static bool MatchesPattern(string name, string pattern)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        ArgumentNullException.ThrowIfNull(pattern);
+        var regex = "^" + string.Concat(pattern.Select(c => c switch
+        {
+            '%' => ".*",
+            '_' => ".",
+            _ => System.Text.RegularExpressions.Regex.Escape(c.ToString()),
+        })) + "$";
+        return System.Text.RegularExpressions.Regex.IsMatch(name, regex, System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Singleline | System.Text.RegularExpressions.RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+    }
+
+    private static List<string> Patterns(IReadOnlyList<string>? list) => list is null
+        ? []
+        : list.Select(p => p.Trim()).Where(p => p.Length > 0).ToList();
+
+    private static bool Listed(string name, List<string> include, List<string> exclude) =>
+        (include.Count == 0 || include.Any(p => MatchesPattern(name, p))) && !exclude.Any(p => MatchesPattern(name, p));
+
+    /// <summary>A schema template is <c>database.schema</c>, or the schema alone when the request names its database.</summary>
+    private static bool IsTemplate(TenantDatabaseInput unit, TenantGrowthRequest request) =>
+        string.Equals(unit.DatabaseName, request.TemplateDatabaseName, StringComparison.OrdinalIgnoreCase)
+        || (request.Unit == TenantUnitKind.Schema
+            && !string.IsNullOrEmpty(request.HostDatabaseName)
+            && string.Equals(unit.SchemaName, request.TemplateDatabaseName, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Why there is no tenant schema.</summary>
+    private static string NoSchemaReason(TenantGrowthRequest request)
+    {
+        if (request.Databases.Count == 0)
+        {
+            return "No module CPU and no index size tied to a schema were read for this server in the window, so there is no tenant schema to add more of. The procedure_stats and index_object_stats collectors have not run in it, or the server runs no procedure, trigger or function.";
+        }
+
+        return !string.IsNullOrEmpty(request.HostDatabaseName)
+            ? string.Create(CultureInfo.InvariantCulture, $"No schema in {request.HostDatabaseName} other than sys, INFORMATION_SCHEMA and guest has module CPU or index size in the window, so there is no tenant schema to add more of.")
+            : "Every schema read is in a system database or is sys, INFORMATION_SCHEMA or guest, so there is no tenant schema to add more of.";
+    }
+
+    private static TenantPlacedShare Placement(
+        List<DateTime> countedHours,
+        Dictionary<DateTime, double> attributedByHour,
+        Dictionary<DateTime, double> serverByHour,
+        Dictionary<DateTime, double>? statementByHour,
+        List<(string Name, Dictionary<DateTime, double> Hours)> units)
+    {
+        var hours = statementByHour is null ? [] : countedHours.Where(statementByHour.ContainsKey).ToList();
+        double placedSum = hours.Sum(h => attributedByHour[h]);
+        double statementSum = hours.Sum(h => statementByHour![h]);
+        double serverSum = hours.Sum(h => serverByHour[h]);
+        double? ofServer = serverSum > 0 ? Math.Round(placedSum / serverSum * 100.0, 2) : null;
+        if (hours.Count == 0 || !(statementSum > 0))
+        {
+            return new TenantPlacedShare(ofServer, null, null, hours.Count, false, null, null,
+                "The schema unit is not offered for CPU: no statement CPU was read on the counted hours, so the share of it that runs inside a procedure, trigger or function is not known.");
+        }
+
+        double ofStatement = placedSum / statementSum * 100.0;
+        double unplaced = Math.Max(0, 100.0 - ofStatement);
+        bool passed = ofStatement >= SchemaPlacedFloorPercent - 1e-9; // the tolerance keeps an exact 50% from reading as 49.999...
+        var largest = placedSum > 0
+            ? units
+                .Select(u => (u.Name, Sum: hours.Sum(h => u.Hours.TryGetValue(h, out var v) ? v : 0)))
+                .Where(u => !string.IsNullOrEmpty(u.Name))
+                .OrderByDescending(u => u.Sum)
+                .ThenBy(u => u.Name, StringComparer.Ordinal)
+                .FirstOrDefault()
+            : default;
+        double? largestShare = largest.Name is null ? null : Math.Round(largest.Sum / placedSum * 100.0, 2);
+        string largestWords = largest.Name is null
+            ? ""
+            : string.Create(CultureInfo.InvariantCulture, $" The largest schema, {largest.Name}, holds {largestShare:0.#}% of the CPU tied to schemas.");
+        string sentence = !passed
+            ? string.Create(CultureInfo.InvariantCulture, $"The schema unit is not offered for CPU: {ofStatement:0.#}% of this server's statement CPU runs inside a procedure, trigger or function, under the {SchemaPlacedFloorPercent:0}% the check needs, so a schema's share cannot stand for its load. The other {unplaced:0.#}% runs outside any module the procedure stats count, mostly ad hoc and prepared statements.")
+            : ofStatement > 100.0
+                ? string.Create(CultureInfo.InvariantCulture, $"The CPU tied to schemas is {ofStatement:0.#}% of this server's statement CPU over the {hours.Count} hours both measured, more than the statement CPU, so the two measures do not compare hour for hour on this server. The placement floor counts it as passed, and no statement CPU is taken as unplaced.{largestWords}")
+                : string.Create(CultureInfo.InvariantCulture, $"{ofStatement:0.#}% of this server's statement CPU over the {hours.Count} hours both measured runs inside a procedure, trigger or function, at or over the {SchemaPlacedFloorPercent:0}% the check needs. The other {unplaced:0.#}% runs outside any module the procedure stats count, mostly ad hoc and prepared statements, and moves with the checked line.{largestWords}");
+        return new TenantPlacedShare(ofServer, Math.Round(ofStatement, 2), Math.Round(unplaced, 2), hours.Count, passed, largest.Name, largestShare, sentence);
     }
 
     private static TenantGrowthResult RefusedResult(string reason) => new(reason, null, null, null, null, null, null, null);
@@ -218,7 +387,8 @@ public static class TenantGrowthEngine
         Dictionary<DateTime, double> attributedByHour,
         Dictionary<DateTime, double> serverByHour,
         int serverNotCounted,
-        int databaseNotCollected)
+        int databaseNotCollected,
+        Words w)
     {
         double attributed = countedHours.Sum(h => attributedByHour[h]);
         double server = countedHours.Sum(h => serverByHour[h]);
@@ -227,27 +397,27 @@ public static class TenantGrowthEngine
            and the server's CPU disagree on this server, so the share is not a fraction of anything and the projection leans on the line. */
         string measured = share is double s
             ? s > 100.0
-                ? string.Create(CultureInfo.InvariantCulture, $"The CPU tied to databases is {s:0.#}% of server CPU over the {countedHours.Count} hours both measured, more than the server's CPU, so the two measures do not compare hour for hour on this server. The projection follows the checked line, not the share.")
-                : string.Create(CultureInfo.InvariantCulture, $"The CPU tied to databases is {s:0.#}% of server CPU over the {countedHours.Count} hours both measured. The CPU not tied to a database moves with the checked line.")
+                ? string.Create(CultureInfo.InvariantCulture, $"The CPU tied to {w.Tied} is {s:0.#}% of server CPU over the {countedHours.Count} hours both measured, more than the server's CPU, so the two measures do not compare hour for hour on this server. The projection follows the checked line, not the share.")
+                : string.Create(CultureInfo.InvariantCulture, $"The CPU tied to {w.Tied} is {s:0.#}% of server CPU over the {countedHours.Count} hours both measured. The CPU not tied to a {w.Noun} moves with the checked line.")
             : countedHours.Count == 0
-                ? "No hour has both a counted server CPU hour and database CPU, so no share of server CPU is tied to databases."
-                : string.Create(CultureInfo.InvariantCulture, $"Server CPU is 0 over the {countedHours.Count} hours both measured, so no share of it is tied to databases.");
+                ? $"No hour has both a counted server CPU hour and {w.Noun} CPU, so no share of server CPU is tied to {w.Tied}."
+                : string.Create(CultureInfo.InvariantCulture, $"Server CPU is 0 over the {countedHours.Count} hours both measured, so no share of it is tied to {w.Tied}.");
         var leftOut = new List<string>();
         if (serverNotCounted > 0)
         {
-            leftOut.Add(string.Create(CultureInfo.InvariantCulture, $"{serverNotCounted} hour{(serverNotCounted == 1 ? "" : "s")} with database CPU but no counted server CPU hour (fewer than {CpuHeadroomEngine.MinimumSampledMinutes} sampled minutes, not finite, or not collected)"));
+            leftOut.Add(string.Create(CultureInfo.InvariantCulture, $"{serverNotCounted} hour{(serverNotCounted == 1 ? "" : "s")} with {w.Noun} CPU but no counted server CPU hour (fewer than {CpuHeadroomEngine.MinimumSampledMinutes} sampled minutes, not finite, or not collected)"));
         }
 
         if (databaseNotCollected > 0)
         {
-            leftOut.Add(string.Create(CultureInfo.InvariantCulture, $"{databaseNotCollected} counted server CPU hour{(databaseNotCollected == 1 ? "" : "s")} with no database CPU collected"));
+            leftOut.Add(string.Create(CultureInfo.InvariantCulture, $"{databaseNotCollected} counted server CPU hour{(databaseNotCollected == 1 ? "" : "s")} with no {w.Noun} CPU collected"));
         }
 
         string sentence = leftOut.Count == 0 ? measured : measured + " Left out: " + string.Join(", and ", leftOut) + ".";
         return new TenantAttributedShare(share is double v ? Math.Round(v, 2) : null, countedHours.Count, serverNotCounted, databaseNotCollected, sentence);
     }
 
-    private static TenantCpuCheck Check(List<DateTime> countedHours, Dictionary<DateTime, double> attributedByHour, Dictionary<DateTime, double> serverByHour)
+    private static TenantCpuCheck Check(List<DateTime> countedHours, Dictionary<DateTime, double> attributedByHour, Dictionary<DateTime, double> serverByHour, Words w)
     {
         var pairs = countedHours
             .Select(h => (Load: attributedByHour[h], Cpu: serverByHour[h]))
@@ -257,19 +427,19 @@ public static class TenantGrowthEngine
         {
             return new TenantCpuCheck(false, pairs.Count, 0, 0, 0, 0, string.Create(
                 CultureInfo.InvariantCulture,
-                $"The tenant unit is not offered for CPU: only {pairs.Count} hours have both server CPU and CPU tied to databases, and the check needs {CpuHeadroomEngine.MultiplierMinimumHours}."));
+                $"The tenant unit is not offered for CPU: only {pairs.Count} hours have both server CPU and CPU tied to {w.Tied}, and the check needs {CpuHeadroomEngine.MultiplierMinimumHours}."));
         }
 
         var line = CpuHeadroomEngine.FitQuieterJudgeBusiest(pairs, p => p.Load, p => p.Cpu);
         string sentence = line.PassesCheck
-            ? string.Create(CultureInfo.InvariantCulture, $"Server CPU fitted against the CPU tied to databases on the quieter 80% of hours predicts the busiest 20% within {CpuHeadroomEngine.BusyErrorRatioLimit:0.#} times its in-sample error ({line.BusyError:0.##} against {line.InError:0.##} points), so the tenant unit scales CPU along that line.")
+            ? string.Create(CultureInfo.InvariantCulture, $"Server CPU fitted against the CPU tied to {w.Tied} on the quieter 80% of hours predicts the busiest 20% within {CpuHeadroomEngine.BusyErrorRatioLimit:0.#} times its in-sample error ({line.BusyError:0.##} against {line.InError:0.##} points), so the tenant unit scales CPU along that line.")
             : line.Slope <= 0
-                ? "The tenant unit is not offered for CPU: server CPU does not rise with the CPU tied to databases on this server."
-                : string.Create(CultureInfo.InvariantCulture, $"The tenant unit is not offered for CPU: server CPU fitted against the CPU tied to databases on the quieter 80% of hours misses the busiest 20% by {line.BusyError:0.##} points against {line.InError:0.##} in sample, more than {CpuHeadroomEngine.BusyErrorRatioLimit:0.#} times.");
+                ? $"The tenant unit is not offered for CPU: server CPU does not rise with the CPU tied to {w.Tied} on this server."
+                : string.Create(CultureInfo.InvariantCulture, $"The tenant unit is not offered for CPU: server CPU fitted against the CPU tied to {w.Tied} on the quieter 80% of hours misses the busiest 20% by {line.BusyError:0.##} points against {line.InError:0.##} in sample, more than {CpuHeadroomEngine.BusyErrorRatioLimit:0.#} times.");
         return new TenantCpuCheck(line.PassesCheck, pairs.Count, line.Slope, line.Intercept, line.InError, line.BusyError, sentence);
     }
 
-    private static TenantCpuGrowth? CpuGrowth(List<DateTime> countedHours, Dictionary<DateTime, double> attributedByHour, TenantProfile tenant, TenantProfile upper, int tenants, bool isTemplate)
+    private static TenantCpuGrowth? CpuGrowth(List<DateTime> countedHours, Dictionary<DateTime, double> attributedByHour, TenantProfile tenant, TenantProfile upper, int tenants, bool isTemplate, Words w)
     {
         double attributedMean = countedHours.Average(h => attributedByHour[h]);
         if (!(attributedMean > 0))
@@ -288,11 +458,11 @@ public static class TenantGrowthEngine
             : string.Create(CultureInfo.InvariantCulture, $" At the busiest tenth, {upper.DatabaseName} at {upper.MeanCpuPercent:0.###}%, it is {upperMultiplier:0.00}x.");
         string sentence = string.Create(
             CultureInfo.InvariantCulture,
-            $"{tenants} tenant{(tenants == 1 ? "" : "s")} like {like} ({tenant.MeanCpuPercent:0.###}% of today's CPUs each, over {tenant.CountedHours} counted hours) add {tenants * tenant.MeanCpuPercent:0.##}% to the {attributedMean:0.##}% tied to databases, {multiplier:0.00}x the CPU tied to databases.{upperWords} The CPU projection takes it as its queries multiplier with the CPU tied to databases as the load, so CPU moves along the checked line, the CPU not tied to a database with it, up to the highest CPU tied to databases the server has shown.");
+            $"{tenants} tenant{(tenants == 1 ? "" : "s")} like {like} ({tenant.MeanCpuPercent:0.###}% of today's CPUs each, over {tenant.CountedHours} counted hours) add {tenants * tenant.MeanCpuPercent:0.##}% to the {attributedMean:0.##}% tied to {w.Tied}, {multiplier:0.00}x the CPU tied to {w.Tied}.{upperWords} The CPU projection takes it as its queries multiplier with the CPU tied to {w.Tied} as the load, so CPU moves along the checked line, the CPU not tied to a {w.Noun} with it, up to the highest CPU tied to {w.Tied} the server has shown.");
         return new TenantCpuGrowth(Math.Round(attributedMean, 4), multiplier, upperMultiplier, loadHours, sentence);
     }
 
-    private static TenantStorageGrowth StorageGrowth(List<TenantDatabaseInput> candidates, TenantDatabaseInput? template, int tenants)
+    private static TenantStorageGrowth StorageGrowth(List<TenantDatabaseInput> candidates, TenantDatabaseInput? template, int tenants, Words w, TenantGrowthRequest request)
     {
         // With a template, only the template stands for the tenants, so the lists name it alone when it lacks the measure.
         IReadOnlyList<TenantDatabaseInput> listed = template is null ? candidates : new[] { template };
@@ -336,24 +506,24 @@ public static class TenantGrowthEngine
         double? addedGrowth = growth is double tg ? Math.Max(tg, 0) * tenants : null;
         double? upperAddedGrowth = upperGrowth is double ug ? Math.Max(ug, 0) * tenants : null;
         string who = tenants == 1 ? "1 tenant" : string.Create(CultureInfo.InvariantCulture, $"{tenants} tenants");
-        string sizeWho = template is null ? string.Create(CultureInfo.InvariantCulture, $"{sizeName}, the median database by size") : string.Create(CultureInfo.InvariantCulture, $"the template {sizeName}");
-        string growthWho = template is null ? string.Create(CultureInfo.InvariantCulture, $"{growthName}, the median database by growth") : string.Create(CultureInfo.InvariantCulture, $"the template {growthName}");
+        string sizeWho = template is null ? string.Create(CultureInfo.InvariantCulture, $"{sizeName}, the median {w.Noun} by size") : string.Create(CultureInfo.InvariantCulture, $"the template {sizeName}");
+        string growthWho = template is null ? string.Create(CultureInfo.InvariantCulture, $"{growthName}, the median {w.Noun} by growth") : string.Create(CultureInfo.InvariantCulture, $"the template {growthName}");
         string upperGrowthWords = template is not null || upperGrowth is not double upperG
             ? ""
             : upperG > 0
-                ? string.Create(CultureInfo.InvariantCulture, $" ({upperAddedGrowth!.Value / BytesPerMb:0.##} MB a day like {upperGrowthName}, the database at the 90th percentile by growth)")
-                : string.Create(CultureInfo.InvariantCulture, $" ({upperGrowthName}, the database at the 90th percentile by growth, is not growing either)");
+                ? string.Create(CultureInfo.InvariantCulture, $" ({upperAddedGrowth!.Value / BytesPerMb:0.##} MB a day like {upperGrowthName}, the {w.Noun} at the 90th percentile by growth)")
+                : string.Create(CultureInfo.InvariantCulture, $" ({upperGrowthName}, the {w.Noun} at the 90th percentile by growth, is not growing either)");
         var parts = new List<string>
         {
             addedSize is long added
-                ? string.Create(CultureInfo.InvariantCulture, $"{who} add {added / BytesPerMb:0.#} MB now, like {sizeWho}{(template is null ? string.Create(CultureInfo.InvariantCulture, $" ({upperAddedSize!.Value / BytesPerMb:0.#} MB like {upperSizeName}, the database at the 90th percentile by size)") : "")}.")
+                ? string.Create(CultureInfo.InvariantCulture, $"{who} add {added / BytesPerMb:0.#} MB now, like {sizeWho}{(template is null ? string.Create(CultureInfo.InvariantCulture, $" ({upperAddedSize!.Value / BytesPerMb:0.#} MB like {upperSizeName}, the {w.Noun} at the 90th percentile by size)") : "")}.")
                 : template is not null
                     ? string.Create(CultureInfo.InvariantCulture, $"The template {template.DatabaseName} has no size, so the size the tenants add is not known.")
-                    : "No tenant database has a size, so the size the tenants add is not known.",
+                    : $"No tenant {w.Noun} has a size, so the size the tenants add is not known.",
             growth is not double medianGrowth
                 ? template is not null
                     ? string.Create(CultureInfo.InvariantCulture, $"The template {template.DatabaseName} has no growth measured, so the growth the tenants add is not known.")
-                    : "No tenant database has a growth measured, so the growth the tenants add is not known."
+                    : $"No tenant {w.Noun} has a growth measured, so the growth the tenants add is not known."
                 : medianGrowth > 0
                     ? string.Create(CultureInfo.InvariantCulture, $"They add {addedGrowth!.Value / BytesPerMb:0.##} MB a day of growth, like {growthWho}{upperGrowthWords}.")
                     : string.Create(CultureInfo.InvariantCulture, $"They add no growth, since {growthWho}{(template is null ? "," : "")} is not growing, at {medianGrowth / BytesPerMb:0.##} MB a day{upperGrowthWords}."),
@@ -368,10 +538,25 @@ public static class TenantGrowthEngine
             parts.Add(string.Create(CultureInfo.InvariantCulture, $"Left out of the growth, with no growth measured: {NamesOf(withoutGrowth)}."));
         }
 
+        /* #10539: added schemas live in an existing database, so their storage grows that database's files: the template's database,
+           else database_name, else the database of the median schema by size. */
+        string? host = null;
+        if (request.Unit == TenantUnitKind.Schema)
+        {
+            host = template?.HostDatabaseName
+                ?? (string.IsNullOrEmpty(request.HostDatabaseName) ? null : request.HostDatabaseName)
+                ?? candidates.FirstOrDefault(d => d.DatabaseName == sizeName)?.HostDatabaseName
+                ?? candidates.Select(d => d.HostDatabaseName).FirstOrDefault(n => !string.IsNullOrEmpty(n));
+        }
+
         return new TenantStorageGrowth(addedSize, upperAddedSize, addedGrowth, upperAddedGrowth, withoutSize, withoutGrowth, string.Join(" ", parts))
         {
             SizeIncludesLog = sizeLog,
             UpperSizeIncludesLog = upperSizeLog,
+            HostDatabase = host,
+            TenantDatabases = request.Unit == TenantUnitKind.Schema
+                ? candidates.Select(d => d.HostDatabaseName ?? "").Distinct(StringComparer.OrdinalIgnoreCase).Count()
+                : 0,
         };
     }
 

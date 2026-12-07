@@ -489,6 +489,55 @@ public sealed class StorageHeadroomProjectionTests
     }
 
     [Fact]
+    public void AddedSchemas_FillAFileThatCannotGrow_WhereTheSameSizeOnTheVolumeDoesNot()
+    {
+        /* #10539: a 5,000 MB used file allocated at 6,000 MB with autogrow off, and 100,000 MB free on the volume. Schemas of 2,000 MB
+           added to its database fill its allocated size now. Databases of the same size on the volume leave its 1,000 MB of room. */
+        var file = Series("ROWS", 1, 60, _ => 5_000m, -1m, 100_000m, allocatedOverUsedMb: 1_000m, autoGrowthMb: 0m);
+
+        var onVolume = StorageHeadroomProjection.Project(new[] { file }, AsOf, 30, 1m, addedOnVolume: new StorageVolumeAddition(2_000m, 0));
+        var inDatabase = StorageHeadroomProjection.Project(new[] { file }, AsOf, 30, 1m, addedToDatabase: new StorageDatabaseAddition("salesdb", 2_000m, 0));
+
+        var v = Assert.Single(onVolume.Files);
+        Assert.Equal(StorageLimitKind.AllocatedSize, v.FirstLimit.Kind);
+        Assert.Equal(1_000m, v.HeadroomMb);
+        Assert.Equal(0, onVolume.FilesMovedByAddition);
+
+        var d = Assert.Single(inDatabase.Files);
+        Assert.Equal(StorageLimitKind.AllocatedSize, d.FirstLimit.Kind);
+        Assert.Equal(7_000m, d.CurrentUsedMb);
+        Assert.Equal(-1_000m, d.HeadroomMb);
+        Assert.Equal(StorageProjectionStatus.AtLimit, d.Status);
+        Assert.Equal(1_000m, d.WithoutAddition!.HeadroomMb);
+        Assert.Equal(1, inDatabase.FilesMovedByAddition);
+        Assert.Equal(1, inDatabase.FilesTakingDatabaseAddition);
+        Assert.Contains(inDatabase.Assumptions, a => a.Key == "added_to_database");
+    }
+
+    [Fact]
+    public void AddedSchemas_SpreadOnTheirDatabasesFiles_InProportionToUsedSize()
+    {
+        /* #10539: 3,000 MB used growing 10 MB a day and 1,000 MB used flat, so 400 MB of schemas growing 4 MB a day put 300 MB and 3 MB a
+           day on the first and 100 MB and 1 MB a day on the second. A file of another database takes none. */
+        var first = Series("ROWS", 1, 60, d => 3_000m + 10m * d + (d % 2 == 0 ? 0m : 1m), -1m, 100_000m);
+        var second = Series("ROWS", 3, 60, _ => 1_000m, -1m, 100_000m);
+        var other = Series("ROWS", 1, 60, _ => 1_000m, -1m, 100_000m, database: "OtherDb");
+
+        var result = StorageHeadroomProjection.Project(new[] { first, second, other }, AsOf, 30, 1m, addedToDatabase: new StorageDatabaseAddition("SalesDb", 400m, 4));
+
+        var a = result.Files.Single(f => f.DatabaseName == "SalesDb" && f.FileId == 1);
+        var b = result.Files.Single(f => f.DatabaseName == "SalesDb" && f.FileId == 3);
+        var c = result.Files.Single(f => f.DatabaseName == "OtherDb");
+        Assert.Equal(3_300m, a.CurrentUsedMb);
+        Assert.Equal(1_100m, b.CurrentUsedMb);
+        Assert.Equal(13.0, a.Slope14dMbPerDay!.Value, 1);
+        Assert.Equal(1.0, b.Slope14dMbPerDay!.Value, 6);
+        Assert.Equal(1_000m, c.CurrentUsedMb);
+        Assert.Null(c.WithoutAddition);
+        Assert.Equal(2, result.FilesTakingDatabaseAddition);
+    }
+
+    [Fact]
     public void LogFile_IsNotProjected_AndIsNamedAsLeftOut()
     {
         var data = Series("ROWS", 1, 60, d => 1000m + 10m * d, -1m, 500m);

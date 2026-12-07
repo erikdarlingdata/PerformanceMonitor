@@ -417,4 +417,172 @@ public sealed class PerfCastTenantGrowthEngineTests
         Assert.DoesNotContain("matches no tenant database", result.RefusalReason);
         Assert.Contains("The tenant databases are: alpha.", result.RefusalReason);
     }
+
+    /// <summary>#10539: a schema unit, named database.schema, with the weights of <see cref="Db"/>.</summary>
+    private static TenantDatabaseInput Schema(string database, string schema, int weight, long? size = null, double? growth = null) =>
+        Db($"{database}.{schema}", weight, size: size, growth: growth) with { HostDatabaseName = database, SchemaName = schema };
+
+    /// <summary>The five tenants as schemas in app: 15 weights of module CPU.</summary>
+    private static List<TenantDatabaseInput> FiveSchemas() =>
+        Five.Select(d => Schema("app", d.Name, d.Weight, size: d.Weight * 100 * Mb, growth: d.Weight * Mb)).ToList();
+
+    /// <summary>The schema unit with statement CPU of <paramref name="statementWeight"/> weights every hour, so the CPU tied to schemas
+    /// is 15 over that of the statement CPU.</summary>
+    private static TenantGrowthResult RunSchemas(
+        List<TenantDatabaseInput> schemas, int tenants, double statementWeight, string? template = null, string? host = null,
+        IReadOnlyList<string>? include = null, IReadOnlyList<string>? exclude = null) =>
+        TenantGrowthEngine.Project(new TenantGrowthRequest(schemas, Server(schemas), Counts(), AsOf, tenants, template)
+        {
+            Unit = TenantUnitKind.Schema,
+            StatementCpuHours = Hours().Select(h => new TenantDatabaseCpuHour(h, Ms(statementWeight * 0.5 * Factor(h)))).ToList(),
+            HostDatabaseName = host,
+            Include = include,
+            Exclude = exclude,
+        });
+
+    [Fact]
+    public void Schema_A49PercentPlacedShare_RefusesCpuWithTheFloorSentence_AndKeepsStorage()
+    {
+        var result = RunSchemas(FiveSchemas(), 2, 15 / 0.49);
+
+        Assert.Null(result.RefusalReason);
+        Assert.False(result.Placed!.Passed);
+        Assert.Equal(49.0, result.Placed.PlacedOfStatementPercent!.Value, 6);
+        Assert.Null(result.Cpu);
+        Assert.Contains("49% of this server's statement CPU runs inside a procedure, trigger or function, under the 50% the check needs", result.CpuNotOfferedReason);
+        Assert.Contains("The other 51% runs outside any module", result.CpuNotOfferedReason);
+        Assert.NotNull(result.Storage!.AddedSizeBytes);
+        Assert.Equal("app", result.Storage.HostDatabase);
+    }
+
+    [Fact]
+    public void Schema_A50PercentPlacedShare_PassesTheFloor_ToTheLineCheck()
+    {
+        var result = RunSchemas(FiveSchemas(), 2, 30);
+
+        Assert.True(result.Placed!.Passed, result.Placed.Sentence);
+        Assert.Equal(50.0, result.Placed.PlacedOfStatementPercent!.Value, 6);
+        Assert.True(result.Check!.Passed, result.Check.Sentence);
+        Assert.Equal("app.alpha", result.Tenant!.DatabaseName);
+        Assert.Contains("tied to schemas", result.Cpu!.Sentence);
+        Assert.Contains("the median tenant app.alpha", result.Cpu.Sentence);
+    }
+
+    [Fact]
+    public void Schema_StatementCpuOutsideAnyModule_CountsAsUnplaced_AndTheLargestSchemaIsNamed()
+    {
+        var result = RunSchemas(FiveSchemas(), 1, 20);
+
+        Assert.Equal(75.0, result.Placed!.PlacedOfStatementPercent!.Value, 6);
+        Assert.Equal(25.0, result.Placed.UnplacedStatementPercent!.Value, 6);
+        // Server CPU is twice the CPU tied to schemas, half a point up or down by hour.
+        Assert.InRange(result.Placed.PlacedSharePercent!.Value, 49.0, 51.0);
+        Assert.Equal("app.charlie", result.Placed.LargestUnitName);
+        Assert.Equal(33.33, result.Placed.LargestUnitSharePercent!.Value, 2);
+        Assert.Contains("The largest schema, app.charlie, holds 33.3% of the CPU tied to schemas.", result.Placed.Sentence);
+    }
+
+    [Fact]
+    public void Schema_APlacedShareOverAHundredPercent_PassesTheFloor_WithItsSentence()
+    {
+        var result = RunSchemas(FiveSchemas(), 1, 10);
+
+        Assert.True(result.Placed!.Passed);
+        Assert.Equal(150.0, result.Placed.PlacedOfStatementPercent!.Value, 6);
+        Assert.Equal(0.0, result.Placed.UnplacedStatementPercent!.Value, 9);
+        Assert.Contains("do not compare hour for hour", result.Placed.Sentence);
+        Assert.NotNull(result.Cpu);
+    }
+
+    [Fact]
+    public void Schema_AnExcludedSchema_CountsTowardTheShare_ButIsNeverTheMedian()
+    {
+        var control = RunSchemas(FiveSchemas(), 1, 20);
+        var result = RunSchemas(FiveSchemas(), 1, 20, exclude: ["APP.ALPHA"]);
+
+        Assert.Equal("app.alpha", control.Tenant!.DatabaseName);
+        // bravo 1, delta 2, echo 4 and charlie 5 are left: the median by nearest rank is delta.
+        Assert.Equal("app.delta", result.Tenant!.DatabaseName);
+        Assert.Equal(control.Cpu!.AttributedMeanPercent, result.Cpu!.AttributedMeanPercent, 9);
+        Assert.Equal(control.Placed!.PlacedOfStatementPercent, result.Placed!.PlacedOfStatementPercent);
+    }
+
+    [Fact]
+    public void Schema_InMsdbOrSys_IsNeverATenant()
+    {
+        var schemas = FiveSchemas().Append(Schema("msdb", "dbo", 9)).Append(Schema("app", "sys", 9)).ToList();
+        var result = RunSchemas(schemas, 1, 60);
+
+        // With msdb.dbo or app.sys as a tenant, the busiest tenth would be one of them at weight 9.
+        Assert.Equal("app.charlie", result.UpperTenant!.DatabaseName);
+        Assert.Equal("app.alpha", result.Tenant!.DatabaseName);
+
+        var only = RunSchemas([Schema("msdb", "dbo", 9), Schema("app", "INFORMATION_SCHEMA", 1)], 1, 20);
+        Assert.NotNull(only.RefusalReason);
+        Assert.Contains("no tenant schema", only.RefusalReason);
+    }
+
+    [Fact]
+    public void Schema_ATemplateThatMatchesNothing_IsRefused_NamingTheSchemas()
+    {
+        var result = RunSchemas(FiveSchemas(), 1, 20, template: "app.zulu");
+
+        Assert.True(result.TemplateMismatch);
+        Assert.Contains("The template schema app.zulu matches no tenant schema on this server", result.RefusalReason);
+        Assert.Contains("app.alpha, app.bravo, app.charlie, app.delta, app.echo", result.RefusalReason);
+
+        var bySchema = RunSchemas(FiveSchemas(), 1, 20, template: "echo", host: "app");
+        Assert.Null(bySchema.RefusalReason);
+        Assert.Equal("app.echo", bySchema.Tenant!.DatabaseName);
+    }
+
+    [Fact]
+    public void Schema_AnExcludedTemplate_IsRefused_NamingBoth()
+    {
+        var result = RunSchemas(FiveSchemas(), 1, 20, template: "app.alpha", exclude: ["%alpha"]);
+
+        Assert.True(result.ListMismatch);
+        Assert.Contains("app.alpha", result.RefusalReason);
+        Assert.Contains("%alpha", result.RefusalReason);
+
+        var notIncluded = RunSchemas(FiveSchemas(), 1, 20, template: "app.alpha", include: ["app.b%"]);
+        Assert.True(notIncluded.ListMismatch);
+        Assert.Contains("app.b%", notIncluded.RefusalReason);
+
+        var none = RunSchemas(FiveSchemas(), 1, 20, include: ["other._"]);
+        Assert.True(none.ListMismatch);
+        Assert.Contains("tenant_include (other._) matches no tenant schema", none.RefusalReason);
+    }
+
+    [Fact]
+    public void Database_WithTheListsUnset_AnswersExactlyAsBefore()
+    {
+        var dbs = FiveWithTempdb();
+        var plain = TenantGrowthEngine.Project(new TenantGrowthRequest(dbs, Server(dbs), Counts(), AsOf, 2));
+        var unit = TenantGrowthEngine.Project(new TenantGrowthRequest(dbs, Server(dbs), Counts(), AsOf, 2) { Unit = TenantUnitKind.Database, Include = null, Exclude = null });
+        var everything = TenantGrowthEngine.Project(new TenantGrowthRequest(dbs, Server(dbs), Counts(), AsOf, 2) { Include = ["%"], Exclude = [] });
+
+        foreach (var r in new[] { unit, everything })
+        {
+            Assert.Equal(plain.Tenant, r.Tenant);
+            Assert.Equal(plain.UpperTenant, r.UpperTenant);
+            Assert.Equal(plain.Share, r.Share);
+            Assert.Equal(plain.Check, r.Check);
+            Assert.Equal(plain.Cpu!.Multiplier, r.Cpu!.Multiplier);
+            Assert.Equal(plain.Cpu.Sentence, r.Cpu.Sentence);
+            Assert.Equal(plain.Storage!.Sentence, r.Storage!.Sentence);
+            Assert.Null(r.Placed);
+            Assert.Null(r.Storage.HostDatabase);
+        }
+
+        Assert.Null(plain.Placed);
+        Assert.Equal("alpha", plain.Tenant!.DatabaseName);
+        Assert.Equal(1.375, plain.Cpu.Multiplier, 9);
+        Assert.Contains("add 4.5% to the 12% tied to databases, ", plain.Cpu.Sentence);
+        Assert.Contains("x the CPU tied to databases. At the busiest tenth, ", plain.Cpu.Sentence);
+        Assert.Contains("the CPU not tied to a database with it, up to the highest CPU tied to databases the server has shown.", plain.Cpu.Sentence);
+        Assert.StartsWith("The CPU tied to databases is ", plain.Share!.Sentence);
+        Assert.Contains("Server CPU fitted against the CPU tied to databases on the quieter 80% of hours predicts", plain.Check!.Sentence);
+        Assert.Contains("the median database by size", plain.Storage!.Sentence);
+    }
 }
