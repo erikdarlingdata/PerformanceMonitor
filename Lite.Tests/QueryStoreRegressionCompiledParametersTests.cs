@@ -251,6 +251,23 @@ public sealed class QueryStoreRegressionCompiledParametersTests : IClassFixture<
         Assert.Equal("(42)", full.GetProperty("compiled_parameters").GetProperty("@p1").GetString());
     }
 
+    [Fact]
+    public async Task AFailedFetchsErrorText_InTheNote_IsMaskedUnderMaskLiterals_AndWithheldUnderMetadataOnly()
+    {
+        await SeedRegressedAsync(14, (51, 1, null));
+        LiveQueryStorePlanFetch fetch = (_, _, _) => throw new InvalidOperationException("Login failed for user 'secret_login'.");
+
+        var json = await ReadAsync(McpDataDetail.Full, fetch);
+
+        /* The note quotes what the monitored server said, as an error envelope does, so it takes the error text's treatment. */
+        Assert.Contains("'secret_login'", JsonDocument.Parse(json).RootElement.GetProperty("compiled_parameters_note").GetString(), StringComparison.Ordinal);
+        foreach (var mode in new[] { McpDataDetail.MaskLiterals, McpDataDetail.MetadataOnly })
+        {
+            var note = JsonDocument.Parse(McpDataDetailMasker.MaskJson(json, mode)).RootElement.GetProperty("compiled_parameters_note").GetString();
+            Assert.DoesNotContain("secret_login", note, StringComparison.Ordinal);
+        }
+    }
+
     private Task<string> ReadAsync(McpDataDetail mode, LiveQueryStorePlanFetch fetch, TimeSpan? budget = null) =>
         McpQueryTools.GetQueryStoreRegressionsAsync(
             new LocalDataService(_duckDb), _serverManager, ServerName, 24, null, 30, false, null, mode, fetch, budget ?? TimeSpan.FromSeconds(3));

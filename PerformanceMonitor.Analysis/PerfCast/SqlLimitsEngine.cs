@@ -95,7 +95,23 @@ public static class SqlLimitsEngine
 
         WorkerThreads(request, findings, assumptions);
         FileSizes(request.Files, e, e.Platform == PerfCastPlatform.SqlServer, request.ListEveryFile ? int.MaxValue : NearestFilesListed, findings, assumptions);
-        DatabaseSizes(request, row, findings, assumptions);
+        var ownLimits = e.Platform == PerfCastPlatform.AzureSqlDatabase
+            ? AzureDatabaseOwnLimits(request.Files, findings)
+            : new HashSet<string>(StringComparer.Ordinal);
+        var databaseSizeFindings = findings.Count(f => f.Kind == SqlLimitKind.DatabaseSize);
+        DatabaseSizes(request, row, findings, assumptions, ownLimits);
+        if (row is { Platform: PerfCastPlatform.AzureSqlDatabase, ObjectiveSizeCap: false }
+            && findings.Count(f => f.Kind == SqlLimitKind.DatabaseSize) == databaseSizeFindings)
+        {
+            // No database was checked against the tier row (each carried its own pair, or none is listed), so the row's data size is
+            // not a limit anything here is held to, and the scale-up assumption names the vCore limit only (#10597).
+            var at = assumptions.FindIndex(a => a.Key == "azure_tier_scale_up");
+            if (at >= 0)
+            {
+                assumptions[at] = new("azure_tier_scale_up",
+                    $"The vCore limit is the most {row.ProductName} allows on scale-up, not the vCores the service objective {e.ServiceObjective!.Trim()} has today.");
+            }
+        }
         EditionCores(request, row, findings, assumptions);
         EditionMemory(request, row, findings, assumptions);
         DatabasesPerInstance(request, findings, assumptions);
@@ -429,31 +445,102 @@ public static class SqlLimitsEngine
         }
     }
 
-    private static void DatabaseSizes(
-        SqlLimitsRequest r, PlatformLimitRow? row, List<SqlLimitFinding> findings, List<SqlLimitAssumption> assumptions)
+    /// <summary>
+    /// Checks each Azure SQL Database whose own service objective and max size were read in the same collection run as its files (#10597)
+    /// against the LOWER of its <c>MaxSizeInBytes</c> and its objective's row, and names which one bound it. Returns the databases it
+    /// checked. A database any of whose file rows lacks either value, or whose rows disagree, has an unknown limit: it is not returned,
+    /// so it keeps the single-database check and the other-databases assumption, never a pass. A max size at or under zero is not a limit.
+    /// The reader hands the engine only the newest run's rows per database, so an objective from another run is never paired with these files.
+    /// </summary>
+    private static HashSet<string> AzureDatabaseOwnLimits(IReadOnlyList<DatabaseFileSize> files, List<SqlLimitFinding> findings)
     {
-        if (row is null || row.MaxDatabaseSizeMb is not { } cap || r.Files.Count == 0)
+        var handled = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var db in files.GroupBy(f => f.DatabaseName, StringComparer.Ordinal))
+        {
+            var rows = db.ToList();
+            var objectives = rows.Select(f => f.ServiceObjective?.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            var maxes = rows.Select(f => f.MaxSizeBytes).Distinct().ToList();
+            if (objectives is not [{ Length: > 0 } objective] || maxes is not [{ } maxBytes and > 0])
+            {
+                continue;
+            }
+
+            var data = rows.Where(f => !f.IsLog && !f.IsFilestream).ToList();
+            if (data.Count == 0)
+            {
+                continue;
+            }
+
+            handled.Add(db.Key);
+            var size = Settled(data.Sum(f => f.SizeMb));
+            var maxMb = maxBytes / 1048576d;
+            var objectiveRow = PlatformLimitReference.FindObjectiveRow(objective);
+            var objectiveBinds = objectiveRow?.MaxDatabaseSizeMb is { } objectiveMb && objectiveMb < maxMb;
+            var cap = objectiveBinds ? objectiveRow!.MaxDatabaseSizeMb!.Value : maxMb;
+            var (sizeShown, capShown) = MbShown(size, cap);
+            var basis = objectiveBinds
+                ? $"the largest database the service objective {objective} allows"
+                : $"the database's own MaxSizeInBytes of {capShown}";
+            findings.Add(new(
+                SqlLimitKind.DatabaseSize,
+                db.Key,
+                size,
+                new("database size", cap, "MB", basis),
+                size >= cap,
+                Untested: false,
+                objectiveBinds
+                    ? $"The data files of {db.Key} total {sizeShown} of the {capShown} the service objective {objective} allows, which is lower than its MaxSizeInBytes."
+                    : $"The data files of {db.Key} total {sizeShown} of its MaxSizeInBytes of {capShown}"
+                        + (objectiveRow?.MaxDatabaseSizeMb is not { } objectiveAllows
+                            ? "."
+                            : objectiveAllows == maxMb
+                                ? $", the same as the service objective {objective} allows."
+                                : $", which is lower than the service objective {objective} allows."),
+                objectiveBinds ? objectiveRow!.SourceUrl : null,
+                objectiveBinds ? objectiveRow!.CheckedOn : null,
+                null));
+        }
+
+        return handled;
+    }
+
+    private static void DatabaseSizes(
+        SqlLimitsRequest r, PlatformLimitRow? row, List<SqlLimitFinding> findings, List<SqlLimitAssumption> assumptions, HashSet<string> ownLimits)
+    {
+        if (r.Files.Count == 0)
         {
             return;
         }
 
-        // A database size cap counts data files only. FILESTREAM containers are left out: the edition pages state Express's cap without
-        // FILESTREAM data, and Azure SQL Database has no FILESTREAM.
-        var databases = r.Files.Where(f => !f.IsLog && !f.IsFilestream).GroupBy(f => f.DatabaseName, StringComparer.Ordinal).ToList();
-        if (row.Platform == PerfCastPlatform.AzureSqlDatabase)
+        // A DTU or elastic pool database has no tier row, and its siblings still go unchecked, so they are named before the row guard.
+        if (r.Edition.Platform == PerfCastPlatform.AzureSqlDatabase)
         {
-            // An Azure SQL Database files snapshot holds every database on the logical server (the files collector runs in each one),
-            // and each has its own service objective. The tier row describes only the database server_properties is read in, so only
-            // that database is checked against it.
             var own = r.Edition.DatabaseName;
-            var others = databases.Where(d => !string.Equals(d.Key, own, StringComparison.Ordinal)).Select(d => d.Key).ToList();
+            var others = r.Files.Where(f => !f.IsLog && !f.IsFilestream && !ownLimits.Contains(f.DatabaseName))
+                .Select(f => f.DatabaseName).Distinct(StringComparer.Ordinal)
+                .Where(d => !string.Equals(d, own, StringComparison.Ordinal)).ToList();
             if (others.Count > 0)
             {
                 assumptions.Add(new("database_size_other_databases", own is null
                     ? $"The store does not record which database the service objective {r.Edition.ServiceObjective?.Trim() ?? "unknown"} describes, so no database size is checked against the tier for {Names(others)}."
                     : $"The service objective {r.Edition.ServiceObjective?.Trim() ?? "unknown"} describes {own} only, so no database size is checked against the tier for {Names(others)}."));
             }
+        }
 
+        if (row is null || row.MaxDatabaseSizeMb is not { } cap)
+        {
+            return;
+        }
+
+        // A database size cap counts data files only. FILESTREAM containers are left out: the edition pages state Express's cap without
+        // FILESTREAM data, and Azure SQL Database has no FILESTREAM.
+        var databases = r.Files.Where(f => !f.IsLog && !f.IsFilestream && !ownLimits.Contains(f.DatabaseName)).GroupBy(f => f.DatabaseName, StringComparer.Ordinal).ToList();
+        if (row.Platform == PerfCastPlatform.AzureSqlDatabase)
+        {
+            // An Azure SQL Database files snapshot holds every database on the logical server (the files collector runs in each one),
+            // and each has its own service objective. The tier row describes only the database server_properties is read in, so only
+            // that database is checked against it. The others are named in database_size_other_databases above.
+            var own = r.Edition.DatabaseName;
             databases = databases.Where(d => string.Equals(d.Key, own, StringComparison.Ordinal)).ToList();
         }
 

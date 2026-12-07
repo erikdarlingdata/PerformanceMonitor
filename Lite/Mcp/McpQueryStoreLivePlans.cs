@@ -117,7 +117,8 @@ internal static class McpQueryStoreLivePlans
             ? budget.TotalSeconds.ToString("0.#", CultureInfo.InvariantCulture) + " s"
             : budget.TotalMilliseconds.ToString("0", CultureInfo.InvariantCulture) + " ms";
 
-    private static string Short(string message)
+    /// <summary>One line, cut at 160 characters: server error text can name a login, so it is never quoted whole.</summary>
+    internal static string Short(string message)
     {
         var line = message.ReplaceLineEndings(" ");
         return line.Length <= 160 ? line : line[..160] + "...";
