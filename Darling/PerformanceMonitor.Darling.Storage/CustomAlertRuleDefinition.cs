@@ -73,8 +73,13 @@ public sealed record CustomAlertRuleDefinition(
     CustomAlertScopeMode ScopeMode,
     IReadOnlyList<string> ScopeServers,
     int? ScopeTagId,
-    int? EvaluationIntervalSeconds)
+    int? EvaluationIntervalSeconds,
+    ComposeDimension? LabelBy = null)
 {
+    /// <summary>#10165: whether a fire names the <see cref="LabelBy"/> value of the row that produced the max or min. False for a rule
+    /// without <c>metric.labelBy</c>, which fires exactly as before. The validator allows the field only with the <c>max</c> or <c>min</c>
+    /// aggregate, so the extreme row is well defined.</summary>
+    public bool NamesExtremeLabel => LabelBy is not null;
     /// <summary>Whether this rule's operator tests the value against a two-sided band
     /// (<see cref="LowerBound"/>/<see cref="UpperBound"/>) rather than a single scalar threshold (#3351). A
     /// range op carries both bounds and neither <see cref="WarnThreshold"/> nor <see cref="CriticalThreshold"/>;
@@ -282,6 +287,19 @@ public sealed record CustomAlertRuleDefinition(
             panel.Remove("hours");
         }
 
+        /* #10165: 'labelBy' is an alert-level key, not a compose panel key (the compose validator refuses unknown keys), so it is
+           lifted out here like 'hours' and checked below once the plan says the source, the measure and the aggregate. */
+        string? labelByName = null;
+        if (panel["labelBy"] is JsonNode labelByNode)
+        {
+            if (labelByNode is not JsonValue labelByValue || !labelByValue.TryGetValue(out labelByName) || string.IsNullOrWhiteSpace(labelByName))
+            {
+                return (null, "'metric.labelBy' must be the name of one dimension of the metric's source.");
+            }
+
+            panel.Remove("labelBy");
+        }
+
         if (windowHours < MinWindowHours || windowHours > MaxWindowHours)
         {
             return (null, $"'metric.hours' must be between {MinWindowHours:0.###} and {MaxWindowHours:0} (an alert window is recent, not a 90-day chart span).");
@@ -303,6 +321,18 @@ public sealed record CustomAlertRuleDefinition(
         if (plan.Mode != PanelMode.Scalar)
         {
             return (null, "an alert metric must be a single value — remove 'timeBucket' and 'topN' from the metric.");
+        }
+
+        ComposeDimension? labelBy = null;
+        if (labelByName is not null)
+        {
+            var (labelDimension, labelError) = ResolveLabelBy(plan, labelByName);
+            if (labelError is not null)
+            {
+                return (null, labelError);
+            }
+
+            labelBy = labelDimension;
         }
 
         if (enforcePerfmonRate && PerfmonRate.Error(plan, Array.Empty<ComposeVariable>(), "metric", forAlert: true) is string rateError)
@@ -587,8 +617,29 @@ public sealed record CustomAlertRuleDefinition(
         var definition = new CustomAlertRuleDefinition(
             plan, plan.Measure.DisplayName, windowHours, op, warn, critical, lowerBound, upperBound,
             criticalLowerBound, criticalUpperBound,
-            breachSamples, clearSamples, scopeMode, scopeServers, scopeTagId, intervalSeconds);
+            breachSamples, clearSamples, scopeMode, scopeServers, scopeTagId, intervalSeconds, labelBy);
         return (definition, null);
+    }
+
+    /// <summary>#10165: checks 'metric.labelBy' against the parsed plan. It names the row behind an extreme, so only the <c>max</c> and
+    /// <c>min</c> aggregates take it (a ratio has no aggregate, and an avg, sum, count or percentile has no single row behind it). The
+    /// dimension is one of the measure's own allowed dimensions, the set a groupBy accepts, minus the per-server one (a rule reads one
+    /// server at a time, so its name says nothing).</summary>
+    private static (ComposeDimension? Dimension, string? Error) ResolveLabelBy(PanelPlan plan, string name)
+    {
+        if (plan.Measure.Kind == MeasureKind.Ratio || plan.Aggregate is not (ComposeAggregate.Max or ComposeAggregate.Min))
+        {
+            return (null, "'metric.labelBy' is accepted only with the 'max' or 'min' aggregate, because it names the value of the row behind the extreme.");
+        }
+
+        var dimension = plan.Measure.AllowedDimensions.Contains(name, StringComparer.Ordinal) ? MeasureCatalog.Dimension(plan.Measure.SourceTable, name) : null;
+        if (dimension is null)
+        {
+            var accepted = plan.Measure.AllowedDimensions.Count == 0 ? "none" : string.Join(", ", plan.Measure.AllowedDimensions);
+            return (null, $"'metric.labelBy' names '{name}', which is not a dimension of measure '{plan.Measure.Key}'. Accepted: {accepted}.");
+        }
+
+        return (dimension, null);
     }
 
     private static bool TryParseOp(string? raw, out CustomAlertOp op)

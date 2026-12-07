@@ -6182,7 +6182,7 @@ public sealed class DarlingSelfAlertTests
         public Task<WaitPileupWindow> GetWaitPileupWindowAsync(string serverKey, int lookbackMinutes, DateTime now, int windowMinutes, CancellationToken cancellationToken = default) =>
             Task.FromResult(WaitPileupWindow.Empty);
         public Task<IReadOnlyList<WaitPileupRequest>> GetWaitPileupRequestsAsync(
-            string serverKey, DateTime collectionTimeUtc, IReadOnlyList<string> waitTypes, int maxRows, CancellationToken cancellationToken = default) =>
+            string serverKey, DateTime collectionTimeUtc, IReadOnlyList<string> waitTypes, IReadOnlyList<string> excludedDatabases, int maxRows, CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<WaitPileupRequest>>(Array.Empty<WaitPileupRequest>());
         public Task<List<PvsPressureInfo>> GetPvsPressureAsync(string serverKey, CancellationToken cancellationToken = default) =>
             Task.FromResult(new List<PvsPressureInfo>());

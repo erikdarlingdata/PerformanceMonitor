@@ -273,11 +273,11 @@ public sealed class LiteAlertReadAdapter : IAlertReadAdapter
 
     /// <summary>#10153: the requests of one snapshot collection on the firing wait types, for the alert's card.</summary>
     public async Task<IReadOnlyList<WaitPileupRequest>> GetWaitPileupRequestsAsync(
-        string serverKey, DateTime collectionTimeUtc, IReadOnlyList<string> waitTypes, int maxRows,
+        string serverKey, DateTime collectionTimeUtc, IReadOnlyList<string> waitTypes, IReadOnlyList<string> excludedDatabases, int maxRows,
         CancellationToken cancellationToken = default)
     {
         var serverId = ParseServerKey(serverKey);
-        return await Task.Run(() => _dataService.GetWaitPileupRequestsAsync(serverId, collectionTimeUtc, waitTypes, maxRows), cancellationToken);
+        return await Task.Run(() => _dataService.GetWaitPileupRequestsAsync(serverId, collectionTimeUtc, waitTypes, excludedDatabases, maxRows), cancellationToken);
     }
 
     /// <summary>
