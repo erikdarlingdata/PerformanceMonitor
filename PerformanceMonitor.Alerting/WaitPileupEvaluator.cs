@@ -31,7 +31,8 @@ public sealed record WaitPileupCount(DateTime CollectionTime, string WaitType, s
 /// </summary>
 /// <param name="RunTimes">Every SUCCESSFUL <c>query_snapshots</c> collector run in the lookback, from the collection log. A run that found
 /// no active request writes no snapshot row, so the log is the only proof the collector ran and the server had nothing waiting.</param>
-/// <param name="Counts">The snapshot rows in the lookback that were waiting, grouped per (collection_time, wait_type, database_name).</param>
+/// <param name="Counts">The snapshot rows from <see cref="WaitPileupEvaluator.CountsFloor"/> on that were waiting, grouped per (collection_time, wait_type,
+/// database_name): the collections the judged runs can match, not the whole lookback.</param>
 public sealed record WaitPileupWindow(IReadOnlyList<DateTime> RunTimes, IReadOnlyList<WaitPileupCount> Counts)
 {
     /// <summary>A read that found no run and no row.</summary>
@@ -197,20 +198,10 @@ public static class WaitPileupEvaluator
         }
 
         var runs = window.RunTimes.Distinct().OrderByDescending(t => t).ToList();
-        if (runs.Count < MinimumRuns)
+        var used = JudgedRuns(runs, now, windowMinutes);
+        if (used is null)
         {
             return null;
-        }
-
-        var primaryFloor = now.AddMinutes(-ClampWindow(windowMinutes));
-        var used = runs.Where(r => r >= primaryFloor).ToList();
-        if (used.Count < MinimumRuns)
-        {
-            used = runs.Take(MinimumRuns).ToList();
-            if (used[^1] < now.AddMinutes(-RunnableQueueEvaluator.FallbackWindowOfTimes(runs)))
-            {
-                return null;
-            }
         }
 
         /* The counts of each snapshot collection, after the exclusions. A collection whose every row is excluded still exists: it was
@@ -267,6 +258,41 @@ public static class WaitPileupEvaluator
             matched[0],
             fewest,
             new Dictionary<string, int>(usedCounts[0], StringComparer.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// The oldest snapshot <c>collection_time</c> that <see cref="Read"/> can match at <paramref name="now"/>: the oldest run it judges (the window's,
+    /// or the fallback's newest 3) less <see cref="MatchTolerance"/>, so a judged run whose collection was stamped a moment before the run's start
+    /// still finds it. Null when <see cref="Read"/> makes no evaluation, and the counts need not be read at all. The adapters floor the counts read
+    /// here, so it takes only the collections the rule judges rather than the whole lookback (#10153).
+    /// </summary>
+    public static DateTime? CountsFloor(IReadOnlyList<DateTime> runTimes, DateTime now, int windowMinutes)
+    {
+        var runs = runTimes.Distinct().OrderByDescending(t => t).ToList();
+        var used = JudgedRuns(runs, now, windowMinutes);
+        return used is null ? null : used[^1] - MatchTolerance(runs);
+    }
+
+    /* The runs the window rule judges at now, newest first, or null when there is no evaluation. runs is distinct and newest first. */
+    private static List<DateTime>? JudgedRuns(List<DateTime> runs, DateTime now, int windowMinutes)
+    {
+        if (runs.Count < MinimumRuns)
+        {
+            return null;
+        }
+
+        var primaryFloor = now.AddMinutes(-ClampWindow(windowMinutes));
+        var used = runs.Where(r => r >= primaryFloor).ToList();
+        if (used.Count < MinimumRuns)
+        {
+            used = runs.Take(MinimumRuns).ToList();
+            if (used[^1] < now.AddMinutes(-RunnableQueueEvaluator.FallbackWindowOfTimes(runs)))
+            {
+                return null;
+            }
+        }
+
+        return used;
     }
 
     /// <summary>

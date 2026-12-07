@@ -3070,10 +3070,12 @@ public sealed class AlertEngine
         var readClock = Stopwatch.StartNew();
         try
         {
-            var window = await _readAdapter.GetWaitPileupWindowAsync(key, WaitPileupEvaluator.ReadLookbackMinutes, ct);
+            /* The read is handed this pass's time and window so its counts floor matches the runs Read judges (#10153). */
+            var windowMinutes = Threshold(AlertThresholdKey.WaitPileupWindowMinutes, key);
+            var window = await _readAdapter.GetWaitPileupWindowAsync(key, WaitPileupEvaluator.ReadLookbackMinutes, now, windowMinutes, ct);
             readClock.Restart();
 
-            var reading = WaitPileupEvaluator.Read(window, now, Threshold(AlertThresholdKey.WaitPileupWindowMinutes, key), _settings.ExcludedDatabases);
+            var reading = WaitPileupEvaluator.Read(window, now, windowMinutes, _settings.ExcludedDatabases);
             if (reading is null)
             {
                 /* Not an observation: no fire and no clear, except a standing alert that has gone unevaluated for the stale limit

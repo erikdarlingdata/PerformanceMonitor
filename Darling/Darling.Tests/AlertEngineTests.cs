@@ -361,15 +361,19 @@ public sealed class AlertEngineTests
         public List<WaitPileupRequest> WaitPileupRequests { get; set; } = new();
         public int WaitPileupReads { get; private set; }
         public int? LastWaitPileupLookbackMinutes { get; private set; }
+        public DateTime? LastWaitPileupNow { get; private set; }
+        public int? LastWaitPileupWindowMinutes { get; private set; }
         public DateTime? LastWaitPileupRequestsCollection { get; private set; }
         public IReadOnlyList<string>? LastWaitPileupRequestsWaitTypes { get; private set; }
         public bool ThrowOnWaitPileup { get; set; }
         public bool ThrowOnWaitPileupRequests { get; set; }
 
-        public Task<WaitPileupWindow> GetWaitPileupWindowAsync(string serverKey, int lookbackMinutes, CancellationToken cancellationToken = default)
+        public Task<WaitPileupWindow> GetWaitPileupWindowAsync(string serverKey, int lookbackMinutes, DateTime now, int windowMinutes, CancellationToken cancellationToken = default)
         {
             WaitPileupReads++;
             LastWaitPileupLookbackMinutes = lookbackMinutes;
+            LastWaitPileupNow = now;
+            LastWaitPileupWindowMinutes = windowMinutes;
             if (ThrowOnWaitPileup)
             {
                 throw new InvalidOperationException("store down");
@@ -5832,7 +5836,7 @@ public sealed class AlertEngineTests
             Task.FromResult(new InstanceEventInfo(null, null));
         public Task<List<SevereErrorEventInfo>> GetSevereErrorsAsync(string serverKey, DateTime collectedSinceUtc, CancellationToken cancellationToken = default) =>
             Task.FromResult(new List<SevereErrorEventInfo>());
-        public Task<WaitPileupWindow> GetWaitPileupWindowAsync(string serverKey, int lookbackMinutes, CancellationToken cancellationToken = default) =>
+        public Task<WaitPileupWindow> GetWaitPileupWindowAsync(string serverKey, int lookbackMinutes, DateTime now, int windowMinutes, CancellationToken cancellationToken = default) =>
             Task.FromResult(WaitPileupWindow.Empty);
         public Task<IReadOnlyList<WaitPileupRequest>> GetWaitPileupRequestsAsync(
             string serverKey, DateTime collectionTimeUtc, IReadOnlyList<string> waitTypes, int maxRows, CancellationToken cancellationToken = default) =>

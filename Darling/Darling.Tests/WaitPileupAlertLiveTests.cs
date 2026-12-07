@@ -223,7 +223,7 @@ public sealed class WaitPileupAlertLiveTests
             var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
 
             /* Nothing stored: nothing found. */
-            var empty = await adapter.GetWaitPileupWindowAsync(key, WaitPileupEvaluator.ReadLookbackMinutes, ct);
+            var empty = await adapter.GetWaitPileupWindowAsync(key, WaitPileupEvaluator.ReadLookbackMinutes, now, WaitPileupEvaluator.MaxWindowMinutes, ct);
             Assert.Empty(empty.RunTimes);
             Assert.Empty(empty.Counts);
 
@@ -255,7 +255,7 @@ public sealed class WaitPileupAlertLiveTests
             await LogAsync(connection, ct, OtherServerId, "query_snapshots", now.AddSeconds(-5), "SUCCESS");
             await SnapshotAsync(connection, ct, OtherServerId, runs[0], 100, Clr, "BillingService", 1_000);
 
-            var window = await adapter.GetWaitPileupWindowAsync(key, WaitPileupEvaluator.ReadLookbackMinutes, ct);
+            var window = await adapter.GetWaitPileupWindowAsync(key, WaitPileupEvaluator.ReadLookbackMinutes, now, WaitPileupEvaluator.MaxWindowMinutes, ct);
 
             Assert.Equal(runs, window.RunTimes.ToList());
             Assert.All(window.Counts, c => Assert.Contains(c.WaitType, new[] { Clr, "LCK_M_X" }));
@@ -279,6 +279,76 @@ public sealed class WaitPileupAlertLiveTests
             Assert.All(requests, r => Assert.Equal("EXEC dbo.usp_Calc", r.QueryText));
 
             Assert.Empty(await adapter.GetWaitPileupRequestsAsync(key, reading.NewestCollectionTime.Value, Array.Empty<string>(), 5, ct));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    [Fact]
+    public async Task TheCountsRead_TakesTheJudgedRunsRows_EvenStoredBeforeTheFloor_AndNoMore()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), Skip);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var adapter = new DarlingAlertReadAdapter(dataSource);
+        var key = ServerId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+        var bodySucceeded = false;
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            var floor = now.AddMinutes(-WaitPileupEvaluator.ReadLookbackMinutes);
+
+            /* 60 runs a minute apart, the oldest starting half a second after the 60-minute floor. Each is logged 40 seconds after its start with that
+               duration, and its rows carry a stamp 1 second before the start the log hands back (duration_ms leaves out the time before the fetch),
+               so the oldest run's rows sit half a second before the floor. Every run holds 12 requests on CLR_MANUAL_EVENT. */
+            var starts = Enumerable.Range(0, 60).Select(k => floor.AddSeconds(0.5).AddMinutes(k)).ToList();
+            foreach (var start in starts)
+            {
+                await LogAsync(connection, ct, ServerId, "query_snapshots", start.AddSeconds(40), "SUCCESS", durationMs: 40_000);
+                for (var s = 0; s < 12; s++)
+                {
+                    await SnapshotAsync(connection, ct, ServerId, start.AddSeconds(-1), 100 + s, Clr, "BillingService", 60_000);
+                }
+            }
+
+            /* A slow run that started before the floor and was logged after it: not a run of the lookback. */
+            var straddler = starts[0].AddMinutes(-1);
+            await LogAsync(connection, ct, ServerId, "query_snapshots", floor.AddSeconds(0.5), "SUCCESS", durationMs: 60_000);
+            for (var s = 0; s < 12; s++)
+            {
+                await SnapshotAsync(connection, ct, ServerId, straddler.AddSeconds(-1), 100 + s, Clr, "BillingService", 60_000);
+            }
+
+            /* The 60-minute window judges every run, the oldest included: its rows are read, so it holds the bar and nothing reads as cleared. */
+            var hour = await adapter.GetWaitPileupWindowAsync(key, WaitPileupEvaluator.ReadLookbackMinutes, now, 60, ct);
+            Assert.Equal(starts.OrderByDescending(t => t).ToList(), hour.RunTimes.ToList());
+            Assert.Equal(60, hour.Counts.Select(c => c.CollectionTime).Distinct().Count());
+            var hourReading = WaitPileupEvaluator.Read(hour, now, 60, null)!;
+            Assert.Equal(60, hourReading.RunCount);
+            var held = Assert.Single(WaitPileupEvaluator.Evaluate(hourReading, 10, 20));
+            Assert.Equal(12, held.FewestRequests);
+
+            /* The 5-minute window judges the newest 5 runs: only their collections are read, though the runs still cover the lookback. */
+            var five = await adapter.GetWaitPileupWindowAsync(key, WaitPileupEvaluator.ReadLookbackMinutes, now, 5, ct);
+            Assert.Equal(60, five.RunTimes.Count);
+            Assert.Equal(
+                starts.Skip(55).Select(t => t.AddSeconds(-1)).OrderBy(t => t).ToList(),
+                five.Counts.Select(c => c.CollectionTime).Distinct().OrderBy(t => t).ToList());
+            var fiveReading = WaitPileupEvaluator.Read(five, now, 5, null)!;
+            Assert.Equal(5, fiveReading.RunCount);
+            Assert.Equal(12, Assert.Single(WaitPileupEvaluator.Evaluate(fiveReading, 10, 20)).FewestRequests);
 
             bodySucceeded = true;
         }

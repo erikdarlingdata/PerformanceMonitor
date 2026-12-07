@@ -111,6 +111,63 @@ public sealed class WaitPileupAlertTests
         Assert.Contains("wait_pileup_enabled boolean NOT NULL DEFAULT FALSE", PerformanceMonitor.Darling.Storage.WaitPileupAlertSettings.MigrationSql, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(5, 5)]
+    [InlineData(60, 60)]
+    public void CountsFloor_IsTheOldestJudgedRunLessTheTolerance_AndTheCollectionsFromItGradeAsTheWholeLookback(int windowMinutes, int judgedRuns)
+    {
+        /* 60 runs a minute apart over the lookback, each with its rows stored 2 seconds before the run time the adapter hands back (Darling's
+           log-at-the-end case). The oldest run sits half a second inside the window, so its rows sit 1.5 seconds outside it. */
+        var newest = T0.AddSeconds(-59.5);
+        var full = Steady(newest, 12, runs: 60);
+        var oldestJudged = newest.AddMinutes(-(judgedRuns - 1));
+
+        var floor = WaitPileupEvaluator.CountsFloor(full.RunTimes, T0, windowMinutes);
+
+        Assert.NotNull(floor);
+        Assert.Equal(oldestJudged - WaitPileupEvaluator.MatchTolerance(full.RunTimes), floor.Value);
+
+        /* The counts from the floor on grade exactly as the whole lookback's: the oldest judged run still finds its rows, so it does not count 0. */
+        var trimmed = new WaitPileupWindow(full.RunTimes, full.Counts.Where(c => c.CollectionTime >= floor.Value).ToList());
+        Assert.Equal(judgedRuns, trimmed.Counts.Select(c => c.CollectionTime).Distinct().Count());
+        var whole = ReadAt(full, windowMinutes)!;
+        var part = ReadAt(trimmed, windowMinutes)!;
+        Assert.Equal(judgedRuns, part.RunCount);
+        Assert.Equal(12, part.FewestRequests[Clr]);
+        Assert.Equal(whole.FewestRequests, part.FewestRequests);
+    }
+
+    [Fact]
+    public void CountsFloor_ReachesTheFallbacksOldestRun_AndIsNullWithoutAnEvaluation()
+    {
+        /* Runs 3 minutes apart: 2 inside the 5-minute window, so the newest 3 are judged, the oldest 6m10s back, less half the cadence. */
+        var slow = Steady(T0.AddSeconds(-10), 12, runs: 4, cadenceMinutes: 3);
+        Assert.Equal<DateTime?>(T0.AddSeconds(-10).AddMinutes(-6).AddSeconds(-90), WaitPileupEvaluator.CountsFloor(slow.RunTimes, T0, 5));
+
+        /* Two runs make no evaluation, so the counts need not be read. */
+        Assert.Null(WaitPileupEvaluator.CountsFloor(Steady(T0.AddSeconds(-10), 12, runs: 2).RunTimes, T0, 5));
+        Assert.Null(WaitPileupEvaluator.CountsFloor(Array.Empty<DateTime>(), T0, 5));
+    }
+
+    [Fact]
+    public async Task TheWindowRead_IsHandedThePassTime_AndTheServersWindow()
+    {
+        var overrides = new AlertThresholdOverrideTests.MapOverrides();
+        var server = AlertEngineTests.Harness.Snapshot().ServerKey;
+        overrides.Values[(AlertThresholdKey.WaitPileupWindowMinutes, server, null)] = 10;
+        var h = new AlertEngineTests.Harness { Overrides = overrides };
+        h.Settings.WaitPileupEnabled = true;
+        h.Adapter.WaitPileup = Steady(h.Now.AddSeconds(-10), 12, runs: 12);
+
+        await h.Build().EvaluateServerAsync(AlertEngineTests.Harness.Snapshot());
+
+        /* The read floors its counts on the runs the evaluator judges at this time and window, so it is handed the same two. */
+        Assert.Equal<DateTime?>(h.Now, h.Adapter.LastWaitPileupNow);
+        Assert.Equal<int?>(10, h.Adapter.LastWaitPileupWindowMinutes);
+        Assert.Equal<int?>(WaitPileupEvaluator.ReadLookbackMinutes, h.Adapter.LastWaitPileupLookbackMinutes);
+        Assert.Single(h.Deliverer.Outcomes);
+    }
+
     [Fact]
     public void Read_TheFewestRunIsGraded_NotTheNewestOrTheAverage()
     {

@@ -47,7 +47,7 @@ public sealed class WaitPileupAlertReadTests : IClassFixture<SharedDuckDbFixture
         var now = DateTime.UtcNow;
         now = new DateTime(now.Ticks - now.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc);
 
-        Assert.Same(WaitPileupWindow.Empty, await service.GetWaitPileupWindowAsync(ServerId, WaitPileupEvaluator.ReadLookbackMinutes));
+        Assert.Same(WaitPileupWindow.Empty, await service.GetWaitPileupWindowAsync(ServerId, WaitPileupEvaluator.ReadLookbackMinutes, now, 5));
 
         var runs = Enumerable.Range(0, 5).Select(i => now.AddSeconds(-40).AddMinutes(-i)).ToList();
         foreach (var run in runs)
@@ -76,7 +76,7 @@ public sealed class WaitPileupAlertReadTests : IClassFixture<SharedDuckDbFixture
         await LogAsync(ServerId + 1, "query_snapshots", now.AddSeconds(-10), "SUCCESS");
         await SnapshotAsync(ServerId + 1, runs[0].AddSeconds(1), 100, Clr, "Billing", "BillingService", 1_000);
 
-        var window = await service.GetWaitPileupWindowAsync(ServerId, WaitPileupEvaluator.ReadLookbackMinutes);
+        var window = await service.GetWaitPileupWindowAsync(ServerId, WaitPileupEvaluator.ReadLookbackMinutes, now, 5);
 
         Assert.Equal(runs, window.RunTimes.Select(t => DateTime.SpecifyKind(t, DateTimeKind.Utc)).ToList());
         Assert.All(window.Counts, c => Assert.Contains(c.WaitType, new[] { Clr, "LCK_M_X" }));
@@ -100,6 +100,41 @@ public sealed class WaitPileupAlertReadTests : IClassFixture<SharedDuckDbFixture
         Assert.All(requests, r => Assert.Equal("EXEC dbo.usp_Calc", r.QueryText));
 
         Assert.Empty(await service.GetWaitPileupRequestsAsync(ServerId, reading.NewestCollectionTime.Value, Array.Empty<string>(), maxRows: 5));
+    }
+
+    [Fact]
+    public async Task TheCountsRead_TakesOnlyTheCollectionsTheWindowJudges()
+    {
+        var service = new LocalDataService(_duckDb);
+        var now = DateTime.UtcNow;
+        now = new DateTime(now.Ticks - now.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc);
+
+        /* 60 runs a minute apart over the lookback, the oldest half a second inside it, each with 12 requests on CLR_MANUAL_EVENT stamped a second
+           after the run. */
+        var runs = Enumerable.Range(0, 60).Select(k => now.AddMinutes(-WaitPileupEvaluator.ReadLookbackMinutes).AddSeconds(0.5).AddMinutes(k)).ToList();
+        foreach (var run in runs)
+        {
+            await LogAsync(ServerId, "query_snapshots", run, "SUCCESS");
+            for (var s = 0; s < 12; s++)
+            {
+                await SnapshotAsync(ServerId, run.AddSeconds(1), 100 + s, Clr, "Billing", "BillingService", 60_000);
+            }
+        }
+
+        /* The 5-minute window judges the newest 5 runs, so only their collections are read, while the runs still cover the lookback. */
+        var five = await service.GetWaitPileupWindowAsync(ServerId, WaitPileupEvaluator.ReadLookbackMinutes, now, 5);
+        Assert.Equal(60, five.RunTimes.Count);
+        Assert.Equal(
+            runs.Skip(55).Select(t => t.AddSeconds(1)).ToList(),
+            five.Counts.Select(c => DateTime.SpecifyKind(c.CollectionTime, DateTimeKind.Utc)).Distinct().OrderBy(t => t).ToList());
+        var fiveReading = WaitPileupEvaluator.Read(five, Naive(now), 5, null)!;
+        Assert.Equal(5, fiveReading.RunCount);
+        Assert.Equal(12, Assert.Single(WaitPileupEvaluator.Evaluate(fiveReading, 10, 20)).FewestRequests);
+
+        /* The 60-minute window judges all 60, and reads all 60 collections. */
+        var hour = await service.GetWaitPileupWindowAsync(ServerId, WaitPileupEvaluator.ReadLookbackMinutes, now, 60);
+        Assert.Equal(60, hour.Counts.Select(c => c.CollectionTime).Distinct().Count());
+        Assert.Equal(12, Assert.Single(WaitPileupEvaluator.Evaluate(WaitPileupEvaluator.Read(hour, Naive(now), 60, null), 10, 20)).FewestRequests);
     }
 
     private static DateTime Naive(DateTime utc) => DateTime.SpecifyKind(utc, DateTimeKind.Unspecified);

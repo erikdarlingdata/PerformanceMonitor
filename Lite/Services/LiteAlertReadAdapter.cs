@@ -265,10 +265,10 @@ public sealed class LiteAlertReadAdapter : IAlertReadAdapter
 
     /// <summary>#10153: the Wait Pile-up window (successful snapshot runs and per-collection wait counts). Off the WPF dispatcher like its siblings (#1202).</summary>
     public async Task<WaitPileupWindow> GetWaitPileupWindowAsync(
-        string serverKey, int lookbackMinutes, CancellationToken cancellationToken = default)
+        string serverKey, int lookbackMinutes, DateTime now, int windowMinutes, CancellationToken cancellationToken = default)
     {
         var serverId = ParseServerKey(serverKey);
-        return await Task.Run(() => _dataService.GetWaitPileupWindowAsync(serverId, lookbackMinutes), cancellationToken);
+        return await Task.Run(() => _dataService.GetWaitPileupWindowAsync(serverId, lookbackMinutes, now, windowMinutes), cancellationToken);
     }
 
     /// <summary>#10153: the requests of one snapshot collection on the firing wait types, for the alert's card.</summary>

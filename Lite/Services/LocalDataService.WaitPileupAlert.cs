@@ -24,7 +24,8 @@ namespace PerformanceMonitorLite.Services;
 /// </summary>
 public sealed partial class LocalDataService
 {
-    /// <summary>The successful <c>query_snapshots</c> runs since $2, newest first. $1 server_id, $2 the naive-UTC floor.</summary>
+    /// <summary>The successful <c>query_snapshots</c> runs since $2, newest first. $1 server_id, $2 the naive-UTC floor. Lite logs a run when it
+    /// starts, so the log time is the run's start and one floor serves.</summary>
     public static readonly string WaitPileupRunsSql = $"""
 SELECT DISTINCT collection_time
 FROM v_collection_log
@@ -54,9 +55,14 @@ AND   trim(wait_type) <> ''{MonitorSnapshotClause("program_name", includeMonitor
 GROUP BY collection_time, trim(wait_type), database_name
 """;
 
-    public async Task<WaitPileupWindow> GetWaitPileupWindowAsync(int serverId, int lookbackMinutes)
+    /// <summary>
+    /// The runs since <paramref name="now"/> less <paramref name="lookbackMinutes"/>, and the counts from <see cref="WaitPileupEvaluator.CountsFloor"/>
+    /// on (none when it is null), so the counts read takes only the collections the rule at <paramref name="windowMinutes"/> judges (#10153).
+    /// <paramref name="now"/> is the engine's evaluation time.
+    /// </summary>
+    public async Task<WaitPileupWindow> GetWaitPileupWindowAsync(int serverId, int lookbackMinutes, DateTime now, int windowMinutes)
     {
-        var floor = DateTime.UtcNow.AddMinutes(-lookbackMinutes);
+        var floor = now.AddMinutes(-lookbackMinutes);
 
         var runs = new List<DateTime>();
         using (var connection = await OpenConnectionAsync())
@@ -73,8 +79,17 @@ GROUP BY collection_time, trim(wait_type), database_name
             }
         }
 
+        /* Only the collections the rule can match: from the oldest judged run less the match tolerance. No evaluation, no counts read. */
+        var countsFloor = WaitPileupEvaluator.CountsFloor(runs, now, windowMinutes);
+        if (countsFloor is null)
+        {
+            return runs.Count == 0 ? WaitPileupWindow.Empty : new WaitPileupWindow(runs, Array.Empty<WaitPileupCount>());
+        }
+
+        var countsFrom = countsFloor.Value;
+
         /* #7256: a floor newer than the newest archived snapshot reads the hot table alone. The read can run twice, so it keeps no state outside its return value. */
-        var counts = await ReadWindowSkippingEmptyArchiveAsync("query_snapshots", "collection_time", floor, ReadCountsAsync, CancellationToken.None);
+        var counts = await ReadWindowSkippingEmptyArchiveAsync("query_snapshots", "collection_time", countsFrom, ReadCountsAsync, CancellationToken.None);
 
         return runs.Count == 0 && counts.Count == 0 ? WaitPileupWindow.Empty : new WaitPileupWindow(runs, counts);
 
@@ -84,7 +99,7 @@ GROUP BY collection_time, trim(wait_type), database_name
             using var command = connection.CreateCommand();
             command.CommandText = WaitPileupCountsSql.Replace("v_query_snapshots", relation, StringComparison.Ordinal);
             command.Parameters.Add(new DuckDBParameter { Value = serverId });
-            command.Parameters.Add(new DuckDBParameter { Value = floor });
+            command.Parameters.Add(new DuckDBParameter { Value = countsFrom });
 
             var rows = new List<WaitPileupCount>();
             using var reader = await command.ExecuteReaderAsync();

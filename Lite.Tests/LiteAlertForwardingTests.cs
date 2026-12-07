@@ -162,7 +162,7 @@ public partial class LiteAlertForwardingTests : IDisposable
         public Task<List<SevereErrorEventInfo>> GetSevereErrorsAsync(string serverKey, DateTime collectedSinceUtc, CancellationToken cancellationToken = default) =>
             Task.FromResult(new List<SevereErrorEventInfo>());
 
-        public Task<WaitPileupWindow> GetWaitPileupWindowAsync(string serverKey, int lookbackMinutes, CancellationToken cancellationToken = default) =>
+        public Task<WaitPileupWindow> GetWaitPileupWindowAsync(string serverKey, int lookbackMinutes, DateTime now, int windowMinutes, CancellationToken cancellationToken = default) =>
             Task.FromResult(WaitPileupWindow.Empty);
 
         public Task<IReadOnlyList<WaitPileupRequest>> GetWaitPileupRequestsAsync(
