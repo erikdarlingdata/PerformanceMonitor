@@ -19,18 +19,23 @@ namespace PerformanceMonitor.Analysis.PerfCast;
 public sealed record CeilingHour(DateTime HourUtc, double CpuPercent);
 
 /// <summary>One lookback hour's CPU (#10533): SQL Server's and the other processes' mean CPU percent of the box in that UTC hour. An
-/// hour with both finite is a SQL Server CPU sample. It never changes a ceiling: it decides which consumer hours are matched and gives
-/// the split shown as context.</summary>
+/// hour with a finite SQL Server percent is a SQL Server CPU sample, and a non-finite other-process percent (NULL on SQL Server on Linux
+/// when SystemIdle is 0, #1048) only leaves it out of the other-process share. It never changes a ceiling: it decides which consumer
+/// hours are matched and gives the split shown as context.</summary>
 public sealed record CeilingSplitHour(DateTime HourUtc, double SqlServerPercent, double OtherProcessPercent);
 
 /// <summary>One consumer's CPU time in milliseconds in one lookback UTC hour (#10533). <paramref name="Kind"/> is "query" or
 /// "procedure", <paramref name="Key"/> identifies it (a query hash or an object), <paramref name="Label"/> is what a reader is shown.
-/// A sample of 0 is a measured zero, not a missing sample.</summary>
-public sealed record ConsumerHourSample(DateTime HourUtc, string Kind, string Key, string Label, double CpuMs);
+/// A sample of 0 is a measured zero, not a missing sample. <paramref name="Rest"/> marks the CPU of every consumer of that kind a
+/// bounded read did not list in that hour: it counts in its kind's total and is never ranked or listed.</summary>
+public sealed record ConsumerHourSample(DateTime HourUtc, string Kind, string Key, string Label, double CpuMs, bool Rest = false);
 
 /// <summary>What the ceilings are asked for (#10533). <paramref name="Hours"/> are the projected SQL Server CPU hours over the lookahead
 /// at the queries multiplier applied. <paramref name="Split"/> and <paramref name="Consumers"/> are the lookback's UTC hours.
-/// <paramref name="HourOfWeek"/> keys an hour on the clock the projection keyed its hours on, UTC when null.</summary>
+/// <paramref name="HourOfWeek"/> keys an hour on the clock the projection keyed its hours on, UTC when null. <paramref name="CpuCount"/> is
+/// the server's CPU count, which turns the split's SQL Server percent into CPU time, so a removal never takes more of SQL Server's CPU
+/// than the captured consumers explain (#10686), null when unknown. <paramref name="DatabaseQuota"/> marks an Azure SQL Database, whose
+/// SQL Server percent is of the database's CPU quota and whose other-process CPU is not collected.</summary>
 public sealed record CeilingsRequest(
     IReadOnlyList<CeilingHour> Hours,
     double LimitPercent,
@@ -39,20 +44,26 @@ public sealed record CeilingsRequest(
     double QueriesMultiplier,
     int LookaheadDays,
     Func<DateTime, int>? HourOfWeek = null,
-    int ConsumersShown = CeilingsEngine.DefaultConsumersShown);
+    int ConsumersShown = CeilingsEngine.DefaultConsumersShown,
+    int? CpuCount = null,
+    bool DatabaseQuota = false);
 
 /// <summary>
-/// SQL Server's and the other processes' mean CPU percent of the box over the matched crossing hours (#10533), as context. They are
-/// shares of the box, so they need not add to 100. <paramref name="MatchedHours"/> counts the matched UTC hours they average.
+/// SQL Server's and the other processes' mean CPU percent of the box over the matched crossing hours (#10533), as context, or over the
+/// crossing hours' SQL Server CPU samples when no hour is matched (<see cref="CeilingsEngine.StateConsumersNotCollected"/>). They are
+/// shares of the box, so they need not add to 100. <paramref name="MatchedHours"/> counts the UTC hours they average.
+/// <paramref name="OtherProcessSharePercent"/> averages the hours with a finite other-process percent, null with none.
 /// <paramref name="BoxBusier"/> is true when the other processes hold <see cref="CeilingsEngine.OtherProcessContextPercent"/> of the
 /// box or more, and the sentence then says the box is busier than the SQL Server projection shows. It never changes a ceiling.
+/// <paramref name="DatabaseQuota"/> is true on an Azure SQL Database, where the SQL Server share is of the database's CPU quota.
 /// </summary>
 public sealed record CeilingSplit(
     double SqlServerSharePercent,
-    double OtherProcessSharePercent,
+    double? OtherProcessSharePercent,
     int MatchedHours,
     bool BoxBusier,
-    string Sentence);
+    string Sentence,
+    bool DatabaseQuota = false);
 
 /// <summary>
 /// One consumer's ceiling (#10533), a proportional scenario, not a bound: if this consumer cost nothing and the rest of the hour kept its
@@ -60,8 +71,8 @@ public sealed record CeilingSplit(
 /// is not reached in the lookahead (<paramref name="Clears"/>). Each projected hour is a p95 and the shares are of CPU time, so the p95 the
 /// hour would have without the consumer can sit above or below this scenario's value. It is never earlier than the crossing, because
 /// removing work only lowers each hour.
-/// <paramref name="CpuMs"/> and <paramref name="ShareOfConsumerCpuPercent"/> count the matched crossing hours only, the share of every
-/// consumer's CPU there.
+/// <paramref name="CpuMs"/> and <paramref name="ShareOfConsumerCpuPercent"/> count the matched crossing hours only, the share of its own
+/// kind's CPU there: query CPU already holds the statements inside procedures, so queries and procedures are never summed.
 /// </summary>
 public sealed record ConsumerCeiling(
     string Kind,
@@ -125,19 +136,26 @@ public static class CeilingsEngine
     /// <summary>A crossing with consumer CPU to rank.</summary>
     public const string StateCeilings = "ceilings";
 
+    private const string MatchedPhrase = "the matched crossing hours";
+
+    private const string UnmatchedPhrase = "the crossing hours of the week";
+
     /// <summary>The ceilings for one projection.</summary>
     public static CeilingsResult Compute(CeilingsRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
         var hourOfWeek = request.HourOfWeek ?? (Func<DateTime, int>)CpuHeadroomEngine.HourOfWeek;
         double limit = request.LimitPercent;
-        if (request.Hours.Count == 0 || !double.IsFinite(limit) || request.Hours.Any(h => !double.IsFinite(h.CpuPercent)))
+        // A limit at or under 0 is never cleared and a lookahead of no day has no sentence, so neither is judged.
+        if (request.Hours.Count == 0 || !double.IsFinite(limit) || limit <= 0 || request.LookaheadDays <= 0
+            || !double.IsFinite(request.QueriesMultiplier) || request.QueriesMultiplier <= 0
+            || request.Hours.Any(h => !double.IsFinite(h.CpuPercent)))
         {
             return new CeilingsResult(StateProjectionUnavailable, false, null, 0, 0,
                 "The CPU projection is unavailable, so no ceilings are given.", null, [], 0);
         }
 
-        var hours = request.Hours.OrderBy(h => h.HourUtc).ToList();
+        var hours = request.Hours.Select(h => h with { HourUtc = CpuHeadroomEngine.HourOf(h.HourUtc) }).OrderBy(h => h.HourUtc).ToList();
         var crossingHours = hours.Where(h => h.CpuPercent >= limit).ToList();
         if (crossingHours.Count == 0)
         {
@@ -149,71 +167,99 @@ public static class CeilingsEngine
         var weekHours = crossingHours.Select(h => hourOfWeek(h.HourUtc)).ToHashSet();
         string lead = string.Create(CultureInfo.InvariantCulture, $"The limit is first reached at {crossing:MM-dd HH:mm} UTC.");
 
-        // SQL Server CPU samples at the crossing hours of the week, one per UTC hour.
+        // SQL Server CPU samples at the crossing hours of the week, one per UTC hour. A finite SQL Server percent alone makes a sample:
+        // other-process CPU is context, NULL on SQL Server on Linux when SystemIdle is 0 (#1048), and averaged only where finite.
         var cpuByHour = request.Split
-            .Where(s => weekHours.Contains(hourOfWeek(s.HourUtc)) && double.IsFinite(s.SqlServerPercent) && double.IsFinite(s.OtherProcessPercent))
+            .Where(s => double.IsFinite(s.SqlServerPercent))
+            .Select(s => s with { HourUtc = CpuHeadroomEngine.HourOf(s.HourUtc) })
+            .Where(s => weekHours.Contains(hourOfWeek(s.HourUtc)))
             .GroupBy(s => s.HourUtc)
-            .ToDictionary(g => g.Key, g => (Sql: g.Average(s => Math.Max(s.SqlServerPercent, 0)), Other: g.Average(s => Math.Max(s.OtherProcessPercent, 0))));
-        var samples = request.Consumers.Where(c => double.IsFinite(c.CpuMs) && c.CpuMs >= 0).ToList();
+            .ToDictionary(g => g.Key, g =>
+            {
+                // An Azure SQL Database's collector writes a placeholder 0 for other-process CPU, which is not a measurement.
+                var others = request.DatabaseQuota ? new List<double>()
+                    : g.Where(s => double.IsFinite(s.OtherProcessPercent)).Select(s => Math.Max(s.OtherProcessPercent, 0)).ToList();
+                return (Sql: g.Average(s => Math.Max(s.SqlServerPercent, 0)), Other: others.Count == 0 ? (double?)null : others.Average());
+            });
+        var samples = request.Consumers
+            .Where(c => double.IsFinite(c.CpuMs) && c.CpuMs >= 0)
+            .Select(c => c with { HourUtc = CpuHeadroomEngine.HourOf(c.HourUtc) })
+            .ToList();
         // Matched UTC hours: a consumer sample and a SQL Server CPU sample in the same hour, matched before folding by hour of the week.
         var matchedHours = samples.Select(c => c.HourUtc).Where(cpuByHour.ContainsKey).ToHashSet();
         var matched = samples.Where(c => matchedHours.Contains(c.HourUtc)).ToList();
 
-        // Every consumer's CPU time by hour of the week in the matched hours: the total each consumer's share is of.
-        var totalByWeek = matched
-            .GroupBy(c => hourOfWeek(c.HourUtc))
-            .Select(g => (Week: g.Key, Ms: g.Sum(c => c.CpuMs)))
+        // SQL Server's CPU time in ms at each hour of the week over the matched hours, where the CPU count is known (#10686). A kind's
+        // captured CPU can be a small part of it on sparse collection, so a removal is of the larger of the two and never takes more of
+        // the projected SQL Server CPU than the captured consumers explain.
+        var sqlMsByWeek = request.CpuCount is int cpus && cpus > 0 && !request.DatabaseQuota
+            ? matchedHours.GroupBy(h => hourOfWeek(h)).ToDictionary(g => g.Key, g => g.Sum(h => cpuByHour[h].Sql / 100.0 * cpus * 3_600_000.0))
+            : new Dictionary<int, double>();
+
+        // Each kind's CPU time by hour of the week in the matched hours: the total each consumer's share is of. Query CPU already holds
+        // the statements inside procedures, so a procedure's share is of procedure CPU and a query's of query CPU, never of their sum.
+        var totalByKindWeek = matched
+            .GroupBy(c => (c.Kind, Week: hourOfWeek(c.HourUtc)))
+            .Select(g => (g.Key, Ms: g.Sum(c => c.CpuMs)))
             .Where(w => double.IsFinite(w.Ms))
-            .ToDictionary(w => w.Week, w => w.Ms);
-        double totalMs = totalByWeek.Values.Sum();
-        int unknown = weekHours.Count(w => !totalByWeek.ContainsKey(w));
+            .ToDictionary(w => w.Key, w => w.Ms);
+        var totalByKind = totalByKindWeek.GroupBy(kv => kv.Key.Kind, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.Sum(kv => kv.Value), StringComparer.Ordinal);
+        // An hour of the week is attributed when some kind measured CPU above zero there: a measured zero explains none of the hour's CPU,
+        // and nothing lowers it, so it is counted with the hours that have no matched hour.
+        var attributedWeeks = totalByKindWeek.Where(kv => kv.Value > 0).Select(kv => kv.Key.Week).ToHashSet();
+        int unknown = weekHours.Count(w => !attributedWeeks.Contains(w));
         string unknownSentence = unknown == 0
             ? ""
-            : string.Create(CultureInfo.InvariantCulture, $" {unknown} of the {weekHours.Count} crossing hours of the week have no hour with both consumer CPU and a SQL Server CPU sample, so their attribution is unknown and no ceiling lowers them.");
-
-        var splitNode = SplitOf(cpuByHour.Where(kv => matchedHours.Contains(kv.Key)).Select(kv => kv.Value).ToList());
-        string busier = splitNode is { BoxBusier: true }
-            ? string.Create(CultureInfo.InvariantCulture, $" {BusierSentence(splitNode.OtherProcessSharePercent)}")
-            : "";
+            : string.Create(CultureInfo.InvariantCulture, $" {unknown} of the {weekHours.Count} crossing hours of the week {(unknown == 1 ? "has" : "have")} no hour with both a SQL Server CPU sample and consumer CPU above zero, so attribution there is unknown and no ceiling lowers {(unknown == 1 ? "it" : "them")}.");
 
         if (matched.Count == 0)
         {
+            // No hour is matched, so the split is the crossing hours' own SQL Server CPU samples, and the lead already says no hour is
+            // attributed.
+            var unmatchedSplit = SplitOf(cpuByHour.Values.ToList(), "In the crossing hours of the week", UnmatchedPhrase, request.DatabaseQuota);
             return new CeilingsResult(StateConsumersNotCollected, false, crossing, crossingHours.Count, unknown,
-                lead + " No query or procedure CPU was collected in an hour with a SQL Server CPU sample at the crossing hours of the week, so no ceiling is given." + unknownSentence + busier,
-                splitNode, [], 0);
+                lead + " No query or procedure CPU was collected in an hour with a SQL Server CPU sample at the crossing hours of the week, so no ceiling is given." + Busier(unmatchedSplit, UnmatchedPhrase),
+                unmatchedSplit, [], 0);
         }
 
+        var splitNode = SplitOf(cpuByHour.Where(kv => matchedHours.Contains(kv.Key)).Select(kv => kv.Value).ToList(), "In the matched crossing hours", MatchedPhrase, request.DatabaseQuota);
+        string busier = Busier(splitNode, MatchedPhrase);
         if (!matched.Any(c => c.CpuMs > 0))
         {
             return new CeilingsResult(StateConsumersMeasuredZero, false, crossing, crossingHours.Count, unknown,
-                lead + " Query and procedure CPU was collected in the matched crossing hours and measured zero, so no ceiling is given." + unknownSentence + busier,
+                lead + " Query and procedure CPU was collected in the matched crossing hours and measured zero, so no ceiling is given." + busier,
                 splitNode, [], 0);
         }
 
-        // The projected hour without a consumer: its CPU times the rest of the consumers' time over all of it at that hour of the week,
-        // multiplied before dividing so a whole residual stays exact. An hour of the week with no matched hour is not lowered.
-        double Residual(CeilingHour h, Dictionary<int, double> consumerByWeek)
+        // The projected hour without a consumer: its CPU times the rest of its kind's time over all of that kind's time at that hour of
+        // the week, or over SQL Server's CPU time there when that is larger, multiplied before dividing so a whole residual stays exact.
+        // An hour of the week with no CPU of the kind is not lowered.
+        double Residual(CeilingHour h, string kind, Dictionary<int, double> consumerByWeek)
         {
             int week = hourOfWeek(h.HourUtc);
-            if (!totalByWeek.TryGetValue(week, out double t) || !(t > 0))
+            if (!totalByKindWeek.TryGetValue((kind, week), out double t) || !(t > 0))
             {
                 return h.CpuPercent;
             }
 
+            double d = sqlMsByWeek.TryGetValue(week, out double sqlMs) && sqlMs > t ? sqlMs : t;
             double c = consumerByWeek.TryGetValue(week, out double ms) ? ms : 0.0;
-            return h.CpuPercent * Math.Clamp(t - c, 0.0, t) / t;
+            return h.CpuPercent * Math.Clamp(d - c, 0.0, d) / d;
         }
 
         var ranked = matched
-            .Where(c => c.CpuMs > 0 && totalByWeek.ContainsKey(hourOfWeek(c.HourUtc)))
+            .Where(c => !c.Rest && c.CpuMs > 0 && totalByKindWeek.ContainsKey((c.Kind, hourOfWeek(c.HourUtc))))
             .GroupBy(c => (c.Kind, c.Key))
             .Select(g =>
             {
                 var byWeek = g.GroupBy(c => hourOfWeek(c.HourUtc)).ToDictionary(w => w.Key, w => w.Sum(c => c.CpuMs));
-                var moved = hours.FirstOrDefault(h => Residual(h, byWeek) >= limit)?.HourUtc;
+                var moved = hours.FirstOrDefault(h => Residual(h, g.Key.Kind, byWeek) >= limit)?.HourUtc;
                 double cpuMs = g.Sum(c => c.CpuMs);
-                double sharePercent = Math.Round(100.0 * Math.Min(cpuMs / totalMs, 1.0), 1, MidpointRounding.AwayFromZero);
-                var label = g.OrderByDescending(c => c.HourUtc).First().Label;
+                double kindMs = totalByKind.TryGetValue(g.Key.Kind, out double k) ? k : cpuMs;
+                double sharePercent = Math.Round(100.0 * Math.Min(cpuMs / kindMs, 1.0), 1, MidpointRounding.AwayFromZero);
+                // The newest sample's label, ties broken by the label itself so the answer does not depend on input order.
+                var label = g.OrderByDescending(c => c.HourUtc).ThenBy(c => c.Label, StringComparer.Ordinal).First().Label;
                 return new ConsumerCeiling(g.Key.Kind, g.Key.Key, label, Math.Round(cpuMs, 1, MidpointRounding.AwayFromZero), sharePercent, moved,
                     moved is null, CeilingSentence(g.Key.Kind, crossing, moved, request.LookaheadDays));
             })
@@ -229,7 +275,7 @@ public static class CeilingsEngine
 
         // A week whose total is not finite is attribution unknown, so ranked can be empty with consumer CPU collected.
         string body = shown.Count > 0
-            ? " " + shown[0].Sentence + (leftOff > 0 ? string.Create(CultureInfo.InvariantCulture, $" {leftOff} more were left off the list.") : "")
+            ? " " + LeadConsumerSentence(shown[0], crossing, request.LookaheadDays) + (leftOff > 0 ? string.Create(CultureInfo.InvariantCulture, $" {leftOff} more were left off the list.") : "")
             : leftOff > 0
                 ? string.Create(CultureInfo.InvariantCulture, $" {leftOff} of the {ranked.Count} queries and procedures with a ceiling were left off the list, which shows {Math.Max(request.ConsumersShown, 0)}.")
                 : "";
@@ -244,24 +290,46 @@ public static class CeilingsEngine
     private static string NothingSentence(double multiplier, int lookaheadDays) =>
         string.Create(CultureInfo.InvariantCulture, $"No change needed for {multiplier:0.0#}x queries within {LookaheadWords(lookaheadDays)}: the limit is not reached.");
 
-    /// <summary>The mean split over the matched crossing hours, null with none. Each share is rounded once, and the busier test reads the
-    /// rounded value, so the number shown and the sentence agree.</summary>
-    private static CeilingSplit? SplitOf(List<(double Sql, double Other)> matched)
+    private static string Busier(CeilingSplit? split, string hoursPhrase) => split is { BoxBusier: true, OtherProcessSharePercent: double other }
+        ? " " + BusierSentence(other, hoursPhrase)
+        : "";
+
+    /// <summary>The mean split over the hours given, null with none. Each share is rounded once, and the busier test reads the rounded
+    /// value, so the number shown and the sentence agree. The other-process share averages the hours where it is finite.</summary>
+    private static CeilingSplit? SplitOf(List<(double Sql, double? Other)> hoursOf, string where, string hoursPhrase, bool databaseQuota)
     {
-        if (matched.Count == 0)
+        if (hoursOf.Count == 0)
         {
             return null;
         }
 
-        double sql = Math.Round(matched.Average(m => m.Sql), 1, MidpointRounding.AwayFromZero);
-        double other = Math.Round(matched.Average(m => m.Other), 1, MidpointRounding.AwayFromZero);
+        double sql = Math.Round(hoursOf.Average(m => m.Sql), 1, MidpointRounding.AwayFromZero);
+        var others = hoursOf.Where(m => m.Other is not null).Select(m => m.Other!.Value).ToList();
+        double? other = others.Count == 0 ? null : Math.Round(others.Average(), 1, MidpointRounding.AwayFromZero);
         bool busier = other >= OtherProcessContextPercent;
-        string sentence = string.Create(CultureInfo.InvariantCulture, $"In the matched crossing hours SQL Server uses {sql:0.0}% of the box and other processes {other:0.0}%.");
-        return new CeilingSplit(sql, other, matched.Count, busier, busier ? sentence + " " + BusierSentence(other) : sentence);
+        string sentence = databaseQuota
+            ? string.Create(CultureInfo.InvariantCulture, $"{where} the database uses {sql:0.0}% of its CPU quota. An Azure SQL Database reports no box or other-process CPU.")
+            : other is double o
+            ? string.Create(CultureInfo.InvariantCulture, $"{where} SQL Server uses {sql:0.0}% of the box and other processes {o:0.0}%.")
+            : string.Create(CultureInfo.InvariantCulture, $"{where} SQL Server uses {sql:0.0}% of the box, and other-process CPU was not measured.");
+        return new CeilingSplit(sql, other, hoursOf.Count, busier, busier ? sentence + " " + BusierSentence(other!.Value, hoursPhrase) : sentence, databaseQuota);
     }
 
-    private static string BusierSentence(double otherPercent) =>
-        string.Create(CultureInfo.InvariantCulture, $"The box is busier than this SQL Server projection shows: other processes use {otherPercent:0.0}% of it in the matched crossing hours.");
+    private static string BusierSentence(double otherPercent, string hoursPhrase) =>
+        string.Create(CultureInfo.InvariantCulture, $"The box is busier than this SQL Server projection shows: other processes use {otherPercent:0.0}% of it in {hoursPhrase}.");
+
+    /// <summary>The answer's sentence for the top-ranked consumer: it names the consumer, and the crossing time the lead already gave is
+    /// not repeated.</summary>
+    private static string LeadConsumerSentence(ConsumerCeiling top, DateTime crossing, int lookaheadDays)
+    {
+        string scenario = string.Create(CultureInfo.InvariantCulture, $"If {top.Kind} {top.Label} cost nothing and the rest of the hour kept its shape, ");
+        return top.CrossingUtc switch
+        {
+            null => scenario + string.Create(CultureInfo.InvariantCulture, $"the limit is not reached within {LookaheadWords(lookaheadDays)}."),
+            { } m when m == crossing => scenario + "the crossing stays where it is.",
+            { } m => scenario + string.Create(CultureInfo.InvariantCulture, $"the crossing moves to {m:MM-dd HH:mm} UTC."),
+        };
+    }
 
     private static string CeilingSentence(string kind, DateTime crossing, DateTime? moved, int lookaheadDays) => moved switch
     {

@@ -167,6 +167,25 @@ public sealed record CpuProjection(
     PerfCastSummary Summary,
     bool BandMeasured)
 {
+    /// <summary>
+    /// The lookahead hours the headroom was judged on (#10533), unrounded, so the first at or over the limit is the headroom's
+    /// reached_at_utc: at today's queries on ReachedAtToday, at the multiplier applied when a reach with growth carries a date, and at
+    /// today's queries otherwise, where no hour reaches the limit. Every hour, also on a quiet answer. Empty with no projection.
+    /// </summary>
+    public IReadOnlyList<CeilingHour> HeadroomHours { get; init; } = [];
+
+    /// <summary>The queries multiplier <see cref="HeadroomHours"/> are at (#10533): the one applied when a reach with growth carries a date,
+    /// else 1.</summary>
+    public double HeadroomMultiplier { get; init; } = 1.0;
+
+    /// <summary>The hour of the week the projection keys a UTC hour on (#10533): the server's local clock when its UTC offset was captured,
+    /// else UTC.</summary>
+    public Func<DateTime, int> HourOfWeek { get; init; } = CpuHeadroomEngine.HourOfWeek;
+
+    /// <summary>The lookback's UTC hours the fit used (#10686): with level_shift since_step the hours from the step, with exclude every hour
+    /// outside the step's window, else every counted hour. Null when the projection did not say, which reads as every hour.</summary>
+    public IReadOnlySet<DateTime>? FitHoursUtc { get; init; }
+
     /// <summary>The CPU count changes inside the lookback that <see cref="CpuCountChanges"/> leaves out, between its first and its newest
     /// (#10640). 0 when every change is listed.</summary>
     public int CpuCountChangesLeftOut { get; init; }
