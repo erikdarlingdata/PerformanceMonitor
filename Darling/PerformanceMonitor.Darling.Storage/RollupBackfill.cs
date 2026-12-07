@@ -758,7 +758,9 @@ AND   ca.user_view_name = '{view}'";
     /// returned, not thrown, so it cannot replace the cut's own exception on its way out of the <c>finally</c>, and the session is
     /// closed (<see cref="CloseSessionAsync"/>) because a session lock that was not released stays held until the session ends, and
     /// every copy pass would answer Busy until then. The caller decides whether the returned failure is thrown: the retention pass's
-    /// reopen right after opens a new session on the Closed connection. Null when the lock was released.
+    /// reopen right after opens a new session on the Closed connection. Null when the lock was released. On the service path,
+    /// <c>dataSource.Clear()</c> turns over the service's whole shared pool (idle sessions close now, leased ones close when
+    /// returned), which is acceptable because a failed unlock is rare and the pool refills on demand (#10645).
     /// </summary>
     internal static async Task<Exception?> ReleaseCopyLockAsync(
         NpgsqlConnection connection, RefreshDisclosure disclosure, NpgsqlDataSource? dataSource = null)
@@ -775,9 +777,10 @@ AND   ca.user_view_name = '{view}'";
         }
         catch (Exception ex)
         {
-            disclosure.Notice(
-                $"the Query Store corrected daily copy's lock could not be released ({ex.GetType().Name}: {ex.Message}), so its session is closed to free it (#10645)");
+            /* The session closes before the disclosure is told: a sink that throws must not leave the lock held (#10645). */
             await CloseSessionAsync(connection, dataSource);
+            disclosure.CopyLockReleaseFailure(
+                $"the Query Store corrected daily copy's lock could not be released ({ex.GetType().Name}: {ex.Message}), so its session is closed to free it (#10645)");
             return ex;
         }
     }
@@ -1264,6 +1267,19 @@ public sealed class RefreshDisclosure
 
     /// <summary>#10645: a degradation told every time it happens, not once per run like <see cref="OptionsUnavailable"/>.</summary>
     public void Notice(string message) => _sink(message);
+
+    /// <summary>#10807: true once a corrected daily copy lock release failed on this run, which closes the session
+    /// (<see cref="RollupBackfill.ReleaseCopyLockAsync"/>). A caller that finds its session closed afterwards reads this to tell that
+    /// cause (#10645) from a session another failure broke. No other exception's type or code says it.</summary>
+    public bool CopyLockReleaseFailed { get; private set; }
+
+    /// <summary>#10807: <see cref="Notice"/> for a failed copy lock release, which also sets <see cref="CopyLockReleaseFailed"/>
+    /// first, so a sink that throws cannot hide the cause.</summary>
+    internal void CopyLockReleaseFailure(string message)
+    {
+        CopyLockReleaseFailed = true;
+        _sink(message);
+    }
 
     /// <summary>Records that this store cannot take the option, and tells the operator — once, however many
     /// slices and rollups follow.</summary>
