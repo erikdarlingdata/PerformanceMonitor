@@ -760,6 +760,20 @@ public static class CpuHeadroomEngine
         return CountBefore(counts as List<CpuCountSample> ?? counts.ToList(), hourUtc.AddHours(1));
     }
 
+    /// <summary>The CPU count <see cref="Project"/> converts each hour at, from the request's <paramref name="counts"/> as it reads them
+    /// (counts above 0, in UTC, oldest first): the hour holding a time takes the last count sampled before it ends, else the first, and null
+    /// with no count. The ceilings' SQL Server CPU time bound takes each lookback hour's count from it (#10677).</summary>
+    public static Func<DateTime, int?> CpuCountOfHour(IReadOnlyList<CpuCountSample> counts)
+    {
+        ArgumentNullException.ThrowIfNull(counts);
+        var ordered = counts
+            .Where(c => c.CpuCount > 0)
+            .Select(c => c with { SampleTimeUtc = ToUtc(c.SampleTimeUtc) })
+            .OrderBy(c => c.SampleTimeUtc)
+            .ToList();
+        return hour => CountAt(ordered, HourOf(hour));
+    }
+
     /// <summary>The newest CPU count sampled before <paramref name="end"/>, else the oldest sampled.</summary>
     private static int? CountBefore(List<CpuCountSample> counts, DateTime end)
     {

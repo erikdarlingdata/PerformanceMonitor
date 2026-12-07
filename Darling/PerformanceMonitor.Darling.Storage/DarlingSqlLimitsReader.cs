@@ -415,17 +415,33 @@ LIMIT 1";
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(postgres);
+        var engineKind = await ReadEngineKindAsync(postgres, serverId, commandTimeoutSeconds, cancellationToken);
+        return await ReadForEngineKindAsync(postgres, serverId, serverName, engineKind, asOf, hoursBack, commandTimeoutSeconds, logger, cancellationToken);
+    }
+
+    /// <summary>The server's <c>servers.engine_kind</c> (<see cref="EngineKindSql"/>), null when it has none.</summary>
+    public static async Task<string?> ReadEngineKindAsync(
+        NpgsqlDataSource postgres, int serverId, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        await using var command = postgres.CreateCommand(EngineKindSql);
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.Parameters.AddWithValue(serverId);
+        var value = await command.ExecuteScalarAsync(cancellationToken);
+        return value is null or DBNull ? null : (string)value;
+    }
+
+    /// <summary><see cref="ReadAsync"/> for a server whose <paramref name="engineKind"/> the caller already read with
+    /// <see cref="ReadEngineKindAsync"/> (#10677), so a caller that needs the kind for another section reads it once.</summary>
+    public static async Task<SqlLimitsStoreFacts> ReadForEngineKindAsync(
+        NpgsqlDataSource postgres, int serverId, string serverName, string? engineKind, DateTime asOf, int hoursBack,
+        int commandTimeoutSeconds = StorageCommandDeadlines.McpReadSeconds,
+        ILogger? logger = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
         var end = StoreInstant(asOf);
         var start = end.AddHours(-hoursBack);
-
-        string? engineKind;
-        await using (var command = postgres.CreateCommand(EngineKindSql))
-        {
-            command.CommandTimeout = commandTimeoutSeconds;
-            command.Parameters.AddWithValue(serverId);
-            var value = await command.ExecuteScalarAsync(cancellationToken);
-            engineKind = value is null or DBNull ? null : (string)value;
-        }
 
         if (MonitoredEngineKind.IsPostgres(engineKind))
             return Empty(StatusNotCollected, PostgresReason(serverName, engineKind), null);
