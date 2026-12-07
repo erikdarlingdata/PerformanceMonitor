@@ -916,30 +916,12 @@ public static class CpuHeadroomEngine
                 false);
         }
 
-        int fitCount = (int)Math.Floor(pairs.Count * 0.8);
-        var fit = pairs.Take(fitCount).ToList();
-        var busy = pairs.Skip(fitCount).ToList();
-
-        // One line per measure on the quieter 80% of hours, judged on the busiest 20%.
-        (double Slope, double Intercept, double InError, double BusyError) Line(Func<(double Load, double Cpu, double P95), double> y)
-        {
-            double meanX = fit.Average(p => p.Load), meanY = fit.Average(y);
-            double sxx = fit.Sum(p => (p.Load - meanX) * (p.Load - meanX));
-            double sxy = fit.Sum(p => (p.Load - meanX) * (y(p) - meanY));
-            double s = sxx > 0 ? sxy / sxx : 0;
-            double b = meanY - s * meanX;
-            return (s, b, fit.Average(p => Math.Abs(y(p) - (b + s * p.Load))), busy.Average(p => Math.Abs(y(p) - (b + s * p.Load))));
-        }
-
-        bool Holds((double Slope, double Intercept, double InError, double BusyError) line) =>
-            line.Slope > 0 && line.BusyError <= BusyErrorRatioLimit * Math.Max(line.InError, InSampleErrorFloor);
-
-        var meanLine = Line(p => p.Cpu);
-        var p95Line = Line(p => p.P95);
+        var meanLine = FitQuieterJudgeBusiest(pairs, p => p.Load, p => p.Cpu);
+        var p95Line = FitQuieterJudgeBusiest(pairs, p => p.Load, p => p.P95);
         double slope = meanLine.Slope, intercept = meanLine.Intercept, inError = meanLine.InError, busyError = meanLine.BusyError;
         // The 95th percentile moves along its own fit when that fit passes the same check, else along the larger of its
         // slope and the mean's, so a weak 95th percentile fit never moves less than the mean.
-        bool p95Holds = Holds(p95Line);
+        bool p95Holds = p95Line.PassesCheck;
         double p95Slope = p95Holds ? p95Line.Slope : Math.Max(slope, p95Line.Slope);
         double highestLoad = pairs[^1].Load;
 
@@ -950,7 +932,7 @@ public static class CpuHeadroomEngine
         double typicalPeak = byHourOfWeek.Count == 0 ? 0 : byHourOfWeek.Max();
         double highestMultiplier = typicalPeak > 0 ? Math.Max(1.0, Math.Floor(highestLoad / typicalPeak * 100 + 1e-9) / 100) : 1.0;
 
-        bool passed = Holds(meanLine);
+        bool passed = meanLine.PassesCheck;
         string p95Words = p95Holds
             ? string.Create(CultureInfo.InvariantCulture, $" The hourly 95th percentile moves along its own fit, {p95Slope:0.###} points per batch request/sec against {slope:0.###} for the mean.")
             : string.Create(CultureInfo.InvariantCulture, $" The hourly 95th percentile's own fit is weak (slope {p95Line.Slope:0.###}, busiest 20% missed by {p95Line.BusyError:0.##} points against {p95Line.InError:0.##} in sample), so it moves by the larger of its slope and the mean's, {p95Slope:0.###} points per batch request/sec.");
@@ -960,6 +942,31 @@ public static class CpuHeadroomEngine
                 ? "The queries multiplier is not offered: CPU does not rise with batch requests on this server."
                 : string.Create(CultureInfo.InvariantCulture, $"The queries multiplier is not offered: CPU fitted against batch requests on the quieter 80% of hours misses the busiest 20% by {busyError:0.##} points against {inError:0.##} in sample, more than {BusyErrorRatioLimit:0.#} times.");
         return new QueriesMultiplierCheck(passed, pairs.Count, slope, intercept, inError, busyError, highestLoad, passed ? highestMultiplier : 1.0, sentence, p95Slope, p95Holds);
+    }
+
+    /// <summary>One line of a multiplier check: CPU fitted against a load by least squares, its mean absolute error on the fitted hours
+    /// (<c>InError</c>) and on the judged hours (<c>BusyError</c>). <c>PassesCheck</c> is the check's rule: a rising
+    /// line whose busy-hour error is at most <see cref="BusyErrorRatioLimit"/> times the in-sample error, floored at
+    /// <see cref="InSampleErrorFloor"/>.</summary>
+    internal readonly record struct MultiplierLine(double Slope, double Intercept, double InError, double BusyError)
+    {
+        public bool PassesCheck => Slope > 0 && BusyError <= BusyErrorRatioLimit * Math.Max(InError, InSampleErrorFloor);
+    }
+
+    /// <summary>The multiplier check's line on <paramref name="pairsByLoad"/>, ordered by load ascending: fitted on the quieter 80% of
+    /// pairs (the floor of 80% of the count) and judged on the busiest 20%. The queries multiplier passes batch requests/sec as the
+    /// load, and the tenant unit (#10528) the CPU tied to databases. The caller checks <see cref="MultiplierMinimumHours"/>.</summary>
+    internal static MultiplierLine FitQuieterJudgeBusiest<T>(IReadOnlyList<T> pairsByLoad, Func<T, double> load, Func<T, double> y)
+    {
+        int fitCount = (int)Math.Floor(pairsByLoad.Count * 0.8);
+        var fit = pairsByLoad.Take(fitCount).ToList();
+        var busy = pairsByLoad.Skip(fitCount).ToList();
+        double meanX = fit.Average(load), meanY = fit.Average(y);
+        double sxx = fit.Sum(p => (load(p) - meanX) * (load(p) - meanX));
+        double sxy = fit.Sum(p => (load(p) - meanX) * (y(p) - meanY));
+        double s = sxx > 0 ? sxy / sxx : 0;
+        double b = meanY - s * meanX;
+        return new MultiplierLine(s, b, fit.Average(p => Math.Abs(y(p) - (b + s * load(p)))), busy.Average(p => Math.Abs(y(p) - (b + s * load(p)))));
     }
 
     internal static int HourOfWeek(DateTime hour) => (int)hour.DayOfWeek * 24 + hour.Hour;
