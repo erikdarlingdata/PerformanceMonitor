@@ -1150,7 +1150,34 @@ public partial class RemoteCollectorService
                         /* One read of this database's statement on the given connection (the replica's or the primary's). */
                         async Task ReadOnceAsync(bool onReplica)
                         {
-                            var itemPlan = definition.BuildPerItemQuery(item, context);
+                            /* #10800: a divide by zero raised inside a Query Store view fails the normal read for the whole database. The read
+                               runs once more in the shape where that average reads as NULL, so the database ships its rows. A second failure,
+                               or any other one, fails the database as before. The normal read's text is unchanged. */
+                            try
+                            {
+                                await ReadInShapeAsync(onReplica, divideByZeroTolerant: false);
+                                return;
+                            }
+                            catch (Exception ex) when (isQueryStore && !ct.IsCancellationRequested && QueryStoreReadFault.IsDivideByZero(ex))
+                            {
+                                _logger?.LogWarning(
+                                    "query_store on '{Server}' database [{Database}]: the {Stage} stage raised a divide by zero inside a Query Store view; reading once more with the averages Query Store cannot compute read as 0.",
+                                    server.DisplayName, item, QueryStoreReadFault.Stage(ex) ?? "unknown");
+                                batch.Clear();
+                                context.DropStagedItemState();
+                            }
+
+                            await ReadInShapeAsync(onReplica, divideByZeroTolerant: true);
+                            _logger?.LogWarning(
+                                "query_store on '{Server}' database [{Database}]: shipped {Rows} row(s) on the retry; rows whose averages Query Store could not compute carry 0 for those averages.",
+                                server.DisplayName, item, batch.Count);
+                        }
+
+                        async Task ReadInShapeAsync(bool onReplica, bool divideByZeroTolerant)
+                        {
+                            var itemPlan = divideByZeroTolerant
+                                ? QueryStoreCollector.Instance.BuildDivideByZeroTolerantPerItemQuery(item, context)
+                                : definition.BuildPerItemQuery(item, context);
                             using var itemCommand = CreateCollectorCommand(itemPlan, onReplica ? replicaConnection! : sqlConnection, itemTimeout);
                             /* #5813: the per-database budget on this one statement, open through drain (null for every
                                collector but query_store). A timed-out read ships nothing, so this database's DuckDB
@@ -1168,6 +1195,12 @@ public partial class RemoteCollectorService
                             catch (Exception ex) when (ex is not OutOfMemoryException && QueryStoreReadBudget.Expired(readBudget, ct))
                             {
                                 throw new QueryStoreReadTimeoutException(item, QueryStoreReadBudgetSpan, ex);
+                            }
+                            catch (Exception ex) when (isQueryStore)
+                            {
+                                /* #10800: the stage the server's error line falls in, for the failure line. */
+                                QueryStoreReadFault.StampStage(ex, itemPlan);
+                                throw;
                             }
                         }
 
@@ -1339,6 +1372,14 @@ public partial class RemoteCollectorService
                            and warns once per database per UTC day rather than on every pass. */
                         if (NoteQueryStoreReadTimeout(server, serverId, ex, fanout))
                         {
+                            return;
+                        }
+
+                        /* #10800: a query_store read names the stage of its batch that threw. */
+                        if (QueryStoreReadFault.Stage(ex) is string stage)
+                        {
+                            _logger?.LogWarning("Failed to collect {Collector} from [{Database}] on '{Server}' in the {Stage} stage: {Message}",
+                                definition.Name, item, server.DisplayName, stage, ex.Message);
                             return;
                         }
 

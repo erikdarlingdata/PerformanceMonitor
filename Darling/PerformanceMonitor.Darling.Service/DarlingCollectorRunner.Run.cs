@@ -1857,12 +1857,41 @@ public sealed partial class DarlingCollectorRunner
 
                 /* #6254: one database's Query Store read from the given connection: the replica's, or the server's own. The body the
                    readItem step always ran, moved here so a replica read that fails can run again on the primary in the same run. */
-                async Task<List<TRow>> ReadQueryStoreItemAsync(
+                /* #10800: a divide by zero raised inside a Query Store view fails the normal read for the whole database. The read runs
+                   once more in the shape where that average reads as NULL (BuildDivideByZeroTolerantPerItemQuery), so the database ships
+                   its rows. A second failure, or any other one, fails the database as before. The normal read's text is unchanged. */
+                async Task<List<TRow>> ReadQueryStoreItemOrRetryAsync(
                     string item, DbConnection readConnection, QueryStoreRouteDecision? decision, CancellationToken ct)
+                {
+                    try
+                    {
+                        return await ReadQueryStoreItemAsync(item, readConnection, decision, ct, divideByZeroTolerant: false);
+                    }
+                    catch (Exception ex) when (!ct.IsCancellationRequested
+                        && string.Equals(definition.Name, QueryStoreCollector.Instance.Name, StringComparison.Ordinal)
+                        && QueryStoreReadFault.IsDivideByZero(ex))
+                    {
+                        _logger?.LogWarning(
+                            "query_store on '{Server}' database [{Database}]: the {Stage} stage raised a divide by zero inside a Query Store view; reading once more with the averages Query Store cannot compute read as 0.",
+                            server.Config.DisplayName, item, QueryStoreReadFault.Stage(ex) ?? "unknown");
+                    }
+
+                    var rows = await ReadQueryStoreItemAsync(item, readConnection, decision, ct, divideByZeroTolerant: true);
+                    _logger?.LogWarning(
+                        "query_store on '{Server}' database [{Database}]: shipped {Rows} row(s) on the retry; rows whose averages Query Store could not compute carry 0 for those averages.",
+                        server.Config.DisplayName, item, rows.Count);
+                    return rows;
+                }
+
+                async Task<List<TRow>> ReadQueryStoreItemAsync(
+                    string item, DbConnection readConnection, QueryStoreRouteDecision? decision, CancellationToken ct, bool divideByZeroTolerant)
                 {
     var batch = new List<TRow>();
     context.DropStagedItemState();
-    using var itemCommand = CreateCollectorCommand(targetProvider, definition.BuildPerItemQuery(item, context), readConnection, itemTimeout);
+    var itemQuery = divideByZeroTolerant
+        ? QueryStoreCollector.Instance.BuildDivideByZeroTolerantPerItemQuery(item, context)
+        : definition.BuildPerItemQuery(item, context);
+    using var itemCommand = CreateCollectorCommand(targetProvider, itemQuery, readConnection, itemTimeout);
     /* #2164: time the OPEN separately from the drain. ExecuteReaderAsync returns only
        when the first rowset is available, so for query_store's staged batch this is the
        #pm_qs_slice aggregate plus time-to-first-row — the part no client-side budget can
@@ -1912,11 +1941,13 @@ public sealed partial class DarlingCollectorRunner
         openedReader?.Dispose();
         throw new QueryStoreReadTimeoutException(item, QueryStoreReadBudgetSpan, ex);
     }
-    catch
+    catch (Exception ex)
     {
         /* The reader keeps the scope it always had on success (the fetches below run with it
            still open); on any other fault it is closed here, as its `using` used to close it. */
         openedReader?.Dispose();
+        /* #10800: the stage the server's error line falls in, for the failure line. */
+        QueryStoreReadFault.StampStage(ex, itemQuery);
         throw;
     }
     using var itemReader = openedReader;
@@ -2043,7 +2074,7 @@ public sealed partial class DarlingCollectorRunner
                         {
                             try
                             {
-                                return await ReadQueryStoreItemAsync(item, replicaConnection, decision, ct);
+                                return await ReadQueryStoreItemOrRetryAsync(item, replicaConnection, decision, ct);
                             }
                             catch (Exception ex) when (!ct.IsCancellationRequested && ex is not OutOfMemoryException)
                             {
@@ -2058,7 +2089,7 @@ public sealed partial class DarlingCollectorRunner
                             }
                         }
 
-                        return await ReadQueryStoreItemAsync(item, targetConnection, decision, ct);
+                        return await ReadQueryStoreItemOrRetryAsync(item, targetConnection, decision, ct);
                     },
                     writeBatch: (batch, ct) => WriteBatchAsync(pgConnection, definition, batch, server, collectionTime, context, ct),
                     onItemComplete: (item, batchCount, itemSqlMs, itemStorageMs) =>
@@ -2214,6 +2245,14 @@ public sealed partial class DarlingCollectorRunner
                            and warns once per database per UTC day rather than on every pass. */
                         if (NoteQueryStoreReadTimeout(server, ex, fanout))
                         {
+                            return;
+                        }
+
+                        /* #10800: a query_store read names the stage of its batch that threw. */
+                        if (QueryStoreReadFault.Stage(ex) is string stage)
+                        {
+                            _logger?.LogWarning("Failed to collect {Collector} from [{Database}] on '{Server}' in the {Stage} stage: {Message}",
+                                definition.Name, item, server.Config.DisplayName, stage, ex.Message);
                             return;
                         }
 

@@ -21,6 +21,7 @@ using PerformanceMonitorLite.Models;
 using PerformanceMonitorLite.Services;
 using PerformanceMonitorLite.Tests;
 using PerformanceMonitorLite.Tests.Helpers;
+using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Logging;
 using Xunit;
 
@@ -309,6 +310,82 @@ public sealed class QueryStoreReplicaRunnerTests : IDisposable
         Assert.Equal(2, f.ReplicaItemCutoffs.Count);
         Assert.Equal(watermark, f.ReplicaItemCutoffs[1]);
         Assert.Equal(0, await CountAsync(f, queryId: inside.QueryId));
+    }
+
+    /* #10800: the retry shape is the normal batch with both options off on its first line. */
+    private static bool IsRetryShape(string text) =>
+        text.Contains("READ UNCOMMITTED; SET ANSI_WARNINGS OFF; SET ARITHABORT OFF;", StringComparison.Ordinal);
+
+    /* #10800: the server's error <number>, on the first line of the statement holding <anchor>, counted from the sp_executesql string's first line. */
+    private static SqlException ErrorAt(int number, string text, string anchor)
+    {
+        var lines = text.Split('\n');
+        var bodyStart = Array.FindIndex(lines, static l => l.TrimStart().StartsWith("N'SET TRANSACTION", StringComparison.Ordinal));
+        var at = Array.FindIndex(lines, l => l.StartsWith(anchor, StringComparison.Ordinal));
+        Assert.True(bodyStart >= 0 && at >= 0, anchor);
+        var start = Array.FindLastIndex(lines, at, static l => l.StartsWith("SELECT /* PerformanceMonitorLite */", StringComparison.Ordinal));
+        return SqlExceptionFactory.CreateAt(number, start - bodyStart + 1,
+            number == QueryStoreCollector.DivideByZeroErrorNumber ? "Divide by zero error encountered." : "Invalid object name.");
+    }
+
+    private static string LoggedText(Fixture f) => string.Join(" | ", f.Logged.Select(static l => l.Message));
+
+    /// <summary>
+    /// #10800: a divide by zero raised in the slice stage reads the database once more in the retry shape, stores its rows, and
+    /// the log names the stage. Before #10800 the database's read failed and stored nothing.
+    /// </summary>
+    [Fact]
+    public async Task ADivideByZeroInTheSliceStage_IsReadOnceMoreInTheRetryShape_StoresTheRows_AndNamesTheStage()
+    {
+        var f = await BuildAsync(replica: null);
+        f.PrimaryRows = [Row(queryId: 1, lastExecution: Truncate(DateTime.UtcNow).AddMinutes(-20))];
+        f.PrimaryItemReadFault = text => IsRetryShape(text)
+            ? null
+            : ErrorAt(QueryStoreCollector.DivideByZeroErrorNumber, text, "INTO #pm_qs_slice");
+
+        await RunAsync(f);
+
+        Assert.Equal(1, await CountAsync(f));
+        Assert.Equal(2, f.PrimaryItemReadTexts.Count);
+        Assert.False(IsRetryShape(f.PrimaryItemReadTexts[0]));
+        Assert.True(IsRetryShape(f.PrimaryItemReadTexts[1]));
+        Assert.Contains("database [" + Sales + "]: the slice stage raised a divide by zero inside a Query Store view", LoggedText(f), StringComparison.Ordinal);
+        Assert.Contains("database [" + Sales + "]: shipped 1 row(s) on the retry", LoggedText(f), StringComparison.Ordinal);
+    }
+
+    /// <summary>#10800: a divide by zero on the retry too fails the database after exactly two reads, and the failure line names the stage.</summary>
+    [Fact]
+    public async Task ADivideByZeroOnTheRetry_FailsTheDatabase_AndTheFailureLineNamesTheStage()
+    {
+        var f = await BuildAsync(replica: null);
+        f.PrimaryRows = [Row(queryId: 1, lastExecution: Truncate(DateTime.UtcNow).AddMinutes(-20))];
+        f.PrimaryItemReadFault = text => ErrorAt(QueryStoreCollector.DivideByZeroErrorNumber, text, "INTO #pm_qs_slice");
+
+        await RunAsync(f);
+
+        Assert.Equal(0, await CountAsync(f));
+        Assert.Equal(2, f.PrimaryItemReadTexts.Count);
+        Assert.Contains("Failed to collect query_store from [" + Sales + "] on '", LoggedText(f), StringComparison.Ordinal);
+        Assert.Contains("' in the slice stage: Divide by zero error encountered.", LoggedText(f), StringComparison.Ordinal);
+    }
+
+    /// <summary>#10800: any other server error is not read again, fails the database as before, and its failure line names the stage it hit.</summary>
+    [Theory]
+    [InlineData("INTO #pm_qs_plan", "plan")]
+    [InlineData("INTO #pm_qs_text", "text")]
+    [InlineData("FROM #pm_qs_slice AS qsrs", "final read")]
+    public async Task AnotherServerError_IsNotReadAgain_AndTheFailureLineNamesItsStage(string anchor, string stage)
+    {
+        var f = await BuildAsync(replica: null);
+        f.PrimaryRows = [Row(queryId: 1, lastExecution: Truncate(DateTime.UtcNow).AddMinutes(-20))];
+        f.PrimaryItemReadFault = text => ErrorAt(208, text, anchor);
+
+        await RunAsync(f);
+
+        Assert.Equal(0, await CountAsync(f));
+        Assert.Single(f.PrimaryItemReadTexts);
+        Assert.Contains("Failed to collect query_store from [" + Sales + "] on '", LoggedText(f), StringComparison.Ordinal);
+        Assert.Contains("' in the " + stage + " stage: Invalid object name.", LoggedText(f), StringComparison.Ordinal);
     }
 
     private sealed class CapturingLogger(List<(LogLevel Level, string Message)> sink) : ILogger<RemoteCollectorService>
@@ -607,6 +684,10 @@ public sealed class QueryStoreReplicaRunnerTests : IDisposable
 
         /* #9088: databases whose primary item read throws, and every line the service logged. */
         public HashSet<string> PrimaryItemReadFails { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        /* #10800: given a primary item read's text, the server error it raises (null to answer). Every primary item read's text, in order. */
+        public Func<string, Exception?>? PrimaryItemReadFault { get; set; }
+        public List<string> PrimaryItemReadTexts { get; } = [];
         public required List<(LogLevel Level, string Message)> Logged { get; init; }
         public int ReplicaCalls;
 
@@ -704,6 +785,15 @@ public sealed class QueryStoreReplicaRunnerTests : IDisposable
             if (!replica && f.PrimaryItemReadFails.Contains(database))
             {
                 throw new InvalidOperationException("the primary cannot be read for " + database);
+            }
+
+            if (!replica)
+            {
+                f.PrimaryItemReadTexts.Add(plan.Text);
+                if (f.PrimaryItemReadFault?.Invoke(plan.Text) is { } fault)
+                {
+                    throw fault;
+                }
             }
 
             var rows = ((replica ? f.ReplicaRowsByDb : f.PrimaryRowsByDb).GetValueOrDefault(database) ?? [])

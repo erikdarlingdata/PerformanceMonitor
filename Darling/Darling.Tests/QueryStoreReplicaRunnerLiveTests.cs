@@ -63,6 +63,10 @@ public sealed class QueryStoreReplicaRunnerLiveTests
         public List<DateTime> Cutoffs { get; } = new();
         public int PrimaryReads;
         public DateTime CommitTime { get; set; } = DateTime.UtcNow;
+
+        /* #10800: given a primary item read's text, the server error it raises (null to answer). Every primary item read's text, in order. */
+        public Func<string, Exception?>? PrimaryReadFault { get; set; }
+        public List<string> PrimaryReadTexts { get; } = new();
     }
 
     private sealed class CapturingLogger : ILogger
@@ -648,6 +652,79 @@ public sealed class QueryStoreReplicaRunnerLiveTests
 
     // ---- the fake target ----------------------------------------------------------------------------------------------------
 
+    /* #10800: the retry shape is the normal batch with both options off on its first line. */
+    private static bool IsRetryShape(string text) =>
+        text.Contains("READ UNCOMMITTED; SET ANSI_WARNINGS OFF; SET ARITHABORT OFF;", StringComparison.Ordinal);
+
+    /// <summary>
+    /// #10800: a divide by zero raised in the slice stage reads the database once more in the retry shape, ships its rows, and
+    /// the log names the stage. Before #10800 the database failed, and with it the run.
+    /// </summary>
+    [Fact]
+    public async Task ADivideByZeroInTheSliceStage_IsReadOnceMoreInTheRetryShape_ShipsTheRows_AndNamesTheStage()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the #10800 runner pins.");
+        var token = TestContext.Current.CancellationToken;
+        var target = new Target();
+        target.PrimaryReadFault = text => IsRetryShape(text)
+            ? null
+            : QueryStoreFailedStageTests.ErrorAt(QueryStoreCollector.DivideByZeroErrorNumber, text, "INTO #pm_qs_slice");
+        await using var rig = await Rig.OpenAsync(target, token);
+
+        target.Rows.Add(Row(1, WholeSeconds(DateTime.UtcNow.AddMinutes(-20))));
+        var result = await rig.Runner.RunAsync(QueryStoreCollector.Instance, MakeServer(null), token);
+
+        Assert.Equal(1, result.Rows);
+        Assert.Equal(2, target.PrimaryReads);
+        Assert.False(IsRetryShape(target.PrimaryReadTexts[0]));
+        Assert.True(IsRetryShape(target.PrimaryReadTexts[1]));
+        Assert.Equal(new Dictionary<long, long> { [1] = 1 }, await StoredAsync(rig, token));
+        Assert.Contains("database [" + Db + "]: the slice stage raised a divide by zero inside a Query Store view", rig.Log.Text, StringComparison.Ordinal);
+        Assert.Contains("database [" + Db + "]: shipped 1 row(s) on the retry", rig.Log.Text, StringComparison.Ordinal);
+    }
+
+    /// <summary>#10800: a divide by zero on the retry too fails the database after exactly two reads, and the failure line names the stage.</summary>
+    [Fact]
+    public async Task ADivideByZeroOnTheRetry_FailsTheDatabase_AndTheFailureLineNamesTheStage()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the #10800 runner pins.");
+        var token = TestContext.Current.CancellationToken;
+        var target = new Target();
+        target.PrimaryReadFault = text => QueryStoreFailedStageTests.ErrorAt(QueryStoreCollector.DivideByZeroErrorNumber, text, "INTO #pm_qs_slice");
+        await using var rig = await Rig.OpenAsync(target, token);
+
+        target.Rows.Add(Row(1, WholeSeconds(DateTime.UtcNow.AddMinutes(-20))));
+        var thrown = await Record.ExceptionAsync(() => rig.Runner.RunAsync(QueryStoreCollector.Instance, MakeServer(null), token));
+
+        Assert.IsType<Microsoft.Data.SqlClient.SqlException>(thrown);
+        Assert.Equal(2, target.PrimaryReads);
+        Assert.Empty(await StoredAsync(rig, token));
+        Assert.Contains("Failed to collect query_store from [" + Db + "] on '", rig.Log.Text, StringComparison.Ordinal);
+        Assert.Contains("' in the slice stage: Divide by zero error encountered.", rig.Log.Text, StringComparison.Ordinal);
+    }
+
+    /// <summary>#10800: any other server error is not read again, fails the database as before, and its failure line names the stage it hit.</summary>
+    [Theory]
+    [InlineData("INTO #pm_qs_plan", "plan")]
+    [InlineData("INTO #pm_qs_query", "query")]
+    [InlineData("FROM #pm_qs_slice AS qsrs", "final read")]
+    public async Task AnotherServerError_IsNotReadAgain_AndTheFailureLineNamesItsStage(string anchor, string stage)
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the #10800 runner pins.");
+        var token = TestContext.Current.CancellationToken;
+        var target = new Target();
+        target.PrimaryReadFault = text => QueryStoreFailedStageTests.ErrorAt(208, text, anchor);
+        await using var rig = await Rig.OpenAsync(target, token);
+
+        target.Rows.Add(Row(1, WholeSeconds(DateTime.UtcNow.AddMinutes(-20))));
+        var thrown = await Record.ExceptionAsync(() => rig.Runner.RunAsync(QueryStoreCollector.Instance, MakeServer(null), token));
+
+        Assert.IsType<Microsoft.Data.SqlClient.SqlException>(thrown);
+        Assert.Equal(1, target.PrimaryReads);
+        Assert.Contains("Failed to collect query_store from [" + Db + "] on '", rig.Log.Text, StringComparison.Ordinal);
+        Assert.Contains("' in the " + stage + " stage: Invalid object name.", rig.Log.Text, StringComparison.Ordinal);
+    }
+
     private sealed class FakeTargetProvider(Target target) : ITargetProvider
     {
         public CollectorTargetEngine Engine => CollectorTargetEngine.SqlServer;
@@ -758,6 +835,15 @@ public sealed class QueryStoreReplicaRunnerLiveTests
             else
             {
                 Interlocked.Increment(ref target.PrimaryReads);
+                lock (target.PrimaryReadTexts)
+                {
+                    target.PrimaryReadTexts.Add(text);
+                }
+
+                if (target.PrimaryReadFault?.Invoke(text) is { } fault)
+                {
+                    return Task.FromException<DbDataReader>(fault);
+                }
             }
 
             lock (target.Cutoffs)
