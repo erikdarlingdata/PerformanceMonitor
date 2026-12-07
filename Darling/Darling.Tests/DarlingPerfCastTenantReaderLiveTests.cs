@@ -1,0 +1,368 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Darling.Storage.FinOps;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #10528: the PerfCast tenant read on seeded query stats, procedure stats, size and collection log rows. Each database's statement CPU
+/// per UTC hour from raw, from the io hourly alone and stitched across the rollup's edges, a statement inside a procedure counted once,
+/// baseline and negative delta rows left out and counted, nulls where an hour has no row, the as_of bounds, a database with CPU and no
+/// size, and the collector's cut runs. #1776 own-store: each test mints its own scratch database through <see cref="ScratchPostgres"/>.
+/// </summary>
+[Collection("live-postgres")]
+public sealed class DarlingPerfCastTenantReaderLiveTests
+{
+    private const string Server = "darling-perfcast-tenant";
+    private static readonly int ServerId = ServerIdHelper.GetDeterministicHashCode(Server);
+
+    /* The clock: 2026-11-30 05:30 UTC, a 5 hour lookback, so the window is (00:30, 05:30] and touches hours 00:00 to 05:00. */
+    private static readonly DateTime AsOf = new(2026, 11, 30, 5, 30, 0, DateTimeKind.Utc);
+    private static readonly TimeSpan Lookback = TimeSpan.FromHours(5);
+    private static readonly DateTime Day = new(2026, 11, 30, 0, 0, 0, DateTimeKind.Unspecified);
+
+    private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(30);
+
+    private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+
+    private static async Task WithStoreAsync(
+        Func<NpgsqlConnection, CancellationToken, Task> seed, Func<NpgsqlDataSource, string, CancellationToken, Task> body)
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the PerfCast tenant read live tests (they mint their own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, Server, ct);
+            await seed(connection, ct);
+        }
+
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await body(postgres, scratch.ConnectionString, ct);
+    }
+
+    private static long _id = 1000;
+
+    /// <summary>One statement row: <paramref name="workerUs"/> microseconds of CPU over <paramref name="intervalSeconds"/>.</summary>
+    private static Task StatementAsync(NpgsqlConnection c, CancellationToken ct, string? database, DateTime at, long workerUs, int intervalSeconds = 300, string hash = "0x01") =>
+        DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
+VALUES ($1, $2, $3, $4, $5, $6, '0x0a', $7, $7, 1, $8)",
+            Interlocked.Increment(ref _id), DarlingMcpTestData.Naive(at), ServerId, Server, (object?)database ?? DBNull.Value, hash, workerUs, intervalSeconds);
+
+    private static Task ProcedureAsync(NpgsqlConnection c, CancellationToken ct, string database, DateTime at, long workerUs) =>
+        DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.procedure_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
+VALUES ($1, $2, $3, $4, $5, 'dbo', 'p_tenant', '0x0b', $6, $6, 1, 300)",
+            Interlocked.Increment(ref _id), DarlingMcpTestData.Naive(at), ServerId, Server, database, workerUs);
+
+    /// <summary>A coverage that measures nothing: the read probes for the io hourly and reads raw where the store has none.</summary>
+    private static ValueTask<RollupCoverage> Unmeasured(NpgsqlDataSource _, CancellationToken __) =>
+        ValueTask.FromResult(new RollupCoverage(
+            new Dictionary<string, DateTime>(StringComparer.Ordinal), new Dictionary<string, DateTime>(StringComparer.Ordinal),
+            RollupAvailability.None, new Dictionary<string, DateTime>(StringComparer.Ordinal)));
+
+    /// <summary>A TimescaleDB store's coverage: the interval and io hourlies holding buckets from <paramref name="floor"/> to below <paramref name="ceiling"/>.</summary>
+    private static Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> Measured(DateTime floor, DateTime ceiling)
+    {
+        string[] views =
+        [
+            TimescaleSupport.QueryStatsIntervalHourlyView, TimescaleSupport.QueryStatsIoHourlyView,
+            TimescaleSupport.ProcedureStatsIntervalHourlyView, TimescaleSupport.ProcedureStatsIoHourlyView,
+            TimescaleSupport.QueryStatsDbIntervalHourlyView,
+        ];
+        var coverage = new RollupCoverage(
+            views.ToDictionary(v => v, _ => DarlingMcpTestData.Naive(floor), StringComparer.Ordinal),
+            new Dictionary<string, DateTime>(StringComparer.Ordinal),
+            RollupAvailability.All,
+            views.ToDictionary(v => v, _ => DarlingMcpTestData.Naive(ceiling), StringComparer.Ordinal));
+        return (_, _) => ValueTask.FromResult(coverage);
+    }
+
+    /// <summary>The io hourly, built from the raw rows as a table, so a store without TimescaleDB holds the relation the read names.</summary>
+    private static string MaterializedIoHourly() =>
+        TimescaleSupport.CreateQueryStatsIoHourlySql
+            .Replace("CREATE MATERIALIZED VIEW IF NOT EXISTS", "CREATE TABLE", StringComparison.Ordinal)
+            .Replace("WITH (timescaledb.continuous) AS", "AS", StringComparison.Ordinal)
+            .Replace("WITH NO DATA", "", StringComparison.Ordinal)
+            .Replace("time_bucket('1 hour', collection_time)", "date_trunc('hour', collection_time)", StringComparison.Ordinal);
+
+    private static Task<PerfCastTenantRead> ReadAsync(
+        NpgsqlDataSource postgres, CancellationToken ct, Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>>? coverage = null,
+        DateTime? asOf = null, TimeSpan? lookback = null) =>
+        DarlingPerfCastTenantReader.ReadAsync(postgres, ServerId, lookback ?? Lookback, asOf ?? AsOf, Deadline, coverage ?? Unmeasured, ct);
+
+    private static IReadOnlyList<double?> CpuOf(PerfCastTenantRead read, string database) =>
+        read.DatabaseCpu.Single(d => d.DatabaseName == database).QueryStatsCpuMs;
+
+    [Fact]
+    public async Task Raw_only_reads_each_database_per_hour_with_nulls_where_no_row_counts_and_names_the_baseline_rows()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await StatementAsync(c, ct, "db_a", Day.AddHours(1).AddMinutes(10), 3_000_000);
+            await StatementAsync(c, ct, "db_a", Day.AddHours(1).AddMinutes(40), 1_000_000, hash: "0x02");
+            /* A baseline row: no interval, so its delta is not an interval's work. */
+            await StatementAsync(c, ct, "db_a", Day.AddHours(1).AddMinutes(50), 9_000_000, intervalSeconds: 0);
+            await StatementAsync(c, ct, "db_b", Day.AddHours(3).AddMinutes(20), 2_000_000);
+        }, async (postgres, _, ct) =>
+        {
+            var read = await ReadAsync(postgres, ct);
+            Assert.Equal(Enumerable.Range(0, 6).Select(h => DateTime.SpecifyKind(Day.AddHours(h), DateTimeKind.Utc)), read.HoursUtc);
+            Assert.Equal(new double?[] { null, 4000, null, null, null, null }, CpuOf(read, "db_a"));
+            Assert.Equal(new double?[] { null, null, null, 2000, null, null }, CpuOf(read, "db_b"));
+            Assert.Equal("query_stats", read.CpuSource);
+            Assert.Equal(1, read.Collector.BaselineRows);
+            Assert.Equal(6, read.Collector.RawHours);
+            Assert.Equal(0, read.Collector.RollupHours);
+            Assert.Empty(read.Collector.LegacyHourlyHoursUtc);
+        });
+    }
+
+    [Fact]
+    public async Task A_statement_inside_a_procedure_is_counted_once()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await StatementAsync(c, ct, "db_a", Day.AddHours(2).AddMinutes(5), 4_000_000);
+            /* The procedure stats count the same statement's work again. */
+            await ProcedureAsync(c, ct, "db_a", Day.AddHours(2).AddMinutes(5), 4_000_000);
+            await ProcedureAsync(c, ct, "db_p", Day.AddHours(2).AddMinutes(5), 7_000_000);
+        }, async (postgres, _, ct) =>
+        {
+            var read = await ReadAsync(postgres, ct);
+            Assert.Equal(new double?[] { null, null, 4000, null, null, null }, CpuOf(read, "db_a"));
+            Assert.DoesNotContain(read.DatabaseCpu, d => d.DatabaseName == "db_p");
+        });
+    }
+
+    [Fact]
+    public async Task A_negative_delta_is_not_collected_for_its_row()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await StatementAsync(c, ct, "db_a", Day.AddHours(2).AddMinutes(10), -500_000);
+            await StatementAsync(c, ct, "db_a", Day.AddHours(2).AddMinutes(20), 700_000, hash: "0x02");
+            /* db_c's only row is negative, so its hour has no counted row. */
+            await StatementAsync(c, ct, "db_c", Day.AddHours(4).AddMinutes(10), -100_000);
+        }, async (postgres, _, ct) =>
+        {
+            var read = await ReadAsync(postgres, ct);
+            Assert.Equal(new double?[] { null, null, 700, null, null, null }, CpuOf(read, "db_a"));
+            Assert.All(CpuOf(read, "db_c"), v => Assert.Null(v));
+            Assert.Equal(2, read.Collector.NegativeDeltaRows);
+        });
+    }
+
+    [Fact]
+    public async Task The_window_is_as_of_minus_lookback_exclusive_to_as_of_inclusive()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            /* At the window start (exclusive), a second inside it, at as_of (inclusive) and a second after it. */
+            await StatementAsync(c, ct, "db_a", Day.AddMinutes(30), 1_000_000);
+            await StatementAsync(c, ct, "db_a", Day.AddMinutes(30).AddSeconds(1), 2_000_000, hash: "0x02");
+            await StatementAsync(c, ct, "db_a", Day.AddHours(5).AddMinutes(30), 3_000_000, hash: "0x03");
+            await StatementAsync(c, ct, "db_a", Day.AddHours(5).AddMinutes(30).AddSeconds(1), 5_000_000, hash: "0x04");
+        }, async (postgres, _, ct) =>
+        {
+            var read = await ReadAsync(postgres, ct);
+            Assert.Equal(new double?[] { 2000, null, null, null, null, 3000 }, CpuOf(read, "db_a"));
+        });
+    }
+
+    [Fact]
+    public async Task No_rows_gives_nulls_for_every_hour_and_a_database_with_cpu_and_no_size_has_no_size()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await StatementAsync(c, ct, "db_cpu", Day.AddHours(1).AddMinutes(10), 1_000_000);
+            /* db_size: one data file, a sample a day for 20 days up to the as-of day, used growing 10 MB a day to 1000 MB. */
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.database_size_stats (collection_id, collection_time, server_id, server_name, database_name, file_id, file_name, file_type_desc, used_size_mb, total_size_mb, max_size_mb, volume_mount_point, volume_free_mb, auto_growth_mb)
+SELECT 5000 + g, $1::timestamp - g * interval '1 day', $2, $3, 'db_size', 1, 'db_size_data', 'ROWS', 1000 - 10 * g, 2000, -1, 'D:\', 50000, 64
+FROM generate_series(0, 19) AS g",
+                DarlingMcpTestData.Naive(Day.AddHours(5)), ServerId, Server);
+        }, async (postgres, _, ct) =>
+        {
+            var read = await ReadAsync(postgres, ct);
+            Assert.Equal(6, CpuOf(read, "db_size").Count);
+            Assert.All(CpuOf(read, "db_size"), v => Assert.Null(v));
+            var noSize = read.DatabaseSizes.Single(s => s.DatabaseName == "db_cpu");
+            Assert.Null(noSize.DataUsedBytes);
+            Assert.Null(noSize.DataGrowthBytesPerDay);
+            Assert.Equal(0, noSize.DataFiles);
+            var sized = read.DatabaseSizes.Single(s => s.DatabaseName == "db_size");
+            Assert.Equal(1000.0 * 1048576.0, sized.DataUsedBytes);
+            Assert.NotNull(sized.DataGrowthBytesPerDay);
+            Assert.Equal(10.0 * 1048576.0, sized.DataGrowthBytesPerDay!.Value, 1.0);
+        });
+    }
+
+    [Fact]
+    public async Task The_rollup_alone_answers_what_the_raw_rows_did()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await StatementAsync(c, ct, "db_a", Day.AddHours(1).AddMinutes(10), 3_000_000);
+            await StatementAsync(c, ct, "db_b", Day.AddHours(3).AddMinutes(20), 2_000_000);
+        }, async (postgres, connectionString, ct) =>
+        {
+            /* A whole-hour window, so the rollup's [start, end) buckets hold every hour the raw rows do. */
+            var asOf = DateTime.SpecifyKind(Day.AddHours(6), DateTimeKind.Utc);
+            var raw = await ReadAsync(postgres, ct, asOf: asOf, lookback: TimeSpan.FromHours(6));
+            await using (var owner = new NpgsqlConnection(connectionString))
+            {
+                await owner.OpenAsync(ct);
+                await DarlingMcpTestData.ExecAsync(owner, ct, MaterializedIoHourly());
+                await DarlingMcpTestData.ExecAsync(owner, ct, "DELETE FROM collect.query_stats");
+            }
+
+            var rollup = await ReadAsync(postgres, ct, asOf: asOf, lookback: TimeSpan.FromHours(6));
+            Assert.Equal(TimescaleSupport.QueryStatsIoHourlyView, rollup.CpuSource);
+            Assert.Equal(new double?[] { null, 3000, null, null, null, null, null }, CpuOf(rollup, "db_a"));
+            Assert.Equal(CpuOf(raw, "db_a"), CpuOf(rollup, "db_a"));
+            Assert.Equal(CpuOf(raw, "db_b"), CpuOf(rollup, "db_b"));
+            /* The as_of hour 06:00 holds only rows stamped exactly at as_of, and the rollup's [start, end) buckets stop below it, so the
+               rollup serves 6 of the window's 7 hours and raw none. */
+            Assert.Equal(6, rollup.Collector.RollupHours);
+            Assert.Equal(0, rollup.Collector.RawHours);
+        });
+    }
+
+    [Fact]
+    public async Task A_stitched_read_takes_each_hour_from_one_tier_and_counts_an_hour_on_the_ceiling_once()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            /* Hour 03:00 is quiet, so each tier serves an hour with no row: 03:00 on the rollup, 00:00 and 05:00 on raw. */
+            foreach (var hour in new[] { 1, 2, 4 })
+            {
+                await StatementAsync(c, ct, "db_a", Day.AddHours(hour).AddMinutes(10), 1_000_000L * hour);
+                await StatementAsync(c, ct, "db_a", Day.AddHours(hour).AddMinutes(40), 100_000L * hour, hash: "0x02");
+            }
+        }, async (postgres, connectionString, ct) =>
+        {
+            var raw = await ReadAsync(postgres, ct);
+            Assert.Equal(new double?[] { null, 1100, 2200, null, 4400, null }, CpuOf(raw, "db_a"));
+
+            /* The rollup holds every hour. Its floor is 02:00 and its ceiling 04:30, so it serves hours 02:00 and 03:00 and leaves 04:00 to
+               raw, whose rows sit on both sides of the ceiling. Hour 02:00's raw rows are deleted, so only a read of the rollup there answers. */
+            await using (var owner = new NpgsqlConnection(connectionString))
+            {
+                await owner.OpenAsync(ct);
+                await DarlingMcpTestData.ExecAsync(owner, ct, MaterializedIoHourly());
+                await DarlingMcpTestData.ExecAsync(owner, ct,
+                    "DELETE FROM collect.query_stats WHERE collection_time >= $1 AND collection_time < $2",
+                    DarlingMcpTestData.Naive(Day.AddHours(2)), DarlingMcpTestData.Naive(Day.AddHours(3)));
+            }
+
+            var stitched = await ReadAsync(postgres, ct, Measured(Day.AddHours(2), Day.AddHours(4).AddMinutes(30)));
+            Assert.Equal("query_stats+" + TimescaleSupport.QueryStatsIoHourlyView, stitched.CpuSource);
+            Assert.Equal(CpuOf(raw, "db_a"), CpuOf(stitched, "db_a"));
+            /* The plan's counts: the rollup serves 02:00 and 03:00, raw the other four of the window's six hours, quiet hours included. */
+            Assert.Equal(2, stitched.Collector.RollupHours);
+            Assert.Equal(4, stitched.Collector.RawHours);
+            Assert.Empty(stitched.Collector.LegacyHourlyHoursUtc);
+        });
+    }
+
+    /// <summary>A store whose rollup is the legacy hourly alone (no interval or io hourly): its floor and ceiling as given.</summary>
+    private static Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> LegacyOnly(DateTime floor, DateTime ceiling)
+    {
+        var coverage = new RollupCoverage(
+            new Dictionary<string, DateTime>(StringComparer.Ordinal) { [TimescaleSupport.QueryStatsHourlyView] = DarlingMcpTestData.Naive(floor) },
+            new Dictionary<string, DateTime>(StringComparer.Ordinal),
+            RollupAvailability.WithoutIntervalHourlies,
+            new Dictionary<string, DateTime>(StringComparer.Ordinal) { [TimescaleSupport.QueryStatsHourlyView] = DarlingMcpTestData.Naive(ceiling) });
+        return (_, _) => ValueTask.FromResult(coverage);
+    }
+
+    /// <summary>The legacy hourly, built from the raw rows as a table, so a store without TimescaleDB holds the relation the read names.</summary>
+    private static string MaterializedLegacyHourly() =>
+        TimescaleSupport.CreateQueryStatsHourlySql
+            .Replace("CREATE MATERIALIZED VIEW IF NOT EXISTS", "CREATE TABLE", StringComparison.Ordinal)
+            .Replace("WITH (timescaledb.continuous) AS", "AS", StringComparison.Ordinal)
+            .Replace("WITH NO DATA", "", StringComparison.Ordinal)
+            .Replace("time_bucket('1 hour', collection_time)", "date_trunc('hour', collection_time)", StringComparison.Ordinal);
+
+    [Fact]
+    public async Task A_read_of_the_legacy_hourly_names_it_and_the_hours_that_may_hold_baseline_rows()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await StatementAsync(c, ct, "db_a", Day.AddHours(2).AddMinutes(10), 2_000_000);
+            /* A baseline row the legacy hourly sums, since it has no sample interval filter. */
+            await StatementAsync(c, ct, "db_a", Day.AddHours(2).AddMinutes(20), 5_000_000, intervalSeconds: 0);
+            await StatementAsync(c, ct, "db_a", Day.AddHours(4).AddMinutes(10), 1_000_000);
+        }, async (postgres, connectionString, ct) =>
+        {
+            await using (var owner = new NpgsqlConnection(connectionString))
+            {
+                await owner.OpenAsync(ct);
+                await DarlingMcpTestData.ExecAsync(owner, ct, MaterializedLegacyHourly());
+            }
+
+            /* Floor 02:00, ceiling 04:30: the legacy hourly serves 02:00 and 03:00, raw the other four hours. */
+            var read = await ReadAsync(postgres, ct, LegacyOnly(Day.AddHours(2), Day.AddHours(4).AddMinutes(30)));
+            Assert.Equal("query_stats+" + TimescaleSupport.QueryStatsHourlyView, read.CpuSource);
+            Assert.Equal(new double?[] { null, null, 7000, null, 1000, null }, CpuOf(read, "db_a"));
+            Assert.Equal(2, read.Collector.RollupHours);
+            Assert.Equal(4, read.Collector.RawHours);
+            Assert.Equal(
+                new[] { DateTime.SpecifyKind(Day.AddHours(2), DateTimeKind.Utc), DateTime.SpecifyKind(Day.AddHours(3), DateTimeKind.Utc) },
+                read.Collector.LegacyHourlyHoursUtc);
+        });
+    }
+
+    [Fact]
+    public async Task The_collector_facts_name_the_excluded_databases_and_the_cut_runs_in_the_window()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO config.config_monitored_servers (server_id, name, host, excluded_databases) VALUES ($1, $2, 'h1', ARRAY['scratch_*', 'audit'])", ServerId, Server);
+            /* Runs: one cut by 30 rows, one at the candidate cap, one with no drain count, one stored whole, and one cut run after as_of. */
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected, drain_rows_read)
+VALUES (1, $1, $2, 'query_stats', $3, 5, 'SUCCESS', 70, 100),
+       (2, $1, $2, 'query_stats', $3 + interval '1 hour', 5, 'SUCCESS', 800, 2000),
+       (3, $1, $2, 'query_stats', $3 + interval '2 hours', 5, 'SUCCESS', 50, NULL),
+       (4, $1, $2, 'query_stats', $3 + interval '3 hours', 5, 'SUCCESS', 40, 40),
+       (5, $1, $2, 'query_stats', $4, 5, 'SUCCESS', 1, 900),
+       (6, $1, $2, 'wait_stats', $3, 5, 'SUCCESS', 1, 900)",
+                ServerId, Server, DarlingMcpTestData.Naive(Day.AddHours(1)), DarlingMcpTestData.Naive(Day.AddHours(6)));
+            /* A gap: a row whose interval reaches back past half an hour. */
+            await StatementAsync(c, ct, "db_a", Day.AddHours(3).AddMinutes(5), 1_000_000, intervalSeconds: 2400);
+            await StatementAsync(c, ct, null, Day.AddHours(3).AddMinutes(5), 500_000, hash: "0x09");
+        }, async (postgres, _, ct) =>
+        {
+            var facts = (await ReadAsync(postgres, ct)).Collector;
+            Assert.Equal(new[] { "scratch_*", "audit" }, facts.ExcludedDatabases!.ToArray());
+            Assert.Equal(2, facts.RunsCut);
+            Assert.Equal(30 + 1200, facts.RowsCut);
+            Assert.Equal(1, facts.RunsAtCandidateCap);
+            Assert.Equal(1, facts.RunsWithoutDrainCount);
+            Assert.Equal(new[] { DateTime.SpecifyKind(Day.AddHours(3), DateTimeKind.Utc) }, facts.GapHoursUtc);
+            Assert.Equal(500, facts.UnnamedDatabaseCpuMs);
+        });
+    }
+}
