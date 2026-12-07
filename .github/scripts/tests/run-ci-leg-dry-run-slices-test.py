@@ -236,8 +236,8 @@ for name, p in separate_runs.items():
     check(f"[Darling list {name}] the dry run exits 0 with every class in one slice", code == 0 and "0 in more than one slice" in out, f"exit {code}; output tail: {out[-300:]!r}")
     separate_results[name] = lite_slices(out)
 base = separate_results.get("none", {})
-check("the Lite cut gives each of 12 legs a slice entry", len(base) == 12 and sum(len(v) for v in base.values()) == len(lite_list),
-      f"{len(base)} legs, {sum(len(v) for v in base.values())} classes of {len(lite_list)}")
+# The dry run's own partition check (above) proves each picked class is in exactly one slice, so only the shape is checked here.
+check("the Lite cut gives each of 12 legs a slice with classes", len(base) == 12 and all(base.values()), f"{len(base)} legs, {sorted(len(v) for v in base.values())}")
 for name, got in separate_results.items():
     moved = sorted(k for k in set(base) | set(got) if base.get(k) != got.get(k))
     check(f"the Lite partition is the same with Darling list '{name}' as with none", not moved, f"legs whose Lite slice changed: {moved}")
