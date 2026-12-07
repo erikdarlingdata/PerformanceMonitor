@@ -1434,11 +1434,9 @@ LIMIT 1";
                first copy's cursor day is always the next day below the low edge, since the low edge moves only with a day's last slice. */
             var sliced = marker.BatchDays == 1 && marker.Slices > 1;
             var slice = 0;
-            var onHeldDay = false;
             List<DateTime> days;
             if (sliced && marker.SliceDay is DateTime held && held < upper && held >= (legacyFirst ?? marker.Floor))
             {
-                onHeldDay = true;
                 /* #10560: the cursor's slices are in the materialization it names. A corrected daily rebuilt since then (another
                    materialization, or a cursor that names none) holds none of them, so the day starts again at slice 0. */
                 days = [held];
