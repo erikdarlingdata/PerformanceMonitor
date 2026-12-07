@@ -591,27 +591,39 @@ FROM generate_series(-27, -1) AS k",
                 return (string.Join("\n", root.GetProperty("storage").GetRawText(), root.GetProperty("limits").GetRawText(), root.GetProperty("ceilings").GetRawText()), root);
             }
 
+            /* marked_by grows the reply in steps under the reason's 480 bytes, both with the reason and without it, so the room the cut
+               leaves moves by less than the reason each step and at some step and lookahead the reason would cost a listed entry. */
             int dropped = 0;
-            for (int lookahead = 21; lookahead <= DarlingMcpHeadroomTools.MaxLookaheadDays; lookahead++)
+            foreach (int pad in new[] { 0, 400, 800, 1200, 1600 })
             {
-                var (listedWithout, _) = await ReadAsync(lookahead, "");
-                var (listedWith, root) = await ReadAsync(lookahead, reason);
-                Assert.True(listedWithout == listedWith, string.Create(CultureInfo.InvariantCulture, $"lookahead {lookahead}: the reply with the reason lists other entries than without it"));
-                var mark = root.GetProperty("cpu").GetProperty("mark");
-                string? marksNote = root.TryGetProperty("marks_note", out var n) && n.ValueKind == JsonValueKind.String ? n.GetString() : null;
-                if (mark.GetProperty("reason").ValueKind == JsonValueKind.Null)
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "UPDATE config.perfcast_problem_marks SET marked_by = 'mcp' || repeat('x', $1) WHERE problem_key = 'cpu:crossed'", pad);
+                for (int lookahead = 21; lookahead <= DarlingMcpHeadroomTools.MaxLookaheadDays; lookahead++)
                 {
-                    dropped++;
-                    Assert.Equal(DarlingMcpHeadroomTools.ReasonsLeftOutNote, marksNote);
+                    var (listedWithout, _) = await ReadAsync(lookahead, "");
+                    var (listedWith, root) = await ReadAsync(lookahead, reason);
+                    Assert.True(listedWithout == listedWith, string.Create(CultureInfo.InvariantCulture, $"marked_by pad {pad}, lookahead {lookahead}: the reply with the reason lists other entries than without it"));
+                    var mark = root.GetProperty("cpu").GetProperty("mark");
+                    string? marksNote = root.TryGetProperty("marks_note", out var n) && n.ValueKind == JsonValueKind.String ? n.GetString() : null;
+                    if (mark.GetProperty("reason").ValueKind == JsonValueKind.Null)
+                    {
+                        dropped++;
+                        Assert.Equal(DarlingMcpHeadroomTools.ReasonsLeftOutNote, marksNote);
+                    }
+                    else
+                    {
+                        Assert.Equal(reason, mark.GetProperty("reason").GetString());
+                        Assert.NotEqual(DarlingMcpHeadroomTools.ReasonsLeftOutNote, marksNote);
+                    }
                 }
-                else
+
+                if (dropped > 0)
                 {
-                    Assert.Equal(reason, mark.GetProperty("reason").GetString());
-                    Assert.NotEqual(DarlingMcpHeadroomTools.ReasonsLeftOutNote, marksNote);
+                    break;
                 }
             }
 
-            Assert.True(dropped > 0, "at no lookahead would the reason cost a listed entry, so the fixture does not reach the rule");
+            Assert.True(dropped > 0, "at no marked_by pad and lookahead would the reason cost a listed entry, so the fixture does not reach the rule");
         });
     }
 
