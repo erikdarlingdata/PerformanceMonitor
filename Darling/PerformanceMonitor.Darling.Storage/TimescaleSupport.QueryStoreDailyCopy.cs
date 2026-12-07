@@ -692,8 +692,9 @@ LIMIT $3";
     }
 
     /// <summary>#10580: counts one failed run of the long-batch step in the marker's <c>long_day_failures</c> and returns the count. The
-    /// write is outside any transaction, on a short timeout (<see cref="AfterCutTimeout"/>), and a read or write that fails is logged at
-    /// Debug and ignored: the returned count is then the prior count plus one. <paramref name="current"/> is the marker the caller read
+    /// write is outside any transaction, on a short timeout (<see cref="AfterCutTimeout"/>), and a connection the budget cut broke is closed and
+    /// opened again first, and a read or write that fails is logged at Warning, naming the day, and ignored: the returned count is then
+    /// the prior count plus one. <paramref name="current"/> is the marker the caller read
     /// after the run, or null to read it here. The count is written only while the marker still owes <paramref name="day"/>.</summary>
     private static async Task<int> CountLongDayFailureAsync(
         NpgsqlConnection connection, ILogger? logger, QueryStoreDailyCopyMarker? current, DateTime day, int priorFailures, CancellationToken pass)
@@ -702,6 +703,16 @@ LIMIT $3";
         using var shortWait = AfterCutTimeout(pass);
         try
         {
+            /* #10580: the budget cut that ends a run cancels the statement under way on this connection. A server that does not answer the
+               cancel within the connection's Cancellation Timeout leaves Npgsql with a broken connection, so the read and the write
+               below would fail on every such run, no run would be counted, and the ERROR would never come. The connection object is
+               closed and opened again (it reopens with its own connection string) before them. */
+            if (connection.State != System.Data.ConnectionState.Open)
+            {
+                await connection.CloseAsync();
+                await connection.OpenAsync(shortWait.Token);
+            }
+
             current ??= await ReadQueryStoreDailyCopyMarkerAsync(connection, shortWait.Token);
             if (current?.LongDay == day)
             {
@@ -712,7 +723,9 @@ LIMIT $3";
         }
         catch (Exception ex) when (!pass.IsCancellationRequested)
         {
-            logger?.LogDebug("Could not count the long-batch step's failed run in the Query Store corrected daily copy's marker (#10580): {Message}", ex.Message);
+            logger?.LogWarning(
+                "Could not count the long-batch step's failed run on {Day:yyyy-MM-dd} in the Query Store corrected daily copy's marker (#10580), so the failure count may be behind: {Message}",
+                day, ex.Message);
         }
 
         return failures;
@@ -1434,6 +1447,7 @@ LIMIT 1";
                first copy's cursor day is always the next day below the low edge, since the low edge moves only with a day's last slice. */
             var sliced = marker.BatchDays == 1 && marker.Slices > 1;
             var slice = 0;
+            var rewriteDay = false;
             List<DateTime> days;
             if (sliced && marker.SliceDay is DateTime held && held < upper && held >= (legacyFirst ?? marker.Floor))
             {
@@ -1462,6 +1476,7 @@ LIMIT 1";
                    count alone. */
                 days = [shortOne];
                 shortDay = null;
+                rewriteDay = true;
             }
             else
             {
@@ -1585,8 +1600,20 @@ LIMIT 1";
                        and inserts its own server range only, and the ranges of a day cover every server id, so the day's slices together
                        delete every row of the day (day D's partial rows included) and never a slice committed before them. */
                     var ofSlice = QueryStoreDailyCopyServerRangeSql(range);
-                    using (var delete = new NpgsqlCommand(
-                        $"DELETE FROM {materialization} WHERE bucket = ANY($1){ofSlice}", connection, tx) { CommandTimeout = SetupTimeoutSeconds })
+
+                    /* #10581: a heal batch of one day (the short or owed day) deletes only the rows whose key the legacy daily holds on
+                       that day, and the insert below puts those keys back from it. A row whose key the legacy daily lacks (a key the
+                       source captured and a legacy refresh missed) has nothing to be put back from, so it stays: a day with legacy keys
+                       A and B and corrected keys A, B and C ends with A, B and C. The key is the corrected daily's group-by columns,
+                       compared as row text so a NULL module name matches and the join still hashes. The first copy's day D keeps the
+                       whole-day delete, and so does every other heal batch: its days hold no row, so there is nothing to keep. */
+                    var keepsCorrectedOnly = !firstCopy && days.Count == 1;
+                    var deleteSql = keepsCorrectedOnly
+                        ? $"DELETE FROM {materialization} AS m WHERE m.bucket = ANY($1){ofSlice} AND EXISTS (SELECT 1 FROM collect.{QueryStoreStatsDailyView} AS l "
+                            + "WHERE l.bucket = m.bucket AND ROW(l.server_id, l.server_name, l.database_name, l.module_name, l.query_hash)::text "
+                            + "= ROW(m.server_id, m.server_name, m.database_name, m.module_name, m.query_hash)::text)"
+                        : $"DELETE FROM {materialization} WHERE bucket = ANY($1){ofSlice}";
+                    using (var delete = new NpgsqlCommand(deleteSql, connection, tx) { CommandTimeout = SetupTimeoutSeconds })
                     {
                         delete.Parameters.AddWithValue(days.ToArray());
                         await delete.ExecuteNonQueryAsync(cancellationToken);
@@ -1671,7 +1698,17 @@ LIMIT 1";
                         oneServer = (await QueryStoreDailyCopyServerIdsAsync(connection, days[0], shortWait.Token)).Count <= 1;
                         if (oneServer)
                         {
+                            /* #10580: a short or one-time rewrite day that is deferred is owed its rewrite in the same write. Without it the
+                               day holds rows, so once retention moves the heal's edge past it the long-batch step reads it as present, needs
+                               no copy and clears it, and no later pass revisits a day with a row: it stays short for good. The owed day is
+                               rewritten while the heal's range holds it, which is what keeps the long day needed until then. A day that
+                               is already owed keeps the digest its cut stored. */
                             marker = marker with { LongDay = days[0], LongDayFailures = null };
+                            if (rewriteDay && marker.BoundaryRewrite is null)
+                            {
+                                marker = marker with { BoundaryRewrite = days[0], BoundaryDigest = null, BoundaryMaterialization = null };
+                            }
+
                             await WriteQueryStoreDailyCopyStateAsync(connection, null, QueryStoreDailyCopyKey, marker.Serialize(), shortWait.Token);
                         }
                     }
