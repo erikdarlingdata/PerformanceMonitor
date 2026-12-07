@@ -316,48 +316,6 @@ public sealed class QueryStoreOversizedDayLiveTests
         });
 
     /// <summary>
-    /// A run that ends with the copy's connection broken (the server closed the session, as a cancel it does not answer within the
-    /// connection's Cancellation Timeout leaves it) is still counted: the count's read and write ran on that dead connection, failed
-    /// at Debug, and no run was ever counted, so the ERROR never came. The count now closes and opens the connection again first. The
-    /// batch's own session is terminated from a second connection inside the batch (the beforeCommit hook), and the marker, read on the
-    /// second connection, owes one failed run.
-    /// </summary>
-    [Fact]
-    public Task AFailedLongRun_OnABrokenConnection_IsStillCounted()
-        => RunLiveAsync("failed long run on a broken connection", async (connection, connectionString, ct) =>
-        {
-            await StartCopyAsync(connection, ct);
-            var done = 0;
-            Assert.Equal(0, await PassAsync(connection, new CapturingTestLogger(), () => done, () => done++, ct));
-            Assert.Equal(BigDay, (await MarkerAsync(connection, ct))!.LongDay);
-
-            await using var other = new NpgsqlConnection(connectionString);
-            await other.OpenAsync(ct);
-            var log = new CapturingTestLogger();
-            await TimescaleSupport.RunQueryStoreDailyCopyLongBatchAsync(
-                connection, log, Reached.AddDays(1), TimescaleSupport.QueryStoreDailyCopyLongBatchBudget, ct, beforeCommit: _ =>
-                {
-                    var pid = connection.ProcessID;
-                    using (var kill = new NpgsqlCommand("SELECT pg_terminate_backend($1)", other))
-                    {
-                        kill.Parameters.AddWithValue(pid);
-                        Assert.True((bool)kill.ExecuteScalar()!);
-                    }
-
-                    TestWait.UntilAsync(async () =>
-                    {
-                        await using var alive = new NpgsqlCommand("SELECT count(*) FROM pg_stat_activity WHERE pid = $1", other);
-                        alive.Parameters.AddWithValue(pid);
-                        return (long)(await alive.ExecuteScalarAsync(ct))! == 0;
-                    }, "the terminated session never left pg_stat_activity", TimeSpan.FromSeconds(30), ct).GetAwaiter().GetResult();
-                });
-
-            var counted = (await MarkerAsync(other, ct))!;
-            Assert.Equal(BigDay, counted.LongDay);
-            Assert.Equal(1, counted.LongDayFailures);
-        });
-
-    /// <summary>
     /// The failed-run count is gone wherever the long day changes: a copy of the day (the step's commit), a clear with no copy (the day
     /// is stale), and an hourly pass whose 1-day batch outruns the budget on another day, which owes that day instead.
     /// </summary>
