@@ -539,7 +539,8 @@ public static class SqlLimitsEngine
 
         var product = row.ProductName;
         var who = row.Platform == PerfCastPlatform.SqlServer ? "this edition" : "this tier";
-        var at = r.QueriesMultiplier == 1d ? "At today's queries" : $"At {Multiplier(r.QueriesMultiplier)} queries";
+        // A need that stays at today's below 1x (the CPU slice's drop is not known, #10796) is labeled at today's queries.
+        var at = r.QueriesMultiplier == 1d || r.CoresNeededAtTodaysQueries ? "At today's queries" : $"At {Multiplier(r.QueriesMultiplier)} queries";
         if (row.Platform != PerfCastPlatform.SqlServer)
         {
             // An Azure tier's cap and the need are both in vCores.

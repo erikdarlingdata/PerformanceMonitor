@@ -122,8 +122,9 @@ public static class SqlLimitsJudge
         }
 
         // The engine gives a finding for every file, so the MCP section's findings_total counts each file evaluated and its findings_note
-        // is the one count of the files it leaves out, and the Viewer's table lists every file.
-        request = request with { ListEveryFile = true };
+        // is the one count of the files it leaves out, and the Viewer's table lists every file. Below 1x on a weak 95th percentile fit the
+        // CPU slice's peak is today's, so the cores needed are labeled at today's queries (#10796).
+        request = request with { ListEveryFile = true, CoresNeededAtTodaysQueries = passed && !check!.P95FitHolds && applied < 1d };
 
         // database_name narrows the file, database size and identity column findings. Worker threads, cores, sockets, memory and the
         // databases per instance are the server's and stay, and the database count stays the whole instance's. The name is matched

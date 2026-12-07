@@ -412,8 +412,9 @@ public static class CpuHeadroomEngine
 
             if (check.Passed && m != 1.0)
             {
-                // The 95th percentile and its band move along its own slope against load and the mean along the mean's.
-                // The multiplier is clamped to the highest load shown, so no hour asks past measured load.
+                // The 95th percentile and its band move along its own slope against load (P95Shift, none below 1x on a weak 95th
+                // percentile fit) and the mean along the mean's, whose fit passed the check. The multiplier is clamped to the highest
+                // load shown, so no hour asks past measured load.
                 double load = loadModel.Predict(hour);
                 double delta = P95Shift(hour, m);
                 bool meanAtOrUnderP95 = mean <= p95;
@@ -444,9 +445,13 @@ public static class CpuHeadroomEngine
                 Round(Math.Max(0, hi95)));
         }
 
-        // The unrounded move of the hourly 95th percentile at multiplier m.
+        // The unrounded move of the hourly 95th percentile at multiplier m. With a weak 95th percentile fit, above 1x the larger slope
+        // gives an upper estimate, while below 1x it would give the largest drop from a slope the check rejected, so the 95th
+        // percentile and its band stay at today's (#10796).
         double P95Shift(DateTime hour, double m) =>
-            check.Passed && m != 1.0 ? check.P95Slope * (m - 1.0) * loadModel.Predict(hour) : 0.0;
+            check.Passed && m != 1.0 && (check.P95FitHolds || m > 1.0) ? check.P95Slope * (m - 1.0) * loadModel.Predict(hour) : 0.0;
+        // Below 1x with a weak 95th percentile fit the drop is not known.
+        bool dropNotKnown = check.Passed && !check.P95FitHolds && multiplier < 1.0;
 
         // Headroom: the multiplier at which the projected peak of the hourly 95th percentile over the lookahead reaches the
         // limit, up to the highest offered. The projected 95th percentile of an hour and its move at a multiplier depend only
@@ -489,6 +494,10 @@ public static class CpuHeadroomEngine
         // A lookahead under a week has no weekly peak: its peak is over the days asked.
         string peakName = lookaheadDays >= 7 ? "projected weekly CPU peak" : string.Create(CultureInfo.InvariantCulture, $"projected CPU peak within {lookaheadWords}");
         string atApplied = multiplier == 1.0 ? "at today's queries" : string.Create(CultureInfo.InvariantCulture, $"at {multiplier:0.0#}x queries");
+        // The multiplier whose drop is not known, in full when 2 places show 1.0 (0.999x), so it never reads as today's queries.
+        string dropAt = multiplier.ToString("0.0#", CultureInfo.InvariantCulture) == "1.0"
+            ? string.Create(CultureInfo.InvariantCulture, $"at {multiplier:R}x queries")
+            : atApplied;
         double? reachedAt = null;
         DateTime? reachedAtUtc = null;
         // A reach with growth, its date and a quiet past today's queries need both fits to hold, the mean's and the 95th
@@ -502,7 +511,9 @@ public static class CpuHeadroomEngine
             string first = reachedAtUtc is DateTime r ? string.Create(CultureInfo.InvariantCulture, $", first at {r:MM-dd HH:mm} UTC") : "";
             headroomSentence = multiplier == 1.0
                 ? string.Create(CultureInfo.InvariantCulture, $"The {peakName} ({peakAtMultiplier:0.#}%) already reaches the {limitPercent:0.#}% limit at today's queries{first}.")
-                : string.Create(CultureInfo.InvariantCulture, $"The {peakName} is {peakAtMultiplier:0.#}% {atApplied}. It already reaches the {limitPercent:0.#}% limit at today's queries{first}.");
+                : dropNotKnown
+                    ? string.Create(CultureInfo.InvariantCulture, $"The {peakName} ({peakToday:0.#}%) already reaches the {limitPercent:0.#}% limit at today's queries{first}. Its drop {dropAt} is not known, because the hourly 95th percentile's own fit against {label.Load} misses the busiest 20%, so today's peak is shown.")
+                    : string.Create(CultureInfo.InvariantCulture, $"The {peakName} is {peakAtMultiplier:0.#}% {atApplied}. It already reaches the {limitPercent:0.#}% limit at today's queries{first}.");
         }
         else if (growthHolds)
         {
@@ -540,11 +551,14 @@ public static class CpuHeadroomEngine
         }
         else if (check.Passed)
         {
-            // The hours still move by the larger slope, but a reach with growth, its date and a quiet past today's queries
-            // would come from a 95th percentile fit that missed its own busiest hours, so none is given.
+            // Above 1x the hours move by the larger slope, an upper estimate, and below 1x the 95th percentile stays at today's (#10796).
+            // A reach with growth, its date, a drop below 1x and a quiet past today's queries would come from a 95th percentile fit
+            // that missed its own busiest hours, so none is given.
             headroomSentence = multiplier == 1.0
                 ? string.Create(CultureInfo.InvariantCulture, $"The {peakName} is {peakToday:0.#}%, under the {limitPercent:0.#}% limit at today's queries. No reach with growth is given, because the hourly 95th percentile's own fit against {label.Load} misses the busiest 20%.")
-                : string.Create(CultureInfo.InvariantCulture, $"The {peakName} is {peakToday:0.#}%, under the {limitPercent:0.#}% limit at today's queries, and {peakAtMultiplier:0.#}% {atApplied} on the larger of the two slopes. No reach with growth or date is given, because the hourly 95th percentile's own fit against {label.Load} misses the busiest 20%.");
+                : dropNotKnown
+                    ? string.Create(CultureInfo.InvariantCulture, $"The {peakName} is {peakToday:0.#}%, under the {limitPercent:0.#}% limit at today's queries. Its drop {dropAt} is not known, so today's peak is shown, and no reach with growth is given, because the hourly 95th percentile's own fit against {label.Load} misses the busiest 20%.")
+                    : string.Create(CultureInfo.InvariantCulture, $"The {peakName} is {peakToday:0.#}%, under the {limitPercent:0.#}% limit at today's queries, and {peakAtMultiplier:0.#}% {atApplied} on the larger of the two slopes. No reach with growth or date is given, because the hourly 95th percentile's own fit against {label.Load} misses the busiest 20%.");
         }
         else
         {
@@ -571,9 +585,12 @@ public static class CpuHeadroomEngine
         var atHighest = projected.Select(h => ProjectHour(h.HourUtc, quietAt)).ToList();
         if (quietAllowed && !lowConfidence && reachedAt is null && atHighest.Count > 0 && atHighest.Max(h => h.Upper95) <= limitPercent * QuietFraction)
         {
+            // Below 1x on a weak fit the quiet is judged at today's queries, and the sentence keeps the caveat that the drop is not known.
             quietSentence = growthHolds
                 ? string.Create(CultureInfo.InvariantCulture, $"No CPU limit within {lookaheadWords} at up to {highestOffered:0.0#}x queries.")
-                : string.Create(CultureInfo.InvariantCulture, $"No CPU limit within {lookaheadWords} at today's queries.");
+                : dropNotKnown
+                    ? string.Create(CultureInfo.InvariantCulture, $"No CPU limit within {lookaheadWords} at today's queries. The CPU drop {dropAt} is not known.")
+                    : string.Create(CultureInfo.InvariantCulture, $"No CPU limit within {lookaheadWords} at today's queries.");
             headroomSentence = quietSentence;
         }
 
@@ -957,7 +974,7 @@ public static class CpuHeadroomEngine
         bool passed = meanLine.PassesCheck;
         string p95Words = p95Holds
             ? string.Create(CultureInfo.InvariantCulture, $" The hourly 95th percentile moves along its own fit, {p95Slope:0.###} points per {label.PerUnit} against {slope:0.###} for the mean.")
-            : string.Create(CultureInfo.InvariantCulture, $" The hourly 95th percentile's own fit is weak (slope {p95Line.Slope:0.###}, busiest 20% missed by {p95Line.BusyError:0.##} points against {p95Line.InError:0.##} in sample), so it moves by the larger of its slope and the mean's, {p95Slope:0.###} points per {label.PerUnit}.");
+            : string.Create(CultureInfo.InvariantCulture, $" The hourly 95th percentile's own fit is weak (slope {p95Line.Slope:0.###}, busiest 20% missed by {p95Line.BusyError:0.##} points against {p95Line.InError:0.##} in sample), so above today's queries it moves by the larger of its slope and the mean's, {p95Slope:0.###} points per {label.PerUnit}, and below them it stays at today's.");
         string sentence = passed
             ? string.Create(CultureInfo.InvariantCulture, $"CPU fitted against {label.Load} on the quieter 80% of hours predicts the busiest 20% within {BusyErrorRatioLimit:0.#} times its in-sample error ({busyError:0.##} against {inError:0.##} points), so the queries multiplier scales CPU along that line up to {highestMultiplier:0.0#}x, the highest load the server has shown.{p95Words}")
             : slope <= 0

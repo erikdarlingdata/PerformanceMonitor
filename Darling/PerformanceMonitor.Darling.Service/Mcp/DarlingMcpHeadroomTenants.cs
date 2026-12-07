@@ -55,7 +55,7 @@ internal static class DarlingMcpHeadroomTenants
     /// <summary>The tenant read and engine for one server. <see cref="Status"/> is ok with <see cref="Result"/>, else not_collected (a
     /// PostgreSQL target), empty (the read found no tenant database) or failed (the read threw or passed its deadline) with
     /// <see cref="Note"/> saying why the tenants were not applied, or invalid with <see cref="Refusal"/> set, the answer instead (a
-    /// template that matches no tenant database).</summary>
+    /// template that matches no tenant database, on a server that has one).</summary>
     internal sealed record TenantAnswer(string Status, TenantGrowthResult? Result, PerfCastTenantRead? Read, string? Note, string? Refusal);
 
     /// <summary>
@@ -94,7 +94,8 @@ internal static class DarlingMcpHeadroomTenants
             var result = TenantGrowthEngine.Project(new TenantGrowthRequest(Inputs(read), cpuRead.CpuHours, cpuRead.CpuCounts, asOf, tenantsToAdd, templateName, read.SizeInventory));
             if (result.RefusalReason is { } reason)
             {
-                return templateName is not null
+                // Only a template that matches no tenant database is the request's fault. A server with no tenant database is empty, template or not.
+                return result.TemplateMismatch && templateName is not null
                     ? new(StateInvalid, null, read, null, McpHelpers.Refusal("tenant_template", $"Invalid tenant_template value '{templateName}'. {reason}"))
                     : new(StateEmpty, null, read, $"The tenants were not applied, so every section answers at today's queries: {reason}", null);
             }
@@ -279,6 +280,9 @@ internal static class DarlingMcpHeadroomTenants
                 runs_without_drain_count = collector.RunsWithoutDrainCount,
                 baseline_rows = collector.BaselineRows,
                 gap_hours = collector.GapHoursUtc.Count,
+                excluded_databases = Names(collector.ExcludedDatabases ?? []),
+                legacy_hourly_hours = collector.LegacyHourlyHoursUtc.Count,
+                sentence = CollectorSentence(collector),
             },
             check = r.Check is not { } c ? null : new
             {
@@ -321,6 +325,28 @@ internal static class DarlingMcpHeadroomTenants
             },
             io = IoSentence,
         };
+    }
+
+    /// <summary>What the attributed share cannot see, or null when the collector excludes no database and no hour came from the legacy
+    /// hourly. Names are cut as the section's lists are: <see cref="NamesShown"/>, then how many more.</summary>
+    internal static string? CollectorSentence(PerfCastTenantCollectorFacts collector)
+    {
+        var parts = new List<string>();
+        if (collector.ExcludedDatabases is { Count: > 0 } excluded)
+        {
+            string names = excluded.Count <= NamesShown
+                ? string.Join(", ", excluded)
+                : string.Create(Inv, $"{string.Join(", ", excluded.Take(NamesShown))} and {excluded.Count - NamesShown} more");
+            parts.Add(string.Create(Inv, $"The share leaves out the server's excluded databases, which the collector never reads ({names})."));
+        }
+
+        int legacy = collector.LegacyHourlyHoursUtc.Count;
+        if (legacy > 0)
+        {
+            parts.Add(string.Create(Inv, $"{legacy} hour{(legacy == 1 ? "" : "s")} came from the legacy hourly, whose sums may include baseline rows, so the CPU tied to databases in {(legacy == 1 ? "it" : "them")} may run high."));
+        }
+
+        return parts.Count == 0 ? null : string.Join(" ", parts);
     }
 
     private static double? Mb(double? bytes) => bytes is { } b && double.IsFinite(b) ? Math.Round(b / BytesPerMb, 1) : null;

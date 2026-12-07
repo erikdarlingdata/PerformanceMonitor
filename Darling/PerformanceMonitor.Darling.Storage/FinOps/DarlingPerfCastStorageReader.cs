@@ -88,8 +88,9 @@ WINDOW newest AS (PARTITION BY s.database_name, s.file_id ORDER BY s.collection_
 ORDER BY s.database_name, s.file_id, " + DayBucket + @", (s.used_size_mb IS NULL), s.collection_time DESC, s.collection_id DESC";
 
     /// <summary>The latest row of every other file (log, tempdb, FILESTREAM, full text, a blank type) over the recent
-    /// window, only so the engine can name them as left out. $1 server_id, $2 the recent window start (exclusive), $3
-    /// the as-of instant (inclusive), $4 one database or NULL.</summary>
+    /// window, so the engine can name them as left out and the tenant read can size a database's log from its allocated
+    /// size. $1 server_id, $2 the recent window start (exclusive), $3 the as-of instant (inclusive), $4 one database or
+    /// NULL.</summary>
     public const string OtherFilesSql = @"
 SELECT DISTINCT ON (s.database_name, s.file_id)
     s.database_name,
@@ -97,7 +98,8 @@ SELECT DISTINCT ON (s.database_name, s.file_id)
     s.file_name,
     s.file_type_desc,
     " + VolumeKey.Sql + @" AS volume_mount_point,
-    s.collection_time
+    s.collection_time,
+    s.total_size_mb
 FROM v_database_size_stats AS s
 WHERE s.server_id = $1
 AND   s.collection_time > $2 AND s.collection_time <= $3
@@ -108,10 +110,11 @@ ORDER BY s.database_name, s.file_id, s.collection_time DESC";
 
     /// <summary>Each data file's daily samples over the last <see cref="StorageHeadroomProjection.LongLineDays"/> days
     /// up to <paramref name="asOfUtc"/>, for one server or one of its databases, plus every other file seen in the last
-    /// <see cref="StorageHeadroomProjection.RecentSampleDays"/> days with no samples, for the engine to name, less every
-    /// file of a database the newest database states snapshot no longer lists and none of whose rows is newer than it
-    /// (#10651). A file's name, type and volume are from its latest row. Files come back in database and file id order,
-    /// samples oldest first. <paramref name="logger"/> takes the warning when the snapshot read fails open.</summary>
+    /// <see cref="StorageHeadroomProjection.RecentSampleDays"/> days with no samples and a newest row holding only its
+    /// latest stamp and allocated size, for the engine to name, less every file of a database the newest database states
+    /// snapshot no longer lists and none of whose rows is newer than it (#10651). A file's name, type and volume are from
+    /// its latest row. Files come back in database and file id order, samples oldest first. <paramref name="logger"/> takes
+    /// the warning when the snapshot read fails open.</summary>
     public static async Task<List<StorageFileSeries>> GetFileSeriesAsync(
         NpgsqlDataSource dataSource, int serverId, string? databaseName, DateTime asOfUtc, int commandTimeoutSeconds,
         CancellationToken cancellationToken, ILogger? logger = null) =>
@@ -203,9 +206,13 @@ ORDER BY s.database_name, s.file_id, s.collection_time DESC";
             while (await reader.ReadAsync(cancellationToken))
             {
                 var db = reader.IsDBNull(0) ? "" : reader.GetString(0);
+                var seen = DateTime.SpecifyKind(reader.GetDateTime(5), DateTimeKind.Utc);
+                /* The engine leaves every other file out before it reads a sample or newest row, so the newest row carries only
+                   the allocated size the tenant read sizes a log from (#10787). */
                 series.Add(ReadFile(reader, db, reader.GetInt32(1), Array.Empty<StorageFileSample>()) with
                 {
-                    LastSeenUtc = DateTime.SpecifyKind(reader.GetDateTime(5), DateTimeKind.Utc),
+                    LastSeenUtc = seen,
+                    NewestRow = new StorageFileSample(seen, UsedSizeMb: null, TotalSizeMb: DecimalOrNull(reader, 6), MaxSizeMb: null, VolumeFreeMb: null),
                 });
             }
         }
