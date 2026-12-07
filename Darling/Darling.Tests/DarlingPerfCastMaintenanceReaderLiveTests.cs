@@ -497,7 +497,7 @@ public sealed class DarlingPerfCastMaintenanceReaderLiveTests
         foreach (var tag in new[] { job, "  sauvegarde COMPLÈTE " })
         {
             var read = await DarlingPerfCastMaintenanceReader.ReadAsync(dataSource, CollationServerId, [tag], AsOf, 14, 30, ct);
-            Assert.Equal(1, Assert.Single(read.Jobs, j => j.JobName == tag.Trim()).Runs.Count);
+            Assert.Single(Assert.Single(read.Jobs, j => j.JobName == tag.Trim()).Runs);
             Assert.True(await DarlingPerfCastMaintenanceReader.RanInLastDaysAsync(dataSource, CollationServerId, tag, AsOf, 7, 30, ct));
         }
     }
