@@ -3145,7 +3145,9 @@ public sealed partial class DarlingWorker
 
     /// <summary>
     /// #4391: whether a materialization-hole repair pass's summary is clean enough to stamp the repair
-    /// epoch — true only when the pass had zero isolated per-aggregate failures. Deferred holes
+    /// epoch — true only when the pass had zero isolated per-aggregate failures. An off-grid aggregate with holes
+    /// whose chunk width could not be set before the repair counts as one (#10663), so the Periodic pass
+    /// relaunches the repair for it instead of leaving its holes to the next start. Deferred holes
     /// (<see cref="TimescaleSupport.MaterializationHoleRepairSummary.HolesDeferred"/>) and holes still
     /// remaining after repair do not disqualify a stamp: those are re-measured fresh by the Periodic raw
     /// purge trigger's own hole scan at drop time, so a deferred-but-otherwise-clean pass may still stamp.
