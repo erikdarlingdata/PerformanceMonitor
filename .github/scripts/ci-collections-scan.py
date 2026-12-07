@@ -34,13 +34,11 @@ def worker(suite, tests_dir, out_dir):
         with open(out, "wb") as fo, open(err, "wb") as fe:
             head = subprocess.run(["git", "-C", tests_dir, "rev-parse", "HEAD"], stdout=subprocess.PIPE, stderr=fe)
             if head.returncode != 0:
-                fe.write(f"git rev-parse HEAD failed in {tests_dir}, so the scan cannot record its commit
-".encode())
+                fe.write(f"git rev-parse HEAD failed in {tests_dir}, so the scan cannot record its commit\n".encode())
                 code = 1
             else:
                 scan = subprocess.run([sys.executable, "-I", PACK, "collections", "--tests-dir", tests_dir], stdout=subprocess.PIPE, stderr=fe)
-                fo.write(b"rev	" + head.stdout.strip() + b"
-" + scan.stdout)
+                fo.write(b"rev\t" + head.stdout.strip() + b"\n" + scan.stdout)
                 code = scan.returncode
     except Exception as exc:  # the worker has no console: the reason goes where `wait` prints it
         with open(err, "a", encoding="utf-8") as fe:
@@ -85,7 +83,7 @@ def wait(suite, out_dir, timeout):
     with open(out, encoding="utf-8") as f:
         text = f.read().splitlines()
     lines = len(text)
-    if not any(ln.startswith(("use	", "serial	")) for ln in text):  # the rev line alone is not a scan (#10650)
+    if not any(ln.startswith(("use\t", "serial\t")) for ln in text):  # the rev line alone is not a scan (#10650)
         print(f"::error title=Collection scan found nothing::{suite}: {out} has no `use` or `serial` line, so the tests directory is wrong or the scan read no source.")
         return 1
     print(f"collection scan for {suite} done: {lines} lines in {out}")

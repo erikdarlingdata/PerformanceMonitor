@@ -30,14 +30,11 @@ OTHER = "0" * 40
 
 def write_scans(folder, rev, *body):
     for suite in ("darling", "lite"):
-        with open(os.path.join(folder, f"ci-collections-{suite}.txt"), "w", encoding="utf-8", newline="
-") as f:
+        with open(os.path.join(folder, f"ci-collections-{suite}.txt"), "w", encoding="utf-8", newline="\n") as f:
             if rev:
-                f.write(f"rev	{rev}
-")
+                f.write(f"rev\t{rev}\n")
             for line in body:
-                f.write(line + "
-")
+                f.write(line + "\n")
 
 
 def dry_run(folder, *extra):
@@ -48,7 +45,7 @@ def dry_run(folder, *extra):
 with tempfile.TemporaryDirectory() as empty:
     # A scan made from this commit that puts no class in a sorted collection (every class is a main class): the empty working
     # directory has no test sources to scan. It needs a `use` line, as a scan with none is refused (#10650).
-    write_scans(empty, head, "use	NoSuchClass	some-collection")
+    write_scans(empty, head, "use\tNoSuchClass\tsome-collection")
     done = subprocess.run([pwsh, "-NoProfile", "-File", os.path.join(scripts, "run-ci-leg.ps1"), "-LegCount", "2", "-DryRun", "-AllLegs",
                            "-CollectionScanDir", empty], cwd=empty, capture_output=True, text=True, timeout=300)
     text = done.stdout
@@ -62,7 +59,7 @@ with tempfile.TemporaryDirectory() as empty:
 
 # #10650: a leg refuses a scan from another commit, and one with no `use` or `serial` line, instead of splitting its classes by it.
 with tempfile.TemporaryDirectory() as folder:
-    write_scans(folder, OTHER, "use	NoSuchClass	some-collection")
+    write_scans(folder, OTHER, "use\tNoSuchClass\tsome-collection")
     stale = dry_run(folder)
     out = stale.stdout + stale.stderr
     if stale.returncode == 0 or OTHER not in out or head not in out or "-CollectionScanDir" not in out:
@@ -71,7 +68,7 @@ with tempfile.TemporaryDirectory() as folder:
     bare = dry_run(folder)
     if bare.returncode == 0 or "no use or serial line" not in bare.stdout + bare.stderr:
         failures.append(f"FAIL a scan with no use or serial line was not refused: exit {bare.returncode}, {(bare.stdout + bare.stderr)[-500:]}")
-    write_scans(folder, None, "use	NoSuchClass	some-collection")
+    write_scans(folder, None, "use\tNoSuchClass\tsome-collection")
     norev = dry_run(folder)
     if norev.returncode == 0:
         failures.append("FAIL a scan with no rev line was accepted")
