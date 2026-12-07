@@ -4241,6 +4241,9 @@ END $$;";
            edition limits read. Nullable, no DEFAULT, no backfill. The COPY names its columns, so an older build writes NULL there and reads
            nothing different. */
         new Migration(ServerPropertiesHostFacts.Version, "server-properties-host-facts", ServerPropertiesHostFacts.MigrationSql),
+        /* V342 (#10153): the Wait Pile-up alert's switch, two bars and window on the alert settings. Catalog-only columns with defaults (the switch off),
+           no backfill. An older build ignores them. */
+        new Migration(WaitPileupAlertSettings.Version, "wait-pileup-alert-settings", WaitPileupAlertSettings.MigrationSql),
     };
 
     /// <summary>
