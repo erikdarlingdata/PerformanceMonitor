@@ -1184,9 +1184,13 @@ r = scripts_run([SERVICE], sc_map)
 check("script tests: a product file alone does not run them", r.get("script_tests", ""), "false")
 check("script tests: a test class alone does not run them", scripts_run([DT + "D3Tests.cs"], sc_map).get("script_tests", ""), "false")
 check("script tests: documentation alone does not run them", scripts_run(["README.md"], sc_map).get("script_tests", ""), "false")
-r = scripts_run([SERVICE, "unknown/odd.bin"], sc_map)
+r = scripts_run([SERVICE, "global.json"], sc_map)
 # #10424: a pull request that plans every area without a script or workflow file does not pay leg 1 for the script tests.
 check("script tests: a product file that plans every area on a pull request does not run them", (r.get("areas", ""), r.get("script_tests", "")), ("all", "false"))
+# #10717: a pull request whose file list could not be fetched (ci-plan-run.sh writes one unknown/ path) plans every area, so it runs the script tests too.
+for u in ("unknown/changed-files-unavailable", "unknown/changed-files-cut-off"):
+    r = scripts_run([u], sc_map)
+    check("script tests: a pull request with an untrusted file list (" + u + ") runs them", (r.get("areas", ""), r.get("script_tests", "")), ("all", "true"))
 r = scripts_run([SERVICE, "unknown/odd.bin"], sc_map, event="push")
 check("script tests: a dev push that plans every area runs them", (r.get("areas", ""), r.get("script_tests", "")), ("all", "true"))
 check("script tests: a dev push of every area runs them", scripts_run([SERVICE], event="push").get("script_tests", ""), "true")

@@ -1852,6 +1852,53 @@ public static class AlertContextBuilders
         return TruncateText(judged, maxLength);
     }
 
+    /// <summary>The length a Wait Pile-up card cuts each sample statement to: three of them share one detail item.</summary>
+    public const int WaitPileupStatementLength = 150;
+
+    /// <summary>
+    /// The Wait Pile-up card's item for one firing wait type (#10153): the counts from the window read, then, when the requests read succeeded and
+    /// still found requests on the wait, the longest elapsed time and the top statements, databases, logins and programs of the snapshot collection matched to the newest judged run.
+    /// A statement goes through <see cref="TruncateStatement"/>, so a sensitive one reads as the placeholder.
+    /// </summary>
+    public static AlertDetailItem BuildWaitPileupItem(WaitPileupEvaluator.Finding finding, WaitPileupEvaluator.Detail? detail)
+    {
+        var item = new AlertDetailItem
+        {
+            Heading = finding.WaitType,
+            Fields = new()
+            {
+                ("Active requests", string.Create(CultureInfo.InvariantCulture,
+                    $"{finding.NewestRequests:N0} now, at least {finding.FewestRequests:N0} in each of the last {finding.RunCount} collections ({finding.SpanMinutes} min)")),
+                ("Severity", finding.Severity == AlertSeverityLevel.Critical ? "CRITICAL" : "WARNING"),
+            }
+        };
+
+        if (detail is null)
+        {
+            return item;
+        }
+
+        item.Fields.Add(("Longest elapsed", FormatDuration(detail.LongestElapsedMs / 1000)));
+        for (var i = 0; i < detail.TopStatements.Count; i++)
+        {
+            var (name, count, sampleText) = detail.TopStatements[i];
+            var text = string.IsNullOrWhiteSpace(sampleText) ? name : TruncateStatement(sampleText, WaitPileupStatementLength);
+            item.Fields.Add((string.Create(CultureInfo.InvariantCulture, $"Statement {i + 1}"),
+                string.Create(CultureInfo.InvariantCulture, $"{count:N0} request{(count == 1 ? "" : "s")}: {text}")));
+        }
+
+        static string List(IReadOnlyList<(string Name, int Count)> top) =>
+            string.Join(", ", top.Select(t => string.Create(CultureInfo.InvariantCulture, $"{t.Name} ({t.Count:N0})")));
+
+        if (detail.TopDatabases.Count > 0)
+            item.Fields.Add(("Databases", List(detail.TopDatabases)));
+        if (detail.TopLogins.Count > 0)
+            item.Fields.Add(("Logins", List(detail.TopLogins)));
+        if (detail.TopPrograms.Count > 0)
+            item.Fields.Add(("Programs", List(detail.TopPrograms)));
+        return item;
+    }
+
     private static string FormatDuration(long seconds)
     {
         if (seconds < 60) return $"{seconds}s";

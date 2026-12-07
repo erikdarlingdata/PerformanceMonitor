@@ -72,7 +72,7 @@ public sealed record PerfCastMaintenanceRead(
 ///
 /// <para>Every <c>job_history</c> read binds a <c>collection_time</c> floor (<see cref="EventWindowFloor.For"/> of the
 /// lookback start), because the table is a hypertable on <c>collection_time</c> and a run is never collected before it
-/// starts.</para>
+/// starts, and stops at rows collected by the as-of instant, so an as-of replay reads only the job history known at as-of.</para>
 /// </summary>
 public static class DarlingPerfCastMaintenanceReader
 {
@@ -113,7 +113,8 @@ ORDER BY p.collection_time";
     /// <summary>
     /// The job outcome rows of the named jobs. $1 server_id, $2 the trimmed job names, $3 and $4 the lookback's local
     /// edges widened by <see cref="LocalBoundPadHours"/> (start exclusive, end inclusive), $5 the <c>collection_time</c>
-    /// floor. A name matches through the store's own <c>lower()</c> on both sides (#10632), the rule the tag table's unique
+    /// floor, $6 the as-of instant: only rows collected by then are read, so an as-of replay sees the runs known at as-of and
+    /// never a run collected after it, a run still going at as-of among them. A name matches through the store's own <c>lower()</c> on both sides (#10632), the rule the tag table's unique
     /// index keys on, so a name matches in every store collation: a C collation store folds only ASCII and a Turkish one
     /// folds I to a dotless i, where an invariant lowercase in .NET does neither. Each row comes back with the name it
     /// matched, and the caller keys the run by that name, so no second rule decides which tag a run is for. The caller keeps
@@ -131,6 +132,7 @@ JOIN unnest($2::text[]) AS n (name)
   ON lower(jh.job_name) = lower(n.name)
 WHERE jh.server_id = $1
 AND   jh.collection_time >= $5
+AND   jh.collection_time <= $6
 AND   jh.step_id = 0
 AND   jh.run_datetime > $3
 AND   jh.run_datetime <= $4
@@ -184,14 +186,16 @@ ORDER BY f.collection_time";
     public const string UnreadDatabasesSql = SizeFilesCte + @"
 SELECT count(*) FROM unread";
 
-    /// <summary>Whether the server has any job history row collected at or after the <c>collection_time</c> floor, a day
-    /// below the lookback start. $1 server_id, $2 the floor.</summary>
+    /// <summary>Whether the server has any job history row collected from the <c>collection_time</c> floor, a day below the
+    /// lookback start, to the as-of instant, so an as-of replay is told what job history was known at as-of. $1 server_id,
+    /// $2 the floor, $3 the as-of instant, naive UTC.</summary>
     public const string JobHistoryCollectedSql = @"
 SELECT EXISTS (
     SELECT 1
     FROM job_history AS c
     WHERE c.server_id = $1
     AND   c.collection_time >= $2
+    AND   c.collection_time <= $3
 )";
 
     /// <summary>Whether the job history collector has a successful run recorded in <c>collection_log</c> for the server
@@ -232,7 +236,8 @@ SELECT EXISTS (
     /// <c>Delete expired backup files</c> is not found, and a job that cleans up or checks backups under a word not in the
     /// list is found.</para>
     /// <para>$1 server_id, $2 and $3 the lookback's local edges widened by <see cref="LocalBoundPadHours"/>, $4 the
-    /// <c>collection_time</c> floor, $5 and $6 the local edges narrowed by the same pad. <c>inside</c> is whether the job
+    /// <c>collection_time</c> floor, $5 and $6 the local edges narrowed by the same pad, $7 the as-of instant, the last
+    /// <c>collection_time</c> read. <c>inside</c> is whether the job
     /// has a row between the narrowed edges, which is in the lookback for any clock. <c>edge_runs</c> are its run times
     /// outside them, which the caller judges by their UTC start.</para>
     /// </summary>
@@ -243,6 +248,7 @@ SELECT
 FROM job_history AS jh
 WHERE jh.server_id = $1
 AND   jh.collection_time >= $4
+AND   jh.collection_time <= $7
 AND   jh.run_datetime > $2
 AND   jh.run_datetime <= $3
 GROUP BY jh.job_id
@@ -310,13 +316,13 @@ OR     (NOT bool_or(coalesce(" + JobNameHoldsWord + @", false))
                 .ToList()))
             .ToList();
 
-        var collected = await ReadJobHistoryCollectedAsync(dataSource, serverId, lookback.Floor, commandTimeoutSeconds, cancellationToken);
+        var collected = await ReadJobHistoryCollectedAsync(dataSource, serverId, lookback.Floor, asOf, commandTimeoutSeconds, cancellationToken);
         /* Only a server with no job history needs to know whether the collector has run on it (#10632). */
         var collectorSucceeded = !collected
             && await ReadJobHistoryCollectorSucceededAsync(dataSource, serverId, lookback.Floor, asOf, commandTimeoutSeconds, cancellationToken);
         var backupJobs = await ReadAgentBackupJobsAsync(
             dataSource, serverId, lookback.PadStart, lookback.PadEnd, lookback.Floor, lookback.LocalStart.AddHours(LocalBoundPadHours),
-            lookback.LocalEnd.AddHours(-LocalBoundPadHours), commandTimeoutSeconds, cancellationToken);
+            lookback.LocalEnd.AddHours(-LocalBoundPadHours), asOf, commandTimeoutSeconds, cancellationToken);
         var hasBackup = backupJobs.Any(j => j.Inside || j.EdgeRuns.Any(t => lookback.InLookback(lookback.UtcOf(t))));
 
         /* Today's size is the newest total only when it is as recent as a run's pairing allows, against the as-of
@@ -392,6 +398,7 @@ OR     (NOT bool_or(coalesce(" + JobNameHoldsWord + @", false))
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = lookback.PadStart });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = lookback.PadEnd });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = lookback.Floor });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = lookback.AsOf });
         await BeforeCommandAsync(RunsSql, ct);
         await using var reader = await command.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
@@ -554,12 +561,13 @@ OR     (NOT bool_or(coalesce(" + JobNameHoldsWord + @", false))
     }
 
     private static async Task<bool> ReadJobHistoryCollectedAsync(
-        NpgsqlDataSource dataSource, int serverId, DateTime floor, int timeout, CancellationToken ct)
+        NpgsqlDataSource dataSource, int serverId, DateTime floor, DateTime asOfUtc, int timeout, CancellationToken ct)
     {
         await using var command = dataSource.CreateCommand(JobHistoryCollectedSql);
         command.CommandTimeout = timeout;
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = floor });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(asOfUtc, DateTimeKind.Unspecified) });
         await BeforeCommandAsync(JobHistoryCollectedSql, ct);
         var value = await command.ExecuteScalarAsync(ct);
         return value is true;
@@ -580,7 +588,7 @@ OR     (NOT bool_or(coalesce(" + JobNameHoldsWord + @", false))
 
     private static async Task<List<(bool Inside, DateTime[] EdgeRuns)>> ReadAgentBackupJobsAsync(
         NpgsqlDataSource dataSource, int serverId, DateTime padStart, DateTime padEnd, DateTime floor, DateTime innerStart,
-        DateTime innerEnd, int timeout, CancellationToken ct)
+        DateTime innerEnd, DateTime asOfUtc, int timeout, CancellationToken ct)
     {
         await using var command = dataSource.CreateCommand(AgentJobsSql);
         command.CommandTimeout = timeout;
@@ -590,6 +598,7 @@ OR     (NOT bool_or(coalesce(" + JobNameHoldsWord + @", false))
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = floor });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = innerStart });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = innerEnd });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(asOfUtc, DateTimeKind.Unspecified) });
         var jobs = new List<(bool, DateTime[])>();
         await BeforeCommandAsync(AgentJobsSql, ct);
         await using var reader = await command.ExecuteReaderAsync(ct);

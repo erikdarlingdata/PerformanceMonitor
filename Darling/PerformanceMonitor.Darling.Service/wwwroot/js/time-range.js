@@ -362,13 +362,15 @@ function wallYear(ms, zone) {
 
 const displayFormatters = new Map();
 
-/* One Intl formatter per locale, zone and shape, so a picker's refresh tick does not build new ones. An undefined locale is the
-   browser's own. */
+/* One Intl formatter per locale, zone and shape, so a picker's refresh tick does not build new ones. An undefined, null or empty
+   locale is the browser's own (#10688): all three share one key, so each builds the browser's formatter, never Intl's refusal of ""
+   or null. */
 function displayFormatter(locale, zone, shape, options) {
-  const key = (locale ?? "") + "|" + zone + "|" + shape;
+  const tag = locale || undefined;
+  const key = (tag ?? "") + "|" + zone + "|" + shape;
   let f = displayFormatters.get(key);
   if (!f) {
-    f = new Intl.DateTimeFormat(locale, { timeZone: zone, ...options });
+    f = new Intl.DateTimeFormat(tag, { timeZone: zone, ...options });
     displayFormatters.set(key, f);
   }
   return f;
@@ -379,13 +381,11 @@ function displayYear(ms, locale, zone) {
   return displayFormatter(locale, zone, "year", { year: "numeric" }).format(new Date(ms));
 }
 
-/* A bound as a person reads it (#10570): the locale's day and month, its year only when the range touches a year other than now's,
-   and the locale's short time (its medium time, with the seconds, on a fixed range whose bound has them), then the offset after a
-   wall time that happens twice, as in the fixed form. */
-function displayBound(ms, range, locale) {
+/* A bound as a person reads it (#10570): the locale's day and month, its year when `showYear` says the range touches a year other
+   than now's, and the locale's short time (its medium time, with the seconds, on a fixed range whose bound has them), then the
+   offset after a wall time that happens twice, as in the fixed form. */
+function displayBound(ms, range, locale, showYear) {
   const zone = range.zone;
-  const nowYear = displayYear(range.nowMs, locale, zone);
-  const showYear = displayYear(range.startMs, locale, zone) !== nowYear || displayYear(range.endMs, locale, zone) !== nowYear;
   const seconds = range.spec.kind === "fixed" && new Date(toWall(ms, zone)).getUTCSeconds() !== 0;
   const day = showYear
     ? displayFormatter(locale, zone, "dmy", { day: "2-digit", month: "2-digit", year: "numeric" })
@@ -401,11 +401,14 @@ function displayBound(ms, range, locale) {
 
 /**
  * The start, end and zone of a resolved range in `locale` (#10570), the text the picker shows beside its button, in its tooltip
- * and in its preview: "05.10. 00:00 - 08.10. 07:01 (UTC-04:00)" in de-DE. An undefined locale is the browser's. The range's
+ * and in its preview: "05.10. 00:00 - 08.10. 07:01 (UTC-04:00)" in de-DE. An undefined, null or empty locale is the browser's. The range's
  * `label` keeps the fixed form the shared fixture pins.
  */
 export function displayRange(range, locale) {
-  return displayBound(range.startMs, range, locale) + " - " + displayBound(range.endMs, range, locale) + " (" + range.zoneText + ")";
+  /* The year line is the locale's calendar's, worked out once for both bounds. */
+  const nowYear = displayYear(range.nowMs, locale, range.zone);
+  const showYear = displayYear(range.startMs, locale, range.zone) !== nowYear || displayYear(range.endMs, locale, range.zone) !== nowYear;
+  return displayBound(range.startMs, range, locale, showYear) + " - " + displayBound(range.endMs, range, locale, showYear) + " (" + range.zoneText + ")";
 }
 
 /** The length and `displayRange`: "3d  05.10. 00:00 - 08.10. 07:01 (UTC-04:00)" in de-DE. */
