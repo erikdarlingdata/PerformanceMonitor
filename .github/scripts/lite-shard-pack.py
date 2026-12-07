@@ -152,36 +152,6 @@ def read_source(path, errors="strict"):
         raise OSError(errno.EILSEQ, f"not valid UTF-8 (byte {e.start})", path) from e
 
 
-_COMPILE_INCLUDE = re.compile(r"<Compile\s[^>]*?\bInclude\s*=\s*\"([^\"]*)\"", re.IGNORECASE)
-
-
-def project_linked_sources(tests_dir):
-    """The .cs files the project in tests_dir compiles in from outside its folder (#10820), as sorted absolute paths: every
-    `<Compile Include="../Darling/Darling.Tests/X.cs" Link="X.cs" />` of a *.csproj directly in tests_dir (the project file writes
-    its separators as backslashes, and the path is read with either). A wildcard or an MSBuild property in an Include is skipped (the walk of the folder reads what it
-    names), and so is a file inside tests_dir, which the walk of the folder already reads. A named file that does not exist raises
-    the OSError that names it: a scan that skipped it would record the collections of a project that does not build."""
-    if not os.path.isdir(tests_dir):
-        return []
-    inside = os.path.normcase(os.path.realpath(tests_dir)) + os.sep
-    found = set()
-    for proj in sorted(glob.glob(os.path.join(glob.escape(tests_dir), "*.csproj"))):
-        with open(proj, encoding="utf-8-sig") as f:
-            text = f.read()
-        for m in _COMPILE_INCLUDE.finditer(text):
-            for item in m.group(1).split(";"):
-                item = item.strip()
-                if not item.lower().endswith(".cs") or "*" in item or "$(" in item:
-                    continue
-                path = os.path.normpath(os.path.join(tests_dir, item.replace("\\", "/")))
-                if (os.path.normcase(os.path.realpath(path)) + os.sep).startswith(inside):
-                    continue
-                if not os.path.isfile(path):
-                    raise FileNotFoundError(errno.ENOENT, f"linked from {os.path.basename(proj)} but not there", path)
-                found.add(path)
-    return sorted(found)
-
-
 def linked_texts():
     """The Darling.Tests sources: Lite.Tests compiles some of them in (ApplicationThemeGuard.cs), so a collection name a
     Lite.Tests declaration takes from a constant there is declared in this tree, not under Lite.Tests."""
@@ -193,7 +163,7 @@ def serial_collection_names(tests_dir):
     `[Xunit.CollectionDefinition(...)]`) under tests_dir, plus the declarations it could not resolve to a name.
     `name` is a string literal, a `Holder.Member` constant, found as `const string Member = "..."` in a class
     Holder, or a bare `Member` constant, found as `const string Member = "..."` in the class the attribute sits on."""
-    texts = [read_source(p) for p in source_files(tests_dir) + project_linked_sources(tests_dir)]  # #10820: and the files the project links in
+    texts = [read_source(p) for p in source_files(tests_dir)]
     names, unresolved, linked = set(), [], None
     for text in texts:
         for m in _SERIAL_DEF.finditer(text):

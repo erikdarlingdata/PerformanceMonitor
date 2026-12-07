@@ -33,7 +33,6 @@ leg refuse any other line and name it, and refuse a header that repeats or a bod
   ci-collections-scan.py sources <tests-dir>   print how many test sources (.cs outside bin and obj) the folder holds (#10667)
 """
 import hashlib
-import importlib.util
 import os
 import subprocess
 import sys
@@ -63,15 +62,6 @@ def _raise(exc):
     raise exc
 
 
-def _lite_pack():
-    """lite-shard-pack.py as a module: project_linked_sources there is the one reading of a tests project's linked files, shared with the packer (#10820)."""
-    spec = importlib.util.spec_from_file_location("lite_shard_pack", os.path.join(HERE, "lite-shard-pack.py"))
-    mod = importlib.util.module_from_spec(spec)
-    sys.dont_write_bytecode = True  # no __pycache__ beside the scripts in a checkout
-    spec.loader.exec_module(mod)
-    return mod
-
-
 def source_files(root):
     """The .cs files under root outside any folder named bin or obj, as sorted `/`-separated paths relative to root: the files
     the packer reads (darling-shard-pack.py's _source_texts skips those two folders). A folder that cannot be listed raises its
@@ -93,17 +83,10 @@ def source_fingerprint(tests_dir):
     tree. Raises RuntimeError naming a folder or file that cannot be read."""
     hasher = hashlib.sha256()
     seen = set()
-    for tag, root in (("tests", tests_dir), ("darling", os.path.join(REPO_ROOT, "Darling", "Darling.Tests")), ("lite", os.path.join(REPO_ROOT, "Lite.Tests")), ("linked", tests_dir)):
+    for tag, root in (("tests", tests_dir), ("darling", os.path.join(REPO_ROOT, "Darling", "Darling.Tests")), ("lite", os.path.join(REPO_ROOT, "Lite.Tests"))):
         try:
-            # #10820: "linked" is the files the tests project compiles in from outside its folder (the other test tree, tools/, tests/Shared/),
-            # which the packer reads with the folder's own. A linked file inside a tree above is hashed there, once, under that tree's tag.
-            if tag == "linked":
-                rels = [os.path.relpath(p, root).replace("\\", "/") if os.path.splitdrive(p)[0] == os.path.splitdrive(root)[0] else os.path.basename(p)
-                        for p in _lite_pack().project_linked_sources(tests_dir)]
-            else:
-                rels = source_files(root)
-            for rel in rels:
-                path = os.path.normpath(os.path.join(root, rel))
+            for rel in source_files(root):
+                path = os.path.join(root, rel)
                 key = os.path.normcase(os.path.realpath(path))
                 if key in seen:  # the tests folder is one of the two trees
                     continue
