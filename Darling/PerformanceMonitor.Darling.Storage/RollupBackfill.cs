@@ -686,22 +686,22 @@ AND   ca.user_view_name = '{view}'";
         {
             DateTime? clampedTo = null;
             var copyFloor = await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, fromUtc, cancellationToken, utcNow: utcNow, toUtc: toUtc);
-            Func<DateTime, DateTime, CancellationToken, Task<DateTime>>? floorFrom = null;
+            Func<DateTime, CancellationToken, Task<DateTime>>? floorFrom = null;
             if (copyFloor is null)
             {
                 /* #10720: no copy marker, so nothing below the interval hourly's oldest day was copied in, and the corrected daily keeps
                    the days its 7-day source has since lost. The interval hourly's floor keeps a forced repair from emptying them (and
                    moves past a source chunk the retention can drop, #10720 item 6). */
                 copyFloor = await TimescaleSupport.ReadIntervalDailyRefreshFloorAsync(connection, view, fromUtc, cancellationToken, utcNow: utcNow, toUtc: toUtc);
-                floorFrom = (from, to, token) => ReadIntervalFloorFromAsync(connection, view, from, to, utcNow, token);
+                floorFrom = (from, token) => ReadIntervalFloorFromAsync(connection, view, from, toUtc, utcNow, token);
             }
             else
             {
                 /* #10720: the marker's floor rises with the interval hourly's oldest row (#10626), and the wait before a lock retry can
                    be long enough for retention to move that row. A retry reads the floor again, from the range's own start. */
                 var rangeStart = fromUtc;
-                floorFrom = async (from, to, token) =>
-                    await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, rangeStart, token, utcNow: utcNow, toUtc: to) is DateTime markedFloor && from < markedFloor
+                floorFrom = async (from, token) =>
+                    await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, rangeStart, token, utcNow: utcNow, toUtc: toUtc) is DateTime markedFloor && from < markedFloor
                         ? markedFloor
                         : from;
             }
@@ -765,16 +765,15 @@ AND   ca.user_view_name = '{view}'";
     internal static async Task<Exception?> ReleaseCopyLockAsync(
         NpgsqlConnection connection, RefreshDisclosure disclosure, NpgsqlDataSource? dataSource = null)
     {
-        /* #10824: a session that is no longer open (a failover, a 57P01, a network cut) has ended on the client, and the server drops its
-           advisory locks when it notices (at once for a closed session, when keepalive ends the backend after a network cut), so there
-           is no unlock to send. Running the unlock anyway raised "Connection is not open", which set
+        /* #10824: a session that is no longer open (a failover, a 57P01, a network cut) released its advisory locks when it went, so there
+           is no unlock to fail and no lock to free. Running the unlock anyway raised "Connection is not open", which set
            CopyLockReleaseFailed and made the worker name #10645 for a closure the release did not cause. A notice says what happened,
            and the returned exception keeps a completed refresh from carrying on with a closed session as before. */
         if (connection.State != System.Data.ConnectionState.Open)
         {
             var closed = new InvalidOperationException(
                 "the store session was no longer open when the Query Store corrected daily copy's lock was due for release");
-            disclosure.Notice($"{closed.Message}, so the session has ended and the server drops its advisory lock when it notices (#10824)");
+            disclosure.Notice($"{closed.Message}, and a closed session holds no advisory lock (#10824)");
             return closed;
         }
 
@@ -864,8 +863,7 @@ AND   ca.user_view_name = '{view}'";
             }
         }
 
-        /* #10809: the floor is read for the part's own range, so a part is not held back by rows the aggregate holds in another part. */
-        Func<DateTime, DateTime, CancellationToken, Task<DateTime>> floorFrom = (from, to, token) => ReadIntervalFloorFromAsync(connection, view, from, to, utcNow, token);
+        Func<DateTime, CancellationToken, Task<DateTime>> floorFrom = (from, token) => ReadIntervalFloorFromAsync(connection, view, from, toUtc, utcNow, token);
         Func<CancellationToken, Task<IReadOnlyList<DateTime>>> readPartialDays = token => TimescaleSupport.ReadDayGrainDailyPartialDaysAsync(connection, view, token, utcNow);
 
         /* #10804 review: the days this refresh left alone, kept for the caller's reason and day count. */
@@ -937,7 +935,7 @@ AND   ca.user_view_name = '{view}'";
                     /* #10775 review: the floor is read before every part but the first, which the plan's own read covers. A part before
                        this one can run for minutes and the interval daily's retention can move its oldest day past this part's start, and a
                        forced refresh from the old start would empty the day-grain rows of the days it no longer holds. */
-                    var partFrom = i == skipDays.Count - 1 ? after : await floorFrom(after, upper, cancellationToken);
+                    var partFrom = i == skipDays.Count - 1 ? after : await floorFrom(after, cancellationToken);
                     part = partFrom >= upper ? (false, partFrom) : await RunPartAsync(partFrom, upper, firstPartialDays);
                     if (part.Ran)
                     {
@@ -969,7 +967,7 @@ AND   ca.user_view_name = '{view}'";
                         continue;
                     }
 
-                    var olderFrom = await floorFrom(fromUtc, partialDay, cancellationToken);
+                    var olderFrom = await floorFrom(fromUtc, cancellationToken);
                     part = olderFrom >= partialDay ? (false, olderFrom) : await RunPartAsync(olderFrom, partialDay, firstPartialDays);
                 }
                 else
@@ -1011,7 +1009,7 @@ AND   ca.user_view_name = '{view}'";
         NpgsqlConnection connection, string view, DateTime fromUtc, DateTime toUtc, bool force,
         RefreshDisclosure disclosure, CancellationToken cancellationToken,
         int concurrentRefreshAttempts = ConcurrentRefreshAttempts, Func<TimeSpan>? budgetLeft = null,
-        Action<TimeSpan>? concurrentWait = null, Func<DateTime, DateTime, CancellationToken, Task<DateTime>>? floorFrom = null,
+        Action<TimeSpan>? concurrentWait = null, Func<DateTime, CancellationToken, Task<DateTime>>? floorFrom = null,
         Func<CancellationToken, Task<IReadOnlyList<DateTime>>>? readPartialDays = null, IReadOnlyList<DateTime>? knownPartialDays = null,
         DateTime? utcNow = null)
     {
@@ -1021,7 +1019,7 @@ AND   ca.user_view_name = '{view}'";
                hourly's retention to drop the days the first read counted as held, and a forced refresh from the old floor would empty them. */
             if (attempt > 1 && floorFrom is not null)
             {
-                fromUtc = await floorFrom(fromUtc, toUtc, cancellationToken);
+                fromUtc = await floorFrom(fromUtc, cancellationToken);
                 if (fromUtc >= toUtc)
                 {
                     return (false, fromUtc, false);
