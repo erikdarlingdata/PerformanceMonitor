@@ -1365,9 +1365,9 @@ LIMIT 1";
                that boundary. The day before the first whole day the source holds from there is the day to repair. With none pending
                the boundary has not moved. A pass that cut has consumed the invalidations, so it keeps the boundary day. */
             if (!cutRan && currentFloor is DateTime floorNow
-                && await ReadEarliestPendingCorrectedDailyInvalidationAsync(connection, marker.Floor, floorNow, cancellationToken) is DateTime pendingFrom)
+                && await ReadEarliestPendingCorrectedDailyInvalidationAsync(connection, marker.Floor, floorNow, cancellationToken) is DateTime earliestPending)
             {
-                oneTimeDay = CeilDay(pendingFrom).AddDays(-1);
+                oneTimeDay = CeilDay(earliestPending).AddDays(-1);
             }
 
             /* The rewrite works on a day inside the heal's range only: a day outside it is named in the key with no rewrite. */
@@ -1835,7 +1835,7 @@ LIMIT 1";
         }
 
         var skippedLast = false;
-        if (marker.IsDone && marker.AnalyzeFrom is DateTime pendingFrom)
+        if (marker.IsDone && marker.AnalyzeFrom is DateTime earliestPending)
         {
             var range = await AnalyzeQueryStoreDailyCopyRangeAsync(connection, mat, pendingFrom, marker.Floor, finish.Token, pass);
             var left = range.Left;
