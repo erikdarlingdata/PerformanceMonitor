@@ -226,6 +226,19 @@ with tempfile.TemporaryDirectory() as tmp:
               f"{by_shard.get(shard, [])[:3]} vs {one_lines[:3]}")
         check(f"pack-legs --all-shards prints the headers --shard {shard} prints", every_headers == [ln for ln in single[shard] if ln.startswith("#")], str(every_headers)[:200])
 
+    # #10889: a leg cuts each suite on its own (pack-legs given one suite). Each suite alone holds every one of its classes in exactly
+    # one shard and prints no line of the other suite.
+    def only_args(suite, *extra):
+        return [sys.executable, "-I", os.path.join(scripts, "darling-shard-pack.py"), "pack-legs", "--shards", "3", *extra,
+                f"--{suite}-classes", files[suite], f"--{suite}-parts", os.path.join(tmp, f"{suite}-parts.txt")]
+    for suite, names in (("darling", d_names), ("lite", l_names)):
+        got = []
+        for shard in range(3):
+            r = subprocess.run(only_args(suite, "--shard", str(shard)), capture_output=True, text=True)
+            check(f"pack-legs {suite} alone, shard {shard} exit code", r.returncode == 0, r.stderr.strip()[:200])
+            got += [ln.partition("	")[2] for ln in r.stdout.splitlines() if not ln.startswith("#") and ln.partition("	")[0] == suite]
+            check(f"pack-legs {suite} alone prints no line of the other suite", all(ln.startswith("#") or ln.partition("	")[0] == suite for ln in r.stdout.splitlines()), r.stdout[:200])
+        check(f"pack-legs {suite} alone covers every class once", sorted(got) == sorted(names), f"{len(got)} lines for {len(names)} classes")
     # #10662: --shard and --all-shards together are refused, not one of them taken in silence.
     both = subprocess.run(pack_args("--shard", "0", "--all-shards"), capture_output=True, text=True)
     check("pack-legs refuses --shard with --all-shards", both.returncode == 2 and "not both" in both.stderr and not both.stdout.strip(),

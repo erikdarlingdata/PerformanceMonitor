@@ -89,6 +89,22 @@ with tempfile.TemporaryDirectory() as folder:
     if norev.returncode == 0 or "norevline" not in squash(norev.stdout + norev.stderr):
         failures.append(f"FAIL a scan with no rev line was not refused naming the missing line: exit {norev.returncode}, {(norev.stdout + norev.stderr)[-500:]}")
 
+# #10889: a dry run with no built assembly lists from the weights table, which does not have a class added since its last refresh. Picking
+# such a class is not a missing class (the real legs list the built assembly and place it by name hash), so the plan job's dry run says so
+# in a plain line and prints no WARNING (#10864 printed one that read as a missing class).
+with tempfile.TemporaryDirectory() as folder:
+    write_scans(folder, head, "use\tNoSuchClass\tsome-collection")
+    known = re.split(r"[.+/]", next(iter(table)))[-1]
+    fresh = "BrandNewClassNoTableKnowsTests"
+    new_pick = dry_run(folder, "-Areas", "classes", "-OnlyDarlingClasses", f"{known},{fresh}", "-Leg", "1")
+    text = new_pick.stdout + new_pick.stderr
+    if new_pick.returncode != 0:
+        failures.append(f"FAIL a dry run that picks a class the weights table lacks exited {new_pick.returncode}: {text[-400:]}")
+    if "WARNING" in text:
+        failures.append(f"FAIL a dry run that picks a class the weights table lacks printed a WARNING: {text[-400:]}")
+    if not re.search(r"#10889: 1 picked classes are not in the weights table yet .*: " + fresh, text):
+        failures.append(f"FAIL a dry run that picks a class the weights table lacks did not name it in the plain line: {text[-400:]}")
+
 if failures:
     print("\n".join(failures))
     sys.exit(1)
