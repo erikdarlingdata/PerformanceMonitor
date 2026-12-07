@@ -358,7 +358,8 @@ LIMIT 1";
     /// <summary>
     /// The edition or tier the reference is matched on. SQL Server: the stored edition text as it is. Azure SQL Database: the tier inside
     /// the collector's "Azure SQL Database (tier)" text (the service objective then picks the hardware row). Azure SQL Managed Instance:
-    /// null, because the store records no tier for it (its edition text is "SQL Azure").
+    /// the tier inside the collector's "Azure SQL Managed Instance (tier)" text (#10566), or null for a row whose tier was not read, whose
+    /// edition text is "SQL Azure".
     /// </summary>
     public static string? EditionTextFor(PerfCastPlatform platform, string? edition)
     {
@@ -367,6 +368,7 @@ LIMIT 1";
             case PerfCastPlatform.SqlServer:
                 return string.IsNullOrWhiteSpace(edition) ? null : edition.Trim();
             case PerfCastPlatform.AzureSqlDatabase:
+            case PerfCastPlatform.AzureSqlManagedInstance:
                 if (string.IsNullOrWhiteSpace(edition))
                     return null;
                 var open = edition.IndexOf('(');
@@ -604,7 +606,10 @@ LIMIT 1";
             names.UnionWith(inventory.Databases);
         }
 
-        int? databaseCount = names.Count == 0 ? null : names.Count;
+        // #10566: a Managed Instance's tier caps user databases, so its count leaves the system databases and tempdb out. SQL Server's
+        // 32,767 counts every database.
+        var counted = platform == PerfCastPlatform.AzureSqlManagedInstance ? UserDatabaseCount(names) : names.Count;
+        int? databaseCount = names.Count == 0 ? null : counted;
 
         var identity = await DarlingIdentityCapacityReader.ReadNewestScansAsync(
             postgres, serverId, DatabaseFilter.All, end.AddHours(-IdentityHoursBack), end, commandTimeoutSeconds,
@@ -654,6 +659,18 @@ LIMIT 1";
         }
         return links;
     }
+
+    /// <summary>
+    /// The user databases among <paramref name="names"/> (#10566): every name but master, model, msdb and tempdb, the databases a Managed
+    /// Instance's user database cap leaves out. A name is a system database only in its own case, as sys.databases names them.
+    /// </summary>
+    public static int UserDatabaseCount(IEnumerable<string> names)
+    {
+        ArgumentNullException.ThrowIfNull(names);
+        return names.Count(n => !SystemDatabaseNames.Contains(n));
+    }
+
+    private static readonly HashSet<string> SystemDatabaseNames = new(StringComparer.Ordinal) { "master", "model", "msdb", "tempdb" };
 
     /// <summary>
     /// True when a file's growth increment is 0 (FILEGROWTH = 0): growth_pct 0 for a percent growth file, auto_growth_mb 0 otherwise. A
