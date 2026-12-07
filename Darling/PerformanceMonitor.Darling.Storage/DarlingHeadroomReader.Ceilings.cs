@@ -245,13 +245,15 @@ ORDER BY 1, 3, 2";
             DateTime rollupTo = plan?.To ?? default;
             if (plan is null && !measured && await HasRelationAsync(postgres, ioHourly, commandTimeoutSeconds, cancellationToken))
             {
-                /* Coverage not measured (a failed probe on a TimescaleDB store): the io hourly alone where the store holds it, as
-                   PerfCastConsumerReader.Hourly reads it, so a crossing hour past raw retention still lists its consumers. Its hours
-                   [start's hour, the hour after end's) hold every matched hour, so both raw edge ranges, [start, start's hour) and
-                   [the hour after end's, end), are empty. */
+                /* Coverage not measured (a failed probe on a TimescaleDB store): the io hourly where the store holds it, as
+                   PerfCastConsumerReader.Hourly reads it, so a crossing hour past raw retention still lists its consumers. Its whole
+                   hours are those PlanHourly gives with no floor or ceiling, [the first whole hour at or after start, end's hour), and
+                   the raw rows read only the partial hours at the edges, [start, that first hour) and [end's hour, end), so the hours
+                   match the split's window. */
+                var startHour = new DateTime(start.Year, start.Month, start.Day, start.Hour, 0, 0, DateTimeKind.Unspecified);
                 relation = "collect." + ioHourly + " AS f";
-                rollupFrom = new DateTime(start.Year, start.Month, start.Day, start.Hour, 0, 0, DateTimeKind.Unspecified);
-                rollupTo = new DateTime(end.Year, end.Month, end.Day, end.Hour, 0, 0, DateTimeKind.Unspecified).AddHours(1);
+                rollupFrom = startHour == DateTime.SpecifyKind(start, DateTimeKind.Unspecified) ? startHour : startHour.AddHours(1);
+                rollupTo = new DateTime(end.Year, end.Month, end.Day, end.Hour, 0, 0, DateTimeKind.Unspecified);
             }
 
             var sql = relation is null ? rawSql : stitchedSql.Replace(CeilingsRollupPlaceholder, relation, StringComparison.Ordinal);
