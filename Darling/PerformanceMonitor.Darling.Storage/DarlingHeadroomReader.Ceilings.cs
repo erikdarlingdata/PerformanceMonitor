@@ -155,9 +155,10 @@ ORDER BY 1, 3, 2";
     /// A stitched read of one kind (#10686): the hours in $4 inside the rollup's whole hours [$6, $7) from the stitched hourly
     /// (<see cref="CeilingsRollupPlaceholder"/>, alias f) by bucket, and the raw rows at the edges as two ranges, [$2, $6) below and
     /// [$7, $3] above, a row collected at as_of in (#10677). Raw retention keeps 4 days, so the rollup is what answers a crossing hour older than that. Each hour is read from
-    /// one arm only. The raw arms count a row's CPU only from $2 on (<see cref="CeilingsRawCpuMs"/>). The rollup sums its bucket's rows
-    /// with no interval each, so it counts every row in its first whole hour whole: a row there reaches before $2 only when its sample
-    /// interval is longer than the time from $2 to its collection time, at least the minutes from $2 to $6 (#10892).
+    /// one arm only. The raw arms count each row by <see cref="PerfCastRawCpu"/> (<see cref="CeilingsRawCpuMs"/>, #10899): in an edge hour
+    /// (the start's hour when $2 is past its hour floor, as_of's hour when $3 is past its) only the part of its interval inside the window
+    /// and inside that hour, and in a whole hour the whole row. The rollup sums its bucket's rows with no interval each, so it counts every
+    /// row whole, and its hours [$6, $7) are whole hours only, where the raw arms count each row whole too.
     /// </summary>
     private static string CeilingsStitched(string relation, string rawKey, string rawFilter, string rollupKey, string rollupFilter) => $@"
 {CeilingsRawRange(relation, rawKey, rawFilter, "s.collection_time >= $2 AND s.collection_time < $6")}

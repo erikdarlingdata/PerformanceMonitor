@@ -68,11 +68,27 @@ public sealed class DarlingPerfCastTenantReaderLiveTests
 VALUES ($1, $2, $3, $4, $5, $6, '0x0a', $7, $7, 1, $8)",
             Interlocked.Increment(ref _id), DarlingMcpTestData.Naive(at), ServerId, Server, (object?)database ?? DBNull.Value, hash, workerUs, intervalSeconds);
 
-    private static Task ProcedureAsync(NpgsqlConnection c, CancellationToken ct, string database, DateTime at, long workerUs) =>
+    private static Task ProcedureAsync(
+        NpgsqlConnection c, CancellationToken ct, string database, DateTime at, long workerUs, int intervalSeconds = 300, string name = "p_tenant") =>
         DarlingMcpTestData.ExecAsync(c, ct,
             @"INSERT INTO collect.procedure_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
-VALUES ($1, $2, $3, $4, $5, 'dbo', 'p_tenant', '0x0b', $6, $6, 1, 300)",
-            Interlocked.Increment(ref _id), DarlingMcpTestData.Naive(at), ServerId, Server, database, workerUs);
+VALUES ($1, $2, $3, $4, $5, 'dbo', $8, '0x0b', $6, $6, 1, $7)",
+            Interlocked.Increment(ref _id), DarlingMcpTestData.Naive(at), ServerId, Server, database, workerUs, intervalSeconds, name);
+
+    /// <summary>One file IO row of database <paramref name="database"/>: <paramref name="readBytes"/> bytes read over <paramref name="intervalSeconds"/>.</summary>
+    private static Task FileIoAsync(NpgsqlConnection c, CancellationToken ct, string database, DateTime at, long readBytes, int intervalSeconds) =>
+        DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.file_io_stats (collection_id, collection_time, server_id, server_name, database_name, file_name, delta_reads, delta_writes, delta_read_bytes, delta_write_bytes, sample_interval_seconds)
+VALUES ($1, $2, $3, $4, $5, 'file_1', 10, 0, $6, 0, $7)",
+            Interlocked.Increment(ref _id), DarlingMcpTestData.Naive(at), ServerId, Server, database, readBytes, intervalSeconds);
+
+    /// <summary>One wait row: <paramref name="waitMs"/> ms of <paramref name="waitType"/> over <paramref name="intervalSeconds"/> (NULL for a
+    /// row collected before V127).</summary>
+    private static Task WaitAsync(NpgsqlConnection c, CancellationToken ct, string waitType, DateTime at, long waitMs, int? intervalSeconds) =>
+        DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.wait_stats (collection_id, collection_time, server_id, server_name, wait_type, delta_waiting_tasks, delta_wait_time_ms, sample_interval_seconds)
+VALUES ($1, $2, $3, $4, $5, 3, $6, $7)",
+            Interlocked.Increment(ref _id), DarlingMcpTestData.Naive(at), ServerId, Server, waitType, waitMs, (object?)intervalSeconds ?? DBNull.Value);
 
     /// <summary>A coverage that measures nothing: the read probes for the io hourly and reads raw where the store has none.</summary>
     private static ValueTask<RollupCoverage> Unmeasured(NpgsqlDataSource _, CancellationToken __) =>
@@ -249,20 +265,34 @@ VALUES ($1, $2, $3, $4, $5, 'dbo', 'p_tenant', '0x0b', $6, $6, 1, 300)",
         });
     }
 
-    [Fact]
-    public async Task The_consumer_read_counts_only_the_part_of_a_row_s_interval_after_the_window_start()
+    /// <summary>The rows of one consumer kind over the class's window (00:30, 05:30], read raw.</summary>
+    private static Task<IReadOnlyList<PerfCastHourOfWeekConsumer>> ConsumersAsync(NpgsqlDataSource postgres, string kind, CancellationToken ct)
+    {
+        var read = PerfCastConsumerReader.ReadsOver(Unmeasured).Single(r => r.Kinds.Contains(kind));
+        var end = DateTime.SpecifyKind(AsOf, DateTimeKind.Unspecified);
+        return read.Read(postgres, ServerId, end - Lookback, end, 30, ct);
+    }
+
+    private static PerfCastHourOfWeekConsumer At(IReadOnlyList<PerfCastHourOfWeekConsumer> rows, int hour, string name) =>
+        rows.Single(r => r.HourOfWeek == PerfCastConsumerReader.HourOfWeek(Day.AddHours(hour)) && r.Name == name);
+
+    [Theory]
+    [InlineData("query", "0x01")]
+    [InlineData("procedure", "db_a.dbo.p_one")]
+    [InlineData("database_cpu", "db_a")]
+    public async Task The_consumer_read_counts_only_the_part_of_a_row_s_interval_after_the_window_start(string kind, string name)
     {
         await WithStoreAsync(async (c, ct) =>
         {
-            /* The window starts at 00:30. 0x01 collected at 00:35 over 900 s has 5 of its 15 minutes inside, 0x02 is wholly inside. */
+            /* The window starts at 00:30. The rows collected at 00:35 over 900 s have 5 of their 15 minutes inside, the rows at 00:50 over
+               300 s are wholly inside. Each kind's 00:35 row is a third of 9,000 ms beside a whole 3,000 ms row, so a share of 0.5. */
             await StatementAsync(c, ct, "db_a", Day.AddMinutes(35), 9_000_000, intervalSeconds: 900);
-            await StatementAsync(c, ct, "db_a", Day.AddMinutes(50), 3_000_000, intervalSeconds: 300, hash: "0x02");
+            await StatementAsync(c, ct, "db_b", Day.AddMinutes(50), 3_000_000, intervalSeconds: 300, hash: "0x02");
+            await ProcedureAsync(c, ct, "db_a", Day.AddMinutes(35), 9_000_000, intervalSeconds: 900, name: "p_one");
+            await ProcedureAsync(c, ct, "db_a", Day.AddMinutes(50), 3_000_000, intervalSeconds: 300, name: "p_two");
         }, async (postgres, _, ct) =>
         {
-            var query = PerfCastConsumerReader.ReadsOver(Unmeasured).Single(r => r.Kinds.Contains("query"));
-            var end = DateTime.SpecifyKind(AsOf, DateTimeKind.Unspecified);
-            var rows = await query.Read(postgres, ServerId, end - Lookback, end, 30, ct);
-            var first = rows.Single(r => r.HourOfWeek == PerfCastConsumerReader.HourOfWeek(Day) && r.Name == "0x01");
+            var first = At(await ConsumersAsync(postgres, kind, ct), 0, name);
             Assert.Equal(3000, first.Value, 6);
             Assert.Equal(0.5, first.Share!.Value, 6);
         });
@@ -357,6 +387,73 @@ VALUES ($1, $2, $3, $4, $5, 'dbo', 'p_tenant', '0x0b', $6, $6, 1, 300)",
                 Assert.Equal(ConsumerName(kind), last.Name);
                 Assert.Equal(4000, last.Value, 6);
             });
+    }
+
+    /* #10910: database_io and wait count each raw row by the CPU kinds' rule. The window is (00:30, 05:30]: the first hour counts from
+       00:30, the last hour is the 30 minutes [05:00, 05:30), and hour 02:00 is whole. */
+
+    [Fact]
+    public async Task The_database_io_read_counts_only_the_part_of_a_row_s_interval_inside_an_edge_hour_and_a_whole_hour_whole()
+    {
+        const long Mb = 1_048_576;
+        await WithStoreAsync(async (c, ct) =>
+        {
+            /* First hour: db_a's 9 MB over (00:20, 00:35] has a third inside, db_b's 3 MB over (00:45, 00:50] is wholly inside. */
+            await FileIoAsync(c, ct, "db_a", Day.AddMinutes(35), 9 * Mb, 900);
+            await FileIoAsync(c, ct, "db_b", Day.AddMinutes(50), 3 * Mb, 300);
+            /* A whole hour's row whose interval (01:50, 02:05] reaches into the hour before counts whole. */
+            await FileIoAsync(c, ct, "db_a", Day.AddHours(2).AddMinutes(5), 6 * Mb, 900);
+            /* Last hour: 8 MB over (04:30, 05:30], half of it inside [05:00, 05:30). */
+            await FileIoAsync(c, ct, "db_a", Day.AddHours(5).AddMinutes(30), 8 * Mb, 3600);
+        }, async (postgres, _, ct) =>
+        {
+            var rows = await ConsumersAsync(postgres, "database_io", ct);
+            Assert.Equal(3, At(rows, 0, "db_a").Value, 6);
+            Assert.Equal(0.5, At(rows, 0, "db_a").Share!.Value, 6);
+            Assert.Equal(3, At(rows, 0, "db_b").Value, 6);
+            Assert.Equal(6, At(rows, 2, "db_a").Value, 6);
+            Assert.Equal(4, At(rows, 5, "db_a").Value, 6);
+        });
+    }
+
+    [Fact]
+    public async Task The_wait_read_counts_only_the_part_of_a_row_s_interval_inside_an_edge_hour_and_a_whole_hour_whole()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            /* The same shapes as the database_io case, in wait ms. */
+            await WaitAsync(c, ct, "SOS_SCHEDULER_YIELD", Day.AddMinutes(35), 9000, 900);
+            await WaitAsync(c, ct, "CXPACKET", Day.AddMinutes(50), 3000, 300);
+            await WaitAsync(c, ct, "SOS_SCHEDULER_YIELD", Day.AddHours(2).AddMinutes(5), 6000, 900);
+            await WaitAsync(c, ct, "SOS_SCHEDULER_YIELD", Day.AddHours(5).AddMinutes(30), 8000, 3600);
+        }, async (postgres, _, ct) =>
+        {
+            var rows = await ConsumersAsync(postgres, "wait", ct);
+            Assert.Equal(3000, At(rows, 0, "SOS_SCHEDULER_YIELD").Value, 6);
+            Assert.Equal(0.5, At(rows, 0, "SOS_SCHEDULER_YIELD").Share!.Value, 6);
+            Assert.Equal(3000, At(rows, 0, "CXPACKET").Value, 6);
+            Assert.Equal(6000, At(rows, 2, "SOS_SCHEDULER_YIELD").Value, 6);
+            Assert.Equal(4000, At(rows, 5, "SOS_SCHEDULER_YIELD").Value, 6);
+        });
+    }
+
+    [Fact]
+    public async Task The_wait_read_leaves_out_a_row_with_a_zero_sample_interval_and_counts_a_row_with_no_interval_whole()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            /* Hour 02:00 is whole. SOS_SCHEDULER_YIELD's 5,000 ms row has a zero sample interval and adds nothing, as the database_io read
+               leaves such a row out. CXPACKET's 2,000 ms row has no interval, as a row collected before V127, and counts whole. */
+            await WaitAsync(c, ct, "SOS_SCHEDULER_YIELD", Day.AddHours(2).AddMinutes(10), 6000, 900);
+            await WaitAsync(c, ct, "SOS_SCHEDULER_YIELD", Day.AddHours(2).AddMinutes(20), 5000, 0);
+            await WaitAsync(c, ct, "CXPACKET", Day.AddHours(2).AddMinutes(30), 2000, null);
+        }, async (postgres, _, ct) =>
+        {
+            var rows = await ConsumersAsync(postgres, "wait", ct);
+            Assert.Equal(6000, At(rows, 2, "SOS_SCHEDULER_YIELD").Value, 6);
+            Assert.Equal(0.75, At(rows, 2, "SOS_SCHEDULER_YIELD").Share!.Value, 6);
+            Assert.Equal(2000, At(rows, 2, "CXPACKET").Value, 6);
+        });
     }
 
     [Fact]
