@@ -66,7 +66,9 @@ public enum QueryStoreDailyCopyOutcome
 /// them, or with another materialization (a rebuilt corrected daily), has no cut recorded. <paramref name="LongDay"/> is the day (#10580)
 /// of one server whose 1-day batch outran the copy's budget in the hourly pass: it cannot be cut into smaller slices, so the hourly pass
 /// leaves it to the long-batch step (<see cref="TimescaleSupport.RunQueryStoreDailyCopyLongBatchAsync"/>) and the commit that copies it
-/// clears it. A marker without it owes no long batch. <paramref name="LongDayFailures"/> is the count of runs of the long-batch step that
+/// clears it. When <paramref name="SliceDay"/> is the same day (#10649), the long batch is the one slice at <paramref name="SliceNext"/>: a slice
+/// of a several-server day that cannot be cut smaller, and its commit clears <paramref name="LongDay"/> while the cursor moves on. A marker
+/// without it owes no long batch. <paramref name="LongDayFailures"/> is the count of runs of the long-batch step that
 /// failed to copy <paramref name="LongDay"/>, null when none has: it is null wherever <paramref name="LongDay"/> is set to a new day or
 /// cleared, and from <see cref="TimescaleSupport.QueryStoreDailyCopyAlertAfter"/> of them the step logs an error. It is a count of its own
 /// because the hourly pass that stops at the long day records Copying, which clears the pass failure count. <paramref name="BoundaryRewritten"/> is the
@@ -577,8 +579,9 @@ LIMIT $3";
     /// <paramref name="budget"/> (<see cref="QueryStoreDailyCopyLongBatchBudget"/>), linked to <paramref name="stoppingToken"/>, and logs its
     /// start, its finish and the duration. It takes the copy's own lock through <see cref="CopyLegacyQueryStoreDailyAsync"/>, so it never
     /// runs beside the hourly pass's copy or the slice runner: a held lock answers <see cref="QueryStoreDailyCopyOutcome.Busy"/> and
-    /// leaves the day's attempt unused. It runs a given long day at most once per UTC day: a budget that runs out rolls the batch back,
-    /// logs one WARNING naming the day, and the next UTC day tries again. Answers <see cref="QueryStoreDailyCopyOutcome.NotDue"/> when no
+    /// leaves the day's attempt unused. After a failed run it does not run the same long day again on that UTC day: a budget that runs out
+    /// rolls the batch back, logs one WARNING naming the day, and the next UTC day tries again. A copied batch uses no attempt (#10649): a long
+    /// slice of a several-server day clears the long day, and the next heavy slice of the same day runs on the same UTC day. Answers <see cref="QueryStoreDailyCopyOutcome.NotDue"/> when no
     /// day is owed or the day already ran today. <paramref name="beforeCommit"/> is the copy's own test hook.
     /// </summary>
     public static async Task<QueryStoreDailyCopyOutcome> RunQueryStoreDailyCopyLongBatchAsync(
@@ -657,7 +660,6 @@ LIMIT $3";
             return outcome;
         }
 
-        s_queryStoreDailyCopyLongBatchRan[store] = (day, utcNow.Date);
         QueryStoreDailyCopyMarker? after = null;
         try
         {
@@ -681,6 +683,9 @@ LIMIT $3";
         }
         else
         {
+            /* #10649: only a failed run uses the day's attempt for the UTC day. A copied slice of a several-server day clears the long
+               day, and a second heavy slice of the same day runs on the same UTC day. */
+            s_queryStoreDailyCopyLongBatchRan[store] = (day, utcNow.Date);
             var failures = await CountLongDayFailureAsync(connection, logger, after, day, owing.LongDayFailures ?? 0, stoppingToken);
             if (failures >= QueryStoreDailyCopyAlertAfter)
             {
@@ -1414,7 +1419,12 @@ LIMIT 1";
                 var rangeTo = marker.IsDone ? healUpper : marker.Low;
                 var dayFrom = owedLongDay > rangeFrom ? owedLongDay : rangeFrom;
                 var dayTo = owedLongDay.AddDays(1) < rangeTo ? owedLongDay.AddDays(1) : rangeTo;
-                longNeeded = (await CopyDaysAsync(connection, materialization, dayFrom, dayTo, onlyMissing: marker.IsDone, 1, cancellationToken)).Count > 0;
+
+                /* #10649: a long slice of a several-server day is named by the slice cursor, and the day already holds the rows of the
+                   slices before it, so the day list below reads it as present. The day is still owed while the cursor names it inside the
+                   range. */
+                longNeeded = (marker.SliceDay == owedLongDay && dayFrom < dayTo)
+                    || (await CopyDaysAsync(connection, materialization, dayFrom, dayTo, onlyMissing: marker.IsDone, 1, cancellationToken)).Count > 0;
             }
 
             if (!longNeeded)
@@ -1656,7 +1666,13 @@ LIMIT 1";
                         /* The cursor and the low edge move with the slice, in its transaction: the last slice of a day clears the cursor and
                            (on the first copy) moves the low edge to that day. */
                         marker = !lastSlice
-                            ? marker with { SliceDay = low, SliceNext = slice + 1, SliceMaterialization = identity }
+                            ? marker with
+                            {
+                                SliceDay = low, SliceNext = slice + 1, SliceMaterialization = identity,
+                                /* #10649: a committed long slice clears the long day, so the hourly pass carries on with the next slice. */
+                                LongDay = isLongDay ? null : marker.LongDay,
+                                LongDayFailures = isLongDay ? null : marker.LongDayFailures,
+                            }
                             : marker with
                             {
                                 SliceDay = null, SliceNext = 0, SliceMaterialization = null, Low = lowMoves ? low : marker.Low,
@@ -1695,7 +1711,10 @@ LIMIT 1";
                    cut into more slices, so a longer pass of the same batch takes the same time again and fails the same way, on every
                    pass, with the ERROR after the third. Such a day is marked in the marker and left to the long-batch step, on a
                    budget of its own outside this pass, and this pass counts no failure for it. A day of several servers is cut into more
-                   slices by the step-down the cancel reaches, as before. The in-memory marker goes back to what the rolled-back
+                   slices by the step-down the cancel reaches, as before, until a batch cannot be cut smaller (#10649): a slice whose
+                   own server range holds one server, or any slice once the marker is at the most slices. That slice goes to the long-batch
+                   step too, and the marker's cursor names it (the long day is the cursor's day, and the cursor's next slice is the long
+                   one), so no new field is needed. The in-memory marker goes back to what the rolled-back
                    transaction started from, so the work after the batches never writes the day's uncommitted low edge. */
                 marker = markerBeforeBatch;
                 var oneServer = false;
@@ -1703,7 +1722,9 @@ LIMIT 1";
                 {
                     try
                     {
-                        oneServer = (await QueryStoreDailyCopyServerIdsAsync(connection, days[0], shortWait.Token)).Count <= 1;
+                        var dayServers = await QueryStoreDailyCopyServerIdsAsync(connection, days[0], shortWait.Token);
+                        var inSlice = dayServers.Count(id => (range.From is not int lo || id >= lo) && (range.To is not int hi || id < hi));
+                        oneServer = sliced ? inSlice <= 1 || marker.Slices >= QueryStoreDailyCopyMaxSlices : dayServers.Count <= 1;
                         if (oneServer)
                         {
                             /* #10580: a short or one-time rewrite day that is deferred is owed its rewrite in the same write. Without it the
@@ -1712,6 +1733,14 @@ LIMIT 1";
                                rewritten while the heal's range holds it, which is what keeps the long day needed until then. A day that
                                is already owed keeps the digest its cut stored. */
                             marker = marker with { LongDay = days[0], LongDayFailures = null };
+
+                            /* #10649: a slice of a several-server day is named by the cursor. A day of one server has one slice, which is the
+                               whole day, so its marker names none, as before. */
+                            if (sliced && dayServers.Count > 1)
+                            {
+                                marker = marker with { SliceDay = days[0], SliceNext = slice, SliceMaterialization = identity };
+                            }
+
                             if (rewriteDay && marker.BoundaryRewrite is null)
                             {
                                 marker = marker with { BoundaryRewrite = days[0], BoundaryDigest = null, BoundaryMaterialization = null };
@@ -1765,8 +1794,9 @@ LIMIT 1";
             }
 
             /* #10580: the long-batch step's pass ends with the long day's commit (a slice cursor under way on another day is finished
-               first, an ordinary batch of the same pass). */
-            if (longBatch && isLongDay && lastSlice)
+               first, an ordinary batch of the same pass). #10649: a long slice of a several-server day is one batch of its own, so the
+               step ends with it, and the hourly pass copies the slices after it. */
+            if (longBatch && isLongDay)
             {
                 break;
             }

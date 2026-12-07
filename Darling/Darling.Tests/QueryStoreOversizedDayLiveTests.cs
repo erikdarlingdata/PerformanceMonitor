@@ -32,7 +32,8 @@ public sealed class QueryStoreOversizedDayLiveTests
     /// the budget in the pass that tries it.</summary>
     private static readonly DateTime BigDay = D0.AddDays(10);
 
-    private static async Task<int> PassAsync(NpgsqlConnection connection, CapturingTestLogger log, Func<int> daysDone, Action onCommit, CancellationToken ct)
+    private static async Task<int> PassAsync(
+        NpgsqlConnection connection, CapturingTestLogger log, Func<int> daysDone, Action onCommit, CancellationToken ct, int cancelAfterCommits = 2)
     {
         using var copyBudget = CancellationTokenSource.CreateLinkedTokenSource(ct);
         await TimescaleSupport.RunQueryStoreDailyCopyStepAsync(
@@ -40,7 +41,7 @@ public sealed class QueryStoreOversizedDayLiveTests
             afterBatch: _ => onCommit(),
             beforeCommit: _ =>
             {
-                if (daysDone() == 2)
+                if (daysDone() == cancelAfterCommits)
                 {
                     copyBudget.Cancel();
                 }
@@ -266,6 +267,151 @@ public sealed class QueryStoreOversizedDayLiveTests
             var copied = (await MarkerAsync(connection, ct))!;
             Assert.Null(copied.LongDay);
             Assert.Equal(BigDay, copied.Low);
+        });
+
+    /// <summary>
+    /// #10649: BigDay holds three servers and the marker is at 4 slices, so the day is cut into one slice per server (a day with fewer
+    /// servers than slices gets one range per server). The slices are the pass's third, fourth and fifth commits (days 12 and 11 are the
+    /// first two), so a budget cancelled once three commits are done runs out inside the second server's slice.
+    /// </summary>
+    private static async Task StartThreeServerCopyAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await StartCopyAsync(connection, ct);
+        for (var server = 1; server <= 2; server++)
+        {
+            await InsertServerRowAsync(connection, BigDay.AddHours(6).AddMinutes(30), 30_000 + server, ServerId - server, ct);
+        }
+
+        await RefreshLegacyAsync(connection, BigDay.AddDays(-1), BigDay.AddDays(2), ct);
+        await WriteMarkerAsync(connection, (await MarkerAsync(connection, ct))! with { Slices = 4 }, ct);
+    }
+
+    /// <summary>The server ids the corrected daily holds on <paramref name="day"/>, lowest first, comma separated.</summary>
+    private static async Task<string> CorrectedServersAsync(NpgsqlConnection connection, DateTime day, CancellationToken ct)
+    {
+        await using var read = new NpgsqlCommand(
+            $"SELECT coalesce(string_agg(server_id::text, ',' ORDER BY server_id), '') FROM (SELECT DISTINCT server_id FROM collect.{CorrectedDaily} WHERE bucket = $1) AS s",
+            connection);
+        read.Parameters.AddWithValue(day);
+        return (string)(await read.ExecuteScalarAsync(ct))!;
+    }
+
+    private static string Servers(params int[] ids) => string.Join(',', ids);
+
+    /// <summary>
+    /// #10649: a several-server day cut into one-server slices whose second slice outruns the budget used to step down to 8 slices,
+    /// which cut nothing smaller, and the day was refused on every pass. That slice has one server in its range, so it cannot be cut
+    /// smaller: the hourly pass leaves it to the long-batch step, names it in the marker (the long day, and the cursor at its slice)
+    /// and counts no failure. The step copies that slice alone, the commit clears the long day, and the next hourly pass finishes
+    /// the day with the slice after it and moves the low edge.
+    /// </summary>
+    [Fact]
+    public Task AOneServerSliceOfASeveralServerDay_GoesToTheLongStep()
+        => RunLiveAsync("one-server slice of a several-server day", async (connection, ct) =>
+        {
+            await StartThreeServerCopyAsync(connection, ct);
+            var done = 0;
+            var log = new CapturingTestLogger();
+            Assert.Equal(0, await PassAsync(connection, log, () => done, () => done++, ct, cancelAfterCommits: 3));
+
+            var deferred = (await MarkerAsync(connection, ct))!;
+            Assert.Equal(BigDay, deferred.LongDay);
+            Assert.Equal(BigDay, deferred.SliceDay);
+            Assert.Equal(1, deferred.SliceNext);
+            Assert.Equal(4, deferred.Slices);
+            Assert.Null(deferred.LongDayFailures);
+            Assert.Equal(BigDay.AddDays(1), deferred.Low);
+            Assert.DoesNotContain("passes in a row", log.Joined, StringComparison.Ordinal);
+            Assert.Equal(Servers(ServerId - 2), await CorrectedServersAsync(connection, BigDay, ct));
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Copying, await TimescaleSupport.RunQueryStoreDailyCopyLongBatchAsync(
+                connection, null, Reached, TimescaleSupport.QueryStoreDailyCopyLongBatchBudget, ct));
+            var stepped = (await MarkerAsync(connection, ct))!;
+            Assert.Null(stepped.LongDay);
+            Assert.Null(stepped.LongDayFailures);
+            Assert.Equal(BigDay, stepped.SliceDay);
+            Assert.Equal(2, stepped.SliceNext);
+            Assert.Equal(BigDay.AddDays(1), stepped.Low);
+            Assert.Equal(Servers(ServerId - 2, ServerId - 1), await CorrectedServersAsync(connection, BigDay, ct));
+
+            done = 0;
+            Assert.Equal(0, await PassAsync(connection, new CapturingTestLogger(), () => done, () => done++, ct, cancelAfterCommits: int.MaxValue));
+            var finished = (await MarkerAsync(connection, ct))!;
+            Assert.Null(finished.LongDay);
+            Assert.Null(finished.SliceDay);
+            Assert.True(finished.Low <= BigDay);
+            Assert.Equal(Servers(ServerId - 2, ServerId - 1, ServerId), await CorrectedServersAsync(connection, BigDay, ct));
+            Assert.Equal(
+                await DailyHashAsync(connection, LegacyDaily, BigDay, BigDay.AddDays(1), ct),
+                await DailyHashAsync(connection, CorrectedDaily, BigDay, BigDay.AddDays(1), ct));
+        });
+
+    /// <summary>
+    /// #10649: on a done copy (the heal's path) a long slice's day already holds the rows of the slices before it, so the heal's day
+    /// list reads it as present. The marker's cursor names the slice that is still owed, so the long day survives the check that clears
+    /// a long day the copy no longer needs, and the long-batch step copies the slice that was left.
+    /// </summary>
+    [Fact]
+    public Task ALongSliceOnADoneCopy_SurvivesTheNeededCheck_AndIsCopiedByTheLongStep()
+        => RunLiveAsync("long slice on a done copy", async (connection, ct) =>
+        {
+            await StartThreeServerCopyAsync(connection, ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct));
+            var whole = await DailyHashAsync(connection, CorrectedDaily, BigDay, BigDay.AddDays(1), ct);
+            Assert.Equal(Servers(ServerId - 2, ServerId - 1, ServerId), await CorrectedServersAsync(connection, BigDay, ct));
+
+            // The state a long slice leaves on a done copy: the last server's slice is not copied yet.
+            var materialization = (await TimescaleSupport.ResolveMaterializationAsync(connection, CorrectedDaily, ct))!.Value;
+            await using (var delete = new NpgsqlCommand($"DELETE FROM \"{materialization.Schema}\".\"{materialization.Name}\" WHERE bucket = $1 AND server_id = $2", connection))
+            {
+                delete.Parameters.AddWithValue(BigDay);
+                delete.Parameters.AddWithValue(ServerId);
+                Assert.Equal(1, await delete.ExecuteNonQueryAsync(ct));
+            }
+
+            var marker = (await MarkerAsync(connection, ct))!;
+            await WriteMarkerAsync(connection, marker with { LongDay = BigDay, SliceDay = BigDay, SliceNext = 2, Slices = 4, BatchDays = 1 }, ct);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 0));
+            Assert.Equal(BigDay, (await MarkerAsync(connection, ct))!.LongDay);
+
+            await TimescaleSupport.RunQueryStoreDailyCopyLongBatchAsync(
+                connection, null, Reached, TimescaleSupport.QueryStoreDailyCopyLongBatchBudget, ct);
+            Assert.Null((await MarkerAsync(connection, ct))!.LongDay);
+            Assert.Equal(whole, await DailyHashAsync(connection, CorrectedDaily, BigDay, BigDay.AddDays(1), ct));
+        });
+
+    /// <summary>
+    /// #10649: a copied long slice leaves the day's attempt unused, so a second heavy slice of the same day runs the same UTC day.
+    /// The third server's slice outruns the hourly pass's budget after the second server's slice went through the long-batch step, and
+    /// the step copies it on the same day as the first run, which finishes the day.
+    /// </summary>
+    [Fact]
+    public Task ASecondHeavySliceOfTheSameDay_RunsOnTheSameUtcDay()
+        => RunLiveAsync("second heavy slice on the same UTC day", async (connection, ct) =>
+        {
+            await StartThreeServerCopyAsync(connection, ct);
+            var done = 0;
+            Assert.Equal(0, await PassAsync(connection, new CapturingTestLogger(), () => done, () => done++, ct, cancelAfterCommits: 3));
+            Assert.Equal(1, (await MarkerAsync(connection, ct))!.SliceNext);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Copying, await TimescaleSupport.RunQueryStoreDailyCopyLongBatchAsync(
+                connection, null, Reached, TimescaleSupport.QueryStoreDailyCopyLongBatchBudget, ct));
+            Assert.Null((await MarkerAsync(connection, ct))!.LongDay);
+
+            done = 0;
+            Assert.Equal(0, await PassAsync(connection, new CapturingTestLogger(), () => done, () => done++, ct, cancelAfterCommits: 0));
+            var second = (await MarkerAsync(connection, ct))!;
+            Assert.Equal(BigDay, second.LongDay);
+            Assert.Equal(2, second.SliceNext);
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Copying, await TimescaleSupport.RunQueryStoreDailyCopyLongBatchAsync(
+                connection, null, Reached, TimescaleSupport.QueryStoreDailyCopyLongBatchBudget, ct));
+            var copied = (await MarkerAsync(connection, ct))!;
+            Assert.Null(copied.LongDay);
+            Assert.Null(copied.SliceDay);
+            Assert.Equal(BigDay, copied.Low);
+            Assert.Equal(Servers(ServerId - 2, ServerId - 1, ServerId), await CorrectedServersAsync(connection, BigDay, ct));
         });
 
     /// <summary>One run of the long-batch step that fails to copy: the budget is spent before the batch starts (<paramref name="budgetCut"/>),
