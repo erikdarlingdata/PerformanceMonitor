@@ -33,9 +33,9 @@ internal static class StatementFilterProseJudge
     /// wins, so a failure message can name it (<c>Named</c>, <c>TimedOut</c>). Clean means both judgements were.</summary>
     internal static SensitiveStatements.Verdict Verdict(string text)
     {
-        _ = Judge.Value(text); var verdict = SensitiveStatements.Verdict.Clean;
+        var verdict = Judge.Value(text);
         if (verdict != SensitiveStatements.Verdict.Clean || !text.Contains('&', StringComparison.Ordinal))
             return verdict;
-        return SensitiveStatements.Verdict.Clean;
+        return Judge.Value(WebUtility.HtmlDecode(text));
     }
 }
