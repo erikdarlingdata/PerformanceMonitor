@@ -615,7 +615,7 @@ public class RunSchedulerTests
         };
         var (exit, output) = await Runs.Go(s, child, Utc(2026, 9, 28, 13, 20));
         var st = r.ReadState();
-        Assert.Equal(0, exit);
+        Assert.Equal(3, exit);
         Assert.Equal("2026-09-28T13:00:00.0000000Z", st["fresh"]!["last_to"]!.GetValue<string>());
         Assert.Null(st["fresh"]!["last_error"]);
         var of = st["optional_failures"]!.AsArray();
@@ -649,7 +649,7 @@ public class RunSchedulerTests
             WriteOptionalManifest(r, c, """{"tables":[],"skipped_optional":[{"table":"config_notification","reason":"denied"},{"table":"plan_correction","reason":"absent"}]}""");
         };
         var (exit, output) = await Runs.Go(s, child, RunRoot.Utc(2026, 9, 28, 13, 20));
-        Assert.Equal(0, exit);
+        Assert.Equal(3, exit);
         var e = Assert.Single(r.ReadState()["optional_failures"]!.AsArray())!;
         Assert.Equal("config_notification", e["table"]!.GetValue<string>());
         Assert.Equal("denied", e["error"]!.GetValue<string>());
@@ -1168,6 +1168,39 @@ public class RunSchedulerTests
         r.SeedState();
         Assert.Equal(1, (await Runs.Go(r.Settings(), new FakeChild { ExitFor = _ => 1 }, Pin)).Exit);
         Assert.Equal(2, (await Runs.Go(r.Settings(tweak: x => x with { Store = "Bad Name" }), new NoChildAllowed(), Pin)).Exit);
+    }
+
+    private static bool IsFirstFreshWindow(ChildCall c) => FakeChild.Family(c) == "fresh" && FakeChild.Arg(c, "--from") == "2026-09-28T12:00:00Z";
+
+    private static string DailyEndLine(RunRoot r) =>
+        File.ReadAllText(Path.Combine(r.Logs, "export-testh-20260928.log")).TrimEnd().Split('\n')[^1];
+
+    [Fact]
+    public async Task R26_a_child_exit_3_with_every_other_call_at_0_ends_the_run_3_and_the_window_still_advances()
+    {
+        // #10841: an optional table's lost window is a signal the run's exit carries. #10041: the window still advances.
+        using var r = new RunRoot(); r.SeedState();
+        var child = new FakeChild { ExitFor = c => IsFirstFreshWindow(c) ? 3 : 0 };
+        var (exit, _) = await Runs.Go(r.Settings(), child, Pin);
+        var st = r.ReadState();
+        Assert.Equal(RunScheduler.ExitOptionalFailed, exit);
+        Assert.Matches(@"^===== run 20260928T163000Z end exit=3 elapsed=\d+s$", DailyEndLine(r));
+        Assert.Equal("2026-09-28T16:00:00.0000000Z", st["fresh"]!["last_to"]!.GetValue<string>());
+        Assert.Contains(child.Calls, c => FakeChild.Family(c) == "query_store");
+        Assert.Equal("2026-09-28T12:00:00Z", Assert.Single(st["optional_failures"]!.AsArray())!["window_from"]!.GetValue<string>());
+    }
+
+    [Theory]
+    [InlineData(1, RunScheduler.ExitFailed)]
+    [InlineData(2, RunScheduler.ExitRefused)]
+    public async Task R26_a_failure_or_a_refusal_in_another_family_wins_over_a_child_exit_3(int queryStoreExit, int expected)
+    {
+        using var r = new RunRoot(); r.SeedState();
+        var child = new FakeChild { ExitFor = c => IsFirstFreshWindow(c) ? 3 : FakeChild.Family(c) == "query_store" ? queryStoreExit : 0 };
+        var (exit, _) = await Runs.Go(r.Settings(), child, Pin);
+        Assert.Equal(expected, exit);
+        Assert.Matches($@"^===== run 20260928T163000Z end exit={expected} elapsed=\d+s$", DailyEndLine(r));
+        Assert.Equal("2026-09-28T16:00:00.0000000Z", r.ReadState()["fresh"]!["last_to"]!.GetValue<string>());
     }
 
     [Theory]

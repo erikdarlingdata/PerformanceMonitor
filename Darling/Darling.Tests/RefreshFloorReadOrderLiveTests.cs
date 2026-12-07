@@ -58,12 +58,12 @@ public sealed class RefreshFloorReadOrderLiveTests
             var pastDropped = droppableEnd == droppableEnd.Date ? droppableEnd : droppableEnd.Date.AddDays(1);
 
             var before = await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, oldestRaw.Date, default, utcNow: now);
-            Assert.True(before >= pastDropped, $"with no drop between the reads the floor {before:O} must be past {pastDropped:O}");
+            Assert.True(before >= pastDropped && before < DateTime.MaxValue, $"with no drop between the reads the floor {before:O} must be past {pastDropped:O} and be a day, not the no-source-row answer");
 
             var after = await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(
                 connection, oldestRaw.Date, default, utcNow: now, betweenChunkAndBucketReads: () => DropDroppableChunksAsync(connection, cutoff));
             Assert.Equal(0L, await ScalarAsync(connection, EligibleChunkCountSql(await Materialization(connection), cutoff)));
-            Assert.True(after >= pastDropped, $"a chunk dropped between the reads must leave the floor {after:O} past {pastDropped:O}");
+            Assert.True(after >= pastDropped && after < DateTime.MaxValue, $"a chunk dropped between the reads must leave the floor {after:O} past {pastDropped:O} and be a day, not the no-source-row answer");
         });
     }
 
@@ -82,12 +82,12 @@ public sealed class RefreshFloorReadOrderLiveTests
             var from = oldestRaw.Date.AddDays(-1);
 
             var before = await TimescaleSupport.ReadIntervalDailyRefreshFloorAsync(connection, view, from, default, utcNow: now);
-            Assert.True(before >= pastDropped, $"with no drop between the reads the floor {before:O} must be past {pastDropped:O}");
+            Assert.True(before >= pastDropped && before < DateTime.MaxValue, $"with no drop between the reads the floor {before:O} must be past {pastDropped:O} and be a day, not the no-source-row answer");
 
             var after = await TimescaleSupport.ReadIntervalDailyRefreshFloorAsync(
                 connection, view, from, default, utcNow: now, betweenChunkAndBucketReads: () => DropDroppableChunksAsync(connection, cutoff));
             Assert.Equal(0L, await ScalarAsync(connection, EligibleChunkCountSql(await Materialization(connection), cutoff)));
-            Assert.True(after >= pastDropped, $"a chunk dropped between the reads must leave the floor {after:O} past {pastDropped:O}");
+            Assert.True(after >= pastDropped && after < DateTime.MaxValue, $"a chunk dropped between the reads must leave the floor {after:O} past {pastDropped:O} and be a day, not the no-source-row answer");
         });
     }
 
