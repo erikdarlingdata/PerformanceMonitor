@@ -101,7 +101,9 @@ ORDER BY 1, 3, 2";
     /// <summary>
     /// The raw rows of one kind at the hours in $4 (collection_time's hour), each hour its own range on collection_time inside [$2, $3], so
     /// the read stays on the crossing hours' rows. A row collected at as_of ($3) is in and one after it is out (#10677): rows are instants,
-    /// read to as_of inclusive. A row at $2 stays in, as the rollup's bucket holds it at an on-the-hour start. The raw filters are the hourly
+    /// read to as_of inclusive. A row at $2 with a positive interval holds no CPU inside the window, so it is left out, not read as a
+    /// measured zero (<see cref="PerfCastRawCpu.Counts"/>), and a row at $2 with a NULL or negative interval stays in. The rollup's bucket at
+    /// an on-the-hour start counts a row at $2 whole, as a bucket holds no per-row interval. The raw filters are the hourly
     /// rollups' own (#10686): a NULL delta or a zero sample interval is left out and a negative delta counts, as the io hourlies sum it, so
     /// an hour reads the same CPU from raw and from the rollup. A zero is a measured zero. A row whose sample interval starts before $2,
     /// or before the start of a last hour that as_of cuts short, counts only its part inside the window and that hour (<see cref="CeilingsRawCpuMs"/>).
