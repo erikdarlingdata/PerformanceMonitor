@@ -185,9 +185,7 @@ try:
 
     # A weights file that is missing, or has no tests key, weighs every test 10 s: the run says so and still runs every test.
     passing = os.path.join(tmp, "passing.txt")
-    write(passing, "
-".join([first, last]) + "
-")
+    write(passing, first + "\n" + last + "\n")
     no_tests_key = os.path.join(tmp, "no-tests-key.json")
     write(no_tests_key, json.dumps({"other": {}}))
     for label, bad in (("missing", os.path.join(tmp, "no-such-weights.json")), ("without a tests key", no_tests_key)):
