@@ -151,7 +151,9 @@ DECLARE
     @socket_count integer = NULL,
     @cores_per_socket integer = NULL,
     @sqlserver_start_time datetime = NULL,
-    @virtual_machine_type nvarchar(60) = NULL;
+    @virtual_machine_type nvarchar(60) = NULL,
+    @mi_sku nvarchar(128) = NULL,
+    @mi_vcores integer = NULL;
 
 BEGIN TRY
     SELECT
@@ -170,6 +172,25 @@ BEGIN TRY
         EXEC sys.sp_executesql
             N'SELECT /* PerformanceMonitorLite */ @vm = osi.virtual_machine_type_desc FROM sys.dm_os_sys_info AS osi;',
             N'@vm nvarchar(60) OUTPUT', @vm = @virtual_machine_type OUTPUT;
+
+        /* #10566: an Azure SQL Managed Instance's service tier and vCores, from the newest row of sys.server_resource_stats. The read
+           sits inside the virtual machine type read's TRY, after it: it needs VIEW SERVER STATE like the hardware read, so a login that
+           fails the hardware read would fail it too, and on a Managed Instance the virtual machine type read does not fail. The view
+           exists on a Managed Instance only, so the read is gated on EngineEdition 8 and runs in its own sp_executesql batch inside its
+           own nested TRY/CATCH: a missing view or a refused read leaves both NULL and keeps the hardware and virtual machine values, the
+           edition stays SERVERPROPERTY('Edition') and the vCores stay unknown. */
+        IF CONVERT(integer, SERVERPROPERTY(N'EngineEdition')) = 8
+        BEGIN
+            BEGIN TRY
+                EXEC sys.sp_executesql
+                    N'SELECT TOP (1) /* PerformanceMonitorLite */ @sku = srs.sku, @vcores = srs.virtual_core_count FROM sys.server_resource_stats AS srs ORDER BY srs.start_time DESC;',
+                    N'@sku nvarchar(128) OUTPUT, @vcores integer OUTPUT', @sku = @mi_sku OUTPUT, @vcores = @mi_vcores OUTPUT;
+            END TRY
+            BEGIN CATCH
+                SET @mi_sku = NULL;
+                SET @mi_vcores = NULL;
+            END CATCH;
+        END;
     END TRY
     BEGIN CATCH
         SET @virtual_machine_type = NULL;
@@ -190,27 +211,6 @@ END CATCH;
    level down, so a compile error there IS catchable by this TRY/CATCH — belt and braces for an edition the
    gate admits that still refuses the call. NULL means the engine cannot say, never a guessed zone. */
 DECLARE @time_zone_id nvarchar(128) = NULL;
-
-/* #10566: an Azure SQL Managed Instance's service tier and vCores, from the newest row of sys.server_resource_stats (VIEW SERVER
-   STATE, which the hardware read above already needs). The view exists on a Managed Instance only, so the read is gated on
-   EngineEdition 8 and sits in its own sp_executesql batch inside TRY/CATCH: an engine without the view or a login that cannot read it
-   leaves both NULL, the edition stays SERVERPROPERTY('Edition') and the vCores stay unknown. */
-DECLARE
-    @mi_sku nvarchar(128) = NULL,
-    @mi_vcores integer = NULL;
-
-IF CONVERT(integer, SERVERPROPERTY(N'EngineEdition')) = 8
-BEGIN
-    BEGIN TRY
-        EXEC sys.sp_executesql
-            N'SELECT TOP (1) /* PerformanceMonitorLite */ @sku = srs.sku, @vcores = srs.virtual_core_count FROM sys.server_resource_stats AS srs ORDER BY srs.start_time DESC;',
-            N'@sku nvarchar(128) OUTPUT, @vcores integer OUTPUT', @sku = @mi_sku OUTPUT, @vcores = @mi_vcores OUTPUT;
-    END TRY
-    BEGIN CATCH
-        SET @mi_sku = NULL;
-        SET @mi_vcores = NULL;
-    END CATCH;
-END;
 
 IF CONVERT(integer, SERVERPROPERTY(N'ProductMajorVersion')) >= 16
 OR CONVERT(integer, SERVERPROPERTY(N'EngineEdition')) IN (5, 8)
