@@ -167,7 +167,7 @@ public static class ResizeEngine
     public const string StateNoGap = "no_gap";
 
     /// <summary>The newest CPU count change in the lookback is not measured, or there is none, and the gap cannot be sized: the load check failed at a multiplier other
-    /// than 1, the 95th percentile fit misses its busiest hours at a multiplier other than 1, no CPU count was collected, or the cores needed
+    /// than 1, the 95th percentile fit fails its own check (its slope, its busiest hours or both) at a multiplier other than 1, no CPU count was collected, or the cores needed
     /// are past any whole count. In the first two the gap at today's queries is given beside it when it can be sized
     /// (<see cref="ResizeResult.TodayGap"/>).</summary>
     public const string StateCannotBeSized = "cannot_be_sized";
@@ -458,11 +458,11 @@ public static class ResizeEngine
         bool low = request.ProjectionLowConfidence;
 
         // With the load check failed the projection is at 1x, so the gap at any other multiplier cannot be sized, while the gap at today's
-        // queries can. The headroom engine gives no reach with growth when the 95th percentile's own fit misses its busiest hours, so a
-        // peak at any multiplier other than 1, over or under, comes from a rejected slope and sizes nothing, while today's peak does not
-        // use that slope. In both
-        // the asked multiplier's gap is withheld and today's gap, when it can be sized, is given beside it as its own figure
-        // (TodayGap), never as the multiplier's. At 1x with the check failed the gap is the answer's own.
+        // queries can. The headroom engine gives no reach with growth when the 95th percentile's own fit fails its check, so a peak at
+        // any multiplier other than 1, over or under, comes from a rejected slope and sizes nothing, while today's peak does not use that
+        // slope, and the sentence names the part of the check that failed (#10852). In both the asked multiplier's gap is withheld and
+        // today's gap, when it can be sized, is given beside it as its own figure (TodayGap), never as the multiplier's. At 1x with the
+        // check failed the gap is the answer's own.
         string? notSized = !request.LoadCheckPassed && multiplier != 1.0
             ? string.Create(CultureInfo.InvariantCulture,
                 $"The capacity gap in cores {atLoad} cannot be sized from this data: the server did not pass the per-server load check, so CPU is not known to scale with its load.")
