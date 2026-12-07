@@ -1507,9 +1507,12 @@ LIMIT 1";
                    digest (when it was read from this materialization). A second slot that holds a different day leaves no slot for the
                    boundary day (one stop and a move of the source floor is enough to get here: the stopped pass owed two days, and the
                    boundary then moved to a third). #10803: that pass drains instead of cutting: it skips the cut and the copy of missing
-                   days (a missing day copied with no cut after it would be deleted by a later cut), rewrites the first slot's day in
-                   the first batch below, and ends there. The pass after it moves the second slot into the first and owes the boundary
-                   day in the second, as above. Neither day is dropped and no day is cut without being owed. */
+                   days (a missing day copied with no cut after it would be deleted by a later cut) and ends once the first slot's day is
+                   rewritten or cleared, and the clear is written, before the pass ends. A slice cursor under way on another day is
+                   finished first (the held branch below runs before the first slot's day), so that day's slices run on the draining
+                   pass with no cut before them, and when the first slot's day is the cursor's own day the drain moves one slice per
+                   pass. The pass after the drain moves the second slot into the first and owes the boundary day in the second, as
+                   above. Neither day is dropped and no day is cut without being owed. */
                 if (marker.NewBoundaryRewrite is null)
                 {
                     newBeforeCut = await QueryStoreDailyCopyDayDigestAsync(connection, materialization, boundaryDay, cancellationToken);
@@ -1616,6 +1619,10 @@ LIMIT 1";
            that still reads the digest its cut read before it ran (same materialization) was never changed by that cut, so it is cleared
            with no rewrite: one digest of that one day. A pass that cut compared its digest after the cut above. */
         DateTime? shortDay = null;
+
+        /* #10803: every write above assigns the marker, so this is the marker as the store holds it. The owed-day step below can clear
+           the first slot in memory only, and a draining pass that then ends with no rewrite must write that clear. */
+        var persisted = marker;
         if (marker.BoundaryRewrite is DateTime owed)
         {
             if (marker.IsDone && owed >= marker.Floor && owed < healUpper
@@ -1745,9 +1752,15 @@ LIMIT 1";
            needs it): it runs no ordinary batch. */
         while (batches < maxBatches && (!longBatch || marker.LongDay is not null))
         {
-            /* #10803: a draining pass (see the cut above) ends once the first slot's day is rewritten or cleared. */
+            /* #10803: a draining pass (see the cut above) ends once the first slot's day is rewritten or cleared. A clear that no
+               rewrite follows is written here, or the next pass reads the same two held slots and drains again. */
             if (draining && shortDay is null)
             {
+                if (commits == 0 && marker != persisted)
+                {
+                    await WriteQueryStoreDailyCopyStateAsync(connection, null, QueryStoreDailyCopyKey, marker.Serialize(), cancellationToken);
+                }
+
                 break;
             }
 
