@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace PerformanceMonitor.Analysis.PerfCast;
 
@@ -54,8 +55,10 @@ public enum SqlLimitKind
 /// On Azure SQL Database, true when the service objective was read before the database's newest file rows and those rows do not confirm
 /// it (#10895): they name another objective, so the database was scaled after the read, or they settle nothing (no objective on some
 /// row, a build before V343 or a stamp that failed, or different objectives on different rows). File rows that all name the same
-/// objective, trimmed and case-insensitive, confirm it, and the flag is false. With the flag set a size at or over the cap is reported as
-/// an assumption, not a crossing, and its finding gives no verdict (<see cref="SqlLimitFinding.Unverified"/>). The cores needed are
+/// objective, trimmed and case-insensitive, confirm it, and the flag is false. With the flag set the database size is judged against the
+/// cap of the objective the files name (<paramref name="FilesObjective"/>) when the reference table has a row for it, a verdict at every
+/// size (#10906). With no such objective or row the size is kept and gives no verdict at any size, an assumption instead
+/// (<see cref="SqlLimitFinding.Unverified"/>). The cores needed are
 /// counted from that properties row's vCores (an Azure SQL Database's CPU count is its vcore_count), so they give neither a need nor a
 /// verdict at any need (<see cref="SqlLimitFinding.UseUnknown"/> and <see cref="SqlLimitFinding.Unverified"/>).
 /// </param>
@@ -71,10 +74,27 @@ public enum SqlLimitKind
 /// needed is checked against its cap (<see cref="SqlLimitFinding.Unverified"/>, #10888). The cores needed are counted from that
 /// objective's vCores, so the need is not given either (<see cref="SqlLimitFinding.UseUnknown"/>, #10895).
 /// </param>
+/// <param name="FilesObjective">
+/// On Azure SQL Database, the one service objective every newest file row of <paramref name="DatabaseName"/> names, trimmed, or null when
+/// they settle none (no objective on some row, or different objectives on different rows), by <see cref="SingleFileObjective"/> (#10906).
+/// </param>
 public sealed record SqlServerEditionInfo(
     PerfCastPlatform Platform, int? MajorVersion, string? Edition, int? EngineEdition = null, string? ServiceObjective = null,
     string? DatabaseName = null, bool ObjectiveOlderThanFiles = false, bool FilesPredateDatabase = false,
-    bool ObjectivePredatesDatabase = false);
+    bool ObjectivePredatesDatabase = false, string? FilesObjective = null)
+{
+    /// <summary>
+    /// The one service objective these file rows all name, trimmed and compared case-insensitive, or null when some row names none or the
+    /// rows name different objectives (#10895, #10906). The stale objective rule and the database's own limits use this one rule.
+    /// </summary>
+    public static string? SingleFileObjective(IEnumerable<string?> fileObjectives)
+    {
+        ArgumentNullException.ThrowIfNull(fileObjectives);
+        return fileObjectives.Select(o => o?.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList() is [{ Length: > 0 } objective]
+            ? objective
+            : null;
+    }
+}
 
 /// <summary>
 /// One sample of worker threads: <c>total_current_workers_count</c>, that sample's own <c>max_workers_count</c>, and
@@ -237,14 +257,16 @@ public sealed record SqlLimitFinding(
     public bool UseUnknown { get; init; }
 
     /// <summary>
-    /// True when the use was measured but the limit it is read against is not known to be this database's or server's (#10888): an Azure
-    /// SQL Database size against a service objective read before the database now under that name was created, at any size, or read
-    /// before the files were sized and not confirmed by them, at or over its cap, the cores needed against the family of an objective
-    /// read before that create date, or read before the files and not confirmed by them (with <see cref="UseUnknown"/> beside it, because
-    /// the need is counted from that objective's vCores, #10895), and a General Purpose Managed Instance's cores needed, user databases or
-    /// instance storage between the classic and Next-gen caps, or a Business Critical instance's storage between its regional caps (#10905).
-    /// <see cref="Used"/> is the measured use, <see cref="Crossed"/> is false and is not a verdict, and the summary's state is
-    /// <see cref="PerfCastHeadroomState.NoDate"/>, no verdict, with the use kept as today's use, unless <see cref="UseUnknown"/> is set too.
+    /// True when the finding gives no verdict, because the limit it would be judged against is not known to be this database's or
+    /// server's (#10888): an Azure SQL Database size against a service objective read before the database now under that name was
+    /// created, or read before the files were sized and not confirmed by them when the files name no objective of their own that the
+    /// reference table has a row for (#10906), at any size, the cores needed against an objective read before that create date, or
+    /// read before the files and not confirmed by them (#10895), and a General Purpose Managed Instance's cores needed, user databases or
+    /// instance storage between the classic and Next-gen caps, or a Business Critical instance's storage between its regional caps
+    /// (#10905). <see cref="Crossed"/> is false and is not a verdict. Alone, it keeps <see cref="Used"/> as the measured use, and the
+    /// summary's state is <see cref="PerfCastHeadroomState.NoDate"/> with that use as today's use. With <see cref="UseUnknown"/> beside it
+    /// (the cores needed, counted from that objective's vCores) nothing was measured, and <see cref="UseUnknown"/> decides the use and
+    /// the state.
     /// </summary>
     public bool Unverified { get; init; }
 }

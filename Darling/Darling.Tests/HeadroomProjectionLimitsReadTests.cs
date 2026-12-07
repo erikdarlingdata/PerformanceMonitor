@@ -227,6 +227,43 @@ VALUES ($1, $2, $3, $4, 'SQLServer:SQL Statistics', 'Batch Requests/sec', '', $5
         });
     }
 
+    /* #10906: an Azure SQL Database read in app with GP_Gen5_40 (4 TB) a day before as_of, and app's newest files an hour before as_of
+       naming GP_Gen5_4 (1 TB) with no MaxSizeInBytes, so the database was scaled down after the properties read. Its 1.5 TB, under the old
+       cap, is served as a crossing of GP_Gen5_4's 1 TB, reached today and counted in findings_total and findings_crossed. */
+    [Fact]
+    public async Task ASizeOfADatabaseScaledDownAfterItsObjectiveWasRead_IsServedAsACrossingOfTheFilesObjectivesCap()
+    {
+        var from = AsOf.AddDays(-21);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await FlatMinutesAsync(c, ct, BoxId, BoxServer, from, AsOf, Busy);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO collect.server_properties (collection_id, collection_time, server_id, server_name, edition, service_objective, engine_edition, cpu_count, vcore_count, database_name) VALUES ($1, $2, $3, $4, 'Azure SQL Database (General Purpose)', 'GP_Gen5_40', 5, 40, 40, 'app')",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddDays(-1)), BoxId, BoxServer);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO collect.database_size_stats (collection_id, collection_time, server_id, server_name, database_name, file_id, file_type_desc, file_name, total_size_mb, max_size_mb, service_objective) VALUES ($1, $2, $3, $4, 'app', 1, 'ROWS', 'app_data', 1572864, -1, 'GP_Gen5_4')",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddHours(-1)), BoxId, BoxServer);
+        }, async (postgres, ct) =>
+        {
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 21, as_of: AsOfText, cancellationToken: ct));
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            Assert.Equal("ok", root.GetProperty("limits_status").GetString());
+            var limits = root.GetProperty("limits");
+            var size = Assert.Single(Findings(limits), f => f.GetProperty("kind").GetString() == "database_size");
+            Assert.Equal("app", size.GetProperty("subject").GetString());
+            Assert.True(size.GetProperty("crossed").GetBoolean(), size.ToString());
+            Assert.Equal("reached_at_today", size.GetProperty("state").GetString());
+            Assert.Equal(1572864.0, size.GetProperty("used").GetDouble());
+            Assert.Equal(1048576.0, size.GetProperty("limit").GetProperty("value").GetDouble());
+            Assert.Equal("the largest database the service objective GP_Gen5_4 its files name allows", size.GetProperty("limit").GetProperty("basis").GetString());
+            Assert.Contains("the service objective GP_Gen5_4 allows, the objective the files name: the service objective GP_Gen5_40 was read before they were sized",
+                size.GetProperty("sentence").GetString(), StringComparison.Ordinal);
+            Assert.Equal(Findings(limits).Count, limits.GetProperty("findings_total").GetInt32());
+            Assert.Equal(Findings(limits).Count(f => f.GetProperty("crossed").GetBoolean()), limits.GetProperty("findings_crossed").GetInt32());
+            Assert.DoesNotContain(limits.GetProperty("assumptions").EnumerateArray(), a => a.GetProperty("key").GetString() == "database_size_objective_unverified");
+        });
+    }
+
     /// <summary>
     /// #10653: the store of <see cref="AWorkerSampleAtTheMaxWithAQueue_IsReachedToday_AtAValidTwiceTheQueries"/> for
     /// <paramref name="serverId"/>, a registered server: the growth fit of <see cref="AnEditionCoreCapCrossedAtGrowthIsServedBesideTheCpuSection"/>
