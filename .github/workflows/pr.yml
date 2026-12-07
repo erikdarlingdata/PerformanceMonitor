@@ -382,6 +382,15 @@ jobs:
         shell: bash
         run: python -I .github/scripts/ci-collections-scan.py start darling Darling/Darling.Tests
 
+      # #10844: the global packages folder goes on the runner's work disk (D:), not the user profile folder on C: it defaults to.
+      # The same Darling.Tests restore took 42 s into the default folder on C: (run 47831573997) and 12 s into a folder on D:
+      # (run 47826111581), and the 301 MB archive below extracts in 3 s on D:. The cache steps below use this folder.
+      # runner.temp is not available in a job-level env, so a step sets the variable for the steps after it.
+      - name: Put the NuGet packages on the work disk
+        if: steps.go.outputs.go == 'true'
+        shell: bash
+        run: echo "NUGET_PACKAGES=${RUNNER_TEMP}/nuget-packages" >> "${GITHUB_ENV}"
+
       # #10844: this job does not take setup-dotnet's NuGet cache. That cache is shared by every job, so its archive holds the
       # packages of every project in the repo: 695 MB, about 4 s to download and 16 s to extract (22 s in all), measured on
       # windows-latest in run 47826111581. The packages Darling.Tests restores are 872 MB on disk but a 301 MB archive that
@@ -394,7 +403,7 @@ jobs:
           cache: 'false'
           reuse-image-sdk: true
 
-      # #10844: the NuGet global packages folder (no NUGET_PACKAGES is set, so the restore below fills ~/.nuget/packages), keyed
+      # #10844: the NuGet global packages folder (the step above sets NUGET_PACKAGES, so the restore below fills the work disk folder), keyed
       # on Darling's own inputs. The key holds the SDK pin, the package versions, the feed config and the Darling lock files
       # (Darling.Tests' lock file lists its whole transitive closure). restore-keys takes the newest save of an older set of
       # inputs and the restore below fetches only what that one lacks. Only a dev push saves (the save step after the restore):
@@ -405,7 +414,7 @@ jobs:
         if: steps.go.outputs.go == 'true'
         uses: actions/cache/restore@v6
         with:
-          path: ~/.nuget/packages
+          path: ${{ runner.temp }}/nuget-packages
           key: nuget-darling-v1-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Packages.props', 'nuget.config', 'Darling/**/packages.lock.json') }}
           restore-keys: |
             nuget-darling-v1-${{ runner.os }}-
@@ -454,11 +463,12 @@ jobs:
 
       # #10844: a dev push saves the packages the restore above left, when the restore step found no cache under the exact key.
       # A hit under the exact key means the saved folder is already what this restore needs, and a cache key cannot be saved twice.
+      # TEMPORARY (#10844 measurement): also saves on a pull request, to measure the hit path. Reverted in the next push.
       - name: Save the Darling NuGet packages
-        if: steps.go.outputs.go == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/dev' && steps.nuget-cache.outputs.cache-hit != 'true'
+        if: steps.go.outputs.go == 'true' && ((github.event_name == 'push' && github.ref == 'refs/heads/dev') || github.event_name == 'pull_request') && steps.nuget-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
-          path: ~/.nuget/packages
+          path: ${{ runner.temp }}/nuget-packages
           key: nuget-darling-v1-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Packages.props', 'nuget.config', 'Darling/**/packages.lock.json') }}
 
       # #10053: Darling.Tests builds in its own job, beside the Lite.Tests job, so the two builds no longer run one after the
