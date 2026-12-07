@@ -6714,13 +6714,18 @@ internal sealed class DarlingSelfAlertEvaluator
             }
             if (freeBytes is long free && store.GrowthBytes > 0)
             {
-                if (verdict.TakingIn || store.NotClimbing || store.Held)
+                if (verdict.TakingIn || store.NotSteady)
                 {
-                    /* #10868: the store's growth holds the part of a change taken in so far, so free space over it is not a count of days. That
-                       holds too when the store's own last day is known not to climb below an older high, although an object pages: a change
-                       that has ended (#10881), over its line or under the floor (#10900). And when it is held at an unknown rate (#10897). */
+                    /* #10868: a crossed line on the page is taking in a change, so the store's growth holds the part taken in so far and free
+                       space over it is not a count of days. #10915: free space over the store's growth is a count of days only when the
+                       store's own last day is a known steady climb, although an object pages. A finished step (#10881, #10900), a step
+                       still being taken in, an unknown rise or a held line (#10897) and a store held level are not, and none of them is
+                       named as a change being taken in. */
+                    var why = verdict.TakingIn
+                        ? "while a day mean is still taking in a change"
+                        : "because the store's growth over its last day is not shown to be a steady daily rate";
                     text.Append(CultureInfo.InvariantCulture,
-                        $"The store volume has {StoreGrowthReader.FormatGb(free)} free. The days until it is full are left out while a day mean is still taking in a change. ");
+                        $"The store volume has {StoreGrowthReader.FormatGb(free)} free. The days until it is full are left out {why}. ");
                 }
                 else
                 {
