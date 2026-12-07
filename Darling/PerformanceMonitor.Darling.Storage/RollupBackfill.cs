@@ -700,9 +700,65 @@ AND   ca.user_view_name = '{view}'";
         }
         finally
         {
-            using var release = new NpgsqlCommand("SELECT pg_advisory_unlock($1)", connection) { CommandTimeout = ProbeTimeoutSeconds };
+            await ReleaseCopyLockAsync(connection, disclosure);
+        }
+    }
+
+    /// <summary>
+    /// #10645: how long the corrected daily copy lock's release may take. The release runs in the <c>finally</c> of a refresh that a
+    /// cut (the retention pass's capped step) has just ended, on <see cref="CancellationToken.None"/> so the cut cannot skip it, which
+    /// leaves the command timeout as its only bound. It was <c>ProbeTimeoutSeconds</c>, 300 s, as long as the retention pass itself.
+    /// A <c>pg_advisory_unlock</c> never waits on another session, so 10 s is far past a healthy store. The pass counts it in
+    /// <c>DarlingWorker.RetentionCleanupAllowance</c>.
+    /// </summary>
+    public static readonly TimeSpan CopyLockReleaseTimeout = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// #10645: releases the corrected daily copy's session lock within <see cref="CopyLockReleaseTimeout"/>. A release that fails (the
+    /// timeout, a connection already broken) is told to <paramref name="disclosure"/> and not thrown, so it cannot replace the cut's
+    /// own exception on its way out of the <c>finally</c>, and the session is closed (<see cref="CloseSessionAsync"/>) because a
+    /// session lock that was not released stays held until the session ends, and every copy pass would answer Busy until then. The
+    /// pass's reopen right after opens a new session on the Closed connection.
+    /// </summary>
+    internal static async Task ReleaseCopyLockAsync(NpgsqlConnection connection, RefreshDisclosure disclosure)
+    {
+        try
+        {
+            using var release = new NpgsqlCommand("SELECT pg_advisory_unlock($1)", connection)
+            {
+                CommandTimeout = (int)CopyLockReleaseTimeout.TotalSeconds,
+            };
             release.Parameters.AddWithValue(TimescaleSupport.QueryStoreDailyCopyLockKey);
             await release.ExecuteScalarAsync(CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            disclosure.Notice(
+                $"the Query Store corrected daily copy's lock was not released within {CopyLockReleaseTimeout.TotalSeconds:0} s, so its session is closed to free it (#10645): {ex.Message}");
+            await CloseSessionAsync(connection);
+        }
+    }
+
+    /// <summary>
+    /// #10645: ends the server session behind <paramref name="connection"/>, which frees every session lock it holds. A plain
+    /// <c>Close</c> returns the physical connection to Npgsql's pool still holding them (the pool resets a session when it is next
+    /// used), so the pool is cleared first: its idle sessions close, and this one closes when it is returned. A connection that is
+    /// no longer Open has had its session dropped already.
+    /// </summary>
+    internal static async Task CloseSessionAsync(NpgsqlConnection connection)
+    {
+        try
+        {
+            if (connection.State == System.Data.ConnectionState.Open)
+            {
+                NpgsqlConnection.ClearPool(connection);
+            }
+
+            await connection.CloseAsync();
+        }
+        catch (Exception)
+        {
+            /* Nothing more can be done for a session that will not close. The caller's own failure is the one that matters. */
         }
     }
 
@@ -965,6 +1021,9 @@ public sealed class RefreshDisclosure
     /// <summary>False once the store has proved it has no <c>options</c> parameter. Latched for the whole run,
     /// so the failed call is paid ONCE rather than on every slice of a multi-hundred-slice backfill.</summary>
     public bool OptionsSupported { get; private set; } = true;
+
+    /// <summary>#10645: a degradation told every time it happens, not once per run like <see cref="OptionsUnavailable"/>.</summary>
+    public void Notice(string message) => _sink(message);
 
     /// <summary>Records that this store cannot take the option, and tells the operator — once, however many
     /// slices and rollups follow.</summary>

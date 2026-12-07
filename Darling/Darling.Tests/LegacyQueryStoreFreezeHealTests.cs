@@ -383,10 +383,7 @@ public sealed class LegacyQueryStoreFreezeHealTests
             await RefreshCorrectedAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
             Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
             Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
-            await DropSourceBelowAsync(connection, day15.AddHours(5), ct);
-            await StripBoundaryDoneAsync(connection, ct);
-
-            await DamageDay15Async(connection, day15, ct);
+            await ModelOlderBuildAsync(connection, day15.AddHours(5), damage: true, ct);
             var legacy15 = await DailyHashAsync(connection, LegacyDaily, day15, day15.AddDays(1), ct);
             Assert.Equal(legacy15.Rows, (await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct)).Rows);
             Assert.NotEqual(legacy15, await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct));
@@ -421,9 +418,7 @@ public sealed class LegacyQueryStoreFreezeHealTests
             await RefreshCorrectedAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
             Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
             Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
-            await DropSourceBelowAsync(connection, day15.AddHours(5), ct);
-            await StripBoundaryDoneAsync(connection, ct);
-            await DamageDay15Async(connection, day15, ct);
+            await ModelOlderBuildAsync(connection, day15.AddHours(5), damage: true, ct);
 
             var legacy15 = await DailyHashAsync(connection, LegacyDaily, day15, day15.AddDays(1), ct);
             var damaged = await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct);
@@ -465,8 +460,7 @@ public sealed class LegacyQueryStoreFreezeHealTests
 
             Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
             Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
-            await DropSourceBelowAsync(connection, day15.AddHours(5), ct);
-            await StripBoundaryDoneAsync(connection, ct);
+            await ModelOlderBuildAsync(connection, day15.AddHours(5), damage: false, ct);
             Assert.Null((await MarkerAsync(connection, ct))!.BoundaryRewritten);
 
             Assert.Equal(QueryStoreDailyCopyOutcome.Healed, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct));
@@ -525,8 +519,7 @@ public sealed class LegacyQueryStoreFreezeHealTests
             Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
             Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
             await DropLegacyDayAsync(connection, day15, ct);
-            await DropSourceBelowAsync(connection, day15.AddHours(5), ct);
-            await StripBoundaryDoneAsync(connection, ct);
+            await ModelOlderBuildAsync(connection, day15.AddHours(5), damage: false, ct);
             var corrected15 = await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct);
             Assert.Equal(1L, corrected15.Rows);
             Assert.Null((await MarkerAsync(connection, ct))!.BoundaryRewritten);
@@ -563,8 +556,7 @@ public sealed class LegacyQueryStoreFreezeHealTests
             await RefreshCorrectedAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
             Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
             Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
-            await DropSourceBelowAsync(connection, day15.AddHours(5), ct);
-            await StripBoundaryDoneAsync(connection, ct);
+            await ModelOlderBuildAsync(connection, day15.AddHours(5), damage: false, ct);
             await AddCorrectedKeyAsync(connection, day15, ct);
 
             var legacy15 = await DailyHashAsync(connection, LegacyDaily, day15, day15.AddDays(1), ct);
@@ -607,8 +599,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
             await SeedDeeperLegacyAsync(connection, ct);
             Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
             Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
+            await ModelOlderBuildAsync(connection, D0.AddDays(15).AddHours(5), damage: false, ct);
             await EmptyLegacyDailyAsync(connection, ct);
-            await StripBoundaryDoneAsync(connection, ct);
             var before = (await MarkerAsync(connection, ct))!;
             Assert.Null(before.BoundaryRewritten);
 
@@ -636,8 +628,7 @@ public sealed class LegacyQueryStoreFreezeHealTests
             var day15 = D0.AddDays(15);
             Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
             await DropLegacyDayAsync(connection, day15, ct);
-            await DropSourceBelowAsync(connection, day15.AddHours(5), ct);
-            await StripBoundaryDoneAsync(connection, ct);
+            await ModelOlderBuildAsync(connection, day15.AddHours(5), damage: false, ct);
 
             await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct);
             Assert.Null((await MarkerAsync(connection, ct))!.BoundaryRewritten);
@@ -665,9 +656,7 @@ public sealed class LegacyQueryStoreFreezeHealTests
             await RefreshCorrectedAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
             Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
             Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
-            await DropSourceBelowAsync(connection, day15.AddHours(5), ct);
-            await StripBoundaryDoneAsync(connection, ct);
-            await DamageDay15Async(connection, day15, ct);
+            await ModelOlderBuildAsync(connection, day15.AddHours(5), damage: true, ct);
             await DropCorrectedDayAsync(connection, day14, ct);
             var legacy14 = await DailyHashAsync(connection, LegacyDaily, day14, day14.AddDays(1), ct);
             Assert.Equal(1L, legacy14.Rows);
@@ -702,9 +691,7 @@ public sealed class LegacyQueryStoreFreezeHealTests
             await RefreshCorrectedAsync(connection, D0.AddDays(14), D0.AddDays(16), ct);
             Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
             Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
-            await DropSourceBelowAsync(connection, day15.AddHours(5), ct);
-            await StripBoundaryDoneAsync(connection, ct);
-            await DamageDay15Async(connection, day15, ct);
+            await ModelOlderBuildAsync(connection, day15.AddHours(5), damage: true, ct);
             await DropCorrectedDayAsync(connection, day14, ct);
             await WriteMarkerAsync(connection, (await MarkerAsync(connection, ct))! with { BatchDays = 1, Slices = 2 }, ct);
             var legacy14 = await DailyHashAsync(connection, LegacyDaily, day14, day14.AddDays(1), ct);
@@ -745,6 +732,107 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// <summary>Removes the boundary_done key from the marker: the marker an older build wrote, whose copy was done without it.</summary>
     private static async Task StripBoundaryDoneAsync(NpgsqlConnection connection, CancellationToken ct)
         => await WriteMarkerAsync(connection, (await MarkerAsync(connection, ct))! with { BoundaryRewritten = null }, ct);
+
+    /// <summary>
+    /// #10637: a frozen store as it stands when it upgrades from an older build whose heal cut every pass. That build's last cut
+    /// refreshed the corrected daily over [the legacy daily's first day, the day its source floor rounds up to), which recomputed the
+    /// day the source holds in part from what was left of it, and deleted the days below. A pass of this build with the boundary key
+    /// present then refilled the days from the legacy daily, as a field store's did before the key existed. The key is stripped last,
+    /// and the boundary day (the day before <paramref name="oldFloor"/> rounds up) is damaged when <paramref name="damage"/> is set:
+    /// every key kept, smaller sums. The source and the raw table lose their rows below <paramref name="oldFloor"/> first. The refilling
+    /// pass runs on the next UTC day, since a pass on the day of the heal stamp takes the done shortcut, and the stamp is put back
+    /// after it.
+    /// </summary>
+    private static async Task ModelOlderBuildAsync(NpgsqlConnection connection, DateTime oldFloor, bool damage, CancellationToken ct)
+    {
+        await DropSourceBelowAsync(connection, oldFloor, ct);
+        var legacyFirst = (await FloorAsync(connection, LegacyDaily, ct))!.Value;
+        var upper = oldFloor.Date == oldFloor ? oldFloor : oldFloor.Date.AddDays(1);
+        await RefreshAsync(connection, CorrectedDaily, legacyFirst, upper, ct);
+        var stamped = (await MarkerAsync(connection, ct))!.HealedDay;
+        await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct, maxBatches: 1000);
+        await WriteMarkerAsync(connection, (await MarkerAsync(connection, ct))! with { BoundaryRewritten = null, HealedDay = stamped }, ct);
+        if (damage)
+        {
+            await DamageDay15Async(connection, upper.AddDays(-1), ct);
+        }
+    }
+
+    /// <summary>
+    /// #10637: retention drops the older boundary day's source part before the first heal pass of the build that upgrades the store. The
+    /// older build's boundary day is day 15 (damaged: every key kept, smaller sums), the boundary after the drop is day 16 (one
+    /// interval seen twice, so its corrected rows differ from the legacy daily's). The first pass must repair day 15 from the legacy
+    /// daily and leave day 16's corrected rows as they are, where the rewrite of the current boundary day would swap them for the
+    /// legacy sums, which count the twice-seen interval twice.
+    /// </summary>
+    [Fact]
+    public Task ARetentionDropBeforeTheFirstHealPass_RepairsTheOlderBoundaryDay_AndKeepsTheNewOne()
+        => RunLiveAsync("retention drop before the first heal pass", async (connection, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            var day15 = D0.AddDays(15);
+            var day16 = D0.AddDays(16);
+            await InsertRowAsync(connection, day15.AddHours(2).AddMinutes(30), 30_015, ct);
+            await InsertRowAsync(connection, day16.AddHours(6).AddMinutes(45), 30_016, ct, intervalN: 1016, firstExecution: day16.AddHours(6).AddMinutes(30));
+            await RefreshLegacyAsync(connection, D0.AddDays(14), D0.AddDays(18), ct);
+            await RefreshCorrectedAsync(connection, D0.AddDays(14), D0.AddDays(18), ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
+            Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
+            await ModelOlderBuildAsync(connection, day15.AddHours(5), damage: true, ct);
+
+            var legacy15 = await DailyHashAsync(connection, LegacyDaily, day15, day15.AddDays(1), ct);
+            Assert.NotEqual(legacy15, await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct));
+            var corrected16 = await DailyHashAsync(connection, CorrectedDaily, day16, day16.AddDays(1), ct);
+            Assert.Equal(1L, corrected16.Rows);
+            Assert.NotEqual(await DailyHashAsync(connection, LegacyDaily, day16, day16.AddDays(1), ct), corrected16);
+            Assert.Null((await MarkerAsync(connection, ct))!.BoundaryRewritten);
+
+            await DropSourceBelowAsync(connection, day16.AddHours(5), ct);
+            await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct);
+
+            Assert.Equal(legacy15, await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct));
+            Assert.Equal(corrected16, await DailyHashAsync(connection, CorrectedDaily, day16, day16.AddDays(1), ct));
+            Assert.Equal(day15, (await MarkerAsync(connection, ct))!.BoundaryRewritten);
+        });
+
+    /// <summary>
+    /// #10637: the older build's source floor sat at day 15 00:00, so its boundary day was day 14, which already matches the legacy
+    /// daily (nothing damaged it). Retention then drops the source below day 16 05:00 before the first heal pass. The oldest pending
+    /// invalidation starts at day 15 00:00, so the one-time day is day 14: the pass names day 14 in the marker and leaves days 15 and
+    /// 16, each holding a twice-seen interval's corrected rows, as they are.
+    /// </summary>
+    [Fact]
+    public Task ARetentionDropBeforeTheFirstHealPass_LeavesDays15And16Alone_WhenTheOlderFloorWasMidnight()
+        => RunLiveAsync("retention drop with a midnight floor", async (connection, ct) =>
+        {
+            await SeedDeeperLegacyAsync(connection, ct);
+            var day14 = D0.AddDays(14);
+            var day15 = D0.AddDays(15);
+            var day16 = D0.AddDays(16);
+            await InsertRowAsync(connection, day15.AddMinutes(30), 30_014, ct);
+            await InsertRowAsync(connection, day15.AddHours(6).AddMinutes(45), 30_015, ct, intervalN: 1015, firstExecution: day15.AddHours(6).AddMinutes(30));
+            await InsertRowAsync(connection, day16.AddHours(6).AddMinutes(45), 30_016, ct, intervalN: 1016, firstExecution: day16.AddHours(6).AddMinutes(30));
+            await RefreshLegacyAsync(connection, D0.AddDays(14), D0.AddDays(18), ct);
+            await RefreshCorrectedAsync(connection, D0.AddDays(14), D0.AddDays(18), ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
+            Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
+            await ModelOlderBuildAsync(connection, day15, damage: false, ct);
+
+            var legacy14 = await DailyHashAsync(connection, LegacyDaily, day14, day15, ct);
+            Assert.Equal(legacy14, await DailyHashAsync(connection, CorrectedDaily, day14, day15, ct));
+            var corrected15 = await DailyHashAsync(connection, CorrectedDaily, day15, day16, ct);
+            var corrected16 = await DailyHashAsync(connection, CorrectedDaily, day16, day16.AddDays(1), ct);
+            Assert.NotEqual(await DailyHashAsync(connection, LegacyDaily, day16, day16.AddDays(1), ct), corrected16);
+            Assert.Null((await MarkerAsync(connection, ct))!.BoundaryRewritten);
+
+            await DropSourceBelowAsync(connection, day16.AddHours(5), ct);
+            await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct);
+
+            Assert.Equal(legacy14, await DailyHashAsync(connection, CorrectedDaily, day14, day15, ct));
+            Assert.Equal(corrected15, await DailyHashAsync(connection, CorrectedDaily, day15, day16, ct));
+            Assert.Equal(corrected16, await DailyHashAsync(connection, CorrectedDaily, day16, day16.AddDays(1), ct));
+            Assert.Equal(day14, (await MarkerAsync(connection, ct))!.BoundaryRewritten);
+        });
 
     /// <summary>Lowers the executions of the corrected daily's <paramref name="day"/> by one: the same rows with smaller sums.</summary>
     private static async Task DamageDay15Async(NpgsqlConnection connection, DateTime day, CancellationToken ct)
@@ -1370,5 +1458,246 @@ public sealed class LegacyQueryStoreFreezeHealTests
         await using var drop = new NpgsqlCommand($"DELETE FROM {await MaterializationAsync(connection, LegacyDaily, ct)} WHERE bucket = $1", connection);
         drop.Parameters.AddWithValue(day);
         Assert.True(await drop.ExecuteNonQueryAsync(ct) > 0);
+    }
+
+    /// <summary>
+    /// #10637: the older build's store of <see cref="ARetentionDropBeforeTheFirstHealPass_RepairsTheOlderBoundaryDay_AndKeepsTheNewOne"/>:
+    /// the older boundary day is day 15 (damaged), day 16 holds one interval seen twice (its corrected rows differ from the legacy
+    /// daily's), the marker has no key. Answers the hashes of the legacy day 15, the damaged day 15 and the corrected day 16.
+    /// </summary>
+    private static async Task<((long Rows, string Hash) Legacy15, (long Rows, string Hash) Damaged15, (long Rows, string Hash) Corrected16)> OlderBuildWithATwiceSeenDay16Async(
+        NpgsqlConnection connection, CancellationToken ct, int? chunkDays = null, int[]? extraTwiceSeenDays = null)
+    {
+        if (chunkDays is int days)
+        {
+            /* A wider chunk interval for the interval hourly's materialization, set before any chunk exists (it applies to new chunks only). */
+            await using var width = new NpgsqlCommand($"SELECT set_chunk_time_interval('{await MaterializationAsync(connection, IntervalHourly, ct)}'::regclass, make_interval(days => $1))", connection);
+            width.Parameters.AddWithValue(days);
+            await width.ExecuteNonQueryAsync(ct);
+        }
+
+        foreach (var extra in extraTwiceSeenDays ?? [])
+        {
+            /* The seed holds the day's 06:30 interval once: a second snapshot of it makes the legacy daily count it twice. */
+            await InsertRowAsync(connection, D0.AddDays(extra).AddHours(6).AddMinutes(45), 30_000 + extra, ct, intervalN: 1000 + extra, firstExecution: D0.AddDays(extra).AddHours(6).AddMinutes(30));
+        }
+
+        await SeedDeeperLegacyAsync(connection, ct);
+        var day15 = D0.AddDays(15);
+        var day16 = D0.AddDays(16);
+        await InsertRowAsync(connection, day15.AddHours(2).AddMinutes(30), 30_015, ct);
+        await InsertRowAsync(connection, day16.AddHours(6).AddMinutes(45), 30_016, ct, intervalN: 1016, firstExecution: day16.AddHours(6).AddMinutes(30));
+        await RefreshLegacyAsync(connection, D0.AddDays(14), D0.AddDays(18), ct);
+        await RefreshCorrectedAsync(connection, D0.AddDays(14), D0.AddDays(18), ct);
+        Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
+        Assert.Equal(LegacyQueryStoreFreeze.Frozen, await TimescaleSupport.FreezeLegacyQueryStoreHourlyAsync(connection, null, Reached, ct));
+        await ModelOlderBuildAsync(connection, day15.AddHours(5), damage: true, ct);
+
+        var legacy15 = await DailyHashAsync(connection, LegacyDaily, day15, day15.AddDays(1), ct);
+        var damaged15 = await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct);
+        Assert.NotEqual(legacy15, damaged15);
+        var corrected16 = await DailyHashAsync(connection, CorrectedDaily, day16, day16.AddDays(1), ct);
+        Assert.Equal(1L, corrected16.Rows);
+        Assert.NotEqual(await DailyHashAsync(connection, LegacyDaily, day16, day16.AddDays(1), ct), corrected16);
+        Assert.Null((await MarkerAsync(connection, ct))!.BoundaryRewritten);
+        return (legacy15, damaged15, corrected16);
+    }
+
+    /// <summary>The pending invalidations for the corrected daily, both logs, as text (a probe for the failure message): where each
+    /// sits and the range it names. An entry open at an end reads as a number.</summary>
+    private static async Task<string> PendingInvalidationsAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await using var read = new NpgsqlCommand($@"
+SELECT coalesce(string_agg(src || ' ' || CASE WHEN lo BETWEEN 0 AND 4000000000000000 THEN to_char(to_timestamp(lo / 1000000.0) AT TIME ZONE 'UTC', 'MM-DD HH24:MI') ELSE lo::text END
+       || ' .. ' || CASE WHEN hi BETWEEN 0 AND 4000000000000000 THEN to_char(to_timestamp(hi / 1000000.0) AT TIME ZONE 'UTC', 'MM-DD HH24:MI') ELSE hi::text END, '; ' ORDER BY lo), 'none')
+FROM (SELECT 'mat' AS src, g.lowest_modified_value AS lo, g.greatest_modified_value AS hi
+      FROM _timescaledb_catalog.continuous_aggs_materialization_invalidation_log AS g
+      JOIN _timescaledb_catalog.continuous_agg AS k ON g.materialization_id = k.mat_hypertable_id
+      WHERE k.user_view_schema = 'collect' AND k.user_view_name = '{CorrectedDaily}'
+      UNION ALL
+      SELECT 'hyper', g.lowest_modified_value, g.greatest_modified_value
+      FROM _timescaledb_catalog.continuous_aggs_hypertable_invalidation_log AS g
+      JOIN _timescaledb_catalog.continuous_agg AS k ON g.hypertable_id = k.raw_hypertable_id
+      WHERE k.user_view_schema = 'collect' AND k.user_view_name = '{CorrectedDaily}') AS x", connection);
+        return (string)(await read.ExecuteScalarAsync(ct))!;
+    }
+
+    /// <summary>
+    /// #10637 (the deferred one-time day): the one-time day outruns the hourly pass's copy budget, so the pass leaves it to the long-batch
+    /// step with the day owed. The commit of the long-batch step must name that day in the marker. Naming the current boundary day
+    /// (day 16) instead leaves the key unset, and every later pass rewrites a day again.
+    /// </summary>
+    [Fact]
+    public Task ADeferredOneTimeDay_IsNamedByTheCommitThatWritesIt_AndIsNotRewrittenAgain()
+        => RunLiveAsync("deferred one-time day", async (connection, ct) =>
+        {
+            var (legacy15, _, corrected16) = await OlderBuildWithATwiceSeenDay16Async(connection, ct);
+            var day15 = D0.AddDays(15);
+            var day16 = D0.AddDays(16);
+            await DropSourceBelowAsync(connection, day16.AddHours(5), ct);
+
+            var calls = 0;
+            using (var copyBudget = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.RunQueryStoreDailyCopyStepAsync(
+                    connection, null, Reached.AddDays(1), copyBudget, TimeSpan.FromHours(1), ct, beforeCommit: _ =>
+                    {
+                        if (++calls == 1)
+                        {
+                            copyBudget.Cancel();
+                        }
+                    }));
+            }
+
+            var deferred = (await MarkerAsync(connection, ct))!;
+            Assert.Equal(day15, deferred.LongDay);
+            Assert.Equal(day15, deferred.BoundaryRewrite);
+            Assert.Null(deferred.BoundaryRewritten);
+
+            await TimescaleSupport.RunQueryStoreDailyCopyLongBatchAsync(
+                connection, null, Reached.AddDays(1), TimescaleSupport.QueryStoreDailyCopyLongBatchBudget, ct);
+            var written = (await MarkerAsync(connection, ct))!;
+            Assert.Null(written.LongDay);
+            Assert.Null(written.BoundaryRewrite);
+            Assert.Equal(day15, written.BoundaryRewritten);
+            Assert.Equal(legacy15, await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct));
+
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(2), ct));
+            Assert.Equal(legacy15, await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct));
+            Assert.Equal(corrected16, await DailyHashAsync(connection, CorrectedDaily, day16, day16.AddDays(1), ct));
+            Assert.Equal(day15, (await MarkerAsync(connection, ct))!.BoundaryRewritten);
+        });
+
+    /// <summary>
+    /// #10637 (day-start rounding): an hourly refresh of a sibling aggregate between the drop and the first pass moves the invalidation
+    /// into the corrected daily's own log, where its start is rounded down to the day. A rounded start at day 15 00:00 reads the same
+    /// whether the older floor was day 15 at midnight (day 15 intact, boundary day 14) or later that day (boundary day 15), so the day
+    /// is chosen to be safe for both: day 14, which holds legacy rows. Day 15 keeps its damage (the logs cannot name it without a
+    /// stored record) and day 16 keeps its corrected rows, where a day above the older boundary rewritten from the legacy daily
+    /// would count its twice-seen interval twice.
+    /// </summary>
+    [Fact]
+    public Task AnHourlyRefreshAfterTheDrop_NeverAimsTheRewriteAboveTheOlderBoundaryDay()
+        => RunLiveAsync("hourly refresh after the drop", async (connection, ct) =>
+        {
+            var (_, damaged15, corrected16) = await OlderBuildWithATwiceSeenDay16Async(connection, ct);
+            var day14 = D0.AddDays(14);
+            var day15 = D0.AddDays(15);
+            var day16 = D0.AddDays(16);
+            var legacy14 = await DailyHashAsync(connection, LegacyDaily, day14, day15, ct);
+            Assert.Equal(legacy14, await DailyHashAsync(connection, CorrectedDaily, day14, day15, ct));
+            await DropSourceBelowAsync(connection, day16.AddHours(5), ct);
+
+            /* The refresh the hourly policy runs on the corrected hourly, over a window far above the dropped range. */
+            await RefreshAsync(connection, CorrectedHourly, D0.AddDays(125), D0.AddDays(130), ct);
+            var pending = await PendingInvalidationsAsync(connection, ct);
+            await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct);
+
+            Assert.True(
+                damaged15 == await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct),
+                $"day 15 was rewritten, pending: {pending}");
+            Assert.Equal(corrected16, await DailyHashAsync(connection, CorrectedDaily, day16, day16.AddDays(1), ct));
+            Assert.Equal(legacy14, await DailyHashAsync(connection, CorrectedDaily, day14, day15, ct));
+            Assert.True((await MarkerAsync(connection, ct))!.BoundaryRewritten <= day14, $"pending: {pending}");
+        });
+
+    /// <summary>
+    /// #10637 (a cut on the first pass): the first pass after the upgrade both cuts (day 14 is missing from the corrected daily, so
+    /// the heal has a day to refill) and meets a moved boundary. The cut consumes the pending invalidation, so the one-time day is read
+    /// before it. Day 15 (the older boundary day) is repaired and day 16, the current boundary day, keeps its corrected rows, where
+    /// a rewrite of the current boundary day would count its twice-seen interval twice.
+    /// </summary>
+    [Fact]
+    public Task AFirstPassThatCutsAndMeetsAMovedBoundary_RepairsOnlyTheOlderBoundaryDay()
+        => RunLiveAsync("cut on the first pass with a moved boundary", async (connection, ct) =>
+        {
+            var (legacy15, _, corrected16) = await OlderBuildWithATwiceSeenDay16Async(connection, ct);
+            var day14 = D0.AddDays(14);
+            var day15 = D0.AddDays(15);
+            var day16 = D0.AddDays(16);
+            var legacy14 = await DailyHashAsync(connection, LegacyDaily, day14, day15, ct);
+            await DropSourceBelowAsync(connection, day16.AddHours(5), ct);
+            await DropCorrectedDayAsync(connection, day14, ct);
+
+            await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct, maxBatches: 1000);
+
+            Assert.Equal(legacy14, await DailyHashAsync(connection, CorrectedDaily, day14, day15, ct));
+            Assert.Equal(legacy15, await DailyHashAsync(connection, CorrectedDaily, day15, day15.AddDays(1), ct));
+            Assert.Equal(corrected16, await DailyHashAsync(connection, CorrectedDaily, day16, day16.AddDays(1), ct));
+            Assert.Equal(day15, (await MarkerAsync(connection, ct))!.BoundaryRewritten);
+        });
+
+    /// <summary>
+    /// #10637 (the production drop path): retention drops chunks of the interval hourly with <c>drop_chunks</c>. Measured on the live
+    /// store: the invalidation it logs in the hypertable log starts at the dropped chunk's START and ends at its end (one entry per
+    /// dropped chunk), not at the oldest bucket the chunk held, and the interval hourly's chunks are 10 days wide. So the start can lie
+    /// days below the older floor, even below F. The chunk that holds the older boundary day goes (the raw table loses the same rows),
+    /// and the pass must name a day that is not above the older boundary day (day 15) and leave the new boundary day, which holds a
+    /// twice-seen interval, as it is. The damaged day 15 is not repaired here: its start sits below it, and no log names the day.
+    /// </summary>
+    [Fact]
+    public Task ARetentionDropChunks_NeverAimsTheRewriteAboveTheOlderBoundaryDay()
+        => RunLiveAsync("retention drop_chunks", (connection, ct) => DropChunksNeverAimsAboveTheOlderBoundaryDayAsync(connection, null, ct));
+
+    /// <summary>
+    /// #10637 (an overlap): the dropped chunk starts below F and runs past it (a 30-day chunk), and its end holds the older floor, so
+    /// the new boundary is far above. The pending entry starts below F, which the read of entries that start in [F, the floor) missed:
+    /// the pass took the new boundary day as the one-time day and rewrote it from the legacy daily. The entry overlaps the range, so
+    /// the read sees it, and its day (below F) is named with no rewrite.
+    /// </summary>
+    [Fact]
+    public Task ADropThatStartsBelowFAndRunsIntoTheRange_LeavesTheNewBoundaryDayAlone()
+        => RunLiveAsync("drop starting below F", (connection, ct) => DropChunksNeverAimsAboveTheOlderBoundaryDayAsync(connection, 30, ct));
+
+    private static async Task DropChunksNeverAimsAboveTheOlderBoundaryDayAsync(NpgsqlConnection connection, int? chunkDays, CancellationToken ct)
+    {
+        var (_, _, _) = await OlderBuildWithATwiceSeenDay16Async(connection, ct, chunkDays, extraTwiceSeenDays: [24, 34]);
+        var day15 = D0.AddDays(15);
+        var mat = await MaterializationAsync(connection, IntervalHourly, ct);
+
+        string interval;
+        DateTime chunkStart;
+        DateTime chunkEnd;
+        await using (var chunk = new NpgsqlCommand(
+            "SELECT c.range_start, c.range_end, (SELECT d.time_interval::text FROM timescaledb_information.dimensions AS d WHERE format('%I.%I', d.hypertable_schema, d.hypertable_name) = $1 LIMIT 1) "
+            + "FROM timescaledb_information.chunks AS c WHERE format('%I.%I', c.hypertable_schema, c.hypertable_name) = $1 AND c.range_start <= $2::timestamp AND c.range_end > $2::timestamp", connection))
+        {
+            chunk.Parameters.AddWithValue(mat);
+            chunk.Parameters.AddWithValue(day15.AddHours(6));
+            await using var reader = await chunk.ExecuteReaderAsync(ct);
+            Assert.True(await reader.ReadAsync(ct));
+            chunkStart = reader.GetDateTime(0);
+            chunkEnd = reader.GetDateTime(1);
+            interval = reader.GetString(2);
+        }
+
+        await using (var raw = new NpgsqlCommand("DELETE FROM collect.query_store_stats WHERE collection_time < $1", connection))
+        {
+            raw.Parameters.AddWithValue(chunkEnd);
+            await raw.ExecuteNonQueryAsync(ct);
+        }
+
+        /* The retention path: drop_chunks on the interval hourly (a continuous aggregate), not on its materialization. */
+        await using (var drop = new NpgsqlCommand($"SELECT count(*) FROM drop_chunks('collect.{IntervalHourly}'::regclass, older_than => $1::timestamp)", connection))
+        {
+            drop.Parameters.AddWithValue(chunkEnd);
+            Assert.True((long)(await drop.ExecuteScalarAsync(ct))! > 0);
+        }
+
+        var floor = (await FloorAsync(connection, IntervalHourly, ct))!.Value;
+        var boundary = floor == floor.Date ? floor.AddDays(-1) : floor.Date;
+        var legacyBoundary = await DailyHashAsync(connection, LegacyDaily, boundary, boundary.AddDays(1), ct);
+        var correctedBoundary = await DailyHashAsync(connection, CorrectedDaily, boundary, boundary.AddDays(1), ct);
+        Assert.NotEqual(legacyBoundary, correctedBoundary);
+        var what = $"chunk {chunkStart:MM-dd HH:mm}..{chunkEnd:MM-dd HH:mm}, interval {interval}, source floor {floor:MM-dd HH:mm}, pending: {await PendingInvalidationsAsync(connection, ct)}";
+
+        await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached.AddDays(1), ct, maxBatches: 1000);
+
+        Assert.True(
+            (await MarkerAsync(connection, ct))!.BoundaryRewritten is DateTime named && named <= day15,
+            $"the key names a day above the older boundary day, {what}");
+        Assert.True(
+            correctedBoundary == await DailyHashAsync(connection, CorrectedDaily, boundary, boundary.AddDays(1), ct),
+            $"the new boundary day {boundary:MM-dd} was rewritten, {what}");
     }
 }

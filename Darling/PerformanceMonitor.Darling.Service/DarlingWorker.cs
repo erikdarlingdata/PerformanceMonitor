@@ -221,19 +221,37 @@ public sealed partial class DarlingWorker : BackgroundService
        RetentionCleanupAllowance. */
     private static readonly TimeSpan s_seamRereadBudget = TimeSpan.FromSeconds(10);
 
-    /* #10635: the time a step capped by CapRetentionStepBudget may still spend after its cut: the seam repair's re-read (s_seamRereadBudget)
-       or the refill's width write and floor read (TimescaleSupport.RebuiltRollupRefillAfterCutTimeout), each on its own 10 s. The two never
-       stack: after a seam cut the refill gets nothing, because what the pass has left is already at most RetentionStepReserve, and the
-       refill's cleanup runs only after its own cut. So the larger of the two is the most one capped step takes after its budget. Each
-       cleanup's 10 s starts after the cut statement's cancel has drained, and that drain is not counted here: it is the store connection
-       string's Cancellation Timeout (Npgsql's 2 s default, set nowhere in this product, and an operator may raise it), not a constant. */
+    /* #10645: the pass connection reopen's own bound, linked to the pass token. It runs after a capped step on a connection the step may
+       have broken, and a reconnect to a stalled store has no other end than the pass budget. A reopen that reaches it is logged and the
+       pass goes on, the way a reopen that fails is (ReopenPassConnectionAsync). */
+    private static readonly TimeSpan s_retentionReopenTimeout = TimeSpan.FromSeconds(10);
+
+    /* #10635/#10645: the time a step capped by CapRetentionStepBudget may still spend after its cut. Three things can follow one cut, and
+       they run in sequence, so their bounds add:
+         1. the corrected daily copy lock's release (RollupBackfill.CopyLockReleaseTimeout, 10 s), in the finally of the refresh the cut
+            ended, so it runs while the cut propagates, before either step's own catch;
+         2. the step's own cleanup in that catch: the seam repair's re-read (s_seamRereadBudget) or the refill's width write and floor read
+            (TimescaleSupport.RebuiltRollupRefillAfterCutTimeout), each on its own 10 s. These two never stack: after a seam cut the refill
+            gets nothing, because what the pass has left is already at most RetentionStepReserve, and the refill's cleanup runs only after
+            its own cut. So the larger of the two counts;
+         3. the pass connection reopen (s_retentionReopenTimeout, 10 s) that follows the step in the pass.
+       The release is not either of the two cleanups, it comes first, and the reopen comes after both, so none of the three replaces
+       another: 10 + max(10, 10) + 10 = 30 s. Each one's time starts after the cut statement's cancel has drained, and that drain is not
+       counted here: it is the store connection string's Cancellation Timeout (Npgsql's 2 s default, set nowhere in this product, and an
+       operator may raise it), not a constant. */
     internal static TimeSpan RetentionCleanupAllowance =>
-        s_seamRereadBudget > TimescaleSupport.RebuiltRollupRefillAfterCutTimeout ? s_seamRereadBudget : TimescaleSupport.RebuiltRollupRefillAfterCutTimeout;
+        RollupBackfill.CopyLockReleaseTimeout
+        + (s_seamRereadBudget > TimescaleSupport.RebuiltRollupRefillAfterCutTimeout ? s_seamRereadBudget : TimescaleSupport.RebuiltRollupRefillAfterCutTimeout)
+        + s_retentionReopenTimeout;
+
+    /* #10645: the three bounds the allowance adds, for the test that walks the pass with them. */
+    internal static TimeSpan RetentionReopenTimeout => s_retentionReopenTimeout;
+    internal static TimeSpan RetentionSeamRereadBudget => s_seamRereadBudget;
 
     /* #10635: what a capped step leaves for the steps after it: the tail reserve plus the cleanup the step itself may need after its cut.
        Counted in the reserve the cap uses, a capped step ends early enough for its cleanup to fit and the tail keeps all of its minute
        but the cut statement's cancel drain (about 2 s at Npgsql's default). Before this, the cleanup ran inside the tail reserve, up to
-       about 12 s of the 60 s with that drain. */
+       about 12 s of the 60 s with that drain. #10645 adds the lock release and the reopen to it, 30 s in all. */
     internal static TimeSpan RetentionStepReserve => s_retentionTailReserve + RetentionCleanupAllowance;
 
     /* #10635: a retention pass step's budget against the pass clock: the step's own budget, the pass's budget less what has elapsed and
