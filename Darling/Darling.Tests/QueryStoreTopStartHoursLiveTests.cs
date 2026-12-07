@@ -42,7 +42,8 @@ public sealed class QueryStoreTopStartHoursLiveTests
     private static DateTime H(int day, int hour) => new(2026, 1, day, hour, 0, 0, DateTimeKind.Unspecified);
 
     /// <summary>
-    /// Two servers' rows interleaved in every hour from 2026-01-11 00:00 to 2026-01-14 20:00, 14 queries each (the table floor more than a day before every read's start, as the gate needs). Queries divisible by 4 have no
+    /// Two servers' rows interleaved in every hour from 2026-01-11 00:00 to 2026-01-14 23:00, 14 queries each (the table floor more than a day before every read's start, as the gate needs,
+    /// and both servers in every hour the builder reaches at <see cref="BuildNow"/>, so no built hour of a read's needed range lacks a pair). Queries divisible by 4 have no
     /// interval start (placed by <c>collection_time</c>), queries divisible by 3 are collected again in the hour after their interval began
     /// (the row's collection sits one hour after its start), the rest are collected inside their own hour. Two databases, two outcomes
     /// (divisible by 5 is Aborted), two modules and NULL, a replica role on queries divisible by 6.
@@ -72,7 +73,7 @@ FROM
     SELECT sv, q, h, TIMESTAMP '2026-01-11 00:00:00' + make_interval(hours => h) AS st
     FROM generate_series(1, 2) AS sv
     CROSS JOIN generate_series(1, 14) AS q
-    CROSS JOIN generate_series(0, 92) AS h
+    CROSS JOIN generate_series(0, 95) AS h
     WHERE (q * 7 + h + sv) % 6 <> 0
 ) AS s;";
 
@@ -203,8 +204,9 @@ FROM
 
     public static IEnumerable<object?[]> Windows()
     {
-        /* A whole-hour day off midnight, a day with partial edges, and a three hour window. */
-        foreach (var (start, end) in new[] { (H(13, 12), H(14, 12)), (H(13, 10).AddMinutes(17), H(14, 10).AddMinutes(17)), (H(14, 2).AddMinutes(40), H(14, 5).AddMinutes(40)) })
+        /* A whole-hour day off midnight, a day with partial edges, and a 27.5 hour window with different partial edges that holds no whole UTC
+           day. Each is at least QueryStoreTopMinWindow, so the gate serves it over every database too. */
+        foreach (var (start, end) in new[] { (H(13, 12), H(14, 12)), (H(13, 10).AddMinutes(17), H(14, 10).AddMinutes(17)), (H(13, 3).AddMinutes(20), H(14, 6).AddMinutes(50)) })
         {
             yield return new object?[] { start, end, null, null, null };
             yield return new object?[] { start, end, "db1", null, null };
@@ -229,6 +231,23 @@ FROM
                 Assert.NotEmpty(answer.Split);
                 Assert.True(answer.Split.SequenceEqual(answer.Rows), $"{label}: the rows differ from the split statement's");
             }
+
+            /* Under QueryStoreTopMinWindow a read over every database never asks the gate (UseTable's clause 5) and reads the raw tier, so the
+               tier is never tried for it. The same window naming its database has no minimum and takes the summary, with the split statement's rows. */
+            var shortStart = H(14, 2).AddMinutes(40);
+            var shortEnd = H(14, 5).AddMinutes(40);
+            using (var rawScope = ReadScope.Open(null))
+            {
+                var refused = await DarlingDataReader.GetQueryStoreTopWithReachAsync(source, ServerId, shortStart, shortEnd, Top, (string?)null, null, null, ct);
+                Assert.Null(refused.Table);
+                Assert.Equal(ReadScope.SourceRaw, rawScope.Scope.Source);
+                Assert.Null(rawScope.Scope.Fallback);
+            }
+
+            var named = await ReadAsync(connection, source, shortStart, shortEnd, "db1", null, null, ct);
+            Assert.True(ReadScope.SourceHourlySummary == named.Source, $"{At(shortStart)} to {At(shortEnd)} db=db1: source {named.Source} ({named.Reason})");
+            Assert.NotEmpty(named.Split);
+            Assert.Equal(named.Split, named.Rows);
         });
     }
 
@@ -341,6 +360,13 @@ WHERE hour = ANY(@hours);";
     {
         await RunLiveAsync(async (connection, source, ct) =>
         {
+            /* A built hour with no pair for the server is valid with no rows (ValidHoursSql), so the seed fills every hour the builder reached
+               from the needed range's first hour on: with every pair's top_start_built_seq NULL, no needed hour is valid. */
+            Assert.Equal(0, await ScalarAsync(connection, @"
+SELECT count(*)
+FROM collect.query_store_compose_stamp_hours AS h
+WHERE h.hour >= TIMESTAMP '2026-01-13 11:00:00'
+AND   NOT EXISTS (SELECT 1 FROM collect.query_store_compose_stamp_built AS b WHERE b.server_id = 1 AND b.hour = h.hour)", ct));
             await ExecAsync(connection, "UPDATE collect.query_store_compose_stamp_built SET top_start_built_seq = NULL", ct);
             var answer = await ReadAsync(connection, source, H(13, 12), H(14, 12), null, null, null, ct);
 
