@@ -76,13 +76,19 @@ public enum QueryStoreDailyCopyOutcome
 /// writes the marker's floor into it when it is null: the copy ran on this build, so no older build's heal cut can have damaged a
 /// boundary day and there is nothing to repair. A heal pass facing a done marker without it (a marker an older build wrote) rewrites
 /// its boundary day once, so a day an older build damaged (every key kept, smaller sums) is found, and the marker then names it.
-/// A marker that carries it never has a moved boundary day rewritten for that reason.</summary>
+/// A marker that carries it never has a moved boundary day rewritten for that reason. <paramref name="NewBoundaryRewrite"/> (#10637) is
+/// the second owed day of one pass: when a heal pass owes the moved one-time day in <paramref name="BoundaryRewrite"/> and also cuts, the
+/// cut recomputes the new boundary day from the partial source retention left, and this day is owed its rewrite from the legacy daily
+/// behind it. <paramref name="NewBoundaryDigest"/> and <paramref name="NewBoundaryMaterialization"/> are its digest as that cut read it
+/// before it ran, kept as the first slot keeps them. A pass that finds the first slot free moves it into that slot, so one owed day is
+/// worked at a time and the existing owed-day path decides, by the digest, whether the day changed.</summary>
 public sealed record QueryStoreDailyCopyMarker(
     DateTime Floor, DateTime LegacyFirst, DateTime Low, string State, int BatchDays = TimescaleSupport.QueryStoreDailyCopyBatchDays,
     string? HealedMaterialization = null, DateTime? HealedFloor = null, DateTime? HealedDay = null, DateTime? AnalyzeFrom = null,
     DateTime? AnalyzeCut = null, string? AnalyzeCutMaterialization = null, int Slices = 1, DateTime? SliceDay = null, int SliceNext = 0,
     string? SliceMaterialization = null, DateTime? BoundaryRewrite = null, string? BoundaryDigest = null, string? BoundaryMaterialization = null,
-    DateTime? LongDay = null, DateTime? BoundaryRewritten = null, int? LongDayFailures = null)
+    DateTime? LongDay = null, DateTime? BoundaryRewritten = null, int? LongDayFailures = null,
+    DateTime? NewBoundaryRewrite = null, string? NewBoundaryDigest = null, string? NewBoundaryMaterialization = null)
 {
     /// <summary>The marker is written and the creation-time invalidation below F is not cut yet.</summary>
     public const string CutPending = "cut";
@@ -151,6 +157,15 @@ public sealed record QueryStoreDailyCopyMarker(
         if (BoundaryRewritten is DateTime rewritten)
         {
             value += string.Create(CultureInfo.InvariantCulture, $";boundary_done={rewritten:yyyy-MM-dd HH:mm:ss}");
+        }
+
+        if (NewBoundaryRewrite is DateTime next)
+        {
+            value += string.Create(CultureInfo.InvariantCulture, $";new_boundary_rewrite={next:yyyy-MM-dd HH:mm:ss}");
+            if (NewBoundaryDigest is not null && NewBoundaryMaterialization is not null)
+            {
+                value += string.Create(CultureInfo.InvariantCulture, $";new_boundary_digest={NewBoundaryDigest};new_boundary_mat={NewBoundaryMaterialization}");
+            }
         }
 
         return value;
@@ -240,10 +255,20 @@ public sealed record QueryStoreDailyCopyMarker(
         DateTime? boundaryRewritten = parts.TryGetValue("boundary_done", out var bd)
             && DateTime.TryParseExact(bd, Format, CultureInfo.InvariantCulture, DateTimeStyles.None, out var bdv) ? bdv : null;
 
+        DateTime? newBoundaryRewrite = parts.TryGetValue("new_boundary_rewrite", out var nb)
+            && DateTime.TryParseExact(nb, Format, CultureInfo.InvariantCulture, DateTimeStyles.None, out var nbv) ? nbv : null;
+        parts.TryGetValue("new_boundary_digest", out var newBoundaryDigest);
+        parts.TryGetValue("new_boundary_mat", out var newBoundaryMat);
+        if (newBoundaryRewrite is null || string.IsNullOrEmpty(newBoundaryDigest) || string.IsNullOrEmpty(newBoundaryMat))
+        {
+            newBoundaryDigest = null;
+            newBoundaryMat = null;
+        }
+
         return new QueryStoreDailyCopyMarker(
             f, l, w, state, batch, string.IsNullOrEmpty(healedMat) ? null : healedMat, healedFloor, healedDay, analyzeFrom, analyzeCut, cutMat,
             slices, sliceDay, sliceNext, string.IsNullOrEmpty(sliceMat) ? null : sliceMat, boundaryRewrite, boundaryDigest, boundaryMat,
-            longDay, boundaryRewritten, longDayFailures);
+            longDay, boundaryRewritten, longDayFailures, newBoundaryRewrite, newBoundaryDigest, newBoundaryMat);
     }
 }
 
@@ -1033,7 +1058,7 @@ LIMIT $3";
                pass finishes that day. */
             /* #10580: a marker that owes a long day never takes it either: the pass (or the long-batch step) checks that the copy still
                needs that day, and clears it when it does not. */
-            if (marker is { IsDone: true, AnalyzeFrom: null, SliceDay: null, BoundaryRewrite: null, LongDay: null } && marker.HealedDay == utcNow.Date
+            if (marker is { IsDone: true, AnalyzeFrom: null, SliceDay: null, BoundaryRewrite: null, NewBoundaryRewrite: null, LongDay: null } && marker.HealedDay == utcNow.Date
                 && await ReadMaterializationFromCatalogAsync(connection, QueryStoreStatsCorrectedDailyView, cancellationToken) is { } current
                 && QueryStoreDailyCopyHealIsCurrent(marker, MaterializationIdentity(current))
                 && await MaterializationOldestBucketIsAsync(connection, current, marker.HealedFloor, cancellationToken)
@@ -1365,6 +1390,23 @@ LIMIT 1";
             await WriteQueryStoreDailyCopyStateAsync(connection, null, QueryStoreDailyCopyKey, marker.Serialize(), cancellationToken);
         }
 
+        /* #10637: a pass that owed the moved one-time day and also cut left the new boundary day owed behind it (the second owed
+           slot, below). One owed day is worked at a time, so once the first slot is free the second is moved into it here, with the
+           digest the cut that owed it read before it ran, and everything below treats it as any owed boundary day: a pass that cuts
+           compares the digest after its cut, a pass that does not compares it against the day as it stands, and the day is rewritten
+           from the legacy daily only when the digest changed. The legacy daily is the source of the rewrite, so once it is gone (the
+           freeze's later release) the owed day below finds no legacy row for it and is cleared with no rewrite: this rule does
+           nothing then. */
+        if (marker.IsDone && marker.BoundaryRewrite is null && marker.NewBoundaryRewrite is DateTime nextOwed)
+        {
+            marker = marker with
+            {
+                BoundaryRewrite = nextOwed, BoundaryDigest = marker.NewBoundaryDigest, BoundaryMaterialization = marker.NewBoundaryMaterialization,
+                NewBoundaryRewrite = null, NewBoundaryDigest = null, NewBoundaryMaterialization = null,
+            };
+            await WriteQueryStoreDailyCopyStateAsync(connection, null, QueryStoreDailyCopyKey, marker.Serialize(), cancellationToken);
+        }
+
         /* Before the heal batches above F: the cut of [legacy first, the heal's upper edge), so a rebuilt corrected daily's
            creation-time invalidation over those days is gone before the healed rows land, and no later plain refresh over them (the
            slice runner's clamp stops at F) deletes them with nothing in the source to put back. */
@@ -1431,10 +1473,27 @@ LIMIT 1";
             var boundaryKept = correctedOnly.Contains(boundaryDay);
             string? beforeCut = null;
             var owing = marker;
+            string? newBeforeCut = null;
             if (oneTimeOwed)
             {
                 /* #10637: the moved one-time day is owed in the marker before the cut consumes the invalidation that names it. */
                 owing = owing with { BoundaryRewrite = oneTimeDay, BoundaryDigest = null, BoundaryMaterialization = null };
+
+                /* #10637: the same cut recomputes the new boundary day (the day the source holds in part now) from what retention left
+                   of it, and the first slot is taken by the one-time day, so the new boundary day is owed in the second slot with the
+                   digest it holds before the cut. It is written with the one-time day, before the cut, so a pass stopped anywhere
+                   after the cut finds the day and the digest it was cut from. A day the cut did not change reads the same digest after
+                   it (cleared below, or by the pass that moves it into the first slot), so an intact day is never rewritten. A day
+                   the legacy daily lacks is cleared by the owed-day path with no rewrite. */
+                if (!boundaryKept)
+                {
+                    newBeforeCut = await QueryStoreDailyCopyDayDigestAsync(connection, materialization, boundaryDay, cancellationToken);
+                    owing = owing with
+                    {
+                        NewBoundaryRewrite = boundaryDay, NewBoundaryDigest = newBeforeCut,
+                        NewBoundaryMaterialization = newBeforeCut is null ? null : identity,
+                    };
+                }
             }
             else if (boundaryInHeal && !boundaryKept && marker.BoundaryRewrite != boundaryDay)
             {
@@ -1495,6 +1554,12 @@ LIMIT 1";
                 && await QueryStoreDailyCopyDayDigestAsync(connection, materialization, boundaryDay, cancellationToken) == beforeCut)
             {
                 settled = settled with { BoundaryRewrite = null, BoundaryDigest = null, BoundaryMaterialization = null };
+            }
+
+            if (newBeforeCut is not null
+                && await QueryStoreDailyCopyDayDigestAsync(connection, materialization, boundaryDay, cancellationToken) == newBeforeCut)
+            {
+                settled = settled with { NewBoundaryRewrite = null, NewBoundaryDigest = null, NewBoundaryMaterialization = null };
             }
 
             if (heldBeforeCut is not null && marker.SliceDay is DateTime heldAfter
