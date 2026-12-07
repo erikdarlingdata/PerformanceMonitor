@@ -43,7 +43,8 @@ public sealed record ResizeLookbackHour(
 /// (<see cref="QueriesMultiplierCheck.Passed"/>) and its 95th percentile fit (<see cref="QueriesMultiplierCheck.P95FitHolds"/>).
 /// <paramref name="ProjectionLowConfidence"/> is the projection's low-confidence flag (<see cref="PerfCastSummary.LowConfidence"/>).
 /// <paramref name="LoadLabel"/> names the load the projection's fit is against (<see cref="CpuProjectionRequest.LoadLabel"/>), batch
-/// requests when null.</summary>
+/// requests when null. <paramref name="P95FitFailure"/> is the part of the 95th percentile fit's check that failed
+/// (<see cref="QueriesMultiplierCheck.P95FitFailure"/>), which the not-sized sentence names, and None gives the busiest hours' words.</summary>
 public sealed record ResizeRequest(
     IReadOnlyList<ResizeLookbackHour> Hours,
     IReadOnlyList<CpuCountSample> CpuCounts,
@@ -56,7 +57,8 @@ public sealed record ResizeRequest(
     bool ProjectionLowConfidence,
     int LookaheadDays = CpuHeadroomEngine.MaxLookaheadDays,
     double? TodayPeakPercent = null,
-    CpuLoadLabel? LoadLabel = null);
+    CpuLoadLabel? LoadLabel = null,
+    P95FitFailure P95FitFailure = P95FitFailure.None);
 
 /// <summary>
 /// One side of a CPU count change (#10534), from its own counted hours only. <paramref name="FirstHourUtc"/> and
@@ -167,7 +169,7 @@ public static class ResizeEngine
     public const string StateNoGap = "no_gap";
 
     /// <summary>The newest CPU count change in the lookback is not measured, or there is none, and the gap cannot be sized: the load check failed at a multiplier other
-    /// than 1, the 95th percentile fit misses its busiest hours at a multiplier other than 1, no CPU count was collected, or the cores needed
+    /// than 1, the 95th percentile fit fails its own check (its slope, its busiest hours or both) at a multiplier other than 1, no CPU count was collected, or the cores needed
     /// are past any whole count. In the first two the gap at today's queries is given beside it when it can be sized
     /// (<see cref="ResizeResult.TodayGap"/>).</summary>
     public const string StateCannotBeSized = "cannot_be_sized";
@@ -480,17 +482,17 @@ public static class ResizeEngine
         bool low = request.ProjectionLowConfidence;
 
         // With the load check failed the projection is at 1x, so the gap at any other multiplier cannot be sized, while the gap at today's
-        // queries can. The headroom engine gives no reach with growth when the 95th percentile's own fit misses its busiest hours, so a
-        // peak at any multiplier other than 1, over or under, comes from a rejected slope and sizes nothing, while today's peak does not
-        // use that slope. In both
-        // the asked multiplier's gap is withheld and today's gap, when it can be sized, is given beside it as its own figure
-        // (TodayGap), never as the multiplier's. At 1x with the check failed the gap is the answer's own.
+        // queries can. The headroom engine gives no reach with growth when the 95th percentile's own fit fails its check, so a peak at
+        // any multiplier other than 1, over or under, comes from a rejected slope and sizes nothing, while today's peak does not use that
+        // slope, and the sentence names the part of the check that failed (#10852). In both the asked multiplier's gap is withheld and
+        // today's gap, when it can be sized, is given beside it as its own figure (TodayGap), never as the multiplier's. At 1x with the
+        // check failed the gap is the answer's own.
         string? notSized = !request.LoadCheckPassed && multiplier != 1.0
             ? string.Create(CultureInfo.InvariantCulture,
                 $"The capacity gap in cores {atLoad} cannot be sized from this data: the server did not pass the per-server load check, so CPU is not known to scale with its load.")
             : multiplier != 1.0 && !request.P95FitHolds
                 ? string.Create(CultureInfo.InvariantCulture,
-                    $"The capacity gap in cores {atLoad} cannot be sized from this data: the hourly 95th percentile's own fit against {(request.LoadLabel ?? CpuLoadLabel.BatchRequests).Load} misses the busiest 20%, so its projected peak {atLoad} is not known.")
+                    $"The capacity gap in cores {atLoad} cannot be sized from this data: {P95FitFailureWords.Words(request.P95FitFailure, request.LoadLabel ?? CpuLoadLabel.BatchRequests)}, so its projected peak {atLoad} is not known.")
                 : null;
         if (notSized is not null)
         {
