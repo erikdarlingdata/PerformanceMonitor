@@ -26,13 +26,32 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 /// (<see cref="DarlingMcpHeadroomCeilings"/>). The hours are its saved <c>cpu_p95</c> points, the limit its saved <c>cpu</c> headroom row, and
 /// the consumers and split its saved query, procedure, sqlserver_cpu and other_cpu rows. Those rows are keyed by the UTC hour of the week
 /// (<see cref="PerfCastConsumerReader.HourOfWeek"/>), each at the first lookahead hour with that UTC hour of the week, so the engine folds on
-/// UTC. The one live read is whether the server is an Azure SQL Database or PostgreSQL, which the save does not keep.
+/// UTC. The one live read is the engine, which the save does not keep: whether the server is PostgreSQL comes from its registration as it is
+/// now, as the live section reads it, and whether it is an Azure SQL Database from the engine edition of its newest properties row at or before
+/// the save.
 /// </summary>
 internal static class DarlingMcpSavedCeilings
 {
     /// <summary>A crossing, but the projection was saved with no query or procedure rows, or with both kinds named as failed in its
     /// consumers note.</summary>
     internal const string StateConsumersNotSaved = "consumers_not_saved";
+
+    /// <summary>#10855: a crossing on a projection keyed on the server's local clock (its saved <c>local_hours</c> assumption). The consumers
+    /// were saved on UTC hours of the week and the save keeps no offsets, so across a daylight saving change in the lookback or the lookahead
+    /// the crossing's UTC slot can hold another local hour's consumers, and a consumer could be shown clearing a crossing it does not run in.</summary>
+    internal const string StateConsumersOnUtcHours = "consumers_on_utc_hours";
+
+    /// <summary>#10855: a what-if save (the queries multiplier applied is not 1) whose saved headroom row reaches the limit at today's queries.
+    /// The live section judges that projection's ceilings on its hours at 1x, and the saved hours are at the applied multiplier, which cannot
+    /// be scaled back to 1x.</summary>
+    internal const string StateHoursAtWhatIf = "hours_at_what_if";
+
+    /// <summary>#10855: a crossing with query or procedure rows saved, but the save's sqlserver_cpu read failed, so no hour has the SQL Server
+    /// CPU split the engine matches consumers on.</summary>
+    internal const string StateSplitNotSaved = "split_not_saved";
+
+    /// <summary>The assumption key the save keeps when the projection's hours are the server's local clock.</summary>
+    private const string LocalHoursKey = "local_hours";
 
     /// <summary>$1 server_id, $2 saved_at: the server's engine kind and the engine edition of its newest properties row at or before the save.</summary>
     internal const string EngineSql = @"
@@ -46,7 +65,9 @@ SELECT s.engine_kind,
 FROM servers AS s
 WHERE s.server_id = $1";
 
-    /// <summary>The node, and the note that says how it differs from the live section, null on a state the engine did not answer.</summary>
+    /// <summary>The node, and the note that says how it differs from the live section. On a state the engine did not answer the note is
+    /// null, except on <see cref="StateConsumersNotSaved"/> and <see cref="StateSplitNotSaved"/> after a failed read, where it names the
+    /// kinds whose read failed at save.</summary>
     internal sealed record SavedCeilings(object Node, string? Note);
 
     /// <summary>The ceilings of <paramref name="detail"/>. The engine read runs under one <paramref name="commandTimeoutSeconds"/> deadline, and a
@@ -111,12 +132,44 @@ WHERE s.server_id = $1";
                 "The projection was saved with no CPU headroom row (today's use was not measured), so it has no limit and no ceilings are given."), null);
         }
 
+        /* Live judges the ceilings of a projection already at the limit today on its hours at 1x (CpuHeadroomEngine's headroomMultiplier), and
+           the saved hours are at the applied multiplier, so a what-if there is declined before the engine runs: under 1x its hours can all sit
+           under the limit and answer nothing_to_recommend while the headroom row says the limit is reached today. */
+        double applied = detail.Header.Inputs.QueriesMultiplier;
+        if (applied != 1.0 && ReachedAtToday(detail))
+        {
+            return new(DarlingMcpHeadroomCeilings.Status(StateHoursAtWhatIf, string.Create(CultureInfo.InvariantCulture,
+                $"The saved headroom row reaches the limit at today's queries, where get_headroom_projection judges the ceilings on the hours at 1x, but this what-if saved its hours at the applied {applied:0.0#}x queries, so no ceilings are given from them. A save at 1x keeps them.")), null);
+        }
+
         var result = CeilingsEngine.Compute(request);
         var failed = FailedKinds(detail.Header.Inputs.Detail);
-        if (result.State is not (CeilingsEngine.StateNothingToRecommend or CeilingsEngine.StateProjectionUnavailable) && ConsumersNotSaved(detail, failed))
+        bool crosses = result.State is not (CeilingsEngine.StateNothingToRecommend or CeilingsEngine.StateProjectionUnavailable);
+        if (crosses && ConsumersNotSaved(detail, failed))
         {
-            return new(DarlingMcpHeadroomCeilings.Status(StateConsumersNotSaved,
-                "The projection crosses the limit, but it was saved with no query or procedure consumers, so no ceilings are given. A new save reads them again."), null);
+            /* #10855: a read that failed at save is named, so it never reads as a save that looked and found none. */
+            var failedConsumers = failed.Where(k => k is "query" or "procedure").Order(StringComparer.Ordinal).ToList();
+            return new(DarlingMcpHeadroomCeilings.Status(StateConsumersNotSaved, failedConsumers.Count == 0
+                ? "The projection crosses the limit, but it was saved with no query or procedure consumers, so no ceilings are given. A new save reads them again."
+                : "The projection crosses the limit, but the save's " + string.Join(" and ", failedConsumers) + " read failed or ran past its share of the time, so it was saved with no query or procedure consumers and no ceilings are given. A new save reads them again."),
+                FailedNote(failed));
+        }
+
+        /* #10855: with no saved sqlserver_cpu row the engine matches no hour and answers consumers_not_collected, which says no query or
+           procedure CPU was collected. When the save's SQL Server CPU read failed, the consumers were saved and the split is what is missing. */
+        if (string.Equals(result.State, CeilingsEngine.StateConsumersNotCollected, StringComparison.Ordinal) && failed.Contains("sqlserver_cpu"))
+        {
+            return new(DarlingMcpHeadroomCeilings.Status(StateSplitNotSaved,
+                "The projection crosses the limit and its query or procedure consumers were saved, but the save's sqlserver_cpu read failed or ran past its share of the time, so no hour has the SQL Server CPU split the consumers are matched on and no ceilings are given. A new save reads it again."),
+                FailedNote(failed));
+        }
+
+        /* The save keeps no UTC offsets, so whether the lookback or the lookahead spans an offset change is not known from the saved rows: a
+           crossing on a local-clock projection is declined. Its hours and limit alone decide nothing_to_recommend, so that answer stands. */
+        if (crosses && HasAssumption(detail.Header.Inputs.Detail, LocalHoursKey))
+        {
+            return new(DarlingMcpHeadroomCeilings.Status(StateConsumersOnUtcHours,
+                "The projection's hours are the server's local clock, but its consumers were saved on UTC hours of the week, so across a daylight saving change in the lookback or the lookahead the crossing's UTC hour can hold the consumers of the local hour beside it, an hour off the crossing. No ceilings are given from them. get_headroom_projection gives today's on the local clock."), null);
         }
 
         /* A saved projection reads and keeps no findings, so its consumers' links are null (not read), never empty (none found). */
@@ -185,6 +238,36 @@ WHERE s.server_id = $1";
     private static bool ConsumersNotSaved(PerfCastSavedProjectionDetail detail, IReadOnlyCollection<string> failed) =>
         !detail.Consumers.Any(c => c.Kind is "query" or "procedure") || (failed.Contains("query") && failed.Contains("procedure"));
 
+    /// <summary>True when the saved <c>cpu</c> headroom row reaches the limit at today's queries: its reached_at_multiplier is 1, which the
+    /// engine gives only when today's peak is at or over the limit (a reach with growth is at least 1.01).</summary>
+    private static bool ReachedAtToday(PerfCastSavedProjectionDetail detail) =>
+        detail.Headroom.Any(h => string.Equals(h.LimitName, DarlingMcpPerfCastSaveTools.CpuLimitName, StringComparison.Ordinal)
+                                 && h.ReachedAtMultiplier is double at && at <= 1.0);
+
+    /// <summary>True when the saved detail's assumptions name <paramref name="key"/>, false when they do not or the detail is not readable.</summary>
+    internal static bool HasAssumption(string detailJson, string key)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(detailJson);
+            if (document.RootElement.ValueKind != JsonValueKind.Object
+                || !document.RootElement.TryGetProperty("assumptions", out var assumptions)
+                || assumptions.ValueKind != JsonValueKind.Array)
+            {
+                return false;
+            }
+
+            return assumptions.EnumerateArray().Any(a => a.ValueKind == JsonValueKind.Object
+                && a.TryGetProperty("key", out var k)
+                && k.ValueKind == JsonValueKind.String
+                && string.Equals(k.GetString(), key, StringComparison.Ordinal));
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
     /// <summary>The kinds the saved detail's consumers_note names as saved with no rows (<see cref="DarlingMcpPerfCastSaveTools.ConsumersNote"/>:
     /// the list after its colon), empty when it names none or the detail is not readable.</summary>
     internal static IReadOnlyCollection<string> FailedKinds(string detailJson)
@@ -214,11 +297,17 @@ WHERE s.server_id = $1";
     /// <summary>How the saved section differs from the live one.</summary>
     private static string NoteOf(IReadOnlyCollection<string> failed)
     {
-        var failedCpu = failed.Where(k => k is "query" or "procedure" or "sqlserver_cpu" or "other_cpu").ToList();
         return "Computed from the consumers saved with the projection, not today's data, on the UTC hours of the week they were saved on. " +
-               "A consumer outside an hour's saved top 5 counts no CPU there, so it moves that hour less than it would with its full CPU. " +
+               "A consumer outside an hour's saved top 5 is not attributed its CPU there: that CPU is in the hour's rest of its kind, so the consumer moves that hour less than it would with its full CPU. " +
                "SQL Server's CPU time per hour was not saved, so a removal is of the kind's saved CPU without the live section's cap at SQL Server's CPU, and on sparse query collection a ceiling can move the crossing further than the live section would. " +
                "cpu_ms and the shares are over the whole lookback at the crossing hours of the week, split.hours counts saved hours of the week, and whether the server is an Azure SQL Database is read from its newest properties at or before saved_at." +
-               (failedCpu.Count == 0 ? "" : " Saved with no rows, because the read failed at save: " + string.Join(", ", failedCpu) + ".");
+               (FailedNote(failed) is { } note ? " " + note : "");
+    }
+
+    /// <summary>The sentence that names the CPU kinds saved with no rows because their read failed at save, or null when none did.</summary>
+    private static string? FailedNote(IReadOnlyCollection<string> failed)
+    {
+        var failedCpu = failed.Where(k => k is "query" or "procedure" or "sqlserver_cpu" or "other_cpu").ToList();
+        return failedCpu.Count == 0 ? null : "Saved with no rows, because the read failed at save: " + string.Join(", ", failedCpu) + ".";
     }
 }
