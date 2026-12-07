@@ -158,7 +158,7 @@ public sealed record QueriesMultiplierCheck(
 
 /// <summary>
 /// Which part of the hourly 95th percentile's own fit check failed (#10852): <see cref="Slope"/> when its slope against the load is not
-/// above 0, <see cref="BusiestHours"/> when its error on the busiest 20% passes the limit times its in-sample error, <see cref="Both"/>
+/// above 0, <see cref="BusiestHours"/> when its error on the busiest 20% passes the limit times its floored in-sample error, <see cref="Both"/>
 /// when both fail. <see cref="P95FitFailureWords.Words"/> gives the reason phrase every weak fit sentence uses.
 /// </summary>
 public enum P95FitFailure
