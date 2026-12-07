@@ -6,9 +6,11 @@ The rule: deprecated/ is frozen. The Full Dashboard and the CLI Installer live t
 so a change under it reaches no user and no check. A pull request that changes a file under deprecated/ fails, whatever its
 base or branch. The match ignores case, because a Windows or macOS checkout puts Deprecated/ and deprecated/ in one folder.
 
-Only a pull request is checked: a push to dev is already merged. A file list that could not be read holds one `unknown/`
-path (ci-plan-run.sh), which no rule matches, so that run passes these rules and the plan runs every area. The files API
-lists a renamed file under its new name only, so a rename out of deprecated/ is not caught.
+Only a pull request is checked: a push to dev is already merged. A file list that could not be read (the API call failed)
+holds one `unknown/` path (ci-plan-run.sh), which no rule matches, so that run passes these rules and the plan runs every
+area. A list of 3000 or more lines is not read that way: the plan gets the `unknown/` path, but these rules get the full list
+(#10838). The list carries a renamed file's old path (`previous_filename`) as well as its new one, so a rename out of
+deprecated/ is caught. A list cut at the API's cap of 3000 files can still miss a file past the cap.
 
 A file name comes from the pull request, so nothing from it is printed as it is: print_safe keeps a fixed set of
 characters, which leaves no workflow command in the output.
