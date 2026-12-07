@@ -6434,15 +6434,22 @@ internal sealed class DarlingSelfAlertEvaluator
     internal const double StoreGrowthWorseningFactor = 1.25;
 
     /// <summary>A day's size is a 24-hour mean, so one step in size keeps raising the growth for the 24 hours after it (from a 24th of the
-    /// step to the whole step, #10789). For this long after an alert the growth only raises the reported marker, and the worsening test
-    /// starts from the highest growth of that day. One step pages once.</summary>
+    /// step to the whole step, #10789). For this long after an alert names a line, that line's growth only raises its reported marker, and
+    /// its worsening test starts from the highest growth of that day. One step pages once.</summary>
     internal static readonly TimeSpan StoreGrowthSettleWindow = TimeSpan.FromHours(24);
+
+    /// <summary>What an alert reported for one line (#10871): the highest growth it counts as reported, and when an alert last named it.</summary>
+    private readonly record struct StoreGrowthMark(double GrowthBytes, DateTime ReportedAt);
 
     private readonly Func<StoreGrowthSettings> _storeGrowthSettings;
     private readonly ConcurrentDictionary<string, bool> _activeStoreGrowth = new();
     private readonly ConcurrentDictionary<string, DateTime> _lastStoreGrowthAlert = new();
-    private readonly ConcurrentDictionary<string, double> _lastAlertedStoreGrowth = new();
-    private readonly ConcurrentDictionary<string, DateTime> _storeGrowthReportedAt = new();
+
+    /// <summary>One mark per line an alert named (#10871), keyed by <see cref="StoreGrowthMarkKey"/>: the store line, named by every
+    /// alert's text, and each object that crossed. In memory like the other self-alert markers, so a restart starts the alert afresh.</summary>
+    private readonly ConcurrentDictionary<string, StoreGrowthMark> _storeGrowthMarks = new();
+
+    private static string StoreGrowthMarkKey(StoreGrowthLine line) => line.IsStore ? "store" : "object:" + line.Name;
 
     /// <summary>
     /// The entry point the worker's hourly check calls. Skips the read when the master alerts switch or the Store Growth switch is off, reads
@@ -6486,13 +6493,15 @@ internal sealed class DarlingSelfAlertEvaluator
     }
 
     /// <summary>
-    /// Edge-applies the fleet-level Store Growth condition (#9000) from one reading. Fires on entry. For <see cref="StoreGrowthSettleWindow"/>
-    /// after an alert the reported growth only rises to the highest growth seen, and after that the alert re-fires while it stands only when
-    /// the growth is <see cref="StoreGrowthWorseningFactor"/> times that figure and the shared cooldown has run out. The first reading with the
-    /// store line judged against a typical day and no line crossed clears the state and, when the alert had fired, writes ONE "Store Growth
-    /// Resolved" row. A null reading is a read that failed, a reading whose store line cannot be judged (the last day or the day before has too
-    /// few hourly samples) is a missing day, and a store line with no typical day is an unknown rate: nothing changes. Internal so it pins
-    /// directly with a recording deliverer and a controllable clock.
+    /// Edge-applies the fleet-level Store Growth condition (#9000) from one reading. Each line an alert names (the store line, and every object
+    /// that crossed) keeps its own mark (#10871). An alert is sent when a crossed line is new (no mark) or, after its
+    /// <see cref="StoreGrowthSettleWindow"/>, has grown to <see cref="StoreGrowthWorseningFactor"/> times its mark, and the shared cooldown has
+    /// run out. Only the store line and the objects the text lists (<see cref="StoreGrowthVerdict.Listed"/>) can send it. Inside a line's
+    /// window its growth only raises its mark, so one step pages once while a listed object the alert did not name still pages. The first reading with the store line judged against a typical day and no line crossed or held clears the state and, when the
+    /// alert had fired, writes ONE "Store Growth Resolved" row. A null reading is a read that failed, a reading whose store line cannot be
+    /// judged (the last 24 hours or the 24 hours before have too few hourly samples) is a missing day, a store line with no typical day is an
+    /// unknown rate, and a line held for a day before with no growth value is an unknown rate: nothing changes. Internal so it pins directly
+    /// with a recording deliverer and a controllable clock.
     /// </summary>
     internal async Task ApplyStoreGrowthAsync(StoreGrowthReading? reading, long? freeBytes, CancellationToken cancellationToken)
     {
@@ -6508,7 +6517,7 @@ internal sealed class DarlingSelfAlertEvaluator
         {
             /* The store line has no growth value for the last day: the last 24 hours or the 24 hours before have fewer than
                StoreGrowthJudge.MinDaySamples hourly samples (a restart, skipped sweeps). That is a missing reading, not a recovery.
-               No resolution, no alert, and the worsening marker stays. */
+               No resolution, no alert, and every mark stays. */
             return;
         }
 
@@ -6521,8 +6530,14 @@ internal sealed class DarlingSelfAlertEvaluator
                 return;
             }
 
-            _lastAlertedStoreGrowth.TryRemove(GrowthKey, out _);
-            _storeGrowthReportedAt.TryRemove(GrowthKey, out _);
+            if (verdict.Held)
+            {
+                /* #10871: a line below an older high would cross but its day before (48 to 72 hours back) has too few hourly samples to give
+                   a growth. An unknown rate is not the usual rate: no resolution, no alert, and every mark stays. */
+                return;
+            }
+
+            _storeGrowthMarks.Clear();
             if (_activeStoreGrowth.TryRemove(GrowthKey, out var was) && was)
             {
                 await RecordResolutionAsync(new AlertResolution(
@@ -6535,20 +6550,38 @@ internal sealed class DarlingSelfAlertEvaluator
 
         _activeStoreGrowth[GrowthKey] = true;
         var headline = verdict.Store is { Crossed: true } storeLine ? storeLine : verdict.Objects[0];
-        double? lastReported = _lastAlertedStoreGrowth.TryGetValue(GrowthKey, out var last) ? last : null;
-        DateTime? reportedAt = _storeGrowthReportedAt.TryGetValue(GrowthKey, out var at) ? at : null;
-        if (lastReported is double settling && reportedAt is DateTime firedAt && now >= firedAt && now - firedAt < StoreGrowthSettleWindow)
+        /* The store line is named by every alert's text, crossed or not, and every crossed object is marked, the ones past the listed five
+           too, so an object the text leaves out does not count as new at every cooldown. Only the store line and the listed objects can
+           make a page: the text lists no object past the five, so a page one of them set off would show no cause. */
+        var named = new List<StoreGrowthLine> { verdict.Store };
+        named.AddRange(verdict.Objects);
+        var listed = new HashSet<string>(verdict.Listed.Select(StoreGrowthMarkKey)) { StoreGrowthMarkKey(verdict.Store) };
+        var fresh = false;
+        foreach (var line in named)
         {
-            /* The day mean is still taking in what the alert reported: the same event, so the marker rises and nothing is sent. */
-            if (headline.GrowthBytes > settling)
+            var key = StoreGrowthMarkKey(line);
+            if (!_storeGrowthMarks.TryGetValue(key, out var mark))
             {
-                _lastAlertedStoreGrowth[GrowthKey] = headline.GrowthBytes;
+                fresh |= line.Crossed && listed.Contains(key);
+                continue;
             }
 
-            return;
+            if (now >= mark.ReportedAt && now - mark.ReportedAt < StoreGrowthSettleWindow)
+            {
+                /* The day mean is still taking in what the alert reported for this line: the same event, so its mark rises and it is not
+                   a reason to send. */
+                if (line.GrowthBytes > mark.GrowthBytes)
+                {
+                    _storeGrowthMarks[key] = mark with { GrowthBytes = line.GrowthBytes };
+                }
+
+                continue;
+            }
+
+            fresh |= line.Crossed && listed.Contains(key) && line.GrowthBytes >= mark.GrowthBytes * StoreGrowthWorseningFactor;
         }
 
-        if (lastReported is double prior && headline.GrowthBytes < prior * StoreGrowthWorseningFactor)
+        if (!fresh)
         {
             return;
         }
@@ -6559,8 +6592,17 @@ internal sealed class DarlingSelfAlertEvaluator
         }
 
         _lastStoreGrowthAlert[GrowthKey] = now;
-        _lastAlertedStoreGrowth[GrowthKey] = headline.GrowthBytes;
-        _storeGrowthReportedAt[GrowthKey] = now;
+        /* Every line the alert names takes the growth it reports (never below its mark) and a settle window from now. The priors come back
+           if every channel fails. */
+        var priorMarks = new List<(string Key, StoreGrowthMark? Mark)>();
+        foreach (var line in named)
+        {
+            var key = StoreGrowthMarkKey(line);
+            StoreGrowthMark? prior = _storeGrowthMarks.TryGetValue(key, out var mark) ? mark : null;
+            priorMarks.Add((key, prior));
+            _storeGrowthMarks[key] = new StoreGrowthMark(Math.Max(prior?.GrowthBytes ?? line.GrowthBytes, line.GrowthBytes), now);
+        }
+
         var floorGb = headline.IsStore ? growthSettings.StoreFloorGb : growthSettings.ObjectFloorGb;
         var shortMessage = BuildStoreGrowthShortMessage(verdict);
         var multiple = StoreGrowthJudge.BaselineMultiple.ToString("0.#", CultureInfo.InvariantCulture);
@@ -6578,10 +6620,12 @@ internal sealed class DarlingSelfAlertEvaluator
             cancellationToken);
         if (AfterSelfFire(StoreGrowthMetric, _lastStoreGrowthAlert, GrowthKey, now, SharedCooldown, delivery))
         {
-            /* #4795, as on disk pressure: the marker moved before the send. Put it back so the retry still counts as worse, and the
-               settle window back so it does not hold the retry. */
-            RestoreMarker(_lastAlertedStoreGrowth, GrowthKey, lastReported);
-            RestoreMarker(_storeGrowthReportedAt, GrowthKey, reportedAt);
+            /* #4795, as on disk pressure: the marks moved before the send. Put each back so the retry still counts as new or worse, and
+               each settle window back so it does not hold the retry. */
+            foreach (var (key, prior) in priorMarks)
+            {
+                RestoreMarker(_storeGrowthMarks, key, prior);
+            }
         }
     }
 
@@ -6594,7 +6638,7 @@ internal sealed class DarlingSelfAlertEvaluator
         var parts = new List<string>();
         if (verdict.Store is { Crossed: true } store)
         {
-            parts.Add($"The store grew {StoreGrowthReader.FormatGb(store.GrowthBytes)} in a day against a typical {StoreGrowthReader.FormatGb(store.BaselineBytes ?? 0)}");
+            parts.Add($"The store's mean size grew {StoreGrowthReader.FormatGb(store.GrowthBytes)} in a day against a typical {StoreGrowthReader.FormatGb(store.BaselineBytes ?? 0)}");
         }
 
         if (verdict.Objects.Count > 0)
@@ -6649,7 +6693,7 @@ internal sealed class DarlingSelfAlertEvaluator
         if (verdict.Objects.Count > 0)
         {
             text.Append("Objects at a new high, or growing two days running, at least 3 times faster than their own typical day: ");
-            text.Append(string.Join(", ", verdict.Objects.Take(5).Select(DescribeStoreGrowthLine)));
+            text.Append(string.Join(", ", verdict.Listed.Select(DescribeStoreGrowthLine)));
             text.Append(". ");
         }
 
@@ -6661,9 +6705,11 @@ internal sealed class DarlingSelfAlertEvaluator
                 names.Add("the store");
             }
 
-            names.AddRange(verdict.Objects.Where(o => o.TakingIn).Take(5).Select(o => o.Name));
+            names.AddRange(verdict.Listed.Where(o => o.TakingIn).Select(o => o.Name));
+            /* No start time: a day before that was usual can still hold the first hours of a slow ramp, so the change may have begun up to
+               about 36 hours back (#10871). */
             text.Append(CultureInfo.InvariantCulture,
-                $"Still taking in a change from the last 24 hours: {string.Join(", ", names)}. A day's size is the mean of its hourly samples, so a change shows in full only a day after it, and until then its growth is the part taken in so far, not a daily rate. ");
+                $"Still taking in a change: {string.Join(", ", names)}. A day's size is the mean of its hourly samples, so a change shows in full only a day after it, and until then its growth is the part taken in so far, not a daily rate. ");
         }
 
         text.Append("Find what is writing more than before. Shorten retention (config_collector_schedules), enable TimescaleDB compression, or move the store to a larger disk.");

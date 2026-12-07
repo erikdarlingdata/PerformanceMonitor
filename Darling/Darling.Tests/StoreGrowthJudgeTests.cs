@@ -174,7 +174,7 @@ public sealed class StoreGrowthJudgeTests
         var fired = Assert.Single(h.Deliverer.Outcomes);
         Assert.DoesNotContain("full in about", fired.DetailText);
         Assert.Contains("The store volume has 200 GB free. The days until it is full are left out while a day mean is still taking in a change.", fired.DetailText);
-        Assert.Contains("Still taking in a change from the last 24 hours: query_stats.", fired.DetailText);
+        Assert.Contains("Still taking in a change: query_stats.", fired.DetailText);
     }
 
     [Fact]
@@ -292,6 +292,217 @@ public sealed class StoreGrowthJudgeTests
         Assert.Contains("query_stats grew 3 GB against a typical under 0.1 GB", shortMessage);
         Assert.DoesNotContain("typical 0 GB", detail);
         Assert.Equal("0 GB", StoreGrowthReader.FormatGb(0));
+    }
+
+    private static long?[] DaySizesAt(int hoursAfter, Func<int, double> bytesAtHour, Func<int, bool> missing) =>
+        DaySizes(h => missing(hoursAfter - h) ? null : bytesAtHour(hoursAfter - h));
+
+    /// <summary>Applies one reading an hour from hour 0 to <paramref name="hours"/> - 1 and returns the hour of each page.</summary>
+    private static async Task<List<int>> ApplyHourlyAsync(DarlingSelfAlertTests.Harness h, DarlingSelfAlertEvaluator e, int hours, Func<int, StoreGrowthReading> readingAt, long? freeBytes = null)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var start = h.Now;
+        var firedAt = new List<int>();
+        for (var hour = 0; hour < hours; hour++)
+        {
+            h.Now = start.AddHours(hour);
+            var before = h.Deliverer.Outcomes.Count;
+            await e.ApplyStoreGrowthAsync(readingAt(hour), freeBytes, ct);
+            if (h.Deliverer.Outcomes.Count > before)
+            {
+                firedAt.Add(hour);
+            }
+        }
+
+        return firedAt;
+    }
+
+    [Fact]
+    public async Task ABelowHighRunaway_WhoseDayBeforeHasElevenSamples_KeepsItsAlert()
+    {
+        /* #10871: 100 GB until a purge to 50 GB seven days before, flat, then 6 GB a day, so it pages on its second day. At hour 60 the 24
+           hours from 48 to 72 hours back hold 11 samples, so the day before has no growth value. Below its old high the table crosses only
+           on the day before, so that reading is an unknown rate: no resolution, and the next full reading is the same alert, not a new one. */
+        static double Purged(int hour) => hour < -7 * 24 ? 100.0 * Gb : hour < 0 ? 50.0 * Gb : 50.0 * Gb + 6.0 * Gb * hour / 24.0;
+        static double Store(int hour) => 2000.0 * Gb + 10.0 * Gb * hour / 24.0 + Purged(hour);
+        static bool Gap(int hour) => hour is >= -11 and <= 1;
+        StoreGrowthReading Reading(int hour) => hour == 60
+            ? new(new List<StoreGrowthSeries> { new("store", true, DaySizesAt(hour, Store, Gap)), new("query_stats", false, DaySizesAt(hour, Purged, Gap)) })
+            : ReadingAt(hour, Purged, Store);
+
+        var thin = DaySizesAt(60, Purged, Gap);
+        Assert.Null(thin[2]);
+        Assert.Null(StoreGrowthJudge.DayGrowth(thin, 1));
+
+        var h = new DarlingSelfAlertTests.Harness();
+        var firedAt = await ApplyHourlyAsync(h, h.Build(), 62, Reading);
+
+        var first = Assert.Single(firedAt);
+        Assert.InRange(first, 24, 47);
+        Assert.Empty(h.History.Records);
+    }
+
+    /// <summary>query_stats on 1.2 GB a day takes a 20 GB step at hour 0, and query_plans on 1.2 GB a day a 200 GB step at hour 4.</summary>
+    private static StoreGrowthReading TwoStepsAt(int hour)
+    {
+        static double First(int h) => 100.0 * Gb + 1.2 * Gb * h / 24.0 + (h >= 0 ? 20.0 * Gb : 0);
+        static double Second(int h) => 80.0 * Gb + 1.2 * Gb * h / 24.0 + (h >= 4 ? 200.0 * Gb : 0);
+        static double Store(int h) => 400.0 * Gb + 2.0 * Gb * h / 24.0 + First(h) + Second(h);
+        return new(new List<StoreGrowthSeries>
+        {
+            new("store", true, DaySizesAt(hour, Store)),
+            new("query_stats", false, DaySizesAt(hour, First)),
+            new("query_plans", false, DaySizesAt(hour, Second)),
+        });
+    }
+
+    [Fact]
+    public async Task ASecondObjectThatCrossesInsideTheSettleWindow_PagesAndNamesIt()
+    {
+        /* #10871: query_stats pages at hour 2. At hour 4 query_plans crosses with a larger growth. It is not the event the first page
+           reported, so it pages, and the page names it. */
+        var h = new DarlingSelfAlertTests.Harness();
+        var firedAt = await ApplyHourlyAsync(h, h.Build(), 5, TwoStepsAt);
+
+        Assert.Equal(new[] { 2, 4 }, firedAt);
+        Assert.DoesNotContain("query_plans", h.Deliverer.Outcomes[0].DetailText);
+        Assert.Contains("query_plans grew", h.Deliverer.Outcomes[1].DetailText);
+        Assert.Contains("Largest object: query_plans grew", h.Deliverer.Outcomes[1].ShortMessage);
+    }
+
+    [Fact]
+    public async Task AnObjectsSteadyGrowthInsideItsSettleWindow_DoesNotPageAgain()
+    {
+        /* #10871: after the pages at hours 2 and 4, query_stats' growth keeps climbing as its day mean takes in the step, to more than 1.25
+           times what either page reported, and query_plans' does too. Inside their windows that only raises their marks: no third page. */
+        var h = new DarlingSelfAlertTests.Harness();
+        var firedAt = await ApplyHourlyAsync(h, h.Build(), 48, TwoStepsAt);
+
+        var atFirstPage = StoreGrowthJudge.DayGrowth(TwoStepsAt(2).Series[1].Sizes, 0)!.Value;
+        var atHourTwenty = StoreGrowthJudge.DayGrowth(TwoStepsAt(20).Series[1].Sizes, 0)!.Value;
+        Assert.True(atHourTwenty > 1.25 * atFirstPage, $"{atHourTwenty} against {atFirstPage}");
+        Assert.Equal(new[] { 2, 4 }, firedAt);
+        Assert.Empty(h.History.Records);
+    }
+
+    /// <summary>table_1 to table_6 on 1.2 GB a day take steps of 21 to 26 GB at hour 0, and table_7 on 1.2 GB a day a 10 GB step at hour 4,
+    /// then a 400 GB step at <paramref name="bigStepAt"/>.</summary>
+    private static StoreGrowthReading SevenStepsAt(int hour, int bigStepAt)
+    {
+        static double Table(int h, double stepGb) => 100.0 * Gb + 1.2 * Gb * h / 24.0 + (h >= 0 ? stepGb * Gb : 0);
+        double Seventh(int h) => 100.0 * Gb + 1.2 * Gb * h / 24.0 + (h >= 4 ? 10.0 * Gb : 0) + (h >= bigStepAt ? 400.0 * Gb : 0);
+        var series = new List<StoreGrowthSeries>();
+        double Store(int h)
+        {
+            var total = 400.0 * Gb + 2.0 * Gb * h / 24.0 + Seventh(h);
+            for (var i = 1; i <= 6; i++)
+            {
+                total += Table(h, 20 + i);
+            }
+
+            return total;
+        }
+
+        series.Add(new("store", true, DaySizesAt(hour, Store)));
+        for (var i = 1; i <= 6; i++)
+        {
+            var step = 20.0 + i;
+            series.Add(new($"table_{i}", false, DaySizesAt(hour, h => Table(h, step))));
+        }
+
+        series.Add(new("table_7", false, DaySizesAt(hour, Seventh)));
+        return new(series);
+    }
+
+    [Fact]
+    public async Task AnObjectPastTheListedFive_ThatCrossesAfterAPage_DoesNotPage()
+    {
+        /* #10871: six objects cross and page at hour 2, and the text lists the five largest. table_7 crosses at hour 9 with less growth than
+           all six. The text would list the same five objects as the first page, so a page from it would show no cause: no second page. */
+        var h = new DarlingSelfAlertTests.Harness();
+        var firedAt = await ApplyHourlyAsync(h, h.Build(), 20, hour => SevenStepsAt(hour, bigStepAt: 1000));
+
+        var atNine = StoreGrowthJudge.Judge(SevenStepsAt(9, 1000), h.StoreGrowth);
+        Assert.Equal(7, atNine.Objects.Count);
+        Assert.Equal("table_7", atNine.Objects[6].Name);
+        Assert.Equal(new[] { 2 }, firedAt);
+        Assert.DoesNotContain("table_7", Assert.Single(h.Deliverer.Outcomes).DetailText);
+    }
+
+    [Fact]
+    public async Task AnObjectPastTheListedFive_PagesAndIsNamed_OnceItGrowsIntoTheFive()
+    {
+        /* #10871: the same seven objects, and table_7 takes a 400 GB step at hour 12, so its growth ranks first. It is listed and carries no
+           mark (no page named it), so it pages at hour 12, after the cooldown, and the page names it. */
+        var h = new DarlingSelfAlertTests.Harness();
+        var firedAt = await ApplyHourlyAsync(h, h.Build(), 20, hour => SevenStepsAt(hour, bigStepAt: 12));
+
+        Assert.Equal(new[] { 2, 12 }, firedAt);
+        Assert.DoesNotContain("table_7", h.Deliverer.Outcomes[0].DetailText);
+        Assert.Contains("table_7 grew", h.Deliverer.Outcomes[1].DetailText);
+        Assert.Contains("Largest object: table_7 grew", h.Deliverer.Outcomes[1].ShortMessage);
+    }
+
+    [Fact]
+    public async Task ACrossedLineWithNoGrowthForTheDayBefore_GivesNoDaysUntilFull()
+    {
+        /* #10871: a store on 2 GB a day takes a 20 GB day to a new high, and the day 48 to 72 hours back has too few samples, so the day
+           before has no growth value. Nothing says the 20 GB is a daily rate rather than part of a step: no days until full. */
+        var sizes = new long?[Days];
+        sizes[Days - 1] = 400 * Gb;
+        for (var day = Days - 2; day >= 0; day--)
+        {
+            sizes[day] = sizes[day + 1] + (day == 0 ? 20 * Gb : 2 * Gb);
+        }
+
+        sizes[2] = null;
+        var ct = TestContext.Current.CancellationToken;
+        var h = new DarlingSelfAlertTests.Harness();
+        await h.Build().ApplyStoreGrowthAsync(new StoreGrowthReading(new List<StoreGrowthSeries> { new("store", true, sizes) }), 100 * Gb, ct);
+
+        var fired = Assert.Single(h.Deliverer.Outcomes);
+        Assert.DoesNotContain("full in about", fired.DetailText);
+        Assert.Contains("The store volume has 100 GB free. The days until it is full are left out", fired.DetailText);
+    }
+
+    [Fact]
+    public async Task AnUnrelatedGrowthDayBeforeAStep_GivesNoDaysUntilFull()
+    {
+        /* #10871: a store on 1 GB a day grows 3 GB one day (3 times its typical day and over half the 5 GB floor), then 20 GB. The 3 GB day
+           is not half of the 20 GB, so the 20 GB is not shown to be a daily rate: no days until full. */
+        var sizes = new long?[Days];
+        sizes[Days - 1] = 400 * Gb;
+        for (var day = Days - 2; day >= 0; day--)
+        {
+            sizes[day] = sizes[day + 1] + (day == 0 ? 20 * Gb : day == 1 ? 3 * Gb : 1 * Gb);
+        }
+
+        var ct = TestContext.Current.CancellationToken;
+        var h = new DarlingSelfAlertTests.Harness();
+        await h.Build().ApplyStoreGrowthAsync(new StoreGrowthReading(new List<StoreGrowthSeries> { new("store", true, sizes) }), 100 * Gb, ct);
+
+        var fired = Assert.Single(h.Deliverer.Outcomes);
+        Assert.DoesNotContain("full in about", fired.DetailText);
+        Assert.Contains("Still taking in a change: the store.", fired.DetailText);
+    }
+
+    [Fact]
+    public void AnUnlistedObjectTakingIn_IsNotNamed_AndKeepsTheDaysUntilFull()
+    {
+        /* #10871: seven objects crossed and the text lists the five largest. Only the sixth is taking in a change, so the text names no
+           object as taking in and the store's settled rate keeps its days until full. */
+        var store = new StoreGrowthLine("store", true, 20 * Gb, 2 * Gb, true);
+        var objects = new List<StoreGrowthLine>();
+        for (var i = 1; i <= 7; i++)
+        {
+            objects.Add(new StoreGrowthLine($"table_{i}", false, (10 - i) * Gb, Gb / 2, true, TakingIn: i == 6));
+        }
+
+        var detail = DarlingSelfAlertEvaluator.BuildStoreGrowthDetail(new StoreGrowthVerdict(store, objects), 100 * Gb);
+
+        Assert.DoesNotContain("table_6", detail);
+        Assert.DoesNotContain("Still taking in", detail);
+        Assert.Contains("At that rate it is full in about 5 days.", detail);
     }
 
     [Fact]

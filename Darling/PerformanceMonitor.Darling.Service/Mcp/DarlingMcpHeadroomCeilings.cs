@@ -22,6 +22,10 @@ using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
+/// <summary>A server's engine kind as one read of <see cref="DarlingSqlLimitsReader.EngineKindSql"/> found it (#10677). Null
+/// <paramref name="Kind"/> is a read that found no kind, which is not the same as no read.</summary>
+internal readonly record struct EngineKindRead(string? Kind);
+
 /// <summary>
 /// #10533: the ceilings section of <c>get_headroom_projection</c>. The CPU projection's headroom hours (the hours cpu.headroom judged,
 /// so the ceilings' crossing is its reached_at_utc) go to the pure <see cref="CeilingsEngine"/> with the lookback's CPU split and query and
@@ -76,11 +80,14 @@ internal static class DarlingMcpHeadroomCeilings
         new Dictionary<string, IReadOnlyList<CeilingConsumerLink>>(StringComparer.Ordinal);
 
     /// <summary><see cref="ReadAsync"/> with the engine's answer kept beside the node. <paramref name="storedServerName"/> is the
-    /// registry's name each link passes as server_name (the display name when null).</summary>
+    /// registry's name each link passes as server_name (the display name when null). <paramref name="knownEngineKind"/> is the engine kind
+    /// the limits read already read (#10677), so it is not read again. Null reads it here. <paramref name="cpuCounts"/> are the CPU count
+    /// samples the projection converted its hours at, so the SQL Server CPU time bound takes each lookback hour at its own count. Null
+    /// bounds every hour at today's count.</summary>
     internal static async Task<CeilingsSection> ReadSectionAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, DateTime windowEnd, int lookbackDays, int lookaheadDays,
         CpuProjection projection, int commandTimeoutSeconds, ILogger? logger, CancellationToken cancellationToken, int? engineEdition = null,
-        string? storedServerName = null)
+        string? storedServerName = null, EngineKindRead? knownEngineKind = null, IReadOnlyList<CpuCountSample>? cpuCounts = null)
     {
         ArgumentNullException.ThrowIfNull(projection);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -88,14 +95,9 @@ internal static class DarlingMcpHeadroomCeilings
         var token = deadline.Token;
         try
         {
-            string? engineKind;
-            await using (var command = postgres.CreateCommand(DarlingSqlLimitsReader.EngineKindSql))
-            {
-                command.CommandTimeout = commandTimeoutSeconds;
-                command.Parameters.AddWithValue(serverId);
-                var value = await command.ExecuteScalarAsync(token);
-                engineKind = value is null or DBNull ? null : (string)value;
-            }
+            var engineKind = knownEngineKind is { } known
+                ? known.Kind
+                : await DarlingSqlLimitsReader.ReadEngineKindAsync(postgres, serverId, commandTimeoutSeconds, token);
 
             if (MonitoredEngineKind.IsPostgres(engineKind))
             {
@@ -112,7 +114,8 @@ internal static class DarlingMcpHeadroomCeilings
             double limit = projection.Summary.Limit.Value;
             // Edition 5 is an Azure SQL Database: its CPU percent is of the database's quota, and its other-process CPU is a placeholder.
             var request = new CeilingsRequest(hours, limit, [], [], projection.HeadroomMultiplier, lookaheadDays, projection.HourOfWeek,
-                CpuCount: projection.TodayCpuCount, DatabaseQuota: engineEdition == 5);
+                CpuCount: projection.TodayCpuCount, DatabaseQuota: engineEdition == 5,
+                CpuCountOfHour: cpuCounts is null ? null : CpuHeadroomEngine.CpuCountOfHour(cpuCounts));
             var weekHours = hours.Where(h => h.CpuPercent >= limit).Select(h => projection.HourOfWeek(h.HourUtc)).ToHashSet();
             var end = DateTime.SpecifyKind(windowEnd, DateTimeKind.Utc);
             var start = end.AddDays(-lookbackDays);

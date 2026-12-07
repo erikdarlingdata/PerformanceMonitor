@@ -325,7 +325,8 @@ LIMIT 1";
 
     /// <summary>
     /// #10651: true when the database now under a name was created after that name's newest file rows were collected, so the rows may
-    /// be a dropped database's. A create date at the rows' own time is not after them. An unknown create date is never "after".
+    /// be a dropped database's. A create date at the rows' own time is not after them. An unknown create date is never "after". The
+    /// objective row's read time is compared the same way (#10878).
     /// </summary>
     public static bool FilesPredate(DateTime? createdAt, DateTime filesCollectedAt) =>
         createdAt is { } created && created > filesCollectedAt;
@@ -418,17 +419,33 @@ LIMIT 1";
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(postgres);
+        var engineKind = await ReadEngineKindAsync(postgres, serverId, commandTimeoutSeconds, cancellationToken);
+        return await ReadForEngineKindAsync(postgres, serverId, serverName, engineKind, asOf, hoursBack, commandTimeoutSeconds, logger, cancellationToken);
+    }
+
+    /// <summary>The server's <c>servers.engine_kind</c> (<see cref="EngineKindSql"/>), null when it has none.</summary>
+    public static async Task<string?> ReadEngineKindAsync(
+        NpgsqlDataSource postgres, int serverId, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        await using var command = postgres.CreateCommand(EngineKindSql);
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.Parameters.AddWithValue(serverId);
+        var value = await command.ExecuteScalarAsync(cancellationToken);
+        return value is null or DBNull ? null : (string)value;
+    }
+
+    /// <summary><see cref="ReadAsync"/> for a server whose <paramref name="engineKind"/> the caller already read with
+    /// <see cref="ReadEngineKindAsync"/> (#10677), so a caller that needs the kind for another section reads it once.</summary>
+    public static async Task<SqlLimitsStoreFacts> ReadForEngineKindAsync(
+        NpgsqlDataSource postgres, int serverId, string serverName, string? engineKind, DateTime asOf, int hoursBack,
+        int commandTimeoutSeconds = StorageCommandDeadlines.McpReadSeconds,
+        ILogger? logger = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
         var end = StoreInstant(asOf);
         var start = end.AddHours(-hoursBack);
-
-        string? engineKind;
-        await using (var command = postgres.CreateCommand(EngineKindSql))
-        {
-            command.CommandTimeout = commandTimeoutSeconds;
-            command.Parameters.AddWithValue(serverId);
-            var value = await command.ExecuteScalarAsync(cancellationToken);
-            engineKind = value is null or DBNull ? null : (string)value;
-        }
 
         if (MonitoredEngineKind.IsPostgres(engineKind))
             return Empty(StatusNotCollected, PostgresReason(serverName, engineKind), null);
@@ -585,8 +602,11 @@ LIMIT 1";
         // #10651: the objective row names its database only by name (no database_id or create date), so a database dropped and created
         // again under the same name pairs the new objective with the old files until the next size collection. The newest
         // database_protection row of that database carries sys.databases.create_date: files collected before it predate the database
-        // now under that name, so the engine claims no size crossing from them.
-        if (platform == PerfCastPlatform.AzureSqlDatabase && info.DatabaseName is { } createdDb && objectiveDbAt is { } filesOfDbAt)
+        // now under that name, so the engine claims no size crossing from them. An objective row read before that create date may be the
+        // dropped database's too (#10878), so the engine's sentences and size verdicts do not call it that database's. That comparison
+        // needs only the objective row's time, so it runs with no file rows of the database in reach too (a collection gap, or rows aged
+        // out), and only the files' comparison needs them.
+        if (platform == PerfCastPlatform.AzureSqlDatabase && info.DatabaseName is { } createdDb && (objectiveDbAt is not null || propertiesAt is not null))
         {
             await using var command = postgres.CreateCommand(CreateDateSql);
             command.CommandTimeout = commandTimeoutSeconds;
@@ -595,9 +615,15 @@ LIMIT 1";
             command.Parameters.AddWithValue(end.AddDays(-FileSizeDaysBack));
             command.Parameters.AddWithValue(end);
             var created = await command.ExecuteScalarAsync(cancellationToken);
-            if (FilesPredate(created is DateTime createdAt ? createdAt : null, filesOfDbAt))
+            DateTime? createdAt = created is DateTime createdValue ? createdValue : null;
+            if (objectiveDbAt is { } filesOfDbAt && FilesPredate(createdAt, filesOfDbAt))
             {
                 info = info with { FilesPredateDatabase = true };
+            }
+
+            if (propertiesAt is { } objectiveReadAt && FilesPredate(createdAt, objectiveReadAt))
+            {
+                info = info with { ObjectivePredatesDatabase = true };
             }
         }
 
