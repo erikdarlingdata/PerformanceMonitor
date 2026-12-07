@@ -241,7 +241,9 @@ FROM generate_series(0, 19) AS g",
             Assert.Equal(new double?[] { null, 3000, null, null, null, null, null }, CpuOf(rollup, "db_a"));
             Assert.Equal(CpuOf(raw, "db_a"), CpuOf(rollup, "db_a"));
             Assert.Equal(CpuOf(raw, "db_b"), CpuOf(rollup, "db_b"));
-            Assert.Equal(7, rollup.Collector.RollupHours);
+            /* The as_of hour 06:00 holds only rows stamped exactly at as_of, and the rollup's [start, end) buckets stop below it, so the
+               rollup serves 6 of the window's 7 hours and raw none. */
+            Assert.Equal(6, rollup.Collector.RollupHours);
             Assert.Equal(0, rollup.Collector.RawHours);
         });
     }

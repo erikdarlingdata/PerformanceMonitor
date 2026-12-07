@@ -46,7 +46,9 @@ public sealed record PerfCastTenantDatabaseSize(string DatabaseName, double? Dat
 /// where CPU done in the hour before can be counted.</item>
 /// <item><see cref="UnnamedDatabaseCpuMs"/>: statement CPU with no database name, read under the name '' as <c>get_cpu_by_database</c> names it.</item>
 /// <item><see cref="RawHours"/> and <see cref="RollupHours"/>: how many of <see cref="PerfCastTenantRead.HoursUtc"/> each tier served,
-/// from the read's plan, so the two add up to the window's hours whether or not an hour holds a row. The baseline, negative delta and gap
+/// from the read's plan, whether or not an hour holds a row. On the raw and stitched routes the two add up to the window's hours. The
+/// rollup alone (coverage not measured) reads buckets [start, as_of), so a start inside an hour and an as_of on the hour each leave
+/// their hour unread by either tier. The baseline, negative delta and gap
 /// facts count the raw hours only, since the rollup holds no per-row detail. The unnamed database CPU counts both tiers.</item>
 /// <item><see cref="LegacyHourlyHoursUtc"/>: the rollup hours read from the legacy hourly, whose sums may include baseline rows. Empty
 /// where the read took no hour from it.</item>
@@ -229,9 +231,9 @@ ORDER BY 1, 2";
     /// <summary>One (database, hour) row of the CPU read.</summary>
     internal sealed record CpuRow(string DatabaseName, DateTime HourUtc, double? CpuMs, long BaselineRows, long NegativeRows, int? MaxIntervalSeconds, bool FromRollup);
 
-    /// <summary>The CPU read's rows, the relations it read, how many of the window's hours the rollup served (the rest are raw's), and the
-    /// rollup hours read from the legacy hourly.</summary>
-    internal sealed record CpuRead(IReadOnlyList<CpuRow> Rows, string Source, int RollupHours, IReadOnlyList<DateTime> LegacyHourlyHoursUtc);
+    /// <summary>The CPU read's rows, the relations it read, how many of the window's hours each tier served, and the rollup hours read
+    /// from the legacy hourly.</summary>
+    internal sealed record CpuRead(IReadOnlyList<CpuRow> Rows, string Source, int RawHours, int RollupHours, IReadOnlyList<DateTime> LegacyHourlyHoursUtc);
 
     private static readonly Regex RelationName = new(@"\bcollect\.([A-Za-z0-9_]+)", RegexOptions.CultureInvariant);
 
@@ -267,7 +269,8 @@ ORDER BY 1, 2";
                 legacyHours.AddRange(rollupHours.Where(h => boundary is not DateTime b || h < DateTime.SpecifyKind(b, DateTimeKind.Utc)));
             }
 
-            return new CpuRead(rows, "query_stats+" + string.Join("+", relations), rollupHours.Count, legacyHours);
+            /* Raw reads every hour outside the rollup's: ($2, from) below it and [to, $3] above it. */
+            return new CpuRead(rows, "query_stats+" + string.Join("+", relations), HoursOf(start, end).Count - rollupHours.Count, rollupHours.Count, legacyHours);
         }
 
         if (!measured)
@@ -279,11 +282,15 @@ ORDER BY 1, 2";
             {
                 var rows = await ReadRowsAsync(
                     postgres, RollupCpuSql.Replace(RollupPlaceholder, $"collect.{rollup} AS f", StringComparison.Ordinal), serverId, start, end, timeoutSeconds, ct);
-                return new CpuRead(rows, rollup, HoursOf(start, end).Count, []);
+                /* Buckets [start, end): a start inside an hour leaves that hour unread, and an as_of on the hour leaves its own hour (which
+                   holds only rows stamped exactly at as_of) unread, so neither tier serves those. */
+                var served = HoursOf(start, end).Count(h => h >= start && h < end);
+                return new CpuRead(rows, rollup, 0, served, []);
             }
         }
 
-        return new CpuRead(await ReadRowsAsync(postgres, RawCpuSql, serverId, start, end, timeoutSeconds, ct), "query_stats", 0, []);
+        var raw = await ReadRowsAsync(postgres, RawCpuSql, serverId, start, end, timeoutSeconds, ct);
+        return new CpuRead(raw, "query_stats", HoursOf(start, end).Count, 0, []);
     }
 
     private static async Task<List<CpuRow>> ReadRowsAsync(
@@ -397,7 +404,7 @@ ORDER BY 1, 2";
             rows.Sum(r => r.NegativeRows),
             rows.Where(r => r.MaxIntervalSeconds > GapIntervalSeconds).Select(r => r.HourUtc).Distinct().OrderBy(h => h).ToList(),
             rows.Where(r => r.DatabaseName.Length == 0 && r.CpuMs.HasValue).Sum(r => r.CpuMs!.Value),
-            hours.Count - read.RollupHours,
+            read.RawHours,
             read.RollupHours,
             runs.ExcludedDatabases,
             runs.RunsCut,
