@@ -1,0 +1,331 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Analysis.PerfCast;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #10566: an Azure SQL Managed Instance whose server properties row carries its service tier, read from the store and judged by the
+/// PerfCast SQL limits engine against the tier's user databases, instance storage and vCores, and one whose row carries no tier.
+/// </summary>
+/* #1776 own-store: each live fact mints its own scratch database through ScratchPostgres. */
+public sealed class PerfCastManagedInstanceTierTests
+{
+    private static readonly DateTime AsOf = new(2026, 11, 30, 12, 0, 0, DateTimeKind.Utc);
+
+    private const int HoursBack = 24;
+
+    private const string ResourceLimitsUrl = "https://learn.microsoft.com/en-us/azure/azure-sql/managed-instance/resource-limits";
+
+    private static int IdOf(string name) => ServerIdHelper.GetDeterministicHashCode(name);
+
+    private static DateTime At(TimeSpan before) => DarlingMcpTestData.Naive(AsOf - before);
+
+    /* Four system databases and two user databases, each with a data and a log file: 6 x 1,000 MB of data and 6 x 250 MB of log. */
+    private static readonly string[] Databases = ["master", "model", "msdb", "tempdb", "Sales", "Orders"];
+
+    private static async Task<SqlLimitsStoreFacts> ReadManagedInstanceAsync(string name, string edition, int? vcores)
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the live Managed Instance tier test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        var id = IdOf(name);
+        await using (var c = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await c.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(c, ct);
+            await DarlingMcpTestData.RegisterServerAsync(c, id, name, ct);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, engine_edition, cpu_count, vcore_count) VALUES ($1, $2, $3, $4, $5, '12.0.2000.8', 8, 64, $6)",
+                CollectionIdGenerator.Next(), At(TimeSpan.FromHours(2)), id, name, edition, vcores is { } v ? v : DBNull.Value);
+            foreach (var db in Databases)
+            {
+                foreach (var (fileId, type, file, size) in new[] { (1, "ROWS", db + "_data", 1000m), (2, "LOG", db + "_log", 250m) })
+                {
+                    await DarlingMcpTestData.ExecAsync(c, ct,
+                        "INSERT INTO database_size_stats (collection_id, collection_time, server_id, server_name, database_name, file_id, file_type_desc, file_name, total_size_mb, max_size_mb) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, -1)",
+                        CollectionIdGenerator.Next(), At(TimeSpan.FromHours(1)), id, name, db, fileId, type, file, size);
+                }
+
+                await DarlingMcpTestData.ExecAsync(c, ct,
+                    "INSERT INTO collect.database_states (collection_id, collection_time, server_id, server_name, database_name, state_desc) VALUES ($1, $2, $3, $4, $5, 'ONLINE')",
+                    CollectionIdGenerator.Next(), At(TimeSpan.FromMinutes(30)), id, name, db);
+            }
+        }
+
+        await using var ds = NpgsqlDataSource.Create(scratch.ConnectionString);
+        return await DarlingSqlLimitsReader.ReadAsync(ds, id, name, AsOf, HoursBack, cancellationToken: ct);
+    }
+
+    /* storageUsedMb: every data and log file of the six databases is 7,500 MB. Business Critical keeps tempdb on the instance storage, and
+       General Purpose keeps it on local SSD storage of its own, so its 1,250 MB is left out there. */
+    [Theory]
+    [InlineData("General Purpose", 100, 80, 16d * 1024 * 1024, 6250d)]
+    [InlineData("Business Critical", 100, 128, 16d * 1024 * 1024, 7500d)]
+    [InlineData("Next-gen General Purpose", 500, 128, 32d * 1024 * 1024, 6250d)]
+    public async Task AManagedInstanceWithItsTierRecorded_IsCheckedAgainstThatTiersCaps(string tier, int userDatabases, int vcores, double storageMb, double storageUsedMb)
+    {
+        var facts = await ReadManagedInstanceAsync("perfcast-mi-" + tier.Replace(' ', '-'), $"Azure SQL Managed Instance ({tier})", 16);
+        Assert.Equal(DarlingSqlLimitsReader.StatusOk, facts.Status);
+        Assert.Equal(PerfCastPlatform.AzureSqlManagedInstance, facts.Edition!.Platform);
+        Assert.Equal(tier, facts.Edition.Edition);
+
+        // 20 vCores needed, under every tier's most.
+        var result = SqlLimitsEngine.Evaluate(facts.ToRequest(1, queriesCheckPassed: true, coresNeeded: 20)!);
+        var row = Assert.IsType<PlatformLimitRow>(result.EditionRow);
+        Assert.Equal($"Azure SQL Managed Instance {tier}", row.ProductName);
+        Assert.Equal(ResourceLimitsUrl, row.SourceUrl);
+        Assert.DoesNotContain(result.Assumptions, a => a.Key == "managed_instance_tier_not_recorded");
+        Assert.Contains(result.Assumptions, a => a.Key == "managed_instance_tier_scale_up");
+
+        var databases = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabasesPerInstance);
+        Assert.Equal(2d, databases.Used);
+        Assert.Equal(userDatabases, databases.Limit.Value);
+        Assert.False(databases.Crossed);
+        Assert.Equal(ResourceLimitsUrl, databases.SourceUrl);
+        Assert.Equal($"The instance has 2 user databases of the {userDatabases:N0} Azure SQL Managed Instance {tier} allows. System databases and tempdb are not counted.", databases.Sentence);
+
+        // Every data and log file counts toward instance storage, the system databases' too, and tempdb's where the tier keeps it there.
+        var storage = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize && f.Subject == "instance");
+        Assert.Equal(storageUsedMb, storage.Used);
+        Assert.Equal(storageMb, storage.Limit.Value);
+        Assert.Equal("instance storage", storage.Limit.Resource);
+        Assert.False(storage.Crossed);
+        Assert.Equal(ResourceLimitsUrl, storage.SourceUrl);
+        Assert.DoesNotContain(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize && f.Subject != "instance");
+
+        var cores = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.EditionCores);
+        Assert.Equal(20d, cores.Used);
+        Assert.Equal(vcores, cores.Limit.Value);
+        Assert.False(cores.Crossed);
+        Assert.Equal(ResourceLimitsUrl, cores.SourceUrl);
+
+        // Past the most vCores any General Purpose option allows (128 Next-gen, #10891) and Business Critical's 128, the limit is crossed.
+        var over = SqlLimitsEngine.Evaluate(facts.ToRequest(1, queriesCheckPassed: true, coresNeeded: 129)!);
+        Assert.True(Assert.Single(over.Findings, f => f.Kind == SqlLimitKind.EditionCores).Crossed);
+    }
+
+    [Fact]
+    public async Task AManagedInstanceWithNoTierRecorded_KeepsTheAssumption_AndIsCheckedAgainstNoTierCap()
+    {
+        var facts = await ReadManagedInstanceAsync("perfcast-mi-untiered", "SQL Azure", null);
+        Assert.Equal(DarlingSqlLimitsReader.StatusOk, facts.Status);
+        Assert.Null(facts.Edition!.Edition);
+
+        var result = SqlLimitsEngine.Evaluate(facts.ToRequest(1, queriesCheckPassed: true, coresNeeded: 500)!);
+        Assert.Null(result.EditionRow);
+        Assert.Equal(
+            "The limits of this Azure SQL Managed Instance's service tier are not checked yet, because the store does not record its tier.",
+            Assert.Single(result.Assumptions, a => a.Key == "managed_instance_tier_not_recorded").Sentence);
+        Assert.DoesNotContain(result.Findings, f => f.Kind is SqlLimitKind.DatabaseSize or SqlLimitKind.EditionCores
+            or SqlLimitKind.EditionSockets or SqlLimitKind.EditionMemory or SqlLimitKind.DatabasesPerInstance);
+    }
+
+    [Fact]
+    public async Task AManagedInstanceCountsItsUserDatabasesOnly_ToTheTierCap()
+    {
+        // 500 user databases cross General Purpose's 100 and Next-gen's 500 (#10891): the four system databases never count.
+        var facts = await ReadManagedInstanceAsync("perfcast-mi-userdbs", "Azure SQL Managed Instance (General Purpose)", 8);
+        Assert.Equal((int?)2, facts.DatabaseCount);
+
+        var request = facts.ToRequest(1, queriesCheckPassed: true, coresNeeded: null)! with { DatabaseCount = 500 };
+        Assert.True(Assert.Single(SqlLimitsEngine.Evaluate(request).Findings, f => f.Kind == SqlLimitKind.DatabasesPerInstance).Crossed);
+        var at = request with { DatabaseCount = 99 };
+        Assert.False(Assert.Single(SqlLimitsEngine.Evaluate(at).Findings, f => f.Kind == SqlLimitKind.DatabasesPerInstance).Crossed);
+    }
+
+    [Fact]
+    public async Task AManagedInstancesStorage_IsTheWholeInstances_WhenTheLimitsAreNarrowedToOneDatabase()
+    {
+        // database_name narrows the file findings to Sales, but instance storage is the instance's: the same 6,250 MB either way.
+        var facts = await ReadManagedInstanceAsync("perfcast-mi-narrowed", "Azure SQL Managed Instance (General Purpose)", 16);
+        var cpu = new CpuProjectionRequest([], [], [], AsOf);
+        var projection = CpuHeadroomEngine.Project(cpu);
+
+        var whole = Assert.Single(SqlLimitsJudge.Judge(facts, cpu, projection, null).Result!.Findings,
+            f => f.Kind == SqlLimitKind.DatabaseSize && f.Subject == "instance");
+        var narrowed = Assert.Single(SqlLimitsJudge.Judge(facts, cpu, projection, "Sales").Result!.Findings,
+            f => f.Kind == SqlLimitKind.DatabaseSize && f.Subject == "instance");
+        Assert.Equal(6250d, whole.Used);
+        Assert.Equal(whole.Used, narrowed.Used);
+        Assert.Equal(whole.Sentence, narrowed.Sentence);
+    }
+
+    [Fact]
+    public async Task AManagedInstanceWithAUserDatabaseOfNoCollectedSize_StatesItsStorageAsAFloor_NotUnderTheCap()
+    {
+        // Three user databases and two with collected sizes: 6,250 MB is a floor of the instance's storage, so no verdict under 16 TB.
+        var facts = await ReadManagedInstanceAsync("perfcast-mi-partial", "Azure SQL Managed Instance (General Purpose)", 16);
+        var request = facts.ToRequest(1, queriesCheckPassed: true, coresNeeded: null)! with { DatabaseCount = 3 };
+        var result = SqlLimitsEngine.Evaluate(request);
+        Assert.DoesNotContain(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize && f.Subject == "instance");
+        Assert.Contains("is a floor of the instance's storage", Assert.Single(result.Assumptions, a => a.Key == "instance_storage_partial").Sentence, StringComparison.Ordinal);
+
+        var complete = SqlLimitsEngine.Evaluate(request with { DatabaseCount = 2 });
+        Assert.False(Assert.Single(complete.Findings, f => f.Kind == SqlLimitKind.DatabaseSize && f.Subject == "instance").Crossed);
+        Assert.DoesNotContain(complete.Assumptions, a => a.Key == "instance_storage_partial");
+    }
+
+    /* The sys.server_resource_stats page spells the sku values "General Purpose" and "Business Critical". The run-together spellings
+       find the same rows, so either text the view returns is checked against its tier. */
+    [Theory]
+    [InlineData("General Purpose", "Azure SQL Managed Instance General Purpose")]
+    [InlineData("GeneralPurpose", "Azure SQL Managed Instance General Purpose")]
+    [InlineData("Business Critical", "Azure SQL Managed Instance Business Critical")]
+    [InlineData("BusinessCritical", "Azure SQL Managed Instance Business Critical")]
+    public void EachSkuSpelling_FindsItsTierRow(string sku, string productName)
+    {
+        var tier = DarlingSqlLimitsReader.EditionTextFor(PerfCastPlatform.AzureSqlManagedInstance, $"Azure SQL Managed Instance ({sku})");
+        Assert.Equal(sku, tier);
+        var edition = new SqlServerEditionInfo(PerfCastPlatform.AzureSqlManagedInstance, null, tier, 8);
+        var result = SqlLimitsEngine.Evaluate(new SqlLimitsRequest(edition, 16, 1, true, 8, null, 3, [], [], []));
+        Assert.Equal(productName, Assert.IsType<PlatformLimitRow>(result.EditionRow).ProductName);
+    }
+
+    [Fact]
+    public void AnUnknownManagedInstanceTierText_HasNoRow_AndSaysSo()
+    {
+        var edition = new SqlServerEditionInfo(PerfCastPlatform.AzureSqlManagedInstance, null, "Hyperscale", 8);
+        var result = SqlLimitsEngine.Evaluate(new SqlLimitsRequest(edition, 16, 1, true, 8, null, 3, [], [], []));
+        Assert.Null(result.EditionRow);
+        Assert.Equal(
+            "The reference table has no row for Azure SQL Managed Instance tier Hyperscale, so no edition or tier limit is stated.",
+            Assert.Single(result.Assumptions, a => a.Key == "edition_not_in_reference").Sentence);
+        Assert.DoesNotContain(result.Assumptions, a => a.Key == "managed_instance_tier_not_recorded");
+    }
+
+    private const double MbPerTb = 1024d * 1024d;
+
+    private const string NextGenNotRecorded =
+        "The store does not record whether this instance uses the Next-gen General Purpose option, so no crossing is claimed.";
+
+    /* #10891: a Managed Instance of the given tier with master, model, msdb and tempdb at 25 MB each (tempdb left out when tempdbRows is
+       false) and one user database, Sales, whose data file makes the files the tier counts total totalMb: Business Critical counts tempdb,
+       General Purpose does not. userDatabases is the user database count, coresNeeded the CPU slice's need in vCores. */
+    private static SqlLimitsResult EvaluateTier(string tier, double? coresNeeded, int? userDatabases, double totalMb, bool tempdbRows = true)
+    {
+        var edition = new SqlServerEditionInfo(PerfCastPlatform.AzureSqlManagedInstance, null, tier, 8);
+        static DatabaseFileSize FileOf(string database, double mb) => new(database, database + "_data", false, mb, null);
+        var counted = tempdbRows && tier == "Business Critical" ? 100d : 75d;
+        DatabaseFileSize[] files = tempdbRows
+            ? [FileOf("master", 25d), FileOf("model", 25d), FileOf("msdb", 25d), FileOf("tempdb", 25d), FileOf("Sales", totalMb - counted)]
+            : [FileOf("master", 25d), FileOf("model", 25d), FileOf("msdb", 25d), FileOf("Sales", totalMb - counted)];
+        return SqlLimitsEngine.Evaluate(new SqlLimitsRequest(edition, 16, 1, true, coresNeeded, null, userDatabases, [], files, []));
+    }
+
+    /* sys.server_resource_stats reports General Purpose for a Next-gen General Purpose instance too, so a General Purpose instance over a
+       classic cap (80 vCores, 100 user databases, 16 TB) and within Next-gen's (128, 500, 32 TB) is no confident crossing, and both caps
+       are named. */
+    [Fact]
+    public void AGeneralPurposeInstanceOverAClassicCapAndUnderNextGens_GetsNoCrossing_AndNamesBothCaps()
+    {
+        var cores = EvaluateTier("General Purpose", 100, 1, MbPerTb);
+        Assert.DoesNotContain(cores.Findings, f => f.Kind == SqlLimitKind.EditionCores);
+        Assert.Equal(
+            "At today's queries, CPU needs 100 vCores, more than the 80 Azure SQL Managed Instance General Purpose allows on scale-up and within the 128 Azure SQL Managed Instance Next-gen General Purpose allows. " + NextGenNotRecorded,
+            Assert.Single(cores.Assumptions, a => a.Key == "managed_instance_cores_between_caps").Sentence);
+
+        var databases = EvaluateTier("General Purpose", null, 150, MbPerTb);
+        Assert.DoesNotContain(databases.Findings, f => f.Kind == SqlLimitKind.DatabasesPerInstance);
+        Assert.Equal(
+            "The instance has 150 user databases, at or over the 100 Azure SQL Managed Instance General Purpose allows and under the 500 Azure SQL Managed Instance Next-gen General Purpose allows. System databases and tempdb are not counted. " + NextGenNotRecorded,
+            Assert.Single(databases.Assumptions, a => a.Key == "managed_instance_databases_between_caps").Sentence);
+
+        var storage = EvaluateTier("General Purpose", null, 1, 20 * MbPerTb);
+        Assert.DoesNotContain(storage.Findings, f => f.Kind == SqlLimitKind.DatabaseSize && f.Subject == "instance");
+        Assert.Equal(
+            "The data and log files of the 4 databases with collected sizes total 20,971,520 MB, at or over the 16,777,216 MB Azure SQL Managed Instance General Purpose allows on scale-up and under the 33,554,432 MB Azure SQL Managed Instance Next-gen General Purpose allows. " + NextGenNotRecorded,
+            Assert.Single(storage.Assumptions, a => a.Key == "managed_instance_storage_between_caps").Sentence);
+    }
+
+    [Fact]
+    public void AGeneralPurposeInstanceOverBothCaps_IsACrossing_ThatNamesNextGensCapToo()
+    {
+        var cores = Assert.Single(EvaluateTier("General Purpose", 129, 1, MbPerTb).Findings, f => f.Kind == SqlLimitKind.EditionCores);
+        Assert.True(cores.Crossed);
+        Assert.Equal(80d, cores.Limit.Value);
+        Assert.Equal(
+            "At today's queries, CPU needs 129 vCores, more than the 80 that is the most this tier allows on scale-up. It is more than the 128 Azure SQL Managed Instance Next-gen General Purpose allows too.",
+            cores.Sentence);
+
+        var databases = Assert.Single(EvaluateTier("General Purpose", null, 500, MbPerTb).Findings, f => f.Kind == SqlLimitKind.DatabasesPerInstance);
+        Assert.True(databases.Crossed);
+        Assert.EndsWith(" It is at or over the 500 Azure SQL Managed Instance Next-gen General Purpose allows too.", databases.Sentence, StringComparison.Ordinal);
+
+        var storage = Assert.Single(EvaluateTier("General Purpose", null, 1, 32 * MbPerTb).Findings, f => f.Kind == SqlLimitKind.DatabaseSize && f.Subject == "instance");
+        Assert.True(storage.Crossed);
+        Assert.EndsWith(" It is at or over the 33,554,432 MB Azure SQL Managed Instance Next-gen General Purpose allows too.", storage.Sentence, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AGeneralPurposeInstanceUnderTheClassicCaps_IsUnchanged()
+    {
+        var result = EvaluateTier("General Purpose", 80, 99, 16 * MbPerTb - 1);
+        Assert.False(Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.EditionCores).Crossed);
+        Assert.False(Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabasesPerInstance).Crossed);
+        Assert.DoesNotContain(result.Assumptions, a => a.Key.EndsWith("_between_caps", StringComparison.Ordinal));
+        Assert.DoesNotContain(result.Findings, f => f.Sentence.Contains("Next-gen", StringComparison.Ordinal));
+    }
+
+    /* Business Critical allows 16 TB of instance storage in the regions that offer it and 5.5 TB in the others, and the store does not
+       record the region: a size between the two is never stated as not reached, and the scale-up assumption names both. */
+    [Fact]
+    public void ABusinessCriticalInstanceBetweenItsRegionalStorageCaps_IsNotStatedAsNotReached()
+    {
+        var between = EvaluateTier("Business Critical", null, 1, 8 * MbPerTb);
+        Assert.DoesNotContain(between.Findings, f => f.Kind == SqlLimitKind.DatabaseSize && f.Subject == "instance");
+        Assert.Equal(
+            "The data and log files of the 5 databases with collected sizes total 8,388,608 MB, at or over the 5,767,168 MB Azure SQL Managed Instance Business Critical allows in the regions without 16 TB and under the 16,777,216 MB it allows on scale-up in the regions that offer it. The store does not record the instance's region, so no crossing is claimed.",
+            Assert.Single(between.Assumptions, a => a.Key == "managed_instance_storage_between_caps").Sentence);
+        Assert.Equal(
+            "The vCore and instance storage limits are the most Azure SQL Managed Instance Business Critical allows on scale-up (16 TB of instance storage in the regions that offer it, 5.5 TB in the others), not the vCores and reserved storage this instance has today. The store does not record the instance's region.",
+            Assert.Single(between.Assumptions, a => a.Key == "managed_instance_tier_scale_up").Sentence);
+
+        var under = Assert.Single(EvaluateTier("Business Critical", null, 1, 5 * MbPerTb).Findings, f => f.Kind == SqlLimitKind.DatabaseSize && f.Subject == "instance");
+        Assert.False(under.Crossed);
+        var over = Assert.Single(EvaluateTier("Business Critical", null, 1, 16 * MbPerTb).Findings, f => f.Kind == SqlLimitKind.DatabaseSize && f.Subject == "instance");
+        Assert.True(over.Crossed);
+    }
+
+    /* Business Critical counts tempdb in the instance storage, so with no tempdb file rows the sum is a floor: under the cap it is never
+       stated as not reached. General Purpose does not count tempdb, so the same files are a whole sum there. */
+    [Fact]
+    public void AManagedInstanceMissingASystemDatabaseItsTierCounts_StatesItsStorageAsAFloor()
+    {
+        var noTempdb = EvaluateTier("Business Critical", null, 1, MbPerTb, tempdbRows: false);
+        Assert.DoesNotContain(noTempdb.Findings, f => f.Kind == SqlLimitKind.DatabaseSize && f.Subject == "instance");
+        Assert.Equal(
+            "The data and log files of the 4 databases with collected sizes total 1,048,576 MB, but no file sizes were collected for tempdb, so 1,048,576 MB is a floor of the instance's storage and it is not compared with the 16,777,216 MB Azure SQL Managed Instance Business Critical allows on scale-up.",
+            Assert.Single(noTempdb.Assumptions, a => a.Key == "instance_storage_partial").Sentence);
+
+        var generalPurpose = EvaluateTier("General Purpose", null, 1, MbPerTb, tempdbRows: false);
+        Assert.False(Assert.Single(generalPurpose.Findings, f => f.Kind == SqlLimitKind.DatabaseSize && f.Subject == "instance").Crossed);
+        Assert.DoesNotContain(generalPurpose.Assumptions, a => a.Key == "instance_storage_partial");
+    }
+
+    /* With no user database count the store cannot say whether every user database's size was collected, so the sentence says the
+       coverage could not be checked rather than that some sizes were not collected. */
+    [Fact]
+    public void AManagedInstanceWithNoUserDatabaseCount_SaysItsStorageCoverageCouldNotBeChecked()
+    {
+        var result = EvaluateTier("General Purpose", null, null, MbPerTb);
+        Assert.DoesNotContain(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize && f.Subject == "instance");
+        Assert.Equal(
+            "The data and log files of the 4 databases with collected sizes total 1,048,576 MB, but the store holds no full count of the instance's user databases, so whether every user database's size was collected could not be checked, and 1,048,576 MB is not compared with the 16,777,216 MB Azure SQL Managed Instance General Purpose allows on scale-up.",
+            Assert.Single(result.Assumptions, a => a.Key == "instance_storage_partial").Sentence);
+    }
+}

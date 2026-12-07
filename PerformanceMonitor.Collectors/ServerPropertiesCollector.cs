@@ -45,6 +45,9 @@ public sealed class ServerPropertiesCollector : CollectorDefinitionBase<ServerPr
 {
     public static ServerPropertiesCollector Instance { get; } = new();
 
+    /// <summary>SERVERPROPERTY('EngineEdition') of an Azure SQL Managed Instance.</summary>
+    private const int ManagedInstanceEngineEdition = 8;
+
     private ServerPropertiesCollector()
     {
     }
@@ -148,7 +151,9 @@ DECLARE
     @socket_count integer = NULL,
     @cores_per_socket integer = NULL,
     @sqlserver_start_time datetime = NULL,
-    @virtual_machine_type nvarchar(60) = NULL;
+    @virtual_machine_type nvarchar(60) = NULL,
+    @mi_sku nvarchar(128) = NULL,
+    @mi_vcores integer = NULL;
 
 BEGIN TRY
     SELECT
@@ -167,6 +172,26 @@ BEGIN TRY
         EXEC sys.sp_executesql
             N'SELECT /* PerformanceMonitorLite */ @vm = osi.virtual_machine_type_desc FROM sys.dm_os_sys_info AS osi;',
             N'@vm nvarchar(60) OUTPUT', @vm = @virtual_machine_type OUTPUT;
+
+        /* #10566: an Azure SQL Managed Instance's service tier and vCores, from the newest row of sys.server_resource_stats. The read
+           sits inside the virtual machine type read's TRY, after it: it needs VIEW SERVER STATE like the hardware read, so a login that
+           fails the hardware read would fail it too, and on a Managed Instance the virtual machine type read does not fail. The view
+           exists on a Managed Instance only, so the read is gated on EngineEdition 8 and runs in its own sp_executesql batch inside its
+           own nested TRY/CATCH: a missing view or a refused read leaves both NULL and keeps the hardware and virtual machine values, the
+           edition stays SERVERPROPERTY('Edition') and the vCores stay unknown. The view is named through master (#10891): the connection
+           opens the database the server entry names, master unless one is set, and no Microsoft page says a user database resolves it. */
+        IF CONVERT(integer, SERVERPROPERTY(N'EngineEdition')) = 8
+        BEGIN
+            BEGIN TRY
+                EXEC sys.sp_executesql
+                    N'SELECT TOP (1) /* PerformanceMonitorLite */ @sku = srs.sku, @vcores = srs.virtual_core_count FROM master.sys.server_resource_stats AS srs ORDER BY srs.start_time DESC;',
+                    N'@sku nvarchar(128) OUTPUT, @vcores integer OUTPUT', @sku = @mi_sku OUTPUT, @vcores = @mi_vcores OUTPUT;
+            END TRY
+            BEGIN CATCH
+                SET @mi_sku = NULL;
+                SET @mi_vcores = NULL;
+            END CATCH;
+        END;
     END TRY
     BEGIN CATCH
         SET @virtual_machine_type = NULL;
@@ -216,6 +241,11 @@ SELECT /* PerformanceMonitorLite */
                          WHEN N'BusinessCritical' THEN N'Business Critical'
                          ELSE CONVERT(nvarchar(128), DATABASEPROPERTYEX(DB_NAME(), N'Edition'))
                      END + N')', N'')
+            /* #10566: a Managed Instance also reports 'SQL Azure'. With its tier read, store the product name and tier, the shape the
+               Azure SQL Database branch above uses. */
+            WHEN CONVERT(integer, SERVERPROPERTY(N'EngineEdition')) = 8
+            AND  NULLIF(LTRIM(RTRIM(@mi_sku)), N'') IS NOT NULL
+            THEN N'Azure SQL Managed Instance (' + LTRIM(RTRIM(@mi_sku)) + N')'
             ELSE CONVERT(nvarchar(128), SERVERPROPERTY(N'Edition'))
         END,
     product_version =
@@ -267,7 +297,10 @@ SELECT /* PerformanceMonitorLite */
     virtual_machine_type =
         @virtual_machine_type,
     database_name =
-        CONVERT(nvarchar(128), DB_NAME())
+        CONVERT(nvarchar(128), DB_NAME()),
+    /* #10566: read by ReadAsync into vcore_count on a Managed Instance, after every payload column. */
+    mi_vcore_count =
+        @mi_vcores
 OPTION(RECOMPILE);";
 
     private const string ServerHealthQueryText = @"
@@ -432,6 +465,13 @@ SELECT /* PerformanceMonitorLite */
         if (context.Target.IsAzureSqlDb && !string.IsNullOrEmpty(serviceObjective))
         {
             vcoreCount = ParseVcoreFromServiceObjective(serviceObjective);
+        }
+
+        /* #10566: a Managed Instance's vCores are sys.server_resource_stats.virtual_core_count, the mi_vcore_count output (21), NULL
+           when the view could not be read. */
+        if (reader.GetInt32(5) == ManagedInstanceEngineEdition)
+        {
+            vcoreCount = reader.FieldCount > 21 && !reader.IsDBNull(21) && reader.GetInt32(21) is > 0 and var miVcores ? miVcores : null;
         }
 
         rows.Add(new Row(

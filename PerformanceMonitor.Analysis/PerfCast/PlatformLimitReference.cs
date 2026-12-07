@@ -50,6 +50,20 @@ public enum PerfCastPlatform
 /// True when <paramref name="MaxDatabaseSizeMb"/> is the limit of the service objectives the row matches. False for an Azure row whose
 /// size cap is the most its hardware allows on scale-up, at its largest service objective.
 /// </param>
+/// <param name="MaxUserDatabases">For an Azure SQL Managed Instance tier, the most user databases one instance can hold, or null.</param>
+/// <param name="MaxInstanceStorageMb">
+/// For an Azure SQL Managed Instance tier, the most instance storage, in MB, the tier allows on scale-up (its largest vCores, on the
+/// hardware that allows the most), or null.
+/// </param>
+/// <param name="TempdbInInstanceStorage">
+/// For an Azure SQL Managed Instance tier, true when tempdb's files count toward the instance storage: Business Critical, where tempdb
+/// shares the local SSD storage with the data and log files. In General Purpose tempdb is on local SSD storage of its own.
+/// </param>
+/// <param name="LowerRegionInstanceStorageMb">
+/// For an Azure SQL Managed Instance tier whose instance storage cap depends on the region, the lower regional cap, in MB: Business
+/// Critical's 5.5 TB in the regions without 16 TB. The store does not record the region, so a size between this and
+/// <paramref name="MaxInstanceStorageMb"/> gets no verdict (#10891).
+/// </param>
 public sealed record PlatformLimitRow(
     PerfCastPlatform Platform,
     int? MajorVersion,
@@ -64,7 +78,11 @@ public sealed record PlatformLimitRow(
     string SourceUrl,
     DateOnly CheckedOn,
     int? GenerallyAvailableCores = null,
-    bool ObjectiveSizeCap = false);
+    bool ObjectiveSizeCap = false,
+    int? MaxUserDatabases = null,
+    double? MaxInstanceStorageMb = null,
+    bool TempdbInInstanceStorage = false,
+    double? LowerRegionInstanceStorageMb = null);
 
 /// <summary>One cap of the SQL Server engine itself, the same for every edition (#10526).</summary>
 /// <param name="Name">What is capped, for example "log file size".</param>
@@ -77,8 +95,8 @@ public sealed record EngineCapRow(string Name, double Value, string Unit, string
 /// <summary>
 /// The hand-written edition and platform reference table (#10526). It lives in code, not in the store, and every value in it was read
 /// from the Microsoft page its row names on the date its row carries. Versions and tiers whose page was not read have no row, and a
-/// server on one gets no edition limit rather than a guessed one. Azure SQL Managed Instance has no rows: the store records no tier for
-/// it, so no row could be matched.
+/// server on one gets no edition limit rather than a guessed one. Azure SQL Managed Instance has one row per service tier (#10566), matched
+/// on the tier the server properties collector reads from sys.server_resource_stats. A Managed Instance whose tier was not read has no row.
 /// </summary>
 public static class PlatformLimitReference
 {
@@ -98,6 +116,10 @@ public static class PlatformLimitReference
     private const string UrlCompute = "https://learn.microsoft.com/en-us/sql/sql-server/compute-capacity-limits-by-edition-of-sql-server";
     private const string UrlCapacity = "https://learn.microsoft.com/en-us/sql/sql-server/maximum-capacity-specifications-for-sql-server";
     private const string UrlAzureDb = "https://learn.microsoft.com/en-us/azure/azure-sql/database/resource-limits-vcore-single-databases";
+    private const string UrlManagedInstance = "https://learn.microsoft.com/en-us/azure/azure-sql/managed-instance/resource-limits";
+
+    /// <summary>The date the Managed Instance rows were checked against the resource limits page (#10566).</summary>
+    private static readonly DateOnly CheckedManagedInstance = new(2026, 12, 7);
 
     /// <summary>The edition and service tier rows.</summary>
     public static IReadOnlyList<PlatformLimitRow> Rows { get; } = BuildRows();
@@ -127,6 +149,7 @@ public static class PlatformLimitReference
     /// one). An objective no row's prefix fits, or no objective, has no row: another hardware's caps are never borrowed.
     /// An elastic pool or DTU objective (<see cref="NonVcoreObjectiveKind"/>) has no row, because every Azure row is a vCore single
     /// database limit.</para>
+    /// <para>Azure SQL Managed Instance: the row of the tier the edition text names, whatever its hardware (#10566).</para>
     /// </summary>
     public static PlatformLimitRow? Find(
         PerfCastPlatform platform, int? majorVersion, string? edition, int? engineEdition = null, string? serviceObjective = null)
@@ -139,6 +162,13 @@ public static class PlatformLimitReference
         if (platform == PerfCastPlatform.AzureSqlDatabase && NonVcoreObjectiveKind(serviceObjective) is not null)
         {
             return null;
+        }
+
+        if (platform == PerfCastPlatform.AzureSqlManagedInstance)
+        {
+            // A Managed Instance row is a whole tier: no service objective picks its hardware.
+            var miTier = Squash(edition);
+            return Rows.FirstOrDefault(r => r.Platform == platform && Squash(r.Edition) == miTier);
         }
 
         if (platform != PerfCastPlatform.SqlServer)
@@ -343,8 +373,32 @@ public static class PlatformLimitReference
         rows.Add(Azure("Hyperscale", "HS_MOPRMS_", "premium-series memory optimized", 80, 128 * MbPerTb));
         rows.Add(Azure("Hyperscale", "HS_DC_", "DC-series", 40, 128 * MbPerTb));
 
+        // Azure SQL Managed Instance (#10566), one row per service tier at the most it allows on scale-up: the largest vCores of the
+        // Number of vCores table on any hardware, and the largest of the Maximum instance storage size (reserved) table, at those vCores.
+        // General Purpose: 80 vCores on every hardware, 16 TB above 8 vCores. Next-gen General Purpose: 128 vCores on premium-series,
+        // 32 TB from 32 vCores. Business Critical: 128 vCores on premium-series, 16 TB at 64 vCores and above on premium-series (in the
+        // regions that offer it, 5.5 TB in the others) and memory optimized premium-series. User databases: 100 for General Purpose and
+        // Business Critical, 500 for Next-gen General Purpose (Service tier characteristics comparison, Max number of databases per
+        // instance). A Managed Instance's per-database size is up to the instance's available storage, so no row has a database size cap.
+        // tempdb uses local SSD storage in General Purpose and shares it with the data and log files in Business Critical (Data and log
+        // storage), so only the Business Critical row counts tempdb in the instance storage. sys.server_resource_stats.sku reports General
+        // Purpose for a Next-gen General Purpose instance too (#10891): Next-gen is an option of the General Purpose tier set through the
+        // portal, PowerShell (-IsGeneralPurposeV2) or the CLI (--gpv2), and no collected value names it, so the Next-gen row is the upper
+        // cap a General Purpose instance is also judged against (SqlLimitsEngine), not a row its sku finds.
+        rows.Add(ManagedInstance("General Purpose", 80, 16 * MbPerTb, 100,
+            "Up to 80 vCores and 16 TB of instance storage, 100 user databases"));
+        rows.Add(ManagedInstance("Next-gen General Purpose", 128, 32 * MbPerTb, 500,
+            "Up to 128 vCores (premium-series) and 32 TB of instance storage, 500 user databases"));
+        rows.Add(ManagedInstance("Business Critical", 128, 16 * MbPerTb, 100,
+            "Up to 128 vCores (premium-series) and 16 TB of instance storage (5.5 TB in regions without 16 TB), 100 user databases")
+            with { TempdbInInstanceStorage = true, LowerRegionInstanceStorageMb = 5.5 * MbPerTb });
+
         return rows;
     }
+
+    private static PlatformLimitRow ManagedInstance(string tier, int vcores, double storageMb, int userDatabases, string note) =>
+        new(PerfCastPlatform.AzureSqlManagedInstance, null, tier, null, $"Azure SQL Managed Instance {tier}", vcores, null, null, null,
+            note, UrlManagedInstance, CheckedManagedInstance, MaxUserDatabases: userDatabases, MaxInstanceStorageMb: storageMb);
 
     private static PlatformLimitRow Box(
         int major, int year, string edition, int? cores, int? sockets, double? memoryMb, double? databaseMb, string? note, string url) =>

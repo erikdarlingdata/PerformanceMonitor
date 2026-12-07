@@ -316,6 +316,44 @@ public sealed class StoreGrowthAlertLiveTests
     }
 
     [Fact]
+    public async Task TheLastDaysRise_IsTheMeanOfItsNewestHours_LessTheMeanOfTheSameHoursADayBefore()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+        /* #10881: the store climbs 2 GB a day, so its last day's newest 4 hours sit a whole day, 2 GB, over the same hours a day before.
+           The object grew 1.2 GB a day until a flat last day, so its rise is only the day before's last 1.5 hours on average, 0.075 GB. */
+        var reading = await SeedAndReadAsync(ConnectionString!, ct, Store(Days(16, 2.0, 2.0)), Dimension("query_plan_dim", Days(16, 1.2, 0.0)));
+
+        var store = reading.Series.Single(s => s.IsStore).LastDayRise;
+        var flat = reading.Series.Single(s => s.Name == "query_plan_dim").LastDayRise;
+        Assert.NotNull(store);
+        Assert.InRange(store!.Value, (long)(1.99 * Gb), (long)(2.01 * Gb));
+        Assert.NotNull(flat);
+        Assert.InRange(flat!.Value, (long)(0.07 * Gb), (long)(0.08 * Gb));
+    }
+
+    [Fact]
+    public async Task ADayEndWithTooFewSamples_GivesNoRise_ButTheDaySizeStands()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+        /* #10881: the store's day before keeps one sample in its newest 4 hours (25 to 27 hours back missing), and the object has none in
+           the last day's newest 4 (0 to 3 hours back missing). Both days still hold 12 samples or more, so their sizes stand, and the rise
+           of each is unknown rather than a mean of one point or of none. */
+        var reading = await SeedAndReadAsync(ConnectionString!, ct,
+            Store(Days(16, 2.0, 2.0), h => h is >= 25 and <= 27),
+            Dimension("query_plan_dim", Days(16, 1.2, 1.2), h => h is >= 0 and <= 3));
+
+        var store = reading.Series.Single(s => s.IsStore);
+        var thin = reading.Series.Single(s => s.Name == "query_plan_dim");
+        Assert.NotNull(store.Sizes[0]);
+        Assert.NotNull(store.Sizes[1]);
+        Assert.Null(store.LastDayRise);
+        Assert.NotNull(thin.Sizes[0]);
+        Assert.Null(thin.LastDayRise);
+    }
+
+    [Fact]
     public async Task TwoObjectsOfDifferentKindsWithOneName_AreTwoSeries_NotOneBlendedMean()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), Skip);

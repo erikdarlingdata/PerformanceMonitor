@@ -651,7 +651,7 @@ public sealed partial class DarlingMcpAlertTools
                percent stops paging CRITICAL. The pvs.floor_gb composition, not low_disk's OR pair. */
             disk_free_warn_gb = s.SelfDiskFreeWarnGb,
             /* #9000 (V276): the Store Growth alert. It fires when the mean size of the store or one object over the last 24 hours is at least
-               this many GB above the 24 hours before AND at least 3 times its own typical day, at a new 14-day high or two days running. A floor
+               this many GB above the 24 hours before AND at least 3 times its own typical day, at a new 14-day high, or two days running and still climbing. A floor
                of 0 removes that floor. */
             store_growth_enabled = s.SelfStoreGrowthEnabled,
             store_growth_floor_gb = s.SelfStoreGrowthFloorGb,

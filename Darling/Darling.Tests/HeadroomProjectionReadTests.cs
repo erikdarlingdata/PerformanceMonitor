@@ -81,6 +81,22 @@ public sealed class HeadroomCpuCountRuleTests
         Assert.Equal(new[] { 8, 16 }, counts.Select(c => c.CpuCount).ToArray());
     }
 
+    /* #10566: a Managed Instance's CPU percent is the ring buffer's ProcessUtilization, a share of the logical CPUs the system shows,
+       the count sys.dm_os_sys_info.cpu_count gives. So its count stays cpu_count even with its vCores recorded, and the cores needed it
+       gives are the logical processors in use, one per vCore. Its properties captures' cpu_count stand in when no scheduler row is left. */
+    [Fact]
+    public void ManagedInstanceUsesTheCpuCountItsPercentIsOf_NotItsRecordedVcores()
+    {
+        var (counts, source) = DarlingHeadroomReader.ApplyCountRule(new[] { (At, 64) }, 8, Vcores((At.AddDays(-1), 16)), new (DateTime, int?)[] { (At.AddDays(-1), 64) });
+        Assert.Equal("cpu_count", source);
+        Assert.Equal(64, Assert.Single(counts).CpuCount);
+        Assert.Equal(64, ServerHardwareScope.OwnCpuCount(8, cpuCount: 64, vcoreCount: 16));
+
+        var (fromProperties, propertiesSource) = DarlingHeadroomReader.ApplyCountRule(Array.Empty<(DateTime, int)>(), 8, Vcores((At.AddDays(-1), 16)), new (DateTime, int?)[] { (At.AddDays(-1), 64) });
+        Assert.Equal("server_properties", propertiesSource);
+        Assert.Equal(64, Assert.Single(fromProperties).CpuCount);
+    }
+
     /* A 4 to 8 vCore scale between two captures: the captures are the count samples, so the scale is a count change at its
        capture. */
     [Fact]
