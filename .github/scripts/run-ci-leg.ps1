@@ -58,7 +58,8 @@
   -NoTreeGuards leave out the whole-tree guards step on leg 1.
   -CollectionScanDir  (#10625) read ci-collections-darling.txt and ci-collections-lite.txt from this folder instead of scanning the
                 test sources: each build job runs `darling-shard-pack.py collections` once beside its compile and puts the output in
-                its artifact. A missing file fails the leg.
+                its artifact. A missing file, a file with no `use` or `serial` line, or a file whose first `rev` line is not this checkout's
+                commit (#10650) fails the leg: drop -CollectionScanDir for a local run.
   -StartPostgres  (#10625) start the PostgreSQL clusters in a process beside the class listing and packing, and wait for it before
                 the first test process. A start that fails, or any setup step that fails, fails the leg.
 
@@ -105,7 +106,9 @@ function Start-PostgresBeside {
     $outFile = Join-Path $tmp 'start-pg.out'
     $errFile = Join-Path $tmp 'start-pg.err'
     $pwshPath = (Get-Process -Id $PID).Path
-    $process = Start-Process -FilePath $pwshPath -ArgumentList @('-NoProfile', '-File', (Join-Path $scripts 'start-test-pg.ps1'), '-Mode', 'Start') `
+    # #10650: Start-Process joins -ArgumentList on spaces without quoting, so a checkout path with a space reached `pwsh -File` as two arguments.
+    $startScript = '"' + (Join-Path $scripts 'start-test-pg.ps1') + '"'
+    $process = Start-Process -FilePath $pwshPath -ArgumentList @('-NoProfile', '-File', $startScript, '-Mode', 'Start') `
         -RedirectStandardOutput $outFile -RedirectStandardError $errFile -PassThru -NoNewWindow
     $null = $process.Handle   # keeps the exit code readable after the process ends
     $script:pgStart = @{ Process = $process; Out = $outFile; Err = $errFile; Watch = [System.Diagnostics.Stopwatch]::StartNew() }
@@ -399,7 +402,16 @@ function Split-Slice([string[]] $classes, [string] $suite) {
         if ($CollectionScanDir) {
             $scanFile = Join-Path $CollectionScanDir "ci-collections-$suite.txt"
             if (-not (Test-Path -LiteralPath $scanFile)) { throw "the collection scan $scanFile does not exist - the build artifact does not carry it" }
-            $script:collectionScan[$suite] = @(Get-Content -LiteralPath $scanFile)
+            $scanLines = @(Get-Content -LiteralPath $scanFile)
+            # #10650: a scan with no `use` or `serial` line, or one made from another commit, would put classes in the main process
+            # beside classes they must not run beside. A hosted leg checks out the build job's sha, so only a local run can differ.
+            if (-not @($scanLines | Where-Object { $_ -like "use`t*" -or $_ -like "serial`t*" })) { throw "the collection scan $scanFile has no use or serial line, so it is empty or damaged - make it again with ci-collections-scan.py, or drop -CollectionScanDir for a local run" }
+            $scanRev = @($scanLines | Where-Object { $_ -like "rev`t*" } | Select-Object -First 1)
+            $scanSha = if ($scanRev) { ($scanRev[0] -split "`t")[1] } else { '(no rev line)' }
+            $legSha = (git -C $scripts rev-parse HEAD 2>&1 | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0) { throw "git rev-parse HEAD failed in $scripts, so the leg cannot check the collection scan's commit: $legSha" }
+            if ($scanSha -ne $legSha) { throw "the collection scan $scanFile was made from commit $scanSha but this leg is at commit $legSha - drop -CollectionScanDir for a local run" }
+            $script:collectionScan[$suite] = $scanLines
         }
         else {
             $script:collectionScan[$suite] = @(python -I (Join-Path $scripts 'darling-shard-pack.py') collections --tests-dir $dir)
