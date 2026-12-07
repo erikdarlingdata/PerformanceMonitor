@@ -47,6 +47,10 @@ public static class DarlingPerfCastStorageReader
     /// of that database. Both come from the same statement as the samples, so they share one snapshot: an Azure SQL
     /// Database size run commits each database on its own under one shared stamp, and a second read could see a stamp
     /// newer than every file it was compared with.</para>
+    ///
+    /// <para>The <c>newest_*</c> columns are the size and growth settings of the file's newest row in the window, with or
+    /// without a used size, so a probe that failed after the day's last measured reading still sets the file's limits
+    /// (#10630).</para>
     /// </summary>
     public const string FileDailySamplesSql = @"
 SELECT DISTINCT ON (s.database_name, s.file_id, " + DayBucket + @")
@@ -63,7 +67,12 @@ SELECT DISTINCT ON (s.database_name, s.file_id, " + DayBucket + @")
     s.auto_growth_mb,
     s.growth_pct,
     MAX(s.collection_time) OVER (PARTITION BY s.database_name, s.file_id) AS last_seen,
-    MAX(s.collection_time) OVER (PARTITION BY s.database_name) AS database_latest
+    MAX(s.collection_time) OVER (PARTITION BY s.database_name) AS database_latest,
+    FIRST_VALUE(s.total_size_mb) OVER newest AS newest_total_size_mb,
+    FIRST_VALUE(s.max_size_mb) OVER newest AS newest_max_size_mb,
+    FIRST_VALUE(s.volume_free_mb) OVER newest AS newest_volume_free_mb,
+    FIRST_VALUE(s.auto_growth_mb) OVER newest AS newest_auto_growth_mb,
+    FIRST_VALUE(s.growth_pct) OVER newest AS newest_growth_pct
 FROM v_database_size_stats AS s
 WHERE s.server_id = $1
 AND   s.collection_time > $2
@@ -71,6 +80,7 @@ AND   s.collection_time <= $3
 AND   s.file_id IS NOT NULL
 AND   ($4::text IS NULL OR s.database_name = $4)
 AND   " + ProjectedFileFilter + @"
+WINDOW newest AS (PARTITION BY s.database_name, s.file_id ORDER BY s.collection_time DESC)
 ORDER BY s.database_name, s.file_id, " + DayBucket + @", (s.used_size_mb IS NULL), s.collection_time DESC";
 
     /// <summary>The latest row of every other file (log, tempdb, FILESTREAM, full text, a blank type) over the recent
@@ -127,10 +137,22 @@ ORDER BY s.database_name, s.file_id, s.collection_time DESC";
                     currentFile = fileId;
                 }
                 /* Rows come oldest first, so the file's name, type and volume end as its latest row's. */
+                var lastSeen = DateTime.SpecifyKind(reader.GetDateTime(12), DateTimeKind.Utc);
                 latestMeta = ReadFile(reader, db, fileId, samples) with
                 {
-                    LastSeenUtc = DateTime.SpecifyKind(reader.GetDateTime(12), DateTimeKind.Utc),
+                    LastSeenUtc = lastSeen,
                     DatabaseLatestUtc = DateTime.SpecifyKind(reader.GetDateTime(13), DateTimeKind.Utc),
+                    /* #10630: the day bucket keeps a day's last measured reading, so a probe that failed after it the same
+                       day is dropped. Its size and growth settings are the file's current ones, and the engine reads the
+                       limits from them. */
+                    NewestRow = new StorageFileSample(
+                        CollectionTimeUtc: lastSeen,
+                        UsedSizeMb: null,
+                        TotalSizeMb: DecimalOrNull(reader, 14),
+                        MaxSizeMb: DecimalOrNull(reader, 15),
+                        VolumeFreeMb: DecimalOrNull(reader, 16),
+                        AutoGrowthMb: DecimalOrNull(reader, 17),
+                        GrowthPct: reader.IsDBNull(18) ? null : Convert.ToInt32(reader.GetValue(18), CultureInfo.InvariantCulture)),
                 };
                 samples.Add(new StorageFileSample(
                     CollectionTimeUtc: DateTime.SpecifyKind(reader.GetDateTime(5), DateTimeKind.Utc),
