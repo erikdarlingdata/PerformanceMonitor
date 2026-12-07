@@ -519,7 +519,8 @@ public sealed partial class DarlingWorker
 
     /// <summary>
     /// The long-batch step's body (#10580): the marker's owed long day, if any, on its own budget
-    /// (<see cref="TimescaleSupport.RunQueryStoreDailyCopyLongBatchAsync"/> holds the copy's lock and runs a day at most once per UTC day).
+    /// (<see cref="TimescaleSupport.RunQueryStoreDailyCopyLongBatchAsync"/> holds the copy's lock. A run that fails counts as the day's attempt for that UTC day, so the day does not run again until the next
+    /// one. A run that copies uses no attempt (#10649), so the next heavy slice of the same day runs on the same UTC day).
     /// A store without TimescaleDB has no copy. The stamp that paces the launches is in memory, so a service restart can run the step again
     /// on a day it already ran.
     /// </summary>

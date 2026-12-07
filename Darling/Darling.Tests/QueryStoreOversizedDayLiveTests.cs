@@ -414,6 +414,41 @@ public sealed class QueryStoreOversizedDayLiveTests
             Assert.Equal(Servers(ServerId - 2, ServerId - 1, ServerId), await CorrectedServersAsync(connection, BigDay, ct));
         });
 
+    /// <summary>
+    /// #10649: at the most slices a slice whose range holds several servers cannot be cut smaller either, because the step-down has no
+    /// finer count to go to. BigDay holds 128 servers and the marker is at <see cref="TimescaleSupport.QueryStoreDailyCopyMaxSlices"/>
+    /// slices, so each slice holds two servers. The second slice outruns the budget: the hourly pass leaves it to the long-batch step
+    /// with the cursor at that slice and counts no failure, where it used to fail the pass and retry the slice on every hourly pass.
+    /// </summary>
+    [Fact]
+    public Task AManyServerSliceAtTheMostSlices_GoesToTheLongStep_AndTheHourlyPassDoesNotFail()
+        => RunLiveAsync("many-server slice at the most slices", async (connection, ct) =>
+        {
+            const int servers = 128;
+            await StartCopyAsync(connection, ct);
+            for (var server = 1; server < servers; server++)
+            {
+                await InsertServerRowAsync(connection, BigDay.AddHours(6).AddMinutes(30), 30_000 + server, ServerId - server, ct);
+            }
+
+            await RefreshLegacyAsync(connection, BigDay.AddDays(-1), BigDay.AddDays(2), ct);
+            await WriteMarkerAsync(connection, (await MarkerAsync(connection, ct))! with { Slices = TimescaleSupport.QueryStoreDailyCopyMaxSlices }, ct);
+
+            var done = 0;
+            var log = new CapturingTestLogger();
+            Assert.Equal(0, await PassAsync(connection, log, () => done, () => done++, ct, cancelAfterCommits: 3));
+
+            var deferred = (await MarkerAsync(connection, ct))!;
+            Assert.Equal(BigDay, deferred.LongDay);
+            Assert.Equal(BigDay, deferred.SliceDay);
+            Assert.Equal(1, deferred.SliceNext);
+            Assert.Equal(TimescaleSupport.QueryStoreDailyCopyMaxSlices, deferred.Slices);
+            Assert.Null(deferred.LongDayFailures);
+            Assert.Equal(BigDay.AddDays(1), deferred.Low);
+            Assert.DoesNotContain("passes in a row", log.Joined, StringComparison.Ordinal);
+            Assert.Equal(Servers(ServerId - 127, ServerId - 126), await CorrectedServersAsync(connection, BigDay, ct));
+        });
+
     /// <summary>One run of the long-batch step that fails to copy: the budget is spent before the batch starts (<paramref name="budgetCut"/>),
     /// or the batch throws inside its transaction, which the copy answers as a refused pass.</summary>
     private static Task<QueryStoreDailyCopyOutcome> FailingLongRunAsync(
