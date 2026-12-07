@@ -306,7 +306,7 @@ public sealed class DatabaseSizeStatsObjectiveRungTests
         var id = ServerIdHelper.GetDeterministicHashCode(name);
         await DarlingMcpTestData.RegisterServerAsync(c, id, name, ct);
         await DarlingMcpTestData.ExecAsync(c, ct,
-            "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, service_objective, engine_edition, cpu_count, vcore_count) VALUES ($1, $2, $3, $4, 'GeneralPurpose', 'GP_Gen5_8', 5, 8, 8)",
+            "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, service_objective, engine_edition, cpu_count, vcore_count) VALUES ($1, $2, $3, $4, 'Azure SQL Database (General Purpose)', 'GP_Gen5_8', 5, 8, 8)",
             CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddHours(-3)), id, name);
         return id;
     }
