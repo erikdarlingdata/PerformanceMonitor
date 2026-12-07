@@ -838,7 +838,7 @@ public sealed class McpQueryTools
             string? compiledParametersNote = null;
             if (recentPlans is { Count: > 0 })
             {
-                if (dataDetail == (McpDataDetail)99)
+                if (dataDetail == McpDataDetail.MetadataOnly)
                 {
                     if (recentPlans.Values.Any(p => string.IsNullOrEmpty(p.PlanXml)))
                         compiledParametersNote = McpQueryStoreLivePlans.SkippedNote;
