@@ -326,8 +326,9 @@ public partial class PerfCastTab : UserControl
     /// <summary>The use column of the cores needed when they are in logical CPUs and do not convert to the limit's cores (#10651).</summary>
     internal const string CoresUseNotInUnit = "not in the limit's unit";
 
-    /// <summary>The use column of the cores needed over the logical CPUs a virtual machine shows when it shows fewer than its sockets, so
-    /// its socket size in logical CPUs, and with it the limit, is not known (#10793).</summary>
+    /// <summary>The use column of the cores needed with no verdict against a virtual machine whose socket size in logical CPUs, and with
+    /// it the limit, is not known: over the logical CPUs it shows when it shows fewer than its sockets, or over the sockets the edition
+    /// can use (#10793).</summary>
     internal const string CoresUseSocketSizeUnknown = "socket size not known";
 
     /// <summary>The unit of a virtual machine's edition core limit, the logical CPUs the cores needed are counted in.</summary>
@@ -338,7 +339,7 @@ public partial class PerfCastTab : UserControl
     /// <see cref="SqlLimitsJudge.Ordered"/>'s order (by kind, crossed first, then nearest the limit, the order
     /// <c>get_headroom_projection</c> lists in) and uncapped, with "untested" after the state words of a finding the read labels untested.
     /// A finding whose use is not known shows "not measured" and "no data", never 0 or a verdict, except the cores needed in logical CPUs
-    /// over a cap in cores they do not convert to, which shows <see cref="CoresUseNotInUnit"/>, and those over the logical CPUs of a virtual
+    /// over a cap in cores they do not convert to, which shows <see cref="CoresUseNotInUnit"/>, and those with no verdict against a virtual
     /// machine whose socket size is not known, which show <see cref="CoresUseSocketSizeUnknown"/>. A read with no findings to give (not
     /// collected, unavailable or failed) is one row whose state is the read's word and whose headroom column is the read's own sentence,
     /// and an ok read with no findings is one row saying no limit was found near. None with no read. A limit the queries multiplier scales
