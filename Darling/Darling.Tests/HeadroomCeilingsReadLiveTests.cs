@@ -282,6 +282,67 @@ FROM (VALUES (1, '_a', 30000000::bigint), (2, '_b', 70000000::bigint)) AS p(n, s
         });
     }
 
+    /// <summary>A store's io hourly materialized from the raw rows as a table, so a store without TimescaleDB holds it.</summary>
+    private static string MaterializedRollup(string createSql) =>
+        createSql
+            .Replace("CREATE MATERIALIZED VIEW IF NOT EXISTS", "CREATE TABLE", StringComparison.Ordinal)
+            .Replace("WITH (timescaledb.continuous) AS", "AS", StringComparison.Ordinal)
+            .Replace("WITH NO DATA", "", StringComparison.Ordinal)
+            .Replace("time_bucket('1 hour', collection_time)", "date_trunc('hour', collection_time)", StringComparison.Ordinal);
+
+    /// <summary>A TimescaleDB store's coverage: every rollup present, the legacy hourlies empty, and the interval and io hourlies holding the
+    /// buckets from <paramref name="floor"/> to below <paramref name="ceiling"/>.</summary>
+    private static Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> CoverageOf(DateTime floor, DateTime ceiling)
+    {
+        string[] views =
+        [
+            TimescaleSupport.QueryStatsIntervalHourlyView, TimescaleSupport.QueryStatsIoHourlyView,
+            TimescaleSupport.ProcedureStatsIntervalHourlyView, TimescaleSupport.ProcedureStatsIoHourlyView,
+        ];
+        var coverage = new RollupCoverage(
+            views.ToDictionary(v => v, _ => DarlingMcpTestData.Naive(floor), StringComparer.Ordinal),
+            new System.Collections.Generic.Dictionary<string, DateTime>(StringComparer.Ordinal),
+            RollupAvailability.All,
+            views.ToDictionary(v => v, _ => DarlingMcpTestData.Naive(ceiling), StringComparer.Ordinal));
+        return (_, _) => ValueTask.FromResult(coverage);
+    }
+
+    /// <summary>#10686: raw retention keeps 4 days of query_stats and procedure_stats, so a crossing hour 10 days back is answered from the
+    /// io hourlies, and an hour above the hourlies' refresh ceiling from the raw rows, each hour from one source only.</summary>
+    [Fact]
+    public async Task ACrossingHourOlderThanRawRetentionListsItsConsumersFromTheHourlies()
+    {
+        var old = new DateTime(2026, 11, 18, 14, 0, 0, DateTimeKind.Utc);
+        var edge = new DateTime(2026, 11, 29, 10, 0, 0, DateTimeKind.Utc);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await CpuAsync(c, ct, BoxId, BoxServer, 95);
+            await ConsumersAsync(c, ct, 1);
+            await DarlingMcpTestData.ExecAsync(c, ct, MaterializedRollup(TimescaleSupport.CreateQueryStatsIoHourlySql));
+            await DarlingMcpTestData.ExecAsync(c, ct, MaterializedRollup(TimescaleSupport.CreateProcedureStatsIoHourlySql));
+            await DarlingMcpTestData.ExecAsync(c, ct, "DELETE FROM collect.query_stats WHERE collection_time < $1", DarlingMcpTestData.Naive(AsOf.AddDays(-4)));
+            await DarlingMcpTestData.ExecAsync(c, ct, "DELETE FROM collect.procedure_stats WHERE collection_time < $1", DarlingMcpTestData.Naive(AsOf.AddDays(-4)));
+        }, async (postgres, ct) =>
+        {
+            /* The hourlies serve the buckets below as_of less 2 days; the edge hour sits above that and is still in both the raw rows and
+               the hourly table, so reading it from both would double it. */
+            var read = await DarlingHeadroomReader.ReadCeilingsAsync(
+                postgres, BoxId, From, AsOf, [old, edge], DarlingHeadroomReader.CeilingsConsumersPerKind, 30, CoverageOf(From, AsOf.AddDays(-2)), ct);
+            Assert.Equal(new[] { old, edge }, read.Split.Select(s => s.HourUtc));
+            var listed = read.Consumers.Where(x => !x.Rest)
+                .OrderBy(x => x.HourUtc).ThenBy(x => x.Kind, StringComparer.Ordinal).ThenBy(x => x.Key, StringComparer.Ordinal)
+                .Select(x => FormattableString.Invariant($"{x.HourUtc:MM-dd HH} {x.Kind} {x.Key} {x.CpuMs}"));
+            Assert.Equal(
+                new[]
+                {
+                    "11-18 14 procedure db.dbo.p_big 70000", "11-18 14 procedure db.dbo.p_small 30000",
+                    "11-18 14 query 0x01 30000", "11-18 14 query 0x02 70000",
+                    "11-29 10 query 0x09 1000",
+                },
+                listed);
+        });
+    }
+
     [Fact]
     public async Task ATimedOutReadIsUnavailableAndACancelPropagates()
     {

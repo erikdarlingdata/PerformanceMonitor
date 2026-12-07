@@ -55,36 +55,23 @@ AND   date_trunc('hour', coalesce(u.sample_time_utc, u.collection_time)) = ANY($
 GROUP BY date_trunc('hour', coalesce(u.sample_time_utc, u.collection_time))
 ORDER BY hour_utc";
 
+    /* The stitched hourly relation (alias f) a stitched consumer statement reads its whole hours from. */
+    private const string CeilingsRollupPlaceholder = "$ROLLUP$";
+
     /// <summary>
-    /// One kind's CPU per UTC hour (collection_time's hour, worker time in microseconds summed and turned to milliseconds) at the hours in
-    /// $4 inside [$2, $3), with the PerfCast consumer reader's filters. Each hour is its own range on collection_time, so the read stays
-    /// on the crossing hours' rows. Consumers are grouped by their whole key. The $5 consumers with the most CPU over those hours are
-    /// listed per hour with the key and its first <see cref="CeilingsLabelLength"/> characters as the label, and every other consumer's
-    /// CPU is one rest row per hour (rest true, key and label null). A NULL or negative delta is left out, a zero is a measured zero.
+    /// One kind's CPU per UTC hour (worker time in microseconds summed and turned to milliseconds) at the hours in $4 inside [$2, $3), from
+    /// <paramref name="per"/>'s (hour_utc, consumer_key, cpu_ms) rows. Consumers are grouped by their whole key. The $5 consumers with the most
+    /// CPU over those hours are listed per hour with the key and its first <see cref="CeilingsLabelLength"/> characters as the label, and
+    /// every other consumer's CPU is one rest row per hour (rest true, key and label null).
     /// </summary>
-    private static string CeilingsConsumerSql(string relation, string key, string filter) => $@"
+    private static string CeilingsListingSql(string per) => $@"
 WITH hours AS (
     SELECT DISTINCT h.hour_utc
     FROM unnest($4::timestamp[]) AS h(hour_utc)
     WHERE h.hour_utc >= date_trunc('hour', $2::timestamp)
     AND   h.hour_utc < $3
 ),
-per AS (
-    SELECT
-        h.hour_utc,
-        {key} AS consumer_key,
-        sum(s.delta_worker_time)::double precision / 1000.0 AS cpu_ms
-    FROM hours AS h
-    JOIN {relation} AS s
-      ON  s.server_id = $1
-      AND s.collection_time >= h.hour_utc
-      AND s.collection_time < h.hour_utc + interval '1 hour'
-    WHERE s.collection_time >= $2
-    AND   s.collection_time < $3
-    AND   s.delta_worker_time >= 0
-    AND   s.sample_interval_seconds IS DISTINCT FROM 0
-    AND   {filter}
-    GROUP BY h.hour_utc, {key}
+per AS ({per}
 ),
 listed AS (
     SELECT p.consumer_key
@@ -104,12 +91,92 @@ WHERE p.consumer_key NOT IN (SELECT l.consumer_key FROM listed AS l)
 GROUP BY p.hour_utc
 ORDER BY 1, 3, 2";
 
-    /// <summary>Query CPU by query hash, from query_stats.</summary>
-    internal static readonly string CeilingsQuerySql = CeilingsConsumerSql("collect.query_stats", "s.query_hash", "s.query_hash IS NOT NULL");
+    /// <summary>
+    /// The raw rows of one kind at the hours in $4 (collection_time's hour), each hour its own range on collection_time inside [$2, $3), so
+    /// the read stays on the crossing hours' rows. The raw filters are the hourly rollups' own (#10686): a NULL delta or a zero sample
+    /// interval is left out and a negative delta counts, as the io hourlies sum it, so an hour reads the same CPU from raw and from the
+    /// rollup. A zero is a measured zero.
+    /// </summary>
+    private static string CeilingsRawPerHour(string relation, string key, string filter) => $@"
+    SELECT
+        h.hour_utc,
+        {key} AS consumer_key,
+        sum(s.delta_worker_time)::double precision / 1000.0 AS cpu_ms
+    FROM hours AS h
+    JOIN {relation} AS s
+      ON  s.server_id = $1
+      AND s.collection_time >= h.hour_utc
+      AND s.collection_time < h.hour_utc + interval '1 hour'
+    WHERE s.collection_time >= $2
+    AND   s.collection_time < $3
+    AND   s.delta_worker_time IS NOT NULL
+    AND   s.sample_interval_seconds IS DISTINCT FROM 0
+    AND   {filter}
+    GROUP BY h.hour_utc, {key}";
 
-    /// <summary>Procedure CPU by database.schema.name (the same procedure in two databases is two consumers), from procedure_stats.</summary>
-    internal static readonly string CeilingsProcedureSql = CeilingsConsumerSql(
-        "collect.procedure_stats", "coalesce(s.database_name, '') || '.' || coalesce(s.schema_name, '') || '.' || s.object_name", "s.object_name IS NOT NULL");
+    /// <summary>
+    /// The raw rows of one kind in one time range (<paramref name="time"/>), at the hours in $4: one range scan, its rows keyed by
+    /// collection_time's hour. The edges of a stitched read, never one raw scan per edge hour.
+    /// </summary>
+    private static string CeilingsRawRange(string relation, string key, string filter, string time) => $@"
+    SELECT
+        date_trunc('hour', s.collection_time) AS hour_utc,
+        {key} AS consumer_key,
+        sum(s.delta_worker_time)::double precision / 1000.0 AS cpu_ms
+    FROM {relation} AS s
+    WHERE s.server_id = $1
+    AND   {time}
+    AND   date_trunc('hour', s.collection_time) IN (SELECT h.hour_utc FROM hours AS h)
+    AND   s.delta_worker_time IS NOT NULL
+    AND   s.sample_interval_seconds IS DISTINCT FROM 0
+    AND   {filter}
+    GROUP BY 1, 2";
+
+    /// <summary>
+    /// A stitched read of one kind (#10686): the hours in $4 inside the rollup's whole hours [$6, $7) from the stitched hourly
+    /// (<see cref="CeilingsRollupPlaceholder"/>, alias f) by bucket, and the raw rows at the edges as two ranges, [$2, $6) below and
+    /// [$7, $3) above. Raw retention keeps 4 days, so the rollup is what answers a crossing hour older than that. Each hour is read from
+    /// one arm only.
+    /// </summary>
+    private static string CeilingsStitched(string relation, string rawKey, string rawFilter, string rollupKey, string rollupFilter) => $@"
+{CeilingsRawRange(relation, rawKey, rawFilter, "s.collection_time >= $2 AND s.collection_time < $6")}
+    UNION ALL
+    SELECT
+        h.hour_utc,
+        {rollupKey} AS consumer_key,
+        sum(f.worker_time_sum)::double precision / 1000.0 AS cpu_ms
+    FROM hours AS h
+    JOIN {CeilingsRollupPlaceholder}
+      ON  f.server_id = $1
+      AND f.bucket = h.hour_utc
+    WHERE h.hour_utc >= $6
+    AND   h.hour_utc < $7
+    AND   f.worker_time_sum IS NOT NULL
+    AND   {rollupFilter}
+    GROUP BY h.hour_utc, {rollupKey}
+    UNION ALL
+{CeilingsRawRange(relation, rawKey, rawFilter, "s.collection_time >= $7 AND s.collection_time < $3")}";
+
+    private const string QueryKey = "s.query_hash";
+    private const string QueryFilter = "s.query_hash IS NOT NULL";
+    private const string ProcedureKeyRaw = "coalesce(s.database_name, '') || '.' || coalesce(s.schema_name, '') || '.' || s.object_name";
+    private const string ProcedureFilter = "s.object_name IS NOT NULL";
+
+    /// <summary>Query CPU by query hash, from the raw query_stats rows only: a store whose rollup coverage is not measured, or whose rollup
+    /// serves no whole hour of the window.</summary>
+    internal static readonly string CeilingsQuerySql = CeilingsListingSql(CeilingsRawPerHour("collect.query_stats", QueryKey, QueryFilter));
+
+    /// <summary>Query CPU by query hash over the stitched hourly for its whole hours and the raw query_stats rows at the edges.</summary>
+    internal static readonly string CeilingsQueryStitchedSql = CeilingsListingSql(CeilingsStitched(
+        "collect.query_stats", QueryKey, QueryFilter, "f.query_hash", "f.query_hash IS NOT NULL"));
+
+    /// <summary>Procedure CPU by database.schema.name (the same procedure in two databases is two consumers), from the raw procedure_stats
+    /// rows only.</summary>
+    internal static readonly string CeilingsProcedureSql = CeilingsListingSql(CeilingsRawPerHour("collect.procedure_stats", ProcedureKeyRaw, ProcedureFilter));
+
+    /// <summary>Procedure CPU by database.schema.name over the stitched hourly for its whole hours and the raw procedure_stats rows at the edges.</summary>
+    internal static readonly string CeilingsProcedureStitchedSql = CeilingsListingSql(CeilingsStitched(
+        "collect.procedure_stats", ProcedureKeyRaw, ProcedureFilter, ProcedureKeyRaw.Replace("s.", "f.", StringComparison.Ordinal), "f.object_name IS NOT NULL"));
 
     /// <summary>
     /// Reads one server's hourly CPU split and its query and procedure CPU per UTC hour inside [<paramref name="start"/>,
@@ -119,11 +186,24 @@ ORDER BY 1, 3, 2";
     /// collection gap cannot fill the list with consumers the engine then drops. Rows are bounded: at most the hours given times
     /// <paramref name="consumersPerKind"/> plus one per kind.
     /// </summary>
-    public static async Task<HeadroomCeilingsRead> ReadCeilingsAsync(
+    public static Task<HeadroomCeilingsRead> ReadCeilingsAsync(
         NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, IReadOnlyList<DateTime> hoursUtc, int consumersPerKind,
-        int commandTimeoutSeconds, CancellationToken cancellationToken = default)
+        int commandTimeoutSeconds, CancellationToken cancellationToken = default) =>
+        ReadCeilingsAsync(
+            postgres, serverId, start, end, hoursUtc, consumersPerKind, commandTimeoutSeconds,
+            async (source, ct) => (await ComposeStoreAvailability.GetRollupsAsync(source, ct)).Coverage, cancellationToken);
+
+    /// <summary><see cref="ReadCeilingsAsync(NpgsqlDataSource, int, DateTime, DateTime, IReadOnlyList{DateTime}, int, int, CancellationToken)"/>
+    /// with the query and procedure reads routed on the coverage <paramref name="coverageOf"/> answers, as the PerfCast consumer reads route
+    /// (<see cref="PerfCastConsumerReader.PlanHourly"/>): the stitched hourly for the whole hours it serves and the raw rows at the edges, and
+    /// the raw rows alone where the coverage is not measured or the rollup serves no whole hour of the window.</summary>
+    internal static async Task<HeadroomCeilingsRead> ReadCeilingsAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, IReadOnlyList<DateTime> hoursUtc, int consumersPerKind,
+        int commandTimeoutSeconds, Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> coverageOf,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(postgres);
+        ArgumentNullException.ThrowIfNull(coverageOf);
         ArgumentNullException.ThrowIfNull(hoursUtc);
         var hours = hoursUtc.Select(h => DateTime.SpecifyKind(CpuHeadroomEngine.HourOf(h), DateTimeKind.Unspecified)).Distinct().ToArray();
         if (hours.Length == 0)
@@ -151,9 +231,22 @@ ORDER BY 1, 3, 2";
             return new HeadroomCeilingsRead(split, consumers);
         }
 
-        foreach (var (kind, sql) in new[] { (QueryKind, CeilingsQuerySql), (ProcedureKind, CeilingsProcedureSql) })
+        var coverage = await coverageOf(postgres, cancellationToken);
+        foreach (var (kind, legacyHourly, stitchedSql, rawSql) in new[]
+                 {
+                     (QueryKind, TimescaleSupport.QueryStatsHourlyView, CeilingsQueryStitchedSql, CeilingsQuerySql),
+                     (ProcedureKind, TimescaleSupport.ProcedureStatsHourlyView, CeilingsProcedureStitchedSql, CeilingsProcedureSql),
+                 })
         {
+            var (_, plan) = PerfCastConsumerReader.PlanHourly(coverage, legacyHourly, start, end);
+            var sql = plan is null ? rawSql : stitchedSql.Replace(CeilingsRollupPlaceholder, plan.Relation, StringComparison.Ordinal);
             await using var command = CeilingsCommand(postgres, sql, serverId, start, end, matchedHours, Math.Max(consumersPerKind, 0), commandTimeoutSeconds);
+            if (plan is not null)
+            {
+                command.Parameters.AddWithValue(DateTime.SpecifyKind(plan.From, DateTimeKind.Unspecified));
+                command.Parameters.AddWithValue(DateTime.SpecifyKind(plan.To, DateTimeKind.Unspecified));
+            }
+
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
