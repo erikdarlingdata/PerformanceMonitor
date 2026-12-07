@@ -138,7 +138,7 @@ public sealed record CpuLevelStep(
 /// under the projected 95th percentile. <paramref name="P95Slope"/> moves the projected 95th percentile and its band: the
 /// 95th percentile's own slope when its fit passes the same check (<paramref name="P95FitHolds"/>), else the larger of that
 /// slope and <paramref name="Slope"/>. With <paramref name="P95FitHolds"/> false there is no reach with growth, no date
-/// from growth and no quiet answer past today's queries.
+/// from growth and no quiet answer past today's queries, and below 1x the 95th percentile and its band do not move (#10796).
 /// </summary>
 public sealed record QueriesMultiplierCheck(
     bool Passed,
