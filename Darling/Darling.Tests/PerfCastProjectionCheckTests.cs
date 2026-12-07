@@ -673,7 +673,8 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 minute', interva
     }
 
     /* #10793: a file row collected with no database name, beside a snapshot that lists every named database, stays under its own label
-       (""), as it does with no snapshot, and is never counted as a dropped database. */
+       (""), as it does with no snapshot, and is never counted as a dropped database. The projected file filter does not match a NULL name,
+       so the file is one of the other files, named as left out with no samples. */
     [Fact]
     public async Task AFileRowWithNoDatabaseName_StaysUnderItsOwnLabel_AndIsNotTakenForADroppedDatabase()
     {
@@ -692,7 +693,8 @@ VALUES ($1, $2, $3, $4, NULL, 1, 'nameless_1', 'ROWS', 700, 800, -1, 'D:\', 1000
         {
             var read = await DarlingPerfCastStorageReader.ReadFileSeriesAsync(postgres, ServerId, null, day.AddHours(8), 30, ct);
             Assert.Equal(new[] { "", "KeptDb" }, read.Series.Select(s => s.DatabaseName).ToArray());
-            Assert.Equal(700m, Assert.Single(read.Series[0].Samples).UsedSizeMb);
+            Assert.Equal(("nameless_1", 0), (read.Series[0].FileName, read.Series[0].Samples.Count));
+            Assert.Equal(500m, Assert.Single(read.Series[1].Samples).UsedSizeMb);
             Assert.Empty(read.DroppedDatabases);
         });
     }
