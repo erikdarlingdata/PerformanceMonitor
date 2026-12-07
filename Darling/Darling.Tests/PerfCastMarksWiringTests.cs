@@ -191,13 +191,16 @@ FROM generate_series(-59, 0) AS d",
         await WithStoreAsync((c, ct) => CrossingServerAsync(c, ct, BoxId, Box), async (postgres, _, ct) =>
         {
             var before = Parse(await ReadAsync(postgres, Box, ct));
-            await MarkAsync(postgres, Box, CpuKey, "fixed", Now.AddDays(-8), ct);
+            var reason = "fixed by the index " + new string('x', 200);
+            await MarkAsync(postgres, Box, CpuKey, reason, Now.AddDays(-8), ct);
 
             var hidden = Parse(await ReadAsync(postgres, Box, ct));
             var cpu = hidden.GetProperty("cpu");
             Assert.False(cpu.GetProperty("highlighted").GetBoolean());
             Assert.Equal("hidden", cpu.GetProperty("mark").GetProperty("state").GetString());
-            Assert.Equal("fixed", cpu.GetProperty("mark").GetProperty("reason").GetString());
+            /* One mark fits the budget with its reason, which shows its first characters. */
+            Assert.Equal(reason[..DarlingMcpHeadroomTools.MarkReasonShown] + "...", cpu.GetProperty("mark").GetProperty("reason").GetString());
+            Assert.False(hidden.TryGetProperty("marks_note", out var note) && note.ValueKind != JsonValueKind.Null);
             /* The mark keeps every number. */
             foreach (var field in new[] { "state", "headroom", "projected_weekly_peak_percent", "today_use_percent", "days", "limit" })
             {
@@ -341,11 +344,18 @@ FROM generate_series(-59, 0) AS d",
                 Assert.True(bytes <= McpResponseBudget.DefaultBytes, $"{bytes} bytes with include_hours {include}");
                 var root = Parse(json);
                 Assert.Equal("came_back", root.GetProperty("cpu").GetProperty("mark").GetProperty("state").GetString());
-                Assert.All(root.GetProperty("storage").GetProperty("files").EnumerateArray(), f =>
+                /* 26 reasons of 80 non-ASCII characters are over the budget, so the reasons are left out and marks_note says so. Every
+                   other mark field stays. */
+                Assert.Equal(DarlingMcpHeadroomTools.ReasonsLeftOutNote, root.GetProperty("marks_note").GetString());
+                Assert.Equal(DarlingMcpHeadroomTools.StorageFilesShownMost, root.GetProperty("storage").GetProperty("files").GetArrayLength());
+                Assert.All(root.GetProperty("storage").GetProperty("files").EnumerateArray().Prepend(root.GetProperty("cpu")), f =>
                 {
-                    Assert.Equal("came_back", f.GetProperty("mark").GetProperty("state").GetString());
+                    var mark = f.GetProperty("mark");
+                    Assert.Equal("came_back", mark.GetProperty("state").GetString());
                     Assert.True(f.GetProperty("highlighted").GetBoolean());
-                    Assert.Equal(DarlingMcpHeadroomTools.MarkReasonShown + 3, f.GetProperty("mark").GetProperty("reason").GetString()!.Length);
+                    Assert.False(string.IsNullOrEmpty(mark.GetProperty("text").GetString()));
+                    Assert.False(string.IsNullOrEmpty(mark.GetProperty("marked_at").GetString()));
+                    Assert.False(mark.TryGetProperty("reason", out var r) && r.ValueKind != JsonValueKind.Null);
                 });
             }
         });
