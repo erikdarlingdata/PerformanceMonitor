@@ -46,7 +46,7 @@ public sealed class LegacyQueryStorePendingAnalyzeCutTests
             await using (var holder = await HoldChunkAsync(connectionString, chunks[0].Name, ct))
             {
                 Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
-                    connection, cut, Reached, ct, finishBudget: TimeSpan.FromMinutes(10)));
+                    connection, cut, Reached, ct, finishBudget: TimeSpan.FromMinutes(10), lockTimeout: HeldChunkLockTimeout));
             }
 
             var once = (await MarkerAsync(connection, ct))!;
@@ -79,14 +79,14 @@ public sealed class LegacyQueryStorePendingAnalyzeCutTests
             await using (var holder = await HoldChunkAsync(connectionString, chunks[0].Name, ct))
             {
                 Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
-                    connection, first, Reached, ct, finishBudget: TimeSpan.FromMinutes(10)));
+                    connection, first, Reached, ct, finishBudget: TimeSpan.FromMinutes(10), lockTimeout: HeldChunkLockTimeout));
                 var once = (await MarkerAsync(connection, ct))!;
                 Assert.Equal(marker.Low, once.AnalyzeFrom);
                 Assert.Equal(chunks[0].Start, once.AnalyzeCut);
                 Assert.Equal(0, first.CountAtLevel(LogLevel.Warning));
 
                 Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
-                    connection, second, Reached, ct, finishBudget: TimeSpan.FromMinutes(10)));
+                    connection, second, Reached, ct, finishBudget: TimeSpan.FromMinutes(10), lockTimeout: HeldChunkLockTimeout));
             }
 
             var skipped = (await MarkerAsync(connection, ct))!;
