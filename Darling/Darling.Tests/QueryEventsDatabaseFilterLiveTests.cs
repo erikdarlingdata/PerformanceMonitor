@@ -7,13 +7,16 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Http;
 using Npgsql;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -289,6 +292,79 @@ VALUES ($1, $2, $3, $4, $5, $6, 'READ_WRITE', $7, 100, 8192, 'AUTO', 21, 200, 60
         }
 
         return end;
+    }
+
+    private static async Task<JsonElement> PlanCorrectionsWebAsync(NpgsqlDataSource postgres, string? queryId, string? database = null)
+    {
+        var query = new List<KeyValuePair<string, string?>> { new("server_name", ServerName), new("hours_back", "1") };
+        if (queryId != null) query.Add(new("query_id", queryId));
+        if (database != null) query.Add(new("database_name", database));
+        var context = new DefaultHttpContext();
+        context.Request.QueryString = QueryString.Create(query);
+        return JsonDocument.Parse(await DarlingWebEndpoints.BuildReadDispatch()["get_plan_corrections"](context, postgres, null!)).RootElement;
+    }
+
+    /// <summary>#10845: the web read's query_id, which reads the collapsed statement. Query id 1010 is A's and also B's (Query Store ids are
+    /// per database), and 3,000,000,000, past Int32.MaxValue, is C's. With no database the id answers from both databases, each row naming
+    /// its own; with one it answers from that one. An id that matches nothing says so, a missing one reads every query, and one that is
+    /// not a number is refused with the parameter named.</summary>
+    [Fact]
+    public async Task ThePlanCorrectionsWebRead_NarrowsTheCollapsedRowsToItsQueryId()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), Skip);
+        var ct = TestContext.Current.CancellationToken;
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+        var bodySucceeded = false;
+        try
+        {
+            var end = await SeedAsync(cs!, ct);
+            await using (var connection = new NpgsqlConnection(cs))
+            {
+                await connection.OpenAsync(ct);
+                var at = DarlingMcpTestData.Naive(end.AddMinutes(-30));
+                foreach (var (db, queryId, name) in new[] { (DbB, 1010L, "PR_B1010"), (DbC, 3_000_000_000L, "PR_C3E9") })
+                {
+                    await DarlingMcpTestData.ExecAsync(connection, ct,
+                        @"INSERT INTO plan_correction (collection_id, collection_time, server_id, server_name, database_name, force_last_good_plan_desired_state, force_last_good_plan_actual_state, recommendation_name, recommendation_state, query_id, score, query_text)
+VALUES ($1,$2,$3,$4,$5,'Enabled','Enabled',$6,'Active',$7,5,'SELECT 1')",
+                        CollectionIdGenerator.Next(), at, ServerId, ServerName, db, name, queryId);
+                }
+            }
+
+            var both = await PlanCorrectionsWebAsync(postgres, "1010");
+            Assert.Equal(new[] { DbA, DbB }, both.GetProperty("recommendations").EnumerateArray()
+                .Select(r => r.GetProperty("database_name").GetString()!).Order().ToArray());
+            Assert.All(both.GetProperty("recommendations").EnumerateArray(), r => Assert.Equal(1010L, r.GetProperty("query_id").GetInt64()));
+            Assert.Equal(1010L, both.GetProperty("query_id").GetInt64());
+            Assert.Equal(JsonValueKind.Null, both.GetProperty("query_id_note").ValueKind);
+
+            var one = await PlanCorrectionsWebAsync(postgres, "1010", DbA);
+            var row = Assert.Single(one.GetProperty("recommendations").EnumerateArray());
+            Assert.Equal(DbA, row.GetProperty("database_name").GetString());
+
+            var big = await PlanCorrectionsWebAsync(postgres, "3000000000");
+            var bigRow = Assert.Single(big.GetProperty("recommendations").EnumerateArray());
+            Assert.Equal(3_000_000_000L, bigRow.GetProperty("query_id").GetInt64());
+            Assert.Equal(3_000_000_000L, big.GetProperty("query_id").GetInt64());
+
+            var none = await PlanCorrectionsWebAsync(postgres, "4242");
+            Assert.Equal(0, none.GetProperty("recommendations").GetArrayLength());
+            Assert.Equal("No plan correction rows matched query_id 4242 in the window.", none.GetProperty("query_id_note").GetString());
+
+            var all = await PlanCorrectionsWebAsync(postgres, null);
+            Assert.Equal(8, all.GetProperty("recommendations").GetArrayLength());
+            Assert.Equal(JsonValueKind.Null, all.GetProperty("query_id").ValueKind);
+
+            var bad = await PlanCorrectionsWebAsync(postgres, "abc");
+            Assert.Equal("invalid", bad.GetProperty("status").GetString());
+            Assert.Equal("query_id", bad.GetProperty("hints").GetProperty("parameter").GetString());
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
     }
 
     internal static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)

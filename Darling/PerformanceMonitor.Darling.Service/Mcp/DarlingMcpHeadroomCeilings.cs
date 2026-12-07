@@ -275,7 +275,32 @@ internal static class DarlingMcpHeadroomCeilings
             return [];
         }
 
-        return links.Take(LinksPerConsumer).Select(l => LinkNode(l, consumer.Key, fit.AsOfUtc, fit.ServerName)).ToList();
+        return PickLinks(links).Select(l => LinkNode(l, consumer.Key, fit.AsOfUtc, fit.ServerName)).ToList();
+    }
+
+    /// <summary>
+    /// At most <see cref="LinksPerConsumer"/> of one consumer's links, newest sighting first. Each source kind that has a link keeps its
+    /// newest one first, and the rest of the slots go to the newest of the others, so plan correction links (one per database and query id)
+    /// cannot crowd out the consumer's forced plan or spill link. links_left_off counts the links not kept.
+    /// </summary>
+    internal static List<CeilingConsumerLink> PickLinks(IReadOnlyList<CeilingConsumerLink> links)
+    {
+        var kept = new HashSet<int>();
+        var kinds = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = 0; i < links.Count && kept.Count < LinksPerConsumer; i++)
+        {
+            if (kinds.Add(links[i].Source))
+            {
+                kept.Add(i);
+            }
+        }
+
+        for (var i = 0; i < links.Count && kept.Count < LinksPerConsumer; i++)
+        {
+            kept.Add(i);
+        }
+
+        return links.Where((_, i) => kept.Contains(i)).ToList();
     }
 
     /// <summary>

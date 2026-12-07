@@ -158,6 +158,7 @@ public sealed class PlanCorrectionBudgetLiveTests
                 Assert.False(root.GetProperty("truncated").GetBoolean());
                 Assert.Equal(oldQueryId, root.GetProperty("query_id").GetInt64());
                 Assert.Equal(4, root.GetProperty("automatic_tuning").GetArrayLength());
+                Assert.Equal(JsonValueKind.Null, root.GetProperty("query_id_note").ValueKind);
             }
 
             var unmatched = await DarlingMcpPlanCorrectionTools.GetPlanCorrections(postgres, ServerName, query_id: 42, cancellationToken: ct);
@@ -168,6 +169,14 @@ public sealed class PlanCorrectionBudgetLiveTests
                 Assert.Equal(0, root.GetProperty("recommendations").GetArrayLength());
                 Assert.Equal(0, root.GetProperty("recommendations_returned").GetInt32());
                 Assert.Equal(4, root.GetProperty("automatic_tuning").GetArrayLength());
+                Assert.Equal("No plan correction rows matched query_id 42 in the window.", root.GetProperty("query_id_note").GetString());
+            }
+
+            /* A database with no tuning state either is the empty answer, and its message names the query_id too. */
+            using (var doc = JsonDocument.Parse(await DarlingMcpPlanCorrectionTools.GetPlanCorrections(postgres, ServerName, query_id: 42, database_name: "no_such_db", cancellationToken: ct)))
+            {
+                Assert.Equal("empty", doc.RootElement.GetProperty("status").GetString());
+                Assert.Equal("No plan correction rows matched query_id 42 for the database no_such_db in the window.", doc.RootElement.GetProperty("message").GetString());
             }
 
             var refused = await DarlingMcpPlanCorrectionTools.GetPlanCorrections(postgres, ServerName, query_id: 0, cancellationToken: ct);

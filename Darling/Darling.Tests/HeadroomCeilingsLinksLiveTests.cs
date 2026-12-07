@@ -425,4 +425,26 @@ FROM generate_series(301, 380) AS q",
         var first = node.GetProperty("consumers")[0].GetProperty("links").EnumerateArray().Select(l => l.GetProperty("args").GetProperty("query_id").GetInt64()).ToArray();
         Assert.Equal(new long[] { 1000, 1001, 1002 }, first);
     }
+
+    /// <summary>#10845: plan correction links are one per database and query id, so a consumer with four of them, each sighted after its
+    /// spill, still lists the spill. Each source kind keeps its newest link, the other slots go to the newest of the rest, and
+    /// links_left_off counts the two left off.</summary>
+    [Fact]
+    public void FourPlanCorrectionLinksSightedAfterASpill_LeaveTheSpillItsLink()
+    {
+        var result = TenQueries(out var consumers);
+        var links = consumers.ToDictionary(c => c.Key, c => (IReadOnlyList<CeilingConsumerLink>)Enumerable.Range(0, 4)
+                .Select(n => new CeilingConsumerLink(DarlingHeadroomReader.PlanCorrectionLinkSource, "db", 2000 + n, AsOf.AddHours(-1 - n), n + 2))
+                .Append(new CeilingConsumerLink(DarlingHeadroomReader.SpillLinkSource, "db", null, AsOf.AddHours(-10), 11))
+                .ToList(), StringComparer.Ordinal);
+        var node = JsonSerializer.SerializeToElement(
+            DarlingMcpHeadroomCeilings.Fitted(new DarlingMcpHeadroomCeilings.CeilingsFit(result, links), int.MaxValue), McpHelpers.JsonOptions);
+
+        var consumer = node.GetProperty("consumers")[0];
+        var listed = consumer.GetProperty("links").EnumerateArray().ToList();
+        Assert.Equal(new[] { "plan_correction", "plan_correction", "spill" }, listed.Select(l => l.GetProperty("source").GetString()).ToArray());
+        Assert.Equal(new long[] { 2000, 2001 }, listed.Take(2).Select(l => l.GetProperty("args").GetProperty("query_id").GetInt64()).ToArray());
+        Assert.Equal(consumer.GetProperty("key").GetString(), listed[2].GetProperty("args").GetProperty("query_hash").GetString());
+        Assert.Equal(2, consumer.GetProperty("links_left_off").GetInt32());
+    }
 }
