@@ -914,7 +914,7 @@ AND   ca.user_view_name = '{view}'";
                 else
                 {
                     var replanned = await RefreshAboveSourceFloorAsync(
-                        connection, view, fromUtc, partialDay, force, disclosure, concurrentRefreshAttempts, budgetLeft,
+                        connection, view, fromUtc, after < toUtc ? after : toUtc, force, disclosure, concurrentRefreshAttempts, budgetLeft,
                         concurrentWait, cancellationToken, utcNow);
                     older = replanned.SkippedBelowFloor is DateTime replannedFloor ? (false, replannedFloor) : (true, replanned.RefreshedFrom);
                 }
