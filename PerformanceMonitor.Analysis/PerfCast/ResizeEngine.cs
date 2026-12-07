@@ -520,5 +520,5 @@ public static class ResizeEngine
 
     /// <summary>A multiplier to 2 places, or in full when 2 places show 1.0, so a multiplier other than 1 never reads as today's queries.</summary>
     private static string Times(double multiplier) =>
-        multiplier.ToString("0.0#", CultureInfo.InvariantCulture) is var s && s == "1.0" ? multiplier.ToString("R", CultureInfo.InvariantCulture) : s;
+        multiplier.ToString("0.0#", CultureInfo.InvariantCulture) switch { "1.0" => multiplier.ToString("R", CultureInfo.InvariantCulture), var s => s };
 }
