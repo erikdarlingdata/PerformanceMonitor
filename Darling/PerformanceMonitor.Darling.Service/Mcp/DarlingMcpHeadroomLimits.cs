@@ -109,17 +109,8 @@ internal static class DarlingMcpHeadroomLimits
 
         var summaries = judged.Summaries;
 
-        var groups = summaries
-            .GroupBy(s => s.Finding.Kind)
-            .Select(group => (Kind: group.Key, Ordered: group
-                .Select((s, i) => (s, i))
-                .OrderByDescending(x => x.s.Finding.Crossed)
-                .ThenBy(x => x.s.Finding.UseUnknown)
-                .ThenByDescending(x => x.s.Finding.Limit.Value > 0 ? x.s.Finding.Used / x.s.Finding.Limit.Value : 0d)
-                .ThenBy(x => x.i)
-                .Select(x => x.s)
-                .ToList()))
-            .ToList();
+        // Crossed first, then nearest the limit, within each kind: SqlLimitsJudge's order, which the Viewer's PerfCast table lists in too.
+        var groups = SqlLimitsJudge.Ordered(summaries);
         int Available(SqlLimitKind kind) => groups.Where(g => g.Kind == kind).Sum(g => g.Ordered.Count);
         var full = new HeadroomLimitsListing(
             Math.Min(FilesListed, Available(SqlLimitKind.FileSize)),

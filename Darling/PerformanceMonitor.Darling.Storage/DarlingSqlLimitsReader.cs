@@ -154,6 +154,27 @@ public static class SqlLimitsJudge
         var highest = passed ? check!.HighestMultiplier : 1d;
         return new SqlLimitsJudged(DarlingSqlLimitsReader.StatusOk, null, result, SqlLimitsSummaries.Map(result, applied, highest, growthHolds, today));
     }
+
+    /// <summary>
+    /// The summaries grouped by kind, in the order each kind first appears, and within each kind crossed first, then the measured ones
+    /// nearest their limit (used over the limit, highest first), then a file whose use is not known, ties in the engine's order. The order
+    /// <c>get_headroom_projection</c>'s limits section lists and caps by, and the Viewer's PerfCast limits table lists in, uncapped.
+    /// </summary>
+    public static IReadOnlyList<(SqlLimitKind Kind, IReadOnlyList<SqlLimitSummary> Ordered)> Ordered(IEnumerable<SqlLimitSummary> summaries)
+    {
+        ArgumentNullException.ThrowIfNull(summaries);
+        return summaries
+            .GroupBy(s => s.Finding.Kind)
+            .Select(group => (group.Key, (IReadOnlyList<SqlLimitSummary>)group
+                .Select((s, i) => (s, i))
+                .OrderByDescending(x => x.s.Finding.Crossed)
+                .ThenBy(x => x.s.Finding.UseUnknown)
+                .ThenByDescending(x => x.s.Finding.Limit.Value > 0 ? x.s.Finding.Used / x.s.Finding.Limit.Value : 0d)
+                .ThenBy(x => x.i)
+                .Select(x => x.s)
+                .ToList()))
+            .ToList();
+    }
 }
 
 /// <summary>

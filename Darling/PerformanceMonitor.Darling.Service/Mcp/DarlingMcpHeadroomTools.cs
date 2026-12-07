@@ -42,7 +42,7 @@ public sealed class DarlingMcpHeadroomTools
     internal const int MaxLookaheadDays = CpuHeadroomEngine.MaxLookaheadDays;
 
     /// <summary>The highest queries multiplier a caller may ask for. The engine applies at most what the server offers.</summary>
-    internal const double MaxQueriesMultiplier = 10.0;
+    internal const double MaxQueriesMultiplier = CpuHeadroomEngine.MaxQueriesMultiplier;
 
     private static string? Format(DateTime? t) =>
         t is { } v ? DateTime.SpecifyKind(v, DateTimeKind.Utc).ToString("o", CultureInfo.InvariantCulture) : null;

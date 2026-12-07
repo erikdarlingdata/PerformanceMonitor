@@ -183,21 +183,22 @@ public sealed class PerfCastTabRenderTests
             var rows = Assert.IsAssignableFrom<IReadOnlyList<PerfCastLimitRow>>(Named<DataGrid>(tab, "LimitsDataGrid").ItemsSource);
             Assert.Equal(1 + summaries.Count, rows.Count);
             Assert.Equal("cpu: srv-a", rows[0].Subject);
-            for (int i = 0; i < summaries.Count; i++)
+            var ordered = SqlLimitsJudge.Ordered(summaries).SelectMany(g => g.Ordered).ToList();
+            for (int i = 0; i < ordered.Count; i++)
             {
-                var s = summaries[i];
+                var s = ordered[i];
                 var row = rows[i + 1];
                 Assert.Equal($"{s.Summary.Limit.Resource}: {s.Summary.Subject.Name}", row.Subject);
                 Assert.Equal(PerfCastTab.StateWords(s.Summary.Headroom.State) + (s.Untested ? ", untested" : ""), row.State);
                 Assert.Equal(s.Summary.Headroom.Sentence, row.Headroom);
             }
 
-            var workers = rows[1 + summaries.ToList().FindIndex(s => s.Finding.Kind == SqlLimitKind.WorkerThreads)];
+            var workers = rows[1 + ordered.FindIndex(s => s.Finding.Kind == SqlLimitKind.WorkerThreads)];
             Assert.Equal("reached today, a current problem, untested", workers.State);
             Assert.True(workers.IsCurrentProblem);
             Assert.Equal("600 threads", workers.TodayUse);
             Assert.Equal("512 threads", workers.Limit);
-            var cores = rows[1 + summaries.ToList().FindIndex(s => s.Finding.Subject == SqlLimitsEngine.CoresNeededSubject)];
+            var cores = rows[1 + ordered.FindIndex(s => s.Finding.Subject == SqlLimitsEngine.CoresNeededSubject)];
             Assert.Equal("not reached", cores.State);
             Assert.False(cores.IsCurrentProblem);
         });
@@ -224,6 +225,133 @@ public sealed class PerfCastTabRenderTests
             Assert.Equal(message, rows[1].Headroom);
             Assert.False(rows[1].IsCurrentProblem);
         });
+    }
+
+    private static readonly SqlServerEditionInfo Standard2022 = new(PerfCastPlatform.SqlServer, 16, "Standard Edition (64-bit)");
+
+    private static SqlLimitsRequest LimitsRequest(IReadOnlyList<DatabaseFileSize>? files = null, IReadOnlyList<IdentityCapacityLink>? identity = null) =>
+        new(Standard2022, null, 1, false, null, null, null, Array.Empty<WorkerThreadSample>(),
+            files ?? Array.Empty<DatabaseFileSize>(), identity ?? Array.Empty<IdentityCapacityLink>(), null, null);
+
+    private static IReadOnlyList<PerfCastLimitRow> ShowLimits(IReadOnlyList<SqlLimitSummary> summaries, string status = DarlingSqlLimitsReader.StatusOk, string? message = null)
+    {
+        var tab = new PerfCastTab();
+        tab.Show(new ViewerPerfCastRead(ViewerPerfCastRead.Data, null, Seed(PerfCastHeadroomState.NotReached), null,
+            new ViewerPerfCastLimits(status, message, summaries)));
+        return Assert.IsAssignableFrom<IReadOnlyList<PerfCastLimitRow>>(Named<DataGrid>(tab, "LimitsDataGrid").ItemsSource);
+    }
+
+    private static int RowOf(IReadOnlyList<PerfCastLimitRow> rows, IReadOnlyList<SqlLimitSummary> summaries, string findingSubject)
+    {
+        var s = summaries.First(x => x.Finding.Subject == findingSubject);
+        var i = rows.ToList().FindIndex(r => r.Subject == $"{s.Summary.Limit.Resource}: {s.Summary.Subject.Name}" && r.Headroom == s.Summary.Headroom.Sentence);
+        Assert.True(i > 0, findingSubject + " has no row");
+        return i;
+    }
+
+    [Fact]
+    public void ASqlLimitAmount_HasTheThousandsSeparator_AndAnUnknownUseIsNotMeasuredWithNoVerdict()
+    {
+        StaTestThread.Run(() =>
+        {
+            /* A data file of 10,240 MB of its 20,480 MB max size, and a file whose growth is disabled with no used space collected:
+               the engine's sentences print N0, and the second file's use is not a reading (UseUnknown). */
+            var files = new[]
+            {
+                new DatabaseFileSize("db1", "db1_fixed", IsLog: false, SizeMb: 100, MaxSizeMb: 0),
+                new DatabaseFileSize("db2", "db2_data", IsLog: false, SizeMb: 10_240, MaxSizeMb: 20_480),
+            };
+            var summaries = SqlLimitsSummaries.Map(SqlLimitsEngine.Evaluate(LimitsRequest(files)), 1, 1, growthHolds: false);
+            var rows = ShowLimits(summaries);
+
+            var measured = rows[RowOf(rows, summaries, "db2 db2_data")];
+            Assert.Equal("10,240 MB", measured.TodayUse);
+            Assert.Equal("20,480 MB", measured.Limit);
+            var unknownAt = RowOf(rows, summaries, "db1 db1_fixed");
+            var unknown = rows[unknownAt];
+            Assert.Equal("not measured", unknown.TodayUse);
+            Assert.Equal("no data", unknown.State);
+            Assert.False(unknown.IsCurrentProblem);
+            Assert.True(unknownAt > RowOf(rows, summaries, "db2 db2_data"));
+        });
+    }
+
+    [Fact]
+    public void SqlLimits_AreListedCrossedFirstThenNearestTheirLimit_UncappedInTheMcpSectionsOrder()
+    {
+        StaTestThread.Run(() =>
+        {
+            /* The engine lists identity columns in the order read. The tab lists them as get_headroom_projection does: the one at its
+               limit first, then the nearest. Seven columns, more than the MCP section's five, are all rows. */
+            var at = AsOf.AddHours(-1);
+            var identity = new[] { 10d, 100d, 60d, 20d, 30d, 40d, 50d }
+                .Select((pct, i) => new IdentityCapacityLink("db1", "dbo", "t" + i, "id", pct, AtLimit: pct >= 100, at, null))
+                .ToList();
+            var summaries = SqlLimitsSummaries.Map(SqlLimitsEngine.Evaluate(LimitsRequest(identity: identity)), 1, 1, growthHolds: false);
+            var rows = ShowLimits(summaries);
+
+            var shown = rows.Skip(1).Where(r => r.Limit == "100 percent").Select(r => r.TodayUse).ToList();
+            Assert.Equal(new[] { "100 percent", "60 percent", "50 percent", "40 percent", "30 percent", "20 percent", "10 percent" }, shown);
+            Assert.True(rows[RowOf(rows, summaries, "db1.dbo.t1.id")].IsCurrentProblem);
+        });
+    }
+
+    [Fact]
+    public void AnOkLimitsReadWithNoFindings_IsOneRowSayingNoLimitWasFoundNear()
+    {
+        StaTestThread.Run(() =>
+        {
+            /* An edition read with no worker sample, file, buffer pool, database count, cores needed or identity column: the engine
+               gives no finding. */
+            var result = SqlLimitsEngine.Evaluate(LimitsRequest());
+            Assert.Empty(result.Findings);
+            var rows = ShowLimits(SqlLimitsSummaries.Map(result, 1, 1, growthHolds: false));
+
+            Assert.Equal(2, rows.Count);
+            Assert.Equal(PerfCastTab.SqlLimitsSubject, rows[1].Subject);
+            Assert.Equal("no findings", rows[1].State);
+            Assert.Equal("No SQL Server or edition limit was found near: the store's facts for this server gave no limit to check against.", rows[1].Headroom);
+            Assert.False(rows[1].IsCurrentProblem);
+        });
+    }
+
+    [Fact]
+    public void AFailedLimitsRead_SaysTimedOutWhenTheReadTimedOut_ElseFailed()
+    {
+        StaTestThread.Run(() =>
+        {
+            foreach (var (failure, sentence) in new (Exception, string)[]
+            {
+                (new TimeoutException(), "The SQL Server and edition limits are not stated: the store read timed out after 30 s. The CPU projection is unaffected."),
+                (new InvalidOperationException("store", new TimeoutException()), "The SQL Server and edition limits are not stated: the store read timed out after 30 s. The CPU projection is unaffected."),
+                (new InvalidOperationException("store"), ViewerPerfCastLimits.FailedMessage),
+            })
+            {
+                var limits = ViewerPerfCastLimits.FailedFor(failure, 30);
+                var rows = ShowLimits(limits.Summaries, limits.Status, limits.Message);
+                Assert.Equal(2, rows.Count);
+                Assert.Equal("failed", rows[1].State);
+                Assert.Equal(sentence, rows[1].Headroom);
+            }
+        });
+    }
+
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(0d)]
+    [InlineData(10.5d)]
+    public async Task AQueriesMultiplierTheMcpToolRefuses_IsRefusedBeforeAnyRead(double multiplier)
+    {
+        /* Port 1 has no store: a read would throw, so a refused answer shows none was tried. */
+        await using var data = new ViewerDataService("Host=127.0.0.1;Port=1;Database=darling;Username=darling");
+        var read = await data.ReadPerfCastCpuAsync(new ViewerPerfCastQuery(
+            new DarlingServer(5, "srv-a", "srv-a", true, null), AsOf, 28, 28, multiplier, LevelShiftChoice.Unresolved));
+
+        Assert.Equal(ViewerPerfCastRead.Refused, read.Status);
+        Assert.Null(read.Projection);
+        Assert.StartsWith("Invalid queries multiplier", read.Message, StringComparison.Ordinal);
+        Assert.EndsWith("Must be above 0 and at most 10.", read.Message, StringComparison.Ordinal);
     }
 
     [Fact]

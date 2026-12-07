@@ -30,7 +30,8 @@ public sealed record PerfCastLimitRow(string Subject, string TodayUse, string Li
 /// 95% bands when the band is measured, the limit line and a level step's window, with the X axis held to <see cref="StepAxisSpan"/> when
 /// there is a step, and draws the last result again on a theme change. The assumptions are the engine's own sentences, then the
 /// read's (<see cref="ViewerPerfCastRead.ReadAssumptions"/>), the list <c>get_headroom_projection</c> gives. The limits table has the
-/// CPU row and then one row per SQL Server and edition limit (<see cref="SqlLimitRows"/>). Each picker change cancels the read in flight and starts a new one, and
+/// CPU row and then one row per SQL Server and edition limit (<see cref="SqlLimitRows"/>), in the MCP section's order and uncapped (the
+/// table scrolls). Each picker change cancels the read in flight and starts a new one, and
 /// the store read carries the Viewer's interactive command timeout. Load failures surface on the host status bar via
 /// <see cref="StatusChanged"/>.
 /// </summary>
@@ -276,14 +277,21 @@ public partial class PerfCastTab : UserControl
             s.Headroom.Sentence,
             s.Headroom.State == PerfCastHeadroomState.ReachedAtToday)).ToList();
 
-    /// <summary>The subject of the one row a limits read with no findings shows (not collected, unavailable or failed).</summary>
+    /// <summary>The subject of the one row a limits read with no findings shows (not collected, unavailable, failed, or ok with none).</summary>
     internal const string SqlLimitsSubject = "SQL Server and edition limits";
 
+    /// <summary>The state and sentence of the one row an ok limits read with no findings shows: the facts held no limit to check.</summary>
+    internal const string NoFindingsState = "no findings";
+
+    internal const string NoFindingsSentence = "No SQL Server or edition limit was found near: the store's facts for this server gave no limit to check against.";
+
     /// <summary>
-    /// The SQL Server and edition limits rows (#10529): one per summary through <see cref="LimitRows"/>, in the read's order, with
-    /// "untested" after the state words of a finding the read labels untested. A read with no findings to give (not collected,
-    /// unavailable or failed) is one row whose state is the read's word and whose headroom column is the read's own sentence. None
-    /// with no read.
+    /// The SQL Server and edition limits rows (#10529): one per summary through <see cref="LimitRows"/>, in
+    /// <see cref="SqlLimitsJudge.Ordered"/>'s order (by kind, crossed first, then nearest the limit, the order
+    /// <c>get_headroom_projection</c> lists in) and uncapped, with "untested" after the state words of a finding the read labels untested.
+    /// A finding whose use is not known shows "not measured" and "no data", never 0 or a verdict. A read with no findings to give (not
+    /// collected, unavailable or failed) is one row whose state is the read's word and whose headroom column is the read's own sentence,
+    /// and an ok read with no findings is one row saying no limit was found near. None with no read.
     /// </summary>
     internal static IReadOnlyList<PerfCastLimitRow> SqlLimitRows(ViewerPerfCastLimits? limits)
     {
@@ -297,12 +305,19 @@ public partial class PerfCastTab : UserControl
             return new[] { new PerfCastLimitRow(SqlLimitsSubject, "", "", "", limits.Status.Replace('_', ' '), limits.Message ?? "", false) };
         }
 
-        var rows = LimitRows(limits.Summaries.Select(s => s.Summary));
-        return rows.Select((row, i) => limits.Summaries[i].Untested ? row with { State = row.State + ", untested" } : row).ToList();
+        if (limits.Summaries.Count == 0)
+        {
+            return new[] { new PerfCastLimitRow(SqlLimitsSubject, "", "", "", NoFindingsState, NoFindingsSentence, false) };
+        }
+
+        var ordered = SqlLimitsJudge.Ordered(limits.Summaries).SelectMany(g => g.Ordered).ToList();
+        var rows = LimitRows(ordered.Select(s => s.Summary));
+        return rows.Select((row, i) => ordered[i].Untested ? row with { State = row.State + ", untested" } : row).ToList();
     }
 
-    /// <summary>A value in its limit's unit, to one decimal: "52.5 percent of today's CPUs", "500 GB".</summary>
-    private static string Amount(double value, string unit) => string.Create(CultureInfo.InvariantCulture, $"{value:0.#} {unit}");
+    /// <summary>A value in its limit's unit, to one decimal with the thousands separator the findings' sentences use: "52.5 percent of
+    /// today's CPUs", "10,240 MB".</summary>
+    private static string Amount(double value, string unit) => string.Create(CultureInfo.InvariantCulture, $"{value:#,0.#} {unit}");
 
     internal static string StateWords(PerfCastHeadroomState state) => state switch
     {

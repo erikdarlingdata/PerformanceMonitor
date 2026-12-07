@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -30,8 +31,9 @@ public sealed record ViewerPerfCastQuery(
 /// <summary>
 /// What the PerfCast tab reads for one server (#10529): the projection <c>get_headroom_projection</c> gives, from the same reader and
 /// engine. <see cref="Status"/> is <c>data</c> with <see cref="Projection"/> set, or the read's own word when there is nothing to project:
-/// <c>not_collected</c> (this engine has no CPU samples) or <c>unavailable</c> (no counted CPU hour in the window), with
-/// <see cref="Message"/> the sentence. <see cref="ReadAssumptions"/> are the CPU read's own, the ones <c>get_headroom_projection</c>
+/// <c>not_collected</c> (this engine has no CPU samples), <c>unavailable</c> (no counted CPU hour in the window) or <c>refused</c> (a
+/// queries multiplier that is not finite, at or under 0, or over <see cref="CpuHeadroomEngine.MaxQueriesMultiplier"/>, refused before
+/// any read as <c>get_headroom_projection</c> refuses it), with <see cref="Message"/> the sentence. <see cref="ReadAssumptions"/> are the CPU read's own, the ones <c>get_headroom_projection</c>
 /// lists after the engine's. <see cref="Limits"/> is the SQL Server and edition limits section, null when there is no projection.
 /// </summary>
 public sealed record ViewerPerfCastRead(
@@ -44,20 +46,35 @@ public sealed record ViewerPerfCastRead(
     public const string Data = "data";
     public const string NotCollected = "not_collected";
     public const string Unavailable = "unavailable";
+    public const string Refused = "refused";
 }
 
 /// <summary>
 /// The SQL Server and edition limits for the PerfCast tab (#10529), judged by <see cref="SqlLimitsJudge"/> from
 /// <see cref="DarlingSqlLimitsReader"/>'s facts, the read and the step <c>get_headroom_projection</c>'s limits section takes.
 /// <see cref="Status"/> is <c>ok</c> with one summary per finding, the read's own word (<c>not_collected</c> or <c>unavailable</c>)
-/// with <see cref="Message"/> its sentence, or <see cref="Failed"/> when the read threw or timed out.
+/// with <see cref="Message"/> its sentence, or <see cref="Failed"/> when the read threw or timed out (<see cref="FailedFor"/>).
 /// </summary>
 public sealed record ViewerPerfCastLimits(string Status, string? Message, IReadOnlyList<SqlLimitSummary> Summaries)
 {
     public const string Failed = "failed";
 
-    /// <summary>The sentence of a limits read that threw or timed out. The CPU projection beside it is unaffected.</summary>
+    /// <summary>The sentence of a limits read that threw. The CPU projection beside it is unaffected.</summary>
     public const string FailedMessage = "The SQL Server and edition limits are not stated: the store read failed. The CPU projection is unaffected.";
+
+    /// <summary>
+    /// The limits of a read that threw: <see cref="Failed"/>, and a sentence that says the read timed out after
+    /// <paramref name="timeoutSeconds"/> when the failure or its inner exception is a <see cref="TimeoutException"/>, the test
+    /// <c>get_headroom_projection</c>'s limits note makes, else <see cref="FailedMessage"/>.
+    /// </summary>
+    public static ViewerPerfCastLimits FailedFor(Exception failure, int timeoutSeconds)
+    {
+        ArgumentNullException.ThrowIfNull(failure);
+        var timedOut = failure is TimeoutException || failure.InnerException is TimeoutException;
+        return new ViewerPerfCastLimits(Failed, timedOut
+            ? string.Create(CultureInfo.InvariantCulture, $"The SQL Server and edition limits are not stated: the store read timed out after {timeoutSeconds} s. The CPU projection is unaffected.")
+            : FailedMessage, Array.Empty<SqlLimitSummary>());
+    }
 }
 
 public sealed partial class ViewerDataService
@@ -71,6 +88,15 @@ public sealed partial class ViewerDataService
     public async Task<ViewerPerfCastRead> ReadPerfCastCpuAsync(ViewerPerfCastQuery query, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(query);
+
+        /* The limits engine turns the applied multiplier into a decimal, which throws on NaN or infinity, so a multiplier the MCP tool
+           refuses is refused here too, before any read. The pickers offer only 1x to 3x. */
+        if (!double.IsFinite(query.QueriesMultiplier) || query.QueriesMultiplier <= 0 || query.QueriesMultiplier > CpuHeadroomEngine.MaxQueriesMultiplier)
+        {
+            return new ViewerPerfCastRead(ViewerPerfCastRead.Refused, string.Create(CultureInfo.InvariantCulture,
+                $"Invalid queries multiplier '{query.QueriesMultiplier}'. Must be above 0 and at most {CpuHeadroomEngine.MaxQueriesMultiplier:0}."), null);
+        }
+
         var server = query.Server;
         var end = DateTime.SpecifyKind(query.AsOfUtc, DateTimeKind.Utc);
         var start = end.AddDays(-query.LookbackDays);
@@ -94,7 +120,7 @@ public sealed partial class ViewerDataService
         /* The engine is pure CPU work over up to 28 days of hours, so it runs off the UI thread. */
         var request = new CpuProjectionRequest(
             read.CpuHours, read.CpuCounts, read.LoadHours, end, query.LookaheadDays, query.QueriesMultiplier, query.LevelShift,
-            CpuHeadroomEngine.DefaultLimitPercent, server.DisplayName, query.LookbackDays);
+            CpuHeadroomEngine.DefaultLimitPercent, server.DisplayName, query.LookbackDays, read.ClockCaptures);
         var projection = await Task.Run(() => CpuHeadroomEngine.Project(request), cancellationToken);
         var limits = await ReadPerfCastLimitsAsync(server, end, query.LookbackDays, request, projection, cancellationToken);
         return new ViewerPerfCastRead(ViewerPerfCastRead.Data, null, projection, read.ReadAssumptions(), limits);
@@ -103,21 +129,28 @@ public sealed partial class ViewerDataService
     /// <summary>
     /// The SQL Server and edition limits at the projection's as-of over its lookback, read and judged as <c>get_headroom_projection</c>
     /// reads and judges them, server-wide (the tab has no database picker). A read that throws or times out answers
-    /// <see cref="ViewerPerfCastLimits.Failed"/>, so the CPU projection still shows. Only the caller's own cancellation propagates.
+    /// <see cref="ViewerPerfCastLimits.Failed"/> (<see cref="ViewerPerfCastLimits.FailedFor"/>), so the CPU projection still shows, and
+    /// logs one warning line the way the tab's own read failure is logged (<see cref="ViewerRefreshFailure.LogLine"/>). The reader gets the
+    /// Viewer's store logger, so its database_states and identity lookups that fall back log too. Only the caller's own cancellation
+    /// propagates.
     /// </summary>
     private async Task<ViewerPerfCastLimits> ReadPerfCastLimitsAsync(
         DarlingServer server, DateTime end, int lookbackDays, CpuProjectionRequest request, CpuProjection projection, CancellationToken cancellationToken)
     {
+        var clock = Stopwatch.StartNew();
+        var timeoutSeconds = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         try
         {
             var facts = await DarlingSqlLimitsReader.ReadAsync(
-                _dataSource, server.ServerId, server.DisplayName, end, lookbackDays * 24, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+                _dataSource, server.ServerId, server.DisplayName, end, lookbackDays * 24, timeoutSeconds,
+                logger: ViewerStoreLogger.Instance, cancellationToken: cancellationToken);
             var judged = await Task.Run(() => SqlLimitsJudge.Judge(facts, request, projection, null), cancellationToken);
             return new ViewerPerfCastLimits(judged.Status, judged.Reason, judged.Summaries);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            return new ViewerPerfCastLimits(ViewerPerfCastLimits.Failed, ViewerPerfCastLimits.FailedMessage, Array.Empty<SqlLimitSummary>());
+            ViewerLogger.Warn(ViewerRefreshFailure.LogSource, ViewerRefreshFailure.LogLine($"{server.DisplayName}: PerfCast", "sql limits read", clock.ElapsedMilliseconds, ex));
+            return ViewerPerfCastLimits.FailedFor(ex, timeoutSeconds);
         }
     }
 }
