@@ -349,14 +349,16 @@ _CONST = re.compile(r'\bconst\s+string\s+([A-Za-z_]\w*)\s*=\s*"([^"]*)"')
 
 def _source_texts(dirs):
     """The .cs sources under dirs, with every line that starts as a comment blanked: a doc comment quotes attributes.
-    The walk is lite-shard-pack.py's source_files, which leaves out a bin or obj folder (build output, which a build writes while
-    the scan runs). A source or a folder that cannot be read, or a source that is not valid UTF-8, raises an OSError that names
-    it (#10655, #10667): a scan that skipped it would report success without the collections it declares."""
-    lite = _lite_pack()
+    A file under a bin or obj folder is build output, not a test class, and a build writes there while the scan runs, so it is
+    left out. A source that cannot be read raises the OSError, which names the file (#10655): a scan that skipped it would report
+    success without the collections it declares."""
     out = []
     for d in dirs:
-        for p in lite.source_files(d):
-            text = lite.read_source(p)
+        for p in sorted(glob.glob(os.path.join(d, "**", "*.cs"), recursive=True)) if os.path.isdir(d) else []:
+            if {"bin", "obj"} & set(os.path.relpath(os.path.dirname(p), d).replace("\\", "/").split("/")):
+                continue
+            with open(p, encoding="utf-8-sig") as f:
+                text = f.read()
             out.append("\n".join("" if ln.lstrip().startswith("//") else ln for ln in text.split("\n")))
     return out
 
@@ -647,9 +649,4 @@ def self_test():
 
 
 if __name__ == "__main__":
-    try:
-        sys.exit(main(sys.argv[1:]))
-    except OSError as e:
-        # #10667: a source the scan cannot read is named on one line, not left to a traceback.
-        print(f"darling-shard-pack: cannot read {e.filename}: {e.strerror or e}", file=sys.stderr)
-        sys.exit(1)
+    sys.exit(main(sys.argv[1:]))
