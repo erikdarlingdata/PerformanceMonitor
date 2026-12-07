@@ -77,7 +77,6 @@ def slice_and_parts(text):
 
 def exercise(areas):
     """One -Areas value: the plan, each leg's own cut against the plan's, a class the plan does not know, and the refused plans."""
-    other_areas = {"all": "lite", "lite": "darling", "darling": "lite"}[areas]
     with tempfile.TemporaryDirectory() as folder:
         plan_path = os.path.join(folder, "ci-class-lists", "leg-plan.json")
         made = run(areas, "-AllLegs", "-WriteLegPlan", plan_path)
@@ -122,6 +121,10 @@ def exercise(areas):
             check(f"[{areas}] the {suite} legs' own cuts together are the plan's classes", sorted(cut_all) == sorted(c for leg in plan[suite]["legs"] for c in leg),
                   f"{len(cut_all)} cut, {sum(len(leg) for leg in plan[suite]['legs'])} in the plan")
 
+        # The unknown-class and refused-plan checks below do not depend on the areas, so only the `all` pass runs them (each is a pwsh run).
+        if areas != "all":
+            return
+
         # A class the plan does not know: drop one class of each suite from the plan, as a class added after the tables were made is.
         # The legs together must still run it exactly once.
         for suite in ("darling", "lite"):
@@ -150,7 +153,7 @@ def exercise(areas):
         # A plan for another commit, another leg count or another area is refused, and a missing file cuts as before.
         with open(plan_path, encoding="utf-8") as f:
             good = json.load(f)
-        for what, change in (("commit", {"sha": "0" * 40}), ("leg count", {"legCount": LEGS + 1}), ("areas", {"areas": other_areas})):
+        for what, change in (("commit", {"sha": "0" * 40}), ("leg count", {"legCount": LEGS + 1}), ("areas", {"areas": "lite"})):
             bad_path = os.path.join(folder, f"bad-{what.replace(' ', '-')}.json")
             with open(bad_path, "w", encoding="utf-8") as f:
                 json.dump({**good, **change}, f)
