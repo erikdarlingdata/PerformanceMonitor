@@ -86,12 +86,42 @@ public sealed class WeightedCollectionOrdererTests : IDisposable
     public void A_class_the_table_lacks_weighs_the_mean_of_its_kind()
     {
         // Live kind mean is (10 + 30) / 2 = 20. Other kind mean is the mean of the seven other classes with a usable weight:
-        // (1 + 50 + 20 + 20 + 20 + 40 + 45) / 7 = 28.
-        var input = Collections("small", "unknown-other", "unknown-live", "big", "single");
+        // (1 + 50 + 20 + 20 + 20 + 40 + 45) / 7 = 28. Both start before the timed collections (#10748), and the fill still
+        // orders them: the other-kind class (28 * 4 s) before the live-kind one (20 * 4 s).
+        var input = Collections("small", "unknown-live", "unknown-other", "big", "single");
 
         var ordered = WeightedCollectionOrderer.Order(input, WriteTable(Table), c => c.TestCollectionDisplayName, Classes, _ => { });
 
-        Assert.Equal(["big", "single", "unknown-other", "unknown-live", "small"], Names(ordered));
+        Assert.Equal(["unknown-other", "unknown-live", "big", "single", "small"], Names(ordered));
+    }
+
+    [Fact]
+    public void A_collection_with_a_class_the_table_lacks_starts_before_a_heavier_timed_one_and_the_timed_ones_keep_weight_order()
+    {
+        // #10748: "unknown-live" weighs the live fill (20 * 4 = 80 s), less than big (200 s) and single (160 s) and more than
+        // small (4 s). It starts first anyway. "mixed" holds one timed class and one the table lacks, so it is untimed too.
+        var input = Collections("small", "single", "big", "unknown-live", "mixed");
+        var classes = () => (IReadOnlyDictionary<string, List<string>>)new Dictionary<string, List<string>>
+        {
+            ["small"] = ["N.SmallTests"], ["single"] = ["N.SingleTests"], ["big"] = ["N.BigTests"],
+            ["unknown-live"] = ["N.NewLiveTests"], ["mixed"] = ["N.SingleTests", "N.NewTests"],
+        };
+
+        var ordered = WeightedCollectionOrderer.Order(input, WriteTable(Table), c => c.TestCollectionDisplayName, classes, _ => { });
+
+        // mixed: single 40 + other fill 28 = 68 * 4 = 272 s, above unknown-live (80 s). Then the timed ones by weight.
+        Assert.Equal(["mixed", "unknown-live", "big", "single", "small"], Names(ordered));
+    }
+
+    [Fact]
+    public void A_collection_no_class_was_found_for_is_untimed_and_starts_first()
+    {
+        // The collection the class scan does not know weighs the other-kind fill (28 * 4 = 112 s), so it is untimed as well.
+        var input = Collections("small", "big", "ghost");
+
+        var ordered = WeightedCollectionOrderer.Order(input, WriteTable(Table), c => c.TestCollectionDisplayName, Classes, _ => { });
+
+        Assert.Equal(["ghost", "big", "small"], Names(ordered));
     }
 
     [Fact]
@@ -279,7 +309,8 @@ public sealed class WeightedCollectionOrdererTests : IDisposable
     public void A_class_the_table_lacks_converts_its_fill_by_its_collections_kind()
     {
         // The other-kind fill is the mean of the table's other classes: (8 + 12) / 2 = 10, and it is a weight. In a serial collection
-        // it is 10 s, in a parallel one 40 s, so "unknown-par" starts before "known-serial" (12 s) and "unknown-serial" does not.
+        // it is 10 s, in a parallel one 40 s, so "unknown-par" starts before "unknown-serial". Both lack a weight (#10748) and
+        // start before "known-serial" (12 s), which is timed.
         var input = Collections("known-serial", "unknown-serial", "unknown-par");
         var table = WriteTable("""{"classes": {"N.KnownSerialTests": 12, "N.OtherTests": 8}}""");
         var classes = () => (IReadOnlyDictionary<string, List<string>>)new Dictionary<string, List<string>>
@@ -290,7 +321,7 @@ public sealed class WeightedCollectionOrdererTests : IDisposable
         var ordered = WeightedCollectionOrderer.Order(
             input, table, c => c.TestCollectionDisplayName, classes, _ => { }, null, name => name.EndsWith("serial", StringComparison.Ordinal));
 
-        Assert.Equal(["unknown-par", "known-serial", "unknown-serial"], Names(ordered));
+        Assert.Equal(["unknown-par", "unknown-serial", "known-serial"], Names(ordered));
     }
 
     [Fact]
