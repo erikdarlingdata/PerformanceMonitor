@@ -140,6 +140,36 @@ public sealed class PerfCastProjectionCheckRulesTests
     }
 
     [Fact]
+    public void ATrippedGuardrail_NamesThe95PercentBand_OnlyWhenTheBandWasMeasured_InTheSentenceAndTheToolsNode()
+    {
+        /* #10653: thin history measures no band, so a trip then says no band is shown, never that the band is the 95% band. */
+        var tripped = PerfCastGuardrail.Evaluate([true, true, true, false, false], 2);
+        Assert.True(tripped.Tripped);
+        Assert.DoesNotContain("95%", tripped.Sentence, StringComparison.Ordinal);
+
+        var measured = PerfCastGuardrail.SentenceFor(tripped, bandMeasured: true);
+        Assert.Equal(tripped.Sentence + " Its CPU band is the 95% band.", measured);
+        var unmeasured = PerfCastGuardrail.SentenceFor(tripped, bandMeasured: false);
+        Assert.StartsWith(tripped.Sentence, unmeasured, StringComparison.Ordinal);
+        Assert.DoesNotContain("95%", unmeasured, StringComparison.Ordinal);
+        Assert.Contains("no CPU band", unmeasured, StringComparison.Ordinal);
+
+        /* get_headroom_projection's guardrail object says the same. */
+        using var node = JsonDocument.Parse(JsonSerializer.Serialize(DarlingMcpPerfCastGuardrail.Node(tripped, bandMeasured: false)));
+        Assert.Equal(unmeasured, node.RootElement.GetProperty("sentence").GetString());
+        Assert.Equal("none (band_measured is false)", node.RootElement.GetProperty("band_shown").GetString());
+        using var bandNode = JsonDocument.Parse(JsonSerializer.Serialize(DarlingMcpPerfCastGuardrail.Node(tripped, bandMeasured: true)));
+        Assert.Equal(measured, bandNode.RootElement.GetProperty("sentence").GetString());
+        Assert.Equal("95% only (lower_95, upper_95)", bandNode.RootElement.GetProperty("band_shown").GetString());
+
+        /* A guardrail that did not trip keeps its own sentence. */
+        var clear = PerfCastGuardrail.Evaluate([false, false, false, false, false], 2);
+        Assert.Equal(clear.Sentence, PerfCastGuardrail.SentenceFor(clear, bandMeasured: false));
+        Assert.Equal("80% and 95%", PerfCastGuardrail.BandShown(clear, bandMeasured: true));
+        Assert.Equal("none (band_measured is false)", PerfCastGuardrail.BandShown(clear, bandMeasured: false));
+    }
+
+    [Fact]
     public void AProjectionWithNoDecision_OrAWhatIf_HasNoDecision()
     {
         const string decision = "\"decision\":{\"metric\":\"cpu_p95\",\"limit\":80,\"crosses\":true,\"by_utc\":\"2026-12-01T00:00:00Z\",\"weekday\":\"Tuesday\",\"sentence\":\"s\"}";

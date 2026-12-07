@@ -14,6 +14,10 @@
          CS4014: still fires where a test discards the Task that Assert.Single returns for an in-flight run.
          NU1701: CredentialManagement and SkiaSharp.Views.WPF (reached through the app projects) have no .NET 10 build. -->
     <NoWarn>$(NoWarn);CS4014;NU1701;xUnit1051</NoWarn>
+    <!-- #10656: the suite has grown past the compiler's limit on the combined length of user strings in one
+         assembly (CS8103). This feature flag makes the compiler emit string literals into the data section
+         instead of the user string heap, which has no such limit. -->
+    <Features>$(Features);experimental-data-section-string-literals</Features>
   </PropertyGroup>
 
   <ItemGroup>

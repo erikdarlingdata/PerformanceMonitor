@@ -129,6 +129,13 @@ function Wait-PostgresStart([bool] $quiet = $false) {
 # A trap covers its whole scope, the parameter checks and the dry run included, so the functions it calls come first in the script.
 trap { Wait-PostgresStart $true; break }
 
+# #10662: the attempt is part of the timing file names, and Invoke-Parts removes a part's earlier files by a filter built from it, so
+# a wildcard in it would match other attempts' files. A number (the workflow's run attempt) or a pinned-hour pass name
+# (run-pinned-hour.ps1 -Label late or early) is taken, anything else fails the leg before a file is removed.
+function Assert-RunAttempt([string] $value) {
+    if ($value -cnotmatch '\A(?:[0-9]+|late|early)\z') { throw "-RunAttempt must be a number or late or early, got '$value'" }
+}
+Assert-RunAttempt $RunAttempt
 if ($LegCount -lt 1) { throw "-LegCount must be at least 1, got $LegCount" }
 if ($AllLegs -and -not $DryRun) { throw '-AllLegs is only for -DryRun' }
 if (-not $AllLegs -and ($Leg -lt 1 -or $Leg -gt $LegCount)) { throw "-Leg must be 1..$LegCount, got $Leg" }
@@ -191,8 +198,18 @@ function Select-ByKey([string[]] $names, [string] $csv) {
     return $picked
 }
 
-$tmp = Join-Path ([System.IO.Path]::GetTempPath()) 'ci-leg'
+# #10636: a folder of its own for each run, so two runs on one machine at once (two dry runs from different worktrees) do not
+# overwrite each other's class, parts and quarantine files. Nothing removes it: the files stay for reading after the run.
+$tmp = Join-Path ([System.IO.Path]::GetTempPath()) "ci-leg-$([guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+
+# #10400 the CI quarantine decision, saved once for the run. #10662: in the run's own folder, so two legs at once in one checkout
+# each keep their own decision (TestResults/ is the checkout's). The dry run's verdicts and the real leg's test processes read it.
+$quarantineFile = ''
+if ($QuarantineJson) {
+    $quarantineFile = Join-Path $tmp 'quarantine.json'
+    Set-Content -LiteralPath $quarantineFile -Value $QuarantineJson -Encoding utf8
+}
 
 function Get-WeightedNames([string] $weightsFile, [string] $prefix) {
     $table = Get-Content -Raw -LiteralPath $weightsFile | ConvertFrom-Json
@@ -231,16 +248,14 @@ function Test-QuarantineEmptiedPart($spec) {
 
 # With -DryRun and -QuarantineJson: what the zero-test check would say of each part (#10541), from the same listing.
 function Write-QuarantineVerdicts([string] $suite, $split) {
-    if (-not $QuarantineJson) { return }
-    $file = Join-Path $tmp 'quarantine.json'
-    Set-Content -LiteralPath $file -Value $QuarantineJson -Encoding utf8
+    if (-not $quarantineFile) { return }
     $exe = if ($suite -eq 'darling') { $darlingExe } else { $liteExe }
     # The Lite main and P classes run in one process, so they are one part, as in the real leg.
     $parts = if ($suite -eq 'darling') { [ordered]@{ main = $split.Main; P = $split.P; M = $split.M } } else { [ordered]@{ main = @($split.Main) + @($split.P); M = $split.M } }
     foreach ($part in $parts.Keys) {
         $classes = @($parts[$part])
         if ($classes.Count -eq 0) { continue }
-        $spec = @{ Suite = $suite; Tag = $part; Classes = $classes; Exe = $exe; QuarantineFile = $file }
+        $spec = @{ Suite = $suite; Tag = $part; Classes = $classes; Exe = $exe; QuarantineFile = $quarantineFile }
         $verdict = if (Test-QuarantineEmptiedPart $spec) { 'the quarantine leaves its classes no test, so a zero-test report passes' } else { 'a zero-test report fails the leg' }
         Write-Host "  $suite $part part ($($classes.Count) classes): $verdict"
     }
@@ -298,8 +313,15 @@ function Get-LiteClasses {
 # the part (P or M) Split-Slice gives them, so every leg derives the same partition from the same lists. Returns Darling and Lite,
 # each the header line and this shard's classes ($null for a suite the leg does not run). A packer failure stops the leg:
 # guessing a cut here could run a class twice or never.
+#
+# #10636: with -DryRun -AllLegs the cut is made once for every leg (pack-legs --all-shards) and not once a leg. Each cut reads both
+# test trees and packs every class, and it is the same on every leg, so a dry run of 62 legs took minutes. The first call cuts, and
+# each later call hands its leg that shard of the one cut.
+$script:allShardSlices = $null
 function Get-LegSlices([string[]] $darling, [string[]] $lite, [int] $shard, [string] $label) {
-    $packArgs = @('pack-legs', '--shards', $LegCount, '--shard', $shard)
+    if ($script:allShardSlices) { return $script:allShardSlices[$shard] }
+    $packArgs = @('pack-legs', '--shards', $LegCount)
+    $packArgs += if ($AllLegs) { @('--all-shards') } else { @('--shard', $shard) }
     foreach ($spec in @(@('darling', $darling, $darlingWeights, $runDarling), @('lite', $lite, $liteWeights, $runLite))) {
         $suite, $classes, $weightsFile, $runs = $spec
         if (-not $runs) { continue }
@@ -313,24 +335,43 @@ function Get-LegSlices([string[]] $darling, [string[]] $lite, [int] $shard, [str
     }
     $packed = @(python -I (Join-Path $scripts 'darling-shard-pack.py') @packArgs)
     if ($LASTEXITCODE -ne 0) { throw "darling-shard-pack.py pack-legs failed for $label with exit code $LASTEXITCODE" }
-    $slices = @{}
+    # `<suite><TAB><class>` for the one shard, `<suite><TAB><shard><TAB><class>` for every shard.
+    $shardCount = if ($AllLegs) { $LegCount } else { 1 }
+    $headers = @{}
+    $lists = @{}
     foreach ($suite in 'darling', 'lite') {
-        $slices[$suite] = $null
-        $header = @($packed | Where-Object { $_ -like "# $suite *" })
-        if ($header.Count -eq 0) { continue }
-        $prefix = "$suite`t"
-        $slices[$suite] = [pscustomobject]@{
-            Header  = ($header -join ' ').Substring(2)
-            Classes = @($packed | Where-Object { $_ -like "$prefix*" } | ForEach-Object { $_.Substring($prefix.Length) })
-        }
+        $headers[$suite] = (@($packed | Where-Object { $_ -like "# $suite *" }) -join ' ')
+        $lists[$suite] = @(foreach ($k in 1..$shardCount) { , [System.Collections.Generic.List[string]]::new() })
     }
-    return [pscustomobject]@{ Darling = $slices['darling']; Lite = $slices['lite'] }
+    foreach ($line in $packed) {
+        if ($line.StartsWith('#')) { continue }
+        $f = $line.Split("`t")
+        if ($AllLegs) { $lists[$f[0]][[int]$f[1]].Add($f[2]) } else { $lists[$f[0]][0].Add($f[1]) }
+    }
+    $perShard = @(foreach ($k in 0..($shardCount - 1)) {
+        $slices = @{}
+        foreach ($suite in 'darling', 'lite') {
+            $slices[$suite] = $null
+            if ($headers[$suite]) { $slices[$suite] = [pscustomobject]@{ Header = $headers[$suite].Substring(2); Classes = @($lists[$suite][$k]) } }
+        }
+        , [pscustomobject]@{ Darling = $slices['darling']; Lite = $slices['lite'] }
+    })
+    if ($AllLegs) { $script:allShardSlices = $perShard; return $perShard[$shard] }
+    return $perShard[0]
+}
+
+# #10636: a suite's slice that is empty on one leg runs nothing and does not fail the leg, in every plan. The packer places a class
+# where the leg's modelled time grows least and proves every class is in exactly one leg, and Lite runs beside Darling main, so
+# while the Lite load stays under a leg's Darling main time every Lite class goes to the same light leg. Forcing a class onto
+# each leg would undo that placement. A suite with no class at all still throws in Get-LegSlices.
+function Write-EmptySlice([string] $suite, [int] $shard) {
+    Write-Host "$suite shard ${shard}: no class in this slice, so it runs no test. The other legs run them."
 }
 
 function Write-Slice([string] $title, $slice, [int] $total) {
     Write-Host "::group::$title - $($slice.Classes.Count) of $total classes ($($slice.Header))"
     foreach ($c in $slice.Classes) { Write-Host "  $c" }
-    if ($slice.Classes.Count -eq 0 -and $Areas -eq 'classes') { Write-Host "  (none of the named classes is in this slice: it runs no test, and the other legs run them)" }
+    # #10662: an empty slice's note is Write-EmptySlice's alone, in every plan, so it is printed once.
     Write-Host '::endgroup::'
 }
 
@@ -403,6 +444,15 @@ function Split-Slice([string[]] $classes, [string] $suite) {
             $scanFile = Join-Path $CollectionScanDir "ci-collections-$suite.txt"
             if (-not (Test-Path -LiteralPath $scanFile)) { throw "the collection scan $scanFile does not exist - the build artifact does not carry it" }
             $scanLines = @(Get-Content -LiteralPath $scanFile)
+            # #10655: only the line shapes ci-collections-scan.py writes, with every field filled in (a `use<TAB>Class` line would lose that
+            # class's collection without a word). rev, dir and tree have 2 fields, use 3 and serial 2.
+            $lineNo = 0
+            foreach ($scanLine in $scanLines) {
+                $lineNo++
+                $fields = @($scanLine -split "`t")
+                $want = switch -CaseSensitive ($fields[0]) { 'use' { 3 } { $_ -cin 'rev', 'dir', 'tree', 'serial' } { 2 } default { -1 } }
+                if ($fields.Count -ne $want -or @($fields | Where-Object { $_ -eq '' }).Count -gt 0) { throw "the collection scan $scanFile line $lineNo is not a rev, dir, tree, use or serial line with its fields filled in: '$scanLine' - make it again with ci-collections-scan.py, or drop -CollectionScanDir for a local run" }
+            }
             # #10650: a scan with no `use` or `serial` line, or one made from another commit, would put classes in the main process
             # beside classes they must not run beside. A hosted leg checks out the build job's sha, so only a local run can differ.
             if (-not @($scanLines | Where-Object { $_ -like "use`t*" -or $_ -like "serial`t*" })) { throw "the collection scan $scanFile has no use or serial line, so it is empty or damaged - make it again with ci-collections-scan.py, or drop -CollectionScanDir for a local run" }
@@ -411,6 +461,19 @@ function Split-Slice([string[]] $classes, [string] $suite) {
             $legSha = (git -C $scripts rev-parse HEAD 2>&1 | Out-String).Trim()
             if ($LASTEXITCODE -ne 0) { throw "git rev-parse HEAD failed in $scripts, so the leg cannot check the collection scan's commit: $legSha" }
             if ($scanSha -ne $legSha) { throw "the collection scan $scanFile was made from commit $scanSha but this leg is at commit $legSha - drop -CollectionScanDir for a local run" }
+            # #10655: the commit does not see an uncommitted edit to a [Collection] attribute, or a scan of the other suite's folder.
+            # The scan's own helper computes this folder's two lines, so both sides hash the same git output.
+            $scanDirLine = @($scanLines | Where-Object { $_ -like "dir`t*" } | Select-Object -First 1)
+            $scanDir = if ($scanDirLine) { ($scanDirLine[0] -split "`t")[1] } else { '(no dir line)' }
+            if ($scanDir -cne $dir) { throw "the collection scan $scanFile read the tests folder '$scanDir' but this leg's $suite suite is '$dir' - make it again with ci-collections-scan.py start $suite $dir, or drop -CollectionScanDir for a local run" }
+            $repoRoot = (git -C $scripts rev-parse --show-toplevel 2>&1 | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0) { throw "git rev-parse --show-toplevel failed in $scripts, so the leg cannot find $dir to check the collection scan's uncommitted state: $repoRoot" }
+            $ownLines = @(python -I (Join-Path $scripts 'ci-collections-scan.py') fingerprint (Join-Path $repoRoot $dir) 2>&1 | ForEach-Object { "$_" })
+            if ($LASTEXITCODE -ne 0) { throw "ci-collections-scan.py fingerprint failed for $dir, so the leg cannot check the collection scan's uncommitted state: $($ownLines -join ' ')" }
+            $ownTree = @($ownLines | Where-Object { $_ -like "tree`t*" } | Select-Object -First 1)
+            $scanTreeLine = @($scanLines | Where-Object { $_ -like "tree`t*" } | Select-Object -First 1)
+            $scanTree = if ($scanTreeLine) { ($scanTreeLine[0] -split "`t")[1] } else { '(no tree line)' }
+            if (-not $ownTree -or $scanTree -cne ($ownTree[0] -split "`t")[1]) { throw "the collection scan $scanFile was made with other uncommitted changes to $dir than this leg has (its tree is $scanTree, this leg's is $(if ($ownTree) { ($ownTree[0] -split "`t")[1] } else { 'missing' })) - drop -CollectionScanDir for a local run" }
             $script:collectionScan[$suite] = $scanLines
         }
         else {
@@ -470,6 +533,7 @@ if ($DryRun) {
         if ($runDarling) {
             $s = $legSlices.Darling
             Write-Slice "Darling.Tests slice, leg $i" $s $darlingClasses.Count
+            if ($s.Classes.Count -eq 0) { Write-EmptySlice 'darling' ($i - 1) }
             foreach ($c in $s.Classes) { $seen["D:$c"] = 1 + [int]$seen["D:$c"] }
             if ($s.Classes.Count -gt 0) {
                 $split = Split-Slice $s.Classes 'darling'
@@ -480,6 +544,7 @@ if ($DryRun) {
         if ($runLite) {
             $s = $legSlices.Lite
             Write-Slice "Lite.Tests slice, leg $i" $s $liteClasses.Count
+            if ($s.Classes.Count -eq 0) { Write-EmptySlice 'lite' ($i - 1) }
             foreach ($c in $s.Classes) { $seen["L:$c"] = 1 + [int]$seen["L:$c"] }
             if ($s.Classes.Count -gt 0) {
                 $split = Split-Slice $s.Classes 'lite'
@@ -549,13 +614,9 @@ Write-Host "leg setup (#10625): listing, cutting and splitting the classes took 
 
 # #10400 the CI quarantine: the plan decided once which live entries of .github/ci-quarantine.txt this run honors. A pull request
 # leaves them out (-method- arguments below). A dev run runs them, and a shard that failed only on them does not fail the leg
-# (quarantine-leg.ps1). Without a decision nothing is left out and nothing is tolerated.
+# (quarantine-leg.ps1). Without a decision nothing is left out and nothing is tolerated. The decision is $quarantineFile, saved in
+# the run's folder above.
 . (Join-Path $scripts 'quarantine-leg.ps1')
-$quarantineFile = ''
-if ($QuarantineJson) {
-    $quarantineFile = Join-Path (Get-Location).Path 'TestResults/quarantine.json'
-    Set-Content -LiteralPath $quarantineFile -Value $QuarantineJson -Encoding utf8
-}
 
 # Runs one piece without letting its failure (a throw or a non-zero exit) skip the pieces after it.
 function Invoke-Piece([string] $name, [scriptblock] $body) {
@@ -701,6 +762,15 @@ function Get-ReportedTestCount($spec) {
 function Invoke-Parts([string] $phase, [object[]] $specs) {
     $specs = @($specs | Where-Object { $_ -and $_.Classes.Count -gt 0 })
     if ($specs.Count -eq 0) { return }
+    # #10662: a rerun in the same checkout keeps the leg's tags and attempt, so a part's files from an earlier run would be read as
+    # this run's: an extra chunk's timing xml counted as its tests (a run with more chunks, or a chunk that writes no file this time),
+    # and the appended runner log judged by the quarantine verdict. They go before the part starts.
+    foreach ($spec in $specs) {
+        Assert-RunAttempt $spec.RunAttempt
+        $old = @(Get-ChildItem -LiteralPath TestResults -File -Filter "$($spec.Suite)-timing-$($spec.Tag)-*-a$($spec.RunAttempt).xml" -ErrorAction SilentlyContinue)
+        $old += @(Get-ChildItem -LiteralPath TestResults -File -Filter "$($spec.Suite)-runner-$($spec.Tag).log" -ErrorAction SilentlyContinue)
+        foreach ($file in $old) { Remove-Item -LiteralPath $file.FullName -Force }
+    }
     Write-Host "== $phase, $($specs.Count) test process(es) at once: $(($specs | ForEach-Object { "$($_.Suite) $($_.Tag) ($($_.Classes.Count) classes)" }) -join ', ')"
     $phaseStart = Get-Date
     $runs = @(foreach ($spec in $specs) {
@@ -741,9 +811,8 @@ foreach ($suite in @('darling', 'lite')) {
     $label = if ($suite -eq 'darling') { "Darling.Tests slice $Leg of $LegCount" } else { "Lite.Tests slice $Leg of $LegCount" }
     if ($null -eq $slice) { continue }
     if ($slice.Classes.Count -eq 0) {
-        # Only the classes plan may hand a leg none of its few classes: the other legs run them all (the packer proves it).
-        if ($Areas -ne 'classes') { $failed.Add("$label (shard $shard has no class to run)") }
-        else { Write-Host "$suite shard ${shard}: no named class in this slice, so it runs no test. The other legs run them." }
+        # Any plan may hand a leg none of a suite's classes: the other legs run them all (the packer proves it, #10636).
+        Write-EmptySlice $suite $shard
         continue
     }
     if ($suite -eq 'darling') {

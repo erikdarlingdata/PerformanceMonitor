@@ -149,6 +149,115 @@ public sealed class DarlingPerfCastStorageReaderLiveTests
         Assert.Equal(("OtherDb", 3), (gone.DatabaseName, gone.FileId));
     }
 
+    [Fact]
+    public async Task AProbeThatFailsAfterTheDaysReading_SetsTheLimitFromItsGrowthSetting()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live PerfCast storage read test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            /* #10630: measured at 06:00 every day, growing 10 MB a day with 64 MB autogrow and 500 MB free. Day 0's 09:00
+               probe fails to read used space and finds autogrow turned off at 1,100 MB allocated. The day keeps its 06:00
+               reading, and the file still cannot grow past 1,100 MB. */
+            var asOfDay = DateTime.SpecifyKind(AsOf.Date, DateTimeKind.Unspecified);
+            for (var d = -29; d <= 0; d++)
+            {
+                var used = 1000m + 10m * d;
+                await SeedFile(connection, ct, ServerId, ServerName, asOfDay.AddDays(d).AddHours(6), 1, "SalesDb_data", "ROWS", used, used, -1m, 500m, 64m, null);
+            }
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO database_size_stats (collection_id, collection_time, server_id, server_name, database_name, file_id, file_name, file_type_desc, total_size_mb, max_size_mb, volume_mount_point, volume_free_mb, auto_growth_mb) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+                CollectionIdGenerator.Next(), asOfDay.AddHours(9), ServerId, ServerName, "SalesDb", 1, "SalesDb_data", "ROWS", 1100m, -1m, "D:\\", 500m, 0m);
+        }
+
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var result = await DarlingPerfCastStorageReader.ProjectAsync(dataSource, ServerId, null, AsOf, 28, 1m, 30, ct);
+
+        var file = Assert.Single(result.Files);
+        Assert.Equal(1000m, file.CurrentUsedMb);
+        Assert.Equal(StorageLimitKind.AllocatedSize, file.FirstLimit.Kind);
+        Assert.Equal(1100m, file.FirstLimit.LimitUsedMb);
+    }
+
+    [Fact]
+    public async Task AFileMovedAndItsFirstProbeThereFailed_NamesTheVolumeItIsJudgedOn()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live PerfCast storage read test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            /* #10630: measured at 06:00 every day on D: with 500 MB free. Day 0's 09:00 probe finds the file renamed and on
+               E: with 50 MB free, and fails to read used space. The limit is E:'s free space, so the file names E:. */
+            var asOfDay = DateTime.SpecifyKind(AsOf.Date, DateTimeKind.Unspecified);
+            for (var d = -29; d <= 0; d++)
+            {
+                var used = 1000m + 10m * d;
+                await SeedFile(connection, ct, ServerId, ServerName, asOfDay.AddDays(d).AddHours(6), 1, "SalesDb_data", "ROWS", used, used, -1m, 500m, 64m, null);
+            }
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO database_size_stats (collection_id, collection_time, server_id, server_name, database_name, file_id, file_name, file_type_desc, total_size_mb, max_size_mb, volume_mount_point, volume_free_mb, auto_growth_mb) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+                CollectionIdGenerator.Next(), asOfDay.AddHours(9), ServerId, ServerName, "SalesDb", 1, "SalesDb_moved", "ROWS", 1000m, -1m, "E:\\", 50m, 64m);
+        }
+
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var result = await DarlingPerfCastStorageReader.ProjectAsync(dataSource, ServerId, null, AsOf, 28, 1m, 30, ct);
+
+        var file = Assert.Single(result.Files);
+        Assert.Equal(("SalesDb_moved", "E:\\"), (file.FileName, file.VolumeMountPoint));
+        Assert.Equal(StorageLimitKind.VolumeFree, file.FirstLimit.Kind);
+        Assert.Equal(1050m, file.FirstLimit.LimitUsedMb);
+    }
+
+    [Fact]
+    public async Task AFailedProbeWithTheReadingsStamp_SetsTheLimitByItsLaterCollection()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live PerfCast storage read test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            /* #10630: measured at 06:00 every day with 64 MB autogrow. A probe with day 0's 06:00 stamp and a later
+               collection fails to read used space and finds autogrow turned off at 1,100 MB allocated. */
+            var asOfDay = DateTime.SpecifyKind(AsOf.Date, DateTimeKind.Unspecified);
+            for (var d = -29; d <= 0; d++)
+            {
+                var used = 1000m + 10m * d;
+                await SeedFile(connection, ct, ServerId, ServerName, asOfDay.AddDays(d).AddHours(6), 1, "SalesDb_data", "ROWS", used, used, -1m, 500m, 64m, null);
+            }
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO database_size_stats (collection_id, collection_time, server_id, server_name, database_name, file_id, file_name, file_type_desc, total_size_mb, max_size_mb, volume_mount_point, volume_free_mb, auto_growth_mb) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+                CollectionIdGenerator.Next(), asOfDay.AddHours(6), ServerId, ServerName, "SalesDb", 1, "SalesDb_data", "ROWS", 1100m, -1m, "D:\\", 500m, 0m);
+        }
+
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var result = await DarlingPerfCastStorageReader.ProjectAsync(dataSource, ServerId, null, AsOf, 28, 1m, 30, ct);
+
+        var file = Assert.Single(result.Files);
+        Assert.Equal(1000m, file.CurrentUsedMb);
+        Assert.Equal(StorageLimitKind.AllocatedSize, file.FirstLimit.Kind);
+        Assert.Equal(1100m, file.FirstLimit.LimitUsedMb);
+    }
+
     private static async Task SeedAsync(NpgsqlConnection c, CancellationToken ct)
     {
         await DarlingMcpTestData.RegisterServerAsync(c, ServerId, ServerName, ct);
