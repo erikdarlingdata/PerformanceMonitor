@@ -117,12 +117,12 @@ public sealed class QueryEventsDatabaseFilterLiveTests
             var end = await SeedAsync(cs!, ct);
             var start = end.AddHours(-1);
 
-            var ab = await DarlingPlanCorrectionReader.GetPlanCorrectionsAsync(postgres, ServerId, start, end, 100, DatabaseFilter.Of([DbA, DbB]), ct);
+            var ab = await DarlingPlanCorrectionReader.GetPlanCorrectionsAsync(postgres, ServerId, start, end, 100, DatabaseFilter.Of([DbA, DbB]), cancellationToken: ct);
             Assert.Equal(new[] { DbA, DbA, DbA, DbB }, ab.Select(r => r.DatabaseName).Order().ToArray());
-            var all = await DarlingPlanCorrectionReader.GetPlanCorrectionsAsync(postgres, ServerId, start, end, 100, DatabaseFilter.All, ct);
+            var all = await DarlingPlanCorrectionReader.GetPlanCorrectionsAsync(postgres, ServerId, start, end, 100, DatabaseFilter.All, cancellationToken: ct);
             Assert.Equal(6, all.Count);
             /* Newest capture first: unfiltered, the top 2 are C and A (the newest capture); the cap applies after the filter, so [A, B]'s top 2 is A, then B (C's older row is out). */
-            var capped = await DarlingPlanCorrectionReader.GetPlanCorrectionsAsync(postgres, ServerId, start, end, 2, DatabaseFilter.Of([DbA, DbB]), ct);
+            var capped = await DarlingPlanCorrectionReader.GetPlanCorrectionsAsync(postgres, ServerId, start, end, 2, DatabaseFilter.Of([DbA, DbB]), cancellationToken: ct);
             Assert.Equal(new[] { DbA, DbB }, capped.Select(r => r.DatabaseName).ToArray());
 
             /* The newest capture holds A and C only. Filtering to [A, B] keeps A and does NOT fall back to B's older capture. */

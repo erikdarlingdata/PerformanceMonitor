@@ -128,9 +128,9 @@ public sealed class DarlingMcpPlanCorrectionTools
                reach, and `total_recommendations` published that page as the window's count. */
             var rows = collapse
                 ? await DarlingPlanCorrectionReader.GetCollapsedPlanCorrectionsAsync(
-                    postgres, resolved.ServerId, now.AddHours(-hours_back), now, limit + 1, databaseFilter, cancellationToken, queryId)
+                    postgres, resolved.ServerId, now.AddHours(-hours_back), now, limit + 1, databaseFilter, queryId, cancellationToken)
                 : await DarlingPlanCorrectionReader.GetPlanCorrectionsAsync(
-                    postgres, resolved.ServerId, now.AddHours(-hours_back), now, limit + 1, databaseFilter, cancellationToken, queryId);
+                    postgres, resolved.ServerId, now.AddHours(-hours_back), now, limit + 1, databaseFilter, queryId, cancellationToken);
             var truncated = rows.Count > limit;
             var page = truncated ? rows.Take(limit).ToList() : rows;
 

@@ -283,15 +283,15 @@ ORDER BY lower(database_name), database_name";
     /// to the chosen databases before the cap (<see cref="DatabaseFilter.All"/>, the default: every database), and <paramref name="queryId"/>
     /// (#10845) to that Query Store query id before the cap (null, the default: every query).</summary>
     public static Task<List<PlanCorrectionRow>> GetPlanCorrectionsAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int cap, DatabaseFilter databases = default, CancellationToken cancellationToken = default,
-        long? queryId = null)
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int cap, DatabaseFilter databases = default, long? queryId = null,
+        CancellationToken cancellationToken = default)
         => ReadPlanCorrectionsAsync(postgres, serverId, startUtc, endUtc, cap, databases, queryId, collapse: false, cancellationToken);
 
     /// <summary><see cref="GetPlanCorrectionsAsync"/> collapsed to one row per recommendation (#5644 W21, <see cref="PlanCorrectionsCollapsedSql"/>):
     /// each row is the recommendation's newest capture with <c>FirstSeen</c> and <c>CaptureCount</c> set, and the cap counts recommendations.</summary>
     public static Task<List<PlanCorrectionRow>> GetCollapsedPlanCorrectionsAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int cap, DatabaseFilter databases = default, CancellationToken cancellationToken = default,
-        long? queryId = null)
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int cap, DatabaseFilter databases = default, long? queryId = null,
+        CancellationToken cancellationToken = default)
         => ReadPlanCorrectionsAsync(postgres, serverId, startUtc, endUtc, cap, databases, queryId, collapse: true, cancellationToken);
 
     private static async Task<List<PlanCorrectionRow>> ReadPlanCorrectionsAsync(
