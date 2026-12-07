@@ -431,6 +431,15 @@ function Split-Slice([string[]] $classes, [string] $suite) {
             $scanFile = Join-Path $CollectionScanDir "ci-collections-$suite.txt"
             if (-not (Test-Path -LiteralPath $scanFile)) { throw "the collection scan $scanFile does not exist - the build artifact does not carry it" }
             $scanLines = @(Get-Content -LiteralPath $scanFile)
+            # #10655: only the line shapes ci-collections-scan.py writes, with every field filled in (a `use<TAB>Class` line would lose that
+            # class's collection without a word). rev, dir and tree have 2 fields, use 3 and serial 2.
+            $lineNo = 0
+            foreach ($scanLine in $scanLines) {
+                $lineNo++
+                $fields = @($scanLine -split "`t")
+                $want = switch -CaseSensitive ($fields[0]) { 'use' { 3 } { $_ -cin 'rev', 'dir', 'tree', 'serial' } { 2 } default { -1 } }
+                if ($fields.Count -ne $want -or @($fields | Where-Object { $_ -eq '' }).Count -gt 0) { throw "the collection scan $scanFile line $lineNo is not a rev, dir, tree, use or serial line with its fields filled in: '$scanLine' - make it again with ci-collections-scan.py, or drop -CollectionScanDir for a local run" }
+            }
             # #10650: a scan with no `use` or `serial` line, or one made from another commit, would put classes in the main process
             # beside classes they must not run beside. A hosted leg checks out the build job's sha, so only a local run can differ.
             if (-not @($scanLines | Where-Object { $_ -like "use`t*" -or $_ -like "serial`t*" })) { throw "the collection scan $scanFile has no use or serial line, so it is empty or damaged - make it again with ci-collections-scan.py, or drop -CollectionScanDir for a local run" }
@@ -439,6 +448,19 @@ function Split-Slice([string[]] $classes, [string] $suite) {
             $legSha = (git -C $scripts rev-parse HEAD 2>&1 | Out-String).Trim()
             if ($LASTEXITCODE -ne 0) { throw "git rev-parse HEAD failed in $scripts, so the leg cannot check the collection scan's commit: $legSha" }
             if ($scanSha -ne $legSha) { throw "the collection scan $scanFile was made from commit $scanSha but this leg is at commit $legSha - drop -CollectionScanDir for a local run" }
+            # #10655: the commit does not see an uncommitted edit to a [Collection] attribute, or a scan of the other suite's folder.
+            # The scan's own helper computes this folder's two lines, so both sides hash the same git output.
+            $scanDirLine = @($scanLines | Where-Object { $_ -like "dir`t*" } | Select-Object -First 1)
+            $scanDir = if ($scanDirLine) { ($scanDirLine[0] -split "`t")[1] } else { '(no dir line)' }
+            if ($scanDir -cne $dir) { throw "the collection scan $scanFile read the tests folder '$scanDir' but this leg's $suite suite is '$dir' - make it again with ci-collections-scan.py start $suite $dir, or drop -CollectionScanDir for a local run" }
+            $repoRoot = (git -C $scripts rev-parse --show-toplevel 2>&1 | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0) { throw "git rev-parse --show-toplevel failed in $scripts, so the leg cannot find $dir to check the collection scan's uncommitted state: $repoRoot" }
+            $ownLines = @(python -I (Join-Path $scripts 'ci-collections-scan.py') fingerprint (Join-Path $repoRoot $dir) 2>&1 | ForEach-Object { "$_" })
+            if ($LASTEXITCODE -ne 0) { throw "ci-collections-scan.py fingerprint failed for $dir, so the leg cannot check the collection scan's uncommitted state: $($ownLines -join ' ')" }
+            $ownTree = @($ownLines | Where-Object { $_ -like "tree`t*" } | Select-Object -First 1)
+            $scanTreeLine = @($scanLines | Where-Object { $_ -like "tree`t*" } | Select-Object -First 1)
+            $scanTree = if ($scanTreeLine) { ($scanTreeLine[0] -split "`t")[1] } else { '(no tree line)' }
+            if (-not $ownTree -or $scanTree -cne ($ownTree[0] -split "`t")[1]) { throw "the collection scan $scanFile was made with other uncommitted changes to $dir than this leg has (its tree is $scanTree, this leg's is $(if ($ownTree) { ($ownTree[0] -split "`t")[1] } else { 'missing' })) - drop -CollectionScanDir for a local run" }
             $script:collectionScan[$suite] = $scanLines
         }
         else {

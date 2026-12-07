@@ -39,9 +39,12 @@ scan_dir = tempfile.TemporaryDirectory()
 # A leg refuses a scan from another commit and one with no `use` or `serial` line (#10650), so each scan names this commit and holds
 # one `use` line for a class that does not exist.
 head = subprocess.run(["git", "-C", scripts, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
-for suite in ("darling", "lite"):
+# #10655: a scan also carries the `dir` and `tree` lines of its tests folder, which `ci-collections-scan.py fingerprint` prints.
+for suite, tests in (("darling", "Darling/Darling.Tests"), ("lite", "Lite.Tests")):
+    header = subprocess.run([sys.executable, "-I", os.path.join(scripts, "ci-collections-scan.py"), "fingerprint", os.path.join(repo, tests)],
+                            capture_output=True, text=True, check=True).stdout.replace("\r", "")
     with open(os.path.join(scan_dir.name, f"ci-collections-{suite}.txt"), "w", encoding="utf-8", newline="\n") as f:
-        f.write(f"rev\t{head}\nuse\tNoSuchClass\tsome-collection\n")
+        f.write(f"rev\t{head}\n{header}use\tNoSuchClass\tsome-collection\n")
 
 
 out_dir = tempfile.TemporaryDirectory()
