@@ -206,7 +206,7 @@ if ($OnlyDarlingClassesFile -or $OnlyLiteClassesFile) { Write-Host "class lists 
 $runDarling = $Areas -ne 'classes' -or [bool]$OnlyDarlingClasses
 $runLite = $Areas -ne 'classes' -or [bool]$OnlyLiteClasses
 if ($Areas -eq 'classes' -and -not $OnlyDarlingClasses -and -not $OnlyLiteClasses) { throw '-Areas classes needs -OnlyDarlingClasses or -OnlyLiteClasses' }
-function Select-ByKey([string[]] $names, [string] $csv) {
+function Select-ByKey([string[]] $names, [string] $csv, [bool] $fromWeights = $false) {
     $only = @($csv -split ',' | Where-Object { $_ })
     $picked = @($names | Where-Object { $only -contains ($_ -split '[.+/]')[-1] })
     # #6734: every class the plan named must be in the listing. A name that matches nothing would otherwise run no test
@@ -215,7 +215,11 @@ function Select-ByKey([string[]] $names, [string] $csv) {
     $missing = @($only | Where-Object { $found -notcontains $_ })
     if ($missing.Count -gt 0) {
         $message = "#6734: the plan named test classes the listing does not have: $($missing -join ', ')"
-        if ($DryRun) { Write-Warning $message } else { throw $message }
+        # #10889: a dry run with no built assembly lists from the weights table, which does not have a class added since its last refresh.
+        # That is not a missing class: the real legs list the built assembly and place such a class by name hash. A plain line says so.
+        if ($DryRun -and $fromWeights) { Write-Host "#10889: $($missing.Count) picked classes are not in the weights table yet (new since its last refresh), each leg places them by name hash: $($missing -join ', ')" }
+        elseif ($DryRun) { Write-Warning $message }
+        else { throw $message }
     }
     return $picked
 }
@@ -346,7 +350,7 @@ function Get-DarlingClasses {
     if ($Areas -eq 'classes') {
         if (Test-Path -LiteralPath $darlingDll) { return @(Select-ByKey @(Get-ListedClasses $darlingExe @()) $OnlyDarlingClasses) }
         if (-not $DryRun) { throw "no built Darling.Tests at $darlingDll - the build artifact was not unpacked" }
-        return @(Select-ByKey @(Get-WeightedNames $darlingWeights '') $OnlyDarlingClasses)
+        return @(Select-ByKey @(Get-WeightedNames $darlingWeights '') $OnlyDarlingClasses $true)
     }
     if (-not (Test-Path -LiteralPath $darlingDll)) {
         if (-not $DryRun) { throw "no built Darling.Tests at $darlingDll - the build artifact was not unpacked" }
@@ -371,6 +375,7 @@ function Get-DarlingClasses {
 function Get-LiteClasses {
     # Under -Areas darling only the Lite classes that read a Darling file run (ci-plan.py counts them as lite_scope reads).
     $reads = @()
+    $listedFromWeights = $false
     if ($Areas -eq 'darling') {
         $reads = Get-ReadsClasses 'lite'
     }
@@ -378,9 +383,10 @@ function Get-LiteClasses {
         if (-not $DryRun) { throw 'no built Lite.Tests under Lite.Tests/bin/Release - the build artifact was not unpacked' }
         Write-Host '(dry run, no built Lite.Tests: Lite classes read from lite-shard-weights.json)'
         $names = @(Get-WeightedNames $liteWeights '')
+        $listedFromWeights = $true
     }
     else { $names = @(Get-ListedClasses $liteExe @()) }
-    if ($Areas -eq 'classes') { return @(Select-ByKey $names $OnlyLiteClasses) }
+    if ($Areas -eq 'classes') { return @(Select-ByKey $names $OnlyLiteClasses $listedFromWeights) }
     if ($Areas -ne 'darling') { return $names }
     Write-Host "(darling scope: only the Lite classes that read a Darling file, $($reads.Count) named by the source scan)"
     return @($names | Where-Object { $reads -contains $_ })
