@@ -34,24 +34,36 @@ public static partial class TimescaleSupport
     /// same floor applies to them. The corrected hourly's buckets are the interval hourly's, so its floor is the oldest bucket itself,
     /// with no partial day to skip. The corrected daily is clamped here only when it has no copy marker: with a marker
     /// <see cref="ReadQueryStoreDailyRefreshFloorAsync"/> sets its floor.</para>
+    /// <para>#10720 item 6: the source's own retention job can drop a source chunk under a forced repair that runs for hours, and the
+    /// repair would then recompute the aggregate's days over that chunk from nothing. The floor also moves past every source chunk the
+    /// retention could drop within a day, by the rule the Query Store corrected daily's floor uses
+    /// (<see cref="RaiseFloorPastDroppableSourceChunksAsync"/>), on the same condition: only when the aggregate holds a row in the part of
+    /// those days that [<paramref name="fromUtc"/>, <paramref name="toUtc"/>) covers. The result is the higher of the two edges, the
+    /// source's oldest day (above) and the droppable chunk's end. The interval hourly keeps <see cref="IntervalRetentionSpan"/> and the
+    /// interval daily keeps <see cref="IntervalDailyRetentionSpan"/>.</para>
     /// </summary>
     public static async Task<DateTime?> ReadIntervalDailyRefreshFloorAsync(
-        NpgsqlConnection connection, string view, DateTime fromUtc, CancellationToken cancellationToken)
+        NpgsqlConnection connection, string view, DateTime fromUtc, CancellationToken cancellationToken,
+        DateTime? utcNow = null, DateTime? toUtc = null)
     {
         string source;
+        TimeSpan sourceRetention;
         var dayGrain = true;
         if (string.Equals(view, QueryStoreStatsIntervalDailyView, StringComparison.Ordinal)
             || string.Equals(view, QueryStoreStatsCorrectedDailyView, StringComparison.Ordinal))
         {
             source = QueryStoreStatsIntervalHourlyView;
+            sourceRetention = IntervalRetentionSpan;
         }
         else if (string.Equals(view, QueryStoreStatsDayGrainDailyView, StringComparison.Ordinal))
         {
             source = QueryStoreStatsIntervalDailyView;
+            sourceRetention = IntervalDailyRetentionSpan;
         }
         else if (string.Equals(view, QueryStoreStatsCorrectedHourlyView, StringComparison.Ordinal))
         {
             source = QueryStoreStatsIntervalHourlyView;
+            sourceRetention = IntervalRetentionSpan;
             dayGrain = false;
         }
         else
@@ -73,7 +85,10 @@ public static partial class TimescaleSupport
 
         if (!dayGrain)
         {
-            return fromUtc < oldest ? oldest : null;
+            /* The corrected hourly's source is the interval hourly, so its retention job can drop a chunk under a long repair here as it
+               does under the dailies' (#10720 item 6): the floor is the higher of the oldest bucket and the droppable chunk's end. */
+            var hourlyFloor = await RaiseFloorPastDroppableSourceChunksAsync(connection, source, sourceRetention, view, oldest, fromUtc, toUtc, utcNow, cancellationToken);
+            return fromUtc < hourlyFloor ? hourlyFloor : null;
         }
 
         var floor = CeilDay(oldest);
@@ -87,6 +102,7 @@ public static partial class TimescaleSupport
             }
         }
 
+        floor = await RaiseFloorPastDroppableSourceChunksAsync(connection, source, sourceRetention, view, floor, fromUtc, toUtc, utcNow, cancellationToken);
         return fromUtc < floor ? floor : null;
     }
 

@@ -299,6 +299,47 @@ public sealed class RetentionCleanupAllowanceTests
         }
     }
 
+    /// <summary>
+    /// A disclosure sink that throws must not leave the lock held. The release closes the session before it tells the disclosure, so
+    /// the sink's exception leaves a Closed connection and a free lock. Told first, the throw skipped the close and the session kept
+    /// the lock, so every copy pass answered Busy until the session ended.
+    /// </summary>
+    [Fact]
+    public async Task AFailedCopyLockRelease_WhoseDisclosureThrows_StillClosesTheSession_AndFreesTheLock()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live #10645 release test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        var bodySucceeded = false;
+        try
+        {
+            await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+            await using var holder = await dataSource.OpenConnectionAsync(ct);
+            await ExecAsync(holder, "BEGIN", ct);
+            Assert.True(await TryLockAsync(holder, ct), "the holder did not get the lock");
+            await Assert.ThrowsAsync<PostgresException>(() => ExecAsync(holder, "SELECT 1 / 0", ct));
+
+            await using var other = await dataSource.OpenConnectionAsync(ct);
+            Assert.False(await TryLockAsync(other, ct), "the lock was free before the release");
+
+            var thrown = await Record.ExceptionAsync(() => RollupBackfill.ReleaseCopyLockAsync(
+                holder, new RefreshDisclosure(_ => throw new InvalidOperationException("the sink threw")), dataSource));
+
+            Assert.Equal("the sink threw", Assert.IsType<InvalidOperationException>(thrown).Message);
+            Assert.Equal(System.Data.ConnectionState.Closed, holder.State);
+            await LockFreedForAsync(other, ct);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
     private static async Task<bool> TryLockAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand("SELECT pg_try_advisory_lock($1)", connection);
