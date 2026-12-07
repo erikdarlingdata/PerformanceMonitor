@@ -92,7 +92,9 @@ const walkAll = (root, test, out = []) => {
   return out;
 };
 const byClass = (root, cls) => walkAll(root, (n) => (n.className || "").split(" ").includes(cls));
-const text = (node) => (node ? node.textContent : null);
+/* Intl writes a narrow or no-break space before AM and PM on some ICU versions; the run reads either as a plain space. */
+const flat = (s) => (s == null ? s : String(s).replace(/[  ]/g, " "));
+const text = (node) => (node ? flat(node.textContent) : null);
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "time-range-picker-"));
 let picker;
@@ -111,7 +113,7 @@ const ZONE = "America/New_York";
 const make = (extra = {}) => {
   documentListeners.mousedown = [];
   const changes = [];
-  const p = picker.timeRangePicker({ zone: ZONE, now: () => NOW, onChange: (spec, range) => changes.push({ id: tr.specId(spec), label: range.label }), ...extra });
+  const p = picker.timeRangePicker({ zone: ZONE, locale: "en-US", now: () => NOW, onChange: (spec, range) => changes.push({ id: tr.specId(spec), label: range.label }), ...extra });
   const root = new FakeEl("div");
   root.appendChild(p.node);
   return { p, root, changes, button: byClass(p.node, "trp-button")[0] };
@@ -131,7 +133,7 @@ const found = {};
 {
   const { p, button } = make();
   const detail = byClass(p.node, "trp-detail")[0];
-  found.closed = { button: text(button), detail: text(detail), ariaLabel: button.attrs["aria-label"], expanded: button.attrs["aria-expanded"], haspopup: button.attrs["aria-haspopup"], windowHours: p.window().hours, windowAsOf: p.window().asOf };
+  found.closed = { button: text(button), detail: text(detail), ariaLabel: flat(button.attrs["aria-label"]), expanded: button.attrs["aria-expanded"], haspopup: button.attrs["aria-haspopup"], windowHours: p.window().hours, windowAsOf: p.window().asOf };
 }
 
 /* 2. Opening: presets, calendar periods with their current lengths, the reach greying the long ones out with the reason. */
@@ -228,7 +230,7 @@ const found = {};
 {
   const compact = make({ compact: true });
   const detail = byClass(compact.p.node, "trp-detail")[0];
-  found.compact = { detail: text(detail), title: compact.p.node.attrs.title };
+  found.compact = { detail: text(detail), title: flat(compact.p.node.attrs.title) };
   const shortOne = make({ spec: tr.relativeSpec(5 * 60000), sampleIntervalMs: 5 * 60000 });
   found.notes = { short: text(byClass(shortOne.p.node, "trp-note")[0]) };
   const m = make();
@@ -284,6 +286,24 @@ const found = {};
   fire(button, "click");
   const typed = typeInto(root, "Dec 25 2030 - Dec 26 2030");
   found.futureStart = { ...typed, changes: changes.length };
+}
+
+/* 15. #10570: a German picker shows its start and end in German beside the button, in the tooltip and in the preview, with the year only
+   when the range reaches into another year and the seconds on a fixed range that has them. The range it raises keeps the fixed label. */
+{
+  const { p, root, button, changes } = make({ locale: "de-DE" });
+  const closed = { detail: text(byClass(p.node, "trp-detail")[0]), ariaLabel: flat(button.attrs["aria-label"]) };
+  const compact = make({ locale: "de-DE", compact: true });
+  fire(button, "click");
+  const typed = typeInto(root, "45m");
+  fire(byClass(root, "trp-text")[0], "keydown", { key: "Enter" });
+  fire(button, "click");
+  const otherYear = typeInto(root, "Dec 30 2025 - Jan 2 2026").preview;
+  const seconds = typeInto(root, "Oct 1 1:00:30 pm - 3:00 pm").preview;
+  const us = make();
+  fire(us.button, "click");
+  const usOtherYear = typeInto(us.root, "Dec 30 2025 - Jan 2 2026").preview;
+  found.german = { ...closed, title: flat(compact.p.node.attrs.title), preview: typed.preview, applied: changes.map((c) => c.label), afterApply: text(byClass(p.node, "trp-detail")[0]), otherYear, seconds, usOtherYear };
 }
 
 console.log(JSON.stringify(found));

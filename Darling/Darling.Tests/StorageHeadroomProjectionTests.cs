@@ -681,6 +681,65 @@ public sealed class StorageHeadroomProjectionTests
         Assert.Equal(AsOf, p.Headroom.ReachedAtUtc);
     }
 
+    [Fact]
+    public void SteepDecline_HoldsTheProjectedAndFittedUsedSizeAt0Mb()
+    {
+        /* #10630: 1,000 MB today, shrinking 50 MB a day for 60 days. Along the slope the file would hold -400 MB in 28 days. */
+        var file = Series("ROWS", 1, 60, d => 1000m - 50m * d, -1m, 100000m);
+
+        var p = Assert.Single(StorageHeadroomProjection.Project(new[] { file }, AsOf, 28, 1m).Files);
+
+        Assert.Equal(StorageProjectionStatus.NotGrowing, p.Status);
+        Assert.Equal(0.0, p.ProjectedUsedMbAtLookahead!.Value);
+        Assert.Equal(0.0, p.FittedUsedMbAtLookahead!.Value);
+    }
+
+    [Fact]
+    public void LaterFailedProbe_SetsTheLimitFromItsNewGrowthSetting()
+    {
+        /* #10630: measured daily up to yesterday, growing 1 MB a day with 64 MB autogrow and 100,000 MB free. Today's only
+           row is a failed used-space probe that finds autogrow turned off at 1,100 MB allocated, so the file cannot grow past
+           it. The limit is that allocated size, not the volume's free space read with yesterday's setting. */
+        var measured = Series("ROWS", 1, 20, d => 1000m + d, -1m, 100000m, endDay: -1);
+        var probe = new StorageFileSample(AsOf.AddHours(-2), null, 1100m, -1m, 100000m, 0m, null);
+        var file = measured with { Samples = measured.Samples.Append(probe).ToList() };
+
+        var p = Assert.Single(StorageHeadroomProjection.Project(new[] { file }, AsOf, 28, 1m).Files);
+
+        Assert.Equal(StorageLimitKind.AllocatedSize, p.FirstLimit.Kind);
+        Assert.Equal(1100m, p.FirstLimit.LimitUsedMb);
+        Assert.Equal(101m, p.HeadroomMb);
+    }
+
+    [Fact]
+    public void NewestRowTheDailySamplesDropped_SetsTheLimit()
+    {
+        /* #10630: the reader keeps one sample a day, so a probe that failed after the day's measured reading comes as the
+           series' newest row. Its max size of 1,050 MB is the limit. */
+        var measured = Series("ROWS", 1, 20, d => 1000m + d, -1m, 100000m, endDay: -1);
+        var file = measured with { NewestRow = new StorageFileSample(AsOf.AddDays(-1).AddHours(3), null, 999m, 1050m, 100000m, 64m, null) };
+
+        var p = Assert.Single(StorageHeadroomProjection.Project(new[] { file }, AsOf, 28, 1m).Files);
+
+        Assert.Equal(StorageLimitKind.MaxSize, p.FirstLimit.Kind);
+        Assert.Equal(1050m, p.FirstLimit.LimitUsedMb);
+    }
+
+    [Fact]
+    public void NewestRowWithTheMeasuredReadingsStamp_SetsTheLimit()
+    {
+        /* #10630: a failed probe stamped the same instant as the latest measured reading. The store picks it as the newest
+           row by its later collection, so its max size of 1,050 MB is the limit, not the measured reading's unlimited one. */
+        var measured = Series("ROWS", 1, 20, d => 1000m + d, -1m, 100000m, endDay: -1);
+        var file = measured with { NewestRow = new StorageFileSample(AsOf.AddDays(-1), null, 999m, 1050m, 100000m, 64m, null) };
+
+        var p = Assert.Single(StorageHeadroomProjection.Project(new[] { file }, AsOf, 28, 1m).Files);
+
+        Assert.Equal(999m, p.CurrentUsedMb);
+        Assert.Equal(StorageLimitKind.MaxSize, p.FirstLimit.Kind);
+        Assert.Equal(1050m, p.FirstLimit.LimitUsedMb);
+    }
+
     private static string Day(DateTime t) => t.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
 
     [Fact]

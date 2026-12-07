@@ -399,6 +399,84 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
     });
 
     [Fact]
+    public Task TheRowsDatabaseNameIsCheckedAgainstItsTier_AndItsHostTypeReachesTheEngine() => WithStoreAsync(async (ds, ct) =>
+    {
+        /* #10573: an Azure SQL Database row read in AppDb, with a files snapshot holding AppDb and OtherDb, and a SQL Server row read on a
+           virtual machine. The seeded Azure server's row carries no name, which keeps today's answer. */
+        const string named = "sqllimits-azure-named", vmServer = "sqllimits-vm";
+        await using (var c = await ds.OpenConnectionAsync(ct))
+        {
+            await DarlingMcpTestData.RegisterServerAsync(c, IdOf(named), named, ct);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, service_objective, engine_edition, cpu_count, vcore_count, database_name) VALUES ($1, $2, $3, $4, 'Azure SQL Database (General Purpose)', 'GP_S_Gen5_2', 5, 4, 2, 'AppDb')",
+                CollectionIdGenerator.Next(), At(TimeSpan.FromHours(2)), IdOf(named), named);
+            var filesAt = At(TimeSpan.FromHours(1));
+            foreach (var (database, fileId) in new[] { ("AppDb", 1), ("OtherDb", 2) })
+            {
+                await DarlingMcpTestData.ExecAsync(c, ct, FileInsert,
+                    CollectionIdGenerator.Next(), filesAt, IdOf(named), named, database, fileId, "ROWS", database + "_data", 1024d, -1d);
+            }
+
+            await DarlingMcpTestData.RegisterServerAsync(c, IdOf(vmServer), vmServer, ct);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, engine_edition, cpu_count, socket_count, cores_per_socket, virtual_machine_type, database_name) VALUES ($1, $2, $3, $4, 'Standard Edition (64-bit)', '16.0.4135.4', 2, 32, 2, 8, 'HYPERVISOR', 'master')",
+                CollectionIdGenerator.Next(), At(TimeSpan.FromHours(2)), IdOf(vmServer), vmServer);
+        }
+
+        var azure = await DarlingSqlLimitsReader.ReadAsync(ds, IdOf(named), named, AsOf, HoursBack, cancellationToken: ct);
+        Assert.Equal("AppDb", azure.Edition?.DatabaseName);
+        var checkedSizes = SqlLimitsEngine.Evaluate(azure.ToRequest(1, true, null)!);
+        Assert.Equal("AppDb", Assert.Single(checkedSizes.Findings, f => f.Kind == SqlLimitKind.DatabaseSize).Subject);
+        var others = Assert.Single(checkedSizes.Assumptions, a => a.Key == "database_size_other_databases").Sentence;
+        Assert.Contains("describes AppDb only", others, StringComparison.Ordinal);
+        Assert.Contains("OtherDb", others, StringComparison.Ordinal);
+        Assert.DoesNotContain("for AppDb", others, StringComparison.Ordinal);
+
+        // The seeded Azure row has no database name: no database is checked against the tier, as before V341.
+        var unnamed = await DarlingSqlLimitsReader.ReadAsync(ds, IdOf(AzureServerName), AzureServerName, AsOf, HoursBack, cancellationToken: ct);
+        Assert.Null(unnamed.Edition?.DatabaseName);
+
+        var vm = await DarlingSqlLimitsReader.ReadAsync(ds, IdOf(vmServer), vmServer, AsOf, HoursBack, cancellationToken: ct);
+        Assert.Equal("HYPERVISOR", vm.VirtualMachineType);
+        Assert.Null(vm.Edition?.DatabaseName);
+        var vmToday = Assert.Single(SqlLimitsEngine.Evaluate(vm.ToRequest(1, true, null)!).Findings, f => f.Subject == "cores today");
+        Assert.True(vmToday.Crossed);
+        Assert.Equal(32, vmToday.Used);
+    });
+
+    [Fact]
+    public Task AnAzureObjectiveReadBeforeItsFiles_ClaimsNoSizeCrossing_AndOneReadAfterThemDoes() => WithStoreAsync(async (ds, ct) =>
+    {
+        /* Two Azure SQL Database servers whose AppDb files total 3.5 TB against BC_DC_16's 3 TB. On the first the objective row is older than
+           the files, so the database may have been scaled up in between. On the second it is newer, so it is the objective the files had. */
+        const string stale = "sqllimits-azure-stale", fresh = "sqllimits-azure-fresh";
+        await using (var c = await ds.OpenConnectionAsync(ct))
+        {
+            foreach (var (server, objectiveAgo, filesAgo) in new[] { (stale, 3, 1), (fresh, 1, 2) })
+            {
+                await DarlingMcpTestData.RegisterServerAsync(c, IdOf(server), server, ct);
+                await DarlingMcpTestData.ExecAsync(c, ct,
+                    "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, service_objective, engine_edition, cpu_count, vcore_count, database_name) VALUES ($1, $2, $3, $4, 'Azure SQL Database (Business Critical)', 'BC_DC_16', 5, 16, 16, 'AppDb')",
+                    CollectionIdGenerator.Next(), At(TimeSpan.FromHours(objectiveAgo)), IdOf(server), server);
+                await DarlingMcpTestData.ExecAsync(c, ct, FileInsert,
+                    CollectionIdGenerator.Next(), At(TimeSpan.FromHours(filesAgo)), IdOf(server), server, "AppDb", 1, "ROWS", "AppDb_data", 3.5 * 1024d * 1024d, -1d);
+            }
+        }
+
+        var staleFacts = await DarlingSqlLimitsReader.ReadAsync(ds, IdOf(stale), stale, AsOf, HoursBack, cancellationToken: ct);
+        Assert.True(staleFacts.Edition?.ObjectiveOlderThanFiles);
+        var staleResult = SqlLimitsEngine.Evaluate(staleFacts.ToRequest(1, true, null)!);
+        Assert.False(Assert.Single(staleResult.Findings, f => f.Kind == SqlLimitKind.DatabaseSize).Crossed);
+        Assert.Contains(staleResult.Assumptions, a => a.Key == "database_size_objective_unverified");
+
+        var freshFacts = await DarlingSqlLimitsReader.ReadAsync(ds, IdOf(fresh), fresh, AsOf, HoursBack, cancellationToken: ct);
+        Assert.False(freshFacts.Edition?.ObjectiveOlderThanFiles);
+        var freshResult = SqlLimitsEngine.Evaluate(freshFacts.ToRequest(1, true, null)!);
+        Assert.True(Assert.Single(freshResult.Findings, f => f.Kind == SqlLimitKind.DatabaseSize).Crossed);
+        Assert.DoesNotContain(freshResult.Assumptions, a => a.Key == "database_size_objective_unverified");
+    });
+
+    [Fact]
     public Task AnAzureDatabaseCountsItsVcores_AManagedInstanceIsNotCheckedYet_APostgresTargetIsNotCollected_AndAServerWithNoPropertiesIsUnavailable() => WithStoreAsync(async (ds, ct) =>
     {
         var azure = await DarlingSqlLimitsReader.ReadAsync(ds, IdOf(AzureServerName), AzureServerName, AsOf, HoursBack, cancellationToken: ct);
