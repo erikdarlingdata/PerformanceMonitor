@@ -95,6 +95,7 @@ public sealed class IntervalDailyRepairFloorLiveTests
 
             var summary = await TimescaleSupport.RepairMaterializationHolesAsync(connection, null, D0.AddDays(Days + 1), ct);
 
+            Assert.Fail($"PROBE {summary}");
             AssertSame(before, await SnapshotAsync(connection, Parent, ct), $"the hole repair ({summary})");
             AssertSame(childBefore, await SnapshotAsync(connection, Child, ct), "the hole repair, day-grain");
         });
