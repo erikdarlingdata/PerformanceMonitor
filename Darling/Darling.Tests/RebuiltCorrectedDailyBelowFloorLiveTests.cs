@@ -282,6 +282,37 @@ public sealed class RebuiltCorrectedDailyBelowFloorLiveTests
         });
     }
 
+    /// <summary>
+    /// #10720: a copy marker and an interval hourly that holds no row (a collection outage longer than its retention). A forced repair
+    /// over the corrected daily's retained days refreshes them from an empty source, and used to delete every one at or above F. The
+    /// floor is past the range, so nothing runs and every day keeps its totals.
+    /// </summary>
+    [Fact]
+    public async Task AForcedRepair_WhenTheIntervalHourlyIsEmpty_LeavesEveryCorrectedDailyDay()
+    {
+        await RunAsync(async connection =>
+        {
+            var now = await FillEveryRollupAsync(connection);
+            var floor = now.Date.AddDays(-FloorDaysBack);
+            await WriteMarkerAsync(connection, new QueryStoreDailyCopyMarker(floor, floor, floor, QueryStoreDailyCopyMarker.Done));
+
+            var before = await DayCountsAsync(connection, $"collect.{CorrectedDaily}", "bucket", "execution_count_sum", now.Date.AddDays(1));
+            var heldAtOrAboveF = before.Where(d => d.Key >= floor).ToDictionary(d => d.Key, d => d.Value);
+            Assert.True(heldAtOrAboveF.Count >= 5, $"the corrected daily must hold several days at or above F; it holds {heldAtOrAboveF.Count}");
+
+            await ExecuteAsync(connection,
+                $"DELETE FROM {await LegacyQueryStoreHourlyFreezeTests.MaterializationAsync(connection, TimescaleSupport.QueryStoreStatsIntervalHourlyView, default)}");
+            Assert.Null(await ScalarAsync(connection, $"SELECT min(bucket) FROM collect.{TimescaleSupport.QueryStoreStatsIntervalHourlyView}"));
+
+            Assert.Equal(DateTime.MaxValue, await TimescaleSupport.ReadQueryStoreDailyRefreshFloorAsync(connection, floor, default));
+
+            await RollupBackfill.RepairAsync(connection, CorrectedDaily, floor, now.Date.AddDays(1), new RefreshDisclosure(_ => { }), default);
+
+            var after = await DayCountsAsync(connection, $"collect.{CorrectedDaily}", "bucket", "execution_count_sum", now.Date.AddDays(1));
+            Assert.Equal(before.OrderBy(d => d.Key), after.OrderBy(d => d.Key));
+        });
+    }
+
     private static async Task AssertRepairLeavesADayTheSourceHoldsInPartAsync(NpgsqlConnection connection, DateTime now, DateTime floor)
     {
         var day = now.Date.AddDays(-5);
