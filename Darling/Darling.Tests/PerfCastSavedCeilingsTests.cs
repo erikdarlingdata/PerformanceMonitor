@@ -62,11 +62,12 @@ public sealed class PerfCastSavedCeilingsTests
     public void Saved_ceilings_equal_the_engine_on_the_request_the_saved_rows_give()
     {
         var detail = DetailOf(CpuRows(Slot).Concat(
-        [
+        new PerfCastProjectionConsumer[]
+        {
             new PerfCastProjectionConsumer(Slot, "query", 1, "0xA", 900, 0.6),
             new PerfCastProjectionConsumer(Slot, "query", 2, "0xB", 30, 0.02),
             new PerfCastProjectionConsumer(Slot, "procedure", 1, "db.dbo.p", 400, 0.8),
-        ]));
+        }));
 
         var saved = DarlingMcpSavedCeilings.Of("s", detail, "sqlserver", 16);
 
@@ -121,15 +122,16 @@ public sealed class PerfCastSavedCeilingsTests
     {
         var other = Slot.AddHours(5);
         var detail = DetailOf(CpuRows(Slot).Concat(CpuRows(other)).Concat(
-        [
+        new PerfCastProjectionConsumer[]
+        {
             new PerfCastProjectionConsumer(Slot, "query", 1, "0xAtCrossing", 900, 0.9),
             new PerfCastProjectionConsumer(other, "query", 1, "0xFiveHoursOff", 5000, 0.99),
-        ]));
+        }));
 
         var keys = Parse(DarlingMcpSavedCeilings.Of("s", detail, "sqlserver", 16).Node).GetProperty("consumers").EnumerateArray()
             .Select(c => c.GetProperty("key").GetString()).ToList();
 
-        Assert.Equal(["0xAtCrossing"], keys);
+        Assert.Equal("0xAtCrossing", Assert.Single(keys));
     }
 
     [Fact]
@@ -221,10 +223,11 @@ public sealed class PerfCastSavedCeilingsLiveTests
     private static async Task<long> SaveAsync(NpgsqlDataSource postgres, CancellationToken ct)
     {
         var detail = PerfCastSavedCeilingsTests.DetailOf(PerfCastSavedCeilingsTests.CpuRows(PerfCastSavedCeilingsTests.Slot).Concat(
-        [
+        new PerfCastProjectionConsumer[]
+        {
             new PerfCastProjectionConsumer(PerfCastSavedCeilingsTests.Slot, "query", 1, "0xSavedTop", 900, 0.6),
             new PerfCastProjectionConsumer(PerfCastSavedCeilingsTests.Slot, "query", 2, "0xSavedSecond", 30, 0.02),
-        ]));
+        }));
         return await PerfCastSavedProjectionStore.SaveAsync(
             postgres, ServerId, PerfCastSavedCeilingsTests.Saved, "test", detail.Header.Inputs, detail.Hours, detail.Consumers, detail.Headroom, 30, ct);
     }
@@ -246,7 +249,7 @@ public sealed class PerfCastSavedCeilingsLiveTests
 
         var ceilings = root.GetProperty("ceilings");
         Assert.Equal(CeilingsEngine.StateCeilings, ceilings.GetProperty("state").GetString());
-        Assert.Equal(["0xSavedTop", "0xSavedSecond"], ceilings.GetProperty("consumers").EnumerateArray().Select(c => c.GetProperty("key").GetString()).ToList());
+        Assert.Equal("0xSavedTop,0xSavedSecond", string.Join(",", ceilings.GetProperty("consumers").EnumerateArray().Select(c => c.GetProperty("key").GetString())));
         Assert.Contains("not today's data", root.GetProperty("ceilings_note").GetString(), StringComparison.Ordinal);
         Assert.True(root.GetProperty("hours_total").GetInt32() > 0);
     });
