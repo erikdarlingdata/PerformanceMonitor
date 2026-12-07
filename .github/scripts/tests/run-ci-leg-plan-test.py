@@ -16,6 +16,8 @@ area's files, and the plan's legs must still cover each class of every listed su
 The dry run reads the class lists from the weights tables when no test assembly is built, and from the built listing when one is, in
 both the plan and the leg, so the checks hold either way. CI's scripts leg runs every .py file of this folder when a change touches
 only .github/scripts/. Skipped with a note when pwsh is not on PATH."""
+import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -41,6 +43,16 @@ failures = []
 timings = []  # (seconds, what) of every pwsh run, so a slow run shows in the log
 started = time.monotonic()
 scan_dir = None  # the build jobs' scan of both suites, made once in the main block below
+
+# The packer's own hash cut, loaded from the packer, not copied: a class the plan does not know goes to the leg this names (#10859).
+_pack_spec = importlib.util.spec_from_file_location("darling_shard_pack", os.path.join(scripts, "darling-shard-pack.py"))
+_pack = importlib.util.module_from_spec(_pack_spec)
+_pack_spec.loader.exec_module(_pack)
+hash_shard = _pack.hash_shard
+
+
+def first_byte_shard(name):
+    return hashlib.sha256(name.encode("utf-8")).digest()[0] % LEGS
 
 
 def check(name, ok, detail=""):
@@ -156,10 +168,12 @@ def exercise(areas):
         victims = {}
         if areas == "all":
             # A class the plan does not know: drop one class of each suite from the plan, as a class added after the tables were made is.
-            # The legs together must still run it exactly once.
+            # The legs together must still run it exactly once, on the leg the packer's hash names. The victim is a class whose four-byte hash
+            # and first-byte hash name different legs, so a script that cuts on the first byte alone fails the leg check below.
             thin = json.loads(json.dumps(plan))
             for suite in ("darling", "lite"):
-                victim = next((c for leg in thin[suite]["legs"] for c in leg), None)
+                names = [c for leg in thin[suite]["legs"] for c in leg]
+                victim = next((c for c in names if hash_shard(c, LEGS) != first_byte_shard(c)), next(iter(names), None))
                 if victim is None:
                     continue
                 thin[suite]["legs"] = [[c for c in leg if c != victim] for leg in thin[suite]["legs"]]
@@ -213,13 +227,19 @@ def exercise(areas):
         later = results[len(jobs):]
         thin_runs, refused_runs, missing = later[:LEGS], later[LEGS:LEGS + 3], later[LEGS + 3]
         seen = {"darling": [], "lite": []}
+        ran_on = {"darling": {}, "lite": {}}  # suite -> class -> the 1-based legs that ran it
         for k, read in enumerate(thin_runs, 1):
             check(f"[{areas}] leg {k} reads a plan with a class missing", read.returncode == 0, f"exit {read.returncode}: {(read.stdout + read.stderr)[-400:]}")
             slices, _ = slice_and_parts(read.stdout)
             for suite in seen:
                 seen[suite].extend(slices.get(suite, ()))
+                for c in slices.get(suite, ()):
+                    ran_on[suite].setdefault(c, []).append(k)
         for suite, victim in victims.items():
             check(f"[{areas}] the {suite} class missing from the plan runs on exactly one leg", seen[suite].count(victim) == 1, f"{victim} ran {seen[suite].count(victim)} times")
+            want = hash_shard(victim, LEGS) + 1
+            check(f"[{areas}] the {suite} class missing from the plan runs on the leg the packer's hash names", ran_on[suite].get(victim) == [want],
+                  f"{victim} ran on legs {ran_on[suite].get(victim)}, the packer's hash names leg {want}")
             check(f"[{areas}] no {suite} class runs twice with a class missing from the plan", len(seen[suite]) == len(set(seen[suite])), "a repeat")
             every = {c for k in own for c in own[k][0].get(suite, ())}
             check(f"[{areas}] every {suite} class still runs with a class missing from the plan", set(seen[suite]) == every, f"{len(set(seen[suite]))} of {len(every)}")
