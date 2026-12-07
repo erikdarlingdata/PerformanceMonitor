@@ -2,7 +2,7 @@
 """Duration-balanced shard assignment for the Darling PostgreSQL test matrix (#5669).
 
   darling-shard-pack.py pack    --classes FILE --shards N --shard K [--weights FILE]
-  darling-shard-pack.py pack-legs --shards N --shard K --darling-classes FILE [--darling-weights FILE --darling-parts FILE]
+  darling-shard-pack.py pack-legs --shards N (--shard K | --all-shards) --darling-classes FILE [--darling-weights FILE --darling-parts FILE]
                                   [--lite-classes FILE [--lite-weights FILE --lite-parts FILE]]
   darling-shard-pack.py refresh --timings DIR [DIR ...] --out FILE [--tests-dir DIR]
   darling-shard-pack.py collections --tests-dir DIR
@@ -131,6 +131,11 @@ def _usable_weights(classes, table):
 
 
 def pack_legs(suites, shards):
+    """pack_legs_timed's cut without the modelled leg times: {name: (assignment, method, loads)}."""
+    return pack_legs_timed(suites, shards)[0]
+
+
+def pack_legs_timed(suites, shards):
     """#10623: cuts the suites of a leg together, by the time a leg takes, not by one sum of weights.
 
     run-ci-leg.ps1 runs a leg's slice as processes (#10541): the Darling classes in no sorted collection (`main`), the Darling
@@ -144,7 +149,11 @@ def pack_legs(suites, shards):
     suites: [{name, classes, table, parts, merge_p}]. `parts` maps a class to 'main', 'P' or 'M' (a class it lacks is main).
     merge_p: the suite runs its main and P classes in one process (Lite). Returns {name: (assignment, method, loads)}, the
     assignment a list of shards of sorted classes. A suite with an unusable table is cut by the class-name hash, as `pack`
-    does, and takes no part in the balance. Every leg derives this from the same lists, so it is the same cut on every leg."""
+    does, and takes no part in the balance. Every leg derives this from the same lists, so it is the same cut on every leg.
+
+    Returns (that dict, the modelled seconds of each leg), #10636: `loads` sums weights, which is not what a leg takes (a leg with
+    100 s of Darling main and 90 s of Lite takes about 90 s of the concurrent phase, not 190). The leg times cover the suites
+    cut by duration, and are one list for both suites because the suites share the legs."""
     out, items = {}, []
     state = [dict() for _ in range(shards)]
     for s in suites:
@@ -173,19 +182,26 @@ def pack_legs(suites, shards):
     for name, c, lane, w, eff in items:
         key = (name, lane)
         best = None
+        # #10636: a concurrent class goes where it keeps the slowest leg of all where it is, then where its own lane is lightest,
+        # so each lane (Darling main, Darling P, Lite) spreads over the legs while the makespan allows it. Taking the leg whose own
+        # time grows least stacked every Lite class on the one leg with the least Darling main (a leg that held a heavy P class, no
+        # main class and no Lite class ran 52 s of concurrent phase against 232 s on a leg of 194 main classes, CI run 47718357489),
+        # and the model is least sure of exactly those legs. An M class adds its whole weight to its leg, so it keeps the leg whose
+        # own time grows least.
+        cur_max = max(leg_time(st) for st in state)
         for i in range(shards):
             st = state[i]
             grown = dict(st)
             grown[key] = grown.get(key, 0.0) + eff
             now = leg_time(grown)
-            cand = (now, leg_time(st), grown[key], i)
+            cand = (now, leg_time(st), grown[key], i) if lane == "m" else (max(cur_max, now), grown[key], now, i)
             if best is None or cand < best[0]:
                 best = (cand, i)
         i = best[1]
         state[i][key] = state[i].get(key, 0.0) + eff
         out[name][0][i].append(c)
         out[name][2][i] += w
-    return {n: ([sorted(sh) for sh in a], m, l) for n, (a, m, l) in out.items()}
+    return {n: ([sorted(sh) for sh in a], m, l) for n, (a, m, l) in out.items()}, [leg_time(st) for st in state]
 
 
 def reconcile(classes, assignment):
@@ -208,11 +224,13 @@ def _lite_pack():
     return mod
 
 
-def without_missing_classes(table, err=None):
+def without_missing_classes(table, err=None, source="darling-shard-weights.json", declared=None):
     """#5833: the table less every class the test sources no longer declare, each named on one stderr line (stdout is
-    the shard's class list). The check is lite-shard-pack.py's, so the two packers judge a stale weight the same way."""
+    the shard's class list). The check is lite-shard-pack.py's, so the two packers judge a stale weight the same way.
+    #10636: `source` is the file the table came from, for the warning, and `declared` the scan of the test sources when the
+    caller cuts several tables (pack-legs scans both trees once, not once a suite)."""
     mod = _lite_pack()
-    kept, warnings = mod.drop_missing_classes(table, mod.declared_class_names(), "darling-shard-weights.json")
+    kept, warnings = mod.drop_missing_classes(table, mod.declared_class_names() if declared is None else declared, source)
     for line in warnings:
         print(line, file=err or sys.stderr)
     return kept
@@ -377,14 +395,17 @@ def main(argv):
             print(c)
         return 0
     if cmd == "pack-legs":
-        # #10623: `# <suite> method=... classes=... shard_loads=...` for each suite, then `<suite><TAB><class>` for every class
+        # #10623: `# <suite> method=... classes=... shard_loads=... leg_secs=...` (#10636: the modelled seconds of each leg) for each suite, then `<suite><TAB><class>` for every class
         # of shard K. A suite is given by --<suite>-classes FILE with --<suite>-weights FILE and --<suite>-parts FILE (one
         # `class<TAB>P|M` a line, a class it lacks runs in the main process).
+        # #10636: --all-shards in place of --shard K prints every shard as `<suite><TAB><K><TAB><class>`, so a dry run of every leg
+        # cuts once and not once a leg (the cut is the same on every leg, and each cut scans both test trees).
         shards, shard = int(arg(args, "--shards", "0")), int(arg(args, "--shard", "-1"))
-        if shards < 1 or not 0 <= shard < shards:
-            print("pack-legs: --shards N --shard K (0 <= K < N) are required", file=sys.stderr)
+        all_shards = "--all-shards" in args
+        if shards < 1 or not (all_shards or 0 <= shard < shards):
+            print("pack-legs: --shards N and --shard K (0 <= K < N) or --all-shards are required", file=sys.stderr)
             return 2
-        suites, listed = [], {}
+        suites, listed, declared = [], {}, None
         for name, merge_p, default_weights in (("darling", False, DEFAULT_WEIGHTS), ("lite", True, os.path.join(HERE, "lite-shard-weights.json"))):
             classes_file = arg(args, f"--{name}-classes")
             if not classes_file:
@@ -399,23 +420,27 @@ def main(argv):
                         cls, _, part = ln.rstrip("\r\n").partition("\t")
                         if cls and part in ("P", "M"):
                             parts[cls] = part
-            table = without_missing_classes(load_table(arg(args, f"--{name}-weights", default_weights)))
+            weights_file = arg(args, f"--{name}-weights", default_weights)
+            if declared is None:
+                declared = _lite_pack().declared_class_names()
+            table = without_missing_classes(load_table(weights_file), source=os.path.basename(weights_file), declared=declared)
             suites.append({"name": name, "classes": classes, "table": table, "parts": parts, "merge_p": merge_p})
             listed[name] = classes
         if not suites:
             print("pack-legs: --darling-classes FILE and/or --lite-classes FILE are required", file=sys.stderr)
             return 2
-        result = pack_legs(suites, shards)
+        result, leg_secs = pack_legs_timed(suites, shards)
         for s in suites:
             assignment, method, loads = result[s["name"]]
             problem = reconcile(listed[s["name"]], assignment)
             if problem:
                 print(f"pack-legs: the {s['name']} assignment lost or repeated a class ({problem})", file=sys.stderr)
                 return 1
-            print(f"# {s['name']} method={method} classes={len(set(listed[s['name']]))} shard_loads={','.join(format(x, '.0f') for x in loads)}")
+            print(f"# {s['name']} method={method} classes={len(set(listed[s['name']]))} shard_loads={','.join(format(x, '.0f') for x in loads)} leg_secs={','.join(format(x, '.0f') for x in leg_secs)}")
         for s in suites:
-            for c in result[s["name"]][0][shard]:
-                print(f"{s['name']}\t{c}")
+            for k in (range(shards) if all_shards else [shard]):
+                for c in result[s["name"]][0][k]:
+                    print(f"{s['name']}\t{k}\t{c}" if all_shards else f"{s['name']}\t{c}")
         return 0
     if cmd == "collections":
         # #10541: `use<TAB>Class<TAB>collection` for every class in a named collection ('?' + the expression when the name
