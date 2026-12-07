@@ -514,6 +514,55 @@ FROM (VALUES ($3::timestamp - interval '2 hours'), ($3::timestamp), ($3::timesta
     }
 
     [Fact]
+    public async Task ARunWithNoEarlierRunInReach_CoversNothingBeforeItself_FromTheRollup_AndIsNotLeftOutAcrossAnEarlierCountChange()
+    {
+        /* #10866: collections at 20:05, 20:20, 20:35 and 20:50, and the run before 20:05 at 15:05, more than two hours below the rollup's
+           18:00 start, so the collection log's lag gives the 20:05 run none. Its earlier run is past the collector's gap limit as well, so
+           the collector stores it as a zero delta with no interval and the hour covers 45 minutes from 20:05, as the raw rows read it. A
+           CPU count change from 8 to 16 at 20:00, before the run, then leaves the hour on 16 CPUs alone. */
+        await WithStoreAsync(
+            async (c, ct) =>
+            {
+                await QueriesAsync(c, ct, Hour(4), 1);
+                await DarlingMcpTestData.ExecAsync(c, ct,
+                    "UPDATE collect.query_stats SET sample_interval_seconds = 0, delta_worker_time = 0, delta_elapsed_time = 0, delta_execution_count = 0 WHERE collection_time = $1",
+                    DarlingMcpTestData.Naive(Hour(4).AddMinutes(5)));
+                await DarlingMcpTestData.ExecAsync(c, ct,
+                    @"INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, status)
+SELECT extract(epoch FROM t.at)::bigint, $1, $2, 'query_stats', t.at, 'SUCCESS'
+FROM (VALUES ($3::timestamp - interval '5 hours'), ($3::timestamp), ($3::timestamp + interval '15 minutes'),
+             ($3::timestamp + interval '30 minutes'), ($3::timestamp + interval '45 minutes')) AS t(at)",
+                    ServerId, Server, DarlingMcpTestData.Naive(Hour(4).AddMinutes(5)));
+            },
+            async (postgres, ct) =>
+            {
+                var expected = new QueryStatsHour(Hour(4), 9, 45, 45, Hour(4).AddMinutes(5));
+                var raw = await ReadAsync(postgres, ct);
+                Assert.Equal("raw", raw.QuerySource);
+                Assert.Equal(expected, raw.QueryHours.Single(h => h.HourUtc == Hour(4)));
+
+                await using (var owner = await postgres.OpenConnectionAsync(ct))
+                {
+                    await MaterializeIoHourlyAsync(owner, ct);
+                    await DarlingMcpTestData.ExecAsync(owner, ct, "DELETE FROM collect.query_stats");
+                }
+
+                var rollup = await ReadOverAsync(postgres, Start.AddDays(-1), AsOf, ct);
+                Assert.Equal("stitched", rollup.QuerySource);
+                var hour = rollup.QueryHours.Single(h => h.HourUtc == Hour(4));
+                Assert.Equal(expected, hour);
+
+                var result = ResizeEngine.Compute(new ResizeRequest(
+                    [new ResizeLookbackHour(hour.HourUtc, 60, 40, 50, hour.QueryCpuSeconds, hour.Executions, hour.CollectedMinutes, hour.CoveredFromUtc)],
+                    [new CpuCountSample(Hour(5), 8), new CpuCountSample(Hour(4), 16)],
+                    TodayCpuCount: 16, ProjectedPeakPercent: 50, QueriesMultiplier: 1, LimitPercent: 80,
+                    LoadCheckPassed: true, P95FitHolds: true, ProjectionLowConfidence: false));
+                Assert.Equal(new ResizeHoursLeftOut(0, 0, 0, 0), result.HoursLeftOut);
+                Assert.Equal(1, result.CountedHours);
+            });
+    }
+
+    [Fact]
     public async Task TheCpuCountSamples_CarryTheirTimes_AsTheProjectionReadsThem()
     {
         /* 8 CPUs hourly from before the window, 16 at 20:10 and 8 again at 20:40, so a change and its return inside one hour are both kept. */
