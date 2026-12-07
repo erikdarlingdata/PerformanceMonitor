@@ -9,7 +9,7 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V341 (#10153): the Wait Pile-up alert's settings on <c>config.config_alert_settings</c>: the switch <c>wait_pileup_enabled</c>
+/// V342 (#10153): the Wait Pile-up alert's settings on <c>config.config_alert_settings</c>: the switch <c>wait_pileup_enabled</c>
 /// (<c>boolean NOT NULL DEFAULT FALSE</c>, so an existing store keeps the alert off, like the other alerts that can fire on upgrade), the two bars
 /// <c>wait_pileup_warning_requests</c> (default 10) and <c>wait_pileup_critical_requests</c> (default 20), and the window
 /// <c>wait_pileup_window_minutes</c> (default 5). The defaults are <c>WaitPileupEvaluator</c>'s, written as literals here like the Runnable Queue rung
@@ -19,7 +19,7 @@ namespace PerformanceMonitor.Darling.Storage;
 public static class WaitPileupAlertSettings
 {
     /// <summary>The store schema version that has the columns.</summary>
-    public const int Version = 341;
+    public const int Version = 342;
 
     /// <summary>The switch column, and the viewer probe's sentinel.</summary>
     public const string Column = "wait_pileup_enabled";

@@ -104,17 +104,22 @@ public sealed class OverviewIoBandLiveTests
 
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
         var windowStart = now.AddHours(-3);
+        /* #10664: the read takes its own clock reading for the end of the window, a moment after this test took its `now`. A step count worked out from
+           `now` is one short when the two readings straddle :30 UTC (a local-hour start of this zone). The read's reading lies between the two readings
+           taken here around the call, and the count only grows with it, so the count is held to the range those two readings give. */
+        var readingBefore = DateTime.UtcNow;
         using var reply = JsonDocument.Parse(await DarlingWebOverviewBaselines.GetOverviewBaselines(
             postgres, null, "overview-zone-band", windowStart.ToString("o", CultureInfo.InvariantCulture), ct));
+        var readingAfter = DateTime.UtcNow;
 
         var steps = reply.RootElement.GetProperty("baselines").GetProperty("cpu").GetProperty("steps").EnumerateArray().ToArray();
         DateTime At(JsonElement step, string name) => DateTime.Parse(step.GetProperty(name).GetString()!, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal);
 
-        /* Three hours back from now crosses three or four local hours, whichever side of :30 UTC now falls. */
+        /* The window runs from three hours before `now` to the read's own reading, so it crosses as many local hours as start at :30 UTC between them, plus the one it begins in. */
         var firstHourStart = new DateTime(windowStart.Year, windowStart.Month, windowStart.Day, windowStart.Hour, 30, 0, DateTimeKind.Utc);
         if (firstHourStart > windowStart) firstHourStart = firstHourStart.AddHours(-1);
-        var expected = (int)Math.Ceiling((now - firstHourStart).TotalHours);
-        Assert.Equal(expected, steps.Length);
+        int StepsAt(DateTime reading) => (int)Math.Ceiling((DateTime.SpecifyKind(reading, DateTimeKind.Utc) - firstHourStart).TotalHours);
+        Assert.InRange(steps.Length, StepsAt(readingBefore), StepsAt(readingAfter));
         foreach (var step in steps)
         {
             var from = At(step, "from");

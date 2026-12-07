@@ -15,6 +15,7 @@ using Microsoft.Extensions.Logging;
 using Npgsql;
 using NpgsqlTypes;
 using PerformanceMonitor.Darling.Storage;
+using DarlingWorker = PerformanceMonitor.Darling.Service.DarlingWorker;
 using Xunit;
 
 namespace Darling.Tests;
@@ -23,7 +24,7 @@ namespace Darling.Tests;
 /// #10634: an off-grid aggregate's chunks are as wide as the service sets only when the ensure sweep's width step ran. The startup daily backfill,
 /// the collection-health warmup and the materialization-hole repair each write the aggregate's chunks on a schedule of their own, so each sets
 /// the width before its first write, and a width that cannot be set skips that write (with a Warning naming the view and the issue) so no chunk is
-/// made at TimescaleDB's default width. The next pass retries.
+/// made at TimescaleDB's default width. The next start retries the backfill and the warmup, and the next repair retries the hole repair.
 ///
 /// <para>The width step failing is staged as the <c>--backfill-rollups</c> test in <see cref="CpuHourlyRollupLiveTests"/> stages it: the store is
 /// left at a width the sweep would change, another connection holds a row lock on the materialization's time dimension (which excludes
@@ -92,13 +93,16 @@ public sealed class OffGridWidthFirstWriteLiveTests
                 Assert.Equal(TamperedDays * 86400L, await WidthSecondsAsync(connection, view, ct));
                 AssertWarned(log, view);
 
-                /* The next pass retries: with the lock gone it sets the width and then writes. */
+                /* The next start retries: with the lock gone it sets the width and then writes. */
                 await holder.DisposeAsync();
                 holder = null;
                 Assert.True(await TimescaleSupport.BackfillWaitStatsDailyAsync(product, log, now, ct), $"the retry backfills. {log.Joined}");
                 Assert.Equal(expected, await WidthSecondsAsync(connection, view, ct));
-                Assert.True(await ChunkCountAsync(connection, view, ct) > 0, "the retry made the rollup's chunks at the service's width");
+                Assert.True(await ChunkCountAsync(connection, view, ct) > 0, "the retry made the rollup's chunks");
             }
+
+            /* The view held no chunk before the call, so every chunk now is one this test's writes made: each spans the service's width. */
+            await AssertEveryChunkSpansAsync(connection, view, expected, ct);
 
             bodySucceeded = true;
         }
@@ -162,8 +166,11 @@ public sealed class OffGridWidthFirstWriteLiveTests
                 holder = null;
                 Assert.True(await TimescaleSupport.WarmCollectionHealthHourlyAsync(product, log, now, ct), $"the retry refreshes. {log.Joined}");
                 Assert.Equal(expected, await WidthSecondsAsync(connection, view, ct));
-                Assert.True(await ChunkCountAsync(connection, view, ct) > 0, "the retry made the rollup's chunks at the service's width");
+                Assert.True(await ChunkCountAsync(connection, view, ct) > 0, "the retry made the rollup's chunks");
             }
+
+            /* The view held no chunk before the call, so every chunk now is one this test's writes made: each spans the service's width. */
+            await AssertEveryChunkSpansAsync(connection, view, expected, ct);
 
             bodySucceeded = true;
         }
@@ -176,7 +183,12 @@ public sealed class OffGridWidthFirstWriteLiveTests
 
     /// <summary>
     /// The hole repair on the SQL Server CPU rollup: raw holds the pre-outage tail (hours 3 and 4) that the aggregate never took, the shape the
-    /// repair's own live test stages. With the width unsettable the pass repairs nothing for the rollup, and with the width set it closes the holes.
+    /// repair's own live test stages. With the width unsettable the pass repairs nothing for the rollup, counts it as a failure (#10663) so the
+    /// repair epoch is not stamped and the Periodic pass relaunches the repair, and the relaunch after the lock is gone closes the hole. With the
+    /// width set it closes the hole at once. The gap sits inside the rollup's existing chunk, so the case shows the repair writes nothing (the
+    /// holes stay and the width is unchanged), not that no chunk is made: a chunk count cannot tell the two apart here. A gap in a range with no
+    /// chunk yet would need a materialized bucket in another 30-day chunk range on each side of it inside the scan's 35-day horizon, which the
+    /// date decides.
     /// </summary>
     [Theory]
     [InlineData(false)]
@@ -197,7 +209,8 @@ public sealed class OffGridWidthFirstWriteLiveTests
         {
             var view = CpuHourlyRollup.SqlServerView;
             var expected = (long)TimescaleSupport.OffGridMaterializationChunkIntervalSpanFor(view).TotalSeconds;
-            var h0 = LiveClock.Now().Date.AddDays(-1);
+            var utcNow = DateTime.SpecifyKind(LiveClock.Now(), DateTimeKind.Utc);
+            var h0 = utcNow.Date.AddDays(-1);
             DateTime H(int n) => h0.AddHours(n);
 
             await SeedCpuAsync(connection, new[] { 0, 1, 2 }, H, ct);
@@ -217,7 +230,6 @@ public sealed class OffGridWidthFirstWriteLiveTests
             holder = await HoldDimensionLockAsync(scratch, connection, view, ct);
             product = await OpenWithLockTimeoutAsync(scratch, ct);
             var log = new CapturingTestLogger();
-            var utcNow = DateTime.SpecifyKind(LiveClock.Now(), DateTimeKind.Utc);
             var summary = await TimescaleSupport.RepairMaterializationHolesAsync(product, log, utcNow, ct);
 
             if (widthAlreadySet)
@@ -226,6 +238,7 @@ public sealed class OffGridWidthFirstWriteLiveTests
                 Assert.Equal(new[] { H(0), H(1), H(2), H(3), H(4), H(9), H(10) }, await MaterializedBucketsAsync(connection, view, ct));
                 Assert.Equal(expected, await WidthSecondsAsync(connection, view, ct));
                 Assert.DoesNotContain("#10634", log.Joined, StringComparison.Ordinal);
+                Assert.True(DarlingWorker.RepairEpochStampAllowed(summary), $"a clean pass stamps the repair epoch. Failures {summary.Failures}. {log.Joined}");
             }
             else
             {
@@ -234,13 +247,19 @@ public sealed class OffGridWidthFirstWriteLiveTests
                 Assert.Equal(TamperedDays * 86400L, await WidthSecondsAsync(connection, view, ct));
                 AssertWarned(log, view);
 
-                /* The next pass retries. */
+                /* #10663: the rollup's hole stands, so the pass is not clean. A stamped epoch would stop the Periodic pass from relaunching the
+                   repair, and the hole would wait for the next start. */
+                Assert.True(summary.Failures == 1, $"the rollup whose width cannot be set counts as a failure. Failures {summary.Failures}, skipped {summary.AggregatesSkipped}. {log.Joined}");
+                Assert.False(DarlingWorker.RepairEpochStampAllowed(summary), $"a pass that left a hole for its width must not stamp the repair epoch. {log.Joined}");
+
+                /* The Periodic relaunch, with the lock gone: it sets the width, closes the hole and may stamp. */
                 await holder.DisposeAsync();
                 holder = null;
                 summary = await TimescaleSupport.RepairMaterializationHolesAsync(product, log, utcNow, ct);
-                Assert.True(summary.HolesRepaired == 1 && summary.HolesRemaining == 0, $"the retry closes the hole. {log.Joined}");
+                Assert.True(summary.HolesRepaired == 1 && summary.HolesRemaining == 0, $"the relaunch closes the hole. {log.Joined}");
                 Assert.Equal(new[] { H(0), H(1), H(2), H(3), H(4), H(9), H(10) }, await MaterializedBucketsAsync(connection, view, ct));
                 Assert.Equal(expected, await WidthSecondsAsync(connection, view, ct));
+                Assert.True(DarlingWorker.RepairEpochStampAllowed(summary), $"the relaunch that closed the hole stamps the repair epoch. Failures {summary.Failures}. {log.Joined}");
             }
 
             bodySucceeded = true;
@@ -364,6 +383,35 @@ JOIN timescaledb_information.chunks AS c
   ON  c.hypertable_schema = ca.materialization_hypertable_schema
   AND c.hypertable_name = ca.materialization_hypertable_name
 WHERE ca.view_schema = 'collect' AND ca.view_name = '{view}'", ct);
+
+    /// <summary>
+    /// Every chunk of the view's materialization, read from the chunk catalog, spans <paramref name="expectedSeconds"/>. A chunk made at
+    /// TimescaleDB's default width before a later width change keeps its own span, so this fails where a configured width and a chunk count pass.
+    /// </summary>
+    private static async Task AssertEveryChunkSpansAsync(NpgsqlConnection connection, string view, long expectedSeconds, CancellationToken ct)
+    {
+        var spans = new List<long>();
+        await using var read = new NpgsqlCommand($@"
+SELECT EXTRACT(EPOCH FROM c.range_end - c.range_start)::bigint
+FROM timescaledb_information.continuous_aggregates AS ca
+JOIN timescaledb_information.chunks AS c
+  ON  c.hypertable_schema = ca.materialization_hypertable_schema
+  AND c.hypertable_name = ca.materialization_hypertable_name
+WHERE ca.view_schema = 'collect' AND ca.view_name = '{view}'
+ORDER BY c.range_start", connection);
+        await using (var reader = await read.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                spans.Add(reader.GetInt64(0));
+            }
+        }
+
+        Assert.NotEmpty(spans);
+        Assert.True(
+            spans.All(span => span == expectedSeconds),
+            $"every chunk of {view} must span {expectedSeconds} s; the spans are {string.Join(", ", spans)}");
+    }
 
     /// <summary>Raw wait rows on each of the three days before today, so the daily rollup has closed days to backfill.</summary>
     private static async Task SeedWaitStatsAsync(NpgsqlConnection connection, DateTime now, CancellationToken ct)

@@ -1123,13 +1123,16 @@ END $$;"),
         new(338, "hasPerfCastSavedProjections", "DROP TABLE IF EXISTS config.perfcast_projection_hours; DROP TABLE IF EXISTS config.perfcast_projection_consumers; DROP TABLE IF EXISTS config.perfcast_projection_headroom; DROP TABLE IF EXISTS config.perfcast_saved_projections; DROP TABLE IF EXISTS config.perfcast_problem_marks;"),
         // V339 (#10527): the PerfCast maintenance job tags table, the probe's sentinel. The rewind drops it, so a re-run of V339 creates it again, empty.
         new(339, "hasPerfCastMaintenanceJobs", "DROP TABLE IF EXISTS config.perfcast_maintenance_jobs;"),
-        // V340 (#10531): the PerfCast projection checks table, the probe's newest sentinel, and the two outcome columns on the saved projections. The rewind
+        // V340 (#10531): the PerfCast projection checks table, the probe's sentinel, and the two outcome columns on the saved projections. The rewind
         // drops the table and the columns, so a re-run of V340 creates them again, empty. The columns' table is V338's, which V338's entry drops, so the
         // column drop is guarded on it: safe on a store that never had it and on a second rewind after V338's entry ran.
         new(340, "hasPerfCastProjectionChecks", @"DROP TABLE IF EXISTS config.perfcast_projection_checks;
 DO $$ BEGIN IF to_regclass('config.perfcast_saved_projections') IS NOT NULL THEN ALTER TABLE config.perfcast_saved_projections DROP COLUMN IF EXISTS outcome_called_right, DROP COLUMN IF EXISTS outcome_at; END IF; END $$;"),
-        // V341 (#10153): the Wait Pile-up settings on the alert settings. The switch column is the probe's newest sentinel. The rewind drops the four columns, so a re-run of V341 adds them again, off, at 10 / 20 / 5.
-        new(341, "hasWaitPileupAlertSettings", "ALTER TABLE IF EXISTS config.config_alert_settings DROP COLUMN IF EXISTS wait_pileup_enabled, DROP COLUMN IF EXISTS wait_pileup_warning_requests, DROP COLUMN IF EXISTS wait_pileup_critical_requests, DROP COLUMN IF EXISTS wait_pileup_window_minutes;"),
+        // V341 (#10573): the server_properties host type and database name columns, the probe's sentinel. The rewind drops both, so a re-run of
+        // V341 adds them again, NULL on every row.
+        new(341, "hasServerPropertiesHostFacts", "ALTER TABLE collect.server_properties DROP COLUMN IF EXISTS database_name; ALTER TABLE collect.server_properties DROP COLUMN IF EXISTS virtual_machine_type;"),
+        // V342 (#10153): the Wait Pile-up settings on the alert settings. The switch column is the probe's newest sentinel. The rewind drops the four columns, so a re-run of V342 adds them again, off, at 10 / 20 / 5.
+        new(342, "hasWaitPileupAlertSettings", "ALTER TABLE IF EXISTS config.config_alert_settings DROP COLUMN IF EXISTS wait_pileup_enabled, DROP COLUMN IF EXISTS wait_pileup_warning_requests, DROP COLUMN IF EXISTS wait_pileup_critical_requests, DROP COLUMN IF EXISTS wait_pileup_window_minutes;"),
     ];
 
     /// <summary>

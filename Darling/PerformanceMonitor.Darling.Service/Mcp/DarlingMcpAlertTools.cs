@@ -704,7 +704,7 @@ public sealed partial class DarlingMcpAlertTools
         memory_dumps = new { enabled = s.MemoryDumpsEnabled },
         /* #8890: the Severe Error alert. Off by default. */
         severe_error = new { enabled = s.SevereErrorEnabled },
-        /* #10153 (V341): the Wait Pile-up alert. Off by default. Active requests on one wait type in every collection of the window against two bars,
+        /* #10153 (V342): the Wait Pile-up alert. Off by default. Active requests on one wait type in every collection of the window against two bars,
            reported the way the engine reads them (bars through WaitPileupEvaluator.ClampBars, window through ClampWindow). */
         wait_pileup = new
         {
