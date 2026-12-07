@@ -324,6 +324,61 @@ CROSS JOIN (VALUES (1, 'db_odd', 0), (2, 'db_odd', 50), (3, 'db_even', 500)) AS 
         });
     }
 
+    /// <summary>
+    /// #10640: the largest detail the save writes. The CPU count changes at every minute of the lookback's first 5 days (one
+    /// cpu_scheduler_stats collection a minute, 4 and 8 CPUs by turns), the daily level steps from 20% to 60% a week before the save, far
+    /// from any change, so the level step is found and left unresolved, and the 2x ask on a server with no load adds the multiplier's
+    /// assumptions. Both get_saved_perfcast_projections answers, the list and the projection in full, stay inside the answer budget, and
+    /// the detail lists the first and the newest changes with how many it leaves out.
+    /// </summary>
+    [Fact]
+    public async Task ACpuCountThatChangesEveryMinute_KeepsTheListAndTheDetailInsideTheAnswerBudget()
+    {
+        var stepAt = Now.AddDays(-7);
+        var changesTo = From.AddDays(5);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await CpuAsync(c, ct, $"CASE WHEN t >= '{stepAt.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)}'::timestamp THEN 60 ELSE 20 END");
+            await CountsAndMemoryAsync(c, ct);
+            /* Half a minute past each minute, so no collection shares the hourly rows' times. The last collection of every hour is at 8 CPUs,
+               the count of today, so the hours read as sampled. */
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.cpu_scheduler_stats
+    (collection_id, collection_time, server_id, server_name, max_workers_count, scheduler_count, cpu_count,
+     total_runnable_tasks_count, total_work_queue_count, total_current_workers_count, avg_runnable_tasks_count, runnable_percent)
+SELECT extract(epoch FROM t)::bigint, t, $1, $2, 960, 8, CASE WHEN (extract(epoch FROM t)::bigint / 60) % 2 = 0 THEN 4 ELSE 8 END, 0, 0, 20, 0, 0
+FROM generate_series($3::timestamp + interval '30 seconds', $4::timestamp, interval '1 minute') AS t",
+                ServerId, Server, DarlingMcpTestData.Naive(From), DarlingMcpTestData.Naive(changesTo));
+            await ConsumersAsync(c, ct);
+        }, async (postgres, _, ct) =>
+        {
+            var saved = Parse(await SaveAsync(postgres, ct, queriesMultiplier: 2.0));
+            Assert.Equal("saved", saved.GetProperty("status").GetString());
+            var id = saved.GetProperty("projection_id").GetInt64();
+
+            var list = await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, Server, null, Now, ct);
+            var full = await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, Server, id, Now, ct);
+            Assert.InRange(System.Text.Encoding.UTF8.GetByteCount(list), 1, McpResponseBudget.DefaultBytes);
+            Assert.InRange(System.Text.Encoding.UTF8.GetByteCount(full), 1, McpResponseBudget.DefaultBytes);
+
+            var detail = Parse(full).GetProperty("projection").GetProperty("detail");
+            Assert.Equal(JsonValueKind.Object, detail.GetProperty("level_step").ValueKind);
+            Assert.Equal("unresolved", detail.GetProperty("level_step").GetProperty("treatment").GetString());
+            var keys = detail.GetProperty("assumptions").EnumerateArray().Select(a => a.GetProperty("key").GetString()).ToList();
+            Assert.Contains("level_step", keys);
+            Assert.Contains("queries_multiplier_ignored", keys);
+            const int listed = PerformanceMonitor.Analysis.PerfCast.CpuHeadroomEngine.MaxCpuCountChangesListed;
+            var changes = detail.GetProperty("cpu_count_changes");
+            Assert.Equal(listed, changes.GetArrayLength());
+            Assert.StartsWith(From.AddSeconds(30).ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture), changes[0].GetProperty("changed_at_utc").GetString(), StringComparison.Ordinal);
+            var leftOut = detail.GetProperty("cpu_count_changes_left_out").GetInt32();
+            Assert.True(leftOut > 7000, $"left out {leftOut}");
+            Assert.EndsWith(
+                string.Create(CultureInfo.InvariantCulture, $" {leftOut} CPU count changes between the first and the newest {listed - 1} are left out."),
+                detail.GetProperty("cpu_count_sentence").GetString(), StringComparison.Ordinal);
+        });
+    }
+
     [Fact]
     public async Task WhereTheStoreHoldsTheHourlyRollups_TheConsumersReadThem_AndMatchTheRawRead()
     {

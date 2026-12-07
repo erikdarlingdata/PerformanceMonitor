@@ -41,6 +41,8 @@ import {
   reachText,
   sampleIntervalNote,
   wallText,
+  displayRange,
+  displayLabel,
 } from "./time-range.js";
 
 export const DEFAULT_REACH_HOURS = 168;
@@ -52,6 +54,8 @@ let pickerCount = 0;
  * @param {object} [opts]
  * @param {object} [opts.spec] the range to start on (default the past day)
  * @param {string} [opts.zone] the IANA zone times are typed and shown in (default the browser's)
+ * @param {string} [opts.locale] the BCP 47 locale the start and end are shown in beside the button, in the tooltip and in the
+ *   preview (#10570; default the browser's). Typed text keeps the English grammar.
  * @param {() => number} [opts.now] the clock, epoch ms (default Date.now); tests give their own
  * @param {number} [opts.reachHours] the longest range the page's reads take, in hours (default 168); longer ones are greyed out
  * @param {number|null} [opts.sampleIntervalMs] the main collector's interval; a span with fewer than 3 samples shows a note
@@ -68,6 +72,7 @@ let pickerCount = 0;
  */
 export function timeRangePicker(opts = {}) {
   const zone = opts.zone || browserZone();
+  const locale = opts.locale || undefined;
   const now = opts.now || (() => Date.now());
   const name = opts.label || "Time range";
   const previewId = "trp-preview-" + ++pickerCount;
@@ -113,7 +118,7 @@ export function timeRangePicker(opts = {}) {
     }
     const range = r.range;
     const text = spec.kind === "fixed" || spec.kind === "since" ? "Custom (" + range.length + ")" : specName(spec);
-    const where = range.startText + " - " + range.endText + " (" + range.zoneText + ")";
+    const where = displayRange(range, locale);
     button.textContent = text;
     button.setAttribute("aria-label", name + ": " + text + ", " + where);
     detail.textContent = opts.compact ? "" : where;
@@ -194,7 +199,7 @@ export function timeRangePicker(opts = {}) {
     }
     pending = r;
     const notes = [sampleIntervalNote(r.range.spanMs, sampleIntervalMs)].filter(Boolean);
-    preview.textContent = [r.echo, ...notes].join(" ");
+    preview.textContent = [displayLabel(r.range, locale), ...notes].join(" ");
     preview.className = "trp-preview trp-ok";
     applyButton.disabled = false;
   }
