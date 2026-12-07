@@ -670,9 +670,6 @@ AND   ca.user_view_name = '{view}'";
         RefreshDisclosure disclosure, int concurrentRefreshAttempts, Func<TimeSpan>? budgetLeft, Action<TimeSpan>? concurrentWait,
         CancellationToken cancellationToken)
     {
-        /* Nothing serializes this read with the interval hourly's retention job (#10720): a drop_chunks that lands between it and the
-           forced refresh below can still empty the days it dropped. Retention runs about once a day, so the window is narrow, and no
-           lock is taken for it. A lock retry reads the floor again, so the wait for a policy refresh does not widen the window. */
         if (await TimescaleSupport.ReadIntervalDailyRefreshFloorAsync(connection, view, fromUtc, cancellationToken) is DateTime sourceFloor)
         {
             fromUtc = sourceFloor;
