@@ -463,9 +463,8 @@ jobs:
 
       # #10844: a dev push saves the packages the restore above left, when the restore step found no cache under the exact key.
       # A hit under the exact key means the saved folder is already what this restore needs, and a cache key cannot be saved twice.
-      # TEMPORARY (#10844 measurement): also saves on a pull request, to measure the hit path. Reverted in the next push.
       - name: Save the Darling NuGet packages
-        if: steps.go.outputs.go == 'true' && ((github.event_name == 'push' && github.ref == 'refs/heads/dev') || github.event_name == 'pull_request') && steps.nuget-cache.outputs.cache-hit != 'true'
+        if: steps.go.outputs.go == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/dev' && steps.nuget-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/nuget-packages
