@@ -54,6 +54,13 @@ public sealed record SqlLimitsStoreFacts(
     public bool DatabaseCountIsLowerBound { get; init; }
 
     /// <summary>
+    /// True when file rows were read for a database the newest <c>database_states</c> snapshot no longer lists and none is newer than
+    /// it, so its rows are left out of <see cref="Files"/> (#10651). With every row left out, <see cref="Files"/> is empty although file
+    /// sizes were collected.
+    /// </summary>
+    public bool FilesLeftOutAsDropped { get; init; }
+
+    /// <summary>
     /// The engine's request from these facts and the CPU slice's figures (#10524): its projected peak cores at the multiplier and its
     /// per-server queries check. Null unless <see cref="Status"/> is <c>ok</c>.
     /// </summary>
@@ -129,19 +136,27 @@ public static class SqlLimitsJudge
             databaseName = databaseName!.Trim();
             var files = request.Files.Where(f => string.Equals(f.DatabaseName, databaseName, StringComparison.Ordinal)).ToList();
             var identity = request.IdentityColumns.Where(c => string.Equals(c.DatabaseName, databaseName, StringComparison.Ordinal)).ToList();
-            if (files.Count == 0 && request.Files.Count > 0)
+            // With every file row left out as a dropped database's, file sizes were still collected, so the database is the one missing.
+            if (files.Count == 0 && (request.Files.Count > 0 || facts.FilesLeftOutAsDropped))
             {
                 extra.Add(new("database_not_in_files",
-                    string.Create(CultureInfo.InvariantCulture, $"No file size collection of {databaseName} is read: none in the {SqlLimitsEngine.FileSizeDaysBack} days before as_of falls within {StorageHeadroomProjection.RecentSampleDays} days of the server's newest one, or the newest database states snapshot no longer lists it and none is newer than that snapshot, so no file or database size is checked for it.")));
+                    string.Create(CultureInfo.InvariantCulture, $"No file size collection of {databaseName} is read: none in the {SqlLimitsEngine.FileSizeDaysBack} days before as_of falls within {StorageHeadroomProjection.RecentSampleDays} days of the newest collection of the databases that remain, or the newest database states snapshot no longer lists it and none is newer than that snapshot, so no file or database size is checked for it.")));
             }
 
             request = request with { Files = files, IdentityColumns = identity };
+        }
+        else if (request.Files.Count == 0 && facts.FilesLeftOutAsDropped)
+        {
+            extra.Add(new("files_only_dropped_databases",
+                string.Create(CultureInfo.InvariantCulture, $"Every database file size collection read in the {SqlLimitsEngine.FileSizeDaysBack} days before as_of is of a database the newest database states snapshot no longer lists, with none newer than that snapshot, so no file or database size is checked.")));
         }
 
         var result = SqlLimitsEngine.Evaluate(request);
         if (extra.Count > 0)
         {
-            // The engine's files_not_collected says no snapshot was collected at all, which is not so when only the database is missing.
+            // The engine's files_not_collected says no file size was collected in the window, which is not so when file rows were read and
+            // the named database is not among them (database_not_in_files), or when every row read was a dropped database's
+            // (files_only_dropped_databases).
             result = result with { Assumptions = result.Assumptions.Where(a => a.Key != "files_not_collected").Concat(extra).ToList() };
         }
 
@@ -257,14 +272,14 @@ ORDER BY collection_time DESC
 LIMIT 1";
 
     /// <summary>
-    /// $1 server_id, $2 window start (exclusive), $3 as_of (inclusive), $4 <see cref="StorageHeadroomProjection.RecentSampleDays"/>.
-    /// Each database's files come from that database's own latest
+    /// $1 server_id, $2 window start (exclusive), $3 as_of (inclusive). Each database's files come from that database's own latest
     /// collection in the window, because an Azure SQL Database size run commits each database on its own under one shared stamp, so
-    /// during a run some databases hold the new stamp and the rest the one before. A database whose latest collection is more than
-    /// <see cref="StorageHeadroomProjection.RecentSampleDays"/> days older than the newest collection of any database (a dropped
-    /// database, or one no longer collected) is left out, the recent-sample rule the storage projection applies. Volume-only rows carry
-    /// no file and are left out. The growth columns say whether a file can autogrow: auto_growth_mb is the increment in MB when
-    /// is_percent_growth is false, and growth_pct the percent when it is true. A NULL growth column is not read as growth disabled.
+    /// during a run some databases hold the new stamp and the rest the one before. The recent-sample rule (a database whose latest
+    /// collection is more than <see cref="StorageHeadroomProjection.RecentSampleDays"/> days older than the newest is left out) is
+    /// applied in <see cref="ReadAsync"/> after a dropped database is left out, so a dropped database's newer stamp does not hide the
+    /// databases that remain (#10651). Volume-only rows carry no file and are left out. The growth columns say whether a file can
+    /// autogrow: auto_growth_mb is the increment in MB when is_percent_growth is false, and growth_pct the percent when it is true. A
+    /// NULL growth column is not read as growth disabled.
     /// service_objective and max_size_bytes (V343, #10597) are the database's own, stamped on the file rows of the same collection run, so
     /// they come off the very rows of that latest run and are never taken from an older run: a run whose rows carry NULL (a build before V343,
     /// or a stamp that failed) reads as unknown, not as the older run's objective.
@@ -279,16 +294,11 @@ WITH latest AS (
     AND   database_name IS NOT NULL
     AND   file_name IS NOT NULL
     GROUP BY database_name
-),
-fresh AS (
-    SELECT l.database_name, l.collection_time
-    FROM latest AS l
-    WHERE l.collection_time >= (SELECT MAX(n.collection_time) FROM latest AS n) - make_interval(days => $4)
 )
 SELECT d.database_name, d.file_name, d.file_type_desc, d.total_size_mb, d.max_size_mb, d.collection_time,
        d.used_size_mb, d.auto_growth_mb, d.is_percent_growth, d.growth_pct, d.service_objective, d.max_size_bytes
 FROM database_size_stats AS d
-JOIN fresh AS s ON s.database_name = d.database_name AND s.collection_time = d.collection_time
+JOIN latest AS s ON s.database_name = d.database_name AND s.collection_time = d.collection_time
 WHERE d.server_id = $1
 AND   d.collection_time > $2
 AND   d.collection_time <= $3
@@ -487,7 +497,6 @@ ORDER BY d.database_name, d.file_name";
             command.Parameters.AddWithValue(serverId);
             command.Parameters.AddWithValue(end.AddDays(-FileSizeDaysBack));
             command.Parameters.AddWithValue(end);
-            command.Parameters.AddWithValue(StorageHeadroomProjection.RecentSampleDays);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
@@ -521,18 +530,29 @@ ORDER BY d.database_name, d.file_name";
         // have been created since), the rule the identity read gives a scan marker. A collection at the snapshot's own time is not newer,
         // so it is left out, as the identity read leaves out a marker stamped at the snapshot's time. A dropped database is not counted
         // and gets no file or database size finding. Without a snapshot every database with file rows stays.
-        var files = read
+        var surviving = read
             .Where(r => inventory is null
                 || !CurrentDatabaseScope.IsDropped(inventory.Databases, r.File.DatabaseName)
                 || r.CollectedAt > inventory.TakenAt)
             .ToList();
 
+        // The recent-sample rule, anchored on the newest collection of the databases that remain: a database whose latest collection is
+        // more than RecentSampleDays older than that (one no longer collected) is left out.
+        var recentFrom = surviving.Count == 0 ? DateTime.MinValue : surviving.Max(n => n.CollectedAt).AddDays(-StorageHeadroomProjection.RecentSampleDays);
+        var files = surviving.Where(r => r.CollectedAt >= recentFrom).ToList();
+
         // Databases can hold different stamps, so the files' time is the newest of the files kept.
         DateTime? filesAt = files.Count == 0 ? null : DateTime.SpecifyKind(files.Max(r => r.CollectedAt), DateTimeKind.Utc);
 
-        // The objective and the files are each the newest at or before as_of, read on their own schedules. Files collected after the
-        // objective row may have been sized under a newer objective, so the engine does not claim a size crossing from that pair.
-        if (platform == PerfCastPlatform.AzureSqlDatabase && filesAt is { } sizedAt && propertiesAt is { } objectiveAt && objectiveAt < sizedAt)
+        // The objective and the files are each the newest at or before as_of, read on their own schedules. The objective describes one
+        // database, so its time is compared with that database's own files: files of it collected after the objective row may have been
+        // sized under a newer objective, so the engine does not claim a size crossing from that pair. Another database's newer files say
+        // nothing about this objective.
+        var objectiveDbAt = info.DatabaseName is { } objectiveDb
+            ? files.Where(r => string.Equals(r.File.DatabaseName, objectiveDb, StringComparison.Ordinal)).Select(r => (DateTime?)r.CollectedAt).Max()
+            : null;
+        if (platform == PerfCastPlatform.AzureSqlDatabase && objectiveDbAt is { } sizedAt && propertiesAt is { } objectiveAt
+            && objectiveAt < DateTime.SpecifyKind(sizedAt, DateTimeKind.Utc))
         {
             info = info with { ObjectiveOlderThanFiles = true };
         }
@@ -568,6 +588,7 @@ ORDER BY d.database_name, d.file_name";
             platform == PerfCastPlatform.SqlServer ? virtualMachineType : null)
         {
             DatabaseCountIsLowerBound = inventory is null,
+            FilesLeftOutAsDropped = surviving.Count < read.Count,
         };
     }
 

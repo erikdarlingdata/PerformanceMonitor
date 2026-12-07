@@ -171,9 +171,10 @@ public sealed record SqlLimitFinding(
     DateTime? ReachedAtUtc)
 {
     /// <summary>
-    /// True when the use was not measured (a file that cannot grow whose used space was not collected): <see cref="Used"/> is 0 and
-    /// is not a reading, <see cref="Crossed"/> is false and is not a verdict, and the summary's state is
-    /// <see cref="PerfCastHeadroomState.NoData"/> with no today's use.
+    /// True when the use was not measured in the limit's unit (a file that cannot grow whose used space was not collected, or cores
+    /// needed in logical CPUs above a limit in cores they do not convert to): <see cref="Used"/> is 0 and is not a reading,
+    /// <see cref="Crossed"/> is false and is not a verdict, and the summary's state is <see cref="PerfCastHeadroomState.NoData"/> with no
+    /// today's use.
     /// </summary>
     public bool UseUnknown { get; init; }
 }
