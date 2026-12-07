@@ -9254,6 +9254,88 @@ AND   j.hypertable_name = '{relation}'";
         => DateTime.SpecifyKind(utcNow - HourlyRefreshStartSpan, DateTimeKind.Unspecified);
 
     /// <summary>
+    /// #10567: does this store's TimescaleDB catalog have the compression settings columns
+    /// <see cref="OldestRowSql"/> reads with <c>batchMetadata</c>? One boolean row. When it reads false the gate
+    /// statement is built without them and every oldest-row read is the plain <c>min</c>, so a TimescaleDB that
+    /// renames them still parses the gate statement.
+    /// </summary>
+    internal const string BatchMetadataCatalogSql =
+        "SELECT count(*) = 3 FROM pg_attribute"
+        + " WHERE attrelid = to_regclass('_timescaledb_catalog.compression_settings')"
+        + " AND attname IN ('relid', 'compress_relid', 'orderby') AND NOT attisdropped";
+
+    /// <summary>
+    /// #10567: the oldest <paramref name="column"/> value of <c>collect.<paramref name="relation"/></c> that
+    /// <paramref name="filter"/> admits (no filter when empty), always the value of
+    /// <c>(SELECT min(column) FROM collect.relation WHERE filter)</c>.
+    ///
+    /// <para>With a filter, or without <paramref name="batchMetadata"/>, it is that plain <c>min</c>.</para>
+    ///
+    /// <para>Unfiltered with <paramref name="batchMetadata"/>, the relation's chunks are walked oldest range first
+    /// (a continuous aggregate's chunks sit under its materialization hypertable) and the walk stops at the first
+    /// chunk that holds a row. A compressed chunk is answered from its compressed batches' own minimum metadata for
+    /// the column (<c>_ts_meta_min_N</c>, N the column's place in the chunk's compression orderby) together with the
+    /// minimum of the rows still in the chunk's own table (a partly compressed chunk keeps rows written after its
+    /// compression there), so no batch is decompressed. The plain <c>min</c> on a partly compressed chunk whose
+    /// orderby does not lead with the column (the query store rollups: segmentby server_id, orderby query_hash then
+    /// bucket) decompresses and sorts every row of the chunk. An uncompressed chunk is read with a <c>min</c>
+    /// bounded to its range. An empty chunk moves the walk to the next one. A range bound is never the answer.</para>
+    ///
+    /// <para>The plain <c>min</c> answers when the walk cannot: a compressed chunk with no metadata column for the
+    /// column (not in the orderby, not a <c>timestamp</c>, or a TimescaleDB that names it differently) stops the
+    /// walk there, and no chunk at all, every chunk empty, or a relation that is not a hypertable leaves it with no
+    /// row. A real-time continuous aggregate (<c>materialized_only = false</c>, the baseline aggregates) is not
+    /// walked, because its view also aggregates the raw rows above its watermark.</para>
+    /// </summary>
+    internal static string OldestRowSql(string relation, string column, string filter, bool batchMetadata)
+    {
+        var filterWhere = filter.Length == 0 ? string.Empty : $" WHERE {filter}";
+        var plain = $"(SELECT min({column}) FROM collect.{relation}{filterWhere})";
+        if (!batchMetadata || filter.Length > 0)
+        {
+            /* Batch metadata cannot apply a filter on another column, and a walk probe bounded to one chunk's range
+               loses the plain min's ordered batch path on a fully compressed chunk and decompresses the chunk. */
+            return plain;
+        }
+
+        /* The metadata minimum and the chunk table's own minimum are read in one dynamic query: a chunk's name is
+           known only from the catalog, and query_to_xml runs it inside this statement. */
+        string Probe(string step) =>
+            $"CASE WHEN {step}.batch_min IS NOT NULL"
+            + $" THEN (xpath('/table/row/m/text()', query_to_xml(format('SELECT LEAST((SELECT min(%I) FROM %s), (SELECT min(%I) FROM ONLY %s)) AS m',"
+            + $" {step}.batch_min, {step}.batches, '{column}', {step}.chunk), false, false, '')))[1]::text::timestamp"
+            + $" WHEN NOT {step}.compressed"
+            + $" THEN (SELECT min({column}) FROM collect.{relation} WHERE {column} >= {step}.lo AND {column} < {step}.hi) END";
+        string Blind(string step) => $"{step}.compressed AND {step}.batch_min IS NULL";
+
+        /* Recursive, so the walk stops by construction: each step reads the next chunk only while the step before
+           found no row and could read its chunk. A join to the chunk list under ORDER BY ... LIMIT 1 is not lazy,
+           because the planner sorts above the join and probes every chunk first. */
+        return $"COALESCE((WITH RECURSIVE chunk_ranges AS ("
+            + $"SELECT ch.range_start AT TIME ZONE 'UTC' AS lo, ch.range_end AT TIME ZONE 'UTC' AS hi, ch.is_compressed AS compressed,"
+            + $" m.chunk, m.batches, m.batch_min"
+            + $" FROM timescaledb_information.chunks AS ch"
+            + $" LEFT JOIN timescaledb_information.continuous_aggregates AS ca ON ca.view_schema = 'collect' AND ca.view_name = '{relation}'"
+            + $" LEFT JOIN LATERAL (SELECT cs.relid AS chunk, cs.compress_relid AS batches, a.attname AS batch_min"
+            + $" FROM _timescaledb_catalog.compression_settings AS cs"
+            + $" JOIN pg_attribute AS a ON a.attrelid = cs.compress_relid AND a.attname = '_ts_meta_min_' || array_position(cs.orderby, '{column}')"
+            + $" AND a.atttypid = 'timestamp'::regtype AND NOT a.attisdropped"
+            + $" WHERE cs.relid = to_regclass(format('%I.%I', ch.chunk_schema, ch.chunk_name)) AND cs.compress_relid IS NOT NULL) AS m ON true"
+            + $" WHERE ch.hypertable_schema = COALESCE(ca.materialization_hypertable_schema, 'collect')"
+            + $" AND ch.hypertable_name = COALESCE(ca.materialization_hypertable_name, '{relation}')"
+            + $" AND ca.materialized_only IS DISTINCT FROM false),"
+            + $" walk (lo, mn, blind) AS ("
+            + $"SELECT first_chunk.lo, {Probe("first_chunk")}, {Blind("first_chunk")}"
+            + $" FROM (SELECT cr.* FROM chunk_ranges AS cr ORDER BY cr.lo LIMIT 1) AS first_chunk"
+            + $" UNION ALL"
+            + $" SELECT next_chunk.lo, {Probe("next_chunk")}, {Blind("next_chunk")}"
+            + $" FROM walk CROSS JOIN LATERAL (SELECT cr.* FROM chunk_ranges AS cr WHERE cr.lo > walk.lo ORDER BY cr.lo LIMIT 1) AS next_chunk"
+            + $" WHERE walk.mn IS NULL AND NOT walk.blind)"
+            + $" SELECT walk.mn FROM walk WHERE walk.mn IS NOT NULL LIMIT 1),"
+            + $" {plain})";
+    }
+
+    /// <summary>
     /// Is it safe to arm <paramref name="relation"/>'s retention policy — i.e. does EVERY tier below it already
     /// cover everything this relation holds? Emits the source's oldest row followed by one
     /// <c>min(bucket)</c> column per coverage relation, in <paramref name="coverageRelations"/> order.
@@ -9374,9 +9456,14 @@ AND   j.hypertable_name = '{relation}'";
     /// <see cref="RetentionArmSafetyHorizonPlaceholder"/>, to be bound as <see cref="RetentionArmSafetyHorizon"/>;
     /// it is not computed from <c>now()</c> in the text, so the verdict does not move with the store session's
     /// time zone.</para>
+    ///
+    /// <para><paramref name="batchMetadata"/> (#10567, set from <see cref="BatchMetadataCatalogSql"/>) reads each
+    /// unfiltered oldest row through <see cref="OldestRowSql"/>'s compressed batch metadata walk. Every value is the
+    /// plain <c>min</c>'s value either way, and without it the text is the plain <c>min</c> statement.</para>
     /// </summary>
     public static string RetentionArmSafetySql(
-        string relation, string sourceTimeColumn, IReadOnlyList<string> coverageRelations, IReadOnlySet<string>? absentRelations = null)
+        string relation, string sourceTimeColumn, IReadOnlyList<string> coverageRelations, IReadOnlySet<string>? absentRelations = null,
+        bool batchMetadata = false)
     {
         if (coverageRelations is null)
         {
@@ -9386,7 +9473,7 @@ AND   j.hypertable_name = '{relation}'";
         /* The FIRST column stays one shared, unfiltered source_oldest — the empty-store check
            (MeasureRetentionCoverageAsync reads column 0 only for that) must see every row regardless of
            any slot's own filter. */
-        var sourceOldest = $"(SELECT min({sourceTimeColumn}) FROM collect.{relation}) AS source_oldest";
+        var sourceOldest = $"{OldestRowSql(relation, sourceTimeColumn, string.Empty, batchMetadata)} AS source_oldest";
 
         /* Per-slot source filter (#4300, #4423) applies ONLY to query_stats and procedure_stats — the two
            relations whose successors bake IntervalHonestSourceFilter (or an equivalent WHERE) into their
@@ -9459,23 +9546,32 @@ AND   j.hypertable_name = '{relation}'";
                 ? MaterializationHoleSourceFilterFor((dailyLegacy is not null ? DailyAggregates : HourlyAggregates).Single(a => a.View == c).CreateSql)
                 : string.Empty;
             var successorFloorWhere = successorFilter.Length == 0 ? string.Empty : $" WHERE {successorFilter}";
+            var successorFloor = batchMetadata && successorFilter.Length == 0
+                ? OldestRowSql(relation, sourceTimeColumn, string.Empty, batchMetadata: true)
+                : $"(SELECT min(src.{sourceTimeColumn}) FROM collect.{relation} AS src{successorFloorWhere})";
+            var legacySpan = legacy is null
+                ? string.Empty
+                : batchMetadata
+                    ? $"(SELECT {OldestRowSql(legacy, "bucket", string.Empty, batchMetadata: true)} AS mn, (SELECT max(bucket) FROM collect.{legacy}) AS mx)"
+                    : $"(SELECT min(bucket) AS mn, max(bucket) AS mx FROM collect.{legacy})";
+            var successorOldest = batchMetadata
+                ? $"(SELECT {OldestRowSql(c, "bucket", string.Empty, batchMetadata: true)} AS mn)"
+                : $"(SELECT min(bucket) AS mn FROM collect.{c})";
             var subquery = legacy is not null
                 ? $"(SELECT CASE{Environment.NewLine}"
                 + $"                WHEN l.mx IS NULL THEN LEAST(l.mn, s.mn){Environment.NewLine}"
                 + $"                WHEN {LegacySuccessorHoleExistsSql(
                         relation, sourceTimeColumn, successorFilter, legacy, c,
-                        fromExpr: $"time_bucket({width}, (SELECT min(src.{sourceTimeColumn}) FROM collect.{relation} AS src{successorFloorWhere}))",
+                        fromExpr: $"time_bucket({width}, {successorFloor})",
                         toExpr: $"COALESCE((SELECT min(sa.bucket) FROM collect.{c} AS sa WHERE sa.bucket > l.mx), time_bucket({width}, {RetentionArmSafetyHorizonPlaceholder})) - {width}",
                         bucketWidthLiteral: width)}{Environment.NewLine}"
                 + $"                THEN NULL{Environment.NewLine}"
                 + $"                ELSE LEAST(l.mn, s.mn){Environment.NewLine}"
                 + $"           END{Environment.NewLine}"
-                + $"     FROM (SELECT min(bucket) AS mn, max(bucket) AS mx FROM collect.{legacy}) l{Environment.NewLine}"
-                + $"     CROSS JOIN (SELECT min(bucket) AS mn FROM collect.{c}) s)"
-                : $"(SELECT min(bucket) FROM collect.{c})";
-            var slotFilter = SlotSourceFilterFor(c);
-            var slotFilterWhere = slotFilter.Length == 0 ? string.Empty : $" WHERE {slotFilter}";
-            var slotSourceOldest = $"    (SELECT min({sourceTimeColumn}) FROM collect.{relation}{slotFilterWhere}) AS source_oldest_{i}";
+                + $"     FROM {legacySpan} l{Environment.NewLine}"
+                + $"     CROSS JOIN {successorOldest} s)"
+                : OldestRowSql(c, "bucket", string.Empty, batchMetadata);
+            var slotSourceOldest = $"    {OldestRowSql(relation, sourceTimeColumn, SlotSourceFilterFor(c), batchMetadata)} AS source_oldest_{i}";
             return $"{slotSourceOldest},{Environment.NewLine}    {subquery} AS coverage_oldest_{i}";
         });
 
@@ -10043,7 +10139,12 @@ AND   j.scheduled";
                 }
             }
 
-            var coverageSql = RetentionArmSafetySql(relation, sourceTimeColumn, coverageRelations, absentRelations);
+            /* #10567: the oldest-row reads come from compressed batch metadata only when the catalog has the columns
+               OldestRowSql names, so the statement always parses. */
+            using var catalog = new NpgsqlCommand(BatchMetadataCatalogSql, connection) { CommandTimeout = SetupTimeoutSeconds };
+            var batchMetadata = await catalog.ExecuteScalarAsync(cancellationToken) is true;
+
+            var coverageSql = RetentionArmSafetySql(relation, sourceTimeColumn, coverageRelations, absentRelations, batchMetadata);
             using var command = new NpgsqlCommand(coverageSql, connection) { CommandTimeout = SetupTimeoutSeconds };
 
             /* #4981: the stitch's fallback horizon, bound off the service's UTC clock and not computed from
@@ -13987,8 +14088,9 @@ LEFT JOIN LATERAL (
     /// MATERIALIZED (#1759). A continuous aggregate created <c>WITH NO DATA</c> over existing history serves only what
     /// was materialized, so its floor, not the age ladder, decides whether it can answer a window.
     ///
-    /// <para><c>min(bucket)</c> is deliberately the SAME expression <see cref="RetentionArmSafetySql"/> gates arming
-    /// on. Routing and arming must agree about what a rollup covers, or the router would serve a window the arming
+    /// <para><c>min(bucket)</c> is deliberately the SAME value <see cref="RetentionArmSafetySql"/> gates arming on
+    /// (the gate reads it from compressed batch metadata through <see cref="OldestRowSql"/>, #10567, and falls back to
+    /// this plain <c>min</c>). Routing and arming must agree about what a rollup covers, or the router would serve a window the arming
     /// gate considers uncovered (or the reverse). A view is named only when <see cref="RollupAvailability"/> proved it
     /// present: a relation is resolved at PARSE time, so no in-statement <c>to_regclass</c> test could keep this off a
     /// view that does not exist. Only the background drain, and a probe measuring a view with no floor to serve, run
