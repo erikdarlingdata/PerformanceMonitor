@@ -395,12 +395,12 @@ public sealed class FindQueriesByTextOneServerProbeLiveTests
     /// fails the test rather than hanging it), then runs <paramref name="atFirstSpan"/>. Every span after the first therefore finds the match read's
     /// answer in: no timing decides which read a span takes.</summary>
     private static DarlingMcpFindQueriesByTextTools.SourceBudget HeldUntilTheFirstSpan(
-        DarlingMcpFindQueriesByTextTools.SourceBudget from, Func<Task>? atFirstSpan = null)
+        DarlingMcpFindQueriesByTextTools.SourceBudget budget, Func<Task>? atFirstSpan = null)
     {
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Task? matchRead = null;
         var statements = 0;
-        return from with
+        return budget with
         {
             MatchHeld = token => release.Task.WaitAsync(token),
             MatchReadStarted = task => matchRead = task,
