@@ -149,6 +149,25 @@ public sealed class PerfCastResizeSectionTests
     }
 
     [Fact]
+    public void AMultiplierPastTheHighestLoadShown_KeepsTheAskedAndTheAppliedMultipliersApart()
+    {
+        // The load check offers up to 1.36x, so 2x asked is applied at the highest load shown: the gap is sized there, and 2x is what was asked.
+        var (cpu, load) = LoadDrivenServer();
+        var counts = new List<CpuCountSample> { new(Start, 4) };
+        var request = ProjectionRequest(cpu, counts, multiplier: 2.0, load: load);
+        var projection = CpuHeadroomEngine.Project(request);
+        Assert.True(projection.Multiplier!.Passed);
+        double applied = projection.QueriesMultiplierApplied;
+        Assert.InRange(applied, 1.3, 1.5);
+
+        var section = JsonSerializer.SerializeToElement(DarlingMcpHeadroomResizeSection.Build(request, projection, Read(counts)).Node, McpHelpers.JsonOptions);
+
+        Assert.Equal(ResizeEngine.StateCoresGap, section.GetProperty("state").GetString());
+        Assert.Equal(2.0, section.GetProperty("gap_asked_at_multiplier").GetDouble());
+        Assert.Equal(applied, section.GetProperty("gap").GetProperty("queries_multiplier").GetDouble(), 2);
+    }
+
+    [Fact]
     public void AFailedLoadCheckAt1x_SizesTheGapItself()
     {
         var counts = new List<CpuCountSample> { new(Start, 8) };
@@ -238,5 +257,28 @@ public sealed class PerfCastResizeSectionTests
         Assert.Contains("222 older CPU count changes are not compared: only the newest is.", sentence, StringComparison.Ordinal);
         Assert.DoesNotContain(" by ", sentence[sentence.IndexOf("222 older", StringComparison.Ordinal)..], StringComparison.Ordinal);
         Assert.Contains("older_changes_left_off counts", resize.GetProperty("older_changes_note").GetString(), StringComparison.Ordinal);
+
+        // With no room for any, none is listed and the note says so in plain words.
+        var none = JsonSerializer.SerializeToElement(DarlingMcpHeadroomResizeSection.Fitted(result, cut.GapAskedAt, 0), McpHelpers.JsonOptions).GetProperty("resize");
+        Assert.Empty(none.GetProperty("older_changes").EnumerateArray());
+        Assert.Equal("The reply budget listed none of the 222 older CPU count changes, so older_changes_left_off counts 222 left off the list.",
+            none.GetProperty("older_changes_note").GetString());
+    }
+
+    [Fact]
+    public void OneOlderChangeUnderATightBudget_IsNeverCutToALargerNode()
+    {
+        // 8 CPUs, 16 from hour 224 and 8 again from hour 448: the newest change is compared, with one older change behind it.
+        var cpu = Flat(30.0, 40.0);
+        var counts = Enumerable.Range(0, Hours).Select(i => new CpuCountSample(Start.AddHours(i), i >= 224 && i < 448 ? 16 : 8)).ToList();
+        var request = ProjectionRequest(cpu, counts);
+        var whole = DarlingMcpHeadroomResizeSection.Build(request, CpuHeadroomEngine.Project(request), Read(counts), int.MaxValue);
+        var result = Assert.IsType<ResizeResult>(whole.Result);
+        Assert.Single(Assert.IsType<ResizeComparison>(result.Resize).OlderChanges);
+        int wholeBytes = Bytes(whole.Node);
+
+        // One byte under the whole node: the note that would replace the one change takes more bytes than the change, so the node stays whole.
+        var tight = DarlingMcpHeadroomResizeSection.Fitted(result, whole.GapAskedAt, wholeBytes - 1);
+        Assert.True(Bytes(tight) <= wholeBytes, $"{Bytes(tight)} bytes cut, {wholeBytes} bytes whole");
     }
 }

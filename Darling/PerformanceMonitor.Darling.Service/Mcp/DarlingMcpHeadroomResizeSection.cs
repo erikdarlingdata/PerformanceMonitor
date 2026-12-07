@@ -60,11 +60,13 @@ internal static class DarlingMcpHeadroomResizeSection
     /// The section for one live projection. A PostgreSQL target answers <see cref="StateNotCollected"/>, a read that throws or runs past
     /// <paramref name="commandTimeoutSeconds"/> (one deadline over all of the section's statements) answers <see cref="StateFailed"/>, and
     /// only the caller's own cancellation propagates. <paramref name="projectionRequest"/> is the request <paramref name="projection"/> was
-    /// run on, the read covers its lookback ending at <paramref name="windowEnd"/>.
+    /// run on, the read covers its lookback ending at <paramref name="windowEnd"/>. <paramref name="guardrailTripped"/> is the #10531
+    /// guardrail's verdict, which makes the CPU answer low confidence, so it makes the section's low confidence too.
     /// </summary>
     internal static async Task<ResizeSection> ReadSectionAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, DateTime windowEnd, int lookbackDays,
-        CpuProjectionRequest projectionRequest, CpuProjection projection, int commandTimeoutSeconds, ILogger? logger, CancellationToken cancellationToken)
+        CpuProjectionRequest projectionRequest, CpuProjection projection, int commandTimeoutSeconds, ILogger? logger, CancellationToken cancellationToken,
+        bool guardrailTripped = false)
     {
         ArgumentNullException.ThrowIfNull(projectionRequest);
         ArgumentNullException.ThrowIfNull(projection);
@@ -88,9 +90,11 @@ internal static class DarlingMcpHeadroomResizeSection
                     $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}, which collects no SQL Server query CPU or executions, so no resize is measured. This is a permanent engine gap, not a collection outage."), null, null);
             }
 
-            var read = await DarlingPerfCastResizeReader.ReadAsync(
+            /* The query hours only: the adapter places each hour on the projection request's CPU count readings, so the section runs no
+               count read of its own, and no slow count read can fail it. */
+            var read = await DarlingPerfCastResizeReader.ReadQueryHoursAsync(
                 postgres, serverId, DateTime.SpecifyKind(windowEnd, DateTimeKind.Utc), TimeSpan.FromDays(lookbackDays), TimeSpan.FromSeconds(commandTimeoutSeconds), token);
-            return Build(projectionRequest, projection, read);
+            return Build(projectionRequest, projection, read, guardrailTripped: guardrailTripped);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
@@ -102,12 +106,23 @@ internal static class DarlingMcpHeadroomResizeSection
         }
     }
 
-    /// <summary>The section from the live projection, its request and the resize read, pure, cut to <paramref name="maxBytes"/>.</summary>
-    internal static ResizeSection Build(CpuProjectionRequest projectionRequest, CpuProjection projection, PerfCastResizeRead read, int maxBytes = SectionBytes)
+    /// <summary>The section from the live projection, its request and the resize read, pure, cut to <paramref name="maxBytes"/>. A tripped
+    /// guardrail makes the engine's answer low confidence, as it makes the CPU answer's. <c>gap_asked_at_multiplier</c> is the multiplier
+    /// the request asked, and <c>gap.queries_multiplier</c> the one the gap was sized at, lower when the projection stopped at the highest
+    /// load the server has shown.</summary>
+    internal static ResizeSection Build(
+        CpuProjectionRequest projectionRequest, CpuProjection projection, PerfCastResizeRead read, int maxBytes = SectionBytes, bool guardrailTripped = false)
     {
         var request = DarlingMcpHeadroomResize.BuildRequest(projectionRequest, projection, read);
+        if (guardrailTripped)
+        {
+            request = request with { ProjectionLowConfidence = true };
+        }
+
         var result = ResizeEngine.Compute(request);
-        double? askedAt = result.Resize is null ? request.QueriesMultiplier : null;
+        double? askedAt = result.Resize is null
+            ? double.IsFinite(projectionRequest.QueriesMultiplier) ? projectionRequest.QueriesMultiplier : 1.0
+            : null;
         return new(Fitted(result, askedAt, maxBytes), result, askedAt);
     }
 
@@ -127,20 +142,31 @@ internal static class DarlingMcpHeadroomResizeSection
 
     /// <summary><paramref name="result"/>'s node cut to <paramref name="maxBytes"/>: while it passes them, older_changes lists one fewer, the
     /// oldest first, down to none, and once any is left off the sentence names their count only and older_changes_note counts the ones the
-    /// cut left off. <paramref name="gapAskedAt"/> is the multiplier the gap was asked at, null on a measured resize.</summary>
+    /// cut left off. When no count fits, the smallest node is kept: the note can take more bytes than the few changes it replaces, so a
+    /// cut never grows the node. <paramref name="gapAskedAt"/> is the multiplier the gap was asked at, null on a measured resize.</summary>
     internal static object Fitted(ResizeResult result, double? gapAskedAt, int maxBytes)
     {
         ArgumentNullException.ThrowIfNull(result);
         int shown = result.Resize?.OlderChanges.Count ?? 0;
         var node = Node(result, gapAskedAt, shown);
-        while (shown > 0 && JsonSerializer.SerializeToUtf8Bytes(node, McpHelpers.JsonOptions).Length > maxBytes)
+        int bytes = Bytes(node);
+        var smallest = node;
+        int smallestBytes = bytes;
+        while (shown > 0 && bytes > maxBytes)
         {
             shown--;
             node = Node(result, gapAskedAt, shown);
+            bytes = Bytes(node);
+            if (bytes < smallestBytes)
+            {
+                (smallest, smallestBytes) = (node, bytes);
+            }
         }
 
-        return node;
+        return bytes <= maxBytes ? node : smallest;
     }
+
+    private static int Bytes(object node) => JsonSerializer.SerializeToUtf8Bytes(node, McpHelpers.JsonOptions).Length;
 
     /// <summary>The engine's answer with the newest <paramref name="olderShown"/> older CPU count changes listed.</summary>
     private static object Node(ResizeResult result, double? gapAskedAt, int olderShown)
@@ -160,9 +186,10 @@ internal static class DarlingMcpHeadroomResizeSection
                 after = SideNode(r.After),
                 older_changes = older.Skip(leftOff).Select(c => new { changed_at_utc = Format(c.ChangedAtUtc), from = c.From, to = c.To }).ToList(),
                 older_changes_left_off = leftOff,
-                older_changes_note = leftOff > 0
-                    ? string.Create(Inv, $"The reply budget listed the newest {olderShown} of the {older.Count} older CPU count changes, so older_changes_left_off counts {leftOff} left off the list.")
-                    : null,
+                older_changes_note = leftOff <= 0 ? null
+                    : olderShown == 0
+                        ? string.Create(Inv, $"The reply budget listed none of the {older.Count} older CPU count change{(older.Count == 1 ? "" : "s")}, so older_changes_left_off counts {leftOff} left off the list.")
+                        : string.Create(Inv, $"The reply budget listed the newest {olderShown} of the {older.Count} older CPU count changes, so older_changes_left_off counts {leftOff} left off the list."),
             },
             gap = GapNode(result.Gap),
             today_gap = GapNode(result.TodayGap),

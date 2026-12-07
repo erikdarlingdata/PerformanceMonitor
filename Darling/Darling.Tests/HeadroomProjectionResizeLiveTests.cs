@@ -12,7 +12,9 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
+using PerformanceMonitor.Analysis.PerfCast;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
@@ -23,7 +25,8 @@ namespace Darling.Tests;
 /// <summary>
 /// #10534: the resize section of get_headroom_projection on a live scratch store, through the tool: a CPU count change from 8 to 16 in
 /// the lookback gives resize_measured with two sides, each from its own hours. A resize read held past its deadline gives failed while
-/// the CPU node, its headroom and the ceilings section still answer, and a PostgreSQL target gives not_collected.
+/// the CPU node, its headroom and the ceilings section still answer, a CPU count read held on its lock never fails the section, which
+/// reads no counts of its own, a tripped guardrail makes the section low confidence, and a PostgreSQL target gives not_collected.
 /// </summary>
 [Collection("live-postgres")]
 public sealed class HeadroomProjectionResizeLiveTests
@@ -186,6 +189,89 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval 
             await cancelled.CancelAsync();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => DarlingMcpHeadroomResizeSection.ReadSectionAsync(
                 postgres, BoxId, BoxServer, computed.WindowEnd, 21, computed.Request, computed.Projection, 30, null, cancelled.Token));
+        });
+    }
+
+    [Fact]
+    public async Task ACpuCountReadHeldOnItsLock_NeverFailsTheSection()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await CpuAsync(c, ct, BoxId, BoxServer);
+            await QueriesAsync(c, ct);
+        }, async (postgres, ct) =>
+        {
+            var answer = await DarlingMcpHeadroomTools.ComputeProjectionAsync(postgres, BoxServer, 21, 28, 1.0, null, AsOfText, NameClash.StoredNameWins, ct);
+            var computed = Assert.IsType<DarlingMcpHeadroomTools.HeadroomComputation>(answer.Computation);
+
+            /* Another session holds the CPU count samples. The section places its hours on the projection request's counts, so it reads
+               none of its own and answers at a 1 s deadline. */
+            await using var holder = await postgres.OpenConnectionAsync(ct);
+            await using var tx = await holder.BeginTransactionAsync(ct);
+            await using (var lockCommand = new NpgsqlCommand("LOCK TABLE collect.cpu_scheduler_stats, collect.server_properties IN ACCESS EXCLUSIVE MODE", holder, tx))
+            {
+                await lockCommand.ExecuteNonQueryAsync(ct);
+            }
+
+            var section = await DarlingMcpHeadroomResizeSection.ReadSectionAsync(
+                postgres, BoxId, BoxServer, computed.WindowEnd, 21, computed.Request, computed.Projection, 1, null, ct);
+            var node = JsonSerializer.SerializeToElement(section.Node, McpHelpers.JsonOptions);
+            Assert.Equal("resize_measured", node.GetProperty("state").GetString());
+            Assert.Equal(16, node.GetProperty("resize").GetProperty("after").GetProperty("cpu_count").GetInt32());
+            await tx.RollbackAsync(ct);
+        });
+    }
+
+    /* #10531: a flat 10% server on 8 CPUs over 14 days, with a saved projection whose 80% band (40 to 48.5) its next five hours miss by far
+       more than the tolerance. As of after the check pass the guardrail is tripped and the CPU answer is low confidence, and so is the resize
+       section. As of the save no check is known yet and neither is. */
+    [Fact]
+    public async Task ATrippedGuardrail_MakesTheResizeSectionLowConfidence_AsItMakesTheCpuAnswer()
+    {
+        var saveAt = AsOf;
+        var afterPass = saveAt.AddHours(7);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct, "INSERT INTO config.config_monitored_servers (server_id, name, host) VALUES ($1, $2, 'h1')", BoxId, BoxServer);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization)
+SELECT (extract(epoch FROM t)::bigint / 60) * 1000 + ($1::bigint % 1000 + 1000) % 1000, t, $1, $2, t, 10, 0
+FROM generate_series($3::timestamp, $4::timestamp - interval '1 minute', interval '1 minute') AS t",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(saveAt.AddDays(-14)), DarlingMcpTestData.Naive(afterPass));
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.cpu_scheduler_stats
+    (collection_id, collection_time, server_id, server_name, max_workers_count, scheduler_count, cpu_count,
+     total_runnable_tasks_count, total_work_queue_count, total_current_workers_count, avg_runnable_tasks_count, runnable_percent)
+SELECT extract(epoch FROM t)::bigint * 10 + ($1::bigint % 10 + 10) % 10, t, $1, $2, 960, 8, 8, 0, 0, 20, 0, 0
+FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval '1 hour') AS t",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(saveAt.AddDays(-14)), DarlingMcpTestData.Naive(saveAt.AddHours(8)));
+        }, async (postgres, ct) =>
+        {
+            const string detail = "{\"cpu_count_changes\": [], \"decision\": {\"metric\": \"cpu_p95\", \"limit\": 80, \"crosses\": false, \"by_utc\": \"2026-12-20T00:00:00Z\", \"weekday\": \"Sunday\", \"sentence\": \"test decision\"}}";
+            await PerfCastSavedProjectionStore.SaveAsync(
+                postgres, BoxId, saveAt, "mcp:test",
+                new PerfCastProjectionInputs("hour_of_week_median", 28, 28, "keep_both", 1, 8, 65536, Detail: detail),
+                Enumerable.Range(0, 5).Select(i => new PerfCastProjectionHour("cpu_p95", saveAt.AddHours(i), 44.25, 40, 48.5, 30, 58.5)).ToList(),
+                [], [], 30, ct);
+            var pass = await PerfCastProjectionCheckStore.RunPassAsync(
+                postgres, afterPass, PerfCastProjectionCheckRules.DefaultToleranceCpuPoints, TimeSpan.FromSeconds(60), TimeProvider.System, NullLogger.Instance, ct);
+            Assert.Equal(5, pass.Missed);
+
+            async Task<JsonElement> AtAsync(DateTime asOf) => Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(
+                postgres, BoxServer, lookback_days: 14, as_of: asOf.ToString("o", CultureInfo.InvariantCulture), cancellationToken: ct));
+
+            var tripped = await AtAsync(afterPass);
+            Assert.True(tripped.GetProperty("cpu").GetProperty("guardrail").GetProperty("tripped").GetBoolean());
+            Assert.True(tripped.GetProperty("cpu").GetProperty("low_confidence").GetBoolean());
+            var resize = tripped.GetProperty("resize");
+            Assert.Equal(ResizeEngine.StateNoGap, resize.GetProperty("state").GetString());
+            Assert.True(resize.GetProperty("low_confidence").GetBoolean(), resize.ToString());
+
+            var clear = await AtAsync(saveAt);
+            Assert.False(clear.GetProperty("cpu").GetProperty("guardrail").GetProperty("tripped").GetBoolean());
+            Assert.False(clear.GetProperty("cpu").GetProperty("low_confidence").GetBoolean());
+            Assert.Equal(ResizeEngine.StateNoGap, clear.GetProperty("resize").GetProperty("state").GetString());
+            Assert.False(clear.GetProperty("resize").GetProperty("low_confidence").GetBoolean(), clear.GetProperty("resize").ToString());
         });
     }
 

@@ -627,6 +627,84 @@ FROM generate_series(-27, -1) AS k",
         });
     }
 
+    /* #10534: the fixture above with the CPU count flipping between 4 and 8 every 3 hours, so the resize section compares the newest change
+       with about 222 older ones behind it, cut to its own 4,096 bytes. Beside every other section at its cap the page of one day still passes
+       the reply budget after storage, limits and the ceilings consumers are cut, so the reply cuts the older changes again: every page fits,
+       lists no more of them than the section at its own cap and fewer on at least one page, and the listed and left-off ones add up. */
+    [Fact]
+    public async Task ManyOlderCpuCountChangesBesideEverySectionAtItsCap_AreCutAgainToFitTheReply()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await SeedEverySectionAtItsCapAsync(c, ct);
+            await DarlingMcpTestData.ExecAsync(c, ct, "DELETE FROM collect.cpu_scheduler_stats WHERE server_id = $1", BoxId);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.cpu_scheduler_stats
+    (collection_id, collection_time, server_id, server_name, max_workers_count, scheduler_count, cpu_count,
+     total_runnable_tasks_count, total_work_queue_count, total_current_workers_count, avg_runnable_tasks_count, runnable_percent)
+SELECT extract(epoch FROM s.t)::bigint * 10 + ($1::bigint % 10 + 10) % 10, s.t, $1, $2, 960, s.n, s.n, 0, 0, 20, 0, 0
+FROM (SELECT t, CASE WHEN (extract(epoch FROM t - $3::timestamp)::bigint / 10800) % 2 = 0 THEN 4 ELSE 8 END AS n
+      FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval '1 hour') AS t) AS s",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(AsOf.AddDays(-28)), DarlingMcpTestData.Naive(AsOf));
+        }, async (postgres, ct) =>
+        {
+            await TagLongJobsAsync(postgres, ct);
+
+            // The section alone, at its own cap, from the projection the reply answers from.
+            var answer = await DarlingMcpHeadroomTools.ComputeProjectionAsync(
+                postgres, BoxServer, DarlingMcpHeadroomTools.MaxLookbackDays, DarlingMcpHeadroomTools.MaxLookaheadDays, 1.0, null, AsOfText, NameClash.StoredNameWins, ct);
+            var computed = Assert.IsType<DarlingMcpHeadroomTools.HeadroomComputation>(answer.Computation);
+            var own = await DarlingMcpHeadroomResizeSection.ReadSectionAsync(
+                postgres, BoxId, BoxServer, computed.WindowEnd, DarlingMcpHeadroomTools.MaxLookbackDays, computed.Request, computed.Projection,
+                DarlingMcpHeadroomResizeSection.ReadSeconds, null, ct);
+            int older = Assert.IsType<PerformanceMonitor.Analysis.PerfCast.ResizeComparison>(Assert.IsType<PerformanceMonitor.Analysis.PerfCast.ResizeResult>(own.Result).Resize).OlderChanges.Count;
+            Assert.True(older > 100, string.Create(CultureInfo.InvariantCulture, $"{older} older changes"));
+            var ownResize = JsonSerializer.SerializeToElement(own.Node, McpHelpers.JsonOptions).GetProperty("resize");
+            int ownListed = ownResize.GetProperty("older_changes").GetArrayLength();
+            Assert.True(ownResize.GetProperty("older_changes_left_off").GetInt32() > 0);
+
+            int offset = 0;
+            int pages = 0;
+            int cutAgain = 0;
+            while (true)
+            {
+                var json = await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, as_of: AsOfText, offset: offset, cancellationToken: ct);
+                var bytes = System.Text.Encoding.UTF8.GetByteCount(json);
+                var root = Parse(json);
+                Assert.False(root.TryGetProperty("status", out _), root.ToString());
+                int Size(JsonElement e) => System.Text.Encoding.UTF8.GetByteCount(e.GetRawText());
+                var resize = root.GetProperty("resize");
+                Assert.Equal("resize_measured", resize.GetProperty("state").GetString());
+                var measured = resize.GetProperty("resize");
+                int listed = measured.GetProperty("older_changes").GetArrayLength();
+                int leftOff = measured.GetProperty("older_changes_left_off").GetInt32();
+                var size = string.Create(CultureInfo.InvariantCulture,
+                    $"page at offset {offset}: {bytes} bytes, cpu {Size(root.GetProperty("cpu"))}, storage {Size(root.GetProperty("storage"))}, limits {Size(root.GetProperty("limits"))}, maintenance {Size(root.GetProperty("maintenance"))}, ceilings {Size(root.GetProperty("ceilings"))}, resize {Size(resize)}, older listed {listed} of {older}, {ownListed} at the section's own cap");
+                TestContext.Current.TestOutputHelper?.WriteLine(size);
+                Assert.True(bytes <= McpResponseBudget.DefaultBytes, size + $", over the {McpResponseBudget.DefaultBytes}-byte reply budget");
+                Assert.Equal(older, listed + leftOff);
+                Assert.True(leftOff > 0, size);
+                Assert.True(listed <= ownListed, size);
+                Assert.Contains("older_changes_left_off counts", measured.GetProperty("older_changes_note").GetString(), StringComparison.Ordinal);
+                if (listed < ownListed)
+                {
+                    cutAgain++;
+                }
+
+                pages++;
+                if (!root.GetProperty("truncated").GetBoolean())
+                {
+                    break;
+                }
+
+                offset = root.GetProperty("next_offset").GetInt32();
+                Assert.True(pages < 30, "paging does not end");
+            }
+
+            Assert.True(cutAgain > 0, "no page listed fewer older changes than the section at its own cap, so the reply's cut was not reached");
+        });
+    }
+
     /// <summary>The fixture of <see cref="EverySectionAtItsCapWithCeilingsAtACrossingFitsTheReplyBudget"/>, whose jobs
     /// <see cref="TagLongJobsAsync"/> tags.</summary>
     private static async Task SeedEverySectionAtItsCapAsync(NpgsqlConnection c, CancellationToken ct)

@@ -150,11 +150,19 @@ GROUP BY 1";
         ReadAsync(postgres, serverId, asOfUtc, lookback, deadline,
             async (p, ct) => (await ComposeStoreAvailability.GetRollupsAsync(p, ct)).Coverage, cancellationToken);
 
+    /// <summary>The query hours of <see cref="ReadAsync(NpgsqlDataSource, int, DateTime, TimeSpan, TimeSpan, CancellationToken)"/> with no
+    /// CPU count read: <see cref="PerfCastResizeRead.CpuCounts"/> is empty and <see cref="PerfCastResizeRead.CpuCountSource"/> null. For a
+    /// caller that places the hours on counts it already holds, as the live resize section does on the projection request's.</summary>
+    public static Task<PerfCastResizeRead> ReadQueryHoursAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime asOfUtc, TimeSpan lookback, TimeSpan deadline, CancellationToken cancellationToken = default) =>
+        ReadAsync(postgres, serverId, asOfUtc, lookback, deadline,
+            async (p, ct) => (await ComposeStoreAvailability.GetRollupsAsync(p, ct)).Coverage, cancellationToken, readCpuCounts: false);
+
     /// <summary><see cref="ReadAsync(NpgsqlDataSource, int, DateTime, TimeSpan, TimeSpan, CancellationToken)"/> over the coverage
-    /// <paramref name="coverageOf"/> answers.</summary>
+    /// <paramref name="coverageOf"/> answers, with the CPU count read only when <paramref name="readCpuCounts"/>.</summary>
     internal static async Task<PerfCastResizeRead> ReadAsync(
         NpgsqlDataSource postgres, int serverId, DateTime asOfUtc, TimeSpan lookback, TimeSpan deadline,
-        Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> coverageOf, CancellationToken cancellationToken)
+        Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> coverageOf, CancellationToken cancellationToken, bool readCpuCounts = true)
     {
         ArgumentNullException.ThrowIfNull(postgres);
         ArgumentNullException.ThrowIfNull(coverageOf);
@@ -229,6 +237,11 @@ GROUP BY 1";
 
         hours.AddRange(rows.Values);
         hours.Sort((a, b) => a.HourUtc.CompareTo(b.HourUtc));
+
+        if (!readCpuCounts)
+        {
+            return new PerfCastResizeRead(hours, Array.Empty<CpuCountSample>(), null, source);
+        }
 
         var (counts, countSource, _, _) = await DarlingHeadroomReader.ReadCpuCountsAsync(postgres, serverId, start, end, timeout, ct);
         return new PerfCastResizeRead(hours, counts, countSource, source);
