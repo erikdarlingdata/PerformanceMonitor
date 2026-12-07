@@ -355,7 +355,9 @@ public sealed class WeightedCollectionOrdererTests : IDisposable
     {
         var serial = WeightedCollectionOrderer.SerialCollectionNames();
 
-        Assert.Contains("application-theme", serial);
+        /* "timing" compiles on every target. "application-theme" needs the WPF theme guard, so the net10.0 (Linux) build leaves
+           its collection out and the scan never sees it there. */
+        Assert.Contains("timing", serial);
         Assert.DoesNotContain("live-postgres", serial);
     }
 
