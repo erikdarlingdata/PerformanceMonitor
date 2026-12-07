@@ -123,6 +123,9 @@ public static class McpDataDetailKeys
             "parameter_values", "parameter_value", "param_value", "param_values", "parameters", "compiled_value",
             "runtime_value", "parameter_compiled_value", "parameter_runtime_value", "sniffed_value",
             "ParameterCompiledValue", "ParameterRuntimeValue", "ConstValue", "ScalarString",
+            // get_query_store_regressions (#10842): each row's compiled_parameters, an object of parameter name to compiled value.
+            // The walker judges every string inside it by this key (IsValueMap), so the names stay and the values are masked.
+            "compiled_parameters",
         }),
         (McpDataDetailClass.Login, new[]
         {
@@ -174,6 +177,14 @@ public static class McpDataDetailKeys
     /// <c>Excluded Logins</c>), which the masker numbers name by name; normalized.</summary>
     private static readonly FrozenSet<string> s_commaLists =
         new[] { Normalize("Excluded Logins") }.ToFrozenSet(StringComparer.Ordinal);
+
+    /// <summary>The fields whose value is an object of names to values (#10842: <c>compiled_parameters</c>, parameter name to compiled
+    /// value), so the walker judges each string inside the object by the object's own key, not by the inner name; normalized.</summary>
+    private static readonly FrozenSet<string> s_valueMaps =
+        new[] { Normalize("compiled_parameters") }.ToFrozenSet(StringComparer.Ordinal);
+
+    /// <summary>True when the field named <paramref name="name"/> is an object whose string values take the object's own class.</summary>
+    public static bool IsValueMap(string? name) => !string.IsNullOrEmpty(name) && s_valueMaps.Contains(Normalize(name));
 
     /// <summary>True when the field named <paramref name="name"/> holds a comma-joined list of logins or hosts.</summary>
     public static bool IsCommaList(string? name) => !string.IsNullOrEmpty(name) && s_commaLists.Contains(Normalize(name));
