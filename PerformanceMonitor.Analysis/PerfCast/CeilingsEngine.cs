@@ -38,7 +38,11 @@ public sealed record ConsumerHourSample(DateTime HourUtc, string Kind, string Ke
 /// SQL Server percent is of the database's CPU quota and whose other-process CPU is not collected. <paramref name="CpuCountOfHour"/> is
 /// each lookback UTC hour's own CPU count, the one the CPU projection converts that hour at (<see cref="CpuHeadroomEngine.CpuCountOfHour"/>),
 /// so a server that scaled inside the lookback has each hour's SQL Server CPU time at the count it had then (#10677). An hour it gives no
-/// count is at <paramref name="CpuCount"/>, and a week with an hour at neither has no SQL Server CPU time bound, as with no count at all.</summary>
+/// count is at <paramref name="CpuCount"/>, and a week with an hour at neither has no SQL Server CPU time bound, as with no count at all.
+/// <paramref name="WindowStartUtc"/> and <paramref name="WindowEndUtc"/> are the lookback window the split and the consumers were read
+/// over, so an hour's SQL Server CPU time covers only the part of that hour inside the window: a lookback that starts or ends inside an
+/// hour (an as_of not on the hour) has a partial first and last hour, whose consumers ran for that part only (#10885). A null edge leaves
+/// that side of every hour whole, so with both null every hour is a full hour.</summary>
 public sealed record CeilingsRequest(
     IReadOnlyList<CeilingHour> Hours,
     double LimitPercent,
@@ -50,7 +54,9 @@ public sealed record CeilingsRequest(
     int ConsumersShown = CeilingsEngine.DefaultConsumersShown,
     int? CpuCount = null,
     bool DatabaseQuota = false,
-    Func<DateTime, int?>? CpuCountOfHour = null);
+    Func<DateTime, int?>? CpuCountOfHour = null,
+    DateTime? WindowStartUtc = null,
+    DateTime? WindowEndUtc = null);
 
 /// <summary>
 /// SQL Server's and the other processes' mean CPU percent of the box over the matched crossing hours (#10533), as context, or over the
@@ -201,11 +207,21 @@ public static class CeilingsEngine
             request.CpuCountOfHour?.Invoke(hour) is int own && own > 0 ? own
             : request.CpuCount is int today && today > 0 ? today
             : null;
+        // The milliseconds of an hour inside the lookback window (#10885): the split and the consumers of a partial first or last hour
+        // cover only that part, so its SQL Server CPU time does too. A whole hour is 3,600,000 ms.
+        double CoveredMs(DateTime hour)
+        {
+            var next = hour.AddHours(1);
+            var from = request.WindowStartUtc is DateTime s && s > hour ? s : hour;
+            var to = request.WindowEndUtc is DateTime e && e < next ? e : next;
+            return Math.Max((to - from).TotalMilliseconds, 0.0);
+        }
+
         var sqlMsByWeek = request.DatabaseQuota
             ? new Dictionary<int, double>()
             : matchedHours.GroupBy(h => hourOfWeek(h))
                 .Where(g => g.All(h => CountOf(h) is not null))
-                .ToDictionary(g => g.Key, g => g.Sum(h => cpuByHour[h].Sql / 100.0 * CountOf(h)!.Value * 3_600_000.0));
+                .ToDictionary(g => g.Key, g => g.Sum(h => cpuByHour[h].Sql / 100.0 * CountOf(h)!.Value * CoveredMs(h)));
 
         // Each kind's CPU time by hour of the week in the matched hours: the total each consumer's share is of. Query CPU already holds
         // the statements inside procedures, so a procedure's share is of procedure CPU and a query's of query CPU, never of their sum.

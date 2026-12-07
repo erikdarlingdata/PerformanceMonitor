@@ -4971,6 +4971,11 @@ public sealed class DarlingManagedPostgresTests
 
             child = Process.GetProcessById(int.Parse(File.ReadAllText(pidFile).Trim(), CultureInfo.InvariantCulture));
 
+            /* GetProcessById keeps only the id. Holding a handle from here on means the exit wait and the cleanup
+               below look at this child, never at another process that is given the same id once the child is gone
+               and the runner has let go of its own handle (#10880). */
+            _ = child.SafeHandle;
+
             cts.Cancel();
 
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
@@ -5003,6 +5008,157 @@ public sealed class DarlingManagedPostgresTests
             {
                 /* A leftover temp tree is not a test failure. */
             }
+        }
+    }
+
+    /// <summary>
+    /// A tree kill that falls short after a cancelled or timed-out wait never replaces what the runner throws: the
+    /// caller still gets the cancellation, or the <see cref="TimeoutException"/> naming the kill that fell short
+    /// (#10880). <see cref="Process.Kill(bool)"/> throws <see cref="AggregateException"/> when it cannot end every
+    /// process in the tree (the held kill ends the child for real, then throws it), and
+    /// <see cref="System.ComponentModel.Win32Exception"/>, <see cref="NotSupportedException"/> or
+    /// <see cref="InvalidOperationException"/> when it ends nothing (the held kill throws while the child still runs).
+    /// An <see cref="InvalidOperationException"/> after a cancellation throws the cancellation either way, so that kind
+    /// runs on the timeout only, where the note shows it was not taken for a child that had exited. The run call
+    /// returns once the child has started and the wait on it is pending, so the cancel always lands on a running
+    /// child, and the child sleeps far past the 200 ms timeout, so the timeout always fires first. The child writes its
+    /// own process id to a file, so the cleanup ends it even when a runner never calls the held kill.
+    /// </summary>
+    [Theory]
+    [InlineData(false, false, "aggregate")]
+    [InlineData(false, true, "aggregate")]
+    [InlineData(true, false, "aggregate")]
+    [InlineData(true, true, "aggregate")]
+    [InlineData(false, false, "win32")]
+    [InlineData(false, true, "win32")]
+    [InlineData(true, false, "win32")]
+    [InlineData(true, true, "win32")]
+    [InlineData(false, false, "notSupported")]
+    [InlineData(false, true, "notSupported")]
+    [InlineData(true, false, "notSupported")]
+    [InlineData(true, true, "notSupported")]
+    [InlineData(false, true, "invalidOperation")]
+    [InlineData(true, true, "invalidOperation")]
+    public async Task ARunner_WhoseTreeKillFallsShort_StillThrowsTheCancellationOrTheTimeout(bool detaching, bool timedOut, string kind)
+    {
+        var root = Directory.CreateTempSubdirectory("darling-kill-short-");
+        var pidFile = Path.Combine(root.FullName, "pid");
+        var pidFileInProgress = pidFile + ".tmp";
+
+        /* The id goes to a temporary name and is renamed into place, so the file is whole when it appears. */
+        var (exe, arguments) = OperatingSystem.IsWindows()
+            ? (Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe"),
+                "-NoProfile -NonInteractive -Command \"" +
+                $"Set-Content -LiteralPath '{pidFileInProgress}' -Value $PID; " +
+                $"Move-Item -LiteralPath '{pidFileInProgress}' -Destination '{pidFile}'; " +
+                "Start-Sleep -Seconds 600\"")
+            : ("/bin/sh", $"-c \"echo $$ > '{pidFileInProgress}' && mv '{pidFileInProgress}' '{pidFile}' && exec /bin/sleep 600\"");
+
+        var killCalls = 0;
+        Process? child = null;
+        void KillThatFallsShort(Process process)
+        {
+            Interlocked.Increment(ref killCalls);
+
+            /* A handle of the test's own, taken while the child runs, so the cleanup below can end it after the
+               runner has let go of its handle. */
+            child = Process.GetProcessById(process.Id);
+            _ = child.SafeHandle;
+
+            switch (kind)
+            {
+                case "aggregate":
+                    process.Kill(entireProcessTree: true);
+                    throw new AggregateException("held kill", new InvalidOperationException("one process in the tree could not be ended"));
+                case "win32":
+                    throw new System.ComponentModel.Win32Exception(5, "held kill: the process could not be ended");
+                case "notSupported":
+                    throw new NotSupportedException("held kill: the process cannot be ended from here");
+                default:
+                    throw new InvalidOperationException("held kill: the process tree could not be listed");
+            }
+        }
+
+        try
+        {
+            using var cts = new CancellationTokenSource();
+            var timeout = timedOut ? TimeSpan.FromMilliseconds(200) : TimeSpan.FromMinutes(10);
+            Task run = detaching
+                ? DarlingManagedPostgres.RunDetachingToolAsync(exe, arguments, timeout, cts.Token, killTree: KillThatFallsShort)
+                : DarlingManagedPostgres.RunToolAsync(exe, arguments, timeout, cts.Token, killTree: KillThatFallsShort);
+
+            if (timedOut)
+            {
+                var thrown = await Assert.ThrowsAsync<TimeoutException>(() => run);
+                Assert.Contains("Ending its process tree fell short: held kill", thrown.Message, StringComparison.Ordinal);
+                if (kind == "aggregate")
+                {
+                    Assert.Contains("one process in the tree could not be ended", thrown.Message, StringComparison.Ordinal);
+                }
+            }
+            else
+            {
+                cts.Cancel();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
+            }
+
+            Assert.Equal(1, killCalls);
+        }
+        finally
+        {
+            /* A runner that never called the held kill left its child running: find it by the id it wrote. */
+            child ??= await ChildFromPidFileAsync(pidFile);
+            if (child is not null)
+            {
+                try
+                {
+                    if (!child.HasExited)
+                    {
+                        child.Kill(entireProcessTree: true);
+                    }
+                }
+                catch (InvalidOperationException)
+                {
+                    /* Exited between the check and the kill. */
+                }
+
+                child.Dispose();
+            }
+
+            try
+            {
+                root.Delete(recursive: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                /* A leftover temp tree is not a test failure. */
+            }
+        }
+    }
+
+    private static async Task<Process?> ChildFromPidFileAsync(string pidFile)
+    {
+        var giveUpAt = DateTime.UtcNow.AddSeconds(30);
+        while (!File.Exists(pidFile))
+        {
+            if (DateTime.UtcNow >= giveUpAt)
+            {
+                return null;
+            }
+
+            await Task.Delay(50);
+        }
+
+        try
+        {
+            var byId = Process.GetProcessById(int.Parse(File.ReadAllText(pidFile).Trim(), CultureInfo.InvariantCulture));
+            _ = byId.SafeHandle;
+            return byId;
+        }
+        catch (ArgumentException)
+        {
+            /* No process has that id: the child is gone. */
+            return null;
         }
     }
 
