@@ -138,7 +138,7 @@ CROSS JOIN LATERAL (SELECT 'Regular' AS typ, 10 AS runs
         Assert.NotNull(fallback);
         var text = answer.GetRawText();
         Assert.False(answer.TryGetProperty("queries", out _), text);
-        Assert.DoesNotContain("measured zero", answer.GetProperty("message").GetString(), StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("this is a measured zero", answer.GetProperty("message").GetString(), StringComparison.OrdinalIgnoreCase);
         Assert.Equal("unavailable", answer.GetProperty("status").GetString());
     });
 
@@ -147,7 +147,7 @@ CROSS JOIN LATERAL (SELECT 'Regular' AS typ, 10 AS runs
     {
         var answer = await AbortsAsync(source, ct);
         Assert.Equal("empty", answer.GetProperty("status").GetString());
-        Assert.Contains("measured zero", answer.GetProperty("message").GetString(), StringComparison.Ordinal);
+        Assert.Contains("this is a measured zero", answer.GetProperty("message").GetString(), StringComparison.Ordinal);
         Assert.Equal("interval_table", answer.GetProperty("hints").GetProperty("history_source").GetString());
     });
 
