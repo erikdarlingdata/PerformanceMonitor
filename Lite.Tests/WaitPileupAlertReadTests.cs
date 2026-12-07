@@ -90,7 +90,7 @@ public sealed class WaitPileupAlertReadTests : IClassFixture<SharedDuckDbFixture
         Assert.Equal(12, finding.FewestRequests);
         Assert.Equal(runs[0].AddSeconds(1), DateTime.SpecifyKind(reading.NewestCollectionTime!.Value, DateTimeKind.Utc));
 
-        var requests = await service.GetWaitPileupRequestsAsync(ServerId, reading.NewestCollectionTime.Value, new[] { Clr }, maxRows: 5);
+        var requests = await service.GetWaitPileupRequestsAsync(ServerId, reading.NewestCollectionTime.Value, new[] { Clr }, Array.Empty<string>(), maxRows: 5);
 
         Assert.Equal(5, requests.Count);
         Assert.All(requests, r => Assert.Equal(Clr, r.WaitType));
@@ -99,7 +99,7 @@ public sealed class WaitPileupAlertReadTests : IClassFixture<SharedDuckDbFixture
         Assert.All(requests, r => Assert.Equal("0xAA", r.QueryHash));
         Assert.All(requests, r => Assert.Equal("EXEC dbo.usp_Calc", r.QueryText));
 
-        Assert.Empty(await service.GetWaitPileupRequestsAsync(ServerId, reading.NewestCollectionTime.Value, Array.Empty<string>(), maxRows: 5));
+        Assert.Empty(await service.GetWaitPileupRequestsAsync(ServerId, reading.NewestCollectionTime.Value, Array.Empty<string>(), Array.Empty<string>(), maxRows: 5));
     }
 
     [Fact]
@@ -121,7 +121,7 @@ public sealed class WaitPileupAlertReadTests : IClassFixture<SharedDuckDbFixture
         }
 
         var excluded = new[] { "Reporting" };
-        var requests = await service.GetWaitPileupRequestsAsync(ServerId, collected, new[] { Clr }, WaitPileupEvaluator.DetailMaxRows);
+        var requests = await service.GetWaitPileupRequestsAsync(ServerId, collected, new[] { Clr }, excluded, WaitPileupEvaluator.DetailMaxRows);
         var detail = WaitPileupEvaluator.BuildDetail(Clr, requests, excluded);
 
         Assert.NotNull(detail);
@@ -147,7 +147,7 @@ public sealed class WaitPileupAlertReadTests : IClassFixture<SharedDuckDbFixture
             await SnapshotAsync(ServerId, collected, 100 + s, "PAGEIOLATCH_SH", "Billing", "BillingService", (s + 1) * 1_000L);
         }
 
-        var requests = await service.GetWaitPileupRequestsAsync(ServerId, collected, new[] { Clr, "PAGEIOLATCH_SH" }, WaitPileupEvaluator.DetailMaxRows);
+        var requests = await service.GetWaitPileupRequestsAsync(ServerId, collected, new[] { Clr, "PAGEIOLATCH_SH" }, Array.Empty<string>(), WaitPileupEvaluator.DetailMaxRows);
 
         Assert.Equal(WaitPileupEvaluator.DetailMaxRows, WaitPileupEvaluator.BuildDetail(Clr, requests, null)!.Requests);
         Assert.Equal(12, WaitPileupEvaluator.BuildDetail("PAGEIOLATCH_SH", requests, null)?.Requests);

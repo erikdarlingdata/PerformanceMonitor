@@ -358,10 +358,12 @@ public interface IAlertReadAdapter
     /// <summary>
     /// The Wait Pile-up card's requests (#10153): the rows of the one snapshot collection stamped <paramref name="collectionTimeUtc"/> (naive UTC, as the
     /// window read returned it) whose trimmed wait type is one of <paramref name="waitTypes"/>, with the window read's session rules, longest elapsed first,
-    /// at most <paramref name="maxRows"/>. Read only when the alert fires; the counts on the card come from the window read, so a cap only shortens the
-    /// lists. The statement text is the alert's preview length.
+    /// at most <paramref name="maxRows"/> for EACH wait type. Rows in <paramref name="excludedDatabases"/> are left out inside the read, with the
+    /// <see cref="PerformanceMonitor.Common.DatabaseNamePattern"/> rule the window read applies in C#, so the cap counts only rows the card can show
+    /// and one wait type's longest requests cannot crowd out another's (#10752). Read only when the alert fires; the counts on the card come from the
+    /// window read. The statement text is the alert's preview length.
     /// </summary>
     Task<IReadOnlyList<WaitPileupRequest>> GetWaitPileupRequestsAsync(
-        string serverKey, DateTime collectionTimeUtc, IReadOnlyList<string> waitTypes, int maxRows,
+        string serverKey, DateTime collectionTimeUtc, IReadOnlyList<string> waitTypes, IReadOnlyList<string> excludedDatabases, int maxRows,
         CancellationToken cancellationToken = default);
 }

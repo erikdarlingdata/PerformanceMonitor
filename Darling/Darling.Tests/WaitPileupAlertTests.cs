@@ -538,6 +538,7 @@ public sealed class WaitPileupAlertTests
     {
         var h = Armed();
         var newestRun = h.Now.AddSeconds(-10);
+        h.Settings.ExcludedDatabasesList.Add("Reporting");
         h.Adapter.WaitPileup = Steady(newestRun, 12);
         h.Adapter.WaitPileupRequests = Enumerable.Range(1, 12)
             .Select(i => new WaitPileupRequest(Clr, "Billing", "app_user", "BillingService", "0xAA", "EXEC dbo.usp_Calc", i * 60_000L))
@@ -560,6 +561,8 @@ public sealed class WaitPileupAlertTests
         /* The card's requests come from exactly the collection matched to the newest run. */
         Assert.Equal(newestRun.AddSeconds(-2), h.Adapter.LastWaitPileupRequestsCollection);
         Assert.Equal(new[] { Clr }, h.Adapter.LastWaitPileupRequestsWaitTypes);
+        /* #10752: the alert's excluded databases go to the read, which applies them ahead of its cap. */
+        Assert.Equal(new[] { "Reporting" }, h.Adapter.LastWaitPileupRequestsExcludedDatabases);
 
         var item = Assert.Single(fired.Context.Details, d => d.Heading == Clr);
         Assert.Contains(("Active requests", "12 now, at least 12 in each of the last 5 collections (4 min)"), item.Fields);
