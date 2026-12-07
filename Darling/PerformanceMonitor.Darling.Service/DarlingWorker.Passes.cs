@@ -1303,6 +1303,10 @@ public sealed partial class DarlingWorker
            ahead of the PLAN_REGRESSION builder, which stays last. They need no TimescaleDB. */
         await CheckPerfCastProjectionsAsync(stoppingToken);
 
+        /* #10531: the PerfCast mark rules, after the projection checks and in the same shape: their own pass with their own 60 s deadline, their
+           own method, their own catch-all, one awaited statement, ahead of the PLAN_REGRESSION builder. */
+        await CheckPerfCastMarksAsync(stoppingToken);
+
         /* #9960: the recent module-map refresh (#4605, the sixth tenant) is no longer a tenant of this tick. It runs on its own 15-minute timer
            (TryStartModuleMapRecentTick): at one run an hour the map's watermark was up to an hour old, and the overlay a composed panel reads
            from the watermark on was 10 to 70 minutes wide. */
@@ -1472,6 +1476,30 @@ public sealed partial class DarlingWorker
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogWarning("PerfCast projection checks could not run; the next hourly pass retries: {Message}", ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// #10531: the hourly rule pass over PerfCast marks of resolved (<see cref="PerfCastMarkRulePass.RunPassAsync"/>), its own pass with its own
+    /// deadline (<see cref="PerfCastMarkRulePass.Budget"/>), recorded as a step of the PerfCast checks pass. It records a sighting or a check per
+    /// due mark and logs what it did. Its own catch-all: a failure is logged and never fails the tick or another pass.
+    /// </summary>
+    private async Task CheckPerfCastMarksAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            await PassSteps.StepAsync(StorePassSteps.PerfCastChecksPass, "perfcast_mark_rules", async () =>
+            {
+                var pass = await PerfCastMarkRulePass.RunPassAsync(
+                    _postgres!, DateTime.UtcNow, PerfCastMarkRulePass.Budget, TimeProvider.System, _logger, stoppingToken);
+                return new StorePassSteps.StepCounts(
+                    Built: pass.Seen + pass.Checked, Failed: pass.Failed,
+                    Detail: $"{pass.Seen} still in the data, {pass.Checked} not raised, {pass.Skipped} not checkable{(pass.Deferred > 0 ? $", {pass.Deferred} left for the next pass" : "")}");
+            });
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning("PerfCast mark rules could not run; the next hourly pass retries: {Message}", ex.Message);
         }
     }
 

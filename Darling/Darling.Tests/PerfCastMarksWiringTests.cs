@@ -1,0 +1,361 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
+using PerformanceMonitor.Analysis.PerfCast;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #10531: the problem keys <c>get_headroom_projection</c> raises, the marks it joins by key, the rule pass that records sightings and
+/// checks, and <c>confirmed_by_data</c> answered from the stored rule. The pass runs as of the wall clock, so the data is laid out relative
+/// to it.
+/// </summary>
+public sealed class PerfCastMarksWiringLiveTests
+{
+    private const string Box = "darling-marks-box";
+    private const string Two = "darling-marks-two";
+    private static readonly int BoxId = ServerIdHelper.GetDeterministicHashCode(Box);
+    private static readonly int TwoId = ServerIdHelper.GetDeterministicHashCode(Two);
+    private const string CpuKey = "cpu:crossed";
+    private const string FullKey = "storage:FullDb:FullDb_1";
+
+    private static readonly DateTime Now = new(DateTime.UtcNow.Year, DateTime.UtcNow.Month, DateTime.UtcNow.Day, DateTime.UtcNow.Hour, 0, 0, DateTimeKind.Utc);
+
+    private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+
+    private static JsonElement Parse(string json) => JsonDocument.Parse(json).RootElement;
+
+    private static async Task WithStoreAsync(Func<NpgsqlConnection, CancellationToken, Task> seed, Func<NpgsqlDataSource, NpgsqlConnection, CancellationToken, Task> body)
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the PerfCast marks wiring live tests (they mint their own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await using (var probe = new NpgsqlCommand("SELECT to_regclass('collect." + TimescaleSupport.PerfmonIntervalBaselineView + "') IS NULL", connection))
+        {
+            if (await probe.ExecuteScalarAsync(ct) is true)
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct, TimescaleSupport.CreateBaselineFallbackViewSql(TimescaleSupport.PerfmonIntervalBaselineView, TimescaleSupport.CreatePerfmonIntervalBaselineSql));
+            }
+        }
+
+        await DarlingMcpTestData.RegisterServerAsync(connection, BoxId, Box, ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, TwoId, Two, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await seed(connection, ct);
+            await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+            await body(postgres, connection, ct);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>14 days of minute CPU at <paramref name="percent"/> and 8 CPUs, ending at <see cref="Now"/>.</summary>
+    private static async Task CpuAsync(NpgsqlConnection c, CancellationToken ct, int serverId, string server, int percent)
+    {
+        var from = Now.AddDays(-14);
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization)
+SELECT (extract(epoch FROM t)::bigint / 60) * 1000 + ($1::bigint % 1000 + 1000) % 1000, t, $1, $2, t, $5, 0
+FROM generate_series($3::timestamp, $4::timestamp - interval '1 minute', interval '1 minute') AS t",
+            serverId, server, DarlingMcpTestData.Naive(from), DarlingMcpTestData.Naive(Now), percent);
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.cpu_scheduler_stats
+    (collection_id, collection_time, server_id, server_name, max_workers_count, scheduler_count, cpu_count,
+     total_runnable_tasks_count, total_work_queue_count, total_current_workers_count, avg_runnable_tasks_count, runnable_percent)
+SELECT extract(epoch FROM t)::bigint * 10 + part, t, $1, $2, 960, 8, CASE WHEN part = 0 THEN 8 ELSE 1 END, 0, 0, 20, 0, 0
+FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval '1 hour') AS t
+CROSS JOIN (VALUES (0), (1)) AS p(part)",
+            serverId, server, DarlingMcpTestData.Naive(from), DarlingMcpTestData.Naive(Now));
+    }
+
+    private static int s_sizeIdBase = 3000;
+
+    /// <summary>One size row a day for one data file over the 60 days before <see cref="Now"/>, used reaching <paramref name="usedLast"/>
+    /// and growing <paramref name="slope"/> MB a day, with <paramref name="volumeFree"/> MB free on its volume.</summary>
+    private static Task FileAsync(NpgsqlConnection c, CancellationToken ct, int serverId, string server, string database, decimal usedLast, decimal slope, decimal volumeFree) =>
+        DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.database_size_stats
+    (collection_id, collection_time, server_id, server_name, database_name, file_id, file_name, file_type_desc,
+     used_size_mb, total_size_mb, max_size_mb, volume_mount_point, volume_free_mb, auto_growth_mb)
+SELECT $9::bigint * 1000 + 500 + d, $3::timestamp + d * interval '1 day', $1, $2, $4, 1, $4 || '_1', 'ROWS',
+       $5 + $6 * d, $5 + $6 * d, -1, $7, $8, 64
+FROM generate_series(-59, 0) AS d",
+            serverId, server, DarlingMcpTestData.Naive(Now.AddHours(-18)), database, usedLast, slope, "D:\\", volumeFree,
+            (long)Interlocked.Increment(ref s_sizeIdBase));
+
+    /// <summary>CPU over its limit, one data file 15 days from its volume's limit (FullDb) and one that is not growing (StaticDb).</summary>
+    private static async Task CrossingServerAsync(NpgsqlConnection c, CancellationToken ct, int serverId, string server)
+    {
+        await CpuAsync(c, ct, serverId, server, 90);
+        await FileAsync(c, ct, serverId, server, "FullDb", 1000m, 10m, 150m);
+        await FileAsync(c, ct, serverId, server, "StaticDb", 500m, 0m, 50000m);
+    }
+
+    private static Task<string> ReadAsync(NpgsqlDataSource postgres, string server, CancellationToken ct) =>
+        DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, server, cancellationToken: ct);
+
+    private static JsonElement FileNamed(JsonElement root, string database) =>
+        root.GetProperty("storage").GetProperty("files").EnumerateArray().Single(f => f.GetProperty("database").GetString() == database);
+
+    private static Task<PerfCastMarkRulePassResult> PassAsync(NpgsqlDataSource postgres, DateTime now, CancellationToken ct,
+        Func<int, CancellationToken, Task<PerfCastRaisedProblems>>? raise = null, Func<int, CancellationToken, Task>? afterServer = null,
+        TimeProvider? clock = null) =>
+        PerfCastMarkRulePass.RunPassAsync(postgres, now, TimeSpan.FromSeconds(60), clock ?? TimeProvider.System, NullLogger.Instance, ct, raise, afterServer);
+
+    private static async Task MarkAsync(NpgsqlDataSource postgres, string server, string key, string? reason, DateTime at, CancellationToken ct) =>
+        Assert.Equal("marked", Parse(await DarlingMcpPerfCastSavedTools.MarkPerfCastProblemResolvedAsync(postgres, server, key, reason, at, NullLogger.Instance, ct)).GetProperty("status").GetString());
+
+    [Fact]
+    public async Task EachRaisedProblem_HasAWellFormedKey_AndTheSameProblemReadTwiceHasTheSameKey()
+    {
+        await WithStoreAsync((c, ct) => CrossingServerAsync(c, ct, BoxId, Box), async (postgres, _, ct) =>
+        {
+            var first = Parse(await ReadAsync(postgres, Box, ct));
+            Assert.Equal("reached_at_today", first.GetProperty("cpu").GetProperty("state").GetString());
+            Assert.Equal(CpuKey, first.GetProperty("cpu").GetProperty("problem_key").GetString());
+            Assert.True(first.GetProperty("cpu").GetProperty("highlighted").GetBoolean());
+            Assert.Equal(JsonValueKind.Null, first.GetProperty("cpu").GetProperty("mark").ValueKind);
+            Assert.Equal(FullKey, FileNamed(first, "FullDb").GetProperty("problem_key").GetString());
+            Assert.True(FileNamed(first, "FullDb").GetProperty("highlighted").GetBoolean());
+            /* A file that does not reach its limit raises no problem. */
+            Assert.Equal(JsonValueKind.Null, FileNamed(first, "StaticDb").GetProperty("problem_key").ValueKind);
+            Assert.Equal(JsonValueKind.Null, FileNamed(first, "StaticDb").GetProperty("highlighted").ValueKind);
+            Assert.True(PerfCastProblemKinds.IsWellFormed(CpuKey) && PerfCastProblemKinds.IsKnown(CpuKey));
+            Assert.True(PerfCastProblemKinds.IsWellFormed(FullKey) && PerfCastProblemKinds.IsKnown(FullKey));
+
+            /* A later read of the same data, and a read with a multiplier and every hour, name the same problems the same way. */
+            var second = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, Box, queries_multiplier: 1.5, include_hours: true, cancellationToken: ct));
+            Assert.Equal(CpuKey, second.GetProperty("cpu").GetProperty("problem_key").GetString());
+            Assert.Equal(FullKey, FileNamed(second, "FullDb").GetProperty("problem_key").GetString());
+
+            /* The pass's rule read raises exactly those two. */
+            var raised = await DarlingMcpHeadroomTools.RaisedProblemsAsync(postgres, (BoxId, Box, Box), Now, ct);
+            Assert.Equal(new[] { CpuKey, FullKey }, raised.Keys.Order(StringComparer.Ordinal).ToArray());
+            Assert.True(raised.CpuChecked && raised.StorageChecked);
+        });
+    }
+
+    [Fact]
+    public async Task AHiddenMarkKeepsTheNumbers_ThePassBringsItBackOnDay7_AndASecondDismissalStaysDismissed()
+    {
+        await WithStoreAsync((c, ct) => CrossingServerAsync(c, ct, BoxId, Box), async (postgres, _, ct) =>
+        {
+            var before = Parse(await ReadAsync(postgres, Box, ct));
+            await MarkAsync(postgres, Box, CpuKey, "fixed", Now.AddDays(-8), ct);
+
+            var hidden = Parse(await ReadAsync(postgres, Box, ct));
+            var cpu = hidden.GetProperty("cpu");
+            Assert.False(cpu.GetProperty("highlighted").GetBoolean());
+            Assert.Equal("hidden", cpu.GetProperty("mark").GetProperty("state").GetString());
+            Assert.Equal("fixed", cpu.GetProperty("mark").GetProperty("reason").GetString());
+            /* The mark keeps every number. */
+            foreach (var field in new[] { "state", "headroom", "projected_weekly_peak_percent", "today_use_percent", "days", "limit" })
+            {
+                Assert.Equal(before.GetProperty("cpu").GetProperty(field).GetRawText(), cpu.GetProperty(field).GetRawText());
+            }
+
+            var pass = await PassAsync(postgres, Now, ct);
+            Assert.Equal(1, pass.Seen);
+            var back = Parse(await ReadAsync(postgres, Box, ct)).GetProperty("cpu");
+            Assert.True(back.GetProperty("highlighted").GetBoolean());
+            Assert.Equal("came_back", back.GetProperty("mark").GetProperty("state").GetString());
+            var since = Now.ToString("MM-dd", CultureInfo.InvariantCulture);
+            Assert.Equal($"marked resolved on {Now.AddDays(-8).ToString("MM-dd", CultureInfo.InvariantCulture)}, still in the data since {since}",
+                back.GetProperty("mark").GetProperty("text").GetString());
+
+            Assert.Equal("dismissed", Parse(await DarlingMcpPerfCastSavedTools.DismissPerfCastProblemAsync(
+                postgres, Box, CpuKey, "known batch job", DateTime.UtcNow, NullLogger.Instance, ct)).GetProperty("status").GetString());
+            var dismissed = Parse(await ReadAsync(postgres, Box, ct)).GetProperty("cpu");
+            Assert.False(dismissed.GetProperty("highlighted").GetBoolean());
+            Assert.Equal("dismissed_again", dismissed.GetProperty("mark").GetProperty("state").GetString());
+        });
+    }
+
+    [Fact]
+    public async Task ThePass_SeesARaisedProblem_ChecksOneNotRaised_SkipsDismissedAndRecentMarks_AndTheCheckConfirmsTheResolution()
+    {
+        await WithStoreAsync((c, ct) => CrossingServerAsync(c, ct, BoxId, Box), async (postgres, _, ct) =>
+        {
+            const string GoneKey = "storage:GoneDb:GoneDb_1";
+            const string RecentKey = "storage:RecentDb:RecentDb_1";
+            const string DismissedKey = "storage:DismissedDb:DismissedDb_1";
+            await MarkAsync(postgres, Box, CpuKey, null, Now.AddDays(-8), ct);
+            await MarkAsync(postgres, Box, GoneKey, null, Now.AddDays(-8), ct);
+            await MarkAsync(postgres, Box, RecentKey, null, Now.AddDays(-8), ct);
+            await MarkAsync(postgres, Box, DismissedKey, null, Now.AddDays(-10), ct);
+            await MarkAsync(postgres, Box, "worker_threads:instance", null, Now.AddDays(-8), ct);
+            await PerfCastSavedProjectionStore.RecordCheckedAsync(postgres, BoxId, RecentKey, Now.AddHours(-19), 30, ct);
+            await PerfCastSavedProjectionStore.RecordSeenAsync(postgres, BoxId, DismissedKey, Now.AddDays(-2), 30, ct);
+            Assert.Equal("dismissed", Parse(await DarlingMcpPerfCastSavedTools.DismissPerfCastProblemAsync(
+                postgres, Box, DismissedKey, "accepted risk", Now.AddDays(-1), NullLogger.Instance, ct)).GetProperty("status").GetString());
+
+            var pass = await PassAsync(postgres, Now, ct);
+            Assert.Equal((1, 1, 0, 0, 0), (pass.Seen, pass.Checked, pass.Skipped, pass.Deferred, pass.Failed));
+            async Task<PerfCastProblemMark> StoredAsync(string key) => (await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, BoxId, key, 30, ct))!;
+            Assert.Equal<DateTime?>(Now, (await StoredAsync(CpuKey)).LastSeenAt);
+            Assert.Equal<DateTime?>(Now, (await StoredAsync(CpuKey)).LastCheckedAt);
+            Assert.Null((await StoredAsync(GoneKey)).LastSeenAt);
+            Assert.Equal<DateTime?>(Now, (await StoredAsync(GoneKey)).LastCheckedAt);
+            /* Checked 19 hours ago: not due. Dismissed again: never checked. A kind whose rule is not wired: not read. */
+            Assert.Equal<DateTime?>(Now.AddHours(-19), (await StoredAsync(RecentKey)).LastCheckedAt);
+            Assert.Equal<DateTime?>(Now.AddDays(-2), (await StoredAsync(DismissedKey)).LastCheckedAt);
+            Assert.Null((await StoredAsync("worker_threads:instance")).LastCheckedAt);
+
+            /* 21 hours on, the recent mark is due and the others checked by this pass are not. */
+            var later = await PassAsync(postgres, Now.AddHours(2), ct);
+            Assert.Equal((0, 1), (later.Seen, later.Checked));
+
+            /* The check on day 8 with no sighting is the data confirming the gone file's resolution. The CPU problem is still in the data. */
+            var root = Parse(await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, Box, null, Now.AddHours(3), ct));
+            JsonElement MarkOf(string key) => root.GetProperty("marks").EnumerateArray().Single(m => m.GetProperty("problem_key").GetString() == key);
+            Assert.True(MarkOf(GoneKey).GetProperty("confirmed_by_data").GetBoolean());
+            Assert.False(MarkOf(CpuKey).GetProperty("confirmed_by_data").GetBoolean());
+            Assert.Equal("came_back", MarkOf(CpuKey).GetProperty("state").GetString());
+            Assert.Equal(2, root.GetProperty("marks_summary").GetProperty("confirmed_by_data").GetInt32());
+            Assert.Equal(3, root.GetProperty("marks_summary").GetProperty("not_confirmed_yet").GetInt32());
+        });
+    }
+
+    [Fact]
+    public async Task ThePass_StopsAtItsDeadline_AndAServerWhoseReadThrowsDoesNotStopTheNext()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await CrossingServerAsync(c, ct, BoxId, Box);
+            await CrossingServerAsync(c, ct, TwoId, Two);
+        }, async (postgres, connection, ct) =>
+        {
+            await MarkAsync(postgres, Box, CpuKey, null, Now.AddDays(-8), ct);
+            await MarkAsync(postgres, Two, CpuKey, null, Now.AddDays(-8), ct);
+
+            /* The read of whichever server comes first throws. The other is still checked. */
+            int? thrown = null;
+            var failing = await PassAsync(postgres, Now, ct, raise: (serverId, token) =>
+            {
+                if (thrown is null)
+                {
+                    thrown = serverId;
+                    throw new InvalidOperationException("the rule read failed");
+                }
+
+                return DarlingMcpHeadroomTools.RaisedProblemsAsync(postgres, (serverId, "s", "s"), Now, token);
+            });
+            Assert.Equal((1, 1, 1), (failing.Failed, failing.Seen, failing.Deferred));
+            var other = thrown == BoxId ? TwoId : BoxId;
+            Assert.Null((await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, thrown!.Value, CpuKey, 30, ct))!.LastCheckedAt);
+            Assert.Equal<DateTime?>(Now, (await PerfCastSavedProjectionStore.ReadMarkAsync(postgres, other, CpuKey, 30, ct))!.LastCheckedAt);
+
+            /* A pass whose clock passes the deadline after the first server stops there, and the next pass resumes. */
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE config.perfcast_problem_marks SET last_checked_at = NULL, last_seen_at = NULL, seen_since = NULL");
+            var clock = new HandClock();
+            var cut = await PassAsync(postgres, Now, ct, clock: clock, afterServer: (_, _) =>
+            {
+                clock.Advance(TimeSpan.FromSeconds(61));
+                return Task.CompletedTask;
+            });
+            Assert.True(cut.DeadlineReached);
+            Assert.Equal((1, 1), (cut.Seen, cut.Deferred));
+            var rest = await PassAsync(postgres, Now, ct);
+            Assert.False(rest.DeadlineReached);
+            Assert.Equal((1, 0), (rest.Seen, rest.Deferred));
+        });
+    }
+
+    [Fact]
+    public async Task AMarkOnEveryProblem_KeepsTheAnswerWithinTheResponseBudget()
+    {
+        var databases = Enumerable.Range(1, DarlingMcpHeadroomTools.StorageFilesShownMost + 5).Select(n => string.Create(CultureInfo.InvariantCulture, $"Database{n:00}")).ToList();
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await CpuAsync(c, ct, BoxId, Box, 90);
+            foreach (var database in databases)
+            {
+                await FileAsync(c, ct, BoxId, Box, database, 1000m, 10m, 150m);
+            }
+        }, async (postgres, _, ct) =>
+        {
+            var reason = string.Concat(Enumerable.Repeat("é", 500));
+            var first = Parse(await ReadAsync(postgres, Box, ct));
+            var keys = first.GetProperty("storage").GetProperty("files").EnumerateArray().Select(f => f.GetProperty("problem_key").GetString()!).Prepend(CpuKey).ToList();
+            Assert.Equal(DarlingMcpHeadroomTools.StorageFilesShownMost + 1, keys.Count);
+            foreach (var key in keys)
+            {
+                await MarkAsync(postgres, Box, key, reason, Now.AddDays(-8), ct);
+            }
+
+            await PassAsync(postgres, Now, ct);
+            foreach (var include in new[] { false, true })
+            {
+                var json = await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, Box, include_hours: include, cancellationToken: ct);
+                var bytes = System.Text.Encoding.UTF8.GetByteCount(json);
+                Assert.True(bytes <= McpResponseBudget.DefaultBytes, $"{bytes} bytes with include_hours {include}");
+                var root = Parse(json);
+                Assert.Equal("came_back", root.GetProperty("cpu").GetProperty("mark").GetProperty("state").GetString());
+                Assert.All(root.GetProperty("storage").GetProperty("files").EnumerateArray(), f =>
+                {
+                    Assert.Equal("came_back", f.GetProperty("mark").GetProperty("state").GetString());
+                    Assert.True(f.GetProperty("highlighted").GetBoolean());
+                    Assert.Equal(DarlingMcpHeadroomTools.MarkReasonShown + 3, f.GetProperty("mark").GetProperty("reason").GetString()!.Length);
+                });
+            }
+        });
+    }
+
+    [Fact]
+    public async Task AFailedMarksRead_LeavesEveryProblemHighlighted_WithANote_AndTheReadStillAnswers()
+    {
+        await WithStoreAsync((c, ct) => CrossingServerAsync(c, ct, BoxId, Box), async (postgres, connection, ct) =>
+        {
+            await MarkAsync(postgres, Box, CpuKey, null, Now.AddDays(-1), ct);
+            Assert.False(Parse(await ReadAsync(postgres, Box, ct)).GetProperty("cpu").GetProperty("highlighted").GetBoolean());
+            await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE config.perfcast_problem_marks RENAME TO perfcast_problem_marks_gone");
+            var root = Parse(await ReadAsync(postgres, Box, ct));
+            Assert.Equal("reached_at_today", root.GetProperty("cpu").GetProperty("state").GetString());
+            Assert.True(root.GetProperty("cpu").GetProperty("highlighted").GetBoolean());
+            Assert.Equal(JsonValueKind.Null, root.GetProperty("cpu").GetProperty("mark").ValueKind);
+            Assert.True(FileNamed(root, "FullDb").GetProperty("highlighted").GetBoolean());
+            Assert.StartsWith("The marks read failed", root.GetProperty("marks_note").GetString(), StringComparison.Ordinal);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE config.perfcast_problem_marks_gone RENAME TO perfcast_problem_marks");
+        });
+    }
+
+    private sealed class HandClock : TimeProvider
+    {
+        private long _ticks;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override long GetTimestamp() => Interlocked.Read(ref _ticks);
+
+        public void Advance(TimeSpan by) => Interlocked.Add(ref _ticks, by.Ticks);
+    }
+}
