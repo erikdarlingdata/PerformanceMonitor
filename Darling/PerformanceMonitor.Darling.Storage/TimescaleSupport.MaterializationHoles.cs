@@ -1086,13 +1086,16 @@ ORDER BY c.bucket";
                         logger?.LogInformation(
                             "Materialization-hole repair (#4300): the successor daily {Daily} was not refreshed over [{Start}, {End}) from {View}'s {Reason} because {Skip}.",
                             successorDaily, logStart.ToString("O", CultureInfo.InvariantCulture), logEnd.ToString("O", CultureInfo.InvariantCulture), target.View, reason,
-                            RollupBackfill.FloorSkipReason(chaseSkippedAt));
+                            chase.SkipReason);
                         return 0;
                     }
 
                     /* #10720: a floor that moved the start up (the part below it was left as it is) leaves fewer days than the range holds. */
                     var chasedFrom = chase.RefreshedFrom is DateTime ranFrom && ranFrom > chainStart ? ranFrom : chainStart;
-                    var days = (int)((chainEnd - chasedFrom).Ticks / DailyBucket.Ticks);
+                    /* #10804 review: a day the refresh left alone (the day-grain daily's partial days, #10720, #10775) is not a day it refreshed,
+                       including one in the middle that the older part ran around. */
+                    var days = (int)((chainEnd - chasedFrom).Ticks / DailyBucket.Ticks)
+                        - chase.LeftAloneDays.Count(day => day >= chasedFrom && day < chainEnd);
                     logger?.LogInformation(
                         "Materialization-hole repair (#4300): {View}'s {Reason} chained its successor daily {Daily} over {Days} day(s) in [{Start}, {End}), keeping the hourly's own 90-day retention from being held on days its daily would not otherwise reach yet.",
                         target.View, reason, successorDaily, days, logStart.ToString("O", CultureInfo.InvariantCulture), logEnd.ToString("O", CultureInfo.InvariantCulture));
@@ -1682,7 +1685,7 @@ ORDER BY c.bucket";
                         /* #10692: the day is below the daily's refresh floor and nothing ran, so it is neither refreshed nor chained on. */
                         logger?.LogInformation(
                             "Materialization-hole repair (#10692): {Daily} for {Day} was not refreshed because {Reason}.",
-                            daily, day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), RollupBackfill.FloorSkipReason(result.SkippedBelowFloor!.Value));
+                            daily, day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), result.SkipReason);
                         continue;
                     }
 
@@ -1907,7 +1910,7 @@ FROM d";
                        so the day is not counted as refreshed or chained on. */
                     logger?.LogInformation(
                         "Partial-daily heal (#4716): {Daily} for {Day} was not refreshed because {Reason}, so it is not counted or chained on.",
-                        daily, day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), RollupBackfill.FloorSkipReason(healResult.SkippedBelowFloor!.Value));
+                        daily, day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), healResult.SkipReason);
                     continue;
                 }
 

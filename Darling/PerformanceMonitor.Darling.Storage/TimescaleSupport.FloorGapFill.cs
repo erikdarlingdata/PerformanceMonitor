@@ -221,7 +221,7 @@ public static partial class TimescaleSupport
             logger?.LogInformation(
                 "Floor-gap fill (#6081): {Consumer} was not refreshed over {From} to {To} because {Reason}, so the gap is not filled.",
                 consumer, from.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture), to.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture),
-                RollupBackfill.FloorSkipReason(consumerSkippedAt));
+                consumerRefresh.SkipReason);
             return new FloorGapFill(consumer, FloorGapOutcome.BelowRefreshFloor, rows, from, to);
         }
 
@@ -253,7 +253,7 @@ public static partial class TimescaleSupport
                 logger?.LogInformation(
                     "Floor-gap fill (#6081): {Daily} was not refreshed over {From} to {To} because {Reason}.",
                     daily, dayFrom.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), dayTo.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-                    RollupBackfill.FloorSkipReason(skippedAt));
+                    result.SkipReason);
                 continue;
             }
 

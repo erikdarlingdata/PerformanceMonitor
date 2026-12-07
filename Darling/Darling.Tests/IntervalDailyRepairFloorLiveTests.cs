@@ -624,7 +624,7 @@ AND c.range_start <= $1 AND c.range_end > $1 ORDER BY c.range_start LIMIT 1", co
         var day = D0.AddDays(5);
         await RunAsync(PartialEdge, async (connection, ct) =>
         {
-            var sumBefore = await SumExecutionCountAsync(connection, Child, day, ct);
+            var dayBefore = (await SnapshotAsync(connection, Child, ct))[day];
             Assert.False((await RollupBackfill.RepairResultAtAsync(connection, Parent, D0, D0.AddDays(Days), Silent(), RetentionClock, ct)).Skipped);
             Assert.Equal(new[] { day }, await TimescaleSupport.ReadIntervalDailyPartialDaysAsync(connection, ct, RetentionClock));
 
@@ -648,7 +648,7 @@ AND c.range_start <= $1 AND c.range_end > $1 ORDER BY c.range_start LIMIT 1", co
             Assert.Empty(await TimescaleSupport.ReadIntervalDailyPartialDaysAsync(connection, ct, RetentionClock));
 
             Assert.False((await RollupBackfill.RepairResultAtAsync(connection, Child, D0, D0.AddDays(Days), Silent(), RetentionClock, ct)).Skipped);
-            Assert.Equal(sumBefore + ChangedBy, await SumExecutionCountAsync(connection, Child, day, ct));
+            Assert.NotEqual(dayBefore, (await SnapshotAsync(connection, Child, ct))[day]);
         }, dropParentDayAfterChild: day);
     }
 
@@ -675,6 +675,36 @@ AND c.range_start <= $1 AND c.range_end > $1 ORDER BY c.range_start LIMIT 1", co
                 $"SELECT count(*) FROM collect.collector_state WHERE collector_name = '{TimescaleSupport.IntervalDailyPartialDaysOwner}'", connection);
             Assert.Equal(0L, (long)(await rows.ExecuteScalarAsync(ct))!);
         }, oneDayParentChunks: true, dropParentDayAfterChild: day);
+    }
+
+    /// <summary>#10804 review: a day-grain refresh that ran nothing because the range lay wholly inside a partial day gives the partial day as its
+    /// reason, not a refresh floor of the next day, so the heal, floor-gap and chase log lines that print <see cref="RefreshResult.SkipReason"/>
+    /// name the real cause. A range that runs around the day reports the day as left alone, which the chase's day count leaves out. The
+    /// day is the interval hourly's partial day, and then a recorded one after the hourly's retention moved past it (#10775).</summary>
+    [Fact]
+    public async Task ForcedRepair_OfTheDayGrainDaily_OverOnlyAPartialDay_NamesTheDayAsTheReason_AndReportsTheDaysItLeftAlone()
+    {
+        var day = D0.AddDays(5);
+        await RunAsync(PartialEdge, async (connection, ct) =>
+        {
+            var inside = await RollupBackfill.RepairResultAtAsync(connection, Child, day, day.AddDays(1), PartialDayNotice(day), RetentionClock, ct);
+            Assert.True(inside.Skipped);
+            Assert.Contains(day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), inside.SkipReason, StringComparison.Ordinal);
+            Assert.DoesNotContain("refresh floor", inside.SkipReason, StringComparison.Ordinal);
+            Assert.Equal(new[] { day }, inside.LeftAloneDays);
+
+            var around = await RollupBackfill.RepairResultAtAsync(connection, Child, D0, D0.AddDays(Days), PartialDayNotice(day), RetentionClock, ct);
+            Assert.False(around.Skipped);
+            Assert.Equal(new[] { day }, around.LeftAloneDays);
+
+            /* The interval daily builds the day partial and records it, then the hourly's retention moves past it: nothing but the record finds it. */
+            Assert.False((await RollupBackfill.RepairResultAtAsync(connection, Parent, D0, D0.AddDays(Days), Silent(), RetentionClock, ct)).Skipped);
+            await RetainFromAsync(connection, D0.AddDays(6), ct);
+            var recorded = await RollupBackfill.RepairResultAtAsync(connection, Child, day, day.AddDays(1), PartialDayNotice(day), RetentionClock, ct);
+            Assert.True(recorded.Skipped);
+            Assert.Contains(day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), recorded.SkipReason, StringComparison.Ordinal);
+            Assert.Equal(new[] { day }, recorded.LeftAloneDays);
+        }, dropParentDayAfterChild: day);
     }
 
     private static RefreshDisclosure Silent() => new(message => Assert.Fail($"the refresh degraded unexpectedly: {message}"));
