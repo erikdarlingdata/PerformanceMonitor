@@ -751,9 +751,9 @@ WHERE ca.view_schema = 'collect' AND ca.view_name = '{blocked}'", ct);
             var text = $"STDOUT:\n{output}\nSTDERR:\n{error}";
 
             Assert.True(exit == 1, $"the blocked rollup is a shortfall, so the verb ends INCOMPLETE.\n{text}");
-            Assert.Contains($"[FAILED] {blocked}", error.ToString());
-            Assert.Contains($"- {blocked} was not backfilled: its chunk width could not be set", error.ToString());
-            Assert.Contains("INCOMPLETE.", error.ToString());
+            Assert.True(error.ToString().Contains($"[FAILED] {blocked}", StringComparison.Ordinal), $"the failed width step is named.\n{text}");
+            Assert.True(error.ToString().Contains($"- {blocked} was not backfilled: its chunk width could not be set", StringComparison.Ordinal), $"the shortfall is listed.\n{text}");
+            Assert.True(error.ToString().Contains("INCOMPLETE.", StringComparison.Ordinal), $"the summary prints.\n{text}");
 
             var (blockedChunks, _) = await ChunkCountAndNarrowestSpanAsync(connection, blocked, ct);
             Assert.True(blockedChunks == 0, $"{blocked} must make no chunk without its width.\n{text}");
