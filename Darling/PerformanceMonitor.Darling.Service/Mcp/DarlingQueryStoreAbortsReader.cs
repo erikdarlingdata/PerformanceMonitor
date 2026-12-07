@@ -120,6 +120,12 @@ internal static class DarlingQueryStoreAbortsReader
     /// <para>The pairs filter is an <c>IN</c>, which a NULL database name or query id never passes. The third arm keeps those rows: it reads
     /// the one-floor window (<see cref="TablePrefix"/>'s) for rows with a NULL key, and its <c>EXISTS</c> is a one-time test, so it reads
     /// nothing unless <c>failing</c> holds a NULL key. It may add NULL-key groups with no failed run, which the tail's HAVING drops.</para>
+    /// <para>The <c>IN</c> reads one range per pair through <see cref="QueryStoreBackgroundIndexes.WideDatabaseQueryFirstExec"/>, which the
+    /// background task builds right after <see cref="QueryStoreBackgroundIndexes.WideNullStartFirstExec"/>. While that index is still building,
+    /// <c>deduped</c> reads the server's window through its <c>first_execution_time</c> ranges and drops the other pairs by the <c>IN</c>: the cost
+    /// of the two arms without <c>failing</c>, plus the <c>failing</c> pass, which <see cref="QueryStoreBackgroundIndexes.WideNonRegularFirstExec"/>
+    /// (built before both) keeps small. The read does not wait for that index, because <see cref="TableSql"/>, its only other statement, reads more
+    /// than that.</para>
     /// </summary>
     private static readonly string TableSplitPrefix = $$"""
         WITH failing AS MATERIALIZED (

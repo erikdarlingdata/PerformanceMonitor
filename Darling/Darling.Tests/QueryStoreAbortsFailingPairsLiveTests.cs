@@ -91,6 +91,44 @@ VALUES (timestamp '{Ts(start)}' + interval '30 minutes', {ServerId}, 'db1', 50, 
         Assert.True(fetched < 5000, $"the aborts split read must fetch only the failing pairs' rows of the wide table; it fetched {fetched}");
     }
 
+    /// <summary>
+    /// The split read's pairs filter is an <c>IN</c>, which a NULL database name or query id never passes, so the NULL-key arm is what keeps
+    /// those pairs. One pair with a NULL query id and one with a NULL database name, each with Regular and Aborted runs, must come back from the
+    /// split read exactly as the one-floor statement returns them, beside a pair with both keys set.
+    /// </summary>
+    [Fact]
+    public async Task TheAbortsSplitRead_KeepsThePairsWithANullDatabaseOrQueryId()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #10565 live test.");
+        var ct = TestContext.Current.CancellationToken;
+        var end = LiveClock.AnchoredEnd();
+        var start = end.AddHours(-24);
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await ExecAsync(connection, string.Create(CultureInfo.InvariantCulture, $@"
+INSERT INTO {Wide}
+    (collection_time, server_id, database_name, query_id, plan_id, execution_type_desc, first_execution_time,
+     last_execution_time, query_text, execution_count, avg_duration_us, runtime_stats_interval_id, interval_start_time_utc)
+SELECT x.h + interval '1 hour', {ServerId}, k.db, k.q, 1, t.typ, x.h + interval '10 minutes', x.h + interval '50 minutes',
+       'select 1', t.runs, 2000, 5, x.h
+FROM (SELECT timestamp '{Ts(start)}' + interval '5 hours' AS h) AS x
+CROSS JOIN (VALUES ('db1'::text, 1::bigint), ('db1'::text, NULL::bigint), (NULL::text, 2::bigint)) AS k(db, q)
+CROSS JOIN (VALUES ('Regular', 20), ('Aborted', 3)) AS t(typ, runs);"), ct);
+        await ExecAsync(connection, $"ANALYZE {Wide}", ct);
+
+        var oneFloor = await RunAbortsAsync(connection, DarlingQueryStoreAbortsReader.TableSql, end, ct);
+        var split = await RunAbortsAsync(connection, DarlingQueryStoreAbortsReader.TableSplitSql, end, ct);
+        Assert.Equal(3, oneFloor.Count);
+        Assert.Contains(oneFloor, row => row.StartsWith("db1|1|NULL|20|3|0|23|", StringComparison.Ordinal));
+        Assert.Contains(oneFloor, row => row.StartsWith("db1|NULL|NULL|20|3|0|23|", StringComparison.Ordinal));
+        Assert.Contains(oneFloor, row => row.StartsWith("NULL|2|NULL|20|3|0|23|", StringComparison.Ordinal));
+        Assert.Equal(oneFloor, split);
+    }
+
     /// <summary>The statement's rows exactly as the product binds it, stringified in the statement's own order.</summary>
     private static async Task<List<string>> RunAbortsAsync(NpgsqlConnection connection, string sql, DateTime end, CancellationToken ct)
     {
