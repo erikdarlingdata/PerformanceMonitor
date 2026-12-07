@@ -49,12 +49,12 @@ public sealed class McpProseSurvivesStatementFilterTests
     }
 
     /// <summary>#10822: <c>Text</c> judges the HTML-decoded form of a value that holds an ampersand too, and so must
-    /// the test judge. The statement here has an entity for the space inside CREATE LOGIN, so the text as written is
+    /// the test judge. The statement here has an entity for one letter of PASSWORD, so the text as written is
     /// clean and only the decoded form is named. A test judge that skipped the decode would pass it.</summary>
     [Fact]
     public void TheProseJudge_StillNamesACredentialStatementWrittenWithEntities()
     {
-        const string flagged = "CREATE&#32;LOGIN [a] WITH PASSWORD = 'p'";
+        const string flagged = "CREATE LOGIN [a] WITH PASS&#87;ORD = 'p'";
         Assert.True(StatementScrubHeldJudge.Judge.Value(flagged) == SensitiveStatements.Verdict.Clean, "raw " + StatementScrubHeldJudge.Judge.Value(flagged));
         Assert.Equal(SensitiveStatements.PlaceholderText, SensitiveStatements.Text(flagged));
         Assert.Equal(SensitiveStatements.Verdict.Named, StatementFilterProseJudge.Verdict(flagged));
