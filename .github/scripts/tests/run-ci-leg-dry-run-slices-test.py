@@ -12,6 +12,7 @@ Every run here has a temp root the test owns, and each wait is bounded from the 
 process it started, and fails its check (#10662).
 The dry run reads the class lists from the weights files when no test assembly is built, so these need no build.
 CI's scripts leg runs every .py file of this folder when a change touches only .github/scripts/."""
+import hashlib
 import importlib.util
 import json
 import os
@@ -55,7 +56,9 @@ for suite, tests in (("darling", "Darling/Darling.Tests"), ("lite", "Lite.Tests"
     header = subprocess.run([sys.executable, "-I", os.path.join(scripts, "ci-collections-scan.py"), "fingerprint", os.path.join(repo, tests)],
                             capture_output=True, text=True, check=True, timeout=WAIT_SECONDS).stdout.replace("\r", "")
     with open(os.path.join(scan_dir.name, f"ci-collections-{suite}.txt"), "w", encoding="utf-8", newline="\n") as f:
-        f.write(f"rev\t{head}\n{header}use\tNoSuchClass\tsome-collection\n")
+        row = "use\tNoSuchClass\tsome-collection"
+        # #10667: the body line counts the rows and digests them
+        f.write(f"rev\t{head}\n{header}body\t1\t{hashlib.sha256(row.encode('utf-8')).hexdigest()}\n{row}\n")
 
 
 out_dir = tempfile.TemporaryDirectory()
