@@ -6440,7 +6440,8 @@ internal sealed class DarlingSelfAlertEvaluator
 
     /// <summary>What an alert reported for one line (#10871): the highest growth it counts as reported, and when an alert last named it.
     /// <see cref="Crossed"/> is true once the line crossed while the alert stands: an open line, which the climb check does not uncross
-    /// (#10897). The store line is named by every alert, so a mark alone does not make it open.</summary>
+    /// (#10897). It goes back to false at the first reading that judges the line neither crossed nor held, while the growth and the time
+    /// stay. The store line is named by every alert, so a mark alone does not make it open.</summary>
     private readonly record struct StoreGrowthMark(double GrowthBytes, DateTime ReportedAt, bool Crossed = false);
 
     private readonly Func<StoreGrowthSettings> _storeGrowthSettings;
@@ -6451,7 +6452,7 @@ internal sealed class DarlingSelfAlertEvaluator
     /// alert's text, and each object that crossed. In memory like the other self-alert markers, so a restart starts the alert afresh.</summary>
     private readonly ConcurrentDictionary<string, StoreGrowthMark> _storeGrowthMarks = new();
 
-    private static string StoreGrowthMarkKey(StoreGrowthLine line) => StoreGrowthJudge.LineKey(line.IsStore, line.Name);
+    private static string StoreGrowthMarkKey(StoreGrowthLine line) => StoreGrowthJudge.LineKey(line.IsStore, line.Name, line.Kind);
 
     /// <summary>
     /// The entry point the worker's hourly check calls. Skips the read when the master alerts switch or the Store Growth switch is off, reads
@@ -6501,7 +6502,8 @@ internal sealed class DarlingSelfAlertEvaluator
     /// run out. Only the store line and the objects the text lists (<see cref="StoreGrowthVerdict.Listed"/>) can send it. Inside a line's
     /// window its growth only raises its mark, so one step pages once while a listed object the alert did not name still pages. A line that
     /// crossed while the alert stands is open, and the judge keeps it crossed while it grows two days running over its line (#10897), so the
-    /// last day's climb check starts a below-high alert and does not end one. The first reading with the store line judged against a typical day and no line crossed or held clears the state and, when the
+    /// last day's climb check starts a below-high alert and does not end one. A line stays open only while each reading judges it crossed
+    /// or held: the first that judges it neither ends it, though another line keeps the alert standing. The first reading with the store line judged against a typical day and no line crossed or held clears the state and, when the
     /// alert had fired, writes ONE "Store Growth Resolved" row. A null reading is a read that failed, a reading whose store line cannot be
     /// judged (the last 24 hours or the 24 hours before have too few hourly samples) is a missing day, a store line with no typical day is an
     /// unknown rate, and a line held for a day before with no growth value or for an unknown rise is an unknown rate: nothing changes. Internal so it pins directly
@@ -6526,6 +6528,18 @@ internal sealed class DarlingSelfAlertEvaluator
                StoreGrowthJudge.MinDaySamples hourly samples (a restart, skipped sweeps). That is a missing reading, not a recovery.
                No resolution, no alert, and every mark stays. */
             return;
+        }
+
+        /* #10897: open means crossed on the alert still standing, at this reading. A marked line judged neither crossed nor held has ended
+           its growth two days running, so it is no longer open, while its growth and its time stay for the settle window and the 25 percent
+           rule. A held line and a line with no verdict keep their state. This runs before the send, so a failed send's rollback restores
+           the marks as this left them. */
+        foreach (var key in verdict.Ended ?? Array.Empty<string>())
+        {
+            if (_storeGrowthMarks.TryGetValue(key, out var endedMark) && endedMark.Crossed)
+            {
+                _storeGrowthMarks[key] = endedMark with { Crossed = false };
+            }
         }
 
         if (!verdict.Crossed)
@@ -6620,13 +6634,10 @@ internal sealed class DarlingSelfAlertEvaluator
 
         var floorGb = headline.IsStore ? growthSettings.StoreFloorGb : growthSettings.ObjectFloorGb;
         var shortMessage = BuildStoreGrowthShortMessage(verdict);
-        var multiple = StoreGrowthJudge.BaselineMultiple.ToString("0.#", CultureInfo.InvariantCulture);
         var delivery = await FireAsync(
             StoreKey(GrowthKey), _storeLabel, StoreGrowthMetric,
             currentValue: StoreGrowthReader.FormatGb(headline.GrowthBytes),
-            thresholdValue: floorGb > 0
-                ? $"{multiple} times its own baseline and at least {floorGb.ToString(CultureInfo.InvariantCulture)} GB a day, at a new 14-day high, or two days running and still climbing"
-                : $"{multiple} times its own baseline, at a new 14-day high, or two days running and still climbing",
+            thresholdValue: BuildStoreGrowthThreshold(verdict, floorGb),
             detail: BuildStoreGrowthDetail(verdict, freeBytes),
             severity: AlertSeverityLevel.Warning,
             shortMessage: shortMessage,
@@ -6642,6 +6653,18 @@ internal sealed class DarlingSelfAlertEvaluator
                 RestoreMarker(_storeGrowthMarks, key, prior);
             }
         }
+    }
+
+    /// <summary>The alert's threshold text. A crossed line on the page that is open and not known to climb (<see cref="StoreGrowthLine.Kept"/>)
+    /// is not still climbing, so the text then says two days running only (#10897).</summary>
+    internal static string BuildStoreGrowthThreshold(StoreGrowthVerdict verdict, int floorGb)
+    {
+        var multiple = StoreGrowthJudge.BaselineMultiple.ToString("0.#", CultureInfo.InvariantCulture);
+        var kept = verdict.Store is { Crossed: true, Kept: true } || verdict.Listed.Any(o => o.Kept);
+        var running = kept ? "two days running" : "two days running and still climbing";
+        return floorGb > 0
+            ? $"{multiple} times its own baseline and at least {floorGb.ToString(CultureInfo.InvariantCulture)} GB a day, at a new 14-day high, or {running}"
+            : $"{multiple} times its own baseline, at a new 14-day high, or {running}";
     }
 
     private static string DescribeStoreGrowthLine(StoreGrowthLine line) =>
