@@ -1319,4 +1319,165 @@ public sealed class PerfCastCpuHeadroomEngineTests
         Assert.Equal(10.0, next.Upper80, 2);
         Assert.Equal(32.64, next.Upper95, 2);
     }
+
+    // #10588: a one-hour local peak at 14:00, 70% over a 10% level every day, on the server's local clock.
+    private const double LocalPeak = 70.0, LocalLevel = 10.0;
+
+    private static List<CpuHourSample> LocalPeakHistory(DateTime asOf, Func<DateTime, int> offsetMinutesAt) =>
+        Enumerable.Range(0, 28 * 24)
+            .Select(i => asOf.AddDays(-28).AddHours(i))
+            .Select(h =>
+            {
+                double cpu = h.AddMinutes(offsetMinutesAt(h)).Hour == 14 ? LocalPeak : LocalLevel;
+                return new CpuHourSample(h, 60, cpu, cpu + P95Lift);
+            })
+            .ToList();
+
+    // The offset falls from -240 to -300 (a fall-back at 02:00 local) two weeks into the four-week lookback.
+    private static readonly DateTime FallBackAt = LookbackStart.AddDays(14).AddHours(6);
+
+    private static int FallBackOffset(DateTime hour) => hour < FallBackAt ? -240 : -300;
+
+    [Fact]
+    public void DaylightSavingChangeTwoWeeksIntoTheLookbackKeepsALocalPeakAtFullHeight()
+    {
+        // The local 14:00 peak is UTC 18:00 in the two older weeks and UTC 19:00 in the two newer. Keyed on UTC each of the
+        // two hours holds [75, 75, 15, 15] with a median of 45, about half the peak. Keyed on the local clock local 14:00
+        // holds 75 in all four weeks, and the lookahead, at the newest capture's -300, has it at UTC 19:00.
+        var cpu = LocalPeakHistory(AsOf, FallBackOffset);
+        var clock = new[] { new ServerClockCapture(LookbackStart.AddDays(-1), -240, null), new ServerClockCapture(FallBackAt, -300, null) };
+
+        var result = CpuHeadroomEngine.Project(new CpuProjectionRequest(cpu, FourCpus, Array.Empty<LoadHourSample>(), AsOf, ClockCaptures: clock));
+
+        Assert.Equal(LocalPeak + P95Lift, result.ProjectedWeeklyPeak, 2);
+        Assert.Equal(28 * 24, result.Hours.Count);
+        var peaks = result.Hours.Where(h => h.ProjectedP95 > 40).ToList();
+        Assert.Equal(28, peaks.Count);
+        Assert.All(peaks, h =>
+        {
+            Assert.Equal(19, h.HourUtc.Hour);
+            Assert.Equal(LocalPeak + P95Lift, h.ProjectedP95, 2);
+        });
+        Assert.Null(result.LevelStep);
+        Assert.True(result.BandMeasured);
+        Assert.Contains(result.Summary.Assumptions, a => a.Key == "local_hours");
+        Assert.DoesNotContain(result.Summary.Assumptions, a => a.Key == "utc_hours");
+        Assert.Contains(result.Summary.Assumptions, a => a.Key == "band" && a.Sentence.Contains("14 local days", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ServerWithNoOffsetCapturedAnswersOnUtcWithTheUtcHoursAssumption()
+    {
+        // The same history with captures that name no offset: the hours are UTC, as with no capture at all, and the
+        // daylight saving change halves the peak, which the utc_hours assumption states.
+        var cpu = LocalPeakHistory(AsOf, FallBackOffset);
+        var clock = new[] { new ServerClockCapture(LookbackStart.AddDays(-1), null, "Eastern Standard Time"), new ServerClockCapture(FallBackAt, null, null) };
+
+        var withCaptures = CpuHeadroomEngine.Project(new CpuProjectionRequest(cpu, FourCpus, Array.Empty<LoadHourSample>(), AsOf, ClockCaptures: clock));
+        var without = CpuHeadroomEngine.Project(new CpuProjectionRequest(cpu, FourCpus, Array.Empty<LoadHourSample>(), AsOf));
+
+        Assert.Equal((LocalPeak + LocalLevel) / 2 + P95Lift, withCaptures.ProjectedWeeklyPeak, 2);
+        Assert.Equal(without.Hours, withCaptures.Hours);
+        Assert.Equal(without.Summary.Assumptions, withCaptures.Summary.Assumptions);
+        Assert.Contains(withCaptures.Summary.Assumptions, a => a.Key == "utc_hours");
+        Assert.DoesNotContain(withCaptures.Summary.Assumptions, a => a.Key == "local_hours");
+        Assert.Contains(withCaptures.Summary.Assumptions, a => a.Key == "band" && a.Sentence.Contains("14 UTC days", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void OffsetChangeInsideTheLookaheadMovesTheLocalPeakWithTheServersTimeZone()
+    {
+        // Eastern time on -300 through the lookback (02-01 to 03-01 2027). Daylight saving starts 03-14 07:00 UTC inside the
+        // lookahead, so the local 14:00 peak is UTC 19:00 before it and UTC 18:00 after it.
+        var asOf = new DateTime(2027, 3, 1, 0, 0, 0, DateTimeKind.Utc);
+        var cpu = LocalPeakHistory(asOf, _ => -300);
+        var clock = new[] { new ServerClockCapture(asOf.AddDays(-29), -300, "Eastern Standard Time") };
+
+        var result = CpuHeadroomEngine.Project(new CpuProjectionRequest(cpu, new[] { new CpuCountSample(asOf.AddDays(-28), 4) }, Array.Empty<LoadHourSample>(), asOf, ClockCaptures: clock));
+
+        double At(int day, int hour) => result.Hours.Single(h => h.HourUtc == new DateTime(2027, 3, day, hour, 0, 0, DateTimeKind.Utc)).ProjectedP95;
+        Assert.Equal(LocalPeak + P95Lift, At(8, 19), 2);
+        Assert.Equal(LocalLevel + P95Lift, At(8, 18), 2);
+        Assert.Equal(LocalPeak + P95Lift, At(15, 18), 2);
+        Assert.Equal(LocalLevel + P95Lift, At(15, 19), 2);
+        Assert.Contains(result.Summary.Assumptions, a => a.Key == "local_hours" && a.Sentence.Contains("its time zone has at that hour", StringComparison.Ordinal));
+    }
+
+    // #10588: 30% CPU with one 85% weekly peak at a local hour of the week, on Eastern time at one offset over the lookback.
+    private static CpuProjection ProjectEasternWeeklyPeak(DateTime asOf, int offsetMinutes, DayOfWeek day, int hour)
+    {
+        var cpu = Enumerable.Range(0, 28 * 24)
+            .Select(i => asOf.AddDays(-28).AddHours(i))
+            .Select(h =>
+            {
+                DateTime local = h.AddMinutes(offsetMinutes);
+                double value = local.DayOfWeek == day && local.Hour == hour ? 85.0 : 30.0;
+                return new CpuHourSample(h, 60, value, value);
+            })
+            .ToList();
+        var clock = new[] { new ServerClockCapture(asOf.AddDays(-29), offsetMinutes, "Eastern Standard Time") };
+        return CpuHeadroomEngine.Project(new CpuProjectionRequest(cpu, new[] { new CpuCountSample(asOf.AddDays(-28), 4) }, Array.Empty<LoadHourSample>(), asOf, LookaheadDays: 28, ClockCaptures: clock));
+    }
+
+    [Fact]
+    public void FallBackInTheFirstLookaheadWeekKeepsAWeeklyPeakInTheHourBeforeTheAsOfHour()
+    {
+        // As of Tue 2027-11-02 14:00 EDT. Daylight saving ends 11-07 06:00 UTC, so the first 168 lookahead hours read local
+        // Sun 01:00 twice and end at local Tue 12:00. The weekly peak at local Tue 13:00 is first at 11-09 18:00 UTC, hour 168.
+        var asOf = new DateTime(2027, 11, 2, 18, 0, 0, DateTimeKind.Utc);
+        var first = new DateTime(2027, 11, 9, 18, 0, 0, DateTimeKind.Utc);
+
+        var result = ProjectEasternWeeklyPeak(asOf, -240, DayOfWeek.Tuesday, 13);
+
+        Assert.Contains(result.Summary!.Assumptions, a => a.Key == "local_hours" && a.Sentence.Contains("its time zone has at that hour", StringComparison.Ordinal));
+        Assert.Equal(85.0, result.Hours.Single(h => h.HourUtc == first).ProjectedP95, 2);
+        Assert.Equal(85.0, result.ProjectedWeeklyPeak, 2);
+        Assert.Equal(PerfCastHeadroomState.ReachedAtToday, result.Summary.Headroom.State);
+        Assert.Equal(1.0, result.Summary.Headroom.ReachedAtMultiplier);
+        Assert.Equal(first, result.Summary.Headroom.ReachedAtUtc);
+        Assert.StartsWith("The projected weekly CPU peak (85%) already reaches the 80% limit at today's queries, first at 11-09 18:00 UTC.", result.Summary.Headroom.Sentence, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SpringForwardInTheFirstLookaheadWeekKeepsAWeeklyPeakInTheSkippedHour()
+    {
+        // As of Tue 2027-03-09 19:00 EST. Daylight saving starts 03-14 07:00 UTC and skips local Sun 02:00, so the first 168
+        // lookahead hours never read it. The weekly peak there is first at 03-21 06:00 UTC, in the second week.
+        var asOf = new DateTime(2027, 3, 10, 0, 0, 0, DateTimeKind.Utc);
+        var first = new DateTime(2027, 3, 21, 6, 0, 0, DateTimeKind.Utc);
+
+        var result = ProjectEasternWeeklyPeak(asOf, -300, DayOfWeek.Sunday, 2);
+
+        Assert.Contains(result.Summary!.Assumptions, a => a.Key == "local_hours" && a.Sentence.Contains("its time zone has at that hour", StringComparison.Ordinal));
+        Assert.Equal(85.0, result.Hours.Single(h => h.HourUtc == first).ProjectedP95, 2);
+        Assert.Equal(85.0, result.ProjectedWeeklyPeak, 2);
+        Assert.Equal(PerfCastHeadroomState.ReachedAtToday, result.Summary.Headroom.State);
+        Assert.Equal(first, result.Summary.Headroom.ReachedAtUtc);
+    }
+
+    [Fact]
+    public void LevelStepOnADayWhoseClockSkipsMidnightStartsAtTheDaysFirstInstant()
+    {
+        // Cuba's clock goes from 00:00 standard time (-300) to 01:00 daylight time (-240) on 2026-03-08 at 05:00 UTC, so local
+        // 03-08 starts at 05:00 UTC and 04:00 UTC is local 03-07 23:00. The level is 20 points higher from 05:00 UTC on.
+        var asOf = new DateTime(2026, 3, 22, 4, 0, 0, DateTimeKind.Utc);
+        var stepAt = new DateTime(2026, 3, 8, 5, 0, 0, DateTimeKind.Utc);
+        var cpu = Enumerable.Range(0, 28 * 24)
+            .Select(i => asOf.AddDays(-28).AddHours(i))
+            .Select(h =>
+            {
+                double level = h >= stepAt ? 40.0 : 20.0;
+                return new CpuHourSample(h, 60, level, level + P95Lift);
+            })
+            .ToList();
+        var clock = new[] { new ServerClockCapture(asOf.AddDays(-29), -300, "Cuba Standard Time") };
+
+        var result = CpuHeadroomEngine.Project(new CpuProjectionRequest(cpu, new[] { new CpuCountSample(asOf.AddDays(-28), 4) }, Array.Empty<LoadHourSample>(), asOf, ClockCaptures: clock));
+
+        Assert.Contains(result.Summary!.Assumptions, a => a.Key == "local_hours" && a.Sentence.Contains("its time zone has at that hour", StringComparison.Ordinal));
+        Assert.NotNull(result.LevelStep);
+        Assert.Equal(stepAt, result.LevelStep!.StartUtc);
+        Assert.Null(result.LevelStep.EndUtc);
+        Assert.StartsWith("The daily CPU level was 40% from 03-08 to the end of the lookback against 20% outside it", result.LevelStep.Sentence, StringComparison.Ordinal);
+    }
 }

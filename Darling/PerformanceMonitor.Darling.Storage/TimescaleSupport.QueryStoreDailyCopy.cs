@@ -67,9 +67,11 @@ public enum QueryStoreDailyCopyOutcome
 /// of one server whose 1-day batch outran the copy's budget in the hourly pass: it cannot be cut into smaller slices, so the hourly pass
 /// leaves it to the long-batch step (<see cref="TimescaleSupport.RunQueryStoreDailyCopyLongBatchAsync"/>) and the commit that copies it
 /// clears it. A marker without it owes no long batch. <paramref name="BoundaryRewritten"/> is the
-/// heal's boundary day the last commit that wrote it from the legacy daily wrote (#10581). A heal pass facing a marker without it
-/// (every marker an older build wrote) rewrites its boundary day once, so a day an older build damaged (every key kept, smaller
-/// sums) is found, and the marker then names it. A marker that carries it never has a moved boundary day rewritten for that reason.</summary>
+/// heal's boundary day the last commit that wrote it from the legacy daily wrote (#10581). The commit that completes the first copy
+/// writes the marker's floor into it when it is null: the copy ran on this build, so no older build's heal cut can have damaged a
+/// boundary day and there is nothing to repair. A heal pass facing a done marker without it (a marker an older build wrote) rewrites
+/// its boundary day once, so a day an older build damaged (every key kept, smaller sums) is found, and the marker then names it.
+/// A marker that carries it never has a moved boundary day rewritten for that reason.</summary>
 public sealed record QueryStoreDailyCopyMarker(
     DateTime Floor, DateTime LegacyFirst, DateTime Low, string State, int BatchDays = TimescaleSupport.QueryStoreDailyCopyBatchDays,
     string? HealedMaterialization = null, DateTime? HealedFloor = null, DateTime? HealedDay = null, DateTime? AnalyzeFrom = null,
@@ -797,7 +799,17 @@ LIMIT $3";
             if (marker is { IsDone: true, AnalyzeFrom: null, SliceDay: null, BoundaryRewrite: null, LongDay: null } && marker.HealedDay == utcNow.Date
                 && await ReadMaterializationFromCatalogAsync(connection, QueryStoreStatsCorrectedDailyView, cancellationToken) is { } current
                 && QueryStoreDailyCopyHealIsCurrent(marker, MaterializationIdentity(current))
-                && await MaterializationOldestBucketIsAsync(connection, current, marker.HealedFloor, cancellationToken))
+                && await MaterializationOldestBucketIsAsync(connection, current, marker.HealedFloor, cancellationToken)
+                /* #10581: a frozen store whose marker has no boundary_done key does not take the shortcut. An older build healed every pass,
+                   so a store that upgrades after 00:00Z nearly always has HealedDay == today, and the shortcut would skip the one-time
+                   boundary day rewrite (below) until the next UTC day, by which time the boundary has usually moved. The rewrite would then
+                   land on the new, intact boundary day, write the key, and leave the day an older build's cut damaged below the source for
+                   good. The key is written by that rewrite, by a first copy completed on this build, or by the heal when the legacy daily has
+                   nothing to rewrite the boundary day from (no row for it, or no row at all), so the store takes the shortcut again
+                   afterwards. It is the last condition, so a store that would not take the shortcut anyway reads nothing more, and a
+                   store whose key is present reads nothing more either. */
+                && !(marker.BoundaryRewritten is null
+                    && await ReadLegacyQueryStoreHourlyPolicyAttachedAsync(connection, cancellationToken) == false))
             {
                 logger?.LogDebug(
                     "Query Store corrected daily copy (#10227): the heal check of {Day:yyyy-MM-dd} is current (same materialization, same oldest bucket), so this pass checks nothing.",
@@ -1077,9 +1089,11 @@ LIMIT 1";
            --backfill-rollups refills the source and the corrected daily from the raw table. The freeze day (partial: the legacy hourly
            stopped during it) stays out. With the source empty and raw rows left, the heal above F waits for the source to refill. */
         var healUpper = marker.Floor;
-        if (marker.IsDone
-            && await ReadLegacyQueryStoreHourlyPolicyAttachedAsync(connection, cancellationToken) == false
-            && await ScalarAsync(connection, $"SELECT max(bucket) FROM collect.{QueryStoreStatsDailyView}", cancellationToken) is DateTime freezeDay)
+        var frozenAndDone = marker.IsDone && await ReadLegacyQueryStoreHourlyPolicyAttachedAsync(connection, cancellationToken) == false;
+        var legacyLastDay = frozenAndDone
+            ? await ScalarAsync(connection, $"SELECT max(bucket) FROM collect.{QueryStoreStatsDailyView}", cancellationToken) as DateTime?
+            : null;
+        if (legacyLastDay is DateTime freezeDay)
         {
             var source = await ReadOldestBucketAsync(connection, QueryStoreStatsIntervalHourlyView, cancellationToken);
             var raw = await ScalarAsync(connection, "SELECT min(collection_time) FROM collect.query_store_stats", cancellationToken) as DateTime?;
@@ -1098,6 +1112,18 @@ LIMIT 1";
                 var top = CeilDay(bound) < freezeDay ? CeilDay(bound) : freezeDay;
                 healUpper = top > healUpper ? top : healUpper;
             }
+        }
+
+        /* #10581: a frozen, whole copy with no boundary_done key whose legacy daily holds no day has nothing to rewrite a boundary day
+           from, now or later (a legacy hourly rebuilt with CASCADE, #10343), and no older build cut a day above the floor that a later
+           boundary could land on. The key is written now, with the marker's floor, so the done shortcut (which a frozen store with no key
+           never takes, below) can fire: with no key the full heal check, CopyDaysAsync included, would run every pass for good. The
+           heal stamp is cleared in the same write, so the shortcut waits for a check that reaches the end of its range. No store read is
+           added: the frozen check and the legacy daily's last day are the ones the heal's upper edge needs above. */
+        if (frozenAndDone && legacyLastDay is null && marker.BoundaryRewritten is null)
+        {
+            marker = marker with { BoundaryRewritten = marker.Floor, HealedDay = null };
+            await WriteQueryStoreDailyCopyStateAsync(connection, null, QueryStoreDailyCopyKey, marker.Serialize(), cancellationToken);
         }
 
         /* Before the heal batches above F: the cut of [legacy first, the heal's upper edge), so a rebuilt corrected daily's
@@ -1243,8 +1269,39 @@ LIMIT 1";
         }
 
         /* #10581: an owed day cleared above with no rewrite does not settle the boundary day, so this runs after it, not instead of it. */
-        if (shortDay is null && boundaryInHeal && marker.BoundaryRewritten is null
-            && await ScalarAsync(connection, $"SELECT EXISTS (SELECT 1 FROM collect.{QueryStoreStatsDailyView} WHERE bucket = $1)", cancellationToken, boundaryDay) is true)
+        var legacyHoldsBoundary = false;
+        if (shortDay is null && boundaryInHeal && marker.BoundaryRewritten is null)
+        {
+            legacyHoldsBoundary = await ScalarAsync(
+                connection, $"SELECT EXISTS (SELECT 1 FROM collect.{QueryStoreStatsDailyView} WHERE bucket = $1)", cancellationToken, boundaryDay) is true;
+
+            /* #10581: the one-time rewrite deletes the whole boundary day and puts back the legacy daily's rows, so a key the corrected
+               daily holds on that day and the legacy daily lacks (a legacy refresh that missed a key the source captured) would be
+               deleted with nothing to put back. One bounded read of that one day. A day that holds such a key is not rewritten, and the
+               key is written as for a legacy gap below: the day keeps what it holds, as it did before the one-time rewrite existed. */
+            if (legacyHoldsBoundary
+                && await QueryStoreDailyCopyDayHoldsKeyTheLegacyDailyLacksAsync(connection, materialization, boundaryDay, cancellationToken))
+            {
+                legacyHoldsBoundary = false;
+                logger?.LogInformation(
+                    "Query Store corrected daily copy (#10581) leaves the boundary day {Day:yyyy-MM-dd} as it is: it holds a key the legacy daily lacks, and rewriting it from the legacy daily would delete that key.",
+                    boundaryDay);
+            }
+
+            if (!legacyHoldsBoundary)
+            {
+                /* #10581: a frozen store (the heal range exists only on one) whose legacy daily has no row for the boundary day has nothing
+                   to rewrite it from, and the frozen legacy daily never gets one. Left unwritten the key would stay null, every pass would
+                   skip the done shortcut, and when retention moved the boundary onto an intact day the one-time rewrite would land there
+                   and replace that day's corrected rows with the legacy sums, which count a twice-seen interval twice. The key names the
+                   boundary day now. The heal stamp is cleared in the same write, so the shortcut waits for a check that reaches the end of
+                   its range. The EXISTS above is the one this block already read. */
+                marker = marker with { BoundaryRewritten = boundaryDay, HealedDay = null };
+                await WriteQueryStoreDailyCopyStateAsync(connection, null, QueryStoreDailyCopyKey, marker.Serialize(), cancellationToken);
+            }
+        }
+
+        if (legacyHoldsBoundary)
         {
             /* #10581: a marker with no boundary_done key is one an older build wrote, and the boundary day it faces is rewritten once,
                whatever it holds. That older build's cut ran every pass, so it could leave every key of the boundary day with smaller
@@ -1255,8 +1312,8 @@ LIMIT 1";
                once a UTC day on a frozen store, an intact boundary day holds corrected rows that count a twice-seen interval once (#10560
                above), and the legacy daily counts it twice, so rewriting each day as it passes the boundary would undo #10227's
                correction for the store's whole history. Since #10560 the digest of each cut finds new cut damage, and the owed-day path
-               above and the short-day check below handle a moved boundary. A store that is not frozen when this build first runs writes
-               no key, so the first boundary day after it freezes is rewritten once. */
+               above and the short-day check below handle a moved boundary. A copy whose whole first run was on this build gets the key
+               when it completes (the done commit below), so its first boundary day is not rewritten: no older-build cut ever ran on it. */
             shortDay = boundaryDay;
         }
         else if (shortDay is null && boundaryInHeal && marker.BoundaryRewrite is null && await QueryStoreDailyCopyDayIsShortAsync(connection, materialization, boundaryDay, cancellationToken))
@@ -1404,9 +1461,14 @@ LIMIT 1";
                 {
                     /* Zero batches (legacy daily empty, or wholly at or above F) and the last batch both end here: the copy is whole. The
                        chunks of [Low, F) are analyzed after the batches and stay pending in the marker until that ANALYZE has finished. */
+                    /* #10581: the commit that completes the copy on this build names the marker's floor as the boundary day's rewrite, so the
+                       heal never rewrites an intact boundary day from the legacy daily. A heal cut needs a done marker, so none can have run
+                       before this commit, on any build, and a copy an older build began and this build finishes has nothing to repair
+                       either. A done marker an older build wrote carries no key and still gets its one rewrite. */
                     marker = marker with
                     {
                         State = QueryStoreDailyCopyMarker.Done,
+                        BoundaryRewritten = marker.BoundaryRewritten ?? marker.Floor,
                         AnalyzeFrom = marker.Low < marker.Floor ? marker.Low : null,
                         AnalyzeCut = null,
                         AnalyzeCutMaterialization = null,
@@ -1475,6 +1537,12 @@ LIMIT 1";
                     /* #10581: the commit that writes the boundary day from the legacy daily names it in the marker, in the same transaction. */
                     var boundaryNamed = boundaryInHeal && !firstCopy && lastSlice && days.Contains(boundaryDay);
                     DateTime? rewritten = boundaryNamed ? boundaryDay : marker.BoundaryRewritten;
+
+                    /* #10581: a commit that sets the key from null also clears the heal stamp. On the day a store upgrades the stamp is the
+                       older build's (HealedDay == today), and a pass stopped by the budget after this commit does not stamp, so the next
+                       pass that day would pass every shortcut condition and leave a day above the stamp's floor that this pass did not
+                       reach empty until the next UTC day. A cleared stamp waits for a check that reaches the end of its range. */
+                    DateTime? healedDay = boundaryNamed && marker.BoundaryRewritten is null ? null : marker.HealedDay;
                     if (sliced)
                     {
                         /* The cursor and the low edge move with the slice, in its transaction: the last slice of a day clears the cursor and
@@ -1488,6 +1556,7 @@ LIMIT 1";
                                 BoundaryDigest = owedDone ? null : marker.BoundaryDigest,
                                 BoundaryMaterialization = owedDone ? null : marker.BoundaryMaterialization,
                                 BoundaryRewritten = rewritten,
+                                HealedDay = healedDay,
                                 LongDay = isLongDay ? null : marker.LongDay,
                             };
                         await WriteQueryStoreDailyCopyStateAsync(connection, tx, QueryStoreDailyCopyKey, marker.Serialize(), cancellationToken);
@@ -1498,6 +1567,7 @@ LIMIT 1";
                         {
                             Low = firstCopy ? low : marker.Low,
                             BoundaryRewritten = rewritten,
+                            HealedDay = healedDay,
                             BoundaryRewrite = owedDone ? null : marker.BoundaryRewrite,
                             BoundaryDigest = owedDone ? null : marker.BoundaryDigest,
                             BoundaryMaterialization = owedDone ? null : marker.BoundaryMaterialization,
@@ -1759,6 +1829,20 @@ LIMIT 1";
         var at = day.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
         return await ScalarAsync(connection,
             $"SELECT (SELECT count(*) FROM {materialization} WHERE bucket = '{at}'::timestamp) < (SELECT count(*) FROM collect.{QueryStoreStatsDailyView} WHERE bucket = '{at}'::timestamp)",
+            cancellationToken) is true;
+    }
+
+    /// <summary>Does the corrected daily's materialization hold a key on <paramref name="day"/> that the legacy daily lacks (#10581)? The
+    /// key is the corrected daily's group-by columns, which the legacy daily groups by too, compared NULL-safe. The day is written into
+    /// the statement, so each side plans the chunk that holds it alone.</summary>
+    private static async Task<bool> QueryStoreDailyCopyDayHoldsKeyTheLegacyDailyLacksAsync(
+        NpgsqlConnection connection, string materialization, DateTime day, CancellationToken cancellationToken)
+    {
+        var at = day.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+        return await ScalarAsync(connection,
+            $"SELECT EXISTS (SELECT 1 FROM {materialization} AS m WHERE m.bucket = '{at}'::timestamp AND NOT EXISTS (SELECT 1 FROM collect.{QueryStoreStatsDailyView} AS l "
+            + $"WHERE l.bucket = '{at}'::timestamp AND l.server_id IS NOT DISTINCT FROM m.server_id AND l.server_name IS NOT DISTINCT FROM m.server_name "
+            + "AND l.database_name IS NOT DISTINCT FROM m.database_name AND l.module_name IS NOT DISTINCT FROM m.module_name AND l.query_hash IS NOT DISTINCT FROM m.query_hash))",
             cancellationToken) is true;
     }
 
