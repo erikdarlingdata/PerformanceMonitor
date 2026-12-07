@@ -982,6 +982,8 @@ public sealed class RebuiltRollupRefillLiveTests
             var inserted = false;
             var seen = new List<string>();
             var logger = new ListLogger();
+            try
+            {
             for (var pass = 1; pass <= 20; pass++)
             {
                 var summary = await TimescaleSupport.RefillRebuiltRollupsAsync(
@@ -1000,6 +1002,13 @@ public sealed class RebuiltRollupRefillLiveTests
                 {
                     break;
                 }
+            }
+
+            }
+            catch (Exception ex)
+            {
+                System.IO.File.WriteAllText(System.IO.Path.Combine(AppContext.BaseDirectory, "diag10809.txt"), "EX " + ex.ToString() + "\nSL: " + string.Join(" ; ", seen));
+                throw;
             }
 
             System.IO.File.WriteAllText(System.IO.Path.Combine(AppContext.BaseDirectory, "diag10809.txt"), $"inserted={inserted} oldest={oldest:O}\nW: {string.Join(" | ", logger.Warnings)}\nI: {string.Join(" | ", logger.Informations)}\nSL: {string.Join(" ; ", seen)}");
