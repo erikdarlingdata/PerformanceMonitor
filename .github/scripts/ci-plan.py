@@ -143,7 +143,11 @@ TRAIN_BRANCH_PREFIX = "train/"
 # (about 6 percent of the classes had no weight, and one 237 s class was cut as if it were the mean), so they are refreshed from three
 # full runs: the full suite is now about 182 weighted minutes. The hourly full run takes at most 12 legs: 182 / 12 + 1.3 = 16.5 minutes a leg
 # when balanced, where 10 legs ran 14 to 21 minutes (run 46279229045, 36 minutes in all). 28 runners stay free for pull requests.
-MINUTES_PER_LEG = 5.0
+# #10924: 85 pull request runs on 2026-12-07 fit longest leg = 3.1 + 0.54 x (weighted minutes a leg). Runs under 4 weighted minutes a leg
+# had a median longest leg of 4.0 to 4.2 minutes, against 5.9 at 4.5 to 5. Since #10889 a leg's setup runs under the Darling build, so an
+# extra leg costs runner minutes, not wall time, and a pull request is cut for 3.5 test minutes a leg. The hourly full run is unchanged:
+# its 182 weighted minutes are over 16 legs at either setting, so DEV_PUSH_MAX_LEGS still sets its 12.
+MINUTES_PER_LEG = 3.5
 MAX_LEGS = 16
 DEV_PUSH_MIN_LEGS = 6
 DEV_PUSH_MAX_LEGS = 12
