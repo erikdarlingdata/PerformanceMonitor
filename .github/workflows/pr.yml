@@ -397,6 +397,7 @@ jobs:
       # request with other inputs misses and builds everything, as before. This step runs before `dotnet restore`: a restore that
       # finds the cached project.assets.json current changes nothing, and one that finds a project file edited rewrites it
       # newer than the outputs, which forces the rebuild that edit needs. Only a dev push saves (below), never a pull request.
+      # TRIAL(10710): the trial runs of this pull request also save, to measure; the last commit removes that.
       - name: Restore the cached Darling build outputs
         id: build-cache
         if: steps.go.outputs.go == 'true' && github.event_name == 'pull_request'
@@ -447,12 +448,12 @@ jobs:
         shell: bash
         env:
           CACHED_COMMIT: ${{ steps.build-stamp.outputs.base_commit }}
-          SAVES_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
+          SAVES_CACHE: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/dev') || github.event_name == 'pull_request' }}
         run: |
           set -euo pipefail
 
           # The cache holds builds made without SourceLink: obj/<project>.sourcelink.json names the commit, so a new commit
-          # rewrites it, it is newer than the project's pdb, and the project compiles (measured on the trial runs of #10710).
+          # rewrites it, it is newer than the project's pdb, and the project compiles (measured on trial run 47754071588).
           # A build that saves the cache and a build over the cache pass the same two properties, so the saved outputs and the
           # build over them agree. A build that missed the cache and saves nothing keeps SourceLink as before.
           args=()
@@ -461,18 +462,42 @@ jobs:
           elif [ "${SAVES_CACHE}" = "true" ]; then
             args+=("-p:EnableSourceLink=false" "-p:SourceRevisionId=${GITHUB_SHA}")
           fi
-          dotnet build Darling/Darling.Tests/Darling.Tests.csproj -c Release --no-restore -graph -p:RunAnalyzers=false "${args[@]}"
+          # TRIAL(10710): the marker and the detailed log the trial report reads.
+          touch "${RUNNER_TEMP}/build-start.marker"
+          dotnet build Darling/Darling.Tests/Darling.Tests.csproj -c Release --no-restore -graph -p:RunAnalyzers=false "-flp:logfile=${RUNNER_TEMP}/msbuild-detail.log;verbosity=detailed" "${args[@]}"
+
+      # TRIAL(10710): which projects compiled, by the intermediate assemblies the build wrote. Removed by the last commit.
+      - name: Report which projects compiled
+        if: steps.go.outputs.go == 'true'
+        shell: bash
+        run: |
+          echo "base commit: ${{ steps.build-stamp.outputs.base_commit }}  matched key: ${{ steps.build-cache.outputs.cache-matched-key }}"
+          echo "workspace: ${GITHUB_WORKSPACE}"
+          echo "--- assemblies written during the build"
+          find Darling PerformanceMonitor.* -path '*/obj/Release/*' -name '*.dll' -newer "${RUNNER_TEMP}/build-start.marker" 2>/dev/null | sort
+          echo "--- end"
+          grep -c 'Skipping target "CoreCompile"' "${RUNNER_TEMP}/msbuild-detail.log" || true
+          du -sm Darling/*/obj PerformanceMonitor.*/obj | sort -rn | head -12
+
+      - name: Upload the detailed build log
+        if: always() && steps.go.outputs.go == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: trial-msbuild-log-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/msbuild-detail.log
+          retention-days: 3
+          compression-level: 6
 
       # Dev pushes save the obj folders and a manifest of the commit they were built from. A dev build restores nothing, so its
       # outputs are a full build of that commit and a cached pull request build is one hop from a clean one. A pull request never
-      # saves.
+      # saves (TRIAL(10710): the trial runs do).
       - name: Write the manifest of this build
-        if: steps.go.outputs.go == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        if: steps.go.outputs.go == 'true' && ((github.event_name == 'push' && github.ref == 'refs/heads/dev') || github.event_name == 'pull_request')
         shell: bash
         run: python -I .github/scripts/ci-build-cache.py manifest Darling/Darling.Tests/obj/ci-build-cache.manifest
 
       - name: Save the Darling build outputs
-        if: steps.go.outputs.go == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        if: steps.go.outputs.go == 'true' && ((github.event_name == 'push' && github.ref == 'refs/heads/dev') || github.event_name == 'pull_request')
         uses: actions/cache/save@v6
         with:
           path: |
@@ -1603,3 +1628,76 @@ jobs:
           else
             gh issue create --repo "${GITHUB_REPOSITORY}" --title "dev is red" --body-file body.txt
           fi
+
+  # TRIAL(10710): the four cases on one runner, from one cold build. Removed by the last commit.
+  trial-build-cache:
+    name: TRIAL build cache cases
+    if: github.event_name == 'pull_request'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - name: Setup .NET 10.0
+        uses: ./.github/actions/setup-pinned-dotnet
+        with:
+          cache: true
+          cache-dependency-path: '**/packages.lock.json'
+          reuse-image-sdk: true
+      - name: Cold build, then each case over the cold build's obj folders
+        shell: bash
+        run: |
+          set -uo pipefail
+          T=Darling/Darling.Tests/Darling.Tests.csproj
+          FLAGS=(-c Release --no-restore -graph -p:RunAnalyzers=false -p:EnableSourceLink=false "-p:SourceRevisionId=${GITHUB_SHA}")
+          dotnet restore "${T}" --locked-mode > /dev/null
+          t0=$(date +%s)
+          dotnet build "${T}" "${FLAGS[@]}" "-flp:logfile=${RUNNER_TEMP}/cold.log;verbosity=detailed" > /dev/null
+          t1=$(date +%s)
+          echo "CASE cold: build $((t1 - t0)) s"
+          python -I .github/scripts/ci-build-cache.py manifest "${RUNNER_TEMP}/manifest.txt"
+          tar --force-local -cf "${RUNNER_TEMP}/obj.tar" Darling/*/obj PerformanceMonitor.*/obj
+          ls -l "${RUNNER_TEMP}/obj.tar" | cut -c1-80
+
+          edit_a() { :; }
+          edit_b() { printf '\n// trial b for #10710: a test-only change.\n' >> Darling/Darling.Tests/AboutVersionTextTests.cs; }
+          edit_c() {
+            sed -i 's|public static string? CommitText() => ProductBuildText.CommitForAssembly(typeof(DarlingCliCommands).Assembly);|public static string? CommitText() { var assembly = typeof(DarlingCliCommands).Assembly; return ProductBuildText.CommitForAssembly(assembly); }|' Darling/PerformanceMonitor.Darling.Service/DarlingCliCommands.cs
+            grep -c 'var assembly = typeof(DarlingCliCommands).Assembly; return' Darling/PerformanceMonitor.Darling.Service/DarlingCliCommands.cs
+          }
+          edit_d() {
+            sed -i 's|public const int ShortCommitLength = 9;|public const int ShortCommitLength = 9; public const int Trial10710 = 1;|' PerformanceMonitor.Common/ProductBuildText.cs
+            grep -c 'Trial10710' PerformanceMonitor.Common/ProductBuildText.cs
+          }
+
+          run_case() {
+            name=$1
+            rm -rf Darling/*/obj Darling/*/bin PerformanceMonitor.*/obj PerformanceMonitor.*/bin
+            tar --force-local -xf "${RUNNER_TEMP}/obj.tar"
+            git checkout -q -- .
+            python -I .github/scripts/ci-build-cache.py stamp "${RUNNER_TEMP}/manifest.txt" | tail -1
+            "edit_${name}"
+            dotnet restore "${T}" --locked-mode > /dev/null
+            touch "${RUNNER_TEMP}/case.marker"
+            t0=$(date +%s)
+            dotnet build "${T}" "${FLAGS[@]}" "-flp:logfile=${RUNNER_TEMP}/case-${name}.log;verbosity=detailed" > /dev/null
+            t1=$(date +%s)
+            echo "CASE ${name}: build $((t1 - t0)) s"
+            echo "  assemblies compiled (not ref):"
+            find Darling PerformanceMonitor.* -path '*/obj/Release/*' -name '*.dll' -newer "${RUNNER_TEMP}/case.marker" 2>/dev/null | { grep -v '/ref/\|/refint/' || true; } | sort | sed 's|/obj/Release/.*||; s|^|    |'
+            echo "  reference assemblies rewritten:"
+            find Darling PerformanceMonitor.* -path '*/obj/Release/*/ref/*.dll' -newer "${RUNNER_TEMP}/case.marker" 2>/dev/null | sort | sed 's|/obj/Release/.*||; s|^|    |'
+            echo "  CoreCompile skipped: $(grep -c 'Skipping target "CoreCompile"' "${RUNNER_TEMP}/case-${name}.log")  ran: $(grep -c 'Building target "CoreCompile" completely' "${RUNNER_TEMP}/case-${name}.log")"
+          }
+          for c in b c d; do run_case "${c}"; done
+      - name: Upload the case logs
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: trial-case-logs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/cold.log
+            ${{ runner.temp }}/case-*.log
+          retention-days: 3
+          compression-level: 6
