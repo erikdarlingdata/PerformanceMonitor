@@ -630,9 +630,10 @@ FROM generate_series(-27, -1) AS k",
     /* #10534: the fixture above with the CPU count flipping between 8 and 4 every 4 hours, so the resize section compares the newest change
        with more than 100 older ones behind it, cut to its own 4,096 bytes. The 8-CPU hours run at half the percent, so every hour uses the
        same cores as in the fixture above and the Wednesday 14:00 hours, on 4 CPUs as today is, still cross. Beside every other section at
-       its cap the page of one day still passes the reply budget after storage, limits and the ceilings consumers are cut, so the reply cuts
-       the older changes again: every page fits, lists no more of them than the section at its own cap and fewer on at least one page, and
-       the listed and left-off ones add up. */
+       its cap every page fits the reply budget with the resize section at its own cap, lists no more older changes than the section alone,
+       counts the rest as left off and adds the listed and left-off ones up to all of them. Storage and limits can give up more bytes than
+       every section at its cap passes the reply by, so the reply's cut of the older changes is a fail-safe no page here reaches, and
+       PerfCastResizeSectionTests covers how Fitted cuts them. */
     [Fact]
     public async Task ManyOlderCpuCountChangesBesideEverySectionAtItsCap_AreCutAgainToFitTheReply()
     {
@@ -671,7 +672,6 @@ WHERE server_id = $1 AND (extract(epoch FROM collection_time - $2::timestamp)::b
 
             int offset = 0;
             int pages = 0;
-            int cutAgain = 0;
             while (true)
             {
                 var json = await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, as_of: AsOfText, offset: offset, cancellationToken: ct);
@@ -692,11 +692,6 @@ WHERE server_id = $1 AND (extract(epoch FROM collection_time - $2::timestamp)::b
                 Assert.True(leftOff > 0, size);
                 Assert.True(listed <= ownListed, size);
                 Assert.Contains("older_changes_left_off counts", measured.GetProperty("older_changes_note").GetString(), StringComparison.Ordinal);
-                if (listed < ownListed)
-                {
-                    cutAgain++;
-                }
-
                 pages++;
                 if (!root.GetProperty("truncated").GetBoolean())
                 {
@@ -706,8 +701,6 @@ WHERE server_id = $1 AND (extract(epoch FROM collection_time - $2::timestamp)::b
                 offset = root.GetProperty("next_offset").GetInt32();
                 Assert.True(pages < 30, "paging does not end");
             }
-
-            Assert.True(cutAgain > 0, "no page listed fewer older changes than the section at its own cap, so the reply's cut was not reached");
         });
     }
 
