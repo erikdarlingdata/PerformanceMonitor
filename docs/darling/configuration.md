@@ -20,7 +20,7 @@ All sections except `postgres` and `servers` are optional — omit a section (or
 | `servers` | First-run seed, copied once while the server registry is empty. A server added to the file later is ignored | The Viewer, the web dashboard's Admin page, the MCP tools `add_servers` and `edit_server`, or the `--edit-server` verb for a registered server. The one exception is the `remediation*` and `hypotheticalIndex*` login keys, which the service syncs from the file at every start |
 | `analysis.uncorroboratedRoute` | Both. The store's value wins when it is set. Otherwise the file's value is used | The store value, from the same places as the rest of `analysis`. Clear it to hand the choice back to the file |
 | `queryTextTrigramIndexEnabled` (default `false`), `queryStoreTextTrigramIndexEnabled` (default `false`) | Both. The store's value wins when it is set. Otherwise the file's value is used | The MCP tool `update_service_flags` (`query_text_trigram_index_enabled`, `query_store_text_trigram_index_enabled`), live and with no restart. Its `reset_to_file` clears a store value to hand the choice back to the file |
-| `postgres`, `collectSchemaChangeEvents`, `rawChunkIntervalReconcileEnabled` (default `true`), `dailySummaryWarmerEnabled` (default `true`), `procedureStatsPlanCycleInterval`, `storeHealthSizesIntervalMinutes`, `xeRingBufferMaxEvents`, `queryStatsDeferredPlanFetch`, `procedureStatsDeferredPlanFetch`, `allowedAwsRoles`, `passwordKey`, `peers`, `frontDoor`, `heartbeat`, `health`, `metrics`, `reads`, `forcePlanBot`, `analyzer`, and every other key in `mcp` and `web` (including `mcp.network` and `web.network`) | File only | Edit `darling.json` and restart the service |
+| `postgres`, `collectSchemaChangeEvents`, `rawChunkIntervalReconcileEnabled` (default `true`), `dailySummaryWarmerEnabled` (default `true`), `procedureStatsPlanCycleInterval`, `storeHealthSizesIntervalMinutes`, `xeRingBufferMaxEvents`, `queryStatsDeferredPlanFetch`, `procedureStatsDeferredPlanFetch`, `allowedAwsRoles`, `passwordKey`, `peers`, `frontDoor`, `heartbeat`, `health`, `metrics`, `reads`, `forcePlanBot`, `analyzer`, `perfCast`, and every other key in `mcp` and `web` (including `mcp.network` and `web.network`) | File only | Edit `darling.json` and restart the service |
 
 ## queryTextTrigramIndexEnabled
 
@@ -279,6 +279,14 @@ The port has no token, no `allowFrom` and no TLS, and serves only `/livez` and `
 | `metrics.allowFrom` | *(empty)* | CIDRs, as a string separated by commas (for example `"10.0.0.0/8,192.168.1.0/24"`) or an array of strings (`["10.0.0.0/8", "192.168.1.0/24"]`), like `web.network.allowFrom`. An entry that is not a CIDR turns off the metrics port with a Critical line. Empty or unset means no address check. A client outside the list gets 403. Loopback is always admitted. |
 
 The port serves HTTPS with the web certificate when `web.network.tls` is set, and plain HTTP when it is not. The service logs a Warning at start when the port is bound off loopback without TLS. The port serves `GET /metrics` in the Prometheus text format and nothing else. See [The metrics port](network-endpoints.md#the-metrics-port) for the metric names and a sample scrape config. Nothing is checked while `metrics.enabled` is `false`, and `"metrics": null` means off. A bad value is not a configuration problem: it turns off the metrics port only. The service logs one Critical line that names the setting (never the token), does not open the port, and keeps collecting. With `frontDoor.enabled` set the port stays off too, because a front door has no store to read. A file-only block: the control plane never writes it, and a change needs a restart.
+
+## perfCast (object, optional)
+
+| Key | Default | Notes |
+|---|---|---|
+| `perfCast.guardrailToleranceCpuPoints` | `2` | How far outside a saved PerfCast projection's 80% band, in CPU points, an actual CPU hour lands before the hourly check counts it a miss ([#10531](https://github.com/erikdarlingdata/PerformanceMonitor/issues/10531)). It must be from 0 to 100. A value outside that range is a configuration problem. When 3 or more of a server's last 5 checked CPU hours missed, `get_headroom_projection` answers low confidence and shows the 95% band only. A storage check has no tolerance. |
+
+The service checks every saved projection that has a decision once an hour: a CPU hour 2 hours after it ends, a storage day once it is over and a size collection came after it. An hour or day not checked within 3 days of its end is never checked. `"perfCast": null` means the defaults. A file-only block: the control plane never writes it, and a change needs a restart.
 
 ## peers
 
