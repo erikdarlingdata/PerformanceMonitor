@@ -149,6 +149,54 @@ public sealed class PerfCastManagedInstanceTierTests
     }
 
     [Fact]
+    public async Task AManagedInstancesStorage_IsTheWholeInstances_WhenTheLimitsAreNarrowedToOneDatabase()
+    {
+        // database_name narrows the file findings to Sales, but instance storage is the instance's: the same 6,250 MB either way.
+        var facts = await ReadManagedInstanceAsync("perfcast-mi-narrowed", "Azure SQL Managed Instance (General Purpose)", 16);
+        var cpu = new CpuProjectionRequest([], [], [], AsOf);
+        var projection = CpuHeadroomEngine.Project(cpu);
+
+        var whole = Assert.Single(SqlLimitsJudge.Judge(facts, cpu, projection, null).Result!.Findings,
+            f => f.Kind == SqlLimitKind.DatabaseSize && f.Subject == "instance");
+        var narrowed = Assert.Single(SqlLimitsJudge.Judge(facts, cpu, projection, "Sales").Result!.Findings,
+            f => f.Kind == SqlLimitKind.DatabaseSize && f.Subject == "instance");
+        Assert.Equal(6250d, whole.Used);
+        Assert.Equal(whole.Used, narrowed.Used);
+        Assert.Equal(whole.Sentence, narrowed.Sentence);
+    }
+
+    [Fact]
+    public async Task AManagedInstanceWithAUserDatabaseOfNoCollectedSize_StatesItsStorageAsAFloor_NotUnderTheCap()
+    {
+        // Three user databases and two with collected sizes: 6,250 MB is a floor of the instance's storage, so no verdict under 16 TB.
+        var facts = await ReadManagedInstanceAsync("perfcast-mi-partial", "Azure SQL Managed Instance (General Purpose)", 16);
+        var request = facts.ToRequest(1, queriesCheckPassed: true, coresNeeded: null)! with { DatabaseCount = 3 };
+        var result = SqlLimitsEngine.Evaluate(request);
+        Assert.DoesNotContain(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize && f.Subject == "instance");
+        Assert.Contains("is a floor of the instance's storage", Assert.Single(result.Assumptions, a => a.Key == "instance_storage_partial").Sentence, StringComparison.Ordinal);
+
+        var complete = SqlLimitsEngine.Evaluate(request with { DatabaseCount = 2 });
+        Assert.False(Assert.Single(complete.Findings, f => f.Kind == SqlLimitKind.DatabaseSize && f.Subject == "instance").Crossed);
+        Assert.DoesNotContain(complete.Assumptions, a => a.Key == "instance_storage_partial");
+    }
+
+    /* The sys.server_resource_stats page spells the sku values "General Purpose" and "Business Critical". The run-together spellings
+       find the same rows, so either text the view returns is checked against its tier. */
+    [Theory]
+    [InlineData("General Purpose", "Azure SQL Managed Instance General Purpose")]
+    [InlineData("GeneralPurpose", "Azure SQL Managed Instance General Purpose")]
+    [InlineData("Business Critical", "Azure SQL Managed Instance Business Critical")]
+    [InlineData("BusinessCritical", "Azure SQL Managed Instance Business Critical")]
+    public void EachSkuSpelling_FindsItsTierRow(string sku, string productName)
+    {
+        var tier = DarlingSqlLimitsReader.EditionTextFor(PerfCastPlatform.AzureSqlManagedInstance, $"Azure SQL Managed Instance ({sku})");
+        Assert.Equal(sku, tier);
+        var edition = new SqlServerEditionInfo(PerfCastPlatform.AzureSqlManagedInstance, null, tier, 8);
+        var result = SqlLimitsEngine.Evaluate(new SqlLimitsRequest(edition, 16, 1, true, 8, null, 3, [], [], []));
+        Assert.Equal(productName, Assert.IsType<PlatformLimitRow>(result.EditionRow).ProductName);
+    }
+
+    [Fact]
     public void AnUnknownManagedInstanceTierText_HasNoRow_AndSaysSo()
     {
         var edition = new SqlServerEditionInfo(PerfCastPlatform.AzureSqlManagedInstance, null, "Hyperscale", 8);

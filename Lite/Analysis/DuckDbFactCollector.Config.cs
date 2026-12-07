@@ -408,9 +408,11 @@ ORDER BY trace_flag";
                of schedulers the database can see, which can be higher than its vCores (a 1-vCore database reads 2). There
                hyperthread_ratio, physical_memory_mb, socket_count and cores_per_socket describe the HOST, and
                FactCollectorHelpers.BuildServerHardwareFact carries none of them; the recommended MAXDOP is taken from the
-               vCores. Every other edition reads as it always did. The same CASE is in Darling's PgFactCollector. */
+               vCores. A Managed Instance (engine_edition 8) keeps its cpu_count with its vCores recorded (#10566), the count
+               its ring buffer CPU percent is a share of. Every other edition reads as it always did. The same CASE is in
+               Darling's PgFactCollector. */
             cmd.CommandText = @"
-SELECT CASE WHEN engine_edition = 5 THEN vcore_count ELSE COALESCE(vcore_count, cpu_count) END AS cpu_count, hyperthread_ratio, physical_memory_mb,
+SELECT CASE WHEN engine_edition = 5 THEN vcore_count WHEN engine_edition = 8 THEN cpu_count ELSE COALESCE(vcore_count, cpu_count) END AS cpu_count, hyperthread_ratio, physical_memory_mb,
        socket_count, cores_per_socket, is_hadr_enabled, edition, product_version,
        lock_pages_in_memory, instant_file_initialization_enabled, memory_dump_count, engine_edition
 FROM v_server_properties

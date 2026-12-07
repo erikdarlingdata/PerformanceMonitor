@@ -154,6 +154,12 @@ public sealed record SqlLimitsRequest(
     /// finding is then labeled at today's queries.
     /// </summary>
     public bool CoresNeededAtTodaysQueries { get; init; }
+
+    /// <summary>
+    /// The whole instance's files when <see cref="Files"/> is narrowed to one database, or null when it is not. A Managed Instance's
+    /// storage is the instance's, so its check sums these and never one database's files (#10566).
+    /// </summary>
+    public IReadOnlyList<DatabaseFileSize>? InstanceFiles { get; init; }
 }
 
 /// <summary>

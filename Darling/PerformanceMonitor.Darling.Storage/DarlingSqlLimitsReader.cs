@@ -127,7 +127,8 @@ public static class SqlLimitsJudge
         request = request with { ListEveryFile = true, CoresNeededAtTodaysQueries = passed && !check!.P95FitHolds && applied < 1d };
 
         // database_name narrows the file, database size and identity column findings. Worker threads, cores, sockets, memory and the
-        // databases per instance are the server's and stay, and the database count stays the whole instance's. The name is matched
+        // databases per instance are the server's and stay, and the database count stays the whole instance's, as does a Managed
+        // Instance's storage, which the engine sums from InstanceFiles (#10566). The name is matched
         // trimmed, as the storage section and the reply's database field read it, and then exactly: on an MCP call
         // McpDatabaseNameFilter has already resolved the caller's spelling to the stored one.
         var narrowed = !string.IsNullOrWhiteSpace(databaseName);
@@ -144,7 +145,7 @@ public static class SqlLimitsJudge
                     string.Create(CultureInfo.InvariantCulture, $"No file size collection of {databaseName} is read: none in the {SqlLimitsEngine.FileSizeDaysBack} days before as_of falls within {StorageHeadroomProjection.RecentSampleDays} days of the newest collection of the databases that remain, or the newest database states snapshot no longer lists it and none is newer than that snapshot, so no file or database size is checked for it.")));
             }
 
-            request = request with { Files = files, IdentityColumns = identity };
+            request = request with { Files = files, IdentityColumns = identity, InstanceFiles = request.Files };
         }
         else if (request.Files.Count == 0 && facts.FilesLeftOutAsDropped)
         {

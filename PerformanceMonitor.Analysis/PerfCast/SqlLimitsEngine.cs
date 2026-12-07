@@ -131,7 +131,7 @@ public static class SqlLimitsEngine
         if (e.Platform == PerfCastPlatform.AzureSqlManagedInstance)
         {
             ManagedInstanceUserDatabases(request, row, findings, assumptions);
-            ManagedInstanceStorage(request, row, findings);
+            ManagedInstanceStorage(request, row, findings, assumptions);
         }
         else
         {
@@ -1273,20 +1273,28 @@ public static class SqlLimitsEngine
             null));
     }
 
+    /// <summary>The system databases a Managed Instance's user database cap leaves out, as the store names them (#10566).</summary>
+    private static readonly HashSet<string> ManagedInstanceSystemDatabases = new(StringComparer.Ordinal) { "master", "model", "msdb", "tempdb" };
+
     /// <summary>
     /// #10566: a Managed Instance's storage against the most its tier allows on scale-up. The resource limits page counts the data and log
     /// files of the user and system databases in the instance storage size, so every collected data and log file is summed, tempdb's only
     /// where the tier keeps it on the instance storage (<see cref="PlatformLimitRow.TempdbInInstanceStorage"/>). FILESTREAM containers are
-    /// left out, as a Managed Instance has no FILESTREAM. With no tier row, or no files, nothing is stated.
+    /// left out, as a Managed Instance has no FILESTREAM. The files are the whole instance's (<see cref="SqlLimitsRequest.InstanceFiles"/>)
+    /// even when the request is narrowed to one database. When some user databases have no collected size (the user database count is
+    /// unknown, a lower bound, or above the user databases with files), the sum is a floor: it can cross the cap but never clears it, so
+    /// under the cap it is stated as an assumption, not as a finding. With no tier row, or no files, nothing is stated.
     /// </summary>
-    private static void ManagedInstanceStorage(SqlLimitsRequest r, PlatformLimitRow? row, List<SqlLimitFinding> findings)
+    private static void ManagedInstanceStorage(
+        SqlLimitsRequest r, PlatformLimitRow? row, List<SqlLimitFinding> findings, List<SqlLimitAssumption> assumptions)
     {
-        if (row?.MaxInstanceStorageMb is not { } cap || r.Files.Count == 0)
+        var instanceFiles = r.InstanceFiles ?? r.Files;
+        if (row?.MaxInstanceStorageMb is not { } cap || instanceFiles.Count == 0)
         {
             return;
         }
 
-        var files = r.Files.Where(f => !f.IsFilestream
+        var files = instanceFiles.Where(f => !f.IsFilestream
             && (row.TempdbInInstanceStorage || !string.Equals(f.DatabaseName, "tempdb", StringComparison.Ordinal))).ToList();
         if (files.Count == 0)
         {
@@ -1295,7 +1303,17 @@ public static class SqlLimitsEngine
 
         var size = Settled(files.Sum(f => f.SizeMb));
         var databases = files.Select(f => f.DatabaseName).Distinct(StringComparer.Ordinal).Count();
+        var userDatabasesWithFiles = files.Select(f => f.DatabaseName).Where(n => !ManagedInstanceSystemDatabases.Contains(n))
+            .Distinct(StringComparer.Ordinal).Count();
+        var partial = r.DatabaseCount is not { } userDatabases || r.DatabaseCountIsLowerBound || userDatabasesWithFiles < userDatabases;
         var (sizeShown, capShown) = MbShown(size, cap);
+        if (partial && size < cap)
+        {
+            assumptions.Add(new("instance_storage_partial",
+                $"The data and log files of the {(databases == 1 ? "1 database" : N(databases) + " databases")} with collected sizes total {sizeShown}, but not every user database's size was collected, so {sizeShown} is a floor of the instance's storage and it is not compared with the {capShown} {row.ProductName} allows on scale-up."));
+            return;
+        }
+
         findings.Add(new(
             SqlLimitKind.DatabaseSize,
             "instance",
