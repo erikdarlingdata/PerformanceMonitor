@@ -27,13 +27,12 @@ public sealed class PerfCastTabGuardrailRenderTests
 {
     private static readonly DateTime AsOf = new(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
 
-    private const string TrippedSentence = "3 of the last 5 checked CPU hours missed their saved projection's 80% band by more than 2 points, so this projection is low confidence and its CPU band is the 95% band.";
+    /// <summary>The guardrail's own result for 3 misses of the last 5, as the shared read gives it.</summary>
+    private static readonly PerfCastGuardrailResult Tripped = PerfCastGuardrail.Evaluate([true, true, true, false, false], 2);
 
-    private static readonly PerfCastGuardrailResult Tripped = new(true, 3, 5, 2, TrippedSentence);
+    private static readonly PerfCastGuardrailResult Clear = PerfCastGuardrail.Evaluate([false, false, false, false, false], 2);
 
-    private static readonly PerfCastGuardrailResult Clear = new(false, 0, 5, 2, "0 of the last 5 checked CPU hours missed their saved projection's 80% band by more than 2 points, so the guardrail is not tripped.");
-
-    private static CpuProjection Seed(PerfCastHeadroomState state, string? quiet = null, int hours = 48)
+    private static CpuProjection Seed(PerfCastHeadroomState state, string? quiet = null, int hours = 48, bool bandMeasured = true)
     {
         var projected = Enumerable.Range(0, hours)
             .Select(i =>
@@ -50,7 +49,7 @@ public sealed class PerfCastTabGuardrailRenderTests
             new[] { new PerfCastAssumption("weekly_shape", "The workload keeps its weekly shape over the lookahead.") },
             false,
             quiet);
-        return new CpuProjection(null, 8, 4, 1, 30, projected, Array.Empty<CpuCountChange>(), null, null, null, summary, true);
+        return new CpuProjection(null, 8, 4, 1, 30, projected, Array.Empty<CpuCountChange>(), null, null, null, summary, bandMeasured);
     }
 
     private static ViewerPerfCastRead Read(CpuProjection projection, PerfCastGuardrailResult guardrail) =>
@@ -71,7 +70,7 @@ public sealed class PerfCastTabGuardrailRenderTests
 
             var line = Named<TextBlock>(tab, "LowConfidenceLine");
             Assert.Equal(Visibility.Visible, line.Visibility);
-            Assert.Contains(TrippedSentence, line.Text, StringComparison.Ordinal);
+            Assert.Contains(Tripped.Sentence + " Its CPU band is the 95% band.", line.Text, StringComparison.Ordinal);
             var band = Assert.Single(Bands(tab));
             Assert.Equal("95% band", band.LegendText);
 
@@ -88,12 +87,33 @@ public sealed class PerfCastTabGuardrailRenderTests
         {
             var tab = new PerfCastTab();
             const string quiet = "CPU stays far under the limit at every growth offered.";
+
+            /* A shape no live read produces: the engine never answers quiet with AllowQuiet false, which a tripped guardrail sets. This
+               covers the tab's own guard in ShownSentence. PerfCastGuardrailParityLiveTests covers the live path. */
             tab.Show(Read(Seed(PerfCastHeadroomState.Quiet, quiet: quiet, hours: 0), Tripped));
 
             var state = Named<TextBlock>(tab, "StateLine").Text;
             Assert.DoesNotContain(quiet, state, StringComparison.Ordinal);
             Assert.Equal("Projection: Headroom sentence for Quiet.", state);
             Assert.Equal(Visibility.Visible, Named<TextBlock>(tab, "LowConfidenceLine").Visibility);
+        });
+    }
+
+    [Fact]
+    public void ATrippedGuardrail_OnAProjectionWithNoMeasuredBand_NeverClaimsA95PercentBand()
+    {
+        StaTestThread.Run(() =>
+        {
+            /* #10653: thin history measures no band, so the tripped guardrail's line gives the trip reason and says no band is shown. */
+            var tab = new PerfCastTab();
+            tab.Show(Read(Seed(PerfCastHeadroomState.NotReached, bandMeasured: false), Tripped));
+
+            var line = Named<TextBlock>(tab, "LowConfidenceLine");
+            Assert.Equal(Visibility.Visible, line.Visibility);
+            Assert.Contains(Tripped.Sentence, line.Text, StringComparison.Ordinal);
+            Assert.DoesNotContain("95%", line.Text, StringComparison.Ordinal);
+            Assert.Contains("no CPU band", line.Text, StringComparison.Ordinal);
+            Assert.Empty(Bands(tab));
         });
     }
 

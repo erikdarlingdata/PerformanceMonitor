@@ -93,7 +93,13 @@ public sealed class PerfCastTabFollowupRenderTests
             Assert.Single(Rows(tab));
 
             var failed = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-            tab.StatusChanged += s => failed.TrySetResult(s);
+            tab.StatusChanged += s =>
+            {
+                if (s != PerfCastTab.LoadingStatus)
+                {
+                    failed.TrySetResult(s);
+                }
+            };
 
             /* B's read is held: nothing of A's shows under B's name while it runs. */
             Named<ComboBox>(tab, "ServerComboBox").SelectedItem = ServerB;
@@ -130,6 +136,71 @@ public sealed class PerfCastTabFollowupRenderTests
             Assert.Equal(3, queries.Count);
             Assert.Equal(PerfCastTab.LookbackDays[0], queries[2].LookbackDays);
             Assert.Equal(LevelShiftChoice.Unresolved, queries[2].LevelShift);
+        });
+    }
+
+    [Fact]
+    public void ALookbackChange_HidesTheLastStepsControls_SoNoStaleChoiceCanSubmitWhileTheNewReadRuns()
+    {
+        StaTestThread.Run(async () =>
+        {
+            var tab = new PerfCastTab();
+            var queries = new List<ViewerPerfCastQuery>();
+            var step = new CpuLevelStep(AsOf.AddDays(-10), null, 20, 45, LevelShiftChoice.Unresolved, "CPU stepped up 10 days ago.");
+            var held = new TaskCompletionSource<ViewerPerfCastRead>(TaskCreationOptions.RunContinuationsAsynchronously);
+            tab.InitializeWith(new[] { ServerA }, (query, _) =>
+            {
+                queries.Add(query);
+                /* The first read answers, the lookback change's read is held. */
+                return queries.Count == 1 ? Task.FromResult(Read(Seed(PerfCastHeadroomState.NotReached, step))) : held.Task;
+            });
+
+            await tab.LoadProjectionAsync();
+            Assert.Equal(Visibility.Visible, Named<Border>(tab, "LevelStepPanel").Visibility);
+
+            Named<ComboBox>(tab, "LookbackComboBox").SelectedIndex = 0;
+            await Task.Yield();
+            Assert.Equal(2, queries.Count);
+
+            /* While the new read runs, a click on the old step's choice sends nothing and does not cancel the new read. */
+            Named<RadioButton>(tab, "KeepBothChoice").IsChecked = true;
+            await Task.Yield();
+            Assert.True(queries.Count == 2, $"a stale step choice submitted read {queries.Count} ({queries[^1].LevelShift}) while the new lookback's read ran");
+            Assert.Equal(Visibility.Collapsed, Named<Border>(tab, "LevelStepPanel").Visibility);
+
+            /* The new read shows its own step, and its controls again. */
+            held.SetResult(Read(Seed(PerfCastHeadroomState.NotReached, step)));
+            for (int i = 0; i < 50 && Named<Border>(tab, "LevelStepPanel").Visibility != Visibility.Visible; i++)
+            {
+                await Task.Delay(20);
+            }
+
+            Assert.Equal(Visibility.Visible, Named<Border>(tab, "LevelStepPanel").Visibility);
+            Assert.Equal(LevelShiftChoice.Unresolved, queries[1].LevelShift);
+        });
+    }
+
+    [Fact]
+    public void AServerChange_ReplacesTheShellsRefreshedLine_WhileTheNewReadRuns()
+    {
+        StaTestThread.Run(async () =>
+        {
+            var tab = new PerfCastTab();
+            var statuses = new List<string>();
+            tab.StatusChanged += statuses.Add;
+            var heldB = new TaskCompletionSource<ViewerPerfCastRead>(TaskCreationOptions.RunContinuationsAsynchronously);
+            tab.InitializeWith(
+                new[] { ServerA, ServerB },
+                (query, _) => query.Server.ServerId == ServerA.ServerId ? Task.FromResult(Read(Seed(PerfCastHeadroomState.NotReached))) : heldB.Task);
+
+            await tab.LoadProjectionAsync();
+            Assert.StartsWith("perfcast: refreshed", statuses[^1], StringComparison.Ordinal);
+
+            /* B's read is held: neither the tab's stamp nor the shell's line says A's read is the one shown. */
+            Named<ComboBox>(tab, "ServerComboBox").SelectedItem = ServerB;
+            Assert.Equal("", Named<TextBlock>(tab, "LastRefreshedIndicator").Text);
+            Assert.Equal(PerfCastTab.LoadingStatus, statuses[^1]);
+            heldB.SetCanceled();
         });
     }
 

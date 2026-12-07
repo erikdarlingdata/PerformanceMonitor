@@ -52,24 +52,7 @@ public sealed class PerfCastGuardrailParityLiveTests
         var afterPass = saveAt.AddHours(7);
 
         await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
-        await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
-        {
-            await connection.OpenAsync(ct);
-            await PgMigrations.MigrateAsync(connection, ct);
-            await using (var probe = new NpgsqlCommand("SELECT to_regclass('collect." + TimescaleSupport.PerfmonIntervalBaselineView + "') IS NULL", connection))
-            {
-                if (await probe.ExecuteScalarAsync(ct) is true)
-                {
-                    await DarlingMcpTestData.ExecAsync(connection, ct, TimescaleSupport.CreateBaselineFallbackViewSql(TimescaleSupport.PerfmonIntervalBaselineView, TimescaleSupport.CreatePerfmonIntervalBaselineSql));
-                }
-            }
-
-            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, Server, ct);
-            await DarlingMcpTestData.ExecAsync(connection, ct,
-                "INSERT INTO config.config_monitored_servers (server_id, name, host) VALUES ($1, $2, 'h1')", ServerId, Server);
-            await MinutesAsync(connection, ct, saveAt.AddDays(-LookbackDays), afterPass, 10);
-            await CountsAsync(connection, ct, saveAt.AddDays(-LookbackDays), saveAt.AddHours(8), 8);
-        }
+        await SeedQuietServerAsync(scratch, saveAt, afterPass, ct);
 
         var bodySucceeded = false;
         try
@@ -106,6 +89,79 @@ public sealed class PerfCastGuardrailParityLiveTests
         {
             await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
         }
+    }
+
+    [Fact]
+    public async Task AGuardrailReadThatTimesOut_KeepsTheProjection_NeverQuiet_AndTheCallersCancellationStillPropagates()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the PerfCast guardrail parity live test (it mints its own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+        var saveAt = new DateTime(2026, 11, 30, 0, 0, 0, DateTimeKind.Utc);
+
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await SeedQuietServerAsync(scratch, saveAt, saveAt.AddHours(7), ct);
+
+        var bodySucceeded = false;
+        try
+        {
+            await using var viewer = new ViewerDataService(scratch.ConnectionString);
+            var server = new DarlingServer(ServerId, Server, Server, true, null);
+            var query = new ViewerPerfCastQuery(server, saveAt, LookbackDays, LookaheadDays, 1.0, LevelShiftChoice.Unresolved);
+
+            /* The quiet server is quiet with its guardrail read. */
+            var quiet = await viewer.ReadPerfCastCpuAsync(query, ct);
+            Assert.Equal(PerfCastHeadroomState.Quiet, quiet.Projection!.Summary.Headroom.State);
+
+            /* #10653: the guardrail read alone times out (Npgsql's command timeout). The CPU projection still shows, never quiet, with no
+               guardrail and the assumption that says it was not read. */
+            viewer.GuardrailReadOverride = (_, _, _) => Task.FromException<PerfCastGuardrailResult>(new NpgsqlException("guardrail read", new TimeoutException()));
+            var timedOut = await viewer.ReadPerfCastCpuAsync(query, ct);
+            Assert.Equal(ViewerPerfCastRead.Data, timedOut.Status);
+            Assert.NotNull(timedOut.Projection);
+            Assert.Null(timedOut.Guardrail);
+            Assert.NotEqual(PerfCastHeadroomState.Quiet, timedOut.Projection.Summary.Headroom.State);
+            Assert.Null(timedOut.Projection.Summary.QuietSentence);
+            var gap = Assert.Single(timedOut.ReadAssumptions!, a => a.Key == ViewerDataService.GuardrailUnavailableKey);
+            Assert.Contains("timed out", gap.Sentence, StringComparison.Ordinal);
+            Assert.NotNull(timedOut.Limits);
+
+            /* The caller cancels while the guardrail read runs: the read is cancelled, never an answer with the guardrail unavailable. */
+            using var caller = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            viewer.GuardrailReadOverride = (_, _, token) =>
+            {
+                caller.Cancel();
+                return Task.FromCanceled<PerfCastGuardrailResult>(token);
+            };
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => viewer.ReadPerfCastCpuAsync(query, caller.Token));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>The store for <see cref="Server"/>: migrated, the server registered, a steady 10% CPU from the lookback's start to
+    /// <paramref name="cpuUntil"/>, and 8 CPUs every hour to 8 hours after <paramref name="saveAt"/>.</summary>
+    private static async Task SeedQuietServerAsync(ScratchPostgres scratch, DateTime saveAt, DateTime cpuUntil, CancellationToken ct)
+    {
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await using (var probe = new NpgsqlCommand("SELECT to_regclass('collect." + TimescaleSupport.PerfmonIntervalBaselineView + "') IS NULL", connection))
+        {
+            if (await probe.ExecuteScalarAsync(ct) is true)
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct, TimescaleSupport.CreateBaselineFallbackViewSql(TimescaleSupport.PerfmonIntervalBaselineView, TimescaleSupport.CreatePerfmonIntervalBaselineSql));
+            }
+        }
+
+        await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, Server, ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO config.config_monitored_servers (server_id, name, host) VALUES ($1, $2, 'h1')", ServerId, Server);
+        await MinutesAsync(connection, ct, saveAt.AddDays(-LookbackDays), cpuUntil, 10);
+        await CountsAsync(connection, ct, saveAt.AddDays(-LookbackDays), saveAt.AddHours(8), 8);
     }
 
     private static async Task AssertSameAnswerAsync(ViewerDataService viewer, JsonElement tool, DateTime asOf, CancellationToken ct, bool expectTripped)

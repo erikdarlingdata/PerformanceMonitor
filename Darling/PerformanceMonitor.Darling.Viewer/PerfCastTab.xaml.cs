@@ -255,9 +255,10 @@ public partial class PerfCastTab : UserControl
         StateLine.Text = StateText(projection, _guardrailTripped);
 
         /* #10653: a tripped guardrail makes the answer low confidence and gives its own sentence, as get_headroom_projection's reply
-           sets low_confidence and carries guardrail.sentence. */
+           sets low_confidence and carries guardrail.sentence: the trip reason, then the band shown, none when the band was not measured. */
         LowConfidenceLine.Text = _guardrailTripped
-            ? "Low confidence: " + guardrail!.Sentence + (summary.LowConfidence ? " The read also marks this projection low confidence. The assumptions say why." : "")
+            ? "Low confidence: " + PerfCastGuardrail.SentenceFor(guardrail!, projection.BandMeasured)
+                + (summary.LowConfidence ? " The read also marks this projection low confidence. The assumptions say why." : "")
             : "Low confidence: the read marks this projection low confidence. The assumptions say why.";
         LowConfidenceLine.Visibility = summary.LowConfidence || _guardrailTripped ? Visibility.Visible : Visibility.Collapsed;
         AssumptionsList.ItemsSource = summary.Assumptions
@@ -540,7 +541,9 @@ public partial class PerfCastTab : UserControl
 
     private async void LevelStepChoice_Checked(object sender, RoutedEventArgs e)
     {
-        if (_binding) return;
+        /* A hidden panel belongs to a read no longer shown (a lookback change hides it until the new read shows), so its choice is never
+           sent (#10653). */
+        if (_binding || LevelStepPanel.Visibility != Visibility.Visible) return;
 
         _levelShift = sender == SinceStepChoice ? LevelShiftChoice.SinceStep
             : sender == ExcludeChoice ? LevelShiftChoice.Exclude
@@ -561,19 +564,26 @@ public partial class PerfCastTab : UserControl
         }
         else if (sender == LookbackComboBox)
         {
-            /* A level step is found in the lookback, so another lookback starts unresolved (#10653). */
-            _levelShift = LevelShiftChoice.Unresolved;
+            /* A level step is found in the lookback, so another lookback starts unresolved, and the last read's step controls are hidden
+               until the new read shows (ShowLevelStep with no step does both), so a click while it runs cannot cancel it and send the
+               old step's choice for the new window (#10653). */
+            ShowLevelStep(null);
         }
 
         await LoadProjectionAsync();
     }
 
-    /// <summary>Clears the shown result and its refreshed stamp (#10653), for a server change or a fallback server.</summary>
+    /// <summary>The shell status a cleared view gives while its new read runs (#10653), in place of the last read's refreshed line.</summary>
+    internal const string LoadingStatus = "perfcast: loading";
+
+    /// <summary>Clears the shown result, its refreshed stamp and the shell's refreshed line (#10653), for a server change or a fallback
+    /// server.</summary>
     private void ClearView()
     {
         Show(null);
         ShowChart(null, null);
         LastRefreshedIndicator.Text = "";
+        StatusChanged?.Invoke(LoadingStatus);
     }
 
     private async void RefreshButton_Click(object sender, RoutedEventArgs e) => await RefreshAsync();

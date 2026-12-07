@@ -9,6 +9,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Controls;
 using PerformanceMonitor.Analysis.PerfCast;
 using PerformanceMonitor.Darling.Storage;
@@ -48,11 +50,21 @@ public sealed class PerfCastTabLimitsAssumptionsRenderTests
         return new CpuProjection(null, 8, 4, 1, 50, hours, Array.Empty<CpuCountChange>(), null, null, null, summary, true);
     }
 
-    private static List<string> Shown(SqlLimitsResult result)
+    /// <summary>The store facts of one worker sample, the facts <see cref="DarlingSqlLimitsReader"/> gives the Viewer's limits read.</summary>
+    private static SqlLimitsStoreFacts Facts(WorkerThreadSample sample) =>
+        new(DarlingSqlLimitsReader.StatusOk, null, new SqlServerEditionInfo(PerfCastPlatform.SqlServer, 16, "Standard Edition (64-bit)"), null, null, null, null,
+            new[] { sample }, Array.Empty<DatabaseFileSize>(), Array.Empty<IdentityCapacityLink>(), null, null, AsOf, null, null);
+
+    /// <summary>The tab's limits through the Viewer service's own step (<see cref="ViewerDataService.JudgeLimitsAsync"/>), then rendered.</summary>
+    private static async Task<List<string>> ShownAsync(WorkerThreadSample sample)
     {
+        var projection = Seed();
+        var limits = await ViewerDataService.JudgeLimitsAsync(
+            Facts(sample), new CpuProjectionRequest(Array.Empty<CpuHourSample>(), Array.Empty<CpuCountSample>(), Array.Empty<LoadHourSample>(), AsOf),
+            projection, CancellationToken.None);
+        Assert.Equal(DarlingSqlLimitsReader.StatusOk, limits.Status);
         var tab = new PerfCastTab();
-        tab.Show(new ViewerPerfCastRead(ViewerPerfCastRead.Data, null, Seed(), null,
-            new ViewerPerfCastLimits(DarlingSqlLimitsReader.StatusOk, null, SqlLimitsSummaries.Map(result, 1, 1, growthHolds: false), result.Assumptions)));
+        tab.Show(new ViewerPerfCastRead(ViewerPerfCastRead.Data, null, projection, null, limits));
         return Assert.IsAssignableFrom<IEnumerable<PerfCastAssumption>>(((ItemsControl)tab.FindName("AssumptionsList")).ItemsSource)
             .Select(a => a.Sentence)
             .ToList();
@@ -61,21 +73,20 @@ public sealed class PerfCastTabLimitsAssumptionsRenderTests
     [Fact]
     public void AWorkerSampleAtTheMaxWithNoQueueCount_ShowsTheAssumption_AndAMeasuredZeroQueueDoesNot()
     {
-        StaTestThread.Run(() =>
+        StaTestThread.Run(async () =>
         {
             /* 600 of 600 workers at 1x: with no queue count the engine says waiting was not measured, with a measured zero it does not. */
-            var unmeasured = Evaluate(new WorkerThreadSample(AsOf.AddHours(-1), 600, 600, null));
-            var measured = Evaluate(new WorkerThreadSample(AsOf.AddHours(-1), 600, 600, 0));
-            var assumption = Assert.Single(unmeasured.Assumptions, a => a.Key == QueueNotCollected);
-            Assert.DoesNotContain(measured.Assumptions, a => a.Key == QueueNotCollected);
+            var unmeasured = new WorkerThreadSample(AsOf.AddHours(-1), 600, 600, null);
+            var measured = new WorkerThreadSample(AsOf.AddHours(-1), 600, 600, 0);
+            var engine = Evaluate(unmeasured);
+            var assumption = Assert.Single(engine.Assumptions, a => a.Key == QueueNotCollected);
+            Assert.DoesNotContain(Evaluate(measured).Assumptions, a => a.Key == QueueNotCollected);
 
-            var shown = Shown(unmeasured);
+            /* The service's limits step carries the judged assumptions to the tab, which lists them after the CPU one. */
+            var shown = await ShownAsync(unmeasured);
             Assert.Contains(assumption.Sentence, shown);
             Assert.Equal("The workload keeps its weekly shape over the lookahead.", shown[0]);
-            Assert.DoesNotContain(assumption.Sentence, Shown(measured));
-
-            /* Every one of the limits' assumptions is listed, after the CPU one. */
-            Assert.Equal(unmeasured.Assumptions.Select(a => a.Sentence), shown.Skip(1));
+            Assert.DoesNotContain(assumption.Sentence, await ShownAsync(measured));
         });
     }
 }

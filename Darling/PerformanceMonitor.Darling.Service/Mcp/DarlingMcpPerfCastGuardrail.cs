@@ -31,15 +31,16 @@ internal static class DarlingMcpPerfCastGuardrail
     internal static double ToleranceOf(PerfCastGuardrailSetting? setting) =>
         setting?.ToleranceCpuPoints ?? PerfCastProjectionCheckRules.DefaultToleranceCpuPoints;
 
-    /// <summary>The reply's guardrail object. <c>band_shown</c> names the CPU band the hours carry: the 95% band (lower_95, upper_95) when it
-    /// tripped, else both the 80% and the 95% band.</summary>
-    internal static object Node(PerfCastGuardrailResult guardrail) => new
+    /// <summary>The reply's guardrail object. <c>band_shown</c> names the CPU band the hours carry (<see cref="PerfCastGuardrail.BandShown"/>):
+    /// none when the band was not measured, the 95% band (lower_95, upper_95) when it tripped, else both the 80% and the 95% band. The
+    /// sentence is the trip reason, then the band a tripped one shows (<see cref="PerfCastGuardrail.SentenceFor"/>, #10653).</summary>
+    internal static object Node(PerfCastGuardrailResult guardrail, bool bandMeasured) => new
     {
         tripped = guardrail.Tripped,
         missed_of_last_5 = guardrail.MissedOfLast5,
         checks = guardrail.Checks,
         tolerance_cpu_points = guardrail.ToleranceCpuPoints,
-        band_shown = guardrail.Tripped ? "95% only (lower_95, upper_95)" : "80% and 95%",
-        sentence = guardrail.Sentence,
+        band_shown = PerfCastGuardrail.BandShown(guardrail, bandMeasured),
+        sentence = PerfCastGuardrail.SentenceFor(guardrail, bandMeasured),
     };
 }

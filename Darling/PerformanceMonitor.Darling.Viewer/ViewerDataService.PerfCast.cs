@@ -37,7 +37,9 @@ public sealed record ViewerPerfCastQuery(
 /// lists after the engine's. <see cref="Limits"/> is the SQL Server and edition limits section, null when there is no projection.
 /// <see cref="Guardrail"/> is the saved projection guardrail read at the window's end before the projection (#10653), the read
 /// <c>get_headroom_projection</c> takes, null when there is no projection: tripped, the projection was made with the quiet answer off,
-/// and the tab shows it low confidence with the 95% band only, as the tool's reply does.
+/// and the tab shows it low confidence with the 95% band only, as the tool's reply does. It is null beside a projection too when the
+/// guardrail read failed or timed out: that projection was made with the quiet answer off, and <see cref="ReadAssumptions"/> ends with
+/// the assumption that says so.
 /// </summary>
 public sealed record ViewerPerfCastRead(
     string Status,
@@ -127,19 +129,56 @@ public sealed partial class ViewerDataService
 
         /* #10653: the saved projection guardrail, read as of the window's end before the projection through the read
            get_headroom_projection takes, and a tripped one turns the quiet answer off. The Viewer reads no perfCast block of darling.json,
-           so it judges at the default tolerance, the tolerance the tool uses when perfCast.guardrailToleranceCpuPoints is not set. */
-        var guardrail = await PerfCastGuardrailRead.ReadAsync(
-            _dataSource, server.ServerId, end, PerfCastProjectionCheckRules.DefaultToleranceCpuPoints,
-            ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+           so it judges at the default tolerance, the tolerance the tool uses when perfCast.guardrailToleranceCpuPoints is not set. A
+           guardrail read that fails or times out is unavailable: the projection still shows, never quiet, and an assumption says why. */
+        var timeoutSeconds = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+        var guardrailRead = GuardrailReadOverride ?? ((serverId, asOf, ct) => PerfCastGuardrailRead.ReadAsync(
+            _dataSource, serverId, asOf, PerfCastProjectionCheckRules.DefaultToleranceCpuPoints, timeoutSeconds, ct));
+        var (guardrail, guardrailGap) = await GuardrailOrUnavailableAsync(
+            ct => guardrailRead(server.ServerId, end, ct), server.DisplayName, timeoutSeconds, cancellationToken);
 
         /* The engine is pure CPU work over up to 28 days of hours, so it runs off the UI thread. */
         var request = new CpuProjectionRequest(
             read.CpuHours, read.CpuCounts, read.LoadHours, end, query.LookaheadDays, query.QueriesMultiplier, query.LevelShift,
             CpuHeadroomEngine.DefaultLimitPercent, server.DisplayName, query.LookbackDays, read.ClockCaptures,
-            AllowQuiet: !guardrail.Tripped);
+            AllowQuiet: guardrail is { Tripped: false });
         var projection = await Task.Run(() => CpuHeadroomEngine.Project(request), cancellationToken);
         var limits = await ReadPerfCastLimitsAsync(server, end, query.LookbackDays, request, projection, cancellationToken);
-        return new ViewerPerfCastRead(ViewerPerfCastRead.Data, null, projection, read.ReadAssumptions(), limits, guardrail);
+        IReadOnlyList<PerfCastAssumption> readAssumptions = guardrailGap is null
+            ? read.ReadAssumptions()
+            : read.ReadAssumptions().Append(guardrailGap).ToList();
+        return new ViewerPerfCastRead(ViewerPerfCastRead.Data, null, projection, readAssumptions, limits, guardrail);
+    }
+
+    /// <summary>The saved projection guardrail read in place of the store's (the tests' seam): server id, as-of and the token.</summary>
+    internal Func<int, DateTime, CancellationToken, Task<PerfCastGuardrailResult>>? GuardrailReadOverride { get; set; }
+
+    /// <summary>The key of the assumption a projection carries when its guardrail could not be read (#10653).</summary>
+    internal const string GuardrailUnavailableKey = "guardrail_unavailable";
+
+    /// <summary>
+    /// The saved projection guardrail through <paramref name="read"/> (#10653), or, when that read throws or times out, no guardrail and
+    /// the assumption that says so (<see cref="GuardrailUnavailableKey"/>): the projection is then made with the quiet answer off, since a
+    /// guardrail not read is not clear. The failure logs one warning line the way the limits read's does. Only the caller's own
+    /// cancellation propagates.
+    /// </summary>
+    internal static async Task<(PerfCastGuardrailResult? Guardrail, PerfCastAssumption? Gap)> GuardrailOrUnavailableAsync(
+        Func<CancellationToken, Task<PerfCastGuardrailResult>> read, string serverName, int timeoutSeconds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(read);
+        var clock = Stopwatch.StartNew();
+        try
+        {
+            return (await read(cancellationToken), null);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            ViewerLogger.Warn(ViewerRefreshFailure.LogSource, ViewerRefreshFailure.LogLine($"{serverName}: PerfCast", "guardrail read", clock.ElapsedMilliseconds, ex));
+            var timedOut = ex is TimeoutException || ex.InnerException is TimeoutException;
+            return (null, new PerfCastAssumption(GuardrailUnavailableKey, timedOut
+                ? string.Create(CultureInfo.InvariantCulture, $"The saved projection guardrail is not stated: its store read timed out after {timeoutSeconds} s, so the quiet answer is off.")
+                : "The saved projection guardrail is not stated: its store read failed, so the quiet answer is off."));
+        }
     }
 
     /// <summary>
@@ -160,13 +199,21 @@ public sealed partial class ViewerDataService
             var facts = await DarlingSqlLimitsReader.ReadAsync(
                 _dataSource, server.ServerId, server.DisplayName, end, lookbackDays * 24, timeoutSeconds,
                 logger: ViewerStoreLogger.Instance, cancellationToken: cancellationToken);
-            var judged = await Task.Run(() => SqlLimitsJudge.Judge(facts, request, projection, null), cancellationToken);
-            return new ViewerPerfCastLimits(judged.Status, judged.Reason, judged.Summaries, judged.Result?.Assumptions);
+            return await JudgeLimitsAsync(facts, request, projection, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             ViewerLogger.Warn(ViewerRefreshFailure.LogSource, ViewerRefreshFailure.LogLine($"{server.DisplayName}: PerfCast", "sql limits read", clock.ElapsedMilliseconds, ex));
             return ViewerPerfCastLimits.FailedFor(ex, timeoutSeconds);
         }
+    }
+
+    /// <summary>The tab's limits from the store facts (#10653): judged by <see cref="SqlLimitsJudge.Judge"/>, the step
+    /// <c>get_headroom_projection</c>'s limits section takes, with the judged result's assumptions carried for the tab to list.</summary>
+    internal static async Task<ViewerPerfCastLimits> JudgeLimitsAsync(
+        SqlLimitsStoreFacts facts, CpuProjectionRequest request, CpuProjection projection, CancellationToken cancellationToken)
+    {
+        var judged = await Task.Run(() => SqlLimitsJudge.Judge(facts, request, projection, null), cancellationToken);
+        return new ViewerPerfCastLimits(judged.Status, judged.Reason, judged.Summaries, judged.Result?.Assumptions);
     }
 }
