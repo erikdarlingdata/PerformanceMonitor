@@ -577,7 +577,7 @@ public sealed class PerfCastTenantGrowthEngineTests
 
         Assert.Null(plain.Placed);
         Assert.Equal("alpha", plain.Tenant!.DatabaseName);
-        Assert.Equal(1.375, plain.Cpu.Multiplier, 9);
+        Assert.Equal(1.375, plain.Cpu!.Multiplier, 9);
         Assert.Contains("add 4.5% to the 12% tied to databases, ", plain.Cpu.Sentence);
         Assert.Contains("x the CPU tied to databases. At the busiest tenth, ", plain.Cpu.Sentence);
         Assert.Contains("the CPU not tied to a database with it, up to the highest CPU tied to databases the server has shown.", plain.Cpu.Sentence);
