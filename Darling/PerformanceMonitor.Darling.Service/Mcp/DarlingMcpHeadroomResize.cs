@@ -34,7 +34,7 @@ internal static class DarlingMcpHeadroomResize
     /// by, never from a later read that a new count sample could split from it, and an hour that holds a change is left out and counted
     /// under <see cref="ResizeHoursLeftOut.CpuCountChange"/>. Each side's figures then come from its own hours only.</para>
     /// <para>From the projection: today's CPU count, the unrounded peak at the multiplier applied and at today's queries, the load
-    /// check, the 95th percentile fit, the low-confidence flag and the limit, and the lookahead from its request. The gap is asked at
+    /// check, the 95th percentile fit and the part of its check that failed, the low-confidence flag and the limit, and the lookahead from its request. The gap is asked at
     /// the multiplier the projection applied when the load check passed, else at the multiplier asked for: the projection is then at
     /// 1x, so the engine withholds that multiplier's gap and sizes today's beside it. The load label is the request's, so a fit against
     /// the CPU tied to databases is named so.</para>
@@ -71,7 +71,8 @@ internal static class DarlingMcpHeadroomResize
             projection.Summary.LowConfidence,
             projectionRequest.LookaheadDays,
             projection.UnroundedTodayPeakPercent,
-            projectionRequest.LoadLabel);
+            projectionRequest.LoadLabel,
+            projection.Multiplier?.P95FitFailure ?? P95FitFailure.None);
     }
 
     /// <summary>The read's collected minutes, at most 60, part minutes kept so an hour of 90 seconds is 1.5 minutes, never 0 or 2:

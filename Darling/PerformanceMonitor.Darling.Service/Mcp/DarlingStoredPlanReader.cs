@@ -318,14 +318,24 @@ internal static class DarlingStoredPlanReader
     /// <see cref="ResolveQueryStorePlanAsync"/> does for a pinned plan: the map and the plan dimension, and the inline column only when the
     /// map has no row for that plan_id. A group with no snapshot in the window has no row. $1 server_id, $2 database names (text[]),
     /// $3 query ids (bigint[], the same length, paired by position), $4 window start, $5 window end.
+    /// <para>
+    /// The raw snapshots answer first. A group with NO raw snapshot in the window (a regression read from the interval tables, for an
+    /// <c>as_of</c> older than raw retention or a long window, names groups raw no longer holds) takes the same pick from
+    /// <c>query_store_interval_wide</c>, as the regression read falls back to that tier (#10848 review). Without it both fields would
+    /// be null, which reads as "the plan has no parameter list". The interval pick keeps the read's own first/last execution bounds
+    /// (<see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/> before the start, <see cref="QueryStoreIntervalWide.FirstExecUpperSlackSql"/>
+    /// after the end) so it stays on the table's first_execution_time index.
+    /// The interval pick is gated on an uncorrelated EXISTS (some wanted group has no raw row), so PostgreSQL evaluates it once as a
+    /// one-time filter and the default path, where raw answers every group, never reads the interval table (#10861 item B).
+    /// </para>
     /// </summary>
-    public const string QueryStoreRecentPlansSql = """
+    public static readonly string QueryStoreRecentPlansSql = $$"""
         WITH wanted AS
         (
             SELECT w.database_name, w.query_id
             FROM unnest($2::text[], $3::bigint[]) AS w(database_name, query_id)
         ),
-        picked AS
+        picked_raw AS
         (
             SELECT DISTINCT ON (s.database_name, s.query_id)
                 s.database_name, s.query_id, s.plan_id
@@ -339,6 +349,47 @@ internal static class DarlingStoredPlanReader
             AND   s.last_execution_time >= $4
             AND   s.plan_id IS NOT NULL
             ORDER BY s.database_name, s.query_id, s.last_execution_time DESC, s.plan_id DESC
+        ),
+        picked_interval AS
+        (
+            SELECT DISTINCT ON (i.database_name, i.query_id)
+                i.database_name, i.query_id, i.plan_id
+            FROM collect.query_store_interval_wide AS i
+            JOIN wanted AS w
+              ON  w.database_name = i.database_name
+              AND w.query_id = i.query_id
+            WHERE i.server_id = $1
+            AND   i.first_execution_time >= $4 - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}}
+            AND   i.first_execution_time <= $5 + {{QueryStoreIntervalWide.FirstExecUpperSlackSql}}
+            AND   i.last_execution_time >= $4
+            AND   i.collection_time <= $5
+            AND   i.plan_id IS NOT NULL
+            AND   EXISTS
+                  (
+                      SELECT 1
+                      FROM wanted AS w2
+                      WHERE NOT EXISTS
+                            (
+                                SELECT 1
+                                FROM picked_raw AS r2
+                                WHERE r2.database_name = w2.database_name
+                                AND   r2.query_id = w2.query_id
+                            )
+                  )
+            AND   NOT EXISTS
+                  (
+                      SELECT 1
+                      FROM picked_raw AS r
+                      WHERE r.database_name = i.database_name
+                      AND   r.query_id = i.query_id
+                  )
+            ORDER BY i.database_name, i.query_id, i.last_execution_time DESC, i.plan_id DESC
+        ),
+        picked AS
+        (
+            SELECT database_name, query_id, plan_id FROM picked_raw
+            UNION ALL
+            SELECT database_name, query_id, plan_id FROM picked_interval
         )
         SELECT
             p.database_name,

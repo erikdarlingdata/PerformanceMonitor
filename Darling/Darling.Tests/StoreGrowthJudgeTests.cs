@@ -1,0 +1,262 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+using PerformanceMonitor.Darling.Service;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #10789: the Store Growth judgment on day sizes that are the mean of each day's hourly samples. Each fact builds a synthetic hourly series,
+/// averages it per day over the same windows the store read groups by (the 24 hours ending at each anchor), and judges it.
+/// </summary>
+public sealed class StoreGrowthJudgeTests
+{
+    private const long Gb = 1024L * 1024 * 1024;
+    private const int Days = StoreGrowthJudge.BaselineDays + 2;
+
+    /// <summary>The day sizes of an hourly series: day k is every hour from 24k to 24k + 23 hours before the newest sample, as the read's
+    /// window after the anchor before and up to the anchor. <paramref name="bytesHoursAgo"/> returns null for an hour with no sample.</summary>
+    private static long?[] DaySizes(Func<int, double?> bytesHoursAgo)
+    {
+        var sizes = new long?[Days];
+        for (var k = 0; k < Days; k++)
+        {
+            var sum = 0.0;
+            var samples = 0;
+            for (var h = 24 * k; h < 24 * (k + 1); h++)
+            {
+                if (bytesHoursAgo(h) is double bytes)
+                {
+                    sum += bytes;
+                    samples++;
+                }
+            }
+
+            sizes[k] = samples == 0 ? null : StoreGrowthJudge.DaySize(sum / samples, samples);
+        }
+
+        return sizes;
+    }
+
+    /// <summary>A compressed table's sawtooth: it climbs 0.6 GB an hour and a compression drops it by 3 GB every 6 hours.</summary>
+    private static double Tooth(int hoursAgo) => (5 - hoursAgo % 6) * 0.6 * Gb;
+
+    private static StoreGrowthLine? JudgeObject(Func<int, double?> bytesHoursAgo) =>
+        StoreGrowthJudge.Judge(new StoreGrowthSeries("query_store_stats", false, DaySizes(bytesHoursAgo)), floorGb: 2);
+
+    [Fact]
+    public void ASawtoothThatClimbsAndDropsSeveralTimesADay_WithNoNetGrowth_DoesNotFire()
+    {
+        /* Four teeth a day, and on some days a compression runs late, so that day's mean sits a tooth higher. Day 0 is 2.5 GB above the day
+           before, but no higher than a late day earlier in the window, and the table has not grown over the 16 days. */
+        var lateGb = new[] { 2.5, 0, 2.6, 0, 0, 2.4, 0, 0, 0, 2.7, 0, 0, 2.5, 0, 0, 0 };
+        var line = JudgeObject(h => 20.0 * Gb + Tooth(h) + lateGb[h / 24] * Gb);
+
+        Assert.NotNull(line);
+        Assert.True(line.GrowthBytes >= 2 * Gb, $"the last day grew {line.GrowthBytes} bytes");
+        Assert.Equal((long?)0, line.BaselineBytes);
+        Assert.False(line.Crossed);
+    }
+
+    [Fact]
+    public void ATableThatDoublesOverTwentyFourHours_Fires()
+    {
+        /* The same sawtooth on 20 GB for 15 days, then the table grows by its own size over the last 24 hours. */
+        var line = JudgeObject(h => 20.0 * Gb * (h < 24 ? 1 + (24 - h) / 24.0 : 1) + Tooth(h));
+
+        Assert.NotNull(line);
+        Assert.True(line.Crossed);
+        Assert.True(line.GrowthBytes >= 10 * Gb, $"the last day grew {line.GrowthBytes} bytes");
+    }
+
+    [Fact]
+    public void ASteadyGrowerAtItsUsualRate_DoesNotFire()
+    {
+        /* 2.5 GB a day for 16 days, over the floor and at a new high every day, but at its own typical day. */
+        var line = JudgeObject(h => 100.0 * Gb - 2.5 * Gb * h / 24.0 + Tooth(h));
+
+        Assert.NotNull(line);
+        Assert.True(line.GrowthBytes >= 2 * Gb, $"the last day grew {line.GrowthBytes} bytes");
+        Assert.InRange(line.BaselineBytes!.Value, (long)(2.4 * Gb), (long)(2.6 * Gb));
+        Assert.False(line.Crossed);
+    }
+
+    [Fact]
+    public void ADayWithFewerThanTwelveSamples_IsMissing_AndTwelveIsEnough()
+    {
+        /* The doubling table, with the day before the last thinned to 11 of its 24 hourly samples, then to 12. */
+        static double? Doubling(int h) => 20.0 * Gb * (h < 24 ? 1 + (24 - h) / 24.0 : 1) + Tooth(h);
+        var eleven = DaySizes(h => h is >= 24 and < 37 ? null : Doubling(h));
+        var twelve = DaySizes(h => h is >= 24 and < 36 ? null : Doubling(h));
+
+        Assert.Null(eleven[1]);
+        Assert.Null(StoreGrowthJudge.Judge(new StoreGrowthSeries("query_stats", false, eleven), floorGb: 2));
+        Assert.NotNull(twelve[1]);
+        Assert.True(StoreGrowthJudge.Judge(new StoreGrowthSeries("query_stats", false, twelve), floorGb: 2)?.Crossed);
+    }
+
+    [Fact]
+    public void TheTypicalDay_IsTheSignedMedian_NotTheMedianWithShrinkingDaysAsZero()
+    {
+        /* Seven days that shrink by 4 GB and seven that grow by 2 GB: the signed median is -1 GB, floored at 0. Counting each shrinking day
+           as 0 would give a median of 1 GB. */
+        var sizes = new long?[Days];
+        sizes[Days - 1] = 200 * Gb;
+        for (var day = Days - 2; day >= 0; day--)
+        {
+            sizes[day] = sizes[day + 1] + (day % 2 == 0 ? 2 * Gb : -4 * Gb);
+        }
+
+        Assert.Equal((long?)0, StoreGrowthJudge.Baseline(sizes));
+    }
+
+    /// <summary>Day sizes at <paramref name="hoursAfter"/> hours after an event, from a series given in hours after that event.</summary>
+    private static long?[] DaySizesAt(int hoursAfter, Func<int, double> bytesAtHour) => DaySizes(h => bytesAtHour(hoursAfter - h));
+
+    private static StoreGrowthReading ReadingAt(int hoursAfter, Func<int, double> objectBytes, Func<int, double> storeBytes) =>
+        new(new List<StoreGrowthSeries>
+        {
+            new("store", true, DaySizesAt(hoursAfter, storeBytes)),
+            new("query_stats", false, DaySizesAt(hoursAfter, objectBytes)),
+        });
+
+    [Fact]
+    public async Task OneStepInSize_PagesOnce_AndResolvesOnceTheGrowthIsBackToUsual()
+    {
+        /* #10789: a table on 1.2 GB a day takes a 20 GB step in one hour (a bulk load, a backfill). The day mean takes the step in over 24
+           hours, so the growth climbs from under 4 GB to 21 GB. Checked hourly for 48 hours: one alert and one resolution. */
+        static double Table(int hour) => 100.0 * Gb + 1.2 * Gb * hour / 24.0 + (hour >= 0 ? 20.0 * Gb : 0);
+        static double Store(int hour) => 400.0 * Gb + 2.0 * Gb * hour / 24.0 + Table(hour);
+        var ct = TestContext.Current.CancellationToken;
+        var h = new DarlingSelfAlertTests.Harness();
+        var e = h.Build();
+        var start = h.Now;
+
+        for (var hour = 0; hour < 48; hour++)
+        {
+            h.Now = start.AddHours(hour);
+            await e.ApplyStoreGrowthAsync(ReadingAt(hour, Table, Store), null, ct);
+        }
+
+        var fired = Assert.Single(h.Deliverer.Outcomes);
+        Assert.Equal("Store Growth", fired.MetricName);
+        var resolution = Assert.Single(h.History.Records);
+        Assert.Equal("Store Growth Resolved", resolution.MetricName);
+    }
+
+    [Fact]
+    public async Task AStandingAlertWhoseGrowthReallyWorsens_StillPagesAgain()
+    {
+        /* A table on 1.2 GB a day starts to run away at 6 GB a day, and two days later at 15 GB a day. The first climb pages once, and the
+           second, past 1.25 times the highest growth of the day after the first page, pages again. */
+        static double Table(int hour) => 100.0 * Gb + 1.2 * Gb * hour / 24.0
+            + (hour < 0 ? 0 : hour < 48 ? 6.0 * Gb * hour / 24.0 : 12.0 * Gb + 15.0 * Gb * (hour - 48) / 24.0);
+        static double Store(int hour) => 400.0 * Gb + 2.0 * Gb * hour / 24.0 + Table(hour);
+        var ct = TestContext.Current.CancellationToken;
+        var h = new DarlingSelfAlertTests.Harness();
+        var e = h.Build();
+        var start = h.Now;
+        var firedAt = new List<int>();
+
+        for (var hour = 0; hour < 96; hour++)
+        {
+            h.Now = start.AddHours(hour);
+            var before = h.Deliverer.Outcomes.Count;
+            await e.ApplyStoreGrowthAsync(ReadingAt(hour, Table, Store), null, ct);
+            if (h.Deliverer.Outcomes.Count > before)
+            {
+                firedAt.Add(hour);
+            }
+        }
+
+        Assert.Equal(2, firedAt.Count);
+        Assert.True(firedAt[0] < 24, $"first page at hour {firedAt[0]}");
+        Assert.True(firedAt[1] > 48, $"second page at hour {firedAt[1]}");
+        Assert.Empty(h.History.Records);
+    }
+
+    [Fact]
+    public void ARunawayThatStartsBelowAnOlderHighAfterAPurge_Fires()
+    {
+        /* 100 GB until a purge to 50 GB seven days before the runaway, flat, then 6 GB a day. Below the old high for days, so the new-high
+           test alone stays quiet: the second day of growth fires it. */
+        static double Purged(int hour) => hour < -7 * 24 ? 100.0 * Gb : hour < 0 ? 50.0 * Gb : 50.0 * Gb + 6.0 * Gb * hour / 24.0;
+
+        var dayTwo = StoreGrowthJudge.Judge(new StoreGrowthSeries("query_stats", false, DaySizesAt(47, Purged)), floorGb: 2);
+
+        Assert.NotNull(dayTwo);
+        Assert.True(dayTwo.Crossed);
+        Assert.InRange(dayTwo.GrowthBytes, (long)(5.9 * Gb), (long)(6.1 * Gb));
+    }
+
+    [Fact]
+    public async Task AStoreLineWithNoTypicalDay_IsNotARecovery()
+    {
+        /* A breach fires. An hour later the store line, still growing, has six daily changes (older days lost samples), so there is no typical
+           day. The rate is unknown, not usual: no resolution. */
+        var full = new long?[Days];
+        full[Days - 1] = 400 * Gb;
+        for (var day = Days - 2; day >= 0; day--)
+        {
+            full[day] = full[day + 1] + (day == 0 ? 20 * Gb : 2 * Gb);
+        }
+
+        var thin = (long?[])full.Clone();
+        for (var day = 8; day < Days; day++)
+        {
+            thin[day] = null;
+        }
+
+        var ct = TestContext.Current.CancellationToken;
+        var h = new DarlingSelfAlertTests.Harness();
+        var e = h.Build();
+        await e.ApplyStoreGrowthAsync(new StoreGrowthReading(new List<StoreGrowthSeries> { new("store", true, full) }), null, ct);
+        Assert.Single(h.Deliverer.Outcomes);
+        Assert.Null(StoreGrowthJudge.Baseline(thin));
+
+        h.Now = h.Now.AddHours(1);
+        await e.ApplyStoreGrowthAsync(new StoreGrowthReading(new List<StoreGrowthSeries> { new("store", true, thin) }), null, ct);
+
+        Assert.Empty(h.History.Records);
+        Assert.Single(h.Deliverer.Outcomes);
+    }
+
+    [Fact]
+    public void ATypicalDayUnderAWholeTenthOfAGb_DoesNotPrintTypicalZero()
+    {
+        var line = new StoreGrowthLine("query_stats", false, 3 * Gb, (long)(0.03 * Gb), true);
+        var verdict = new StoreGrowthVerdict(null, new List<StoreGrowthLine> { line });
+
+        var shortMessage = DarlingSelfAlertEvaluator.BuildStoreGrowthShortMessage(verdict);
+        var detail = DarlingSelfAlertEvaluator.BuildStoreGrowthDetail(verdict, null);
+
+        Assert.DoesNotContain("typical 0 GB", shortMessage);
+        Assert.Contains("query_stats grew 3 GB against a typical under 0.1 GB", shortMessage);
+        Assert.DoesNotContain("typical 0 GB", detail);
+        Assert.Equal("0 GB", StoreGrowthReader.FormatGb(0));
+    }
+
+    [Fact]
+    public void AStoreWithNoTypicalDayYet_SaysSo_RatherThanATypicalZero()
+    {
+        /* One object crossed while the store line, judged but not crossed, has under 7 daily changes and shrank on the last day. */
+        var store = new StoreGrowthLine("store", true, 0, null, false);
+        var line = new StoreGrowthLine("query_stats", false, 3 * Gb, Gb / 2, true);
+
+        var detail = DarlingSelfAlertEvaluator.BuildStoreGrowthDetail(new StoreGrowthVerdict(store, new List<StoreGrowthLine> { line }), 100 * Gb);
+
+        Assert.Contains("It has no typical day yet", detail);
+        Assert.Contains("is no higher than over the 24 hours before", detail);
+        Assert.DoesNotContain("0 GB", detail);
+        Assert.DoesNotContain("full in about", detail);
+    }
+}

@@ -24,12 +24,13 @@ namespace PerformanceMonitor.Darling.Storage.FinOps;
 /// <item><see cref="QueryCpuSeconds"/>: the summed worker time in seconds (raw <c>delta_worker_time</c>, rollup <c>worker_time_sum</c>).</item>
 /// <item><see cref="Executions"/>: the summed executions (raw <c>delta_execution_count</c>, rollup <c>execution_count_sum</c>).</item>
 /// <item><see cref="CollectedMinutes"/>: the minutes of the hour the collections cover, at most 60. Raw: each collection's
-/// <c>sample_interval_seconds</c> counted once per collection time. Rollup: each successful query_stats run in
-/// <c>collect.collection_log</c> in the hour, counted once with the time since the server's previous successful run (none when that run is
-/// more than two hours earlier). Null where no collection of the hour carries an interval.</item>
+/// <c>sample_interval_seconds</c> counted once per collection time, null where no collection of the hour carries an interval. Rollup:
+/// each successful query_stats run in <c>collect.collection_log</c> in the hour, counted once with the time since the server's previous
+/// successful run, and 0 when that run is past the collector's gap limit or more than two hours earlier, so null only where the hour
+/// has no run in the log.</item>
 /// <item><see cref="CoveredFromUtc"/>: the earliest start of the hour's collections, each collection's time less its interval, so before
-/// the hour when a delta collected in it covers time before it. A collection with no interval may cover any earlier time, so it gives
-/// 0001-01-01. Null where the hour holds no collection (a rollup hour with no run in the log).</item>
+/// the hour when a delta collected in it covers time before it. A raw collection with no interval may cover any earlier time, so it gives
+/// 0001-01-01. A rollup run always carries an interval. Null where the hour holds no collection (a rollup hour with no run in the log).</item>
 /// </list>
 /// A negative delta is not collected: a raw row whose worker time or executions is negative is left out of that sum, and a rollup group
 /// whose <c>worker_time_min</c> or <c>execution_count_min</c> is negative is left out of that sum. An hour with only such rows gives null.
@@ -136,20 +137,21 @@ AND   f.bucket <= $3 - interval '1 hour'";
     /// <summary>
     /// $1 server_id, $2/$3 the rollup's hours [$2, $3): per hour, the minutes the server's successful query_stats runs cover. Each run in
     /// <c>collect.collection_log</c> counts once with the time since the previous successful run, read from two hours below $2 so the
-    /// first run of the span has one. A run with no previous run in that reach adds nothing. Capped at 60 as the query hours are. The log
-    /// is kept <see cref="DarlingRetentionHorizons.CollectionLogRetentionDays"/> days, past the 28-day lookback. The covered start is
-    /// the raw arm's (<see cref="CoveredFrom"/>), and a run with no previous run in reach gives 0001-01-01. A run more than
-    /// <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/> after the run before it counts with interval 0, for its minutes and its
-    /// covered start: past that gap the collector discards its baselines and stores a zero delta with no interval, so the run covers
-    /// nothing before itself, as the raw arm reads it (#10836).
+    /// first run of the span has one. Capped at 60 as the query hours are. The log is kept
+    /// <see cref="DarlingRetentionHorizons.CollectionLogRetentionDays"/> days, past the 28-day lookback. The covered start is each run's
+    /// time less its interval. A run more than <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/> after the run before it, or
+    /// with no previous run in the two-hour reach (so its previous run, if any, is past that gap too), counts with interval 0, for its
+    /// minutes and its covered start: past that gap the collector discards its baselines and stores a zero delta with no interval, so the
+    /// run covers nothing before itself, as the raw arm reads it (#10836, #10866). Every run so carries an interval, and an hour whose
+    /// runs all count 0 reads 0 minutes.
     /// </summary>
     internal static readonly string RunsSql = $@"
 SELECT date_trunc('hour', r.collection_time) AS hour_utc,
        CASE WHEN sum(r.interval_s) >= 3600 THEN 60.0::double precision ELSE sum(r.interval_s) / 60.0 END AS collected_minutes,
-       min(CASE WHEN r.interval_s IS NULL THEN timestamp '0001-01-01' ELSE r.collection_time - r.interval_s * interval '1 second' END) AS covered_from
+       min(r.collection_time - r.interval_s * interval '1 second') AS covered_from
 FROM (
     SELECT g.collection_time,
-           CASE WHEN g.lag_s > {CollectorDeltaCalculator.DefaultMaxGapSeconds} THEN 0.0::double precision ELSE g.lag_s END AS interval_s
+           CASE WHEN g.lag_s IS NULL OR g.lag_s > {CollectorDeltaCalculator.DefaultMaxGapSeconds} THEN 0.0::double precision ELSE g.lag_s END AS interval_s
     FROM (
         SELECT l.collection_time,
                extract(epoch FROM l.collection_time - lag(l.collection_time) OVER (ORDER BY l.collection_time))::double precision AS lag_s
@@ -300,7 +302,7 @@ GROUP BY 1";
     }
 
     /// <summary>Sets the collected minutes and covered start of every rollup hour in [<paramref name="from"/>, <paramref name="to"/>) from
-    /// <see cref="RunsSql"/>, minutes null where no run of the hour has an interval and the start null where the hour has no run.</summary>
+    /// <see cref="RunsSql"/>, both null where the hour has no run.</summary>
     private static async Task ApplyRunMinutesAsync(
         NpgsqlDataSource postgres, int serverId, DateTime from, DateTime to, int timeout, Dictionary<DateTime, QueryStatsHour> rows, CancellationToken ct)
     {

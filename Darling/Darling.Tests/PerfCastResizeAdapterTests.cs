@@ -301,6 +301,31 @@ public sealed class PerfCastResizeAdapterTests
     }
 
     [Fact]
+    public void AFlat95thPercentile_NamesItsSlope_InTheNotSizedSentence_ThroughV1()
+    {
+        // #10852: the mean rises with load and its fit passes, while the hourly 95th percentile sits at 70% at every load, so its own fit
+        // predicts its busiest hours and fails only on its slope. The request carries that reason, and the resize sentence names it.
+        var load = Enumerable.Range(0, 28 * 24)
+            .Select(i => new LoadHourSample(Start.AddHours(i), i == 3 * 24 + 23 ? 495.0 : 100.0 + 10.0 * (i % 24))).ToList();
+        var cpu = load.Select(l => new CpuHourSample(l.HourUtc, 60, 10.0 + 0.1 * l.BatchRequestsPerSecond, 70.0)).ToList();
+        var projectionRequest = new CpuProjectionRequest(
+            cpu, new List<CpuCountSample> { new(Start, 4) }, load, AsOf, LookaheadDays: 28, QueriesMultiplier: 1.3, AllowQuiet: false);
+
+        var result = Through(projectionRequest, Read(Array.Empty<QueryStatsHour>(), projectionRequest.CpuCounts), out var request, out var projection);
+
+        var check = Present(projection.Multiplier);
+        Assert.True(check.Passed);
+        Assert.False(check.P95FitHolds);
+        Assert.Equal(P95FitFailure.Slope, request.P95FitFailure);
+        Assert.Equal(ResizeEngine.StateCannotBeSized, result.State);
+        Assert.Contains(
+            "The capacity gap in cores at 1.3x queries cannot be sized from this data: the hourly 95th percentile does not rise with batch requests, so its projected peak at 1.3x queries is not known.",
+            result.Sentence,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("busiest 20%", result.Sentence, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void TheMeanFitPasses_AndThe95thPercentileFitFails_At0Point5x_GivesTodaysPeakAsTheProjectedPeak_ThroughV1()
     {
         // The same weak 95th percentile fit at 0.5x (#10796): the rejected 0.15 slope would drop today's 79.5% peak to

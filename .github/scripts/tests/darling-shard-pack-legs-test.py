@@ -155,6 +155,18 @@ if hasattr(M, "pack_legs_timed"):
     long_leg = next(s for s in packed if "D.Long" in s)
     check("a class that runs longer than the work on a leg takes a leg with less else on it", long_leg == ["D.Long"], f"legs {packed}")
 
+    # #10858: two legs hold a 160 s class and an 80 s class, so their floors are 160 and 80 s while their summed weights are 40 and 20.
+    # Twelve equal classes of weight 5 (20 s each) fit under either floor, so the leg's time does not move whichever leg takes them.
+    # They are shared by the summed weight a leg already holds (40 + 5k against 20 + 5 * (12 - k): 4 on the first leg, 8 on the second).
+    # A sum floored at the leg's longest class was 80 for the second leg until its sum passed 80, so it took all twelve, and the same
+    # table error in those classes landed on one leg (30 of 36 classes of near-equal weight on one leg, CI run 47823617041).
+    fw = {"D.Long": 40.0, "D.Mid": 20.0, **{f"D.Eq{i}": 5.0 for i in range(12)}}
+    fsuite = darling_suite(fw, {c: "main" for c in fw})
+    fres, fsecs = M.pack_legs_timed([fsuite], 2)
+    fsums = [sum(fw[c] for c in shard) for shard in fres["darling"][0]]
+    check("equal classes that fit under a leg's floor are shared by the weight each leg holds", abs(fsums[0] - fsums[1]) <= 5.0, f"leg weights {fsums}")
+    check("sharing them does not lengthen a leg", max(fsecs) <= 160.01, f"legs {fsecs}")
+
 # An unweighted class still runs in exactly one leg, an unusable table is cut by the hash, and the order of the lists changes nothing.
 partial = dict(w)
 partial_classes = list(w) + ["D.Unweighted"]

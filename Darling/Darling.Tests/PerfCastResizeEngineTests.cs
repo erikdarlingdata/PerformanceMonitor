@@ -189,6 +189,28 @@ public sealed class PerfCastResizeEngineTests
     }
 
     [Fact]
+    public void AWeak95thPercentileFit_NamesThePartOfItsCheckThatFailed_InTheNotSizedSentence()
+    {
+        // #10852: the request carries which half of the 95th percentile fit's check failed. Its slope gives the slope's words, both give
+        // both, and the busiest hours and the default give the busiest hours' words.
+        var hours = Run(Start, 200, 50.0, 60.0, 1000.0, 10000.0).ToList();
+        string At(P95FitFailure failure) => ResizeEngine.Compute(new ResizeRequest(
+            hours, Readings(8), 8, 120.0, 1.3, Limit, true, false, false, 28, 90.0, null, failure)).Sentence;
+        const string Lead = "No CPU count change is in the lookback. The capacity gap in cores at 1.3x queries cannot be sized from this data: ";
+
+        Assert.StartsWith(
+            Lead + "the hourly 95th percentile does not rise with batch requests, so its projected peak at 1.3x queries is not known. At today's queries,",
+            At(P95FitFailure.Slope), StringComparison.Ordinal);
+        Assert.StartsWith(
+            Lead + "the hourly 95th percentile does not rise with batch requests, and its own fit misses the busiest 20%, so its projected peak at 1.3x queries is not known.",
+            At(P95FitFailure.Both), StringComparison.Ordinal);
+        Assert.StartsWith(
+            Lead + "the hourly 95th percentile's own fit against batch requests misses the busiest 20%, so its projected peak at 1.3x queries is not known.",
+            At(P95FitFailure.BusiestHours), StringComparison.Ordinal);
+        Assert.Equal(At(P95FitFailure.BusiestHours), At(P95FitFailure.None));
+    }
+
+    [Fact]
     public void AWeak95thPercentileFit_AtAMultiplierUnderOne_GivesTodaysGapBesideIt_NeverANoGapFromTheRejectedSlope()
     {
         // A modelled traffic drop: the load check passed, the 95th percentile's fit failed, and the rejected slope lowers the 0.5x peak
