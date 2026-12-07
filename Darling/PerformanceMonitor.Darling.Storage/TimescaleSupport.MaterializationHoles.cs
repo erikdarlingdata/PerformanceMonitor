@@ -1904,7 +1904,7 @@ FROM d";
                     healResult = await RollupBackfill.RunSliceResultAsync(connection, daily, day, day + DailyBucket, disclosure, cancellationToken, dataSource: dataSource);
                 }
 
-                if (healResult.Skipped)
+                if (healResult.Skipped && refreshed < 0)
                 {
                     /* #10692: below the daily's refresh floor (or inside the day-grain daily's skipped partial day, #10720) and nothing ran,
                        so the day is not counted as refreshed or chained on. */
