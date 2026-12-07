@@ -48,7 +48,8 @@ public static class SqlLimitsSummaries
     /// <item>Every other limit is judged at today's use, which no multiplier moves: a crossing is ReachedAtToday, and HighestMultiplierOffered
     /// is 1, because no growth is offered for it. Its growth unit is "queries" for a server limit and "data" for a file, database or
     /// identity column limit.</item>
-    /// <item>A finding whose use was not measured (<see cref="SqlLimitFinding.UseUnknown"/>) is NoData with no TodayUse.</item>
+    /// <item>A finding whose use was not measured in its limit's unit (<see cref="SqlLimitFinding.UseUnknown"/>) is NoData with no
+    /// TodayUse.</item>
     /// <item>A limit not crossed is NotReached. ReachedAtUtc is the finding's on every state: an identity column carries the date its own
     /// projection runs out, crossed or not, and every other finding none.</item>
     /// </list>
