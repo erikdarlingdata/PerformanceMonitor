@@ -127,19 +127,25 @@ public sealed class RetentionCleanupAllowanceTests
     }
 
     /// <summary>
-    /// A release that cannot run (the connection is not open) is told to the disclosure and not thrown, so the cut's own exception
-    /// is the one that leaves the refresh.
+    /// #10824: a release on a session that is no longer open (a failover, a 57P01, a network cut) is told to the disclosure as a
+    /// notice and returned, not thrown, so the cut's own exception is the one that leaves the refresh. The session closed on its own, so
+    /// the release did not fail: <see cref="RefreshDisclosure.CopyLockReleaseFailed"/> stays false, and the worker's line does not name
+    /// the copy-lock cause (#10645). The unlock is not run, so the notice carries no exception from it.
     /// </summary>
     [Fact]
-    public async Task AFailedCopyLockRelease_IsToldToTheDisclosure_AndNotThrown()
+    public async Task ACopyLockRelease_OnAClosedSession_IsANotice_AndNotACopyLockReleaseFailure()
     {
         await using var connection = new NpgsqlConnection("Host=127.0.0.1;Port=1;Username=probe;Database=probe;Pooling=false");
         var told = new System.Collections.Generic.List<string>();
+        var disclosure = new RefreshDisclosure(told.Add);
 
-        await RollupBackfill.ReleaseCopyLockAsync(connection, new RefreshDisclosure(told.Add));
+        var failure = await RollupBackfill.ReleaseCopyLockAsync(connection, disclosure);
 
+        Assert.IsType<InvalidOperationException>(failure);
+        Assert.False(disclosure.CopyLockReleaseFailed);
         var message = Assert.Single(told);
-        Assert.Contains("#10645", message, StringComparison.Ordinal);
+        Assert.Contains("no longer open", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("#10645", message, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -223,9 +229,11 @@ public sealed class RetentionCleanupAllowanceTests
             Assert.False(await TryLockAsync(other, ct), "the lock was free before the release");
 
             var told = new System.Collections.Generic.List<string>();
-            var failure = await RollupBackfill.ReleaseCopyLockAsync(holder, new RefreshDisclosure(told.Add), dataSource);
+            var disclosure = new RefreshDisclosure(told.Add);
+            var failure = await RollupBackfill.ReleaseCopyLockAsync(holder, disclosure, dataSource);
 
             Assert.IsType<PostgresException>(failure);
+            Assert.True(disclosure.CopyLockReleaseFailed, "a release that failed on an open session is the copy-lock cause (#10645)");
             var notice = Assert.Single(told);
             Assert.Contains(nameof(PostgresException), notice, StringComparison.Ordinal);
             Assert.Equal(System.Data.ConnectionState.Closed, holder.State);

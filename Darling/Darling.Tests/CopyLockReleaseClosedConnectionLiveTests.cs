@@ -226,8 +226,9 @@ FROM generate_series(1, 72) AS n", setup);
     }
 
     /// <summary>
-    /// #10807: a daily's marker write ends the writing session, as a store failover would. The heal reports no release failure, because
-    /// its release (the lock take and unlock are the catalog's here) worked.
+    /// #10807: a daily's marker write ends the writing session, as a store failover would. The trigger fires on the first marker the heal
+    /// writes, which belongs to a daily ahead of the corrected daily in the heal order (the walk ends there, DailiesChecked is 1). Only the corrected daily takes the copy lock, so no lock is taken and no release runs at all.
+    /// The heal therefore reports no release failure.
     /// </summary>
     private const string KillSessionOnMarkerWriteSql = @"
 CREATE FUNCTION public.end_marker_session() RETURNS trigger LANGUAGE plpgsql AS $$
