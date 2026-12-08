@@ -58,6 +58,62 @@ public sealed class FleetSweepShutdownTests
         Assert.Contains(logger.Entries, e => e.Level == LogLevel.Error && e.Message.Contains("Fleet sweep failed", StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// #10996: the stop's Debug line is for what a stop leaves behind (#9392), not for every exception that lands after the token is
+    /// cancelled. The stop lands as the sweep walks its server list, after its store reads have succeeded, and the walk then fails: a
+    /// disposed object is the stop's residue (Debug), any other exception is a real fault and stays an Error. Needs a store, because
+    /// the sweep reads one before it reaches the list.
+    /// </summary>
+    [Theory]
+    [InlineData(false, LogLevel.Error)]
+    [InlineData(true, LogLevel.Debug)]
+    public async Task AFaultAfterTheStop_IsDebugOnlyWhenItIsWhatAStopLeavesBehind(bool disposedObject, LogLevel expected)
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live fleet sweep stop test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            var logger = new CapturingLogger();
+            using var stop = new CancellationTokenSource();
+            await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+            await FleetSweepEngine.RunAsync(
+                source, new StopThenFailList(stop, disposedObject), TimeSpan.FromMinutes(15), alertsEnabled: true, logger, stop.Token);
+
+            Assert.True(stop.IsCancellationRequested, "the stop landed inside the sweep");
+            var sweep = logger.Entries.Where(e => e.Message.Contains("Fleet sweep", StringComparison.Ordinal)).ToList();
+            Assert.True(
+                sweep.Count == 1 && sweep[0].Level == expected,
+                "expected one " + expected + " line: " + string.Join(" || ", logger.Entries.Select(e => e.Level + " " + e.Message)));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => await Task.CompletedTask);
+            await scratch.DisposeAsync();
+        }
+    }
+
+    /* #1776 own-store: the test above mints its own scratch database through ScratchPostgres and never touches another. */
+    private sealed class StopThenFailList(CancellationTokenSource stop, bool disposedObject) : IReadOnlyList<(int ServerId, string ServerName)>
+    {
+        public int Count => 1;
+
+        public (int ServerId, string ServerName) this[int index] => (1, "one");
+
+        public IEnumerator<(int ServerId, string ServerName)> GetEnumerator()
+        {
+            stop.Cancel();
+            throw disposedObject ? new ObjectDisposedException("store") : new InvalidOperationException("a bug that is not the stop");
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
     private sealed class CapturingLogger : ILogger
     {
         private readonly List<(LogLevel Level, string Message)> _entries = new();

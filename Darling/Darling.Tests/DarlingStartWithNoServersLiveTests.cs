@@ -173,6 +173,8 @@ public sealed class DarlingStartWithNoServersLiveTests
 
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
             stop.CancelAfter(TimeSpan.FromMinutes(3));
+            /* #10996: disposed before the source above (locals dispose in reverse), so a startup timeout cancels the loop before the source goes. */
+            using var cancelStopOnExit = new CancelOnDispose(stop);
             Task? loopTask = null;
             Exception? standInFault = null;
             var standIn = Task.Run(async () =>
@@ -185,8 +187,11 @@ public sealed class DarlingStartWithNoServersLiveTests
                 {
                 }
 
-                /* Still working after the stop. A loop that does not wait for this task has finished, and its store is gone, before this ends. */
-                await Task.WhenAny(loopTask!, Task.Delay(TimeSpan.FromSeconds(3), CancellationToken.None));
+                /* Still working after the stop. A loop that does not wait for this task has finished, and its store is gone, before this ends.
+                   #10996: the open below runs as soon as the loop has finished, so a loop that disposed the store fails the test at once however
+                   slow its teardown is. A loop that is, correctly, waiting for this task never finishes first, and teardown blocks in the drain
+                   on this held task, so no later signal can arrive: 10 seconds (inside the loop's 15 second drain budget) bounds that wait. */
+                await Task.WhenAny(loopTask!, Task.Delay(TimeSpan.FromSeconds(10), CancellationToken.None));
                 try
                 {
                     await using var connection = await ((NpgsqlDataSource)storeField.GetValue(worker)!).OpenConnectionAsync(CancellationToken.None);
@@ -208,13 +213,17 @@ public sealed class DarlingStartWithNoServersLiveTests
             stop.Cancel();
             try
             {
-                await loopTask;
+                await loopTask.WaitAsync(TimeSpan.FromSeconds(30), CancellationToken.None);
             }
             catch (OperationCanceledException)
             {
             }
+            catch (TimeoutException)
+            {
+                Assert.Fail("the collection loop did not stop within 30 seconds of the stop");
+            }
 
-            await standIn;
+            await standIn.WaitAsync(TimeSpan.FromSeconds(30), CancellationToken.None);
             Assert.True(standInFault is null, "the sweep found the store's data source gone: " + standInFault);
             Assert.True(
                 !Faults(logger).Any(),
@@ -575,5 +584,11 @@ public sealed class DarlingStartWithNoServersLiveTests
                 _entries.Add((logLevel, formatter(state, exception) + (exception is null ? string.Empty : " | " + exception.Message)));
             }
         }
+    }
+
+    /// <summary>#10996: cancels the stop source when it is disposed, so a test that fails early stops the loop it started before its source goes.</summary>
+    private sealed class CancelOnDispose(CancellationTokenSource source) : IDisposable
+    {
+        public void Dispose() => source.Cancel();
     }
 }
