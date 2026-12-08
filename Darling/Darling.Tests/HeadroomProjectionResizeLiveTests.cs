@@ -224,6 +224,36 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval 
         });
     }
 
+    [Fact]
+    public async Task ZzDiagColdSectionTiming()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await CpuAsync(c, ct, BoxId, BoxServer);
+            await QueriesAsync(c, ct);
+        }, async (postgres, ct) =>
+        {
+            var answer = await DarlingMcpHeadroomTools.ComputeProjectionAsync(postgres, BoxServer, 21, 28, 1.0, null, AsOfText, NameClash.StoredNameWins, ct);
+            var computed = Assert.IsType<DarlingMcpHeadroomTools.HeadroomComputation>(answer.Computation);
+            await using var holder = await postgres.OpenConnectionAsync(ct);
+            await using var tx = await holder.BeginTransactionAsync(ct);
+            await using (var lockCommand = new NpgsqlCommand("LOCK TABLE collect.cpu_scheduler_stats, collect.server_properties IN ACCESS EXCLUSIVE MODE", holder, tx))
+            {
+                await lockCommand.ExecuteNonQueryAsync(ct);
+            }
+
+            var log = new CapturingTestLogger();
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var first = await DarlingMcpHeadroomResizeSection.ReadSectionAsync(postgres, BoxId, BoxServer, computed.WindowEnd, 21, computed.Request, computed.Projection, 30, log, ct);
+            var coldMs = sw.ElapsedMilliseconds;
+            sw.Restart();
+            var second = await DarlingMcpHeadroomResizeSection.ReadSectionAsync(postgres, BoxId, BoxServer, computed.WindowEnd, 21, computed.Request, computed.Projection, 30, log, ct);
+            var warmMs = sw.ElapsedMilliseconds;
+            await tx.RollbackAsync(ct);
+            Assert.Fail($"DIAG cold {coldMs} ms, warm {warmMs} ms, state {JsonSerializer.SerializeToElement(first.Node, McpHelpers.JsonOptions).GetProperty("state").GetString()}, log {log.Joined}");
+        });
+    }
+
     /* #10531: a flat 10% server on 8 CPUs over 14 days, with a saved projection whose 80% band (40 to 48.5) its next five hours miss by far
        more than the tolerance. As of after the check pass the guardrail is tripped and the CPU answer is low confidence, and so is the resize
        section. As of the save no check is known yet and neither is. */
