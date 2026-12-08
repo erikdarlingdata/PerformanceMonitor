@@ -1344,6 +1344,10 @@ public sealed partial class DarlingWorker
            own method, their own catch-all, one awaited statement, ahead of the PLAN_REGRESSION builder. */
         await CheckPerfCastMarksAsync(stoppingToken);
 
+        /* #10536: the PerfCast applied-change pass, after the mark rules and in the same shape: its own 60 s deadline, its own method, its own
+           catch-all, one awaited statement, ahead of the PLAN_REGRESSION builder. */
+        await MeasurePerfCastAppliedChangesAsync(stoppingToken);
+
         /* #9960: the recent module-map refresh (#4605, the sixth tenant) is no longer a tenant of this tick. It runs on its own 15-minute timer
            (TryStartModuleMapRecentTick): at one run an hour the map's watermark was up to an hour old, and the overlay a composed panel reads
            from the watermark on was 10 to 70 minutes wide. */
@@ -1537,6 +1541,30 @@ public sealed partial class DarlingWorker
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogWarning("PerfCast mark rules could not run; the next hourly pass retries: {Message}", ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// #10536: the hourly PerfCast applied-change pass (<see cref="PerfCastAppliedChangePass.RunPassAsync"/>), its own pass with its own
+    /// deadline (<see cref="PerfCastAppliedChangePass.Budget"/>), recorded as a step of the PerfCast checks pass. It chooses each recorded
+    /// change's control set once and measures each measuring one. Its own catch-all: a failure is logged and never fails the tick or another pass.
+    /// </summary>
+    private async Task MeasurePerfCastAppliedChangesAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            await PassSteps.StepAsync(StorePassSteps.PerfCastChecksPass, "perfcast_applied_changes", async () =>
+            {
+                var pass = await PerfCastAppliedChangePass.RunPassAsync(
+                    _postgres!, DateTime.UtcNow, PerfCastAppliedChangePass.Budget, TimeProvider.System, _logger, stoppingToken);
+                return new StorePassSteps.StepCounts(
+                    Built: pass.Started + pass.Measured + pass.Unmeasured, Failed: pass.Failed,
+                    Detail: $"{pass.Started} started, {pass.Measured} measured, {pass.Unmeasured} unmeasured, {pass.StillMeasuring} still measuring{(pass.Deferred > 0 ? $", {pass.Deferred} left for the next pass" : "")}");
+            });
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning("PerfCast applied changes could not be measured; the next hourly pass retries: {Message}", ex.Message);
         }
     }
 
