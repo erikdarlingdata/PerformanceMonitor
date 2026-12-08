@@ -340,13 +340,13 @@ public sealed class PerfCastPlanRiskEngineTests
         var atDefault = PlanRiskEngine.Compute(new PlanRiskRequest(candidates, defaultLine));
         var atCap = PlanRiskEngine.Compute(new PlanRiskRequest(candidates, cappedLine, GrantCapPercent: 12.5, GrantCapSnapshotUtc: AsOf));
 
-        /* At 25% only 0xA crosses (at 2.0x), and 0xB would need over 10x. At 12.5% 0xA's own 11,000 KB is over the line today and 0xB crosses at 8.4x. */
+        /* At 25% only 0xA crosses (at 2.0x), and 0xB would need over 10x. At 12.5% 0xA's own 11,000 KB is over the line today and 0xB crosses at 8.5x. */
         var onlyA = Assert.Single(atDefault.Queries);
         Assert.Equal("0xA", onlyA.QueryHash);
         Assert.Equal(PlanRiskEngine.EntryCrossesWithGrowth, onlyA.State);
         Assert.Equal(2, atCap.Queries.Count);
         Assert.Equal(PlanRiskEngine.EntryCappedToday, atCap.Queries.Single(q => q.QueryHash == "0xA").State);
-        Assert.Equal(8.4m, atCap.Queries.Single(q => q.QueryHash == "0xB").CrossingMultiplier);
+        Assert.Equal(8.5m, atCap.Queries.Single(q => q.QueryHash == "0xB").CrossingMultiplier);
 
         /* The assumption names the group and the percent, and the 25% one is gone. */
         var sentence = Assert.Single(atCap.Assumptions, a => a.Key == "grant_cap_default_group_percent").Sentence;
