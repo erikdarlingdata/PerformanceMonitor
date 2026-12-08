@@ -325,7 +325,7 @@ public static class StorageHeadroomProjection
             {
                 if (hostName is null
                     || !string.Equals(file.DatabaseName, hostName, StringComparison.Ordinal)
-                    || string.Equals(file.DatabaseName, "tempdb", StringComparison.OrdinalIgnoreCase)
+                    || SystemDatabase.IsTempdb(file.DatabaseName)
                     || !IsProjected(file.FileTypeDesc))
                 {
                     continue;
@@ -349,7 +349,7 @@ public static class StorageHeadroomProjection
 
         foreach (var file in files)
         {
-            if (string.Equals(file.DatabaseName, "tempdb", StringComparison.OrdinalIgnoreCase))
+            if (SystemDatabase.IsTempdb(file.DatabaseName))
             {
                 leftOut.Add((StorageLeftOutKind.Tempdb, "tempdb: its size follows workload and resets at restart, not data growth.", file));
                 continue;

@@ -39,9 +39,10 @@ PR_PATH = ".github/workflows/pr.yml"
 
 
 def run_object(run_event="pull_request", head_repo=FORK, head_sha=SHA, branch="patch-1", run_id=RUN_ID, conclusion="success",
-               path=PR_PATH):
+               path=PR_PATH, run_attempt=1):
     """A workflow run as the event payload and the runs API describe it. head_repo None leaves the head repository out."""
-    run = {"id": run_id, "event": run_event, "head_sha": head_sha, "head_branch": branch, "path": path, "conclusion": conclusion}
+    run = {"id": run_id, "event": run_event, "head_sha": head_sha, "head_branch": branch, "path": path, "conclusion": conclusion,
+           "run_attempt": run_attempt}
     if head_repo is not None:
         run["head_repository"] = {"full_name": head_repo, "owner": {"login": head_repo.split("/")[0]}}
     return run
@@ -78,7 +79,7 @@ class Stub:
         return [(p, pg) for (c, p, pg) in self.calls if c == path]
 
 
-JOBS = f"repos/{REPO}/actions/runs/{RUN_ID}/jobs"
+JOBS = f"repos/{REPO}/actions/runs/{RUN_ID}/attempts/1/jobs"  # #11015: one attempt's jobs
 RUN = f"repos/{REPO}/actions/runs/{RUN_ID}"
 PULLS = f"repos/{REPO}/pulls"
 PULL = f"repos/{REPO}/pulls/7"
@@ -128,6 +129,7 @@ def answers(verdict="success", pulls=None, files=(), entries=None, changed_files
     if changed_files is not OMIT:
         pr_object["changed_files"] = len(listed) if changed_files is None else changed_files
     out = {
+        RUN: run_object(),
         JOBS: jobs(verdict),
         PULLS: [pull()] if pulls is None else pulls,
         PULL: pr_object,
@@ -143,7 +145,7 @@ def answers(verdict="success", pulls=None, files=(), entries=None, changed_files
 def decide(ev=None, forgive=None, **kw):
     """forgive stands for ci-forgive-cleanup-legs.sh (#11000): by default it forgives nothing, so no check runs the real script."""
     stub = Stub(answers(**kw))
-    return fr.decide(ev or event(), stub, forgive or (lambda *a: False)), stub
+    return fr.decide(ev or event(), stub, forgive or (lambda *a: False), lambda seconds: None), stub
 
 
 # --- the happy path: a green fork run, head unchanged, approved on that sha by a maintainer, writes success --------------------
@@ -154,7 +156,7 @@ check("green: description", d.description, "CI passed")
 check("green: sha", d.sha, SHA)
 check("green: run id", getattr(d, "run_id", None), str(RUN_ID))
 check("green: reads the jobs, the pulls, the pull request, the files, the runs, the reviews and the reviewer's permission",
-      sorted(stub.asked), sorted([JOBS, PULLS, PULL, FILES, RUNS, REVIEWS, PERM("maint")]))
+      sorted(stub.asked), sorted([RUN, RUN, JOBS, PULLS, PULL, FILES, RUNS, REVIEWS, PERM("maint")]))
 
 # --- a red verdict writes failure, names the conclusion, and reads no reviews ---------------------------------------------------
 d, stub = decide(verdict="failure")
@@ -181,10 +183,9 @@ def forgiving(repo, run_id, attempt):
     asked.append((repo, run_id, attempt))
     return True
 ev = event(conclusion="failure")
-ev["workflow_run"]["run_attempt"] = 2
 d, _ = decide(ev, forgive=forgiving)
 check("run failed, legs forgiven: state", (d.write, d.state), (True, "success"))
-check("run failed, legs forgiven: asks the script for this repository, run and attempt", asked, [(REPO, str(RUN_ID), 2)])
+check("run failed, legs forgiven: asks the script for this repository, run and attempt", asked, [(REPO, str(RUN_ID), 1)])
 d, _ = decide(event(conclusion="failure"), forgive=lambda *a: False)
 check("run failed, legs not forgiven: state", (d.write, d.state), (True, "failure"))
 asked.clear()
@@ -194,6 +195,114 @@ d, _ = decide(verdict="failure", forgive=forgiving)
 check("red verdict: the script is not asked", (d.state, asked), ("failure", []))
 d, _ = decide(event(conclusion="failure"), forgive=forgiving, reviews=[])
 check("run failed, legs forgiven, no approval: pending as for a green run", d.state, "pending")
+# --- #11015: one attempt for the verdict read and the forgive script, and nothing written for an attempt that is not the current one ---
+asked.clear()
+jobs_2 = f"repos/{REPO}/actions/runs/{RUN_ID}/attempts/2/jobs"
+a = answers()
+a[RUN] = run_object(run_attempt=2)
+a[jobs_2] = jobs()
+stub = Stub(a)
+d = fr.decide(event(conclusion="failure", run_attempt=2), stub, forgiving)
+check("attempt 2 is current: the verdict is read from attempt 2's jobs", jobs_2 in stub.asked, True)
+check("attempt 2 is current: the script is asked for attempt 2", (d.state, asked), ("success", [(REPO, str(RUN_ID), 2)]))
+asked.clear()
+a = answers()
+a[RUN] = run_object(run_attempt=2)
+stub = Stub(a)
+d = fr.decide(event(conclusion="failure", run_attempt=1), stub, forgiving)
+check("an older attempt's event while the run is on attempt 2: no write", d.write, False)
+check("an older attempt's event: the reason names both attempts", "attempt 1" in d.reason and "attempt 2" in d.reason, True)
+check("an older attempt's event: no jobs read, no script", (JOBS in stub.asked, asked), (False, []))
+
+# --- #11015: a forgive check that could not run writes nothing, so a green run is not turned red by an API error ---------------
+d, _ = decide(event(conclusion="failure"), forgive=lambda *a: None)
+check("could not check the legs: no write", d.write, False)
+check("could not check the legs: the reason says so", "could not be checked" in d.reason, True)
+
+# --- #11023: a forgive check that did not answer is asked again, up to 3 times in all, with a wait between the asks -------------
+def answering(*replies):
+    """A forgive that answers each ask with the next reply and records the asks."""
+    queue = list(replies)
+    asks = []
+    def forgive(repo, run_id, attempt):
+        asks.append((repo, run_id, attempt))
+        return queue.pop(0)
+    return forgive, asks
+
+waits = []
+forgive, asks = answering(None, None, True)
+d = fr.decide(event(conclusion="failure"), Stub(answers()), forgive, waits.append)
+check("forgive answers None twice, then True: success is written", (d.write, d.state, d.fail), (True, "success", False))
+check("forgive answers None twice, then True: asked three times, two waits", (len(asks), waits), (3, [fr.FORGIVE_WAIT_SECONDS] * 2))
+forgive, asks = answering(None, False)
+d = fr.decide(event(conclusion="failure"), Stub(answers()), forgive, lambda seconds: None)
+check("forgive answers None, then False: the failure is written after two asks", (d.write, d.state, len(asks)), (True, "failure", 2))
+forgive, asks = answering(True)
+waits.clear()
+d = fr.decide(event(conclusion="failure"), Stub(answers()), forgive, waits.append)
+check("forgive answers at once: asked once, no wait", (d.state, len(asks), waits), ("success", 1, []))
+forgive, asks = answering(None, None, None)
+waits.clear()
+d = fr.decide(event(conclusion="failure"), Stub(answers()), forgive, waits.append)
+check("forgive answers None three times: no status", (d.write, d.state), (False, ""))
+check("forgive answers None three times: the job must fail and the reason says to re-run it",
+      (d.fail, "re-run" in d.reason and "PR CI fork result" in d.reason), (True, True))
+check("forgive answers None three times: asked three times", (len(asks), waits), (3, [fr.FORGIVE_WAIT_SECONDS] * 2))
+# a skip other than the unanswered forgive check does not fail the job
+d, _ = decide(event(run_event="push"))
+check("a push run is a skip that does not fail the job", (d.write, d.fail), (False, False))
+
+# --- #11023: the run's attempt is read again before a status is written, and a relay of an attempt that was replaced writes nothing ---
+class MovingAttempt(Stub):
+    """The run answers attempt 1 on its first read and attempt 2 from then on, as a re-run that starts while this relay runs."""
+    def __call__(self, path, params=None, paginate=False):
+        if path == RUN and self.asked.count(RUN) >= 1:
+            self.asked.append(path)
+            return run_object(run_attempt=2)
+        return super().__call__(path, params, paginate)
+
+for label, ev, kw in (("success", event(), {}), ("pending", event(), {"reviews": []}), ("failure", event(), {"verdict": "failure"}),
+                      ("run failed", event(conclusion="failure"), {})):
+    stub = MovingAttempt(answers(**kw))
+    d = fr.decide(ev, stub, lambda *a: False, lambda seconds: None)
+    check(f"attempt moves before the post ({label}): nothing written", (d.write, d.fail), (False, False))
+    check(f"attempt moves before the post ({label}): the reason names both attempts", "attempt 1" in d.reason and "attempt 2" in d.reason, True)
+d = fr.decide(event(), Stub(answers()), lambda *a: False, lambda seconds: None)
+check("attempt does not move: the write stands", (d.write, d.state), (True, "success"))
+# #11032: a fail decision (the forgive check never answers) is dropped the same way when the attempt moved before the final read
+forgive, asks = answering(None, None, None)
+stub = MovingAttempt(answers())
+d = fr.decide(event(conclusion="failure"), stub, forgive, lambda seconds: None)
+check("attempt moves before a fail decision: three asks were made", len(asks), 3)
+check("attempt moves before a fail decision: nothing written and the job does not fail", (d.write, d.fail), (False, False))
+check("attempt moves before a fail decision: the reason names both attempts", "attempt 1" in d.reason and "attempt 2" in d.reason, True)
+# #11032: a dispatch reads its run at the start, and that read's attempt is compared before the write, as for a workflow_run event
+stub = MovingAttempt(answers())
+d = fr.decide(dispatch_event(), stub, lambda *a: False, lambda seconds: None)
+check("a dispatch whose run moved to attempt 2 after the first read: nothing written", (d.write, d.fail), (False, False))
+check("a dispatch whose run moved: the reason names both attempts", "attempt 1" in d.reason and "attempt 2" in d.reason, True)
+stub = Stub(answers())
+d = fr.decide(dispatch_event(), stub, lambda *a: False, lambda seconds: None)
+check("a dispatch whose attempt does not move: the write stands, the run is read at the start and again at the end", (d.write, stub.asked.count(RUN)), (True, 2))
+
+
+class FakeDone:
+    def __init__(self, returncode):
+        self.returncode = returncode
+
+
+# forgives_failed_legs maps the script's exit codes: 0 forgiven, 1 not forgiven, anything else (2, a shell that is missing) could not check.
+real_run = fr.subprocess.run
+try:
+    for code, want in ((0, True), (1, False), (2, None), (127, None)):
+        fr.subprocess.run = lambda *a, _c=code, **k: FakeDone(_c)
+        check(f"forgive script exit {code}", fr.forgives_failed_legs(REPO, str(RUN_ID), 1), want)
+    def cannot_run(*a, **k):
+        raise OSError("no bash")
+    fr.subprocess.run = cannot_run
+    check("forgive script cannot run", fr.forgives_failed_legs(REPO, str(RUN_ID), 1), None)
+finally:
+    fr.subprocess.run = real_run
 d, stub = decide(event(conclusion=None))
 check("run not completed: no write", d.write, False)
 check("run not completed: no reads", stub.asked, [])
@@ -221,15 +330,15 @@ check("a run of another workflow: no write", d.write, False)
 check("a run of another workflow: no reads", stub.asked, [])
 
 # --- a run with no verdict (the plan asked for nothing) writes nothing, as the run itself would ------------------------------------
-stub = Stub({JOBS: jobs(present=False)})
+stub = Stub({RUN: run_object(), JOBS: jobs(present=False)})
 d = fr.decide(event(), stub)
 check("no verdict job: no write", d.write, False)
 check("no verdict job: reason", "CI verdict" in d.reason, True)
-check("no verdict job: stops after the jobs read", stub.asked, [JOBS])
-stub = Stub({JOBS: jobs(verdict="skipped")})
+check("no verdict job: stops after the jobs read", stub.asked, [RUN, JOBS])
+stub = Stub({RUN: run_object(), JOBS: jobs(verdict="skipped")})
 d = fr.decide(event(), stub)
 check("skipped verdict: no write", d.write, False)
-stub = Stub({JOBS: jobs(verdict=None)})
+stub = Stub({RUN: run_object(), JOBS: jobs(verdict=None)})
 d = fr.decide(event(), stub)
 check("verdict with no conclusion yet: no write", d.write, False)
 
@@ -237,7 +346,7 @@ check("verdict with no conclusion yet: no write", d.write, False)
 d, stub = decide(pulls=[pull(sha=OTHER_SHA)])
 check("head moved: no write", d.write, False)
 check("head moved: reason names the sha", SHA[:9] in d.reason, True)
-check("head moved: stops before the files and the runs", sorted(stub.asked), sorted([JOBS, PULLS]))
+check("head moved: stops before the files and the runs", sorted(stub.asked), sorted([RUN, JOBS, PULLS]))
 d, _ = decide(pulls=[])
 check("no open pull request: no write", d.write, False)
 d, _ = decide(pulls=[pull(sha=SHA, repo="third/repo")])
@@ -465,7 +574,7 @@ check("the HTTP status is read from gh's message",
        parse("dial tcp: connection refused") if parse else "missing"), (404, 403, None))
 
 # --- a read that fails writes nothing and is reported, never guessed --------------------------------------------------------------------
-for path in (JOBS, PULLS, PULL, FILES, RUNS, REVIEWS, PERM("maint")):
+for path in (RUN, JOBS, PULLS, PULL, FILES, RUNS, REVIEWS, PERM("maint")):
     a = answers()
     a[path] = fr.FetchError("boom")
     try:
@@ -540,6 +649,36 @@ with tempfile.TemporaryDirectory() as tmp:
         lines = dict(ln.rstrip("\n").split("=", 1) for ln in fh if "=" in ln)
     check("main on a failed read: exit 1", rc, 1)
     check("main on a failed read: write=false", lines.get("write"), "false")
+    # #11023: a forgive check that never answers writes no status and fails the job
+    with open(ev, "w", encoding="utf-8") as fh:
+        json.dump(event(conclusion="failure"), fh)
+    open(out, "w", encoding="utf-8").close()
+    waits.clear()
+    rc = fr.main(["--event", ev, "--github-output", out], fetch=Stub(answers()), forgive=lambda *a: None, sleep=waits.append)
+    with open(out, encoding="utf-8") as fh:
+        lines = dict(ln.rstrip("\n").split("=", 1) for ln in fh if "=" in ln)
+    check("main when the forgive check never answers: exit 1", rc, 1)
+    check("main when the forgive check never answers: no status", (lines.get("write"), lines.get("state")), ("false", ""))
+    check("main when the forgive check never answers: the reason says to re-run", "re-run" in lines.get("reason", ""), True)
+    check("main when the forgive check never answers: it waited between the asks", len(waits), 2)
+    # #11032: a read that fails at the final attempt check exits 1 (visible) and writes no status
+    class FinalReadFails(Stub):
+        """The run answers on its first read and raises FetchError on the second, the final attempt check."""
+        def __call__(self, path, params=None, paginate=False):
+            if path == RUN and self.asked.count(RUN) >= 1:
+                self.asked.append(path)
+                raise fr.FetchError("HTTP 502")
+            return super().__call__(path, params, paginate)
+    with open(ev, "w", encoding="utf-8") as fh:
+        json.dump(event(), fh)
+    open(out, "w", encoding="utf-8").close()
+    stub = FinalReadFails(answers())
+    rc = fr.main(["--event", ev, "--github-output", out], fetch=stub)
+    with open(out, encoding="utf-8") as fh:
+        lines = dict(ln.rstrip("\n").split("=", 1) for ln in fh if "=" in ln)
+    check("main on a failed final attempt read: the run was read twice", stub.asked.count(RUN), 2)
+    check("main on a failed final attempt read: exit 1", rc, 1)
+    check("main on a failed final attempt read: no status", (lines.get("write"), lines.get("state")), ("false", ""))
     with open(ev, "w", encoding="utf-8") as fh:
         json.dump(event(run_event="push"), fh)
     rc = fr.main(["--event", ev, "--github-output", out], fetch=Stub({}))

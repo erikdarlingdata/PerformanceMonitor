@@ -29,9 +29,10 @@ public static class DarlingPerfCastStorageReader
     /// <summary>The UTC day a row falls in, the bucket that keeps one sample a day.</summary>
     private const string DayBucket = "date_trunc('day', s.collection_time)";
 
-    /// <summary>The filter that picks the files the engine projects: ROWS files outside tempdb, matched the way the
-    /// engine matches them (any case). <see cref="OtherFilesSql"/> takes its exact complement, NULLs included.</summary>
-    private const string ProjectedFileFilter = "(upper(s.file_type_desc) = 'ROWS' AND lower(s.database_name) <> 'tempdb')";
+    /// <summary>The filter that picks the files the engine projects: ROWS files (any case) outside tempdb, named exactly as the
+    /// engine names it (<see cref="SystemDatabase.IsTempdb"/>), so a user database Tempdb on a case-sensitive instance is read with its
+    /// samples. <see cref="OtherFilesSql"/> takes its exact complement, NULLs included.</summary>
+    private const string ProjectedFileFilter = "(upper(s.file_type_desc) = 'ROWS' AND s.database_name <> 'tempdb')";
 
     /// <summary>
     /// The last sample of each UTC day for each data file of one server, over the window the 60-day line needs.

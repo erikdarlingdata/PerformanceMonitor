@@ -161,6 +161,43 @@ public sealed class DarlingPerfCastStorageReaderLiveTests
     }
 
     [Fact]
+    public async Task AUserDatabaseTempdb_IsReadWithItsSamplesAndProjected_WhileTempdbIsLeftOut()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live PerfCast storage read test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            /* #11019: on a case-sensitive instance Tempdb is a user database, and tempdb is the system one. Both have a measured data
+               file every day for 60 days. */
+            var asOfDay = DateTime.SpecifyKind(AsOf.Date, DateTimeKind.Unspecified);
+            for (var d = -59; d <= 0; d++)
+            {
+                var used = 1000m + 10m * d;
+                await SeedFile(connection, ct, ServerId, ServerName, asOfDay.AddDays(d).AddHours(10), 1, "Tempdb_data", "ROWS", used, used, -1m, 500m, 64m, null, database: "Tempdb");
+                await SeedFile(connection, ct, ServerId, ServerName, asOfDay.AddDays(d).AddHours(10), 1, "tempdev", "ROWS", used, used, -1m, 500m, 64m, null, database: "tempdb");
+            }
+        }
+
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var series = await DarlingPerfCastStorageReader.GetFileSeriesAsync(dataSource, ServerId, null, AsOf, 30, ct);
+        Assert.Equal(60, series.Single(f => f.DatabaseName == "Tempdb").Samples.Count);
+        Assert.Empty(series.Single(f => f.DatabaseName == "tempdb").Samples);
+
+        var result = await DarlingPerfCastStorageReader.ProjectAsync(dataSource, ServerId, null, AsOf, 90, 1m, 30, ct);
+        Assert.Equal("Tempdb", Assert.Single(result.Files).DatabaseName);
+        var left = Assert.Single(result.LeftOut);
+        Assert.Equal(StorageLeftOutKind.Tempdb, left.Kind);
+        Assert.Equal("tempdb", Assert.Single(left.FirstFiles).DatabaseName);
+    }
+
+    [Fact]
     public async Task AProbeThatFailsAfterTheDaysReading_SetsTheLimitFromItsGrowthSetting()
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
