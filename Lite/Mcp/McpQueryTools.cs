@@ -576,13 +576,16 @@ public sealed class McpQueryTools
             var requestedStart = nowUtc.AddHours(-hours_back);
             /* Read for top + 1 queries: the extra row is the observed signal that the window held more queries than top, and the first
                top are the same rows in the same order. */
+            /* #10959: how far this server's clock runs ahead when that sent the read past its collection-time floor. */
+            TimeSpan? clockAhead = null;
             var rows = await phases.TimeAsync("top read", () => dataService.GetQueryStoreTopQueriesAsync(
                 resolved.ServerId, hours_back, top + 1,
                 databaseNames: string.IsNullOrEmpty(database_name) ? null : new[] { database_name },
                 asOfUtc: windowEnd,
                 executionType: execution_type,
                 moduleName: module_name,
-                tags: tagScope));
+                tags: tagScope,
+                onClockAhead: ahead => clockAhead = ahead));
             var moreThanTop = rows.Count > top;
             if (moreThanTop) rows = rows.GetRange(0, top);
 
@@ -702,6 +705,12 @@ public sealed class McpQueryTools
                     dataService, resolved.ServerId, database_name, rows.Select(r => r.DatabaseName))) is { } storeErrorNote)
             {
                 topPayload[McpRuntimePrecondition.QueryStoreErrorNoteKey] = storeErrorNote;
+            }
+
+            /* #10959 (Darling's twin): the server's clock runs more than a day ahead of the store's, so its read ran without the collection-time floor. */
+            if (clockAhead is { } clockAheadBy)
+            {
+                topPayload["clock_ahead_note"] = LocalDataService.QueryStoreClockAheadNote(resolved.DisplayName, clockAheadBy);
             }
 
             topPayload["truncated"] = moreThanTop;
