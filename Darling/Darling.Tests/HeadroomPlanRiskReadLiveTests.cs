@@ -570,6 +570,8 @@ VALUES (1, $1, $2, $3, 0, 2, 200), (2, $1, $2, $3, 1, 2, 900), (3, $1, $2, $3, 0
             }
 
             await DarlingMcpTestData.ExecAsync(c, ct, HeadroomCeilingsReadLiveTests.MaterializedRollup(TimescaleSupport.CreateQueryStatsIoHourlySql));
+            /* The per-hour read takes the procedure kind too, so the store holds its io hourly as well. */
+            await DarlingMcpTestData.ExecAsync(c, ct, HeadroomCeilingsReadLiveTests.MaterializedRollup(TimescaleSupport.CreateProcedureStatsIoHourlySql));
             await DarlingMcpTestData.ExecAsync(c, ct, "DELETE FROM collect.query_stats WHERE collection_time < $1", DarlingMcpTestData.Naive(AsOf.AddDays(-4)));
         }, async (postgres, ct) =>
         {
