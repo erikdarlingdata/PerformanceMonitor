@@ -76,6 +76,45 @@ public sealed class PerfCastTabSlowLoadRenderTests
     }
 
     [Fact]
+    public void ASupersededLoadWhoseReadReturns_StillWritesItsLine_WithItsOpenReadMarked()
+    {
+        StaTestThread.Run(async () =>
+        {
+            /* The first pick's read ignores its token and is held, so it returns normally after a second pick has taken over. Its own side
+               read is never finished, so only a line from the first load names it, marked stopped by a newer pick. */
+            var tab = new PerfCastTab { SlowThresholdMs = 0 };
+            var lines = new List<string>();
+            tab.SlowLoadSink = lines.Add;
+            var held = new TaskCompletionSource<ViewerPerfCastRead>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var neverEnds = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var calls = 0;
+            tab.InitializeWith(
+                new[] { new DarlingServer(5, "Sales", "Sales", true, null) },
+                (query, _) =>
+                {
+                    if (++calls == 1)
+                    {
+                        _ = query.Timer!.Track("first pick side read", neverEnds.Task);
+                        return held.Task;
+                    }
+
+                    return Task.FromResult(new ViewerPerfCastRead(ViewerPerfCastRead.Data, null, Projection()));
+                });
+
+            var first = tab.LoadProjectionAsync();
+            await tab.LoadProjectionAsync();
+            held.SetResult(new ViewerPerfCastRead(ViewerPerfCastRead.Data, null, Projection()));
+            await first;
+
+            Assert.Equal(2, calls);
+            Assert.Equal(2, lines.Count);
+            var firstLine = Assert.Single(lines, l => l.Contains("first pick side read ", StringComparison.Ordinal));
+            Assert.Contains("(stopped by a newer pick)", firstLine, StringComparison.Ordinal);
+            Assert.DoesNotContain("show projection ", firstLine, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
     public void ALoadUnderTheThreshold_WritesNoLine()
     {
         StaTestThread.Run(async () =>

@@ -229,7 +229,14 @@ public partial class PerfCastTab : UserControl
         try
         {
             var read = await ViewerServerTab.Timed(timer, "perfcast projection read", _read(query with { Timer = timer }, cts.Token));
-            if (_loads.Superseded(nameof(LoadProjectionAsync), gen)) return;
+            if (_loads.Superseded(nameof(LoadProjectionAsync), gen))
+            {
+                /* A newer pick took over while this read returned normally: a slow one still leaves its line, its reads still out marked
+                   stopped by a newer pick (#11075). */
+                timer.MarkSuperseded();
+                timer.FinishAndLog("PerfCast", SlowLoadSink);
+                return;
+            }
 
             timer.Step("show projection", () => Show(read));
             LastRefreshedIndicator.Text = "Last refreshed " + ViewerTimeHelper.RefreshedStamp();

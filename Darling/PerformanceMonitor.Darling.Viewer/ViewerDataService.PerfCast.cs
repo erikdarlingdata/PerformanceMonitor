@@ -126,6 +126,7 @@ public sealed partial class ViewerDataService
     /// </summary>
     private async Task<ViewerPerfCastPlanRisk> ReadPerfCastPlanRiskAsync(DarlingServer server, DateTime end, int lookbackDays, CancellationToken cancellationToken)
     {
+        PlanRiskStartedOverride?.Invoke();
         if (MonitoredEngineKind.IsPostgres(server.EngineKind))
         {
             return new ViewerPerfCastPlanRisk(ViewerPerfCastPlanRisk.NotCollected,
@@ -180,12 +181,14 @@ public sealed partial class ViewerDataService
         var timer = query.Timer;
         var timeoutSeconds = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
 
-        /* #11075: none of the store reads but the limits judge needs another's answer, so they all start at once, each on its own pooled
-           connection under its own deadline, and the pick waits for the slowest instead of their sum. The side reads take a token of their
-           own, cancelled with the caller's or when the CPU read leaves nothing to project, so none outlives the read. */
+        /* #11075: none of the store reads but the limits judge needs another's answer, so the CPU, guardrail, limits and server clock reads
+           start at once, each on its own pooled connection under its own deadline, and the pick waits for the slowest instead of their sum.
+           The plan risk read starts once the CPU read is in and has a counted hour: it fans out to two pooled connections of its own and its
+           deadline runs from its start, so it does not spend that deadline waiting for the pool beside the CPU read's connection. The side
+           reads take a token of their own, cancelled with the caller's or when the CPU read leaves nothing to project, so none outlives the
+           read. */
         using var sideReads = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var cpuTask = ViewerServerTab.Timed(timer, "perfcast cpu read", DarlingHeadroomReader.ReadAsync(
-            _dataSource, server.ServerId, start, end, timeoutSeconds, cancellationToken));
+        var cpuTask = ViewerServerTab.Timed(timer, "perfcast cpu read", ReadPerfCastCpuHoursAsync(server.ServerId, start, end, timeoutSeconds, cancellationToken));
 
         /* #10653: the saved projection guardrail, read as of the window's end through the read get_headroom_projection takes, and a tripped
            one turns the quiet answer off. The Viewer reads no perfCast block of darling.json, so it judges at the default tolerance, the
@@ -197,8 +200,6 @@ public sealed partial class ViewerDataService
             ct => guardrailRead(server.ServerId, end, ct), server.DisplayName, timeoutSeconds, sideReads.Token));
         var limitsFactsTask = ViewerServerTab.Timed(timer, "perfcast sql limits read",
             ReadPerfCastLimitsFactsAsync(server, end, query.LookbackDays, timeoutSeconds, sideReads.Token));
-        var planRiskTask = ViewerServerTab.Timed(timer, "perfcast plan risk read",
-            ReadPerfCastPlanRiskAsync(server, end, query.LookbackDays, sideReads.Token));
         var clockTask = ViewerServerTab.Timed(timer, "perfcast server clock read", ReadPerfCastClockAsync(server, sideReads.Token));
 
         HeadroomCpuRead read;
@@ -208,13 +209,13 @@ public sealed partial class ViewerDataService
         }
         catch
         {
-            await StopSideReadsAsync(sideReads, guardrailTask, limitsFactsTask, planRiskTask, clockTask);
+            await StopSideReadsAsync(sideReads, guardrailTask, limitsFactsTask, clockTask);
             throw;
         }
 
         if (!read.CpuHours.Any(h => h.SampledMinutes >= CpuHeadroomEngine.MinimumSampledMinutes))
         {
-            await StopSideReadsAsync(sideReads, guardrailTask, limitsFactsTask, planRiskTask, clockTask);
+            await StopSideReadsAsync(sideReads, guardrailTask, limitsFactsTask, clockTask);
             var engineGap = ViewerServerTab.EngineGapNote(server.DisplayName, server.EngineEdition, server.EngineKind, "cpu_utilization", awsRdsKind: AwsRdsKind.None);
             if (engineGap is not null)
             {
@@ -226,6 +227,9 @@ public sealed partial class ViewerDataService
                 : string.Create(CultureInfo.InvariantCulture, $"No counted CPU hour in the {query.LookbackDays}-day window ending {end:o}: {read.CpuHours.Count} hours hold CPU samples, but none has {CpuHeadroomEngine.MinimumSampledMinutes} sampled minutes, so there is nothing to project from."),
                 null);
         }
+
+        var planRiskTask = ViewerServerTab.Timed(timer, "perfcast plan risk read",
+            ReadPerfCastPlanRiskAsync(server, end, query.LookbackDays, sideReads.Token));
 
         PerfCastGuardrailResult? guardrail;
         PerfCastAssumption? guardrailGap;
@@ -250,8 +254,11 @@ public sealed partial class ViewerDataService
         CpuProjection projection;
         try
         {
-            projection = await Task.Run(() => CpuHeadroomEngine.Project(request), cancellationToken);
-            limits = await JudgePerfCastLimitsAsync(server, await limitsFactsTask, timeoutSeconds, request, projection, cancellationToken);
+            /* The engine and the limits judge are booked on the load's clock by name, so a slow pick's line names their CPU time. */
+            projection = await ViewerServerTab.Timed(timer, "perfcast projection engine", Task.Run(() => CpuHeadroomEngine.Project(request), cancellationToken));
+            var limitsFacts = await limitsFactsTask;
+            limits = await ViewerServerTab.Timed(timer, "perfcast limits judge",
+                JudgePerfCastLimitsAsync(server, limitsFacts, timeoutSeconds, request, projection, cancellationToken));
             planRisk = await planRiskTask;
             clock = await clockTask;
         }
@@ -296,6 +303,24 @@ public sealed partial class ViewerDataService
             return ViewerTimeHelper.MachineClock();
         }
     }
+
+    /// <summary>The CPU read of a PerfCast pick through <c>DarlingHeadroomReader.ReadAsync</c>, after
+    /// <see cref="CpuReadBeforeOverride"/> when a test sets one.</summary>
+    private async Task<HeadroomCpuRead> ReadPerfCastCpuHoursAsync(int serverId, DateTime start, DateTime end, int timeoutSeconds, CancellationToken cancellationToken)
+    {
+        if (CpuReadBeforeOverride is { } before)
+        {
+            await before(cancellationToken);
+        }
+
+        return await DarlingHeadroomReader.ReadAsync(_dataSource, serverId, start, end, timeoutSeconds, cancellationToken);
+    }
+
+    /// <summary>Runs just before the CPU read's store read, with its token (the tests' seam, #11075). Null in the product.</summary>
+    internal Func<CancellationToken, Task>? CpuReadBeforeOverride { get; set; }
+
+    /// <summary>Runs as the plan risk read starts, before its deadline is set (the tests' seam, #11075). Null in the product.</summary>
+    internal Action? PlanRiskStartedOverride { get; set; }
 
     /// <summary>The saved projection guardrail read in place of the store's (the tests' seam): server id, as-of and the token.</summary>
     internal Func<int, DateTime, CancellationToken, Task<PerfCastGuardrailResult>>? GuardrailReadOverride { get; set; }

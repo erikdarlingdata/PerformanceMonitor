@@ -174,6 +174,53 @@ VALUES (1, $3, $1, $2, 'db', '0xE01', '0xE01', 50000000, 50000000, 10, 3600, $4,
     }
 
     [Fact]
+    public async Task TheTabsPlanRiskRead_StartsOnlyOnceTheCpuReadIsIn()
+    {
+        await WithStoreAsync(async (_, viewer, ct) =>
+        {
+            /* #11075: the CPU read is held at its start. The plan risk read and its deadline start only once it is in, so while it is held
+               the plan risk read has not started: its deadline is not spent waiting beside the CPU read for a pooled connection. */
+            var cpuHeld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var planRiskStarts = 0;
+            viewer.CpuReadBeforeOverride = token => cpuHeld.Task.WaitAsync(token);
+            viewer.PlanRiskStartedOverride = () => Interlocked.Increment(ref planRiskStarts);
+
+            var pending = viewer.ReadPerfCastCpuAsync(Query(), ct);
+            Assert.Equal(0, Volatile.Read(ref planRiskStarts));
+
+            cpuHeld.SetResult();
+            var read = await pending;
+            Assert.Equal(ViewerPerfCastRead.Data, read.Status);
+            Assert.Equal(1, Volatile.Read(ref planRiskStarts));
+            Assert.Equal(PlanRiskEngine.StatePlanRisk, read.PlanRisk?.State);
+        });
+    }
+
+    [Fact]
+    public async Task TheTabsRead_BooksEachReadTheEngineAndTheLimitsJudge_OnTheQuerysClock()
+    {
+        await WithStoreAsync(async (_, viewer, ct) =>
+        {
+            /* #11075: the tab hands its load clock in with the query. The line a slow pick writes names the five store reads, the projection
+               engine and the limits judge. The threshold is 0 ms, so the line is written whatever the reads took. */
+            var timer = new ViewerLoadTimer(0);
+            var read = await viewer.ReadPerfCastCpuAsync(Query() with { Timer = timer }, ct);
+            Assert.Equal(ViewerPerfCastRead.Data, read.Status);
+
+            var line = timer.Finish("PerfCast");
+            Assert.NotNull(line);
+            foreach (var name in new[]
+                     {
+                         "perfcast cpu read", "perfcast guardrail read", "perfcast sql limits read", "perfcast plan risk read",
+                         "perfcast server clock read", "perfcast projection engine", "perfcast limits judge",
+                     })
+            {
+                Assert.Contains(name + " ", line, StringComparison.Ordinal);
+            }
+        });
+    }
+
+    [Fact]
     public async Task TheTabsSpillsRead_TakesHalfTheTabsOwnDeadline_AndPastItKeepsThePlanRisks()
     {
         await WithStoreAsync(async (_, viewer, ct) =>
