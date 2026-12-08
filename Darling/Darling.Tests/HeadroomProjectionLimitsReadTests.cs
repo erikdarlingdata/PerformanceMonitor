@@ -121,9 +121,12 @@ FROM generate_series($5::int, $5::int + $6::int - 1) AS g",
     private static List<JsonElement> Findings(JsonElement limits) => limits.GetProperty("findings").EnumerateArray().ToList();
 
     /* #11073: the same load at 1.333x queries. The reply gives the multiplier applied to the hundredth the sentences show, 1.33, and
-       the worker threads used as the sentence shows them: 20 of 960 at 1.333x is 26.66, shown as 27. */
-    [Fact]
-    public async Task AFractionalMultiplierReadsInTheReplyAsTheSentencesShowIt()
+       the worker threads used as the sentence shows them: 20 of 960 at 1.333x is 26.66, shown as 27. A positive multiplier under
+       0.005 keeps two significant digits in the reply and the sentence, so 0.004x never reads as 0. */
+    [Theory]
+    [InlineData(1.333, 1.33, "At 1.33x queries, the peak of 20 worker threads becomes 27 of the 960 max worker threads (untested).")]
+    [InlineData(0.004, 0.004, "At 0.004x queries, the peak of 20 worker threads becomes ")]
+    public async Task AFractionalMultiplierReadsInTheReplyAsTheSentencesShowIt(double requested, double applied, string workersSentence)
     {
         var from = AsOf.AddDays(-21);
         var spike = from.AddDays(8).AddHours(3);
@@ -149,16 +152,18 @@ VALUES ($1, $2, $3, $4, 'SQLServer:SQL Statistics', 'Batch Requests/sec', '', $5
             await StandardPropertiesAsync(c, ct, 24, 1, 24);
         }, async (postgres, ct) =>
         {
-            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 21, queries_multiplier: 1.333, as_of: AsOfText, cancellationToken: ct));
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 21, queries_multiplier: requested, as_of: AsOfText, cancellationToken: ct));
             Assert.False(root.TryGetProperty("status", out _), root.ToString());
             var cpu = root.GetProperty("cpu");
             Assert.True(cpu.GetProperty("multiplier_check").GetProperty("passed").GetBoolean(), cpu.GetProperty("multiplier_check").ToString());
-            Assert.Equal(1.33, cpu.GetProperty("queries_multiplier_applied").GetDouble());
-            Assert.Equal(1.333, cpu.GetProperty("queries_multiplier_requested").GetDouble());
+            Assert.Equal(applied, cpu.GetProperty("queries_multiplier_applied").GetDouble());
+            Assert.Equal(requested, cpu.GetProperty("queries_multiplier_requested").GetDouble());
 
             var workers = Assert.Single(Findings(root.GetProperty("limits")), f => f.GetProperty("kind").GetString() == "worker_threads");
-            Assert.Equal("At 1.33x queries, the peak of 20 worker threads becomes 27 of the 960 max worker threads (untested).", workers.GetProperty("sentence").GetString());
-            Assert.Equal(27.0, workers.GetProperty("used").GetDouble());
+            string sentence = workers.GetProperty("sentence").GetString()!;
+            Assert.StartsWith(workersSentence, sentence, StringComparison.Ordinal);
+            // The reply's used is the count the sentence shows.
+            Assert.Contains(string.Create(CultureInfo.InvariantCulture, $"becomes {workers.GetProperty("used").GetDouble():0} of the 960 max worker threads"), sentence, StringComparison.Ordinal);
         });
     }
 

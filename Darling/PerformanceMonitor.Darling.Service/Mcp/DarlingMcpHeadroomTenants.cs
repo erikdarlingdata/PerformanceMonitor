@@ -521,7 +521,7 @@ internal static class DarlingMcpHeadroomTenants
             if (applied.Clamped)
             {
                 list.Add(new("tenants_clamped", string.Create(Inv,
-                    $"{(one ? "The tenant asks" : "The tenants ask")} {cpu.Multiplier:0.00}x the CPU tied to {noun}s, past the highest load the server has shown, so {(one ? "it was" : "they were")} projected only to that edge, at {applied.Projection.QueriesMultiplierApplied:0.00}x.")));
+                    $"{(one ? "The tenant asks" : "The tenants ask")} {cpu.Multiplier:0.00}x the CPU tied to {noun}s, past the highest load the server has shown, so {(one ? "it was" : "they were")} projected only to that edge, at {DarlingMcpHeadroomTools.ShownMultiplierText(applied.Projection.QueriesMultiplierApplied)}x.")));
             }
         }
 

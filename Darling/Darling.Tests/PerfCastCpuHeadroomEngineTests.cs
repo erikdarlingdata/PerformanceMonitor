@@ -24,6 +24,18 @@ public sealed class PerfCastCpuHeadroomEngineTests
     private static readonly DateTime LookbackStart = AsOf.AddDays(-28);
     private const double P95Lift = 5.0;
 
+    /// <summary>#11073: a multiplier shows to the hundredth, and a positive one that would show as 0 keeps two significant digits.</summary>
+    [Theory]
+    [InlineData(1.333, 1.33)]
+    [InlineData(2.0, 2.0)]
+    [InlineData(0.005, 0.01)]
+    [InlineData(0.004, 0.004)]
+    [InlineData(0.00449, 0.0045)]
+    [InlineData(0.0000123, 0.000012)]
+    [InlineData(0.0, 0.0)]
+    public void A_shown_multiplier_never_reads_as_zero_for_a_positive_one(double multiplier, double shown) =>
+        Assert.Equal(shown, CpuHeadroomEngine.ShownMultiplier(multiplier));
+
     /// <summary>Weekday business hours 60%, weekday nights 20%, weekends 10%.</summary>
     private static double Pattern(DateTime hour) =>
         hour.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday ? 10.0

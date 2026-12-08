@@ -49,6 +49,17 @@ public static class CpuHeadroomEngine
     /// a larger one, a non-finite one and one at or under 0). The engine applies at most what the server offers.</summary>
     public const double MaxQueriesMultiplier = 10.0;
 
+    /// <summary>#11073: a queries multiplier as the answers and sentences show it: to the hundredth, or, for a positive one that would
+    /// show as 0, to its first two significant digits (0.004 shows as 0.004), so a load that is applied never reads as 0.</summary>
+    public static double ShownMultiplier(double multiplier)
+    {
+        double hundredth = Math.Round(multiplier, 2, MidpointRounding.AwayFromZero);
+        if (hundredth != 0 || !(multiplier > 0) || !double.IsFinite(multiplier))
+            return hundredth;
+        int places = 1 - (int)Math.Floor(Math.Log10(multiplier));
+        return places > 15 ? multiplier : Math.Round(multiplier, places, MidpointRounding.AwayFromZero);
+    }
+
     /// <summary>The CPU limit by default, in percent of today's CPUs.</summary>
     public const double DefaultLimitPercent = 80.0;
 
