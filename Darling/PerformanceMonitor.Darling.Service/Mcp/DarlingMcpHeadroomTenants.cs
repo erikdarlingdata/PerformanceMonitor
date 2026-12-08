@@ -194,6 +194,7 @@ internal static class DarlingMcpHeadroomTenants
                     Unit = TenantUnitKind.WorkloadGroup,
                     Include = ask.Include,
                     Exclude = ask.Exclude,
+                    CollectorRunsInWindow = groupRead.RunsInWindow,
                 };
             }
             else if (unit == TenantUnitKind.Schema)

@@ -480,9 +480,13 @@ public static class TenantGrowthEngine
         : string.Create(CultureInfo.InvariantCulture, $"{string.Join(", ", names.Take(SentenceNamesShown))} and {names.Count - SentenceNamesShown} more");
 
     /// <summary>#10539: why a server has no tenant workload group: no group CPU read, or only internal and default, which Standard, Web
-    /// and Express before SQL Server 2025 hold alone. A window whose runs all failed is answered before the engine runs (#10975).</summary>
+    /// and Express before SQL Server 2025 hold alone. A window whose runs all failed is answered before the engine runs (#10975). With
+    /// runs logged and no group row (#10975), the rows aged out (by default the run log keeps 60 days and the group rows 30) or were never
+    /// written, so the collector is not said to have not run.</summary>
     private static string NoGroupReason(TenantGrowthRequest request) => request.Databases.Count == 0
-        ? "No workload group CPU was read for this server in the window, so there is no tenant to add more of. The resource_governor_stats collector has not run in it."
+        ? request.CollectorRunsInWindow > 0
+            ? string.Create(CultureInfo.InvariantCulture, $"No workload group CPU was read for this server in the window, so there is no tenant to add more of. The resource_governor_stats collector logged {request.CollectorRunsInWindow} runs in it, but the store holds no workload group row for the window: the rows aged out of the store's retention or were never written.")
+            : "No workload group CPU was read for this server in the window, so there is no tenant to add more of. The resource_governor_stats collector has not run in it."
         : "This server has only the internal and default workload groups, so there is no tenant workload group to add more of. Standard, Web and Express editions before SQL Server 2025 hold only those two. default is a tenant only when a tenant_include entry is exactly default.";
 
     /// <summary>Why there is no tenant database. "Only the system databases" is said only when the size read held files and every database

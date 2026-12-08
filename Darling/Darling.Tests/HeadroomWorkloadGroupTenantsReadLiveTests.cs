@@ -315,9 +315,9 @@ FROM unnest(string_to_array($4, ',')) WITH ORDINALITY AS s(status, n)",
         });
     }
 
-    /// <summary>#10975: one server CPU hour with no group CPU is counted under the unit's own key.</summary>
+    /// <summary>#10975, a guard on existing behavior: one server CPU hour with no group CPU is counted under the unit's own key.</summary>
     [Fact]
-    public async Task An_hour_with_server_cpu_and_no_group_cpu_counts_as_not_collected()
+    public async Task An_hour_with_server_cpu_and_no_group_cpu_stays_counted_under_the_workload_group_key()
     {
         await WithStoreAsync(async (c, ct) =>
         {
@@ -352,6 +352,58 @@ FROM generate_series(1, 2) AS n",
                 var g2 = Assert.Single(read.Groups);
                 Assert.Equal(120, g2.MeanRequestsPerHour!.Value, 6);
             });
+    }
+
+    /// <summary>#10975: with as_of on the hour, the requests stamped at as_of are over the hour before even when that hour holds only a
+    /// baseline. In (02:00, 05:00]: 60 requests at 03:00 and 60 at 03:30, each over half an hour, a restart's baseline at 04:00 and 120
+    /// requests at 05:00 over the hour from 04:00. 240 requests over 2 hours are 120 an hour, not 240.</summary>
+    [Fact]
+    public async Task Requests_stamped_at_an_as_of_on_the_hour_count_the_hour_before_as_their_span()
+    {
+        var two = AsOf.AddHours(-22);
+        await WithStoreAsync(
+            (c, ct) => DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.resource_governor_stats
+    (collection_id, collection_time, server_id, server_name, group_id, group_name, pool_id, statistics_start_time, total_cpu_usage_ms,
+     total_request_count, delta_cpu_usage_ms, delta_request_count, delta_pool_cpu_usage_ms, sample_interval_seconds)
+SELECT 7100 + r.n, $3::timestamp + r.at, $1, $2, 257, 'g2', 2, $3::timestamp - interval '1 day', 0, 0, 1000, r.requests, 0, r.secs
+FROM (VALUES (1, interval '1 hour', 60, 1800), (2, interval '90 minutes', 60, 1800), (3, interval '2 hours', 999, 0), (4, interval '3 hours', 120, 3600)) AS r(n, at, requests, secs)",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(two)),
+            async (postgres, ct) =>
+            {
+                var read = await DarlingPerfCastWorkloadGroupReader.ReadAsync(postgres, BoxId, TimeSpan.FromHours(3), two.AddHours(3), TimeSpan.FromSeconds(30), ct);
+                var g2 = Assert.Single(read.Groups);
+                Assert.Equal(new double?[] { null, 120, null, 120 }, g2.Requests);
+                Assert.Equal(120, g2.MeanRequestsPerHour!.Value, 6);
+            });
+    }
+
+    /// <summary>#10975: runs logged in the window with no group row (the rows aged out, or were never written) answer empty saying so,
+    /// not that the collector has not run. SUCCESS runs alone, and SUCCESS or SKIPPED mixed with a failure, are not all failed.</summary>
+    [Theory]
+    [InlineData("SUCCESS,SUCCESS")]
+    [InlineData("SUCCESS,ERROR")]
+    [InlineData("SKIPPED,ERROR")]
+    public async Task Runs_logged_with_no_group_row_say_the_rows_are_not_stored_not_that_the_collector_has_not_run(string statuses)
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await CpuAsync(c, ct, BoxId, BoxServer);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected, drain_rows_read)
+SELECT 900 + s.n, $1, $2, 'resource_governor_stats', $3::timestamp + s.n * interval '1 hour', 5, s.status, 0, NULL
+FROM unnest(string_to_array($4, ',')) WITH ORDINALITY AS s(status, n)",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(AsOf.AddDays(-1)), statuses);
+        }, async (postgres, ct) =>
+        {
+            var root = await AnswerAsync(postgres, 2, ct);
+            Assert.Equal("empty", Text(root, "tenants_status"));
+            string note = Text(root, "tenants_note")!;
+            Assert.Contains("logged 2 runs in it, but the store holds no workload group row for the window", note, StringComparison.Ordinal);
+            Assert.Contains("aged out of the store's retention or were never written", note, StringComparison.Ordinal);
+            Assert.DoesNotContain("has not run", note, StringComparison.Ordinal);
+            Assert.Equal(1.0, root.GetProperty("cpu").GetProperty("queries_multiplier_applied").GetDouble());
+        });
     }
 
     /// <summary>A second connection holds an ACCESS EXCLUSIVE lock on collect.resource_governor_stats, which only the tenant read reads,

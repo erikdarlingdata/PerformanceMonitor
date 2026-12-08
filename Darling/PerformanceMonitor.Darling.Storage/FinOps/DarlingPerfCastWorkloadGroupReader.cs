@@ -21,9 +21,9 @@ namespace PerformanceMonitor.Darling.Storage.FinOps;
 /// counted row for the group, never 0. <paramref name="Requests"/> is the counted <c>delta_request_count</c> per hour, context only:
 /// requests are not the load. <paramref name="MeanRequestsPerHour"/> is the requests summed over the hours that hold counted requests,
 /// divided by the part of those hours inside the window in hours, the span the CPU side divides by (#10893): an edge hour's trimmed
-/// requests are over its covered part, not a whole hour, and as_of's hour with no time inside the window (#10975) adds its requests and
-/// no time. Null with no counted requests, or with requests only in that hour. A group dropped and re-created under a new id is
-/// the same unit by name.</summary>
+/// requests are over its covered part, not a whole hour, and the requests stamped at an as_of on the hour (#10975), in an hour with no
+/// time inside the window, are over the hour before, which counts once. Null with no counted requests. A group dropped and re-created
+/// under a new id is the same unit by name.</summary>
 public sealed record PerfCastWorkloadGroupCpu(string GroupName, IReadOnlyList<double?> CpuMs, IReadOnlyList<double?> Requests, double? MeanRequestsPerHour);
 
 /// <summary>
@@ -266,10 +266,10 @@ GROUP BY 1";
             runs.RunsWithoutDrain,
             []);
 
-        /* The part of each hour inside (start, end], in hours. #10975: an hour with no time inside the window (as_of on the hour, whose
-           hour holds only the rows stamped exactly at as_of) adds none: its rows' intervals end at as_of, so they lie in the hours before,
-           and their requests are over time those hours already count. TenantGrowthEngine's CoveredMs keeps a whole hour there for CPU,
-           where the hour is never counted. */
+        /* The part of each hour inside (start, end], in hours. #10975: an hour with no time inside the window is as_of's own hour with
+           as_of on the hour, which holds only the rows stamped exactly at as_of. Those rows' intervals end at as_of and are an hour or
+           less (a longer gap is a baseline), so they lie in the hour before. TenantGrowthEngine's CoveredMs keeps a whole hour there for
+           CPU, where the hour is never counted. */
         var covered = hours.Select(h =>
         {
             var from = start > h ? start : h;
@@ -278,6 +278,8 @@ GROUP BY 1";
             return part > 0 ? part : 0.0;
         }).ToList();
 
+        /* #10975: each hour's requests are over that hour's covered part, and the requests in an hour with no covered part are over the
+           hour before, so that hour's part counts once when either of the two holds requests. */
         double? MeanRequests(double?[] perHour)
         {
             double sum = 0, span = 0;
@@ -286,6 +288,12 @@ GROUP BY 1";
                 if (perHour[i] is double n)
                 {
                     sum += n;
+                }
+
+                bool holdsOwn = perHour[i] is not null && covered[i] > 0;
+                bool holdsNext = i + 1 < perHour.Length && perHour[i + 1] is not null && covered[i + 1] == 0;
+                if (holdsOwn || holdsNext)
+                {
                     span += covered[i];
                 }
             }
