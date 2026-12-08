@@ -451,6 +451,11 @@ AND   NOT EXISTS (SELECT 1 FROM collect.query_store_compose_stamp_built AS b WHE
             explain.Parameters.Add(Stamp(plan.E));
             explain.Parameters.Add(Int(TopFill.FinalCandidates(Top)));
             explain.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Timestamp, Value = QueryStoreTopStartHours.HourValues(plan) });
+            foreach (var bound in QueryStoreTopStartHours.RangeValues(plan))
+            {
+                explain.Parameters.Add(Stamp(bound));
+            }
+
             var json = Convert.ToString(await explain.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture)!;
             using var document = JsonDocument.Parse(json);
             var scans = PlanNodes(document.RootElement[0].GetProperty("Plan"))
