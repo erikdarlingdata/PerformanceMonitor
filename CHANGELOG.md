@@ -21,6 +21,10 @@ Releases before 3.0.0 are not archived: those entries carry no prose to move.
 
 ## [Unreleased]
 
+### Changed
+
+- **The exporter may now export `resource_governor_stats`** ([#11053]) - the table holds numbers plus workload group and pool names, no logins or host names, so the optional-table registry adds it as a Candidate. It needs Darling schema V344 and stays off by default: a store exports it only when its `optional-tables.txt` names it.
+
 ## [3.14.0] - 2026-11-27
 
 Full entries: [docs/changelog/3.14.md](docs/changelog/3.14.md)
@@ -8634,3 +8638,4 @@ Full entries: [docs/changelog/3.0.md](docs/changelog/3.0.md)
 [#9846]: https://github.com/erikdarlingdata/PerformanceMonitor/pull/9846
 [#9849]: https://github.com/erikdarlingdata/PerformanceMonitor/pull/9849
 [#9860]: https://github.com/erikdarlingdata/PerformanceMonitor/pull/9860
+[#11053]: https://github.com/erikdarlingdata/PerformanceMonitor/pull/11053
