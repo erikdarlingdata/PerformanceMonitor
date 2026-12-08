@@ -609,16 +609,16 @@ VALUES ($1, 'query_stats', $2, $3 || '_SQL', 0, 400, 'db', $3, 600000, $4, $4, $
     [Fact]
     public async Task ANewerDigestWhoseGzipInflatesToNoContentDoesNotHideAnOlderReadablePlan()
     {
-        /* #10992: the default write path and the recompression maintenance store an empty plan as gzip of "" with NULL text. The newest
-           sample's dimension row is gzip of "" (0xX01) or of whitespace (0xX02), so the read passes over it and the older sample's
-           crossing plan is listed. 0xX03 has three newer such digests above its readable sample, one per read, so it counts in
-           plans_missing. */
+        /* #10992: the default write path and the recompression maintenance store a plan's text through CompressContent with NULL text.
+           The newest sample's dimension row is CompressContent("") (0xX01) or the gzip of whitespace (0xX02), so the read passes over it
+           and the older sample's crossing plan is listed. 0xX03 has three newer digests whose gzip is whitespace above its readable
+           sample, one per read, so it counts in plans_missing. */
         await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
         {
             await CpuHourAsync(c, ct, Matched);
             await DimRowAsync(c, ct, [0x40, 0x01], null, PayloadDimensions.CompressContent(""));
             await DimRowAsync(c, ct, [0x40, 0x02], null, PayloadDimensions.CompressContent(" \r\n\t "));
-            await DimRowAsync(c, ct, [0x40, 0x03], null, PayloadDimensions.CompressContent(""));
+            await DimRowAsync(c, ct, [0x40, 0x03], null, PayloadDimensions.CompressContent(" "));
             await DimRowAsync(c, ct, [0x40, 0x04], null, PayloadDimensions.CompressContent("  "));
             await DimRowAsync(c, ct, [0x40, 0x05], null, PayloadDimensions.CompressContent("\n"));
             await FullRowAsync(c, ct, 1, Matched.AddMinutes(10), "0xX01", 50_000_000, CrossingPlanXml);
