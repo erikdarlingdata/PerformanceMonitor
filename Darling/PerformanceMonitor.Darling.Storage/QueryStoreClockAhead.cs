@@ -36,8 +36,8 @@ public static class QueryStoreClockAhead
     /// floor is the hour alone, so every other caller of the statement reads what it always did.
     /// </summary>
     public const string CollectionFloorSql =
-        QueryStoreIntervalWide.CollectionFloorSlackSql
-        + " + make_interval(secs => coalesce(nullif(current_setting('" + SettingName + "', true), ''), '0')::double precision)";
+        "(" + QueryStoreIntervalWide.CollectionFloorSlackSql
+        + " + make_interval(secs => coalesce(nullif(current_setting('" + SettingName + "', true), ''), '0')::double precision))";
 
     /// <summary>
     /// How far the server's clock runs ahead of the store's, or null when it does not by more than <see cref="Slack"/>. A clock is the server's
