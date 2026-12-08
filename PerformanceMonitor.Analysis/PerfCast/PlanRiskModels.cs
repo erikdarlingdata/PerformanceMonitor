@@ -63,7 +63,8 @@ public sealed record PlanRiskLeftOut(string Signal, string Reason);
 public sealed record PlanRiskAssumption(string Key, string Sentence);
 
 /// <summary>The engine's answer (#10535). <paramref name="QueriesLeftOff"/> counts flagged queries past the display cap.
-/// <paramref name="PlansParsed"/> counts the plans judged against a line, and <paramref name="PlansWithoutLine"/> the parsed plans with no
+/// <paramref name="PlansParsed"/> counts the parsed plans with a line to judge against, a fixed grant included though its grant is never
+/// compared with the line, and <paramref name="PlansWithoutLine"/> the parsed plans with no
 /// line to judge against (no resource semaphore snapshot and no EstimatedAvailableMemoryGrant), which are not judged.
 /// <paramref name="SpillsRead"/> is false when the spills were not read (#11039), so no query is listed for its spills.</summary>
 public sealed record PlanRiskResult(

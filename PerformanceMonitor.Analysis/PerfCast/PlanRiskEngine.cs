@@ -176,24 +176,38 @@ public static class PlanRiskEngine
         {
             /* #11072: with the spills unread, a spilling query goes unlisted, so the state does not say nothing is flagged. */
             state = request.SpillsRead ? StateNothingFlagged : StateSpillsNotRead;
-            string nonePasses = parsed == 1
-                ? "The 1 query whose plan was judged against a line does not pass the most one query can be granted by 10x data"
-                : string.Create(Inv, $"None of the {parsed} queries whose plan was judged against a line passes the most one query can be granted by 10x data");
+            /* A fixed grant has a line but Judge never compares it (it does not scale with rows), so the sentence counts only the plans it
+               compared and names the fixed grants apart. */
+            int fixedGrants = candidates.Count(c => c.Plan is { } p && HasLine(p, request.StoreLineKb) && !Scales(p));
+            int compared = parsed - fixedGrants;
+            string nonePasses = compared switch
+            {
+                0 => "No query's grant was judged against a line",
+                1 => "The 1 query whose plan was judged against a line does not pass the most one query can be granted by 10x data",
+                _ => string.Create(Inv, $"None of the {compared} queries whose plan was judged against a line passes the most one query can be granted by 10x data"),
+            };
             string noneSpills = candidates.Count == 1
                 ? ", and the 1 query with the most CPU has no spill in reach"
                 : string.Create(Inv, $", and none of the {candidates.Count} queries with the most CPU spills in reach");
             sentence = nonePasses + (request.SpillsRead ? noneSpills : "") + ". Not a forecast of the plans SQL Server picks.";
+            if (fixedGrants > 0)
+            {
+                sentence += fixedGrants == 1
+                    ? $" {OfThem(candidates.Count, 1)} has a fixed grant that does not scale with rows, so it is not judged on its grant."
+                    : $" {OfThem(candidates.Count, fixedGrants)} have a fixed grant that does not scale with rows, so they are not judged on their grants.";
+            }
         }
 
         if (state != StateUnavailable && missing + tooLarge > 0)
         {
             int unreadPlans = missing + tooLarge;
-            sentence += string.Create(Inv, $" {unreadPlans} of them had no stored plan the section could read ({tooLarge} too large to read, see get_oversized_plan_backlog), {OnlySpills(request.SpillsRead, unreadPlans)}.");
+            sentence += string.Create(Inv, $" {OfThem(candidates.Count, unreadPlans)} had no stored plan the section could read ({tooLarge} too large to read, see get_oversized_plan_backlog), {OnlySpills(request.SpillsRead, unreadPlans)}.");
         }
 
         if (state != StateUnavailable && withoutLine > 0)
         {
-            sentence += string.Create(Inv, $" {withoutLine} parsed with no line to judge against, {OnlySpills(request.SpillsRead, withoutLine)}.");
+            string who = candidates.Count == 1 ? "It" : string.Create(Inv, $"{withoutLine}");
+            sentence += string.Create(Inv, $" {who} parsed with no line to judge against, {OnlySpills(request.SpillsRead, withoutLine)}.");
         }
 
         if (candidates.Count > 0 && !request.SpillsRead)
@@ -207,6 +221,11 @@ public static class PlanRiskEngine
 
     /// <summary>A count of queries with its noun, "1 query" or "3 queries" (#11072).</summary>
     private static string Queries(int count) => CountText.Plural(count, "query", "queries");
+
+    /// <summary>The subject of a clause about <paramref name="count"/> of the <paramref name="candidates"/> ranked queries: "It" when only one
+    /// query is ranked, else "N of them" (#11072).</summary>
+    private static string OfThem(int candidates, int count) =>
+        candidates == 1 ? "It" : string.Create(Inv, $"{count} of them");
 
     /// <summary>The clause that says how <paramref name="count"/> unjudged plans are judged, in the singular at 1 (#11072).</summary>
     private static string OnlySpills(bool spillsRead, int count) => (spillsRead, count == 1) switch

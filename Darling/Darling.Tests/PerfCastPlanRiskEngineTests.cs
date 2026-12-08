@@ -219,7 +219,7 @@ public sealed class PerfCastPlanRiskEngineTests
         Assert.Contains("no resource semaphore snapshot in the window", noLine.Sentence, StringComparison.Ordinal);
 
         /* Beside a judged plan, nothing_flagged names only the judged plans and says the other went unjudged. */
-        var mixed = Compute(null, Candidate("0xA", Grant(1000, 1100, availableKb: 20000)), Candidate("0xB", Grant(1000, 11000)));
+        var mixed = Compute(null, Candidate("0xA", Grant(1000, 2100, availableKb: 20000)), Candidate("0xB", Grant(1000, 11000)));
         Assert.Equal(PlanRiskEngine.StateNothingFlagged, mixed.State);
         Assert.Equal(1, mixed.PlansParsed);
         Assert.Equal(1, mixed.PlansWithoutLine);
@@ -313,15 +313,16 @@ public sealed class PerfCastPlanRiskEngineTests
         Assert.StartsWith("Of the 2 queries with the most CPU in the lookback, 1 carries a plan risk: ",
             Compute(20000, Candidate("0xA", Grant(1000, 11000)), Candidate("0xB", fixedPlan, rank: 2)).Sentence, StringComparison.Ordinal);
 
+        /* 1,000 + 1,100 x 10 = 12,000 is under the 20,000 KB line: compared and not listed. */
         Assert.Equal("The 1 query whose plan was judged against a line does not pass the most one query can be granted by 10x data, and the 1 query with the most CPU has no spill in reach. " + Tail,
-            Compute(1000, Candidate("0xA", fixedPlan)).Sentence);
+            Compute(20000, Candidate("0xA", Grant(1000, 2100))).Sentence);
         Assert.Equal("None of the 2 queries whose plan was judged against a line passes the most one query can be granted by 10x data, and none of the 2 queries with the most CPU spills in reach. " + Tail,
-            Compute(1000, Candidate("0xA", fixedPlan), Candidate("0xB", fixedPlan, rank: 2)).Sentence);
-        static PlanRiskCandidate Unread(string hash, int rank) => new(hash, "db", 1000, rank, PlanRiskPlanXml.Facts(PlanRiskPlanXml.Plan(PlanRiskPlanXml.Statement(40960, 40960, PlanRiskPlanXml.Sort(PlanRiskPlanXml.Scan(100000, 100000))))), false, null, null, null);
+            Compute(20000, Candidate("0xA", Grant(1000, 2100)), Candidate("0xB", Grant(1000, 2100), rank: 2)).Sentence);
+        static PlanRiskCandidate Unread(string hash, int rank) => new(hash, "db", 1000, rank, Grant(1000, 2100), false, null, null, null);
         Assert.StartsWith("The 1 query whose plan was judged against a line does not pass the most one query can be granted by 10x data. " + Tail,
-            PlanRiskEngine.Compute(new PlanRiskRequest([Unread("0xA", 1)], 1000, SpillsRead: false, SpillsReadSeconds: 5)).Sentence, StringComparison.Ordinal);
+            PlanRiskEngine.Compute(new PlanRiskRequest([Unread("0xA", 1)], 20000, SpillsRead: false, SpillsReadSeconds: 5)).Sentence, StringComparison.Ordinal);
         Assert.StartsWith("None of the 2 queries whose plan was judged against a line passes the most one query can be granted by 10x data. " + Tail,
-            PlanRiskEngine.Compute(new PlanRiskRequest([Unread("0xA", 1), Unread("0xB", 2)], 1000, SpillsRead: false, SpillsReadSeconds: 5)).Sentence, StringComparison.Ordinal);
+            PlanRiskEngine.Compute(new PlanRiskRequest([Unread("0xA", 1), Unread("0xB", 2)], 20000, SpillsRead: false, SpillsReadSeconds: 5)).Sentence, StringComparison.Ordinal);
 
         var noPlan = Compute(1000, Candidate("0xA", null));
         Assert.StartsWith("The 1 query with the most CPU has no stored plan the section could read in its newest 100 samples at or before as_of, so no plan risk is judged.", noPlan.Sentence, StringComparison.Ordinal);
@@ -344,7 +345,7 @@ public sealed class PerfCastPlanRiskEngineTests
     public void UnjudgedPlanClauses_ReadInTheSingularAtOne_AndThePluralAboveIt(bool spillsRead)
     {
         /* #11072: one judged plan beside one with no stored plan and one with no line, then two of each. */
-        var judged = Grant(1000, 1100, availableKb: 20000);
+        var judged = Grant(1000, 2100, availableKb: 20000);
         var noLine = Grant(1000, 11000);
         PlanRiskCandidate C(string hash, PlanRiskPlanFacts? plan, int rank) =>
             new(hash, "db", 1000, rank, plan, false, spillsRead ? 0 : null, null, null);
@@ -363,6 +364,56 @@ public sealed class PerfCastPlanRiskEngineTests
         string expectedState = spillsRead ? PlanRiskEngine.StateNothingFlagged : PlanRiskEngine.StateSpillsNotRead;
         Assert.Equal(expectedState, one.State);
         Assert.Equal(expectedState, two.State);
+    }
+
+    [Fact]
+    public void FixedGrant_IsNamedApart_AndNotCountedAsJudgedAgainstTheLine()
+    {
+        /* #11072: a fixed 40,960 KB grant over a 1,000 KB line is never compared with the line, so no sentence says it was judged and does
+           not pass. The state stays nothing_flagged, and plans_parsed still counts it. */
+        var fixedPlan = PlanRiskPlanXml.Facts(PlanRiskPlanXml.Plan(PlanRiskPlanXml.Statement(40960, 40960, PlanRiskPlanXml.Sort(PlanRiskPlanXml.Scan(100000, 100000)))));
+        const string Tail = "Not a forecast of the plans SQL Server picks.";
+
+        var alone = Compute(1000, Candidate("0xA", fixedPlan));
+        Assert.Equal(PlanRiskEngine.StateNothingFlagged, alone.State);
+        Assert.Equal(1, alone.PlansParsed);
+        Assert.Equal("No query's grant was judged against a line, and the 1 query with the most CPU has no spill in reach. " + Tail
+            + " It has a fixed grant that does not scale with rows, so it is not judged on its grant.", alone.Sentence);
+
+        /* Beside a scaling grant under its 20,000 KB line: only that one is counted as judged. */
+        var beside = Compute(20000, Candidate("0xA", Grant(1000, 2100)), Candidate("0xB", fixedPlan, rank: 2));
+        Assert.Equal(PlanRiskEngine.StateNothingFlagged, beside.State);
+        Assert.Equal(2, beside.PlansParsed);
+        Assert.Equal("The 1 query whose plan was judged against a line does not pass the most one query can be granted by 10x data, and none of the 2 queries with the most CPU spills in reach. " + Tail
+            + " 1 of them has a fixed grant that does not scale with rows, so it is not judged on its grant.", beside.Sentence);
+
+        var two = Compute(20000, Candidate("0xA", Grant(1000, 2100)), Candidate("0xB", fixedPlan, rank: 2), Candidate("0xC", fixedPlan, rank: 3));
+        Assert.EndsWith(" 2 of them have a fixed grant that does not scale with rows, so they are not judged on their grants.", two.Sentence, StringComparison.Ordinal);
+        Assert.StartsWith("The 1 query whose plan was judged against a line does not pass", two.Sentence, StringComparison.Ordinal);
+
+        /* With the spills unread the state is spills_not_read, and the fixed grant is still named apart. */
+        var unread = PlanRiskEngine.Compute(new PlanRiskRequest([new PlanRiskCandidate("0xA", "db", 1000, 1, fixedPlan, false, null, null, null)], 1000,
+            SpillsRead: false, SpillsReadSeconds: 5));
+        Assert.Equal(PlanRiskEngine.StateSpillsNotRead, unread.State);
+        Assert.StartsWith("No query's grant was judged against a line. " + Tail + " It has a fixed grant that does not scale with rows, so it is not judged on its grant. ",
+            unread.Sentence, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void OneRankedQuery_UnjudgedPlanClauses_SayIt_NotOfThem()
+    {
+        /* #11072: with one ranked query, a clause about its unread plan or its missing line names it, not "1 of them". */
+        var noPlan = Compute(1000, Candidate("0xA", null, spills: 3));
+        Assert.Equal(PlanRiskEngine.StatePlanRisk, noPlan.State);
+        Assert.StartsWith("Of the 1 query with the most CPU in the lookback, 1 carries a plan risk: ", noPlan.Sentence, StringComparison.Ordinal);
+        Assert.EndsWith(" It had no stored plan the section could read (0 too large to read, see get_oversized_plan_backlog), so only its spills are judged.",
+            noPlan.Sentence, StringComparison.Ordinal);
+        Assert.DoesNotContain("of them", noPlan.Sentence, StringComparison.Ordinal);
+
+        var noLine = Compute(null, Candidate("0xA", Grant(1000, 11000), spills: 3));
+        Assert.Equal(PlanRiskEngine.StatePlanRisk, noLine.State);
+        Assert.EndsWith(" It parsed with no line to judge against, so only its spills are judged.", noLine.Sentence, StringComparison.Ordinal);
+        Assert.DoesNotContain(" 1 parsed", noLine.Sentence, StringComparison.Ordinal);
     }
 
     [Fact]
