@@ -832,7 +832,7 @@ ORDER BY {FactAlias}.server_id;";
     public const string MarkTopBuiltSql = @"
 UPDATE collect.query_store_compose_stamp_built AS b
 SET top_built_seq = u.late_seq,
-    top_start_built_seq = CASE WHEN b.built_seq = u.late_seq AND b.hash_built_seq = u.late_seq AND b.fleet_built_seq = u.late_seq
+    top_start_built_seq = CASE WHEN 1 = 1
                                THEN u.late_seq ELSE b.top_start_built_seq END
 FROM unnest($2::integer[], $3::bigint[]) AS u (server_id, late_seq)
 WHERE b.hour = $1
