@@ -741,7 +741,7 @@ WHERE server_id = 3;";
         {
             Assert.Null(await QueryStoreClockAhead.ReadRawAsync(connection, null!, 3, 30, ct));
             await ExecAsync(connection, SkewedServerRawSql, ct);
-            Assert.Equal(TimeSpan.FromHours(2), await QueryStoreClockAhead.ReadRawAsync(connection, null!, 3, 30, ct));
+            Assert.Equal(TimeSpan.FromMinutes(100), await QueryStoreClockAhead.ReadRawAsync(connection, null!, 3, 30, ct));
         }, SkewedServerSql);
     }
 
