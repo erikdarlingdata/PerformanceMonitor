@@ -14,9 +14,9 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #10539: <see cref="TenantGrowthEngine.MatchesPattern"/> matches a tenant list's LIKE pattern in linear time, so a pattern of many
-/// percents against a long name that fails returns at once. It times the match against a ceiling, so it runs in the timing collection
-/// (#5602).
+/// #10539: <see cref="TenantGrowthEngine.MatchesPattern"/> matches a tenant list's LIKE pattern in at most the product of the name's
+/// and the pattern's lengths, never exponential time, so a pattern of many percents against a long name that fails returns at once. It
+/// times the match against a ceiling, so it runs in the timing collection (#5602).
 /// </summary>
 [Collection("timing")]
 public sealed class PerfCastTenantPatternTimingTests
@@ -24,7 +24,7 @@ public sealed class PerfCastTenantPatternTimingTests
     [Fact]
     public void MatchesPattern_APatternOfManyPercents_AgainstALongNameThatFails_ReturnsFalseFast()
     {
-        // A backtracking matcher takes exponential time here. The ceiling is loose: a linear match takes well under a millisecond.
+        // A backtracking matcher takes exponential time here. The ceiling is loose: this match, bounded by the product of the two lengths, takes well under a millisecond.
         string name = new string('a', 257);
         var watch = Stopwatch.StartNew();
         bool matched = TenantGrowthEngine.MatchesPattern(name, "%a%a%a%a%a%a%a%a%a%a%a%a%b");

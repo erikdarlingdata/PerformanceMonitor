@@ -44,6 +44,7 @@ internal sealed class ReadScope
     internal const string SourceRaw = ComposeReadSources.Raw;
     internal const string SourceIntervalTable = ComposeReadSources.IntervalTable;
     internal const string SourceHourlyEdges = ComposeReadSources.HourlyEdges;
+    internal const string SourceHourlySummary = ComposeReadSources.HourlySummary;
 
     /* #6795: a min-heap on (duration, then the later arrival), so the root is the statement to evict: the fastest kept, and the
        latest-arriving of any tie. Guarded by _statementGate; a statement arrives on whatever thread closed its reader. */
@@ -223,7 +224,7 @@ internal sealed class ReadScope
         }
     }
 
-    /// <summary>The source a reader noted (<c>raw</c>, <c>interval_table</c>, <c>hourly_edges</c>), or null.</summary>
+    /// <summary>The source a reader noted (<c>raw</c>, <c>interval_table</c>, <c>hourly_edges</c>, <c>hourly_summary</c>), or null.</summary>
     internal string? Source { get { lock (_gate) { return _source; } } }
 
     /// <summary>The short reason noted with <see cref="Source"/>, or null.</summary>
@@ -333,7 +334,7 @@ internal sealed class ReadScope
     internal static void NoteSource(string source, string? reason = null)
     {
         var scope = s_current.Value;
-        if (scope is null || (source != SourceRaw && source != SourceIntervalTable && source != SourceHourlyEdges))
+        if (scope is null || (source != SourceRaw && source != SourceIntervalTable && source != SourceHourlyEdges && source != SourceHourlySummary))
         {
             return;
         }
