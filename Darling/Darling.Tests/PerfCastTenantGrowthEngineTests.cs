@@ -1460,4 +1460,123 @@ public sealed class PerfCastTenantGrowthEngineTests
 
         Assert.Equal(expected, list.Single(a => a.Key == "tenants_not_applied").Sentence);
     }
+
+    /// <summary>The five tenants with the two vendor-controlled databases, which carry the most CPU, beside them (#11071).</summary>
+    private static List<TenantDatabaseInput> FiveWithVendorDatabases(bool flaggedSystem = false) =>
+        Five.Select(d => Db(d.Name, d.Weight, size: d.Weight * 100 * Mb, growth: d.Weight * Mb))
+            .Append(Db("rdsadmin", 6, system: flaggedSystem, size: 600 * Mb, growth: 6 * Mb))
+            .Append(Db("gcloud_cloudsqladmin", 7, system: flaggedSystem, size: 700 * Mb, growth: 7 * Mb))
+            .ToList();
+
+    [Fact]
+    public void The_vendor_controlled_databases_are_never_the_tenant_the_median_or_a_listed_tenant_and_keep_their_cpu_in_the_share()
+    {
+        /* #11071: rdsadmin and gcloud_cloudsqladmin are the cloud platform's own databases. As tenants they would make the seven weights
+           1..7 and the median echo (4). Left out, the median of 1..5 is alpha (3), and their CPU counts toward the CPU tied to databases
+           as a system database's does. */
+        var dbs = FiveWithVendorDatabases();
+        var result = Run(dbs, 2);
+        Assert.Null(result.RefusalReason);
+        Assert.Equal("alpha", result.Tenant!.DatabaseName);
+        Assert.DoesNotContain(result.UpperTenant!.DatabaseName, PerformanceMonitor.Common.VendorControlledDatabase.Names);
+
+        var flagged = Run(FiveWithVendorDatabases(flaggedSystem: true), 2);
+        Assert.Equal(flagged.Share!.SharePercent, result.Share!.SharePercent);
+        Assert.Equal(flagged.Tenant!.DatabaseName, result.Tenant.DatabaseName);
+        Assert.Equal(flagged.Tenant.MeanCpuPercent, result.Tenant.MeanCpuPercent);
+
+        var unmatched = Run(dbs, 2, "zulu");
+        Assert.NotNull(unmatched.RefusalReason);
+        Assert.DoesNotContain("rdsadmin", unmatched.RefusalReason);
+        Assert.DoesNotContain("gcloud_cloudsqladmin", unmatched.RefusalReason);
+    }
+
+    [Theory]
+    [InlineData("rdsadmin")]
+    [InlineData("gcloud_cloudsqladmin")]
+    public void A_template_naming_a_vendor_controlled_database_is_refused_as_the_platforms_own(string vendor)
+    {
+        // #11071: the template names the platform's own database, which is never a tenant, and the refusal does not call it a system database.
+        var result = Run(FiveWithVendorDatabases(), 1, vendor);
+        Assert.Null(result.Tenant);
+        Assert.True(result.TemplateMismatch);
+        Assert.Equal(
+            $"The template database {vendor} is the cloud platform's own database, which is never a tenant, so it cannot stand for the tenants. The tenant databases are: alpha, bravo, charlie, delta, echo.",
+            result.RefusalReason);
+    }
+
+    [Fact]
+    public void A_schema_in_a_vendor_controlled_database_is_never_a_tenant_schema()
+    {
+        /* #11071: the dbo schema of rdsadmin carries the most module CPU. It is never a tenant, so the median of app's five schemas is
+           app.alpha. A template in it and a database_name naming it are refused as the platform's own. */
+        var schemas = FiveSchemas().Append(Schema("rdsadmin", "dbo", 9, size: 900 * Mb, growth: 9 * Mb)).Append(Schema("rdsadmin", "ops", 8)).ToList();
+        var result = RunSchemas(schemas, 1, 40);
+        Assert.Null(result.RefusalReason);
+        Assert.Equal("app.alpha", result.Tenant!.DatabaseName);
+
+        var template = RunSchemas(schemas, 1, 40, template: "rdsadmin.dbo");
+        Assert.True(template.TemplateMismatch);
+        Assert.Equal(
+            "The template schema rdsadmin.dbo is in rdsadmin, the cloud platform's own database, and no schema in it is a tenant, so it cannot stand for the tenants. The tenant schemas are: app.alpha, app.bravo, app.charlie, app.delta, app.echo.",
+            template.RefusalReason);
+
+        var host = RunSchemas(schemas, 1, 40, host: "rdsadmin");
+        Assert.Equal("rdsadmin is the cloud platform's own database, and no schema in it is a tenant, so there is no tenant schema to add more of.", host.RefusalReason);
+    }
+
+    [Fact]
+    public void An_rds_read_whose_only_schemas_are_in_rdsadmin_names_rdsadmin_in_its_empty_note()
+    {
+        // #11071: with no database_name, the empty note names the platform's own database the schemas were read in, not only the system ones.
+        var schemas = new List<TenantDatabaseInput> { Schema("rdsadmin", "dbo", 3, size: 300 * Mb), Schema("rdsadmin", "ops", 2) };
+        var result = RunSchemas(schemas, 1, 40);
+        Assert.Null(result.Tenant);
+        Assert.Equal(
+            "Every schema read is in a system database, in rdsadmin, the cloud platform's own database, or is sys, INFORMATION_SCHEMA or guest, so there is no tenant schema to add more of.",
+            result.RefusalReason);
+    }
+
+    [Fact]
+    public void A_schema_read_with_no_unit_whose_only_rows_are_rdsadmin_baselines_names_rdsadmin_not_an_unrun_collector()
+    {
+        /* #11071: no database_name, and the reads saw rows only in rdsadmin (procedure_stats baselines that count no CPU), so there is no
+           unit at all. The collectors have run, so the reason names the platform's own database. */
+        TenantGrowthResult RunNoUnit(string[] observed, DateTime? newestRun) =>
+            TenantGrowthEngine.Project(new TenantGrowthRequest([], Server([]), Counts(), AsOf, 1)
+            {
+                Unit = TenantUnitKind.Schema,
+                StatementCpuHours = Hours().Select(h => new TenantDatabaseCpuHour(h, Ms(20 * 0.5 * Factor(h)))).ToList(),
+                ObservedHostDatabaseNames = observed,
+                NewestIndexRunUtc = newestRun,
+            });
+
+        const string vendorNote = "Every schema read is in a system database, in rdsadmin, the cloud platform's own database, or is sys, INFORMATION_SCHEMA or guest, so there is no tenant schema to add more of.";
+        Assert.Equal(vendorNote, RunNoUnit(["rdsadmin"], null).RefusalReason);
+        Assert.Equal(vendorNote, RunNoUnit(["master", "rdsadmin"], AsOf.AddDays(-5)).RefusalReason);
+
+        // Rows only in a system database are named the same way, with no vendor database in the sentence.
+        Assert.Equal(
+            "Every schema read is in a system database or is sys, INFORMATION_SCHEMA or guest, so there is no tenant schema to add more of.",
+            RunNoUnit(["msdb"], null).RefusalReason);
+
+        // A user database seen beside it keeps the reasons that do not call every schema a system or vendor one.
+        Assert.Contains("The newest index_object_stats run is older", RunNoUnit(["rdsadmin", "stale"], AsOf.AddDays(-5)).RefusalReason);
+    }
+
+    [Fact]
+    public void A_server_whose_only_other_database_is_a_vendor_database_names_it_in_the_no_tenant_reason()
+    {
+        // #11071: rdsadmin beside master is not a tenant, and the reason names it rather than saying the server has only the system databases.
+        var rds = Run([Db("master", 1, system: true, size: 50 * Mb), Db("rdsadmin", 2, size: 200 * Mb)], 1);
+        Assert.Null(rds.Tenant);
+        Assert.Equal(
+            "The server has no database other than the system databases and rdsadmin, the cloud platform's own database, which is never a tenant, so there is no tenant to add more of.",
+            rds.RefusalReason);
+
+        var both = Run([Db("master", 1, system: true), Db("rdsadmin", 2), Db("gcloud_cloudsqladmin", 3)], 1);
+        Assert.Equal(
+            "The server has no database other than the system databases and gcloud_cloudsqladmin and rdsadmin, the cloud platforms' own databases, which are never tenants, so there is no tenant to add more of.",
+            both.RefusalReason);
+    }
 }

@@ -95,6 +95,58 @@ public sealed class PerfCastTenantSizesTests
         Assert.Equal((long)(500 * Mb), input.SizeBytesNow);
     }
 
+    [Fact]
+    public void A_read_of_only_rdsadmin_files_with_no_used_size_says_the_platforms_own_database_was_read_not_that_the_size_collector_has_not_run()
+    {
+        /* #11071: rdsadmin's only data file has no used size, so it gives no size row and no unit, and no statement CPU was read. The size
+           read did read a file, so the reason names rdsadmin as the platform's own database rather than an unrun size collector. */
+        var (sizes, inventory) = DarlingPerfCastTenantReader.SizesOf([File("rdsadmin", 1, "ROWS", null, 50m)], AsOf);
+        Assert.Empty(sizes);
+        Assert.Equal("rdsadmin", Assert.Single(inventory.VendorDatabasesRead!));
+        var read = new PerfCastTenantRead([], [], sizes, Facts(), "query_stats") { SizeInventory = inventory };
+        var result = TenantGrowthEngine.Project(new TenantGrowthRequest(DarlingMcpHeadroomTenants.Inputs(read), [], [], AsOf, 1, null, inventory));
+        Assert.Equal(
+            "The only database files read for this server other than the system databases' are those of rdsadmin, the cloud platform's own database, which is never a tenant, and no database statement CPU was read in the window, so there is no tenant to add more of.",
+            result.RefusalReason);
+    }
+
+    [Fact]
+    public void A_read_of_only_a_system_database_file_with_no_used_size_says_so_not_that_the_size_collector_has_not_run()
+    {
+        // #11071: master's only data file has no used size and no statement CPU was read, but the size read did read a file.
+        var (sizes, inventory) = DarlingPerfCastTenantReader.SizesOf([File("master", 1, "ROWS", null, 50m)], AsOf);
+        Assert.Empty(sizes);
+        Assert.Empty(inventory.VendorDatabasesRead!);
+        var read = new PerfCastTenantRead([], [], sizes, Facts(), "query_stats") { SizeInventory = inventory };
+        var result = TenantGrowthEngine.Project(new TenantGrowthRequest(DarlingMcpHeadroomTenants.Inputs(read), [], [], AsOf, 1, null, inventory));
+        Assert.Equal(
+            "The only database files read for this server are the system databases', and no database statement CPU was read in the window, so there is no tenant to add more of.",
+            result.RefusalReason);
+    }
+
+    [Fact]
+    public void A_read_of_a_file_with_a_blank_database_name_and_no_used_size_names_it_not_a_system_database_file()
+    {
+        // #11071: a file with a blank database name, no used size and no statement CPU is not a system database's file.
+        string Reason(IReadOnlyList<StorageFileSeries> series)
+        {
+            var (sizes, inventory) = DarlingPerfCastTenantReader.SizesOf(series, AsOf);
+            Assert.Empty(sizes);
+            var read = new PerfCastTenantRead([], [], sizes, Facts(), "query_stats") { SizeInventory = inventory };
+            return TenantGrowthEngine.Project(new TenantGrowthRequest(DarlingMcpHeadroomTenants.Inputs(read), [], [], AsOf, 1, null, inventory)).RefusalReason!;
+        }
+
+        Assert.Equal(
+            "The only database files read for this server are 1 file with no database name, and no database statement CPU was read in the window, so there is no tenant to add more of.",
+            Reason([File("", 1, "ROWS", null, 50m)]));
+        Assert.Equal(
+            "The only database files read for this server are the system databases' and 1 file with no database name, and no database statement CPU was read in the window, so there is no tenant to add more of.",
+            Reason([File("master", 1, "ROWS", null, 50m), File("", 1, "ROWS", null, 50m)]));
+        Assert.Equal(
+            "The only database files read for this server other than the system databases' are those of rdsadmin, the cloud platform's own database, which is never a tenant, and 2 files with no database name, and no database statement CPU was read in the window, so there is no tenant to add more of.",
+            Reason([File("rdsadmin", 1, "ROWS", null, 50m), File("", 1, "ROWS", null, 50m), File("", 2, "ROWS", null, 50m)]));
+    }
+
     private static JsonElement CollectorNode(PerfCastTenantCollectorFacts facts)
     {
         var read = new PerfCastTenantRead([], [], [], facts, "query_stats");
