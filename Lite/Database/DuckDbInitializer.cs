@@ -229,7 +229,7 @@ public partial class DuckDbInitializer : IDisposable
     private static readonly PollSignal s_pollEnded = new();
 
     /// <summary>
-    /// A signal that completes the task every waiter holds at the moment of <see cref="Fire"/> and gives the next waiter a new one, so a
+    /// A signal that completes the task every waiter holds at the moment of <see cref="CompleteAndRenew"/> and gives the next waiter a new one, so a
     /// waiter that takes <see cref="Upcoming"/> before it checks its condition cannot miss a raise that follows the check.
     /// </summary>
     private sealed class PollSignal
@@ -238,7 +238,7 @@ public partial class DuckDbInitializer : IDisposable
 
         public Task Upcoming => Volatile.Read(ref _current).Task;
 
-        public void Fire() => Interlocked.Exchange(ref _current, New()).TrySetResult();
+        public void CompleteAndRenew() => Interlocked.Exchange(ref _current, New()).TrySetResult();
 
         private static TaskCompletionSource New() => new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
@@ -255,14 +255,12 @@ public partial class DuckDbInitializer : IDisposable
 
     private sealed class StopwatchPollClock : IWritePollClock
     {
-        public static readonly StopwatchPollClock Shared = new();
-
         public long NowTicks() => Stopwatch.GetTimestamp();
 
         public void WaitForWakeOrTime(Task wake, TimeSpan duration) => wake.Wait(duration);
     }
 
-    internal IWritePollClock WritePollClockForTests { get; set; } = StopwatchPollClock.Shared;
+    internal IWritePollClock WritePollClockForTests { get; set; } = new StopwatchPollClock();
 
     /* #10673 test seam: how many times a read of this initializer waited for a polling writer. A read with no writer polling waits for none. */
     internal int PollingWriterYieldCountForTests => Volatile.Read(ref _pollingWriterYields);
@@ -504,7 +502,7 @@ public partial class DuckDbInitializer : IDisposable
         {
             Interlocked.Decrement(ref s_pollingWriters);
             Interlocked.Decrement(ref _pollingWriters);
-            s_pollEnded.Fire();
+            s_pollEnded.CompleteAndRenew();
         }
 
         var remaining = Stopwatch.GetElapsedTime(clock.NowTicks(), deadline);
@@ -558,7 +556,7 @@ public partial class DuckDbInitializer : IDisposable
         }
 
         Interlocked.Increment(ref _pollingWriterYields);
-        s_writerWake.Fire();
+        s_writerWake.CompleteAndRenew();
         var give = Stopwatch.GetTimestamp() + ToTimestampTicks(2 * WriteLockPollInterval);
         while (Volatile.Read(ref s_pollingWriters) > 0)
         {
