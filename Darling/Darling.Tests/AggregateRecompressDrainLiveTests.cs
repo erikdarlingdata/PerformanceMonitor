@@ -396,7 +396,8 @@ public sealed class AggregateRecompressDrainLiveTests
     /* ---------------- chunks left uncompressed by the compress half (#10046) ---------------- */
 
     private const string LeftUncompressedLine = "was left uncompressed by an earlier re-group and is compressed again now";
-    private const string CouldNotBeCompressedAgainLine = "could not be compressed again";
+    /* The Information line a failed extra try logs. The shorter "could not be compressed again" also opens the Warning of a compress half that ran out of tries, which the first start logs by design. */
+    private const string CouldNotBeCompressedAgainLine = "could not be compressed again, so the drain does not try it again";
 
     /// <summary>
     /// A chunk the compress half left uncompressed (the hook holds it from the end of its decompress) is compressed by the next start once the lock is
