@@ -364,6 +364,11 @@ public static class OptionalTables
         {
             MinDarlingSchemaVersion = 278,
         },
+        new("resource_governor_stats", Collect, CollectionTime, OptionalTableKind.Window, [], Group7a, OptionalTableStatus.Candidate,
+            "One row per workload group per collection; the pool columns repeat on each group row of the pool. Numbers plus group and pool names; every column is exported. Index (server_id, collection_time) serves the window read.")
+        {
+            MinDarlingSchemaVersion = 344,
+        },
         new("object_usage_snapshots", Collect, CollectionTime, OptionalTableKind.Window, [], Group7a, OptionalTableStatus.Candidate,
             "One row per snapshot of a database in the object-usage chain; every column is exported. The table has no server_name, so the read adds it from collect.servers (ResolveServerName). " +
             "NO USABLE INDEX for a window read: the only index is the primary key (server_id, database_name, collection_time), which does not lead with the time column. " +
