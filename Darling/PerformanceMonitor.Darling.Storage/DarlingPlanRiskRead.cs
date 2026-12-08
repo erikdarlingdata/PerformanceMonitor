@@ -108,7 +108,7 @@ internal static class DarlingPlanRiskRead
                 {
                     /* The parser never throws on a bad plan: it sets ParseError. One that errs, or that it reads no statement from,
                        is not judged and counts in plans_missing. */
-                    var parsed = ShowPlanParser.Parse(PlanText(xml), token);
+                    var parsed = ShowPlanParser.Parse(WithoutLeadingBom(xml), token);
                     facts = parsed.ParseError is not null || !parsed.Batches.Any(b => b.Statements.Count > 0) ? null : PlanRiskFacts.From(parsed);
                 }
             }
@@ -126,7 +126,7 @@ internal static class DarlingPlanRiskRead
     /// leading one (<see cref="PayloadDimensions.DecompressContent"/> reads through a UTF-8 StreamReader), and an XmlReader over a string
     /// fails on it at line 1, position 1, so without this a plan stored as text with a BOM would count in plans_missing while the same plan
     /// as gzip is judged. Only the first character is dropped: a U+FEFF anywhere else is the plan's own text and is kept.</summary>
-    internal static string PlanText(string xml)
+    internal static string WithoutLeadingBom(string xml)
     {
         ArgumentNullException.ThrowIfNull(xml);
         return xml.Length > 0 && xml[0] == '﻿' ? xml[1..] : xml;

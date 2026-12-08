@@ -59,7 +59,7 @@ public static partial class DarlingHeadroomReader
     /// <see cref="PlanRiskPlanReadSql"/>, an explicit class that no collation changes) and this one agree on every string, U+00A0 included.
     /// U+FEFF is blank because the gzip read drops a leading one (<see cref="PayloadDimensions.DecompressContent"/> reads through a UTF-8
     /// StreamReader): a plan of only a BOM is blank as text exactly as it is blank as gzip. A BOM before a plan is dropped from text the same
-    /// way before the parse (<see cref="DarlingPlanRiskRead.PlanText"/>), so text and gzip with a leading BOM are judged alike.
+    /// way before the parse (<see cref="DarlingPlanRiskRead.WithoutLeadingBom"/>), so text and gzip with a leading BOM are judged alike.
     /// </summary>
     internal static bool HasPlanContent(string? text) => text is not null && text.AsSpan().IndexOfAnyExcept(" \t\r\n\uFEFF") >= 0;
 

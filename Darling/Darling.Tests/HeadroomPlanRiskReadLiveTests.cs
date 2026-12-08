@@ -810,8 +810,8 @@ VALUES ($1, 'query_stats', $2, $3 || '_SQL', 0, 400, 'db', $3, 600000, $4, $4, $
            its StatementText value, which is the plan's own text and is kept. */
         string plan = CrossingPlanXml.Replace("ORDER BY a\"", "ORDER BY a" + Bom + "\"", StringComparison.Ordinal);
         Assert.NotEqual(CrossingPlanXml, plan);
-        Assert.Equal(plan, DarlingPlanRiskRead.PlanText(Bom + plan));
-        Assert.Equal(Bom + plan, DarlingPlanRiskRead.PlanText(Bom + Bom + plan));
+        Assert.Equal(plan, DarlingPlanRiskRead.WithoutLeadingBom(Bom + plan));
+        Assert.Equal(Bom + plan, DarlingPlanRiskRead.WithoutLeadingBom(Bom + Bom + plan));
         await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
         {
             await CpuHourAsync(c, ct, Matched);
