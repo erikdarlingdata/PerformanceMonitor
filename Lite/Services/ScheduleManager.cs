@@ -649,7 +649,17 @@ public class ScheduleManager
     }
 
     /// <summary>
-    /// Gets on-load only collectors for a specific server.
+    /// #10999: server_config is scheduled hourly in Lite's default row but is still re-collected by the server tab's manual
+    /// Refresh, as it was while it was on-load only. Without this it would leave the Refresh set, and a setting someone just
+    /// changed would take up to an hour to show.
+    /// </summary>
+    private const string RefreshedWhileScheduledCollector = "server_config";
+
+    /// <summary>
+    /// Gets the collectors the server tab's manual Refresh re-runs: the enabled on-load only collectors, plus server_config
+    /// while enabled even though it is now scheduled hourly (#10999). A disabled collector stays out. The tab-open sweep reads
+    /// <see cref="GetCollectorsForTabOpen"/> instead, which already runs every enabled non-daily scheduled collector, so
+    /// server_config is not run twice there.
     /// </summary>
     public IReadOnlyList<CollectorSchedule> GetOnLoadCollectorsForServer(string serverId)
     {
@@ -659,7 +669,8 @@ public class ScheduleManager
                 ? over.Collectors
                 : _defaultSchedule;
 
-            return schedules.Where(s => s.Enabled && !s.IsScheduled).ToList();
+            return schedules.Where(s => s.Enabled
+                && (!s.IsScheduled || s.Name.Equals(RefreshedWhileScheduledCollector, StringComparison.OrdinalIgnoreCase))).ToList();
         }
     }
 
