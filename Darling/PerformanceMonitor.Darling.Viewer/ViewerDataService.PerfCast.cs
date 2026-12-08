@@ -51,7 +51,8 @@ public sealed record ViewerPerfCastRead(
     IReadOnlyList<PerfCastAssumption>? ReadAssumptions = null,
     ViewerPerfCastLimits? Limits = null,
     PerfCastGuardrailResult? Guardrail = null,
-    ServerClock? Clock = null)
+    ServerClock? Clock = null,
+    ViewerPerfCastPlanRisk? PlanRisk = null)
 {
     public const string Data = "data";
     public const string NotCollected = "not_collected";
@@ -90,8 +91,60 @@ public sealed record ViewerPerfCastLimits(
     }
 }
 
+/// <summary>
+/// The plan risks for the PerfCast tab (#10977), from <see cref="DarlingPlanRiskRead"/>, the read <c>get_headroom_projection</c>'s plan_risk
+/// section takes. <see cref="State"/> is the engine's state with <see cref="Result"/> set, or <see cref="NotCollected"/> (a PostgreSQL
+/// target) or <see cref="Failed"/> (the read threw or timed out) with no result, and <see cref="Sentence"/> says which.
+/// </summary>
+public sealed record ViewerPerfCastPlanRisk(string State, string Sentence, PlanRiskResult? Result)
+{
+    public const string NotCollected = "not_collected";
+    public const string Failed = "failed";
+
+    /// <summary>The plan risks of a read that threw, the sentence naming a timeout as the tool's plan_risk section does.</summary>
+    public static ViewerPerfCastPlanRisk FailedFor(Exception failure, int timeoutSeconds)
+    {
+        ArgumentNullException.ThrowIfNull(failure);
+        var timedOut = failure is TimeoutException || failure.InnerException is TimeoutException || failure is OperationCanceledException;
+        return new ViewerPerfCastPlanRisk(Failed, timedOut
+            ? string.Create(CultureInfo.InvariantCulture, $"The plan risk read timed out after {timeoutSeconds} s, so no plan risks are given. The CPU projection is unaffected.")
+            : $"The plan risk read failed ({failure.GetType().Name}), so no plan risks are given. The CPU projection is unaffected.", null);
+    }
+}
+
 public sealed partial class ViewerDataService
 {
+    /// <summary>
+    /// #10977: the plan risks at the projection's as-of over its lookback through <see cref="DarlingPlanRiskRead.ComputeAsync"/>, the read
+    /// <c>get_headroom_projection</c>'s plan_risk section takes, under one deadline. A PostgreSQL target answers
+    /// <see cref="ViewerPerfCastPlanRisk.NotCollected"/> without a read, and a read that throws or times out answers
+    /// <see cref="ViewerPerfCastPlanRisk.Failed"/> with one warning line, so the CPU projection still shows. Only the caller's own
+    /// cancellation propagates.
+    /// </summary>
+    private async Task<ViewerPerfCastPlanRisk> ReadPerfCastPlanRiskAsync(DarlingServer server, DateTime end, int lookbackDays, CancellationToken cancellationToken)
+    {
+        if (MonitoredEngineKind.IsPostgres(server.EngineKind))
+        {
+            return new ViewerPerfCastPlanRisk(ViewerPerfCastPlanRisk.NotCollected,
+                $"{server.DisplayName} runs {MonitoredEngineKind.DescribeEngineKind(server.EngineKind)}, which collects no SQL Server plans, so no plan risks are given.", null);
+        }
+
+        var timeoutSeconds = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
+        var clock = Stopwatch.StartNew();
+        try
+        {
+            var result = await DarlingPlanRiskRead.ComputeAsync(_dataSource, server.ServerId, end, lookbackDays, timeoutSeconds, null, null, deadline.Token);
+            return new ViewerPerfCastPlanRisk(result.State, result.Sentence, result);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            ViewerLogger.Warn(ViewerRefreshFailure.LogSource, ViewerRefreshFailure.LogLine($"{server.DisplayName}: PerfCast", "plan risk read", clock.ElapsedMilliseconds, ex));
+            return ViewerPerfCastPlanRisk.FailedFor(ex, timeoutSeconds);
+        }
+    }
+
     /// <summary>
     /// The CPU headroom projection for the query's server over the lookback ending at its as-of time, through
     /// <see cref="DarlingHeadroomReader"/> and <see cref="CpuHeadroomEngine"/>, the read and the engine <c>get_headroom_projection</c>
@@ -148,6 +201,7 @@ public sealed partial class ViewerDataService
             AllowQuiet: guardrail is { Tripped: false });
         var projection = await Task.Run(() => CpuHeadroomEngine.Project(request), cancellationToken);
         var limits = await ReadPerfCastLimitsAsync(server, end, query.LookbackDays, request, projection, cancellationToken);
+        var planRisk = await ReadPerfCastPlanRiskAsync(server, end, query.LookbackDays, cancellationToken);
         IReadOnlyList<PerfCastAssumption> readAssumptions = guardrailGap is null
             ? read.ReadAssumptions()
             : read.ReadAssumptions().Append(guardrailGap).ToList();
@@ -167,7 +221,7 @@ public sealed partial class ViewerDataService
             clock = ViewerTimeHelper.MachineClock();
         }
 
-        return new ViewerPerfCastRead(ViewerPerfCastRead.Data, null, projection, readAssumptions, limits, guardrail, clock);
+        return new ViewerPerfCastRead(ViewerPerfCastRead.Data, null, projection, readAssumptions, limits, guardrail, clock, planRisk);
     }
 
     /// <summary>The saved projection guardrail read in place of the store's (the tests' seam): server id, as-of and the token.</summary>
