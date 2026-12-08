@@ -347,10 +347,10 @@ VALUES ($3, $4, $1, $2, 'db', $5, $5 || '_SQL', $10, 0, 400, $6, $6, 10, $11, 36
         (object?)planHandle ?? DBNull.Value, spills, (object?)digest ?? DBNull.Value);
 
     /// <summary>A captured oversized backlog copy of <paramref name="hash"/>'s row under <paramref name="planHandle"/>.</summary>
-    private static Task BacklogAsync(NpgsqlConnection c, CancellationToken ct, string hash, string planHandle, DateTime capturedAt) => DarlingMcpTestData.ExecAsync(c, ct,
+    private static Task BacklogAsync(NpgsqlConnection c, CancellationToken ct, string hash, string planHandle, DateTime capturedAt, string planXml = CrossingPlanXml) => DarlingMcpTestData.ExecAsync(c, ct,
         @"INSERT INTO collect.oversized_plan_backlog (server_id, collector_name, plan_handle, sql_handle, statement_start_offset, statement_end_offset, database_name, query_hash, observed_bytes, first_seen_at, last_seen_at, plan_xml, captured_at, attempt_count)
 VALUES ($1, 'query_stats', $2, $3 || '_SQL', 0, 400, 'db', $3, 600000, $4, $4, $5, $4, 0)",
-        BoxId, planHandle, hash, DarlingMcpTestData.Naive(capturedAt), CrossingPlanXml);
+        BoxId, planHandle, hash, DarlingMcpTestData.Naive(capturedAt), planXml);
 
     private static Func<NpgsqlDataSource, CancellationToken, ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)>> Rollups(RollupAvailability availability) =>
         (_, _) => ValueTask.FromResult((availability, new RollupCoverage(new Dictionary<string, DateTime>(StringComparer.Ordinal), new Dictionary<string, DateTime>(StringComparer.Ordinal))));
@@ -457,6 +457,108 @@ VALUES ($1, 'query_stats', $2, $3 || '_SQL', 0, 400, 'db', $3, 600000, $4, $4, $
         });
     }
 
+    /// <summary>A plan dimension row under <paramref name="digest"/> with the given text and gzip bytes (null for none).</summary>
+    private static Task DimRowAsync(NpgsqlConnection c, CancellationToken ct, byte[] digest, string? xml, byte[]? gz) => DarlingMcpTestData.ExecAsync(c, ct,
+        "INSERT INTO collect.query_plan_dim (digest, query_plan_xml, query_plan_gz, last_seen) VALUES ($1, $2, $3, now())",
+        digest, (object?)xml ?? DBNull.Value, (object?)gz ?? DBNull.Value);
+
+    private static List<string?> ListedHashes(JsonElement node) =>
+        node.GetProperty("queries").EnumerateArray().Select(q => q.GetProperty("query_hash").GetString()).OrderBy(h => h, StringComparer.Ordinal).ToList();
+
+    [Fact]
+    public async Task ANewerEmptyInlinePlanDoesNotHideAnOlderReadablePlan()
+    {
+        /* #10992: the newest sample holds an empty inline xml string (0xZ01) or only whitespace (0xZ02). Neither is a plan, so the older
+           sample's crossing plan is read and listed, and neither query counts as a plan the section could not read. */
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
+        {
+            await CpuHourAsync(c, ct, Matched);
+            await FullRowAsync(c, ct, 1, Matched.AddMinutes(10), "0xZ01", 50_000_000, CrossingPlanXml);
+            await FullRowAsync(c, ct, 2, Matched.AddMinutes(30), "0xZ01", 50_000_000, "");
+            await FullRowAsync(c, ct, 3, Matched.AddMinutes(10), "0xZ02", 40_000_000, CrossingPlanXml);
+            await FullRowAsync(c, ct, 4, Matched.AddMinutes(30), "0xZ02", 40_000_000, " \r\n\t ");
+        }, async (postgres, ct) =>
+        {
+            var node = await SectionAsync(postgres, ct);
+            Assert.Equal("plan_risk", node.GetProperty("state").GetString());
+            Assert.Equal(2, node.GetProperty("plans_parsed").GetInt32());
+            Assert.Equal(0, node.GetProperty("plans_missing").GetInt32());
+            Assert.Equal(["0xZ01", "0xZ02"], ListedHashes(node));
+            Assert.All(node.GetProperty("queries").EnumerateArray(), q => Assert.Equal(1.3m, q.GetProperty("crossing_multiplier").GetDecimal()));
+            Assert.DoesNotContain("had no stored plan the section could read", node.GetProperty("sentence").GetString(), StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public async Task ANewerDigestWhoseDimensionRowIsEmptyDoesNotHideAnOlderReadablePlan()
+    {
+        /* #10992: the newest sample's digest has a dimension row, but it holds empty text and no gzip bytes (0xY01), no text and empty gzip
+           bytes (0xY02), or only whitespace (0xY03). None is a plan, so each older sample's crossing plan is read and listed. */
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
+        {
+            await CpuHourAsync(c, ct, Matched);
+            await DimRowAsync(c, ct, [0x10, 0x01], "", null);
+            await DimRowAsync(c, ct, [0x10, 0x02], null, Array.Empty<byte>());
+            await DimRowAsync(c, ct, [0x10, 0x03], "  \n  ", null);
+            await FullRowAsync(c, ct, 1, Matched.AddMinutes(10), "0xY01", 50_000_000, CrossingPlanXml);
+            await FullRowAsync(c, ct, 2, Matched.AddMinutes(30), "0xY01", 50_000_000, digest: [0x10, 0x01]);
+            await FullRowAsync(c, ct, 3, Matched.AddMinutes(10), "0xY02", 40_000_000, CrossingPlanXml);
+            await FullRowAsync(c, ct, 4, Matched.AddMinutes(30), "0xY02", 40_000_000, digest: [0x10, 0x02]);
+            await FullRowAsync(c, ct, 5, Matched.AddMinutes(10), "0xY03", 30_000_000, CrossingPlanXml);
+            await FullRowAsync(c, ct, 6, Matched.AddMinutes(30), "0xY03", 30_000_000, digest: [0x10, 0x03]);
+        }, async (postgres, ct) =>
+        {
+            var node = await SectionAsync(postgres, ct);
+            Assert.Equal("plan_risk", node.GetProperty("state").GetString());
+            Assert.Equal(3, node.GetProperty("plans_parsed").GetInt32());
+            Assert.Equal(0, node.GetProperty("plans_missing").GetInt32());
+            Assert.Equal(["0xY01", "0xY02", "0xY03"], ListedHashes(node));
+            Assert.DoesNotContain("had no stored plan the section could read", node.GetProperty("sentence").GetString(), StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public async Task ADimensionRowWithEmptyTextAndGzipBytesIsReadFromItsGzipBytes()
+    {
+        /* #10992: empty text beside real gzip bytes is the gzip plan, not an empty plan. */
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
+        {
+            await CpuHourAsync(c, ct, Matched);
+            await DimRowAsync(c, ct, [0x20, 0x01], "", PayloadDimensions.CompressContent(CrossingPlanXml));
+            await FullRowAsync(c, ct, 1, Matched.AddMinutes(30), "0xW01", 50_000_000, digest: [0x20, 0x01]);
+        }, async (postgres, ct) =>
+        {
+            var node = await SectionAsync(postgres, ct);
+            Assert.Equal("plan_risk", node.GetProperty("state").GetString());
+            Assert.Equal(1, node.GetProperty("plans_parsed").GetInt32());
+            Assert.Equal(0, node.GetProperty("plans_missing").GetInt32());
+            Assert.Equal(1.3m, Assert.Single(node.GetProperty("queries").EnumerateArray()).GetProperty("crossing_multiplier").GetDecimal());
+        });
+    }
+
+    [Fact]
+    public async Task AQueryWithOnlyEmptyStoredPlansStillCountsInPlansMissing()
+    {
+        /* #10992: with no readable row to fall through to, an empty inline plan (0xV01) and an empty dimension row (0xV02) count in
+           plans_missing as before, and with no other candidate the section is unavailable. */
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
+        {
+            await CpuHourAsync(c, ct, Matched);
+            await DimRowAsync(c, ct, [0x30, 0x01], "", null);
+            await FullRowAsync(c, ct, 1, Matched.AddMinutes(30), "0xV01", 50_000_000, "");
+            await FullRowAsync(c, ct, 2, Matched.AddMinutes(30), "0xV02", 40_000_000, digest: [0x30, 0x01]);
+        }, async (postgres, ct) =>
+        {
+            var node = await SectionAsync(postgres, ct);
+            Assert.Equal("unavailable", node.GetProperty("state").GetString());
+            Assert.Equal(0, node.GetProperty("plans_parsed").GetInt32());
+            Assert.Equal(2, node.GetProperty("plans_missing").GetInt32());
+            Assert.Equal(0, node.GetProperty("plans_too_large").GetInt32());
+            Assert.Equal(0, node.GetProperty("queries").GetArrayLength());
+            Assert.Contains("None of the 2 queries with the most CPU has a stored plan", node.GetProperty("sentence").GetString(), StringComparison.Ordinal);
+        });
+    }
+
     [Fact]
     public async Task TheBacklogCopyUnderATooLargeRowsKeyIsReadOnlyWhenCapturedInsideTheLookbackByAsOf()
     {
@@ -479,6 +581,144 @@ VALUES ($1, 'query_stats', $2, $3 || '_SQL', 0, 400, 'db', $3, 600000, $4, $4, $
             var query = Assert.Single(node.GetProperty("queries").EnumerateArray());
             Assert.Equal("0xB01", query.GetProperty("query_hash").GetString());
             Assert.Equal(1.3m, query.GetProperty("crossing_multiplier").GetDecimal());
+        });
+    }
+
+    [Fact]
+    public async Task ANewerEmptyBacklogCopyDoesNotHideAnOlderReadableCopy()
+    {
+        /* #10992: two too-large rows under different plan handles. The newer captured backlog copy is an empty string, so the older captured
+           copy, a crossing plan, is read. */
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
+        {
+            await CpuHourAsync(c, ct, Matched);
+            await FullRowAsync(c, ct, 1, Matched.AddMinutes(10), "0xU01", 50_000_000, planBytes: 600_000, planHandle: "0xPH11");
+            await FullRowAsync(c, ct, 2, Matched.AddMinutes(30), "0xU01", 50_000_000, planBytes: 600_000, planHandle: "0xPH12");
+            await BacklogAsync(c, ct, "0xU01", "0xPH11", Matched.AddHours(1));
+            await BacklogAsync(c, ct, "0xU01", "0xPH12", Matched.AddMinutes(90), "");
+        }, async (postgres, ct) =>
+        {
+            var node = await SectionAsync(postgres, ct);
+            Assert.Equal("plan_risk", node.GetProperty("state").GetString());
+            Assert.Equal(1, node.GetProperty("plans_parsed").GetInt32());
+            Assert.Equal(0, node.GetProperty("plans_missing").GetInt32());
+            Assert.Equal(1.3m, Assert.Single(node.GetProperty("queries").EnumerateArray()).GetProperty("crossing_multiplier").GetDecimal());
+        });
+    }
+
+    [Fact]
+    public async Task ANewerDigestWhoseGzipInflatesToNoContentDoesNotHideAnOlderReadablePlan()
+    {
+        /* #10992: the default write path and the recompression maintenance store a plan's text through CompressContent with NULL text.
+           The newest sample's dimension row is CompressContent("") (0xX01) or the gzip of whitespace (0xX02), so the read passes over it
+           and the older sample's crossing plan is listed. 0xX03 has three newer digests whose gzip is whitespace above its readable
+           sample, one per read, so it counts in plans_missing. */
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
+        {
+            await CpuHourAsync(c, ct, Matched);
+            await DimRowAsync(c, ct, [0x40, 0x01], null, PayloadDimensions.CompressContent(""));
+            await DimRowAsync(c, ct, [0x40, 0x02], null, PayloadDimensions.CompressContent(" \r\n\t "));
+            await DimRowAsync(c, ct, [0x40, 0x03], null, PayloadDimensions.CompressContent(" "));
+            await DimRowAsync(c, ct, [0x40, 0x04], null, PayloadDimensions.CompressContent("  "));
+            await DimRowAsync(c, ct, [0x40, 0x05], null, PayloadDimensions.CompressContent("\n"));
+            await FullRowAsync(c, ct, 1, Matched.AddMinutes(10), "0xX01", 50_000_000, CrossingPlanXml);
+            await FullRowAsync(c, ct, 2, Matched.AddMinutes(30), "0xX01", 50_000_000, digest: [0x40, 0x01]);
+            await FullRowAsync(c, ct, 3, Matched.AddMinutes(10), "0xX02", 40_000_000, CrossingPlanXml);
+            await FullRowAsync(c, ct, 4, Matched.AddMinutes(30), "0xX02", 40_000_000, digest: [0x40, 0x02]);
+            await FullRowAsync(c, ct, 5, Matched.AddMinutes(10), "0xX03", 30_000_000, CrossingPlanXml);
+            await FullRowAsync(c, ct, 6, Matched.AddMinutes(20), "0xX03", 30_000_000, digest: [0x40, 0x03]);
+            await FullRowAsync(c, ct, 7, Matched.AddMinutes(30), "0xX03", 30_000_000, digest: [0x40, 0x04]);
+            await FullRowAsync(c, ct, 8, Matched.AddMinutes(40), "0xX03", 30_000_000, digest: [0x40, 0x05]);
+        }, async (postgres, ct) =>
+        {
+            var node = await SectionAsync(postgres, ct);
+            Assert.Equal("plan_risk", node.GetProperty("state").GetString());
+            Assert.Equal(2, node.GetProperty("plans_parsed").GetInt32());
+            Assert.Equal(1, node.GetProperty("plans_missing").GetInt32());
+            Assert.Equal(["0xX01", "0xX02"], ListedHashes(node));
+            Assert.All(node.GetProperty("queries").EnumerateArray(), q => Assert.Equal(1.3m, q.GetProperty("crossing_multiplier").GetDecimal()));
+        });
+    }
+
+    [Fact]
+    public async Task ATooLargePlanWhoseOnlyBacklogCopyIsEmptyCountsInPlansTooLarge()
+    {
+        /* #10992: a too-large row whose only captured backlog copy is empty has no usable copy, so it is a too-large plan, not a missing one. */
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
+        {
+            await CpuHourAsync(c, ct, Matched);
+            await FullRowAsync(c, ct, 1, Matched.AddMinutes(30), "0xK01", 50_000_000, planBytes: 600_000, planHandle: "0xPH21");
+            await BacklogAsync(c, ct, "0xK01", "0xPH21", Matched.AddHours(1), "");
+        }, async (postgres, ct) =>
+        {
+            var node = await SectionAsync(postgres, ct);
+            Assert.Equal(1, node.GetProperty("plans_too_large").GetInt32());
+            Assert.Equal(0, node.GetProperty("plans_missing").GetInt32());
+            Assert.Equal(0, node.GetProperty("plans_parsed").GetInt32());
+        });
+    }
+
+    [Fact]
+    public async Task TextOfOnlyANoBreakSpaceIsContentToThePickAndToTheRead()
+    {
+        /* #10992: content is any character other than space, tab, CR or LF, in the store's test and the read's alike. U+00A0 is content to
+           both: the newest inline plan (0xA01) and the newest dimension text (0xA02, beside gzip of a crossing plan) are picked, fail to
+           parse and count in plans_missing, and the older readable sample is not read. Were the read to call it whitespace, 0xA02's gzip
+           plan would be read and listed. */
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
+        {
+            await CpuHourAsync(c, ct, Matched);
+            await DimRowAsync(c, ct, [0x50, 0x01], "\u00A0", PayloadDimensions.CompressContent(CrossingPlanXml));
+            await FullRowAsync(c, ct, 1, Matched.AddMinutes(10), "0xA01", 50_000_000, CrossingPlanXml);
+            await FullRowAsync(c, ct, 2, Matched.AddMinutes(30), "0xA01", 50_000_000, "\u00A0");
+            await FullRowAsync(c, ct, 3, Matched.AddMinutes(10), "0xA02", 40_000_000, CrossingPlanXml);
+            await FullRowAsync(c, ct, 4, Matched.AddMinutes(30), "0xA02", 40_000_000, digest: [0x50, 0x01]);
+        }, async (postgres, ct) =>
+        {
+            var node = await SectionAsync(postgres, ct);
+            Assert.Equal(0, node.GetProperty("plans_parsed").GetInt32());
+            Assert.Equal(2, node.GetProperty("plans_missing").GetInt32());
+            Assert.Equal(0, node.GetProperty("queries").GetArrayLength());
+        });
+    }
+
+    [Fact]
+    public async Task AnInlinePlanAfterMoreThanSixtyFourWhitespaceCharactersIsReadAndListed()
+    {
+        /* #10992: the first 64 characters are all whitespace, so the whole-text test finds the plan that follows and it is read. */
+        string plan = new string(' ', 40) + "\r\n" + new string('\t', 30) + CrossingPlanXml[CrossingPlanXml.IndexOf("<ShowPlanXML", StringComparison.Ordinal)..];
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
+        {
+            await CpuHourAsync(c, ct, Matched);
+            await FullRowAsync(c, ct, 1, Matched.AddMinutes(30), "0xS01", 50_000_000, plan);
+        }, async (postgres, ct) =>
+        {
+            var node = await SectionAsync(postgres, ct);
+            Assert.Equal("plan_risk", node.GetProperty("state").GetString());
+            Assert.Equal(1, node.GetProperty("plans_parsed").GetInt32());
+            Assert.Equal(0, node.GetProperty("plans_missing").GetInt32());
+            Assert.Equal(1.3m, Assert.Single(node.GetProperty("queries").EnumerateArray()).GetProperty("crossing_multiplier").GetDecimal());
+        });
+    }
+
+    [Fact]
+    public async Task BlankDimensionTextBesideGzipThatDoesNotInflateCountsInPlansMissing()
+    {
+        /* #10992: blank text sends the read to the gzip bytes, and bytes that are not gzip are an unreadable plan, counted in plans_missing
+           beside a readable candidate rather than failing the section. */
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
+        {
+            await CpuHourAsync(c, ct, Matched);
+            await DimRowAsync(c, ct, [0x60, 0x01], " ", [0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b]);
+            await FullRowAsync(c, ct, 1, Matched.AddMinutes(30), "0xC01", 50_000_000, digest: [0x60, 0x01]);
+            await FullRowAsync(c, ct, 2, Matched.AddMinutes(30), "0xC02", 40_000_000, CrossingPlanXml);
+        }, async (postgres, ct) =>
+        {
+            var node = await SectionAsync(postgres, ct);
+            Assert.Equal("plan_risk", node.GetProperty("state").GetString());
+            Assert.Equal(1, node.GetProperty("plans_parsed").GetInt32());
+            Assert.Equal(1, node.GetProperty("plans_missing").GetInt32());
+            Assert.Equal(["0xC02"], ListedHashes(node));
         });
     }
 

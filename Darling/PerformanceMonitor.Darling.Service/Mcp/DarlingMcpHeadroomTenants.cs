@@ -209,6 +209,8 @@ internal static class DarlingMcpHeadroomTenants
                     Unit = TenantUnitKind.Schema,
                     StatementCpuHours = statement,
                     HostDatabaseName = string.IsNullOrWhiteSpace(ask.DatabaseName) ? null : ask.DatabaseName.Trim(),
+                    ObservedHostDatabaseNames = schemaRead.ObservedDatabases,
+                    NewestIndexRunUtc = schemaRead.NewestIndexRunUtc,
                     Include = ask.Include,
                     Exclude = ask.Exclude,
                 };
@@ -239,7 +241,7 @@ internal static class DarlingMcpHeadroomTenants
                 }
                 return result.TemplateMismatch && templateName is not null
                     ? new(StateInvalid, null, read, null, McpHelpers.Refusal("tenant_template", $"Invalid tenant_template value '{templateName}'. {reason}")) { Unit = unit, SchemaRead = schemaRead, GroupRead = groupRead }
-                    : new(StateEmpty, null, read, $"The tenants were not applied, so every section answers at today's queries: {reason}", null) { Unit = unit, SchemaRead = schemaRead, GroupRead = groupRead };
+                    : new(StateEmpty, null, read, $"The tenants were not applied, so every section answers at today's queries: {reason}{NewestIndexRunNote(schemaRead)}", null) { Unit = unit, SchemaRead = schemaRead, GroupRead = groupRead };
             }
 
             return new(StateOk, result, read, null, null) { Unit = unit, SchemaRead = schemaRead, GroupRead = groupRead };
@@ -575,7 +577,7 @@ internal static class DarlingMcpHeadroomTenants
                     NameStep.Whole => string.Create(Inv, $"Each name list names no unit, not {NamesShown}, and storage.sentence is left out, because the tenants section with them would pass its {SectionBytes:N0} bytes. Every count and number is kept."),
                     NameStep.Cut => string.Create(Inv, $"Each name list names no unit, not {NamesShown}, storage.sentence is left out, and each part of a long name is cut to its first {NamePartChars} characters and \"...\", and the whole name to {NameChars}, wherever the section names it, because the tenants section would pass its {SectionBytes:N0} bytes. Every count and number is kept."),
                     NameStep.NearestDropped => string.Create(Inv, $"Each name list names no unit, not {NamesShown}, storage.sentence is left out, each part of a long name is cut to its first {NamePartChars} characters and \"...\", and the whole name to {NameChars}, and nearest_at_tenants and nearest_at_upper name no database or file, because the tenants section would pass its {SectionBytes:N0} bytes. Every count and number is kept."),
-                    _ => string.Create(Inv, $"Each name list names no unit, not {NamesShown}, and every unit, template, host, database and file name and every sentence is left out, because the tenants section would pass its {SectionBytes:N0} bytes with its names cut. Every count and number is kept."),
+                    _ => string.Create(Inv, $"Each name list names no unit, not {NamesShown}, and every unit, template, host, database and file name and every sentence but io is left out, because the tenants section would pass its {SectionBytes:N0} bytes with its names cut. Every count and number is kept."),
                 };
 
         object? Nearest(StorageHeadroomResult? result)
@@ -816,6 +818,16 @@ internal static class DarlingMcpHeadroomTenants
     private static double? Mb(long? bytes) => bytes is { } b ? Math.Round(b / BytesPerMb, 1) : null;
 
     private static string Snake(string name) => JsonNamingPolicy.SnakeCaseLower.ConvertName(name);
+
+    /// <summary>#10967: the empty schema answer has no tenants section, so its note names the newest index_object_stats run the read
+    /// found at or before as_of (before the size window too), or says the read found none. A run can commit after the read, so the
+    /// note states what the read saw, not what the store holds. Empty for the database unit.</summary>
+    private static string NewestIndexRunNote(PerfCastSchemaRead? schemaRead) =>
+        schemaRead is null
+            ? ""
+            : schemaRead.NewestIndexRunUtc is { } newest
+                ? $" The newest index_object_stats run at or before as_of is {Format(newest)}."
+                : " The read found no index_object_stats run at or before as_of.";
 
     private static string? Format(DateTime? t) =>
         t is { } v ? DateTime.SpecifyKind(v, DateTimeKind.Utc).ToString("o", Inv) : null;

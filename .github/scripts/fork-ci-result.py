@@ -30,7 +30,9 @@ The decision, in order; the first rule that answers wins:
      files than the list holds, or whose list reached that limit, is too large to relay and is merged by hand as well;
   6. a newer PR CI pull_request run exists for the same head repository, branch and head commit: it writes the status (the
      same rule the verdict job applies before it posts a failure);
-  7. the `CI verdict` job's conclusion or the run's own conclusion is anything but success: failure;
+  7. the `CI verdict` job's conclusion or the run's own conclusion is anything but success: failure. One exception (#11000): a run
+     that concluded `failure` with a succeeded verdict job counts as passed when ci-forgive-cleanup-legs.sh, the script the
+     verdict job runs, exits 0 for it (every failed test leg passed its tests and failed only in cleanup steps);
   8. a user with write, maintain or admin permission on this repository has an APPROVED review on that exact head commit, and
      that is the user's latest non-comment review of the commit: success. Otherwise pending, with a description that says a
      maintainer's approval of this commit is needed; after approving, a maintainer dispatches fork-ci-result.yml with the run id.
@@ -270,10 +272,22 @@ def _run_of(event: dict, repo: str, fetch) -> "tuple[dict | None, str]":
     return fetch(f"repos/{repo}/actions/runs/{run_id}") or {}, ""
 
 
-def decide(event: dict, fetch) -> Decision:
+def forgives_failed_legs(repo: str, run_id: str, attempt) -> bool:
+    """#11000: True when ci-forgive-cleanup-legs.sh, which pr.yml's verdict job runs on the same jobs, exits 0 for this run
+    attempt: every failed test leg passed its tests and failed only in cleanup steps. The script reads the jobs API itself, with
+    the token already in GH_TOKEN. Any other exit, or a script that cannot run, forgives nothing."""
+    script_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ci-forgive-cleanup-legs.sh")
+    env = dict(os.environ, GITHUB_REPOSITORY=repo, GITHUB_RUN_ID=run_id, GITHUB_RUN_ATTEMPT=str(attempt or 1))
+    try:
+        return subprocess.run(["bash", script_path], env=env, timeout=120).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def decide(event: dict, fetch, forgive=forgives_failed_legs) -> Decision:
     """The decision for one event payload (workflow_run, or workflow_dispatch with a run_id input). fetch(path, params=None,
     paginate=False) answers a GitHub API GET with parsed JSON or raises FetchError; the rules that need no fact of GitHub's
-    run first and read nothing."""
+    run first and read nothing. forgive(repo, run_id, attempt) answers whether the run's failed legs are forgiven (#11000)."""
     repo = (event.get("repository") or {}).get("full_name") or ""
     run, why = _run_of(event, repo, fetch)
     if run is None:
@@ -319,6 +333,11 @@ def decide(event: dict, fetch) -> Decision:
     if conclusion != "success":
         return Decision(write=True, state="failure", description=f"CI failed: {VERDICT_JOB} {conclusion}"[:DESCRIPTION_MAX], sha=sha,
                         run_id=run_id, reason=f"{VERDICT_JOB} concluded {conclusion}")
+    # #11000: pr.yml's verdict job counts the matrix as passed when every failed leg passed its tests and failed only in cleanup
+    # steps (#10970). The run still concludes failure then, so the same script decides it here, and a run it does not forgive
+    # keeps the failure.
+    if run_conclusion == "failure" and forgive(repo, run_id, run.get("run_attempt")):
+        run_conclusion = "success"
     if run_conclusion != "success":
         return Decision(write=True, state="failure", description=f"CI failed: the run concluded {run_conclusion}"[:DESCRIPTION_MAX],
                         sha=sha, run_id=run_id, reason=f"the run concluded {run_conclusion} although {VERDICT_JOB} succeeded")

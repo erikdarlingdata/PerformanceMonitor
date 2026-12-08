@@ -55,8 +55,14 @@ public sealed record PerfCastSchemaRead(
     /// size and without growth, and with no CPU it is named nowhere.</summary>
     public IReadOnlyList<string> SchemasWithoutRecentSample { get; init; } = [];
 
-    /// <summary>The engine's inputs: one unit per schema seen in either read, named database.schema, with its CPU hours, size and growth,
-    /// and the statement CPU hours.</summary>
+    /// <summary>#10967: every database the reads saw, by ordinal name: each database with an index row in the size window, including
+    /// those whose rows are too old for a size, and each named database with a procedure_stats row in the window, including those whose
+    /// rows are only baseline rows or negative deltas. database_name naming one is a collected database (the engine's
+    /// <see cref="TenantGrowthRequest.ObservedHostDatabaseNames"/>), with or without a unit.</summary>
+    public IReadOnlyList<string> ObservedDatabases { get; init; } = [];
+
+    /// <summary>The engine's inputs: one unit per schema with a counted CPU hour or a size, named database.schema, with its CPU hours,
+    /// size and growth, and the statement CPU hours.</summary>
     public (List<TenantDatabaseInput> Units, List<TenantDatabaseCpuHour> StatementCpuHours) ToEngineInputs()
     {
         var sizes = SchemaSizes.ToDictionary(s => (s.DatabaseName, s.SchemaName));
@@ -336,8 +342,9 @@ ORDER BY database_name, schema_name, day_utc";
         return rows;
     }
 
-    /// <summary>$1 server_id, $2 as_of: the newest index_object_stats row at or before as_of, on V142's (server_id, collection_time DESC)
-    /// index. Read only when the size window holds no row (#10942).</summary>
+    /// <summary>$1 server_id, $2 the size window's start: the newest index_object_stats row at or before it, on V142's (server_id,
+    /// collection_time DESC) index. Read only when the size window holds no row (#10942). It reads only before the window (#10967), so
+    /// a collector run committed in the window after the window's read is not reported beside that read's empty sizes.</summary>
     public const string NewestIndexRunSql = @"
 SELECT s.collection_time
 FROM collect.index_object_stats AS s
@@ -348,8 +355,10 @@ LIMIT 1";
 
     /// <summary>The size rows (<see cref="ReadSizeRowsAsync"/>) and the newest index run at or before <paramref name="end"/>: the window's
     /// newest, else (#10942) the newest row before the window, so a collector that stopped more than <see cref="SizeWindowDays"/> days
-    /// before as_of still shows when it last ran. Null when the server has no index row at or before as_of.</summary>
-    internal static async Task<(List<SizeRow> Rows, DateTime? NewestRunUtc)> ReadSizesAsync(NpgsqlDataSource postgres, int serverId, DateTime end, int timeoutSeconds, CancellationToken ct)
+    /// before as_of still shows when it last ran. Null when the server has no index row at or before as_of. <paramref name="afterWindowRead"/>,
+    /// when set, runs between the two reads.</summary>
+    internal static async Task<(List<SizeRow> Rows, DateTime? NewestRunUtc)> ReadSizesAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime end, int timeoutSeconds, CancellationToken ct, Func<CancellationToken, Task>? afterWindowRead = null)
     {
         var rows = await ReadSizeRowsAsync(postgres, serverId, end, timeoutSeconds, ct);
         if (rows.Select(r => r.NewestRunUtc).FirstOrDefault(r => r.HasValue) is { } inWindow)
@@ -357,10 +366,15 @@ LIMIT 1";
             return (rows, inWindow);
         }
 
+        if (afterWindowRead is not null)
+        {
+            await afterWindowRead(ct);
+        }
+
         await using var command = postgres.CreateCommand(NewestIndexRunSql);
         command.CommandTimeout = timeoutSeconds;
         command.Parameters.AddWithValue(serverId);
-        command.Parameters.AddWithValue(end);
+        command.Parameters.AddWithValue(end.AddDays(-SizeWindowDays));
         return (rows, await command.ExecuteScalarAsync(ct) is DateTime newest ? (DateTime?)DateTime.SpecifyKind(newest, DateTimeKind.Utc) : null);
     }
 
@@ -443,7 +457,10 @@ LIMIT 1";
         }
 
         var (sizes, leftOut) = SizesOf(sizeRows, DateTime.SpecifyKind(end, DateTimeKind.Utc));
-        var keys = procedure.Rows.Select(r => (r.DatabaseName, r.SchemaName))
+        /* #10967: a schema is keyed by a counted CPU hour or a size. Its baseline rows (a sample interval of 0) and negative deltas count
+           no CPU, so a schema with only those and no size is no unit: it would be a tenant with neither measured CPU nor size. They
+           still count in the collector facts below. */
+        var keys = procedure.Rows.Where(r => r.CpuMs.HasValue && index.ContainsKey(r.HourUtc)).Select(r => (r.DatabaseName, r.SchemaName))
             .Concat(sizes.Select(s => (s.DatabaseName, s.SchemaName)))
             .Distinct()
             .OrderBy(k => k.DatabaseName, StringComparer.Ordinal).ThenBy(k => k.SchemaName, StringComparer.Ordinal)
@@ -493,6 +510,12 @@ LIMIT 1";
         {
             NewestIndexRunUtc = sizeRows.Select(r => r.NewestRunUtc).FirstOrDefault(r => r.HasValue),
             SchemasWithoutRecentSample = leftOut,
+            // A procedure row that counts no CPU makes no unit, and still shows its database is collected.
+            ObservedDatabases = sizeRows.Select(r => r.DatabaseName)
+                .Concat(procedure.Rows.Select(r => r.DatabaseName).Where(n => n.Length > 0))
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(n => n, StringComparer.Ordinal)
+                .ToList(),
         };
     }
 }
