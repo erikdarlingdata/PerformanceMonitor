@@ -33,6 +33,21 @@ public partial class LocalDataService
     /// call would compile and band the first as the second.</param>
     public async Task<ServerSummaryItem?> GetServerSummaryAsync(int serverId, string displayName, DateTime? registeredAtUtc)
     {
+        /* #10946: the 1-hour blocking and deadlock counts read a table's hot rows alone when its Parquet archive holds nothing in
+           that hour, and the archive view otherwise. Archival moves only rows older than its cutoff (7 days,
+           ArchiveService.HotDataDays) out of the hot table, so the last hour is hot at every normal pass. It is not at every
+           moment: the 512 MB archive-and-reset moves every hot row to Parquet, and the last hour's events stay archive-only until
+           the collectors read them again. So the hot table is not assumed to hold the hour. The archive's own span for the
+           column each count filters on is what says so (the #7256 form: cached per archive view generation, no file opened on a
+           hit), and a span that is unknown or reaches into the hour keeps the view, as does a generation that moves after it is
+           read (ArchiveReadPlan.Apply). The plan is taken with no lock held, before the connection opens. */
+        var oneHourAgo = DateTime.UtcNow.AddHours(-1);
+        var plan = await PlanArchiveReadAsync(
+            System.Threading.CancellationToken.None,
+            new ArchiveWindow("blocked_process_reports", "event_time", oneHourAgo),
+            new ArchiveWindow("dmv_blocking_snapshots", "event_time", oneHourAgo),
+            new ArchiveWindow("deadlocks", "deadlock_time", oneHourAgo));
+
         using var connection = await OpenConnectionAsync();
 
         double? cpuPercent = null;
@@ -136,7 +151,7 @@ LIMIT 1";
                #5644 W1: both sides count WAITS, not report rows (BlockingWaits.WaitsCteSql, the definition the
                alert engine, the analysis fact and Darling's fleet tile share): SQL Server writes a report for a
                still-blocked session every threshold seconds, so one one-minute wait counted about eleven times. */
-            cmd.CommandText = @"
+            cmd.CommandText = plan.Apply(@"
 WITH " + BlockingWaits.WaitsCteSql(
                 BlockingWaits.SqlDialect.DuckDb, "xe_waits",
                 @"SELECT blocked_spid, blocking_spid, event_time, wait_time_ms
@@ -146,9 +161,9 @@ WITH " + BlockingWaits.WaitsCteSql(
     FROM v_dmv_blocking_snapshots WHERE server_id = $1 AND event_time >= $2" + SeparatelyMonitoredScope.BprFilter(separate, 3)) + @"
 SELECT COALESCE(NULLIF(
     (SELECT COUNT(*) FROM xe_waits), 0),
-    (SELECT COUNT(*) FROM dmv_waits))";
+    (SELECT COUNT(*) FROM dmv_waits))");
             cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
-            cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.UtcNow.AddHours(-1) });
+            cmd.Parameters.Add(new DuckDBParameter { Value = oneHourAgo });
             SeparatelyMonitoredScope.AddParameters(cmd, separate);
             var result = await cmd.ExecuteScalarAsync();
             blockingCount = result != null ? Convert.ToInt32(result) : 0;
@@ -166,12 +181,12 @@ SELECT COALESCE(NULLIF(
         {
             using (var cmd = connection.CreateCommand())
             {
-                cmd.CommandText = @"
+                cmd.CommandText = plan.Apply(@"
 SELECT " + StoredEventCopies.DeadlockDistinctCount + @"
 FROM v_deadlocks AS dl
-WHERE server_id = $1 AND deadlock_time >= $2";
+WHERE server_id = $1 AND deadlock_time >= $2");
                 cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
-                cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.UtcNow.AddHours(-1) });
+                cmd.Parameters.Add(new DuckDBParameter { Value = oneHourAgo });
                 var result = await cmd.ExecuteScalarAsync();
                 deadlockCount = result != null ? Convert.ToInt32(result) : 0;
             }
