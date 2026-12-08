@@ -33,6 +33,7 @@ public sealed class ResourceGovernorStatsLiveSqlTests
     private const int StatisticsStartTime = 3;
     private const int ResourceGovernorEnabled = 24;
     private const int Interval = 29;
+    private const int GrantPercent = 30;
 
     private static bool AdminPairIsSet() => !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DARLING_TEST_SQL_ADMIN_USER"));
 
@@ -104,6 +105,27 @@ public sealed class ResourceGovernorStatsLiveSqlTests
 
         await using var connection = new SqlConnection(connectionString);
         await connection.OpenAsync(ct);
+
+        /* #11042: the statement reads the numeric grant cap from SQL Server 2019 and later and Managed Instance, so the target carries the probed
+           version and the live run takes the branch the host would. */
+        await using (var probe = new SqlCommand("SELECT CONVERT(int, SERVERPROPERTY('ProductMajorVersion')), CONVERT(int, SERVERPROPERTY('EngineEdition'));", connection))
+        await using (var versionReader = await probe.ExecuteReaderAsync(ct))
+        {
+            await versionReader.ReadAsync(ct);
+            context = new CollectorContext
+            {
+                ServerId = context.ServerId,
+                ServerName = context.ServerName,
+                CollectionTime = context.CollectionTime,
+                Deltas = context.Deltas,
+                Target = new CollectorTargetInfo
+                {
+                    SqlMajorVersion = versionReader.IsDBNull(0) ? 0 : versionReader.GetInt32(0),
+                    IsAzureManagedInstance = !versionReader.IsDBNull(1) && versionReader.GetInt32(1) == 8,
+                },
+            };
+        }
+
         await using var command = SqlServerTargetProvider.Instance.CreateCommand(definition.BuildQuery(context), connection, 20);
         await using var reader = await command.ExecuteReaderAsync(ct);
         var rows = await definition.ReadAsync(reader, context, ct);
@@ -140,7 +162,9 @@ public sealed class ResourceGovernorStatsLiveSqlTests
 
             var first = await RunAsync(cs, deltas, t0, ct);
             Assert.All(first, r => Assert.Equal(0, r[Interval]));
-            Assert.Equal(30, first[0].Count);
+            Assert.Equal(31, first[0].Count);
+            /* #11042: every group carries its memory grant cap, a percent from 0 to 100. */
+            Assert.All(first, r => Assert.InRange(Assert.IsType<double>(r[GrantPercent]), 0d, 100d));
             Assert.NotNull(Named(first, "internal"));
             Assert.NotNull(Named(first, "default"));
 
