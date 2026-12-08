@@ -1741,7 +1741,7 @@ SELECT
     EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('config.config_alert_settings') AND attname = 'wait_pileup_enabled' AND NOT attisdropped),
     /* V343 (#10597) adds collect.database_size_stats.max_size_bytes, a column never dropped and added after service_objective. Column-existence sentinel. */
     EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'collect' AND table_name = 'database_size_stats' AND column_name = 'max_size_bytes'),
-    /* V345 (#10539) creates collect.resource_governor_stats, a table never dropped. Relation-existence sentinel. */
+    /* V344 (#10539) creates collect.resource_governor_stats, a table never dropped. Relation-existence sentinel. */
     to_regclass('collect.resource_governor_stats') IS NOT NULL";
 
     /// <summary>The store schema version this viewer build requires — the highest migration it knows
@@ -2034,16 +2034,16 @@ SELECT
            StorageVersion.SchemaVersion and shows no upgrade banner. A store from V298 to V325 whose keys were dropped by hand shows the same absence, so the arm needs V325's
            mark too (rungs apply in order, so a store that ran V326 has run V325), and V322's marks as V325's arm does. A store at V326 or later that holds a key again maps
            to V325 until the service starts, and the service drops the keys on each start, so a restart of the service clears the connect gate for it. */
-        /* V345 (#10539): collect.resource_governor_stats, never dropped. Relation-existence sentinel, newest-first and the top rung, so a fully migrated
+        /* V344 (#10539): collect.resource_governor_stats, never dropped. Relation-existence sentinel, newest-first and the top rung, so a fully migrated
            store maps to exactly StorageVersion.SchemaVersion. The arm needs V343's mark and every mark below it (rungs apply in order, so a store that ran
-           V345 has run V343 and every rung below it). */
+           V344 has run V343 and every rung below it). */
         if (hasResourceGovernorStats && hasDatabaseSizeStatsObjective && hasWaitPileupAlertSettings && hasServerPropertiesHostFacts && hasPerfCastProjectionChecks && hasPerfCastMaintenanceJobs && hasPerfCastSavedProjections && hasCpuHourlyRollup && hasIdentityCapacityExclusions && hasProcedurePlanLocator && hasOverviewBaselineEntries && hasDatabaseStateLogReuseWait && hasInvestigationReportCorrections && hasIoHourlySampleCounts && hasPlanRegressionDailyQueryHash && hasDatabaseProtectionGroupDatabaseId && hasSevereErrorAlertSwitch && hasQueryTagSightingStamps && hasPayloadDimensionSeenForeignKeyDropped && hasQueryHeatmapHourly && hasHostHourlyHashIndexDropped && hasSlowReadConnectionOpens)
         {
             return ResourceGovernorStatsTable.Version;
         }
 
         /* V343 (#10597): the database_size_stats service objective and max size columns, never dropped. Column-existence sentinel, newest-first and no
-           longer the top rung now that V345 has landed above it. The arm needs V342's mark and every mark below it (rungs apply in
+           longer the top rung now that V344 has landed above it. The arm needs V342's mark and every mark below it (rungs apply in
            order, so a store that ran V343 has run V342 and every rung below it). */
         if (hasDatabaseSizeStatsObjective && hasWaitPileupAlertSettings && hasServerPropertiesHostFacts && hasPerfCastProjectionChecks && hasPerfCastMaintenanceJobs && hasPerfCastSavedProjections && hasCpuHourlyRollup && hasIdentityCapacityExclusions && hasProcedurePlanLocator && hasOverviewBaselineEntries && hasDatabaseStateLogReuseWait && hasInvestigationReportCorrections && hasIoHourlySampleCounts && hasPlanRegressionDailyQueryHash && hasDatabaseProtectionGroupDatabaseId && hasSevereErrorAlertSwitch && hasQueryTagSightingStamps && hasPayloadDimensionSeenForeignKeyDropped && hasQueryHeatmapHourly && hasHostHourlyHashIndexDropped && hasSlowReadConnectionOpens)
         {

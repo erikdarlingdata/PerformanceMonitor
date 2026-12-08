@@ -1017,7 +1017,7 @@ public class CollectorDeltaCalculator : ICollectorDeltaCalculator
                        sample_interval_seconds column beside their deltas (perfmon_stats and query_stats
                        from the start; wait_stats, file_io_stats,
                        latch_stats and spinlock_stats since Darling V127 / Lite v60, #3540;
-                       resource_governor_stats, Darling only, since Darling V345, #10539;
+                       resource_governor_stats, Darling only, since Darling V344, #10539;
                        procedure_stats, memory_grant_stats, pg_wait_stats and pg_statement_stats since
                        Darling V128 / Lite v61, #3540), and every per-second reader maps the 0 to NULL
                        via NULLIF(sample_interval_seconds, 0) or filters it out of an aggregate with

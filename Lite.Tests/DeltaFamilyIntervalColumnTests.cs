@@ -45,7 +45,7 @@ public sealed class DeltaFamilyIntervalColumnTests
     private static readonly HashSet<string> StillNaked = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Every delta family: the two that were never naked, the four V127 / v60 dressed, the four
-    /// V128 / v61 dressed, and the Darling-only resource_governor_stats (V345, #10539), which ships with the column. Stated as a literal so the PR that adds a family has to say so here too.</summary>
+    /// V128 / v61 dressed, and the Darling-only resource_governor_stats (V344, #10539), which ships with the column. Stated as a literal so the PR that adds a family has to say so here too.</summary>
     private static readonly string[] Dressed =
     {
         "wait_stats", "file_io_stats", "latch_stats", "spinlock_stats", "perfmon_stats", "query_stats",

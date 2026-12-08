@@ -4247,7 +4247,7 @@ END $$;";
         /* V343 (#10597): collect.database_size_stats.service_objective and max_size_bytes, an Azure SQL Database's own objective and max size on
            its file rows. Nullable, no DEFAULT, no backfill. An older build writes NULL there and reads nothing different, so no rollback line. */
         new Migration(DatabaseSizeStatsObjective.Version, "database-size-stats-objective", DatabaseSizeStatsObjective.MigrationSql),
-        /* V345 (#10539): collect.resource_governor_stats, the Resource Governor workload group and pool counters. A new raw table, so no row
+        /* V344 (#10539): collect.resource_governor_stats, the Resource Governor workload group and pool counters. A new raw table, so no row
            moves. An older build never reads or writes it, so no rollback line. */
         new Migration(ResourceGovernorStatsTable.Version, "resource-governor-stats", ResourceGovernorStatsTable.MigrationSql),
     };

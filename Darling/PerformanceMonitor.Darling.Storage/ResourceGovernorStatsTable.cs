@@ -11,7 +11,7 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V345 (#10539): <c>collect.resource_governor_stats</c>, one row per workload group per run with its pool's counters, written by
+/// V344 (#10539): <c>collect.resource_governor_stats</c>, one row per workload group per run with its pool's counters, written by
 /// <see cref="ResourceGovernorStatsCollector"/>. Generated from the definition's payload columns by <see cref="PgSchemaGenerator"/>, so a
 /// store upgraded by this rung and a fresh store (V1 creates every catalog table) share one column order. <c>CREATE TABLE IF NOT EXISTS</c>
 /// makes it a no-op on a fresh store. It is a plain table on every store (<see cref="ResourceGovernorStatsCollector.StaysPlainTable"/>), so it
@@ -24,11 +24,11 @@ namespace PerformanceMonitor.Darling.Storage;
 public static class ResourceGovernorStatsTable
 {
     /// <summary>The rung that creates the table.</summary>
-    public const int Version = 345;
+    public const int Version = 344;
 
     /// <summary>The table and its <c>(server_id, collection_time)</c> index, resolved in <c>collect</c> through the migration's search path.</summary>
     public static readonly string MigrationSql =
-        "/* V345: resource_governor_stats collector (#10539). Generated from the collector definition. */\n"
+        "/* V344: resource_governor_stats collector (#10539). Generated from the collector definition. */\n"
         + PgSchemaGenerator.CreateTable(ResourceGovernorStatsCollector.Instance) + "\n"
         + (PgSchemaGenerator.CreateIndex(ResourceGovernorStatsCollector.Instance) ?? string.Empty) + "\n";
 }
