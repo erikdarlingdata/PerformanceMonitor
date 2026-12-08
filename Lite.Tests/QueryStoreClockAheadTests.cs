@@ -24,8 +24,8 @@ namespace Lite.Tests;
 /// <summary>
 /// #10959: <c>get_query_store_top</c> places a row by its interval start and bounded the read with <c>collection_time &gt;= start - 1 day</c>. A
 /// monitored server whose clock runs more than a day ahead of the store's writes intervals that start more than a day after they were collected,
-/// so the bound dropped its newest rows without a word. The read probes the server's newest rows and, for such a server, reads without the bound
-/// and says so in <c>clock_ahead_note</c>. Every assertion goes through the tool's JSON.
+/// so the bound dropped its newest rows without a word. The read probes the server's newest rows and, for such a server, moves the bound down by
+/// the measured skew and says so in <c>clock_ahead_note</c>. Every assertion goes through the tool's JSON.
 /// </summary>
 public sealed class QueryStoreClockAheadTests : IDisposable
 {
@@ -105,6 +105,23 @@ public sealed class QueryStoreClockAheadTests : IDisposable
         Assert.Contains(777L, ids);
         Assert.Contains(778L, ids);
         Assert.Contains(Skewed, root.GetProperty("clock_ahead_note").GetString());
+    }
+
+    [Fact]
+    public async Task ASkewedServer_ReadKeepsALowerBound_MovedDownBySkew()
+    {
+        /* The newest row is two days ahead, so the floor is the window's start less a day and less those two days: 144 hours ago. The old row was
+           collected 200 hours ago, before the floor, and starts six days after that, 56 hours ago, inside the window [72 h, 48 h) ago only because
+           its skew is far larger than the probe measured. A floor moved down by the measured skew excludes it, which keeps the read off every
+           archive file collected before the floor (#10959). The row inside the floor is still served. */
+        await SeedAsync(Skewed, 777, _now.AddHours(-100), TimeSpan.FromDays(2));
+        await SeedAsync(Skewed, 779, _now.AddHours(-200), TimeSpan.FromDays(6));
+
+        var root = await TopAsync(Skewed, _now.AddHours(-48));
+
+        var ids = QueryIds(root);
+        Assert.Contains(777L, ids);
+        Assert.DoesNotContain(779L, ids);
     }
 
     [Fact]

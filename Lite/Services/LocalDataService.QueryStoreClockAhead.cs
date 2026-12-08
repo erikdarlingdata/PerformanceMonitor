@@ -20,7 +20,8 @@ namespace PerformanceMonitorLite.Services;
 /// collected. <see cref="GetQueryStoreTopQueriesAsync"/> places a row by its interval start and bounds the read with
 /// <c>collection_time &gt;= start - 1 day</c> (#7776), so a server more than a day ahead has its newest rows dropped by that bound without a word.
 /// The read probes the server's newest collected rows first. When their interval starts run more than <see cref="QueryStoreClockAheadSlack"/> past
-/// their collection time, the read runs without the lower collection-time bound and the answer carries <see cref="QueryStoreClockAheadNote"/>.
+/// their collection time, the read moves the lower collection-time bound down by that skew, so it stays bounded and keeps the server's rows, and the
+/// answer carries <see cref="QueryStoreClockAheadNote"/>.
 /// </summary>
 public sealed partial class LocalDataService
 {
@@ -36,13 +37,13 @@ public sealed partial class LocalDataService
             ? started - collected
             : null;
 
-    /// <summary>The note a Query Store top answer carries when the server's clock runs ahead and its read had no collection-time floor (#10959).
+    /// <summary>The note a Query Store top answer carries when the server's clock runs ahead and its read's collection-time floor moved down by the skew (#10959).
     /// The first sentence is the one Darling's <c>get_query_store_top</c> gives. Lite has no summary route, so the second says what Lite did.</summary>
     internal static string QueryStoreClockAheadNote(string serverName, TimeSpan ahead)
     {
         var hours = Math.Round(ahead.TotalHours, 1).ToString(CultureInfo.InvariantCulture);
         return $"The clock of {serverName} runs about {hours} hours ahead of the store's: its newest Query Store interval starts that long after it was collected. "
-            + "Its part of this window was read without the collection-time bound, which keeps those rows. A read bounded by collection time would have dropped them.";
+            + "Its part of this window was read with the collection-time bound moved down by that long, which keeps those rows. The usual one-day bound would have dropped them.";
     }
 
     /// <summary>
