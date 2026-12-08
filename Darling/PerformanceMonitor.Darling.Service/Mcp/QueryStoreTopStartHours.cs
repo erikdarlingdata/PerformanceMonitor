@@ -311,6 +311,14 @@ internal static class QueryStoreTopStartHours
     internal static string Reason(Plan plan) =>
         string.Create(CultureInfo.InvariantCulture, $"{plan.SummaryHours.Count} summary hours, {plan.WideHours} wide hours");
 
+    /// <summary>The note the answer carries when <see cref="QueryStoreClockAhead.Measure"/> found the server's clock ahead: its part of the window took the split statement over the interval table, or the raw read with its collection-time floor moved down by the skew (#10959).</summary>
+    internal static string ClockAheadNote(string serverName, TimeSpan ahead)
+    {
+        var hours = Math.Round(ahead.TotalHours, 1).ToString(CultureInfo.InvariantCulture);
+        return $"The clock of {serverName} runs about {hours} hours ahead of the store's: its newest Query Store interval starts that long after it was collected. "
+            + "Its part of this window took a slower route that keeps those rows: the split statement over the interval table, or the raw read with its collection-time floor moved down by that skew. The hourly summary route and an unmoved floor would have dropped them.";
+    }
+
     /// <summary>
     /// The needed collection hours <c>[$2, $3)</c> whose top rows the ledger says hold <c>start_hour</c> exactly for server $1: an hour the builder
     /// has done with no pair of the server whose <c>top_start_built_seq</c> trails <c>late_seq</c>. NULL (every pair built before V345) trails, so an hour whose rows carry no <c>start_hour</c> is never read from the summary.

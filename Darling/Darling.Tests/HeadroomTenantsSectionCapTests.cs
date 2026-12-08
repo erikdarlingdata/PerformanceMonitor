@@ -174,7 +174,9 @@ public sealed class HeadroomTenantsSectionCapTests
         Assert.Equal(JsonValueKind.Null, s.GetProperty("attributed_share").GetProperty("sentence").ValueKind);
         Assert.Equal(JsonValueKind.Null, s.GetProperty("check").GetProperty("sentence").ValueKind);
         Assert.Equal(JsonValueKind.Null, s.GetProperty("cpu").GetProperty("reason").ValueKind);
-        Assert.Contains("every unit, template, host, database and file name and every sentence is left out", s.GetProperty("names_note").GetString(), StringComparison.Ordinal);
+        // #10967: io is the one sentence the step keeps, and the note says so.
+        Assert.Equal(JsonValueKind.String, s.GetProperty("io").ValueKind);
+        Assert.Contains("every unit, template, host, database and file name and every sentence but io is left out", s.GetProperty("names_note").GetString(), StringComparison.Ordinal);
     }
 
     /// <summary>The database unit with a collector whose cpu_source names 250 relations, about 8,700 bytes, which no step cuts, so with

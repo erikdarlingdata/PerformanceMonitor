@@ -3349,11 +3349,14 @@ internal static partial class DarlingDataReader
     /// carries the indentation it renders with inside the top read, which interpolates it at its literal's left margin.
     /// $2/$3 window (naive UTC), $5 databases (NULL = all). The window is the half-open range <c>[$2, $3)</c> by the interval's
     /// start: the interval that starts at $3 belongs to the next window, so back-to-back windows share no interval.
+    /// #10959: the collection-time floor is the hour of slack plus the skew <see cref="QueryStoreClockAhead.ApplyAsync"/> set in the read's
+    /// transaction, so a monitored server whose clock runs ahead keeps the rows it collected before their interval started. With no skew set it
+    /// is the hour alone.
     /// </summary>
     private const string QueryStoreTopRawWindowSql = $$"""
             AND   {{QueryStoreIntervalWide.IntervalStartExpressionSql}} >= $2
             AND   {{QueryStoreIntervalWide.IntervalStartExpressionSql}} < $3
-            AND   collection_time >= $2 - {{QueryStoreIntervalWide.CollectionFloorSlackSql}}
+            AND   collection_time >= $2 - {{QueryStoreClockAhead.CollectionFloorSql}}
             AND   collection_time <= $3 + {{QueryStoreIntervalWide.CollectionCeilingSql}}
             AND   ($5::text[] IS NULL OR database_name = ANY($5))
         """;
@@ -4001,11 +4004,14 @@ internal static partial class DarlingDataReader
     /// (<c>collect.query_store_top_daily</c>); 0 when the whole window was read from the wide table or raw.</param>
     /// <param name="DailySpan">The days <c>[Start, EndExclusive)</c> read from the summary; null when
     /// <see cref="DailyDaysUsed"/> is 0.</param>
+    /// <param name="ClockAhead">#10959: how far the server's clock runs ahead of the store's when that sent the read to the split statement
+    /// instead of the interval-start-hour summary; null otherwise.</param>
     public readonly record struct QueryStoreTopRead(
         List<QueryStoreRow> Rows,
         QueryStoreIntervalWide.WideReadPlan? Table,
         int DailyDaysUsed = 0,
-        (DateOnly Start, DateOnly EndExclusive)? DailySpan = null);
+        (DateOnly Start, DateOnly EndExclusive)? DailySpan = null,
+        TimeSpan? ClockAhead = null);
 
     /// <summary>
     /// #3953: reads <c>query_store_interval_wide</c> when the gate (<see cref="QueryStoreIntervalWide.ResolveReadAsync"/>)
@@ -4056,13 +4062,13 @@ internal static partial class DarlingDataReader
         {
             var table = await TryGetQueryStoreTopFromTableAsync(
                 postgres, serverId, startUtc, endUtc, top, databases, executionType, moduleName, tags, cancellationToken);
-            if (table is var (tableRows, tablePlan, dailyDays, dailySpan, tableSource))
+            if (table is var (tableRows, tablePlan, dailyDays, dailySpan, tableSource, clockAhead))
             {
                 /* #9310: the statement that answered, so a slow read names its SQL (the hourly-edges and the whole-window
                    statements both open WITH parts AS). */
                 ReadScope.NoteSource(tableSource.Source, tableSource.Reason);
                 ReadScope.NoteRows(tableRows.Count);
-                return new QueryStoreTopRead(tableRows, tablePlan, dailyDays, dailySpan);
+                return new QueryStoreTopRead(tableRows, tablePlan, dailyDays, dailySpan, clockAhead);
             }
         }
 
@@ -4071,6 +4077,7 @@ internal static partial class DarlingDataReader
            re-read the window; the tail looks up text only until the page is full, so the answer and the lookups
            are the rounds' own (TopFill.FinalCandidates). */
         List<QueryStoreRow> rows;
+        TimeSpan? rawClockAhead;
         /* #7736: the monitor's own statements leave ranked before its candidate limit once the key backfill has run, so the gate and
            the read are one snapshot: one read-only REPEATABLE READ transaction, as the interval-table read below runs in. */
         await using (var connection = await postgres.OpenConnectionAsync(cancellationToken))
@@ -4080,6 +4087,12 @@ internal static partial class DarlingDataReader
             {
                 await readOnly.ExecuteNonQueryAsync(cancellationToken);
             }
+
+            /* #10959: a server whose clock runs more than an hour ahead of the store's writes rows collected before their interval started,
+               under this read's collection-time floor. The floor moves down by the measured skew, in this transaction, and the answer says so.
+               A server with no skew pays the one probe and reads the statement as it was. */
+            rawClockAhead = await QueryStoreClockAhead.ApplyAsync(
+                connection, transaction, serverId, McpCommandDeadlines.ReadSeconds, cancellationToken);
 
             var rawSql = await WithSelfKeysBeforeCandidateLimitAsync(connection, transaction, QueryTagReadJoin.Apply(QueryStoreTopSql, serverId, tags), cancellationToken);
             await using var command = new NpgsqlCommand(rawSql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds };
@@ -4095,7 +4108,7 @@ internal static partial class DarlingDataReader
 
         ReadScope.NoteSource(ReadScope.SourceRaw);
         ReadScope.NoteRows(rows.Count);
-        return new QueryStoreTopRead(rows, null);
+        return new QueryStoreTopRead(rows, null, ClockAhead: rawClockAhead);
     }
 
     /// <summary>#7736: <paramref name="sql"/> with the self-statement test on the key table in <c>ranked</c>, ahead of its candidate limit,
@@ -4134,7 +4147,7 @@ internal static partial class DarlingDataReader
     /// returns null (except cancellation, which propagates): the gate already does this for its own statements,
     /// and the table read must fail the same way rather than surface to the caller as an error.
     /// </summary>
-    private static async Task<(List<QueryStoreRow> Rows, QueryStoreIntervalWide.WideReadPlan Plan, int DailyDays, (DateOnly Start, DateOnly EndExclusive)? DailySpan, (string Source, string Reason) Statement)?> TryGetQueryStoreTopFromTableAsync(
+    private static async Task<(List<QueryStoreRow> Rows, QueryStoreIntervalWide.WideReadPlan Plan, int DailyDays, (DateOnly Start, DateOnly EndExclusive)? DailySpan, (string Source, string Reason) Statement, TimeSpan? ClockAhead)?> TryGetQueryStoreTopFromTableAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int top, DatabaseFilter databases,
         string? executionType, string? moduleName, QueryTagFilter? tags, CancellationToken cancellationToken)
     {
@@ -4204,6 +4217,19 @@ internal static partial class DarlingDataReader
             /* #10929: a window with no whole built day reads its whole interval-start hours from the hourly summary, for each collection hour the
                ledger says holds them exactly, and the rest from the wide table. With no such hour the split statement is read as it is. */
             var startHours = splitBuilt ? await ReadQueryStoreTopStartHoursAsync(connection, transaction, serverId, plan.ReadStart, endUtc, edgeMargin, longestSpan, cancellationToken) : null;
+
+            /* #10959: a server whose clock runs more than an hour ahead of the store's writes rows the summary route's collection hours do not
+               reach, so its part of the window is read by the split statement, which has no collection-hour bound. */
+            TimeSpan? clockAhead = null;
+            if (startHours is not null)
+            {
+                clockAhead = await QueryStoreClockAhead.ReadAsync(connection, transaction, serverId, edgeMargin, McpCommandDeadlines.ReadSeconds, cancellationToken);
+                if (clockAhead is not null)
+                {
+                    startHours = null;
+                }
+            }
+
             var topSql = hourly is not null ? QueryStoreTopHourlyEdges.BuildSql(hourly)
                 : dailySpan is not null ? QueryStoreTopDailyTableSql
                 : startHours is not null ? QueryStoreTopStartHours.BuildSql(startHours)
@@ -4287,7 +4313,7 @@ internal static partial class DarlingDataReader
                 : startHours is not null ? (ReadScope.SourceHourlySummary, QueryStoreTopStartHours.Reason(startHours))
                 : splitBuilt ? (ReadScope.SourceIntervalTable, "split arms")
                 : (ReadScope.SourceIntervalTable, "whole window");
-            return (rows, plan, spanDays, dailySpan, statement);
+            return (rows, plan, spanDays, dailySpan, statement, clockAhead);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -4586,6 +4612,10 @@ internal static partial class DarlingDataReader
         {
             await readOnly.ExecuteNonQueryAsync(cancellationToken);
         }
+
+        /* #10959: the existence probe reads the rows the raw top read ranks, so it moves the same floor by the same skew. */
+        await QueryStoreClockAhead.ApplyAsync(
+            connection, transaction, serverId, McpCommandDeadlines.ReadSeconds, cancellationToken);
 
         var selfKeysReady = await QueryStoreSelfKeys.ReadyAsync(connection, transaction, McpCommandDeadlines.ReadSeconds, cancellationToken);
         var probeSql = QueryStoreWindowProbeSql(QueryStoreWindowProbeRawRowsSql, selfKeysReady);

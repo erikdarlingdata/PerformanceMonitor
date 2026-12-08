@@ -59,9 +59,9 @@ public static class TenantGrowthEngine
            database_name names no one database and is refused naming them. */
         if (request.Unit == TenantUnitKind.Schema && !string.IsNullOrEmpty(request.HostDatabaseName))
         {
-            var collected = request.Databases
-                .Select(d => d.HostDatabaseName)
-                .OfType<string>()
+            // #10967: a database whose index rows are all too old for a size, or whose procedure rows count no CPU, has no unit, and is still collected.
+            var observed = ObservedHosts(request);
+            var collected = observed
                 .Where(n => string.Equals(n, request.HostDatabaseName, StringComparison.OrdinalIgnoreCase))
                 .Distinct(StringComparer.Ordinal)
                 .OrderBy(n => n, StringComparer.Ordinal)
@@ -79,12 +79,12 @@ public static class TenantGrowthEngine
                 {
                     request = request with { HostDatabaseName = collected[0] };
                 }
-                else if (request.Databases.Count > 0)
+                else if (observed.Count > 0)
                 {
                     // #10942: a database_name no read row carries is named as not collected, not as a database without tenant schemas.
                     return RefusedResult(string.Create(
                         CultureInfo.InvariantCulture,
-                        $"database_name {request.HostDatabaseName} is not a database collected on this server: no module CPU or index size in the window carries it, in any case. The collected databases are: {NamesOf(request.Databases.Select(d => d.HostDatabaseName).OfType<string>().Distinct(StringComparer.Ordinal).OrderBy(n => n, StringComparer.Ordinal).ToList())}.")) with { ListMismatch = true, ListMismatchParameter = DatabaseNameParameter };
+                        $"database_name {request.HostDatabaseName} is not a database collected on this server: no module CPU or index size in the window carries it, in any case. The collected databases are: {NamesOf(observed)}.")) with { ListMismatch = true, ListMismatchParameter = DatabaseNameParameter };
                 }
             }
         }
@@ -474,15 +474,46 @@ public static class TenantGrowthEngine
     /// <summary>Why there is no tenant schema.</summary>
     private static string NoSchemaReason(TenantGrowthRequest request)
     {
+        // #10967: a named system database has no tenant schema whatever its rows hold, so its reason comes before the freshness one.
+        if (!string.IsNullOrEmpty(request.HostDatabaseName)
+            && SystemDatabaseNames.Contains(request.HostDatabaseName, StringComparer.OrdinalIgnoreCase))
+        {
+            return string.Create(CultureInfo.InvariantCulture, $"{request.HostDatabaseName} is a system database, and no schema in master, model, msdb or tempdb is a tenant, so there is no tenant schema to add more of.");
+        }
+
+        if (!string.IsNullOrEmpty(request.HostDatabaseName)
+            && ObservedHosts(request).Contains(request.HostDatabaseName, StringComparer.Ordinal)
+            && !request.Databases.Any(d => string.Equals(d.HostDatabaseName, request.HostDatabaseName, StringComparison.Ordinal)))
+        {
+            /* #10967: the database is collected, but none of its schemas has module CPU or a recent size: the reads hold only index rows
+               older than the recent days, procedure_stats rows that count no CPU, or both, and the request does not say which. */
+            return string.Create(CultureInfo.InvariantCulture, $"{request.HostDatabaseName} is collected on this server, but no schema in it has module CPU in the window or an index size in the {StorageHeadroomProjection.RecentSampleDays} days before as_of, so there is no tenant schema to add more of. Its rows are index rows older than that, procedure_stats rows that count no CPU (baseline rows, with a sample interval of 0, or negative deltas), or both.");
+        }
+
         if (request.Databases.Count == 0)
         {
-            return "No module CPU and no index size tied to a schema were read for this server in the window, so there is no tenant schema to add more of. The procedure_stats and index_object_stats collectors have not run in it, or the server runs no procedure, trigger or function.";
+            /* #10967: when the read found an index run, the index collector has run, and the empty note names that run, so the reason
+               says the run is too old to give a schema a size rather than that the collector may not have run. */
+            return request.NewestIndexRunUtc is not null
+                ? "No module CPU and no index size tied to a schema were read for this server in the window, so there is no tenant schema to add more of. The newest index_object_stats run is older than the recent days that give a schema its size, and no procedure_stats row in the window counts module CPU (the collector has not run in it, has stored only baseline rows, or the server runs no procedure, trigger or function)."
+                : "No module CPU and no index size tied to a schema were read for this server in the window, so there is no tenant schema to add more of. The procedure_stats and index_object_stats collectors have not run in it, or the server runs no procedure, trigger or function.";
         }
 
         return !string.IsNullOrEmpty(request.HostDatabaseName)
             ? string.Create(CultureInfo.InvariantCulture, $"No schema in {request.HostDatabaseName} other than sys, INFORMATION_SCHEMA and guest has module CPU or index size in the window, so there is no tenant schema to add more of.")
             : "Every schema read is in a system database or is sys, INFORMATION_SCHEMA or guest, so there is no tenant schema to add more of.";
     }
+
+    /// <summary>#10967: every database the schema reads saw, the units' hosts and <see cref="TenantGrowthRequest.ObservedHostDatabaseNames"/>,
+    /// by ordinal name.</summary>
+    private static List<string> ObservedHosts(TenantGrowthRequest request) =>
+        request.Databases.Select(d => d.HostDatabaseName)
+            .Concat(request.ObservedHostDatabaseNames ?? [])
+            .OfType<string>()
+            .Where(n => n.Length > 0)
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(n => n, StringComparer.Ordinal)
+            .ToList();
 
     private static TenantPlacedShare Placement(
         List<DateTime> countedHours,

@@ -173,19 +173,35 @@ public static class SqlLimitsEngine
         && !string.Equals(e.FilesObjective.Trim(), e.ServiceObjective?.Trim(), StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
+    /// #10991: what files that name another objective than the one read say when both reads carry the same database guid. It claims no
+    /// order between the reads: each collection_time is its run's start, so a properties run that started first may have read after the
+    /// files run, and a scale between the two reads gives the same pair whichever read came first.
+    /// </summary>
+    private const string SameGuidScaled = "so the two reads saw different objectives for one database, which was scaled between them";
+
+    /// <summary>
+    /// #10991: what an objective older than files that do not confirm it says when both reads carry the same database guid, with no order
+    /// between the reads (<see cref="SameGuidScaled"/>).
+    /// </summary>
+    private const string SameGuidMayHaveScaled = "which the database's newest files do not confirm, so the two reads may have seen different objectives for one database";
+
+    /// <summary>
     /// The <c>azure_tier_scale_up</c> sentence for an Azure SQL Database row (#10799). <paramref name="vcoresOnly"/> names the vCore limit
     /// alone (a row for the whole objective, or no database checked against the row's data size), else the vCore and data size limits.
     /// An objective whose vCores are the row's <see cref="PlatformLimitRow.MaxCores"/> already has the most the product allows, and a
     /// family row's limits are its largest objective's (<see cref="PlatformLimitReference"/>), so the limits are the objective's own.
     /// <paramref name="objectiveOlder"/> (<see cref="SqlServerEditionInfo.ObjectiveOlderThanFiles"/>) says the objective was read before
-    /// its database's newest files were sized, so the database may have been scaled since, and the sentence speaks of the objective the
+    /// its database's newest files were sized, so the database may have been scaled since (with the same database guid on both reads, the
+    /// two reads may have seen different objectives for one database, #10991), and the sentence speaks of the objective the
     /// database had when it was read, never of what the database has today, at the top objective and below it (#10875).
     /// <paramref name="scaledKnown"/> says the files all name another objective than the one read (<see cref="FilesNameAnotherObjective"/>,
     /// #10906), whichever check judged the size: the files' objective's row, the database's own MaxSizeInBytes and objective pair, or no
     /// check where the reference table has no row for the files' objective (#10935). With
     /// <paramref name="sameDatabase"/> (<see cref="SqlServerEditionInfo.SameDatabaseGuidOnBothReads"/>, the same database guid on both
-    /// reads) the sentence says it was scaled since,
-    /// and without it that it was scaled since, or the reads may describe different databases under that name (one dropped and created
+    /// reads) the sentence says the two reads saw different objectives for one database, which was scaled between them: it speaks of the
+    /// database those reads describe, not the database under that name now, which another database may have taken after both reads, and
+    /// claims no order between the reads, because each collection_time is its run's start and a run that started first may have read
+    /// last (<see cref="SameGuidScaled"/>, #10991), and without it that it was scaled since, or the reads may describe different databases under that name (one dropped and created
     /// again under it, or one renamed into it), as that size finding does (#10928, #10935). An objective
     /// read before the database now under that name was created (<paramref name="objectivePredates"/>,
     /// <see cref="SqlServerEditionInfo.ObjectivePredatesDatabase"/>) may be a dropped database's, so it is never credited to the database
@@ -196,9 +212,11 @@ public static class SqlLimitsEngine
     private static string ScaleUpSentence(PlatformLimitRow row, string serviceObjective, bool vcoresOnly, bool objectiveOlder, bool objectivePredates, bool scaledKnown, bool sameDatabase)
     {
         var scaledSince = !scaledKnown
-            ? " The database's files were sized after that read, so it may have been scaled since."
+            ? sameDatabase
+                ? " The database's newest files do not confirm that read, so the two reads may have seen different objectives for one database."
+                : " The database's files were sized after that read, so it may have been scaled since."
             : sameDatabase
-                ? " The database's files were sized after that read, so it was scaled since."
+                ? $" The database's newest files name another service objective, {SameGuidScaled}."
                 : " The database's files were sized after that read and name another service objective, so it was scaled since, or the reads may describe different databases under that name.";
         var objective = serviceObjective.Trim();
         var product = row.ProductName;
@@ -408,10 +426,18 @@ public static class SqlLimitsEngine
     }
 
     /// <summary>#10651: true for the database an Azure SQL Database's service objective describes when it was created after its newest file
-    /// rows were collected, so those files may be a dropped database's of the same name.</summary>
+    /// rows were collected, so those files may be a dropped database's of the same name, or when a newer server properties read of it
+    /// carries another database guid than those files (<see cref="SqlServerEditionInfo.FilesOfAnotherDatabase"/>, #10991), so they may
+    /// be another database's.</summary>
     private static bool PredatesDatabase(SqlServerEditionInfo edition, string database) =>
-        edition.Platform == PerfCastPlatform.AzureSqlDatabase && edition.FilesPredateDatabase
+        edition.Platform == PerfCastPlatform.AzureSqlDatabase && (edition.FilesPredateDatabase || edition.FilesOfAnotherDatabase)
         && string.Equals(edition.DatabaseName, database, StringComparison.Ordinal);
+
+    /// <summary>#10991: why files <see cref="SqlServerEditionInfo.FilesOfAnotherDatabase"/> marks may be another database's.</summary>
+    private const string OtherGuidFiles = "carry another database guid than the newer server properties read of that name, so they may be another database's";
+
+    /// <summary>#10991: <see cref="OtherGuidFiles"/> for one file.</summary>
+    private const string OtherGuidFile = "carries another database guid than the newer server properties read of that name, so it may be another database's";
 
     private static void FileSizes(
         IReadOnlyList<DatabaseFileSize> files, SqlServerEditionInfo edition, bool boxed, int nearestListed, List<SqlLimitFinding> findings,
@@ -439,7 +465,9 @@ public static class SqlLimitsEngine
                 {
                     Used = 0d,
                     Crossed = false,
-                    Sentence = $"The {kind} file {f.FileName} in {f.DatabaseName} was collected before the database now under that name was created, so its size is not known.",
+                    Sentence = edition.FilesOfAnotherDatabase
+                        ? $"The {kind} file {f.FileName} in {f.DatabaseName} {OtherGuidFile}, and its size is not known."
+                        : $"The {kind} file {f.FileName} in {f.DatabaseName} was collected before the database now under that name was created, so its size is not known.",
                     UseUnknown = true,
                 }, -1d, true)
                 : (finding, ratio, false);
@@ -696,8 +724,9 @@ public static class SqlLimitsEngine
             if (own is not null && row?.MaxDatabaseSizeMb is null && PredatesDatabase(r.Edition, own)
                 && r.Files.Any(f => !f.IsLog && !f.IsFilestream && string.Equals(f.DatabaseName, own, StringComparison.Ordinal)))
             {
-                assumptions.Add(new("database_size_objective_unverified",
-                    $"The data files of {own} were collected before the database now under that name was created, so they may be a dropped database's, and its size is not known."));
+                assumptions.Add(new("database_size_objective_unverified", r.Edition.FilesOfAnotherDatabase
+                    ? $"The data files of {own} {OtherGuidFiles}, and its size is not known."
+                    : $"The data files of {own} were collected before the database now under that name was created, so they may be a dropped database's, and its size is not known."));
             }
         }
 
@@ -767,8 +796,9 @@ public static class SqlLimitsEngine
             // nothing about the database's size: at any total the finding claims no size and no verdict (UseUnknown).
             if (azure && PredatesDatabase(r.Edition, db.Key))
             {
-                assumptions.Add(new("database_size_objective_unverified",
-                    $"The data files of {db.Key} were collected before the database now under that name was created, so they may be a dropped database's, and no size of the database and no crossing of {capHeld} is claimed."));
+                assumptions.Add(new("database_size_objective_unverified", r.Edition.FilesOfAnotherDatabase
+                    ? $"The data files of {db.Key} {OtherGuidFiles}, and no size of the database and no crossing of {capHeld} is claimed."
+                    : $"The data files of {db.Key} were collected before the database now under that name was created, so they may be a dropped database's, and no size of the database and no crossing of {capHeld} is claimed."));
                 findings.Add(new(
                     SqlLimitKind.DatabaseSize,
                     db.Key,
@@ -776,7 +806,9 @@ public static class SqlLimitsEngine
                     new("database size", cap, "MB", basis),
                     Crossed: false,
                     Untested: false,
-                    $"The data files of {db.Key} were collected before the database now under that name was created, so its size is not known.",
+                    r.Edition.FilesOfAnotherDatabase
+                        ? $"The data files of {db.Key} {OtherGuidFiles}, and its size is not known."
+                        : $"The data files of {db.Key} were collected before the database now under that name was created, so its size is not known.",
                     row.SourceUrl,
                     row.CheckedOn,
                     null) { UseUnknown = true });
@@ -789,9 +821,11 @@ public static class SqlLimitsEngine
                 var (filesSizeShown, filesCapShown) = MbShown(size, filesCap);
                 // #10935: only the same database guid on both reads says the database is the one the objective was read for. Without it,
                 // another database under that name with another objective (one dropped and created again under it, one renamed into it,
-                // a copy or a restore under it) reads the same as a scaled one.
+                // a copy or a restore under it) reads the same as a scaled one. With it, the scale is said of the database those reads
+                // describe (another database may have taken the name after both reads), and in no order (#10991): each collection_time
+                // is its run's start, so a run that started first may have read last.
                 var read = r.Edition.SameDatabaseGuidOnBothReads
-                    ? $"the service objective {objective ?? "unknown"} was read before they were sized, so the database was scaled since"
+                    ? $"the server properties read the service objective {objective ?? "unknown"}, {SameGuidScaled}"
                     : $"the service objective {objective ?? "unknown"} was read before they were sized, so the database was scaled since, or the reads may describe different databases under that name";
                 findings.Add(new(
                     SqlLimitKind.DatabaseSize,
@@ -824,7 +858,9 @@ public static class SqlLimitsEngine
                     ? $"The data files of {db.Key} were sized after the service objective {objective ?? "unknown"} was read, which was before the database now under that name was created, so the objective may be a dropped database's, and the size is not checked against {capHeld}."
                     : filesObjective is not null
                         ? $"The data files of {db.Key} name the service objective {filesObjective}, which the reference table has no size cap for, and were sized after the service objective {objective ?? "unknown"} was read, so the size is not checked against {capHeld}."
-                        : $"The data files of {db.Key} were sized after the service objective {objective ?? "unknown"} was read, so the database may have been scaled since, and the size is not checked against {(objectiveCap ? "its size cap" : capHeld)}."));
+                        : r.Edition.SameDatabaseGuidOnBothReads
+                            ? $"The data files of {db.Key} name no one service objective: the server properties read the service objective {objective ?? "unknown"}, {SameGuidMayHaveScaled}, and the size is not checked against {(objectiveCap ? "its size cap" : capHeld)}."
+                            : $"The data files of {db.Key} were sized after the service objective {objective ?? "unknown"} was read, so the database may have been scaled since, and the size is not checked against {(objectiveCap ? "its size cap" : capHeld)}."));
             }
 
             findings.Add(new(
@@ -879,6 +915,10 @@ public static class SqlLimitsEngine
                 // too, and the CPU percent of every hour since a scale is a share of the new count, so neither the need nor the family's cap
                 // is known: no use and no verdict, at any need. A confirmed or newer objective keeps every verdict.
                 var stale = azureDatabase && !dropped && r.Edition.ObjectiveOlderThanFiles;
+                // With the same database guid on both reads the reads describe one database, and no order between them is claimed (#10991).
+                var staleWhy = r.Edition.SameDatabaseGuidOnBothReads
+                    ? SameGuidMayHaveScaled
+                    : "which was read before the database's newest files were sized and is not confirmed by them, so the database may have been scaled since";
                 var over = !dropped && !stale && neededVcores > coreCap;
                 if (dropped)
                 {
@@ -888,7 +928,7 @@ public static class SqlLimitsEngine
                 else if (stale)
                 {
                     assumptions.Add(new("edition_cores_objective_unverified",
-                        $"The cores needed are counted from the vCores of the service objective {objective}, which was read before the database's newest files were sized and is not confirmed by them, so the database may have been scaled since, and the need is not known and not checked against the {N(coreCap)} vCores that are the most {product} allows on scale-up."));
+                        $"The cores needed are counted from the vCores of the service objective {objective}, {staleWhy}, and the need is not known and not checked against the {N(coreCap)} vCores that are the most {product} allows on scale-up."));
                 }
 
                 // #10891: over the classic General Purpose vCores and within Next-gen's is no crossing, as the option is not recorded. The
@@ -925,7 +965,7 @@ public static class SqlLimitsEngine
                     dropped
                         ? $"{at}, the vCores CPU needs are not known: they are counted from the vCores of the service objective {objective}, which was read before the database now under that name was created, so it may be a dropped database's, and no need is checked against the {N(coreCap)} vCores that are the most {product} allows on scale-up."
                         : stale
-                            ? $"{at}, the vCores CPU needs are not known: they are counted from the vCores of the service objective {objective}, which was read before the database's newest files were sized and is not confirmed by them, so the database may have been scaled since, and no need is checked against the {N(coreCap)} vCores that are the most {product} allows on scale-up."
+                            ? $"{at}, the vCores CPU needs are not known: they are counted from the vCores of the service objective {objective}, {staleWhy}, and no need is checked against the {N(coreCap)} vCores that are the most {product} allows on scale-up."
                             : over
                                 ? $"{at}, CPU needs {N(neededVcores)} vCores, more than the {N(coreCap)} that is the most {who} allows on scale-up.{overNextGen}"
                                 : $"{at}, CPU needs {N(neededVcores)} vCores, within the {N(coreCap)} that is the most {who} allows on scale-up.",

@@ -1734,13 +1734,15 @@ SELECT
     to_regclass('config.perfcast_maintenance_jobs') IS NOT NULL,
     /* V340 (#10531) adds config.perfcast_projection_checks, a table never dropped. Table-existence sentinel. */
     to_regclass('config.perfcast_projection_checks') IS NOT NULL,
-    /* V341 (#10573) adds collect.server_properties.database_name, a column never dropped and added after virtual_machine_type. Column-existence sentinel. */
-    EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'collect' AND table_name = 'server_properties' AND column_name = 'database_name'),
+    /* V341 (#10573) adds collect.server_properties.database_name, a column never dropped and added after virtual_machine_type. Found by catalog so
+       the answer does not depend on the connecting role's column privileges: the arms above V343 need this mark (#10991). */
+    EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('collect.server_properties') AND attname = 'database_name' AND NOT attisdropped),
     /* V342 (#10153) adds the Wait Pile-up alert's switch, bars and window to the alert settings. Found by catalog so the answer does not depend on the
        connecting role's privileges. Named only in this probe line, never in prose, per the V71 finding. */
     EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('config.config_alert_settings') AND attname = 'wait_pileup_enabled' AND NOT attisdropped),
-    /* V343 (#10597) adds collect.database_size_stats.max_size_bytes, a column never dropped and added after service_objective. Column-existence sentinel. */
-    EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'collect' AND table_name = 'database_size_stats' AND column_name = 'max_size_bytes'),
+    /* V343 (#10597) adds collect.database_size_stats.max_size_bytes, a column never dropped and added after service_objective. Found by catalog so
+       the answer does not depend on the connecting role's column privileges: the arms above it need this mark (#10991). */
+    EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('collect.database_size_stats') AND attname = 'max_size_bytes' AND NOT attisdropped),
     /* V344 (#10539) creates collect.resource_governor_stats, a table never dropped. Relation-existence sentinel. */
     to_regclass('collect.resource_governor_stats') IS NOT NULL,
     /* V345 (#10929) adds collect.query_store_compose_stamp_built.top_start_built_seq, a column never dropped and added after start_hour. Found by catalog

@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -45,20 +46,42 @@ public static partial class DarlingHeadroomReader
     public const int PlanRiskRecentRows = 100;
 
     /// <summary>
+    /// How many times the plan read runs for a hash whose picked plan is gzip content that inflates to no content (#10992). The store cannot
+    /// inflate gzip, so that is known only after the read: the digest is then excluded and the read runs again for that hash, which picks
+    /// the next older sample among its newest <see cref="PlanRiskRecentRows"/>. A hash still without content after this many reads counts
+    /// in plans_missing.
+    /// </summary>
+    public const int PlanRiskPickRounds = 3;
+
+    /// <summary>
+    /// Plan content (#10992): any character other than XML whitespace (space, tab, CR, LF). Text holding anything else either parses or
+    /// fails as a plan the same way, so the store's test (<c>~ '[^ \t\r\n]'</c> in <see cref="PlanRiskPlanReadSql"/>, an explicit class
+    /// that no collation changes) and this one agree on every string, U+00A0 included.
+    /// </summary>
+    internal static bool HasPlanContent(string? text) => text is not null && text.AsSpan().IndexOfAnyExcept(" \t\r\n") >= 0;
+
+    /// <summary>
     /// The plan read (#10535), one statement for every candidate. $1 server_id, $2 the hashes (text[]), $3 as_of, $4 the capture cap in
-    /// bytes, $5 the lookback start, $6 <see cref="PlanRiskRecentRows"/>.
+    /// bytes, $5 the lookback start, $6 <see cref="PlanRiskRecentRows"/>, $7 the digests whose gzip content inflated to no content in an
+    /// earlier read of this call (bytea[], empty on the first).
     /// <list type="bullet">
     /// <item>recent: each hash's newest $6 query_stats rows at or before as_of, one LIMIT read per hash on idx_query_stats_server_hash_time,
-    /// carrying small columns only (no plan text leaves the table here). Rows at one collection_time keep picked's tie order (#10978): one
+    /// carrying small columns only: no plan text leaves the table here, but the content test reads the first toast chunk of each row's
+    /// inline xml (below). Rows at one collection_time keep picked's tie order (#10978): one
     /// hash can hold more than $6 rows at its newest time (one per cached plan of an unparameterized query), and the cut keeps the larger
     /// grants. The index gives collection_time order, so the other keys sort only the rows within one collection_time.</item>
     /// <item>picked: the newest of those rows whose plan is still stored (inline xml, or a digest whose plan dimension row holds content), ties
     /// at one collection_time going to the larger max_grant_kb, then the larger digest, then the larger collection_id (#10978). A digest whose
-    /// dimension row is gone after a retention gap is passed over, so an older readable sample among the $6 is read instead. Its content is
-    /// the plan dimension's row by digest, one primary key probe per digest row, or, for an inline row, one exact lookup of that row.</item>
+    /// dimension row is gone after a retention gap is passed over, so an older readable sample among the $6 is read instead. Empty content is
+    /// no content (#10992): inline or dimension xml with no character other than space, tab, CR or LF (<see cref="HasPlanContent"/>), and
+    /// zero gzip bytes, are passed over the same way, as is a digest in $7. The test reads the first 64 characters of the xml and reads the
+    /// whole text only when those are all whitespace. The 64-character read is a slice for an uncompressed out-of-line or pglz value; an
+    /// lz4 value is fetched whole. It sits in the select list and the probe's filter, so the LIMIT read on the index is unchanged. Its
+    /// content is the plan dimension's row by digest, one primary key probe per digest row, or, for an inline row, one exact lookup of that
+    /// row.</item>
     /// <item>too_large: the rows among them whose plan was over the capture cap. For a hash with no picked row, the distinct backlog keys of
-    /// those rows are probed on oversized_plan_backlog's primary key, captured in ($5, $3], and the newest captured copy wins. The backlog is
-    /// never scanned by query_hash.</item>
+    /// those rows are probed on oversized_plan_backlog's primary key, captured in ($5, $3], and the newest captured copy that holds content
+    /// wins (a copy with no content is passed over, #10992). The backlog is never scanned by query_hash.</item>
     /// <item>largest_grant_kb: the highest max_grant_kb over every candidate's recent rows, context only.</item>
     /// </list>
     /// </summary>
@@ -83,7 +106,7 @@ WITH recent AS MATERIALIZED (
             s.collection_id,
             s.collection_time,
             s.query_plan_digest,
-            s.query_plan_xml IS NOT NULL AS has_inline,
+            s.query_plan_xml IS NOT NULL AND (substr(s.query_plan_xml, 1, 64) ~ '[^ \t\r\n]' OR s.query_plan_xml ~ '[^ \t\r\n]') AS has_inline,
             s.query_plan_xml_bytes,
             s.max_grant_kb,
             s.plan_handle,
@@ -114,7 +137,8 @@ picked AS (
               SELECT 1
               FROM collect.query_plan_dim AS c
               WHERE c.digest = r.query_plan_digest
-              AND   (c.query_plan_xml IS NOT NULL OR c.query_plan_gz IS NOT NULL)
+              AND   (substr(c.query_plan_xml, 1, 64) ~ '[^ \t\r\n]' OR c.query_plan_xml ~ '[^ \t\r\n]' OR octet_length(c.query_plan_gz) > 0)
+              AND   NOT (c.digest = ANY($7::bytea[]))
           )
     ORDER BY r.query_hash, r.collection_time DESC, r.max_grant_kb DESC NULLS LAST, r.query_plan_digest DESC NULLS LAST, r.collection_id DESC
 ),
@@ -142,7 +166,7 @@ backlog AS (
       AND o.statement_start_offset = t.statement_start_offset
       AND o.statement_end_offset = t.statement_end_offset
     WHERE NOT EXISTS (SELECT 1 FROM picked AS p WHERE p.query_hash = t.query_hash)
-    AND   o.plan_xml IS NOT NULL
+    AND   (substr(o.plan_xml, 1, 64) ~ '[^ \t\r\n]' OR o.plan_xml ~ '[^ \t\r\n]')
     AND   o.captured_at <= $3
     AND   o.captured_at > $5
     ORDER BY t.query_hash, o.captured_at DESC
@@ -156,7 +180,8 @@ SELECT
     coalesce(p.database_name, b.database_name) AS database_name,
     b.plan_xml AS backlog_xml,
     EXISTS (SELECT 1 FROM too_large AS t WHERE t.query_hash = h.query_hash) AS too_large,
-    (SELECT max(r.max_grant_kb) FROM recent AS r)::bigint AS largest_grant_kb
+    (SELECT max(r.max_grant_kb) FROM recent AS r)::bigint AS largest_grant_kb,
+    p.query_plan_digest AS digest
 FROM unnest($2::text[]) AS h(query_hash)
 LEFT JOIN picked AS p
   ON p.query_hash = h.query_hash
@@ -200,7 +225,8 @@ GROUP BY s.query_hash";
     /// <summary>
     /// The plans of <paramref name="queryHashes"/> from each one's newest <see cref="PlanRiskRecentRows"/> samples collected at or before
     /// <paramref name="asOf"/>, the backlog copy for a hash with no plan among them and a too-large row, and the highest grant among those
-    /// samples (<see cref="PlanRiskPlanReadSql"/>). One statement for every hash.
+    /// samples (<see cref="PlanRiskPlanReadSql"/>). One statement for every hash, run again only for the hashes whose picked gzip content
+    /// inflated to no content, at most <see cref="PlanRiskPickRounds"/> times in all. The grant is the first read's, over every hash.
     /// </summary>
     public static async Task<PlanRiskPlansRead> ReadPlanRiskPlansAsync(
         NpgsqlDataSource postgres, int serverId, IReadOnlyCollection<string> queryHashes, DateTime lookbackStart, DateTime asOf,
@@ -216,36 +242,68 @@ GROUP BY s.query_hash";
         }
 
         long? largest = null;
-        await using var command = postgres.CreateCommand(PlanRiskPlanReadSql);
-        command.CommandTimeout = commandTimeoutSeconds;
-        command.Parameters.AddWithValue(serverId);
-        command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Text, hashes);
-        command.Parameters.AddWithValue(DateTime.SpecifyKind(asOf, DateTimeKind.Unspecified));
-        command.Parameters.AddWithValue(captureCapBytes);
-        command.Parameters.AddWithValue(DateTime.SpecifyKind(lookbackStart, DateTimeKind.Unspecified));
-        command.Parameters.AddWithValue(PlanRiskRecentRows);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
+        var excluded = new List<byte[]>();
+        string[] pending = hashes;
+        for (int round = 0; round < PlanRiskPickRounds && pending.Length > 0; round++)
         {
-            string hash = reader.GetString(0);
-            bool picked = reader.GetBoolean(1);
-            string? database = reader.IsDBNull(5) ? null : reader.GetString(5);
-            if (!reader.IsDBNull(8))
+            var again = new List<string>();
+            await using var command = postgres.CreateCommand(PlanRiskPlanReadSql);
+            command.CommandTimeout = commandTimeoutSeconds;
+            command.Parameters.AddWithValue(serverId);
+            command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Text, pending);
+            command.Parameters.AddWithValue(DateTime.SpecifyKind(asOf, DateTimeKind.Unspecified));
+            command.Parameters.AddWithValue(captureCapBytes);
+            command.Parameters.AddWithValue(DateTime.SpecifyKind(lookbackStart, DateTimeKind.Unspecified));
+            command.Parameters.AddWithValue(PlanRiskRecentRows);
+            command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Bytea, excluded.ToArray());
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
             {
-                largest = reader.GetInt64(8);
+                string hash = reader.GetString(0);
+                bool picked = reader.GetBoolean(1);
+                string? database = reader.IsDBNull(5) ? null : reader.GetString(5);
+                if (round == 0 && !reader.IsDBNull(8))
+                {
+                    largest = reader.GetInt64(8);
+                }
+
+                if (picked)
+                {
+                    if (!reader.IsDBNull(2))
+                    {
+                        plans[hash] = new PlanRiskStoredPlan(hash, reader.GetString(2), database, false, false);
+                        continue;
+                    }
+
+                    /* #10992: dimension text with no content is no content, so the gzip bytes are read instead (ResolveContent prefers
+                       any text, the empty string too). Gzip that does not inflate is an unreadable plan and counts in plans_missing. */
+                    string? dimXml = reader.IsDBNull(3) ? null : reader.GetString(3);
+                    string? xml;
+                    try
+                    {
+                        xml = PayloadDimensions.ResolveContent(HasPlanContent(dimXml) ? dimXml : null, reader.IsDBNull(4) ? null : reader.GetFieldValue<byte[]>(4));
+                    }
+                    catch (InvalidDataException)
+                    {
+                        xml = null;
+                    }
+
+                    plans[hash] = new PlanRiskStoredPlan(hash, HasPlanContent(xml) ? xml : null, database, false, false);
+                    if (xml is not null && !HasPlanContent(xml) && !reader.IsDBNull(9))
+                    {
+                        /* Gzip content that inflates to no content: the digest is excluded and the hash read again. */
+                        excluded.Add(reader.GetFieldValue<byte[]>(9));
+                        again.Add(hash);
+                    }
+
+                    continue;
+                }
+
+                string? backlog = reader.IsDBNull(6) ? null : reader.GetString(6);
+                plans[hash] = new PlanRiskStoredPlan(hash, backlog, database, backlog is not null, backlog is null && reader.GetBoolean(7));
             }
 
-            if (picked)
-            {
-                string? xml = reader.IsDBNull(2)
-                    ? PayloadDimensions.ResolveContent(reader.IsDBNull(3) ? null : reader.GetString(3), reader.IsDBNull(4) ? null : reader.GetFieldValue<byte[]>(4))
-                    : reader.GetString(2);
-                plans[hash] = new PlanRiskStoredPlan(hash, xml, database, false, false);
-                continue;
-            }
-
-            string? backlog = reader.IsDBNull(6) ? null : reader.GetString(6);
-            plans[hash] = new PlanRiskStoredPlan(hash, backlog, database, backlog is not null, backlog is null && reader.GetBoolean(7));
+            pending = again.ToArray();
         }
 
         return new PlanRiskPlansRead(plans, largest);
