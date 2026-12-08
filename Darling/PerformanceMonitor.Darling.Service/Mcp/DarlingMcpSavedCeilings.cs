@@ -86,9 +86,9 @@ WHERE s.server_id = $1";
         deadline.CancelAfter(TimeSpan.FromSeconds(commandTimeoutSeconds));
         try
         {
-            var (kind, edition) = engineRead is null
-                ? await ReadEngineAsync(postgres, detail.Header.ServerId, detail.Header.SavedAt, commandTimeoutSeconds, deadline.Token)
-                : await engineRead(deadline.Token);
+            /* #11067: the read is waited for only until the deadline, even on an open the store has not answered. */
+            var (kind, edition) = await StoreReadDeadline.WithinAsync(
+                engineRead ?? (t => ReadEngineAsync(postgres, detail.Header.ServerId, detail.Header.SavedAt, commandTimeoutSeconds, t)), deadline.Token);
             return Of(serverName, detail, kind, edition);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
