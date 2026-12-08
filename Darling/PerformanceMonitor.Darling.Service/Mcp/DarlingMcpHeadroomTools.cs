@@ -180,7 +180,7 @@ public sealed class DarlingMcpHeadroomTools
                     return tenantRefusal;
                 if (tenants.Result is { } tenantResult)
                 {
-                    (tenantCpu, tenantCpuNotOffered) = DarlingMcpHeadroomTenants.ApplyCpu(tenantResult, computed.Request, tenants.Unit);
+                    (tenantCpu, tenantCpuNotOffered) = DarlingMcpHeadroomTenants.ApplyCpu(tenantResult, computed.Request, tenantCount, tenants.Unit);
                     if (tenantCpu is not null)
                         computed = computed with { Projection = tenantCpu.Projection, Request = tenantCpu.Request };
                 }
@@ -246,7 +246,7 @@ public sealed class DarlingMcpHeadroomTools
             var orderedFiles = storageResult is null ? [] : OrderedFiles(storageResult);
             // #10942: the tenant assumptions follow the storage projection, which says whether any host file took the added schemas.
             var assumptions = AssumptionsOf(computed)
-                .Concat(DarlingMcpHeadroomTenants.CpuAssumptions(tenants, tenantCpu, tenantCpuNotOffered, DarlingMcpHeadroomTenants.AddsStorage(tenantStorage) ? storageResult : null))
+                .Concat(DarlingMcpHeadroomTenants.CpuAssumptions(tenants, tenantCpu, tenantCpuNotOffered, DarlingMcpHeadroomTenants.AddsStorage(tenantStorage) ? storageResult : null, tenants_to_add ?? 0))
                 .Select(a => new { key = a.Key, sentence = a.Sentence }).ToList();
             // storage.applied in the section is true only when the tenants added a size or growth to a projection that was made.
             var tenantsNode = DarlingMcpHeadroomTenants.Node(tenants, tenants_to_add ?? 0, tenant_template, tenantCpu, tenantCpuNotOffered,
@@ -916,7 +916,7 @@ public sealed class DarlingMcpHeadroomTools
             postgres, noCpu.Server.ServerId, DarlingMcpHeadroomTenants.StorageDatabaseName(databaseName, tenantStorage), noCpu.WindowEnd, lookaheadDays, BoxedSqlServer(noCpu.Read), cpuAnswered: false, logger, cancellationToken,
             DarlingMcpHeadroomTenants.Addition(tenantStorage), DarlingMcpHeadroomTenants.UpperAddition(tenantStorage),
             DarlingMcpHeadroomTenants.DatabaseAddition(tenantStorage), DarlingMcpHeadroomTenants.UpperDatabaseAddition(tenantStorage));
-        var tenantsNode = DarlingMcpHeadroomTenants.Node(tenants, tenantsToAdd ?? 0, tenantTemplate, null, NoCpuHourTenantsReason,
+        var tenantsNode = DarlingMcpHeadroomTenants.Node(tenants, tenantsToAdd ?? 0, tenantTemplate, null, NoCpuHourTenantsReason(tenantsToAdd ?? 0),
             DarlingMcpHeadroomTenants.AddsStorage(tenantStorage) ? storageResult : null, storageUpper);
         var orderedFiles = storageResult is null ? [] : OrderedFiles(storageResult);
         var raisedKeys = orderedFiles.Take(ListedFiles(orderedFiles)).Select(StorageProblemKey).OfType<string>().ToList();
@@ -954,8 +954,10 @@ public sealed class DarlingMcpHeadroomTools
         }, McpHelpers.JsonOptions);
     }
 
-    /// <summary>#10528: why the tenants section offers no CPU on an answer with no counted CPU hour.</summary>
-    internal const string NoCpuHourTenantsReason = "The tenants are not offered for CPU: the window has no counted CPU hour, so CPU is not projected.";
+    /// <summary>#10528: why the tenants section offers no CPU on an answer with no counted CPU hour. Its subject follows
+    /// <paramref name="tenants"/>, tenants_to_add (#11040).</summary>
+    internal static string NoCpuHourTenantsReason(int tenants) =>
+        $"{(tenants == 1 ? "The tenant is" : "The tenants are")} not offered for CPU: the window has no counted CPU hour, so CPU is not projected.";
 
     /// <summary>One CPU projection as <c>get_headroom_projection</c> computes it (#10531): the server, the window's end, the store read and
     /// the engine's projection. <c>save_perfcast_projection</c> saves the same one.</summary>

@@ -65,7 +65,7 @@ public class OptionalTablesTests
     }
 
     [Fact]
-    public void ByGroup_7a_has_the_53_tables_from_the_registry_table()
+    public void ByGroup_7a_has_the_54_tables_from_the_registry_table()
     {
         // 27 original 7a entries plus incident_occurrences (docs/optional-grains.md §1.1, lane G1), then attention_events,
         // column_stats and column_stats_runs (31), then 13 more: query_store_hints, query_store_forced_plans,
@@ -73,10 +73,10 @@ public class OptionalTablesTests
         // object_usage_deltas, query_tag_sightings, and the four query tag config tables (44), then 9 more: long_query_completions,
         // agent_alerts, the six schema history tables (schema_capture_passes, schema_objects, schema_columns, schema_indexes,
         // schema_constraints, schema_triggers) and object_usage_runs. Four 7c entries (pg_wait_sampling, pg_kernel_stats,
-        // pg_predicate_stats, pg_plan_capture) bring the total from 71 to 84.
-        Assert.Equal(53, OptionalTables.ByGroup("7a").Count);
+        // pg_predicate_stats, pg_plan_capture) bring the total from 71 to 84. resource_governor_stats makes 54 and 85.
+        Assert.Equal(54, OptionalTables.ByGroup("7a").Count);
         Assert.Single(OptionalTables.ByGroup("7b"));
-        Assert.Equal(84, OptionalTables.All.Count);
+        Assert.Equal(85, OptionalTables.All.Count);
     }
 
     // ---- the owner-approved 2026-11-26 tables ---------------------------------------------------
@@ -96,6 +96,7 @@ public class OptionalTablesTests
         ["object_dependencies", "7a", "collection_time", "collect", 297],
         ["identity_capacity", "7a", "collection_time", "collect", 224],
         ["database_protection", "7a", "collection_time", "collect", 278],
+        ["resource_governor_stats", "7a", "collection_time", "collect", 344],
         ["query_tag_sightings", "7a", "last_seen", "collect", 192],
         ["long_query_completions", "7a", "collection_time", "collect", 29],
         ["agent_alerts", "7a", "collection_time", "collect", 222],

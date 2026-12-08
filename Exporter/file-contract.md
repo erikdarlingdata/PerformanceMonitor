@@ -206,6 +206,7 @@ An optional table is exported the same way wherever it is named: `--also`, `opti
 | `object_dependencies` | window | event | `collection_time` | none | yes |
 | `identity_capacity` | window | event | `collection_time` | none | yes |
 | `database_protection` | window | event | `collection_time` | none | yes |
+| `resource_governor_stats` | window | event | `collection_time` | none | yes |
 | `object_usage_snapshots` | window | event | `collection_time` | none | yes |
 | `object_usage_deltas` | window | event | `collection_time` | none | yes |
 | `query_tag_sightings` | window | event | `last_seen` | none | yes |

@@ -294,6 +294,18 @@ public sealed class PerfCastPlanRiskEngineTests
     }
 
     [Fact]
+    public void StoreLineAssumption_SaysTheGroupSettingIsNotRead_NotThatWorkloadGroupsAreNotCollected()
+    {
+        /* #11041: workload groups are collected (resource_governor_stats), and only the group's own request_max_memory_grant_percent is
+           not read, so the store line's assumption says that. */
+        var result = Compute(20000, Candidate("0xA", Grant(1000, 11000)));
+        var sentence = Assert.Single(result.Assumptions, a => a.Key == "grant_cap_default_percent").Sentence;
+        Assert.Equal("The line is 25% of the default pool's regular resource semaphore target, the Resource Governor default request_max_memory_grant_percent. "
+            + "The workload group's own setting is not read, so a server that lowered it crosses sooner, and a query in another resource pool has that pool's own limit.", sentence);
+        Assert.DoesNotContain(result.Assumptions, a => a.Key == "grant_cap_from_plan");
+    }
+
+    [Fact]
     public void LineKb_IsAQuarterOfTheDefaultPoolsRegularSemaphoreTarget()
     {
         var rows = new List<PerformanceMonitor.Darling.Storage.ResourceSemaphoreRow>

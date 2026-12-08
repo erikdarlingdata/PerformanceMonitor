@@ -142,6 +142,13 @@ public sealed record StorageFilesLeftOut(StorageLeftOutKind Kind, string Reason,
 /// </summary>
 public sealed record StorageVolumeAddition(decimal SizeMb, double GrowthMbPerDay, bool LogFilesIncluded = true)
 {
+    /// <summary>#11040: how many databases are added. 1 names them in the singular ("the added database"), any other count, 0 when
+    /// not set too, in the plural.</summary>
+    public int Databases { get; init; }
+
+    /// <summary>True when one database is added.</summary>
+    internal bool IsOne => Databases == 1;
+
     /// <summary>The room the added databases hold by <paramref name="lookaheadDays"/> days after as_of: their size now plus their
     /// growth over the lookahead, never below 0.</summary>
     public decimal RoomByMb(int lookaheadDays)
@@ -157,7 +164,12 @@ public sealed record StorageVolumeAddition(decimal SizeMb, double GrowthMbPerDay
 /// each file's latest used size, added to the file's used size now and to its 14-day slope. Every limit then applies unchanged: a
 /// file that cannot grow fills its allocated size sooner. SQL Server's proportional fill goes by free space, not used size.
 /// </summary>
-public sealed record StorageDatabaseAddition(string DatabaseName, decimal SizeMb, double GrowthMbPerDay);
+public sealed record StorageDatabaseAddition(string DatabaseName, decimal SizeMb, double GrowthMbPerDay)
+{
+    /// <summary>#11040: how many schemas are added. 1 names them in the singular ("the added schema"), any other count, 0 when not
+    /// set too, in the plural.</summary>
+    public int Schemas { get; init; }
+}
 
 /// <summary>The storage headroom projection for a set of files (#10525).</summary>
 public sealed record StorageHeadroomResult(
@@ -298,6 +310,7 @@ public static class StorageHeadroomProjection
         }
 
         var volumeTaken = addedOnVolume?.RoomByMb(lookaheadDays) ?? 0m;
+        var oneAdded = addedOnVolume?.IsOne ?? false;
         int moved = 0;
         var projected = new List<StorageFileProjection>();
         var leftOut = new List<(StorageLeftOutKind Kind, string Reason, StorageFileSeries File)>();
@@ -418,7 +431,7 @@ public static class StorageHeadroomProjection
                     "No limit applies: the file can grow, has no max size and no volume free space was collected, and the 16 TB data file cap is SQL Server's, not this platform's.", file));
                 continue;
             }
-            var projection = ProjectFile(file, samples, settings, asOfUtc, lookaheadDays, dataMultiplier, limits, volumeTaken);
+            var projection = ProjectFile(file, samples, settings, asOfUtc, lookaheadDays, dataMultiplier, limits, volumeTaken, oneAdded);
             if (volumeTaken > 0m || part > 0m)
             {
                 /* The file without the added databases or schemas: a problem is judged on it, and the file moved only when its first limit
@@ -447,24 +460,33 @@ public static class StorageHeadroomProjection
         }
         if (addedOnVolume is not null)
         {
-            var held = $"{Mb(volumeTaken)} they hold by the lookahead's end ({Mb(Math.Max(0m, addedOnVolume.SizeMb))} now, allocated{(addedOnVolume.LogFilesIncluded ? " with its log files" : " data only, log files not included, since the size read holds no log file")}, and {(double.IsFinite(addedOnVolume.GrowthMbPerDay) ? Math.Max(0, addedOnVolume.GrowthMbPerDay) : 0).ToString("0.#", CultureInfo.InvariantCulture)} MB a day)";
+            // #11040: one added database is named in the singular, and its growth per day is rounded as the tenant storage sentence rounds it.
+            var (they, hold, lower, theyLanded, their, them) = oneAdded
+                ? ("it", "holds", "lowers", "it landed", "its", "it")
+                : ("they", "hold", "lower", "they landed", "their", "them");
+            var held = $"{Mb(volumeTaken)} {they} {hold} by the lookahead's end ({Mb(Math.Max(0m, addedOnVolume.SizeMb))} now, allocated{(addedOnVolume.LogFilesIncluded ? $" with {their} log files" : " data only, log files not included, since the size read holds no log file")}, and {MbPerDay(double.IsFinite(addedOnVolume.GrowthMbPerDay) ? Math.Max(0, addedOnVolume.GrowthMbPerDay) : 0)} a day)";
             assumptions.Add(new("added_databases", moved > 0
-                ? $"The added databases grow no existing file, so they lower each volume's free space by the {held}, taken at as_of and as if they landed on each file's volume, so a date against volume free space comes no later than one with their growth spread over the days. A file whose volume has less free than that is at its limit now, and its limit names the shortfall."
-                : $"The added databases grow no existing file and take only volume free space, the {held}, and no file's projection moves with them: no projected file has its volume's free space collected, or each one reaches another limit first."));
+                ? $"{TheAdded(oneAdded)} {(oneAdded ? "grows" : "grow")} no existing file, so {they} {lower} each volume's free space by the {held}, taken at as_of and as if {theyLanded} on each file's volume, so a date against volume free space comes no later than one with {their} growth spread over the days. A file whose volume has less free than that is at its limit now, and its limit names the shortfall."
+                : $"{TheAdded(oneAdded)} {(oneAdded ? "grows" : "grow")} no existing file and {(oneAdded ? "takes" : "take")} only volume free space, the {held}, and no file's projection moves with {them}: no projected file has its volume's free space collected, or each one reaches another limit first."));
         }
 
         if (addedToDatabase is not null)
         {
-            var growth = (double.IsFinite(addedToDatabase.GrowthMbPerDay) ? Math.Max(0, addedToDatabase.GrowthMbPerDay) : 0).ToString("0.#", CultureInfo.InvariantCulture);
+            var growth = (double.IsFinite(addedToDatabase.GrowthMbPerDay) ? Math.Max(0, addedToDatabase.GrowthMbPerDay) : 0).ToString("#,0.##", CultureInfo.InvariantCulture);
+            // #11040: one added schema is named in the singular. Its own sizes take "its", so the host's files are "the database's".
+            bool oneSchema = addedToDatabase.Schemas == 1;
+            string live = oneSchema ? "The added schema lives" : "The added schemas live";
+            string their = oneSchema ? "its" : "their";
+            string hostFiles = oneSchema ? "the database's" : "its";
             assumptions.Add(new("added_to_database", taking > 0
-                ? $"The added schemas live in {addedToDatabase.DatabaseName}, so their {Mb(Math.Max(0m, addedToDatabase.SizeMb))} now and {growth} MB a day are spread on its {taking} projected data file{(taking == 1 ? "" : "s")} in proportion to each file's used size, on its used size now and on its slope, and every file limit applies to the sum. SQL Server's proportional fill goes by free space, not used size."
+                ? $"{live} in {addedToDatabase.DatabaseName}, so {their} {Mb(Math.Max(0m, addedToDatabase.SizeMb))} now and {growth} MB a day are spread on {hostFiles} {taking} projected data file{(taking == 1 ? "" : "s")} in proportion to each file's used size, on its used size now and on its slope, and every file limit applies to the sum. SQL Server's proportional fill goes by free space, not used size."
                 : hostCaseTwins.Count > 0
-                    ? $"The added schemas live in {addedToDatabase.DatabaseName}, which no collected data file names exactly, and {(hostCaseTwins.Count == 1 ? "1 database matches" : $"{hostCaseTwins.Count} databases match")} it only without case ({string.Join(", ", hostCaseTwins)}), so their {Mb(Math.Max(0m, addedToDatabase.SizeMb))} now and {growth} MB a day were not projected on {(hostCaseTwins.Count == 1 ? "it" : "any of them")}."
+                    ? $"{live} in {addedToDatabase.DatabaseName}, which no collected data file names exactly, and {(hostCaseTwins.Count == 1 ? "1 database matches" : $"{hostCaseTwins.Count} databases match")} it only without case ({string.Join(", ", hostCaseTwins)}), so {their} {Mb(Math.Max(0m, addedToDatabase.SizeMb))} now and {growth} MB a day were not projected on {(hostCaseTwins.Count == 1 ? "it" : "any of them")}."
                 : addedToDatabase.SizeMb <= 0m && !(double.IsFinite(addedToDatabase.GrowthMbPerDay) && addedToDatabase.GrowthMbPerDay > 0)
-                    ? $"The added schemas live in {addedToDatabase.DatabaseName} and add no size and no growth, so no data file takes them."
+                    ? $"{live} in {addedToDatabase.DatabaseName} and {(oneSchema ? "adds" : "add")} no size and no growth, so no data file takes {(oneSchema ? "it" : "them")}."
                 : hostWithoutLimit > 0
-                    ? $"The added schemas live in {addedToDatabase.DatabaseName}, whose data files have no limit (they can grow, have no max size and no volume free space was collected), so their {Mb(Math.Max(0m, addedToDatabase.SizeMb))} now and {growth} MB a day were not projected."
-                    : $"The added schemas live in {addedToDatabase.DatabaseName}, which has no projected data file, so their {Mb(Math.Max(0m, addedToDatabase.SizeMb))} now and {growth} MB a day were not projected."));
+                    ? $"{live} in {addedToDatabase.DatabaseName}, whose data files have no limit (they can grow, have no max size and no volume free space was collected), so {their} {Mb(Math.Max(0m, addedToDatabase.SizeMb))} now and {growth} MB a day were not projected."
+                    : $"{live} in {addedToDatabase.DatabaseName}, which has no projected data file, so {their} {Mb(Math.Max(0m, addedToDatabase.SizeMb))} now and {growth} MB a day were not projected."));
         }
 
         var grouped = leftOut
@@ -526,7 +548,7 @@ public static class StorageHeadroomProjection
 
     private static StorageFileProjection ProjectFile(
         StorageFileSeries file, List<StorageFileSample> samples, StorageFileSample settings, DateTime asOfUtc, int lookaheadDays,
-        decimal multiplier, List<StorageLimit> limits, decimal volumeTaken)
+        decimal multiplier, List<StorageLimit> limits, decimal volumeTaken, bool oneAdded = false)
     {
         var latest = samples[^1];
         var currentUsed = latest.UsedSizeMb!.Value;
@@ -561,7 +583,7 @@ public static class StorageHeadroomProjection
             : Judge(first.LimitUsedMb - currentUsed, shortLine, longLine, 1, latestDay, asOfUtc, lookaheadDays, limitName);
         /* #10528: added databases that need more than the volume has free put the file at its limit now, and its sentences say by how much. */
         var shortfall = VolumeShortfall(settings, volumeTaken);
-        var shortfallClause = shortfall > 0m ? $" The added databases need {Mb(shortfall)} more than the volume's {Mb(settings.VolumeFreeMb ?? 0m)} free." : "";
+        var shortfallClause = shortfall > 0m ? $" {TheAdded(oneAdded)} {(oneAdded ? "needs" : "need")} {Mb(shortfall)} more than the volume's {Mb(settings.VolumeFreeMb ?? 0m)} free." : "";
         summary += shortfallClause;
         atToday.summary += shortfallClause;
 
@@ -626,7 +648,7 @@ public static class StorageHeadroomProjection
             sharedSentence = string.Create(CultureInfo.InvariantCulture,
                 $"{todaySentence} The {limitName} is reached within {lookaheadDays} days at {served:0.0#}x data.{dateClause}");
         }
-        var sharedLimit = new PerfCastLimit("storage", (double)first.LimitUsedMb, "MB used", LimitBasis(first.Kind, settings, volumeTaken));
+        var sharedLimit = new PerfCastLimit("storage", (double)first.LimitUsedMb, "MB used", LimitBasis(first.Kind, settings, volumeTaken, oneAdded));
         var sharedHeadroom = new PerfCastHeadroom(
             state, "data", reach, (double)MaxDataMultiplier, reachedAt, sharedSentence);
         var lowConfidence = status is StorageProjectionStatus.TooLittleHistory or StorageProjectionStatus.GrowthUneven;
@@ -707,7 +729,7 @@ public static class StorageHeadroomProjection
     /// <summary>Up to the hundredth, so the multiplier served reaches the limit. The 1e-9 keeps an exact hundredth.</summary>
     private static double RoundUp(double value) => Math.Ceiling(value * 100 - 1e-9) / 100;
 
-    private static string LimitBasis(StorageLimitKind kind, StorageFileSample latest, decimal volumeTaken)
+    private static string LimitBasis(StorageLimitKind kind, StorageFileSample latest, decimal volumeTaken, bool oneAdded)
     {
         var allocated = latest.TotalSizeMb ?? latest.UsedSizeMb!.Value;
         return kind switch
@@ -715,8 +737,8 @@ public static class StorageHeadroomProjection
             StorageLimitKind.AllocatedSize => $"The file cannot grow, so its allocated {Mb(allocated)}.",
             StorageLimitKind.MaxSize => $"The file's max size, {Mb(latest.MaxSizeMb ?? 0m)}.",
             StorageLimitKind.EngineCap => "The engine's 16 TB cap on one data file.",
-            _ when VolumeShortfall(latest, volumeTaken) is var shortfall && shortfall > 0m => $"The added databases hold {Mb(volumeTaken)} by the lookahead's end and the volume has {Mb(latest.VolumeFreeMb ?? 0m)} free, {Mb(shortfall)} short, so the volume is full now and the file is at its limit at its used {Mb(latest.UsedSizeMb ?? 0m)}.",
-            _ when volumeTaken > 0m => $"The file's allocated {Mb(allocated)} plus the volume's {Mb(latest.VolumeFreeMb ?? 0m)} free, less the {Mb(volumeTaken)} the added databases hold by the lookahead's end.",
+            _ when VolumeShortfall(latest, volumeTaken) is var shortfall && shortfall > 0m => $"{TheAdded(oneAdded)} {(oneAdded ? "holds" : "hold")} {Mb(volumeTaken)} by the lookahead's end and the volume has {Mb(latest.VolumeFreeMb ?? 0m)} free, {Mb(shortfall)} short, so the volume is full now and the file is at its limit at its used {Mb(latest.UsedSizeMb ?? 0m)}.",
+            _ when volumeTaken > 0m => $"The file's allocated {Mb(allocated)} plus the volume's {Mb(latest.VolumeFreeMb ?? 0m)} free, less the {Mb(volumeTaken)} {(oneAdded ? "the added database holds" : "the added databases hold")} by the lookahead's end.",
             _ => $"The file's allocated {Mb(allocated)} plus the volume's {Mb(latest.VolumeFreeMb ?? 0m)} free.",
         };
     }
@@ -773,9 +795,16 @@ public static class StorageHeadroomProjection
 
     /// <summary>MB to the whole MB. A value above 0 and under 0.5 MB is "under 1 MB", so room that is left never
     /// reads as 0 MB.</summary>
-    private static string Mb(decimal mb) => mb > 0m && mb < 0.5m
+    internal static string Mb(decimal mb) => mb > 0m && mb < 0.5m
         ? "under 1 MB"
         : $"{decimal.Round(mb, 0).ToString("N0", CultureInfo.InvariantCulture)} MB";
+
+    /// <summary>#11040: a growth per day in MB to the hundredth, with a thousands separator, so every sentence that states an added
+    /// growth gives the same figure.</summary>
+    internal static string MbPerDay(double mbPerDay) => $"{mbPerDay.ToString("#,0.##", CultureInfo.InvariantCulture)} MB";
+
+    /// <summary>#11040: "The added database" for one, else "The added databases".</summary>
+    private static string TheAdded(bool one) => one ? "The added database" : "The added databases";
 
     /// <summary>A least-squares line of used MB on days from the as-of instant (negative into the past), over the
     /// samples inside the window. Null when the window holds too few samples or too short a span.</summary>
