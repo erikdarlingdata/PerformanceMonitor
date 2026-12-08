@@ -221,7 +221,7 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval 
             var section = await DarlingMcpHeadroomResizeSection.ReadSectionAsync(
                 postgres, BoxId, BoxServer, computed.WindowEnd, 21, computed.Request, computed.Projection, DarlingMcpHeadroomResizeSection.ReadSeconds, log, ct);
             var node = JsonSerializer.SerializeToElement(section.Node, McpHelpers.JsonOptions);
-            Assert.True("resize_measured" == node.GetProperty("state").GetString(), node + " | " + log.Joined);
+            Assert.True("resize_measured" == node.GetProperty("state").GetString(), node + " | " + log.JoinedWithExceptions);
             Assert.Equal(16, node.GetProperty("resize").GetProperty("after").GetProperty("cpu_count").GetInt32());
             await tx.RollbackAsync(ct);
         });
