@@ -48,7 +48,11 @@ internal static class DarlingFrontDoorHttp
                a chain to an untrusted self-signed root can try an online fetch (the automatic root list or an AIA URL), which stalls
                the handshake until the connect timeout on a machine with no outbound route. The pin decides trust, so the build fetches
                nothing and checks no revocation (#10943). */
-
+            handler.SslOptions.CertificateChainPolicy = new X509ChainPolicy
+            {
+                DisableCertificateDownloads = true,
+                RevocationMode = X509RevocationMode.NoCheck,
+            };
         }
 
         return handler;
