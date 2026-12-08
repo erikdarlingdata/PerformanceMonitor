@@ -1106,8 +1106,11 @@ VALUES ($1, 'query_stats', $2, $3 || '_SQL', 0, 400, 'db', $3, 600000, $4, $4, $
         {
             DarlingMcpHeadroomCeilings.TestOnlyRollupsOf.Value = Rollups(RollupAvailability.None);
             /* The spills read holds until its token is cancelled, and its own deadline never trips. The plan read throws once the spills
-               read is held, so only the throw path's cancel can end the held read before the section answers. */
+               read is held, so only the throw path's cancel can end the held read before the section answers. After the cancel the
+               hook holds again on a second gate, so a throw path that does not await the spills read answers while the hook is held. */
             var spillsEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var spillsCancelSeen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseSpills = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var spillsEnded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             DarlingMcpHeadroomPlanRisk.TestOnlyBeforeSpillsRead.Value = async token =>
             {
@@ -1118,7 +1121,10 @@ VALUES ($1, 'query_stats', $2, $3 || '_SQL', 0, 400, 'db', $3, 600000, $4, $4, $
                 }
                 finally
                 {
-                    spillsEnded.TrySetResult(token.IsCancellationRequested);
+                    bool cancelled = token.IsCancellationRequested;
+                    spillsCancelSeen.TrySetResult();
+                    await releaseSpills.Task;
+                    spillsEnded.TrySetResult(cancelled);
                 }
             };
             DarlingMcpHeadroomPlanRisk.TestOnlySpillsReadDeadline.Value = Timeout.InfiniteTimeSpan;
@@ -1129,16 +1135,25 @@ VALUES ($1, 'query_stats', $2, $3 || '_SQL', 0, 400, 'db', $3, 600000, $4, $4, $
             };
             try
             {
-                var node = await SectionAsync(postgres, ct);
+                var section = SectionAsync(postgres, ct);
+                await spillsCancelSeen.Task.WaitAsync(ct);
+                /* The second gate opens once the section answers, or after 2 s when it does not: a throw path that awaits the spills
+                   read cannot answer while the hook is held, so it answers only after the gate opens, whatever the wait. */
+                await Task.WhenAny(section, Task.Delay(TimeSpan.FromSeconds(2), ct));
+                bool answeredWhileHeld = section.IsCompleted;
+                releaseSpills.TrySetResult();
+                var node = await section;
                 bool endedWhenReturned = spillsEnded.Task.IsCompleted;
                 Assert.Equal("failed", node.GetProperty("state").GetString());
                 Assert.Equal("The plan risk read failed (InvalidOperationException), so no plan risks are given. The CPU answer is complete.",
                     node.GetProperty("sentence").GetString());
+                Assert.False(answeredWhileHeld, "the section answered while the stopped spills read was still held");
                 Assert.True(endedWhenReturned, "the held spills read was still running when the section answered");
                 Assert.True(await spillsEnded.Task, "the held spills read ended without its token cancelled");
             }
             finally
             {
+                releaseSpills.TrySetResult();
                 ClearSpillSeams();
             }
         });
@@ -1174,6 +1189,82 @@ VALUES ($1, 'query_stats', $2, $3 || '_SQL', 0, 400, 'db', $3, 600000, $4, $4, $
                 Assert.Equal("failed", node.GetProperty("state").GetString());
                 Assert.Equal("The plan risk read failed (InvalidOperationException), so no plan risks are given. The CPU answer is complete.",
                     node.GetProperty("sentence").GetString());
+                Assert.Equal(0, node.GetProperty("queries").GetArrayLength());
+            }
+            finally
+            {
+                ClearSpillSeams();
+            }
+        });
+    }
+
+    /// <summary>#11059: the exception Npgsql 11 throws when a new pooled connection's authentication read hits the connection Timeout
+    /// (NpgsqlReadBuffer's NpgsqlTimeoutException), which a cancel of the caller's token does not stop during the open.</summary>
+    private static NpgsqlException OpenTimeout() =>
+        new("Exception while reading from stream", new TimeoutException("Timeout during reading attempt"));
+
+    [Fact]
+    public async Task ASpillsOpenThatTimesOutAfterItsOwnDeadlineTripsKeepsThePlansAndSaysTheSpillsWereNotRead()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(GrantAndSpillAsync, async (postgres, ct) =>
+        {
+            DarlingMcpHeadroomCeilings.TestOnlyRollupsOf.Value = Rollups(RollupAvailability.None);
+            /* The spills read holds until its own deadline (1 s) trips, then throws the open's timeout, as a stalled authentication does.
+               The section's deadline is 30 s, so the own deadline has tripped and the section's has not when the timeout lands. */
+            var tripped = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            DarlingMcpHeadroomPlanRisk.TestOnlyBeforeSpillsRead.Value = async token =>
+            {
+                try
+                {
+                    await new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task.WaitAsync(token);
+                }
+                catch (OperationCanceledException)
+                {
+                    tripped.TrySetResult(token.IsCancellationRequested);
+                }
+
+                throw OpenTimeout();
+            };
+            DarlingMcpHeadroomPlanRisk.TestOnlySpillsReadDeadline.Value = TimeSpan.FromSeconds(1);
+            try
+            {
+                var node = await SectionAsync(postgres, ct);
+                Assert.True(tripped.Task.IsCompleted && await tripped.Task, "the spills read's own deadline did not trip before the timeout");
+                Assert.Equal("plan_risk", node.GetProperty("state").GetString());
+                Assert.False(node.GetProperty("spills_read").GetBoolean());
+                var query = Assert.Single(node.GetProperty("queries").EnumerateArray());
+                Assert.Equal("0xE01", query.GetProperty("query_hash").GetString());
+                Assert.Equal("crosses_with_growth", query.GetProperty("state").GetString());
+                Assert.Equal(JsonValueKind.Null, query.GetProperty("spills").ValueKind);
+                Assert.Single(node.GetProperty("assumptions").EnumerateArray(), a => a.GetProperty("key").GetString() == "spills_not_read");
+            }
+            finally
+            {
+                ClearSpillSeams();
+            }
+        });
+    }
+
+    [Fact]
+    public async Task ASpillsOpenThatTimesOutBeforeItsOwnDeadlineTripsFailsTheSection()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(GrantAndSpillAsync, async (postgres, ct) =>
+        {
+            DarlingMcpHeadroomCeilings.TestOnlyRollupsOf.Value = Rollups(RollupAvailability.None);
+            /* The spills read's own deadline never trips, so the open's timeout is the store's own and fails the section. */
+            bool cancelledWhenThrown = true;
+            DarlingMcpHeadroomPlanRisk.TestOnlyBeforeSpillsRead.Value = token =>
+            {
+                cancelledWhenThrown = token.IsCancellationRequested;
+                throw OpenTimeout();
+            };
+            DarlingMcpHeadroomPlanRisk.TestOnlySpillsReadDeadline.Value = Timeout.InfiniteTimeSpan;
+            try
+            {
+                var node = await SectionAsync(postgres, ct);
+                Assert.False(cancelledWhenThrown);
+                Assert.Equal("failed", node.GetProperty("state").GetString());
+                Assert.Equal("The plan risk read timed out after 30 s, so no plan risks are given. The CPU answer is complete.", node.GetProperty("sentence").GetString());
                 Assert.Equal(0, node.GetProperty("queries").GetArrayLength());
             }
             finally
