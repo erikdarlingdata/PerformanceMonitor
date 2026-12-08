@@ -48,8 +48,8 @@ internal sealed class ResourceGovernorRecordingWriter : ICollectorRowWriter
 
 /// <summary>
 /// The resource_governor_stats collector (#10539): its deltas through the real <see cref="CollectorDeltaCalculator"/> across a statistics
-/// reset, an instance restart, a group or pool created or dropped between runs, and a group re-created under a reused id, its engine split,
-/// and its rung.
+/// reset, an instance restart, a group or pool created or dropped between runs, a group re-created under a reused id and a store write that
+/// fails after the payload is built, its engine split, and its rung.
 /// </summary>
 public sealed class ResourceGovernorStatsCollectorTests
 {
@@ -242,6 +242,103 @@ public sealed class ResourceGovernorStatsCollectorTests
         Assert.Null(rows[0].TotalQueuedRequestCount);
         Assert.Null(rows[0].ResourceGovernorEnabled);
         Assert.Null(rows[0].CapCpuPercent);
+    }
+
+    /// <summary>A result set in the statement's 26 ordinals: one row per group, with its pool's id, name, epoch and CPU beside it.</summary>
+    private static DataTable ReadTable(params (int GroupId, string Name, int PoolId, string PoolName, DateTime PoolEpoch, long CpuMs, long Requests, long PoolCpuMs)[] groups)
+    {
+        var table = new DataTable();
+        foreach (var column in ResourceGovernorStatsCollector.Instance.PayloadColumns.Take(26))
+        {
+            var type = column.Type switch
+            {
+                CollectorColumnType.Integer => typeof(int),
+                CollectorColumnType.BigInt => typeof(long),
+                CollectorColumnType.Timestamp => typeof(DateTime),
+                CollectorColumnType.Boolean => typeof(bool),
+                _ => typeof(string),
+            };
+            table.Columns.Add(column.Name, type);
+        }
+
+        foreach (var g in groups)
+        {
+            table.Rows.Add(
+                g.GroupId, g.Name, g.PoolId, Epoch1, g.CpuMs, g.Requests, 0L, 0L, 1, 0, 0, "MEDIUM", 0, 0, 0,
+                g.PoolName, g.PoolEpoch, g.PoolCpuMs, 0, 100, 100, 1024L, 512L, 0L, true, 0);
+        }
+
+        return table;
+    }
+
+    /// <summary>One run through the real read and write: the rows <c>ReadAsync</c> returns (the host's rollback handle) and every row's payload.</summary>
+    private static async Task<(IBaselineRollback? Rows, List<List<object?>> Written)> ReadAndWriteAsync(CollectorDeltaCalculator deltas, DateTime time, DataTable table)
+    {
+        var context = Context(deltas, time);
+        using var reader = table.CreateDataReader();
+        var rows = await ResourceGovernorStatsCollector.Instance.ReadAsync(reader, context, TestContext.Current.CancellationToken);
+        var written = new List<List<object?>>();
+        foreach (var row in rows)
+        {
+            var writer = new ResourceGovernorRecordingWriter();
+            ResourceGovernorStatsCollector.Instance.WritePayload(row, writer, context);
+            written.Add(writer.Values);
+        }
+
+        return (rows as IBaselineRollback, written);
+    }
+
+    [Fact]
+    public async Task AStoreWriteThatFailsAfterThePayloadIsBuiltPutsBackTheGroupAndThePoolBaselines()
+    {
+        /* Pool 2 has one group and pool 3 two, so a pool counter shared by two rows is put back once. */
+        DataTable Pass(long step) => ReadTable(
+            (2, "default", 2, "default", Epoch1, 10_000 + step, 500 + step, 30_000 + 3 * step),
+            (256, "reports", 3, "tenants", Epoch2, 20_000 + 2 * step, 50 + step, 50_000 + 5 * step),
+            (257, "etl", 3, "tenants", Epoch2, 30_000 + 3 * step, 60 + step, 50_000 + 5 * step));
+
+        var deltas = new CollectorDeltaCalculator();
+        using (var first = Pass(0))
+        {
+            await ReadAndWriteAsync(deltas, T0, first);
+        }
+
+        /* The second pass builds every payload, then the store write fails and the host rolls the rows back. */
+        using (var second = Pass(100))
+        {
+            var failed = await ReadAndWriteAsync(deltas, T0.AddMinutes(5), second);
+            Assert.Equal(500L, failed.Written[1][DeltaPoolCpu]);
+            Assert.Equal(300, failed.Written[1][Interval]);
+            Assert.NotNull(failed.Rows);
+            failed.Rows!.RollBackBaselines();
+        }
+
+        using var third = Pass(250);
+        var next = (await ReadAndWriteAsync(deltas, T0.AddMinutes(10), third)).Written;
+
+        /* The same deltas as a calculator that never saw the failed pass. */
+        var control = new CollectorDeltaCalculator();
+        using (var controlFirst = Pass(0))
+        {
+            await ReadAndWriteAsync(control, T0, controlFirst);
+        }
+
+        using var controlThird = Pass(250);
+        var expected = (await ReadAndWriteAsync(control, T0.AddMinutes(10), controlThird)).Written;
+
+        for (var i = 0; i < expected.Count; i++)
+        {
+            Assert.Equal(expected[i][DeltaCpu], next[i][DeltaCpu]);
+            Assert.Equal(expected[i][DeltaRequests], next[i][DeltaRequests]);
+            Assert.Equal(expected[i][DeltaPoolCpu], next[i][DeltaPoolCpu]);
+            Assert.Equal(expected[i][Interval], next[i][Interval]);
+        }
+
+        Assert.Equal(250L, next[0][DeltaCpu]);
+        Assert.Equal(750L, next[0][DeltaPoolCpu]);
+        Assert.Equal(1_250L, next[1][DeltaPoolCpu]);
+        Assert.Equal(1_250L, next[2][DeltaPoolCpu]);
+        Assert.All(next, r => Assert.Equal(600, r[Interval]));
     }
 
     [Fact]

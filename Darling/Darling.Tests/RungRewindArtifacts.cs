@@ -1138,8 +1138,8 @@ DO $$ BEGIN IF to_regclass('config.perfcast_saved_projections') IS NOT NULL THEN
         new(343, "hasDatabaseSizeStatsObjective", @"DROP VIEW IF EXISTS collect.v_database_size_stats;
 ALTER TABLE IF EXISTS collect.database_size_stats DROP COLUMN IF EXISTS max_size_bytes, DROP COLUMN IF EXISTS service_objective;
 CREATE OR REPLACE VIEW collect.v_database_size_stats AS SELECT * FROM collect.database_size_stats;"),
-        // V345 (#10539): the resource_governor_stats table, the probe's sentinel. The rewind drops it, so a re-run of V345 creates it again, empty.
-        new(345, "hasResourceGovernorStats", "DROP TABLE IF EXISTS collect.resource_governor_stats;"),
+        // V344 (#10539): the resource_governor_stats table, the probe's sentinel. The rewind drops it, so a re-run of V344 creates it again, empty.
+        new(344, "hasResourceGovernorStats", "DROP TABLE IF EXISTS collect.resource_governor_stats;"),
     ];
 
     /// <summary>

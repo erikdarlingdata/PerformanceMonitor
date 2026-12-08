@@ -45,7 +45,8 @@ public sealed class DarlingDeltaCalculator : CollectorDeltaCalculator
 
        Two shapes, chosen per family by how the collector WRITES (#3540 A4):
 
-       - Latest collection per server (the original four, latch_stats, spinlock_stats): these
+       - Latest collection per server (the original four, latch_stats, spinlock_stats,
+         resource_governor_stats): these
          collectors write every key they read on every pass, so the newest collection holds every
          key's current counter and the row-value probe is the cheapest exact read.
        - Latest row per key (procedure_stats, query_stats, pg_wait_stats, pg_statement_stats): these
@@ -140,12 +141,9 @@ AND   (server_id, collection_time) IN (
     SELECT server_id, MAX(collection_time) FROM spinlock_stats WHERE collection_time >= $1 GROUP BY server_id
 )";
 
-    /* ProcedureStatsCollector keys on plan_handle, falling back to database.schema.object when the
-       handle is null; the SQL builds the SAME string (a null part formats as empty, as C# string
-       interpolation does) so DISTINCT ON partitions by the key the collector will present. Latest row
-       per key, because a TOP (150) drops and readmits plans between passes. */
     /* #10539: ResourceGovernorStatsCollector keys groups and pools on (id, name, statistics_start_time) and writes every group every
-       pass, so it takes the latest-collection shape. The pool counter rides on each of its groups' rows. */
+       pass, so it takes the latest-collection shape. The pool counter rides on each of its groups' rows, so the pool key is built from
+       the pool columns (pool_id, pool_name, pool_statistics_start_time), never the group's. */
     public const string ResourceGovernorStatsSeedSql = @"
 SELECT server_id, group_id, group_name, statistics_start_time, total_cpu_usage_ms, total_request_count,
        pool_id, pool_name, pool_statistics_start_time, pool_total_cpu_usage_ms, collection_time
@@ -155,6 +153,10 @@ AND   (server_id, collection_time) IN (
     SELECT server_id, MAX(collection_time) FROM resource_governor_stats WHERE collection_time >= $1 GROUP BY server_id
 )";
 
+    /* ProcedureStatsCollector keys on plan_handle, falling back to database.schema.object when the
+       handle is null; the SQL builds the SAME string (a null part formats as empty, as C# string
+       interpolation does) so DISTINCT ON partitions by the key the collector will present. Latest row
+       per key, because a TOP (150) drops and readmits plans between passes. */
     public const string ProcedureStatsSeedSql = @"
 SELECT DISTINCT ON (server_id, delta_key)
        server_id, delta_key,
@@ -246,8 +248,8 @@ ORDER BY server_id, queryid, database_id, user_id, toplevel, collection_time DES
     ///
     /// <para>Each family seeds under its own guard. Before #3540 one connection-level try wrapped four
     /// reads in series, so the first family to throw cost every later family its continuity, silently;
-    /// at eleven reads that posture is worse, and a family whose read is slow on one store is exactly
-    /// the case where the other ten still have their rows to give. A family that fails logs a warning
+    /// at twelve reads that posture is worse, and a family whose read is slow on one store is exactly
+    /// the case where the other eleven still have their rows to give. A family that fails logs a warning
     /// naming itself and the seed moves on. Every command carries the bootstrap deadline: these run
     /// once, awaited, ahead of the collection loop, and the startup deadline census pins each one.</para>
     /// </summary>

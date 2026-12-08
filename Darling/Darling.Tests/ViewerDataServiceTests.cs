@@ -723,18 +723,18 @@ public sealed class ViewerSchemaVersionGateTests
         var allTrue = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
         Assert.Equal(ViewerDataService.RequiredStoreSchemaVersion, (int)map.Invoke(null, allTrue)!);
 
-        /* #10539: the V345 sentinel (the resource_governor_stats table) is the last parameter, so a store that has every sentinel but that one is a
-           V343 store and maps to 343, not 345. Every sentinel below shifts one more place from the end. */
-        var allButV345 = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
-        allButV345[^1] = false;
+        /* #10539: the V344 sentinel (the resource_governor_stats table) is the last parameter, so a store that has every sentinel but that one is a
+           V343 store and maps to 343, not 344. Every sentinel below shifts one more place from the end. */
+        var allButV344 = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
+        allButV344[^1] = false;
         Assert.Equal("hasResourceGovernorStats", map.GetParameters()[^1].Name);
-        Assert.Equal(343, (int)map.Invoke(null, allButV345)!);
+        Assert.Equal(343, (int)map.Invoke(null, allButV344)!);
 
-        /* #10539: the V345 arm needs V343's mark too, so a store that has the table but not the size columns maps to 342. */
-        var v345WithoutV343 = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
-        v345WithoutV343[^2] = false;
+        /* #10539: the V344 arm needs V343's mark too, so a store that has the table but not the size columns maps to 342. */
+        var v344WithoutV343 = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
+        v344WithoutV343[^2] = false;
         Assert.Equal("hasDatabaseSizeStatsObjective", map.GetParameters()[^2].Name);
-        Assert.Equal(342, (int)map.Invoke(null, v345WithoutV343)!);
+        Assert.Equal(342, (int)map.Invoke(null, v344WithoutV343)!);
 
         /* #10597: the V343 arm needs V342's mark too, so a store that has the size columns but not the Wait Pile-up column maps to 341. */
         var v343WithoutV342 = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();

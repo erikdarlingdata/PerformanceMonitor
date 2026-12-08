@@ -250,9 +250,9 @@ internal static class DarlingQueryStoreAbortsReader
     /// Reads <paramref name="limit"/> rows. The caller asks for one more than it shows so a cut page is observed, not inferred.
     /// The interval table is tried first under <c>get_query_store_top</c>'s own gate (<see cref="DarlingDataReader.QueryStoreTopMayReadTableFor"/>
     /// and <see cref="QueryStoreIntervalWide.ResolveReadAsync"/> with no literal end and <see cref="DarlingDataReader.QueryStoreTopTableMinWindow"/>),
-    /// so this page and its measured-zero probe (<see cref="DarlingDataReader.QueryStoreWindowHasRowsAsync"/>) read the same tier for one window;
-    /// a gate that says raw, or any fault before the rows are read, reads the raw tier. After a fault the read says so
-    /// (<see cref="AbortsRead.TableFaulted"/>), because the probe re-runs the gate and can find the table's rows that this read did not count.
+    /// and its measured-zero probe (<see cref="DarlingDataReader.QueryStoreWindowHasRowsOnTierAsync"/>) reads the tier and bounds this read
+    /// used (<see cref="AbortsRead.Table"/>); a gate that says raw, or any fault before the rows are read, reads the raw tier. After a fault
+    /// the read says so (<see cref="AbortsRead.TableFaulted"/>): raw's empty page then says nothing of the rows the table holds.
     /// </summary>
     internal static async Task<AbortsRead> ReadAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit, DatabaseFilter databases,
@@ -322,6 +322,11 @@ internal static class DarlingQueryStoreAbortsReader
             }
 
             gateDecided = true;
+            if (DarlingDataReader.TestOnlyTableReadFault.Value is { } injectFault)
+            {
+                throw injectFault();
+            }
+
             var splitBuilt = await QueryStoreBackgroundIndexes.IsBuiltAsync(
                 connection, transaction, QueryStoreBackgroundIndexes.WideNullStartFirstExec, McpCommandDeadlines.ReadSeconds, cancellationToken);
             var sql = await QueryStoreSelfKeys.WithStoredTextKeyTestWhenReadyAsync(

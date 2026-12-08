@@ -112,7 +112,7 @@ public static class SqlLimitsEngine
             }
             else if (row.Platform == PerfCastPlatform.AzureSqlDatabase)
             {
-                assumptions.Add(new("azure_tier_scale_up", ScaleUpSentence(row, e.ServiceObjective!, vcoresOnly: row.ObjectiveSizeCap, objectiveOlder: e.ObjectiveOlderThanFiles, objectivePredates: e.ObjectivePredatesDatabase, scaledKnown: false)));
+                assumptions.Add(new("azure_tier_scale_up", ScaleUpSentence(row, e.ServiceObjective!, vcoresOnly: row.ObjectiveSizeCap, objectiveOlder: e.ObjectiveOlderThanFiles, objectivePredates: e.ObjectivePredatesDatabase, scaledKnown: false, sameDatabase: e.CreateDateBeforeReads)));
                 if (row.GenerallyAvailableCores is { } ga)
                 {
                     assumptions.Add(new("dc_series_preview",
@@ -137,12 +137,13 @@ public static class SqlLimitsEngine
             && findings.Count(Checked) - rescaledSizes == databaseSizeFindings;
         if (noneHeldToRowSize || rescaledSizes > 0)
         {
-            // A size judged against the objective its files name says the database was scaled since the read (#10906), so the scale-up
-            // assumption says so too.
+            // A size judged against the objective its files name says the database was scaled since the read when a create date at or
+            // before both reads, from a protection row collected at or after both, is known, and that it was scaled or another database
+            // now has that name when not (#10906, #10928), so the scale-up assumption says the same.
             var at = assumptions.FindIndex(a => a.Key == "azure_tier_scale_up");
             if (at >= 0)
             {
-                assumptions[at] = new("azure_tier_scale_up", ScaleUpSentence(row!, e.ServiceObjective!, vcoresOnly: row!.ObjectiveSizeCap || noneHeldToRowSize, objectiveOlder: e.ObjectiveOlderThanFiles, objectivePredates: e.ObjectivePredatesDatabase, scaledKnown: rescaledSizes > 0));
+                assumptions[at] = new("azure_tier_scale_up", ScaleUpSentence(row!, e.ServiceObjective!, vcoresOnly: row!.ObjectiveSizeCap || noneHeldToRowSize, objectiveOlder: e.ObjectiveOlderThanFiles, objectivePredates: e.ObjectivePredatesDatabase, scaledKnown: rescaledSizes > 0, sameDatabase: e.CreateDateBeforeReads));
             }
         }
         EditionCores(request, row, findings, assumptions);
@@ -170,19 +171,24 @@ public static class SqlLimitsEngine
     /// <paramref name="objectiveOlder"/> (<see cref="SqlServerEditionInfo.ObjectiveOlderThanFiles"/>) says the objective was read before
     /// its database's newest files were sized, so the database may have been scaled since, and the sentence speaks of the objective the
     /// database had when it was read, never of what the database has today, at the top objective and below it (#10875).
-    /// <paramref name="scaledKnown"/> says the database's size was judged against another objective its files name, so the sentence says
-    /// it was scaled since, as that size finding does (#10906). An objective
+    /// <paramref name="scaledKnown"/> says the database's size was judged against another objective its files name (#10906). With
+    /// <paramref name="sameDatabase"/> (<see cref="SqlServerEditionInfo.CreateDateBeforeReads"/>, a create date at or before both reads,
+    /// from a protection row collected at or after both) the sentence says it was scaled since, and without it that it was scaled since,
+    /// or another database now has that name (one dropped and created again under it, or one renamed into it), as that size finding does
+    /// (#10928). An objective
     /// read before the database now under that name was created (<paramref name="objectivePredates"/>,
     /// <see cref="SqlServerEditionInfo.ObjectivePredatesDatabase"/>) may be a dropped database's, so it is never credited to the database
     /// and is spoken of in the past tense, older than the files or not (#10878). An objective below the row's most vCores, or one whose vCores its name does not give, keeps the hedge on its vCores. Its
     /// data size is the row's: every objective with less data than its hardware's largest has a row of its own, so an objective a family
     /// row matches allows that row's data size too.
     /// </summary>
-    private static string ScaleUpSentence(PlatformLimitRow row, string serviceObjective, bool vcoresOnly, bool objectiveOlder, bool objectivePredates, bool scaledKnown)
+    private static string ScaleUpSentence(PlatformLimitRow row, string serviceObjective, bool vcoresOnly, bool objectiveOlder, bool objectivePredates, bool scaledKnown, bool sameDatabase)
     {
-        var scaledSince = scaledKnown
-            ? " The database's files were sized after that read, so it was scaled since."
-            : " The database's files were sized after that read, so it may have been scaled since.";
+        var scaledSince = !scaledKnown
+            ? " The database's files were sized after that read, so it may have been scaled since."
+            : sameDatabase
+                ? " The database's files were sized after that read, so it was scaled since."
+                : " The database's files were sized after that read and name another service objective, so it was scaled since, or another database now has that name.";
         var objective = serviceObjective.Trim();
         var product = row.ProductName;
         var dropped = $"The service objective {objective} was read before the database now under that name was created, so it may be a dropped database's.";
@@ -734,7 +740,8 @@ public static class SqlLimitsEngine
             : $"the size cap that is the most {product} allows on scale-up";
 
         // #10906: an objective read before these files that they do not confirm (ObjectiveOlderThanFiles) is not the size cap when the files
-        // all name one other objective: the database was scaled after the read and the files were sized under theirs, so the size is judged
+        // all name one other objective: the database was scaled after the read, or another database now has that name (#10928), and
+        // the files were sized under theirs either way, so the size is judged
         // against that objective's row, a verdict at every size. A scale-down lowers the cap, a scale-up raises it. A dropped database's
         // objective (#10878) keeps its own rule below.
         var filesObjective = r.Edition.FilesObjective;
@@ -769,7 +776,12 @@ public static class SqlLimitsEngine
             {
                 rescaled++;
                 var (filesSizeShown, filesCapShown) = MbShown(size, filesCap);
-                var read = $"the service objective {objective ?? "unknown"} was read before they were sized, so the database was scaled since";
+                // #10928: only a create date at or before both reads, from a row collected at or after both, says the database is the
+                // one the objective was read for. Without one, another database under that name with another objective (one dropped and
+                // created again under it, or one renamed into it) reads the same as a scaled one.
+                var read = r.Edition.CreateDateBeforeReads
+                    ? $"the service objective {objective ?? "unknown"} was read before they were sized, so the database was scaled since"
+                    : $"the service objective {objective ?? "unknown"} was read before they were sized, so the database was scaled since, or another database now has that name";
                 findings.Add(new(
                     SqlLimitKind.DatabaseSize,
                     db.Key,

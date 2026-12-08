@@ -18,9 +18,20 @@ namespace PerformanceMonitor.Collectors;
 
 /// <summary>
 /// Resource Governor workload group and resource pool counters (#10539), one row per workload group with its pool's counters
-/// beside it, so a workload group can be a PerfCast growth unit. One statement over <c>sys.dm_resource_governor_workload_groups</c>,
-/// <c>sys.dm_resource_governor_resource_pools</c> and <c>sys.resource_governor_configuration</c>, all VIEW SERVER STATE (VIEW SERVER
-/// PERFORMANCE STATE from SQL Server 2022), the permission wait_stats and cpu_scheduler_stats already take.
+/// beside it, so a workload group can be a PerfCast growth unit. One statement over three DMVs and one catalog view. The DMVs
+/// <c>sys.dm_resource_governor_workload_groups</c>, <c>sys.dm_resource_governor_resource_pools</c> and
+/// <c>sys.dm_resource_governor_configuration</c> need VIEW SERVER STATE (VIEW SERVER PERFORMANCE STATE from SQL Server 2022), the
+/// permission wait_stats and cpu_scheduler_stats already take. The catalog view <c>sys.resource_governor_configuration</c> needs VIEW ANY
+/// DEFINITION and returns no row to a login without it, so the statement reads it through an OUTER APPLY and
+/// <c>resource_governor_enabled</c> is NULL for that login while every group row still comes back.
+///
+/// <para><b>Rows.</b> One row per workload group, joined to its pool. A pool with no workload group has no row.</para>
+///
+/// <para><b>Pool columns repeat per group row.</b> The pool columns (<c>pool_name</c>, <c>pool_statistics_start_time</c>,
+/// <c>pool_total_cpu_usage_ms</c>, <c>min_cpu_percent</c>, <c>max_cpu_percent</c>, <c>cap_cpu_percent</c>, <c>max_memory_kb</c>,
+/// <c>used_memory_kb</c>, <c>out_of_memory_count</c>), the pool delta <c>delta_pool_cpu_usage_ms</c> included, are the pool's and repeat
+/// on every group row of that pool. A reader takes them once per <c>(server_id, pool_id, collection_time)</c> and never sums them over
+/// rows. A group new in an existing pool is a baseline row (<c>sample_interval_seconds</c> 0) that still carries the pool's delta.</para>
 ///
 /// <para><b>Deltas.</b> The cumulative counters count from the DMV's <c>statistics_start_time</c>, which <c>ALTER RESOURCE GOVERNOR RESET
 /// STATISTICS</c> and a Database Engine start set. The group families key on (group_id, group name, statistics_start_time) and the pool
@@ -162,6 +173,7 @@ FROM sys.dm_resource_governor_workload_groups AS wg
 JOIN sys.dm_resource_governor_resource_pools AS rp
   ON rp.pool_id = wg.pool_id
 CROSS JOIN sys.dm_resource_governor_configuration AS drgc
+/* sys.resource_governor_configuration returns no row to a login without VIEW ANY DEFINITION, so a CROSS APPLY or a join here would drop every group row for that login, and the OUTER APPLY keeps them with is_enabled NULL. */
 OUTER APPLY
 (
     SELECT

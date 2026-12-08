@@ -2448,7 +2448,7 @@ AND   d.collection_time < g.state_time";
     /// index probe per server), each server's oldest expired time is one index probe on <c>(server_id, {col})</c>,
     /// and the smallest of those is the same global minimum, computed once for both bounds.</para>
     /// <para>Needs <c>(server_id, {col})</c> as an index: only the attention table (V179) and the plain
-    /// resource_governor_stats table (V345, #10539) are routed here, and the loose scan is unsafe on a table without that index. Table and column come from catalog constants (never user
+    /// resource_governor_stats table (V344, #10539) are routed here, and the loose scan is unsafe on a table without that index. Table and column come from catalog constants (never user
     /// input), so interpolation is safe.</para>
     /// </summary>
     internal static string ServerIndexedTimeSlicedDeleteSql(string table, string timeColumn)

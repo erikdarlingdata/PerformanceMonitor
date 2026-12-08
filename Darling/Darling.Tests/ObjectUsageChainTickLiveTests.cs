@@ -485,21 +485,58 @@ VALUES ($1,$2,$3,'tick-sql1',$4,$5,7,'dbo',100,'Orders',$6,'CLUSTERED',$7,0,0,$8
         await PlantServerAsync(connection, ServerOne, ["Alpha", "Beta", "Gamma"], 3, ct);
 
         var calls = new System.Collections.Concurrent.ConcurrentDictionary<string, int>();
+        /* #10947: the order of the two ticks comes from signals, not a delay. Tick one's first build call sets `entered` (it holds the store
+           claim by then) and waits on `release`, so tick two starts only after the claim is held and ends before tick one builds a pair.
+           The claim is a session lock on an idle connection and the tick's bound is five minutes, so the wait is far inside both. */
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         async Task<int> Slow(NpgsqlDataSource ds, int server, string database, int maxSteps, CancellationToken token)
         {
+            if (entered.TrySetResult())
+            {
+                await release.Task.WaitAsync(token);
+            }
+
             calls.AddOrUpdate(database, 1, (_, n) => n + 1);
-            await Task.Delay(400, token);
             return await ObjectUsageChainBuilder.BuildPairAsync(ds, server, database, maxSteps, token);
         }
 
         var first = ObjectUsageChainTick.RunTickAsync(dataSource, int.MaxValue, TimeSpan.FromMinutes(5), Slow, NullLogger.Instance, ct, new ObjectUsageChainTick.TickState());
-        await Task.Delay(150, ct);
-        var second = ObjectUsageChainTick.RunTickAsync(dataSource, int.MaxValue, TimeSpan.FromMinutes(5), Slow, NullLogger.Instance, ct, new ObjectUsageChainTick.TickState());
-        var results = await Task.WhenAll(first, second);
+        /* #10947: a failure in tick two or in an assert must not leave tick one holding the claim and its connection while the scratch
+           database is dropped, so the finally lets tick one finish and drains it. The drain swallows tick one's own exception only there,
+           so the failure that got us into the finally is the one the test reports. */
+        try
+        {
+            if (await Task.WhenAny(entered.Task, first) == first)
+            {
+                // Tick one ended without a build call. RunTickAsync returns a result (Failed = 1 on a store read error) instead of throwing,
+                // so name the result here: waiting on `entered` would hang until the token ends. A throw surfaces from this await.
+                var early = await first;
+                Assert.Fail($"tick one ended without a build call: {early}");
+            }
 
-        Assert.Equal(new ObjectUsageChainTick.TickResult(3, 9, 0, false), results[0]);
-        Assert.Equal(new ObjectUsageChainTick.TickResult(0, 0, 0, false), results[1]);
-        Assert.Equal(new[] { 1, 1, 1 }, calls.OrderBy(c => c.Key, StringComparer.Ordinal).Select(c => c.Value).ToArray());
+            await entered.Task.WaitAsync(ct);
+            var second = await ObjectUsageChainTick.RunTickAsync(dataSource, int.MaxValue, TimeSpan.FromMinutes(5), Slow, NullLogger.Instance, ct, new ObjectUsageChainTick.TickState());
+            Assert.Equal(new ObjectUsageChainTick.TickResult(0, 0, 0, false), second);
+
+            release.TrySetResult();
+            var firstResult = await first;
+
+            Assert.Equal(new ObjectUsageChainTick.TickResult(3, 9, 0, false), firstResult);
+            Assert.Equal(new[] { 1, 1, 1 }, calls.OrderBy(c => c.Key, StringComparer.Ordinal).Select(c => c.Value).ToArray());
+        }
+        finally
+        {
+            release.TrySetResult();
+            try
+            {
+                await first;
+            }
+            catch (Exception)
+            {
+                // Swallowed only here: the original failure is already unwinding.
+            }
+        }
 
         // The claim is released when the tick ends: the next tick takes it.
         await PlantAsync(connection, ServerOne, "Beta", 4, ct);
