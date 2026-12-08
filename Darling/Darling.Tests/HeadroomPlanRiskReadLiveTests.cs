@@ -662,13 +662,13 @@ VALUES ($1, 'query_stats', $2, $3 || '_SQL', 0, 400, 'db', $3, 600000, $4, $4, $
     public async Task TextOfOnlyANoBreakSpaceIsContentToThePickAndToTheRead()
     {
         /* #10992: content is any character other than space, tab, CR or LF, in the store's test and the read's alike. U+00A0 is content to
-           both: the newest inline plan (0xA01) and the newest dimension text (0xA02) are picked, fail to parse and count in plans_missing,
-           and the older readable sample is not read. Were the read to call it whitespace while the pick did not, 0xA02's older plan would
-           be listed. */
+           both: the newest inline plan (0xA01) and the newest dimension text (0xA02, beside gzip of a crossing plan) are picked, fail to
+           parse and count in plans_missing, and the older readable sample is not read. Were the read to call it whitespace, 0xA02's gzip
+           plan would be read and listed. */
         await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
         {
             await CpuHourAsync(c, ct, Matched);
-            await DimRowAsync(c, ct, [0x50, 0x01], "\u00A0", null);
+            await DimRowAsync(c, ct, [0x50, 0x01], "\u00A0", PayloadDimensions.CompressContent(CrossingPlanXml));
             await FullRowAsync(c, ct, 1, Matched.AddMinutes(10), "0xA01", 50_000_000, CrossingPlanXml);
             await FullRowAsync(c, ct, 2, Matched.AddMinutes(30), "0xA01", 50_000_000, "\u00A0");
             await FullRowAsync(c, ct, 3, Matched.AddMinutes(10), "0xA02", 40_000_000, CrossingPlanXml);
