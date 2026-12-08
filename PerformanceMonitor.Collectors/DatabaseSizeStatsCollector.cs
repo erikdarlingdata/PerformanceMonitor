@@ -87,7 +87,11 @@ public sealed class DatabaseSizeStatsCollector : CollectorDefinitionBase<Databas
         int? VlfCount,
         bool? IsAutogrowAllFiles = null,
         string? ServiceObjective = null,
-        long? MaxSizeBytes = null);
+        long? MaxSizeBytes = null,
+        /* #10935: the Azure SQL Database arm's sys.dm_user_db_resource_governance.logical_database_guid, the same for the database's life
+           (a rename or a service objective change keeps it). NULL on every other engine and where the read was refused. Not a payload
+           column, for the reason above: Darling stamps it after its COPY (DatabaseGuidFacts). */
+        Guid? DatabaseGuid = null);
 
     private const string OnPremQueryText = @"
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
@@ -321,8 +325,25 @@ DECLARE
     vlf_count integer NULL,
     is_autogrow_all_files bit NULL,
     service_objective nvarchar(128) NULL,
-    max_size_bytes bigint NULL
+    max_size_bytes bigint NULL,
+    database_guid uniqueidentifier NULL
 );
+
+/* #10935: this database's logical_database_guid, which Microsoft documents as unchanged for the life of a user database, a rename and a
+   service objective change included. Filtered to the current database because the view can hold an elastic pool's other databases. The
+   view needs VIEW DATABASE STATE (on Basic, S0, S1 and elastic pool databases the server admin or ##MS_ServerStateReader##), so it is
+   read into a variable in its own sp_executesql batch inside its own TRY/CATCH before the file rows: a refused read leaves NULL, which
+   the limits read as unknown, and the file rows are still collected. Read inline in the INSERT, a refusal would fail the statement. */
+DECLARE @database_guid uniqueidentifier = NULL;
+
+BEGIN TRY
+    EXEC sys.sp_executesql
+        N'SELECT TOP (1) /* PerformanceMonitorLite */ @g = rg.logical_database_guid FROM sys.dm_user_db_resource_governance AS rg WHERE rg.database_id = DB_ID();',
+        N'@g uniqueidentifier OUTPUT', @g = @database_guid OUTPUT;
+END TRY
+BEGIN CATCH
+    SET @database_guid = NULL;
+END CATCH;
 
 INSERT
     @database_sizes
@@ -395,7 +416,9 @@ SELECT /* PerformanceMonitorLite */
     service_objective =
         CONVERT(nvarchar(128), DATABASEPROPERTYEX(DB_NAME(), N'ServiceObjective')),
     max_size_bytes =
-        CONVERT(bigint, DATABASEPROPERTYEX(DB_NAME(), N'MaxSizeInBytes'))
+        CONVERT(bigint, DATABASEPROPERTYEX(DB_NAME(), N'MaxSizeInBytes')),
+    database_guid =
+        @database_guid
 FROM sys.database_files AS df
 CROSS APPLY
 (
@@ -440,7 +463,8 @@ SELECT /* PerformanceMonitorLite */
     ds.vlf_count,
     ds.is_autogrow_all_files,
     ds.service_objective,
-    ds.max_size_bytes
+    ds.max_size_bytes,
+    ds.database_guid
 FROM @database_sizes AS ds
 ORDER BY
     ds.database_name,
@@ -568,7 +592,9 @@ OPTION(RECOMPILE);";
                 reader.IsDBNull(19) ? null : (bool?)(Convert.ToInt32(reader.GetValue(19), CultureInfo.InvariantCulture) == 1),
                 /* Ordinals 20 and 21 exist only in the Azure SQL Database query (#10597): the on-premises result has 20 columns. */
                 reader.FieldCount > 20 && !reader.IsDBNull(20) ? reader.GetString(20) : null,
-                reader.FieldCount > 21 && !reader.IsDBNull(21) ? Convert.ToInt64(reader.GetValue(21), CultureInfo.InvariantCulture) : null));
+                reader.FieldCount > 21 && !reader.IsDBNull(21) ? Convert.ToInt64(reader.GetValue(21), CultureInfo.InvariantCulture) : null,
+                /* Ordinal 22, the Azure SQL Database query's database guid (#10935), NULL where the read was refused. */
+                reader.FieldCount > 22 && !reader.IsDBNull(22) ? reader.GetGuid(22) : null));
         }
 
         return rows;

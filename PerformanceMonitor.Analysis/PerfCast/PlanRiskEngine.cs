@@ -151,8 +151,11 @@ public static class PlanRiskEngine
         else if (parsed == 0 && withoutLine > 0)
         {
             state = StateUnavailable;
+            string unread = missing + tooLarge > 0
+                ? string.Create(Inv, $", {missing + tooLarge} had no stored plan the section could read ({tooLarge} too large to read, see get_oversized_plan_backlog)")
+                : "";
             sentence = string.Create(Inv,
-                $"No plan of the {candidates.Count} queries with the most CPU could be judged: {withoutLine} parsed with no line to judge against (no resource semaphore snapshot in the window and no EstimatedAvailableMemoryGrant in the plan), and none spills in reach, so no plan risk is judged.");
+                $"No plan of the {candidates.Count} queries with the most CPU could be judged: {withoutLine} parsed with no line to judge against ({NoStoreLine(request)} and no EstimatedAvailableMemoryGrant in the plan){unread}, and none spills in reach, so no plan risk is judged.");
         }
         else if (parsed == 0)
         {
@@ -185,6 +188,12 @@ public static class PlanRiskEngine
     /// <summary>How many of a query's newest samples the plan read looks at, as the sentences name it (the store reader's
     /// PlanRiskRecentRows).</summary>
     public const int RecentSamples = 100;
+
+    /// <summary>Why the store gave no line (#10978): no resource semaphore snapshot in the window, or a snapshot whose default pool regular
+    /// semaphore row is missing or has no target above 0.</summary>
+    private static string NoStoreLine(PlanRiskRequest request) => request.StoreSnapshotRead
+        ? "no default pool regular semaphore with a target above 0 in the newest resource semaphore snapshot"
+        : "no resource semaphore snapshot in the window";
 
     /// <summary>Is there a line to judge <paramref name="plan"/> against: the store's, else its own EstimatedAvailableMemoryGrant?</summary>
     private static bool HasLine(PlanRiskPlanFacts plan, long? storeLineKb) => storeLineKb is not null || plan.EstimatedAvailableKb is > 0;
@@ -249,7 +258,7 @@ public static class PlanRiskEngine
         };
         list.Add(request.StoreLineKb is not null
             ? new("grant_cap_default_percent", "The line is 25% of the default pool's regular resource semaphore target, the Resource Governor default request_max_memory_grant_percent. Workload groups are not collected, so a server that lowered it crosses sooner.")
-            : new("grant_cap_from_plan", "No resource semaphore snapshot was read in the window, so each plan's own EstimatedAvailableMemoryGrant is its line."));
+            : new("grant_cap_from_plan", string.Create(Inv, $"There is {NoStoreLine(request)}, so each plan's own EstimatedAvailableMemoryGrant is its line.")));
         if (candidates.Count > 0)
         {
             list.Add(new("top_queries_only", string.Create(Inv, $"Only the {candidates.Count} queries with the most CPU in the lookback are checked.")));
