@@ -16,5 +16,5 @@ namespace PerformanceMonitor.Darling.Storage;
 /// </summary>
 public static class StorageVersion
 {
-    public const int SchemaVersion = ResourceGovernorStatsTable.Version;
+    public const int SchemaVersion = QueryStoreComposeStamp.TopStartHourRungVersion;
 }
