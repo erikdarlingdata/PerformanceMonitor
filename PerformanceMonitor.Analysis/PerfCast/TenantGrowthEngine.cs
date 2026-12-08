@@ -243,7 +243,7 @@ public static class TenantGrowthEngine
             {
                 return RefusedResult(string.Create(
                     CultureInfo.InvariantCulture,
-                    $"The template workload group {request.TemplateDatabaseName} matches no tenant workload group on this server. internal is never a tenant, and default is one only when a tenant_include entry is exactly default. The tenant workload groups are: {NamesOf(candidates.Select(d => d.DatabaseName).ToList())}.")) with { TemplateMismatch = true };
+                    $"The template workload group {request.TemplateDatabaseName} matches no tenant workload group on this server. internal is never a tenant, and default is one only when the tenant include list names default exactly. The tenant workload groups are: {NamesOf(candidates.Select(d => d.DatabaseName).ToList())}.")) with { TemplateMismatch = true };
             }
 
             if (template is null)
@@ -704,7 +704,7 @@ public static class TenantGrowthEngine
         ? request.CollectorRunsInWindow > 0
             ? string.Create(CultureInfo.InvariantCulture, $"No workload group CPU was read for this server in the window, so there is no tenant to add more of. The resource_governor_stats collector logged {CountText.Plural(request.CollectorRunsInWindow, "run")} in it, but the store holds no workload group row for the window: the rows aged out of the store's retention or were never written.")
             : "No workload group CPU was read for this server in the window, so there is no tenant to add more of. The resource_governor_stats collector has not run in it."
-        : "This server has only the internal and default workload groups, so there is no tenant workload group to add more of. Standard, Web and Express editions before SQL Server 2025 hold only those two. default is a tenant only when a tenant_include entry is exactly default.";
+        : "This server has only the internal and default workload groups, so there is no tenant workload group to add more of. Standard, Web and Express editions before SQL Server 2025 hold only those two. The default group is a tenant only when the tenant include list names default exactly.";
 
     /// <summary>Why there is no tenant database. "Only the system databases" is said only when the size read held files and every database
     /// it and the CPU read name is a system database, and a vendor-controlled database read is named beside them (#11071). Collectors that
@@ -842,6 +842,15 @@ public static class TenantGrowthEngine
         return new TenantCpuGrowth(Math.Round(attributedMean, 4), multiplier, upperMultiplier, loadHours, sentence);
     }
 
+    /// <summary>#11073: a growth's rank among the units: 0 when it shows as 0 MB a day (under 0.005 MB a day either way, as
+    /// <see cref="StorageHeadroomProjection.MbPerDay"/> prints it), so units that are not growing tie and sort by name. A growth or
+    /// shrink that shows keeps its own value.</summary>
+    private static double GrowthRank(double bytesPerDay) => Math.Round(bytesPerDay / BytesPerMb, 2) == 0 ? 0 : bytesPerDay;
+
+    /// <summary>#11073: true when an added growth shows as more than 0 MB a day, so a growth that prints as 0 takes the no-growth
+    /// sentence and every zero reads one way.</summary>
+    private static bool Grows(double addedBytesPerDay) => Math.Round(addedBytesPerDay / BytesPerMb, 2) > 0;
+
     private static TenantStorageGrowth StorageGrowth(List<TenantDatabaseInput> candidates, TenantDatabaseInput? template, int tenants, Words w, TenantGrowthRequest request)
     {
         // With a template, only the template stands for the tenants, so the lists name it alone when it lacks the measure.
@@ -856,13 +865,16 @@ public static class TenantGrowthEngine
         {
             sizeLog = upperSizeLog = template.SizeIncludesLog;
             size = upperSize = template.SizeBytesNow is long s && s >= 0 ? s : null;
-            growth = upperGrowth = template.GrowthBytesPerDay is double g && double.IsFinite(g) ? g : null;
+            // #11086: the template adds the growth the automatic pick would add for the same database, so a slope that shows as 0 adds 0.
+            growth = upperGrowth = template.GrowthBytesPerDay is double g && double.IsFinite(g) ? GrowthRank(g) : null;
             sizeName = upperSizeName = growthName = upperGrowthName = template.DatabaseName;
         }
         else
         {
             var bySize = candidates.Where(d => d.SizeBytesNow is long s && s >= 0).OrderBy(d => d.SizeBytesNow).ThenBy(d => d.DatabaseName, StringComparer.Ordinal).ToList();
-            var byGrowth = candidates.Where(d => d.GrowthBytesPerDay is double g && double.IsFinite(g)).OrderBy(d => d.GrowthBytesPerDay).ThenBy(d => d.DatabaseName, StringComparer.Ordinal).ToList();
+            // #11073: every growth that shows as 0 MB a day ranks as 0, so units that are not growing tie on it and the name breaks the
+            // tie, and the median by growth does not move with a slope's noise between two as_of values.
+            var byGrowth = candidates.Where(d => d.GrowthBytesPerDay is double g && double.IsFinite(g)).OrderBy(d => GrowthRank(d.GrowthBytesPerDay!.Value)).ThenBy(d => d.DatabaseName, StringComparer.Ordinal).ToList();
             var sizeTenant = bySize.Count == 0 ? null : bySize[NearestRank(bySize.Count, TenantFraction)];
             var sizeUpper = bySize.Count == 0 ? null : bySize[NearestRank(bySize.Count, UpperFraction)];
             var growthTenant = byGrowth.Count == 0 ? null : byGrowth[NearestRank(byGrowth.Count, TenantFraction)];
@@ -871,8 +883,9 @@ public static class TenantGrowthEngine
             upperSize = sizeUpper?.SizeBytesNow;
             sizeLog = sizeTenant?.SizeIncludesLog ?? true;
             upperSizeLog = sizeUpper?.SizeIncludesLog ?? true;
-            growth = growthTenant?.GrowthBytesPerDay;
-            upperGrowth = growthUpper?.GrowthBytesPerDay;
+            // #11073: the growth the forecast takes is the one the ranking used, so a chosen unit whose growth shows as 0 adds 0.
+            growth = growthTenant?.GrowthBytesPerDay is double tenantGrowth ? GrowthRank(tenantGrowth) : null;
+            upperGrowth = growthUpper?.GrowthBytesPerDay is double upperTenantGrowth ? GrowthRank(upperTenantGrowth) : null;
             sizeName = sizeTenant?.DatabaseName ?? "";
             upperSizeName = sizeUpper?.DatabaseName ?? "";
             growthName = growthTenant?.DatabaseName ?? "";
@@ -892,9 +905,9 @@ public static class TenantGrowthEngine
         string theTenants = one ? "the tenant adds" : "the tenants add";
         string sizeWho = template is null ? string.Create(CultureInfo.InvariantCulture, $"{sizeName}, the median {w.Noun} by size") : string.Create(CultureInfo.InvariantCulture, $"the template {sizeName}");
         string growthWho = template is null ? string.Create(CultureInfo.InvariantCulture, $"{growthName}, the median {w.Noun} by growth") : string.Create(CultureInfo.InvariantCulture, $"the template {growthName}");
-        string upperGrowthWords = template is not null || upperGrowth is not double upperG
+        string upperGrowthWords = template is not null || upperGrowth is not double
             ? ""
-            : upperG > 0
+            : Grows(upperAddedGrowth!.Value)
                 ? string.Create(CultureInfo.InvariantCulture, $" ({StorageHeadroomProjection.MbPerDay(upperAddedGrowth!.Value / BytesPerMb)} a day like {upperGrowthName}, the {w.Noun} at the 90th percentile by growth)")
                 : string.Create(CultureInfo.InvariantCulture, $" ({upperGrowthName}, the {w.Noun} at the 90th percentile by growth, is not growing either)");
         var parts = new List<string>
@@ -908,7 +921,7 @@ public static class TenantGrowthEngine
                 ? template is not null
                     ? string.Create(CultureInfo.InvariantCulture, $"The template {template.DatabaseName} has no growth measured, so the growth {theTenants} is not known.")
                     : $"No tenant {w.Noun} has a growth measured, so the growth {theTenants} is not known."
-                : medianGrowth > 0
+                : Grows(addedGrowth!.Value)
                     ? string.Create(CultureInfo.InvariantCulture, $"{(one ? "It adds" : "They add")} {StorageHeadroomProjection.MbPerDay(addedGrowth!.Value / BytesPerMb)} a day of growth, like {growthWho}{upperGrowthWords}.")
                     : string.Create(CultureInfo.InvariantCulture, $"{(one ? "It adds" : "They add")} no growth, since {growthWho}{(template is null ? "," : "")} is not growing, at {StorageHeadroomProjection.MbPerDay(medianGrowth / BytesPerMb)} a day{upperGrowthWords}."),
         };

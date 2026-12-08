@@ -490,7 +490,7 @@ public static class StorageHeadroomProjection
             var held = $"{Mb(volumeTaken)} {they} {hold} by the lookahead's end ({sizeNow}, and {growthPerDay})";
             assumptions.Add(new("added_databases", moved > 0
                 ? $"{TheAdded(oneAdded)} {(oneAdded ? "grows" : "grow")} no existing file, so {they} {lower} each volume's free space by the {held}, taken at as_of and as if {theyLanded} on each file's volume, so a date against volume free space comes no later than one with {their} growth spread over the days. A file whose volume has less free than that is at its limit now, and its limit names the shortfall."
-                : $"{TheAdded(oneAdded)} {(oneAdded ? "grows" : "grow")} no existing file and {(oneAdded ? "takes" : "take")} only volume free space, the {held}, and no file's projection moves with {them}: no projected file has its volume's free space collected, or each one reaches another limit first."));
+                : $"{TheAdded(oneAdded)} {(oneAdded ? "grows" : "grow")} no existing file and {(oneAdded ? "takes" : "take")} only volume free space, the {held}, and no file's projection moves with {them}: {(projected.Count == 0 ? "no file is projected" : "no projected file has its volume's free space collected, or each one reaches another limit first")}."));
         }
 
         if (addedToDatabase is not null)
@@ -822,7 +822,7 @@ public static class StorageHeadroomProjection
     /// reads as 0 MB.</summary>
     internal static string Mb(decimal mb) => mb > 0m && mb < 0.5m
         ? "under 1 MB"
-        : $"{decimal.Round(mb, 0).ToString("N0", CultureInfo.InvariantCulture)} MB";
+        : $"{decimal.Round(mb, 0, MidpointRounding.AwayFromZero).ToString("N0", CultureInfo.InvariantCulture)} MB";
 
     /// <summary>#11040: a growth per day in MB to the hundredth, with a thousands separator, so every sentence that states an added
     /// growth gives the same figure.</summary>

@@ -219,6 +219,18 @@ public sealed class PerfCastSqlLimitsEngineTests
     }
 
     [Fact]
+    public void FileSizeUnderTheEngineCapRoundsAsTheStorageSectionDoes()
+    {
+        // #11073: a size far under its cap rounds to the whole MB, as the storage section prints the same file, never floored.
+        var files = new[] { new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 487_974.6, MaxSizeMb: null) };
+        var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Enterprise Edition (64-bit)"), files: files));
+
+        var file = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.FileSize);
+        Assert.Equal("The data file app_data in app is 487,975 MB of the engine's 16 TB data file cap.", file.Sentence);
+        Assert.Equal("487,975 MB", StorageHeadroomProjection.Mb(487_974.6m));
+    }
+
+    [Fact]
     public void EnterpriseServerCalLicensingCanUseTwentyCores()
     {
         var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Enterprise Edition (64-bit)"), cpuCount: 32, coresNeeded: 18, sockets: 2, coresPerSocket: 16));
@@ -2073,6 +2085,44 @@ public sealed class PerfCastSqlLimitsEngineTests
         var whole = SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"),
             files: [new DatabaseFileSize("db1", "db1_data", IsLog: false, SizeMb: 10239.6, MaxSizeMb: 10240)]));
         Assert.Equal("The data file db1_data in db1 is 10,239 MB of the file's max size of 10,240 MB.", Assert.Single(whole.Findings, f => f.Kind == SqlLimitKind.FileSize).Sentence);
+    }
+
+    private static SqlLimitFinding CappedLog(double sizeMb, double maxSizeMb) =>
+        Assert.Single(SqlLimitsEngine.Evaluate(Request(Box(16, "Standard Edition (64-bit)"),
+            files: [new DatabaseFileSize("db1", "db1_log", IsLog: true, SizeMb: sizeMb, MaxSizeMb: maxSizeMb, UsedSizeMb: 10)])).Findings, f => f.Kind == SqlLimitKind.FileSize);
+
+    [Fact]
+    public void FileSizeUnderAHalfMbCap_PrintsUnderTheCapItIsComparedTo()
+    {
+        // #11073: 100.125 MB rounds to 100 and the 100.5 MB cap it is compared to rounds away from zero to 101, so the size prints
+        // under its cap, never as "100 MB of 100 MB" with the finding not crossed.
+        var log = CappedLog(100.125, 100.5);
+
+        Assert.False(log.Crossed);
+        Assert.Equal("The log file db1_log in db1 is 100 MB of the file's max size of 101 MB.", log.Sentence);
+        Assert.Equal("the file's max size of 101 MB", log.Limit.Basis);
+    }
+
+    [Fact]
+    public void FileSizeUnderAHalfMbCapWithAnOddWholePart_PrintsTheCapRoundedUp()
+    {
+        // #11073: a 101.5 MB cap rounds away from zero to 102, the value 101.25 MB is compared to.
+        var log = CappedLog(101.25, 101.5);
+
+        Assert.False(log.Crossed);
+        Assert.Equal("The log file db1_log in db1 is 101 MB of the file's max size of 102 MB.", log.Sentence);
+    }
+
+    [Fact]
+    public void FileSizeAtAHalfMbCap_PrintsBothRoundedAwayFromZero()
+    {
+        // #11073: a crossed size and its cap round alike, away from zero as the storage section prints the file, so 100.5 MB at a
+        // 100.5 MB cap reads 101 MB of 101 MB, and a crossed size never prints under its cap.
+        var log = CappedLog(100.5, 100.5);
+
+        Assert.True(log.Crossed);
+        Assert.Equal("The log file db1_log in db1 is 101 MB of the file's max size of 101 MB.", log.Sentence);
+        Assert.Equal("101 MB", StorageHeadroomProjection.Mb(100.5m));
     }
 
     [Fact]

@@ -407,6 +407,71 @@ public sealed class PerfCastTenantGrowthEngineTests
     }
 
     [Fact]
+    public void Storage_GrowthsThatShowAsZeroTieAndTheNameBreaksTheTie_InOneSentenceForm()
+    {
+        // #11073: alpha, bravo, charlie and delta all show as 0 MB a day, with noise either way that moves between two as_of values.
+        // Each set of noise picks charlie, third of the four by name, and the sentence takes the no-growth form.
+        var first = new Dictionary<string, double> { ["alpha"] = 0.001, ["bravo"] = -0.002, ["charlie"] = 0.003, ["delta"] = 0, ["echo"] = 5 };
+        var second = new Dictionary<string, double> { ["alpha"] = -0.001, ["bravo"] = 0.004, ["charlie"] = 0.002, ["delta"] = 0.0001, ["echo"] = 5 };
+        foreach (var growths in new[] { first, second })
+        {
+            var dbs = Five.Select(d => Db(d.Name, d.Weight, size: d.Weight * 100 * Mb, growth: growths[d.Name] * Mb)).ToList();
+            var sentence = Run(dbs, 1).Storage!.Sentence;
+            Assert.Contains("It adds no growth, since charlie, the median database by growth, is not growing, at 0 MB a day (5 MB a day like echo, the database at the 90th percentile by growth).", sentence, StringComparison.Ordinal);
+            Assert.DoesNotContain("0 MB a day of growth", sentence, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void Storage_AChosenUnitWhoseGrowthShowsAsZeroAddsZero_EvenForManyTenants()
+    {
+        // #11073: 0.001, 0.004 and 0 MB a day all show as 0 and tie, so the name picks bravo (0.004) as the median. 100 tenants of
+        // bravo's raw slope would add 0.4 MB a day: the forecast takes the growth the ranking used, so it adds 0.
+        var tie = new List<TenantDatabaseInput>
+        {
+            Db("alpha", 3, size: 100 * Mb, growth: 0.001 * Mb),
+            Db("bravo", 1, size: 100 * Mb, growth: 0.004 * Mb),
+            Db("charlie", 5, size: 100 * Mb, growth: 0),
+        };
+        var storage = Run(tie, 100).Storage!;
+        Assert.Equal(0d, storage.AddedGrowthBytesPerDay);
+        Assert.Contains("They add no growth, since bravo, the median database by growth, is not growing, at 0 MB a day (charlie, the database at the 90th percentile by growth, is not growing either).", storage.Sentence, StringComparison.Ordinal);
+
+        // The 90th percentile unit the same way: charlie (0.004) is chosen there and adds 0, not 0.4 MB a day.
+        var upper = new List<TenantDatabaseInput>
+        {
+            Db("alpha", 3, size: 100 * Mb, growth: 0),
+            Db("bravo", 1, size: 100 * Mb, growth: 0.001 * Mb),
+            Db("charlie", 5, size: 100 * Mb, growth: 0.004 * Mb),
+        };
+        var upperStorage = Run(upper, 100).Storage!;
+        Assert.Equal(0d, upperStorage.AddedGrowthBytesPerDay);
+        Assert.Equal(0d, upperStorage.UpperAddedGrowthBytesPerDay);
+        Assert.Contains("They add no growth, since bravo, the median database by growth, is not growing, at 0 MB a day (charlie, the database at the 90th percentile by growth, is not growing either).", upperStorage.Sentence, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Storage_OneDatabaseAddsTheSameGrowth_PickedOrNamedAsTheTemplate()
+    {
+        // #11086: bravo's 0.004 MB a day shows as 0. Picked as the median it adds 0, and named as tenant_template it adds 0 too, where 100
+        // tenants of its raw slope would add 0.4 MB a day.
+        var tie = new List<TenantDatabaseInput>
+        {
+            Db("alpha", 3, size: 100 * Mb, growth: 0.001 * Mb),
+            Db("bravo", 1, size: 100 * Mb, growth: 0.004 * Mb),
+            Db("charlie", 5, size: 100 * Mb, growth: 0),
+        };
+        var picked = Run(tie, 100);
+        var named = Run(tie, 100, "bravo");
+
+        Assert.Null(named.RefusalReason);
+        Assert.Contains("since bravo, the median database by growth", picked.Storage!.Sentence, StringComparison.Ordinal);
+        Assert.Equal(picked.Storage!.AddedGrowthBytesPerDay, named.Storage!.AddedGrowthBytesPerDay);
+        Assert.Equal(0d, named.Storage.AddedGrowthBytesPerDay);
+        Assert.Equal(0d, named.Storage.UpperAddedGrowthBytesPerDay);
+    }
+
+    [Fact]
     public void TenantMean_RunsOverEveryCountedHour_SoAnHourOfCpuInTenIsATenth()
     {
         // alpha has CPU in every hour, so every hour of the window is counted. bravo has 10% in one hour and no rows in the rest.
@@ -1292,6 +1357,13 @@ public sealed class PerfCastTenantGrowthEngineTests
         Assert.Equal(
             "The tenant is not offered for CPU: only 2 hours have both server CPU and CPU tied to databases, and the check needs 24.",
             PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.NotOfferedReason(r.CpuNotOfferedReason, 1));
+        // #11073: check.sentence reads in the same wording as cpu.reason, never "The tenant unit".
+        Assert.Equal(
+            "The tenants are not offered for CPU: only 2 hours have both server CPU and CPU tied to databases, and the check needs 24.",
+            PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.CheckSentence(r.Check.Sentence, 2));
+        Assert.Equal(
+            "The schema is fine.",
+            PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.CheckSentence("The schema is fine.", 2));
     }
 
     [Theory]

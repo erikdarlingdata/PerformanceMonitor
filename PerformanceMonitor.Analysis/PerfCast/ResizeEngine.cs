@@ -419,31 +419,33 @@ public static class ResizeEngine
         // how much, and a rate from an hour that collected only one of the two is given apart, never paired with the other.
         bool whole = side.QueryHours == side.Hours && side.QueryMinutes == side.Hours * MinutesPerHour;
         string over = whole ? "" : string.Create(CultureInfo.InvariantCulture,
-            $" (over {side.QueryMinutes:0.#} collected minutes in {side.QueryHours} of its {side.Hours} hours)");
+            $" (over {side.QueryMinutes:#,0.#} collected minutes in {side.QueryHours} of its {side.Hours} hours)");
         string load = side.ExecutionsPerHour is double e
-            ? string.Create(CultureInfo.InvariantCulture, $"at {e:0.#} executions per hour{over}")
+            ? string.Create(CultureInfo.InvariantCulture, $"at {e:#,0.#} executions per hour{over}")
             : "at a load not measured (no hour collected both query CPU and executions)";
+        // The window is in whole UTC hours, and the last can hold as_of, so its end is named as an hour's end, not as a time read up to
+        // (#11073).
         string window = string.Create(CultureInfo.InvariantCulture,
-            $"{side.FirstHourUtc:MM-dd HH:mm} to {side.LastHourUtc.AddHours(1):MM-dd HH:mm} UTC, {side.Hours} hour{(side.Hours == 1 ? "" : "s")}");
+            $"{side.FirstHourUtc:MM-dd HH:mm} through the hour ending {side.LastHourUtc.AddHours(1):MM-dd HH:mm} UTC, {side.Hours} hour{(side.Hours == 1 ? "" : "s")}");
         string cpu = string.Create(CultureInfo.InvariantCulture,
             $"SQL Server CPU was {side.P95Percent:0.#}% of the box at the 95th percentile and {side.MeanPercent:0.#}% on average");
         string query = side.QueryCpuSecondsPerHour is double q
             ? side.CpuMsPerExecution is double m
-                ? string.Create(CultureInfo.InvariantCulture, $", and query CPU {q:0.#} seconds per hour and {m:0.##} ms per execution")
-                : string.Create(CultureInfo.InvariantCulture, $", and query CPU {q:0.#} seconds per hour with no CPU per execution measured")
+                ? string.Create(CultureInfo.InvariantCulture, $", and query CPU {q:#,0.#} seconds per hour and {m:#,0.##} ms per execution")
+                : string.Create(CultureInfo.InvariantCulture, $", and query CPU {q:#,0.#} seconds per hour with no CPU per execution measured")
             : "";
         string apart = "";
         string apartFrom = side.QueryHours > 0 ? "Apart from those, " : "Of its hours, ";
         if (side.QueryCpuOnlySecondsPerHour is double qo)
         {
             apart += string.Create(CultureInfo.InvariantCulture,
-                $" {apartFrom}{side.QueryCpuOnlyHours} hour{(side.QueryCpuOnlyHours == 1 ? "" : "s")} collected query CPU only, {qo:0.#} seconds per hour, with no executions to pair it with.");
+                $" {apartFrom}{side.QueryCpuOnlyHours} hour{(side.QueryCpuOnlyHours == 1 ? "" : "s")} collected query CPU only, {qo:#,0.#} seconds per hour, with no executions to pair it with.");
         }
 
         if (side.ExecutionsOnlyPerHour is double eo)
         {
             apart += string.Create(CultureInfo.InvariantCulture,
-                $" {apartFrom}{side.ExecutionsOnlyHours} hour{(side.ExecutionsOnlyHours == 1 ? "" : "s")} collected executions only, {eo:0.#} per hour, with no query CPU to pair it with.");
+                $" {apartFrom}{side.ExecutionsOnlyHours} hour{(side.ExecutionsOnlyHours == 1 ? "" : "s")} collected executions only, {eo:#,0.#} per hour, with no query CPU to pair it with.");
         }
 
         return string.Create(CultureInfo.InvariantCulture, $"On {side.CpuCount} CPUs ({window}), {load}, {cpu}{query}.{apart}");

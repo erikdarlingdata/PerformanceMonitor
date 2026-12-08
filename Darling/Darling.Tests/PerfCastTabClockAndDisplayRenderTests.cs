@@ -24,7 +24,7 @@ namespace Darling.Tests;
 /// <summary>
 /// #10653: the PerfCast tab rendered on an STA thread, for the last #10612 review follow-ups: in Server Time mode the chart's axis and
 /// the level step's dates are drawn on the PerfCast server's clock, not the active server tab's, an ended step older than the axis draws
-/// no zero-width span and its legend gives its end date, a low CPU band leaves room under it for the legend, a limit reached today stands
+/// no zero-width span and its legend gives its end date, the Y axis starts at 0 with the legend outside the plot (#11074), a limit reached today stands
 /// out in the limits table, and the headroom sentence wraps.
 /// </summary>
 [Collection("viewer-time-statics")]
@@ -146,21 +146,25 @@ public sealed class PerfCastTabClockAndDisplayRenderTests
     }
 
     [Fact]
-    public void ALowCpuBand_LeavesRoomUnderItForTheLegend()
+    public void ALowCpuBand_StartsTheYAxisAtZero_WithTheLegendOutsideThePlot()
     {
         StaTestThread.Run(() =>
         {
-            /* A band from 0 to 9 under an 80% limit: the legend along the chart's bottom would sit over it with no room left below. */
+            /* #11074: a band from 0 to 9 under an 80% limit. The axis starts at 0, a share of CPUs having no negative part, and the legend
+               is a panel outside the data area, so it covers no band. Two draws leave one legend panel, as each draw replaces it. */
             var tab = new PerfCastTab();
             var projection = Projection(PerfCastHeadroomState.NotReached, p95: i => 2 + (i % 3), band: 5);
+            tab.Show(Read(projection));
             tab.Show(Read(projection));
 
             var (low, high) = PerfCastTab.DrawnYRange(projection);
             Assert.Equal(0d, low);
             Assert.Equal(80d, high);
-            var limits = ((WpfPlot)tab.FindName("ProjectionChart")).Plot.Axes.GetLimits();
-            Assert.True(limits.Bottom <= low - (high - low) * 0.25, $"the Y axis starts at {limits.Bottom}, too close under the band's lowest value {low} for the legend");
+            var plot = ((WpfPlot)tab.FindName("ProjectionChart")).Plot;
+            var limits = plot.Axes.GetLimits();
+            Assert.Equal(0d, limits.Bottom);
             Assert.True(limits.Top >= high, $"the Y axis ends at {limits.Top}, under the limit line at {high}");
+            Assert.Single(plot.Axes.GetPanels().OfType<ScottPlot.Panels.LegendPanel>());
         });
     }
 
