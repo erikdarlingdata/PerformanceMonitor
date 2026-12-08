@@ -682,6 +682,25 @@ WHERE server_id = 3;";
         }, SkewedServerSql);
     }
 
+    /// <summary>
+    /// #10959: the raw route measures the skew from the raw table it reads, so a server the wide table holds nothing of (no rows, no coverage row, as a
+    /// store whose table read is refused or faulted) still gets its skew, and the read keeps the row and carries the note.
+    /// </summary>
+    [Fact]
+    public async Task ARawRouteReadOfAServerWhoseClockRunsTwoHoursAhead_StillMeasuresIt_WhenTheWideTableHoldsNothingOfTheServer()
+    {
+        await RunLiveAsync(async (connection, source, ct) =>
+        {
+            await ExecAsync(connection, SkewedServerRawSql, ct);
+            await ExecAsync(connection, "DELETE FROM collect.query_store_interval_wide WHERE server_id = 3; DELETE FROM collect.query_store_interval_wide_coverage WHERE server_id = 3", ct);
+            using var document = await RawToolAsync(source, "srv3", "2026-01-13T13:00:00Z", ct);
+            var root = document.RootElement;
+            Assert.Contains(777L, QueryIds(root));
+            Assert.True(root.TryGetProperty("clock_ahead_note", out var note), "the answer names the server whose clock runs ahead");
+            Assert.Contains("srv3", note.GetString(), StringComparison.Ordinal);
+        }, SkewedServerSql);
+    }
+
     /// <summary>#10959: a raw route read of a server with no skew carries no note, and keeps the rows it always kept.</summary>
     [Fact]
     public async Task ARawRouteReadOfAServerWithNoSkew_CarriesNoClockNote()
