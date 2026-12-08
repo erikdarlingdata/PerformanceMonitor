@@ -56,7 +56,10 @@ public static class TenantGrowthEngine
         /* #10942: database_name names one collected database, matched exactly first. With no exact match, the one collected name equal
            without case stands for it. On a case-sensitive instance two collected names can differ only in case: with neither exact,
            database_name names no one database and is refused naming them. */
-        if (request.Unit == TenantUnitKind.Schema && !string.IsNullOrEmpty(request.HostDatabaseName))
+        /* #10998: a named system database is never refused as not collected. It has no tenant schema whether or not a read row carries
+           it, so it goes on to the system-database reason. */
+        if (request.Unit == TenantUnitKind.Schema && !string.IsNullOrEmpty(request.HostDatabaseName)
+            && !SystemDatabaseNames.Contains(request.HostDatabaseName, StringComparer.OrdinalIgnoreCase))
         {
             // #10967: a database whose index rows are all too old for a size, or whose procedure rows count no CPU, has no unit, and is still collected.
             var observed = ObservedHosts(request);

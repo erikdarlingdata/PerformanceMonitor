@@ -131,10 +131,13 @@ FROM collect.procedure_stats
 WHERE server_id = $1 AND {time}
 GROUP BY 1, 2, 3";
 
-    /// <summary>The rollup arm: the procedure rollup's whole-hour buckets in <paramref name="buckets"/>, each row counted whole.</summary>
+    /// <summary>The rollup arm: the procedure rollup's whole-hour buckets in <paramref name="buckets"/>, each row counted whole. #10998: a
+    /// rollup row with no positive delta counts no CPU, the raw arm's rule for an hour of only baseline rows or negative deltas. The legacy
+    /// hourly keeps baseline rows (a delta of 0), and every procedure hourly keeps negative deltas, so such a bucket reads null, not 0 or
+    /// below, and makes no unit.</summary>
     private static string RollupArm(string buckets) => $@"
 SELECT coalesce(f.database_name, '') AS database_name, coalesce(f.schema_name, 'dbo') AS schema_name, f.bucket AS hour_utc,
-       sum(f.worker_time_sum)::double precision / 1000.0 AS cpu_ms,
+       sum(f.worker_time_sum) FILTER (WHERE f.worker_time_max > 0)::double precision / 1000.0 AS cpu_ms,
        0::bigint AS baseline_rows, 0::bigint AS negative_rows, NULL::integer AS max_interval_seconds,
        true AS from_rollup
 FROM {RollupPlaceholder}

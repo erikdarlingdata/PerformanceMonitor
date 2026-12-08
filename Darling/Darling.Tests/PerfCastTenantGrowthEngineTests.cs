@@ -879,6 +879,69 @@ public sealed class PerfCastTenantGrowthEngineTests
     }
 
     [Fact]
+    public void Schema_DatabaseNameOfASystemDatabaseNoReadRowCarries_GetsTheSystemDatabaseReason_NotTheNotCollectedRefusal()
+    {
+        // #10998: app is collected and tempdb has no row in any read. tempdb is still a system database, in any case.
+        var schemas = FiveSchemas();
+        foreach (var host in new[] { "tempdb", "TempDB" })
+        {
+            var result = TenantGrowthEngine.Project(new TenantGrowthRequest(schemas, Server(schemas), Counts(), AsOf, 1)
+            {
+                Unit = TenantUnitKind.Schema,
+                StatementCpuHours = Hours().Select(h => new TenantDatabaseCpuHour(h, Ms(20 * 0.5 * Factor(h)))).ToList(),
+                HostDatabaseName = host,
+                ObservedHostDatabaseNames = ["app"],
+            });
+            Assert.False(result.ListMismatch, result.RefusalReason);
+            Assert.Null(result.ListMismatchParameter);
+            Assert.Contains($"{host} is a system database, and no schema in master, model, msdb or tempdb is a tenant", result.RefusalReason);
+            Assert.DoesNotContain("is not a database collected", result.RefusalReason);
+        }
+    }
+
+    [Fact]
+    public void Schema_DatabaseNameOfABaselineOnlyDatabase_IsEmpty_AndDoesNotProjectFromItsSizedCaseTwin()
+    {
+        /* #10998: on a case-sensitive server, App has only a baseline procedure stats row and no index row, and app has five schemas
+           with module CPU and a size. database_name=App names App exactly, so it answers empty and does not stand app in for it. */
+        var start = DateTime.SpecifyKind(AsOf.AddDays(-28), DateTimeKind.Unspecified);
+        var end = DateTime.SpecifyKind(AsOf, DateTimeKind.Unspecified);
+        var day = DateTime.SpecifyKind(AsOf.Date, DateTimeKind.Unspecified);
+        var rows = Five.SelectMany(d => Hours().Select(h =>
+                new SchemaReader.SchemaCpuRow("app", d.Name, h, Ms(d.Weight * 0.5 * Factor(h)), 0, 0, 300)))
+            .Append(new SchemaReader.SchemaCpuRow("App", "dbo", AsOf.AddHours(-2), null, 1, 0, null))
+            .ToList();
+        var sizes = Five.SelectMany(d => Enumerable.Range(0, 14).Select(i =>
+                new SchemaReader.SizeRow("app", d.Name, day.AddDays(-i), 100 - i, 80 - i, end)))
+            .ToList();
+        var read = SchemaReader.Assemble(
+            start, end,
+            new SchemaReader.ProcedureCpuRead(rows, "procedure_stats", 28 * 24 + 1, 0, []),
+            new PerformanceMonitor.Darling.Storage.FinOps.DarlingPerfCastTenantReader.CpuRead([], "query_stats", 28 * 24 + 1, 0, []),
+            sizes,
+            new PerformanceMonitor.Darling.Storage.FinOps.DarlingPerfCastTenantReader.RunFacts(null, 0, 0, 0, 0));
+        var (units, _) = read.ToEngineInputs();
+        TenantGrowthResult Run(string host) => TenantGrowthEngine.Project(new TenantGrowthRequest(units, Server(units), Counts(), AsOf, 1)
+        {
+            Unit = TenantUnitKind.Schema,
+            StatementCpuHours = Hours().Select(h => new TenantDatabaseCpuHour(h, Ms(20 * 0.5 * Factor(h)))).ToList(),
+            HostDatabaseName = host,
+            ObservedHostDatabaseNames = read.ObservedDatabases,
+            NewestIndexRunUtc = read.NewestIndexRunUtc,
+        });
+
+        Assert.DoesNotContain(units, u => u.HostDatabaseName == "App");
+        var twin = Run("App");
+        Assert.False(twin.ListMismatch, twin.RefusalReason);
+        Assert.Null(twin.ListMismatchParameter);
+        Assert.Contains("App is collected on this server, but no schema in it has module CPU in the window", twin.RefusalReason);
+
+        // app itself projects, so the empty answer for App is the twin rule and not a request that projects nothing.
+        var sized = Run("app");
+        Assert.Null(sized.RefusalReason);
+    }
+
+    [Fact]
     public void Schema_NoUnitWithANewestIndexRunRead_SaysTheRunIsTooOld_NotThatTheCollectorMayNotHaveRun()
     {
         // #10967: no database_name, and the only index rows (stale's) are too old for a size, so there is no unit at all.
