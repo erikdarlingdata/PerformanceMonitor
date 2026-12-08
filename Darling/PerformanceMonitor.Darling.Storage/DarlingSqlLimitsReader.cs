@@ -330,11 +330,10 @@ ORDER BY d.database_name, d.file_name";
 
     /// <summary>
     /// $1 server_id, $2 database_name, $3 window start (exclusive), $4 as_of (inclusive). The create date (UTC) of the database now
-    /// under that name, from its newest <c>database_protection</c> row in the window (#10651), and that row's collection time (#10928).
-    /// A row with no create date is skipped.
+    /// under that name, from its newest <c>database_protection</c> row in the window (#10651). A row with no create date is skipped.
     /// </summary>
     public const string CreateDateSql = @"
-SELECT create_date, collection_time
+SELECT create_date
 FROM database_protection
 WHERE server_id = $1
 AND   database_name = $2
@@ -354,10 +353,34 @@ LIMIT 1";
 
     /// <summary>
     /// #10935: true only when both reads carry a <c>logical_database_guid</c> and the two are equal. A missing guid on either read (a row
-    /// collected before V346, another engine, or a refused read) is never the same database.
+    /// collected before V346, another engine, or a refused read) is never the same database. Equal guids are, whatever the create date
+    /// says: a cross-tier scale moves create_date and keeps the guid.
     /// </summary>
     public static bool SameDatabase(Guid? objectiveGuid, Guid? filesGuid) =>
         objectiveGuid is { } objective && filesGuid is { } files && objective == files;
+
+    /// <summary>
+    /// #10935: what an Azure SQL Database's two reads say about the database now under their name. logical_database_guid stays the same
+    /// across every scale, and a copy, a point-in-time restore and a rename swap each read as another guid (the release's Azure check:
+    /// scales within a tier and across tiers, a copy, a rename swap of the copy and the original, and a restore). Equal guids on the
+    /// objective read and the database's newest files say both describe one database: files that name another objective say it was
+    /// scaled since (<c>SameDatabase</c>), and neither read predates the database under the name, whatever the create date says, because
+    /// the Azure check saw a cross-tier scale move create_date. Without equal guids nothing says scaled, so files that name another
+    /// objective give the hedge that the reads may describe different databases under that name. The create date cannot stand in for a
+    /// missing guid there, because a database renamed into the name keeps its own create date. It still sets the predates flags
+    /// (<see cref="FilesPredate"/>) when the guids are missing or differ: their effect is the safe one, the files claim no size and the
+    /// objective is not credited to the database, each said as "may be a dropped database's". A null read time sets no flag.
+    /// </summary>
+    public static (bool SameDatabase, bool FilesPredate, bool ObjectivePredates) ReadsAgainstDatabase(
+        Guid? objectiveGuid, Guid? filesGuid, DateTime? createdAt, DateTime? filesCollectedAt, DateTime? objectiveReadAt)
+    {
+        if (SameDatabase(objectiveGuid, filesGuid))
+            return (true, false, false);
+
+        return (false,
+            filesCollectedAt is { } files && FilesPredate(createdAt, files),
+            objectiveReadAt is { } objective && FilesPredate(createdAt, objective));
+    }
 
     /// <summary>#10935: the one guid every row carries, or null when any row carries none or two rows differ.</summary>
     public static Guid? SingleGuid(IEnumerable<Guid?> guids)
@@ -661,8 +684,8 @@ LIMIT 1";
         // describes one database, so it is checked against that database's own newest files, which carry the database's service objective
         // stamped in their own run (V343, #10597). Files that all name the properties row's objective (trimmed, case-insensitive) confirm it,
         // so it is not stale. Files that all name another objective say the database was scaled after the properties read, or the reads
-        // may describe different databases under that name (the create date and the database guids below tell a scale from another
-        // database under the name, #10928, #10935), so it is stale.
+        // may describe different databases under that name (the database guids below tell a scale from another database under the name,
+        // #10935), so it is stale.
         // Files with no objective on some row (a build before V343, or a stamp that failed), or whose rows name different objectives, settle
         // nothing, and then an objective row older than them is taken as stale (#10895). Another database's newer files say nothing about
         // this objective. A stale row carries the one objective the files name, if any, and the engine judges the size against that
@@ -693,58 +716,37 @@ LIMIT 1";
             };
         }
 
-        // #10651: the objective row names its database only by name (no database_id or create date), so a database dropped and created
-        // again under the same name pairs the new objective with the old files until the next size collection. The newest
-        // database_protection row of that database carries sys.databases.create_date: files collected before it predate the database
-        // now under that name, so the engine claims no size crossing from them. An objective row read before that create date may be the
-        // dropped database's too (#10878), so the engine's sentences and size verdicts do not call it that database's. That comparison
-        // needs only the objective row's time, so it runs with no file rows of the database in reach too (a collection gap, or rows aged
-        // out), and only the files' comparison needs them.
-        if (platform == PerfCastPlatform.AzureSqlDatabase && info.DatabaseName is { } createdDb && (objectiveDbAt is not null || propertiesAt is not null))
+        // #10651: the objective row names its database only by name, so a database dropped and created again under the same name pairs
+        // the new objective with the old files until the next size collection. The newest database_protection row of that database
+        // carries sys.databases.create_date, which ReadsAgainstDatabase weighs with the two reads' guids. That comparison needs only the
+        // objective row's time, so it runs with no file rows of the database in reach too (a collection gap, or rows aged out), and only
+        // the files' comparison needs them.
+        if (platform == PerfCastPlatform.AzureSqlDatabase)
         {
-            await using var command = postgres.CreateCommand(CreateDateSql);
-            command.CommandTimeout = commandTimeoutSeconds;
-            command.Parameters.AddWithValue(serverId);
-            command.Parameters.AddWithValue(createdDb);
-            command.Parameters.AddWithValue(end.AddDays(-FileSizeDaysBack));
-            command.Parameters.AddWithValue(end);
             DateTime? createdAt = null;
-            DateTime? createdReadAt = null;
-            await using (var createdReader = await command.ExecuteReaderAsync(cancellationToken))
+            if (info.DatabaseName is { } createdDb && (objectiveDbAt is not null || propertiesAt is not null))
             {
+                await using var command = postgres.CreateCommand(CreateDateSql);
+                command.CommandTimeout = commandTimeoutSeconds;
+                command.Parameters.AddWithValue(serverId);
+                command.Parameters.AddWithValue(createdDb);
+                command.Parameters.AddWithValue(end.AddDays(-FileSizeDaysBack));
+                command.Parameters.AddWithValue(end);
+                await using var createdReader = await command.ExecuteReaderAsync(cancellationToken);
                 if (await createdReader.ReadAsync(cancellationToken))
                 {
                     createdAt = createdReader.GetDateTime(0);
-                    createdReadAt = createdReader.GetDateTime(1);
                 }
             }
 
-            if (objectiveDbAt is { } filesOfDbAt && FilesPredate(createdAt, filesOfDbAt))
+            var (sameDatabase, filesPredate, objectivePredates) = ReadsAgainstDatabase(
+                info.ObjectiveDatabaseGuid, info.FilesDatabaseGuid, createdAt, objectiveDbAt, propertiesAt);
+            info = info with
             {
-                info = info with { FilesPredateDatabase = true };
-            }
-
-            if (propertiesAt is { } objectiveReadAt && FilesPredate(createdAt, objectiveReadAt))
-            {
-                info = info with { ObjectivePredatesDatabase = true };
-            }
-
-            // #10928: a create date at or before both reads, from a row collected at or after both, says neither read predates the
-            // database now under that name, so files that name another objective say it was scaled. The protection row is collected on
-            // its own schedule, so one collected before either read holds the create date of whatever database had the name then, and a
-            // drop and a create after it read the same as a scale. With no create date, one after either read, or one from a row
-            // collected before either read, the engine says the database was scaled or the reads may describe different databases under that name.
-            // #10935: the times alone cannot tell a rename from a scale. A database renamed into the name keeps its own create date, and each
-            // snapshot's time is when its collector run started, not when it read the database, so a properties run that starts first can
-            // read a replacement after the files read the old one. Both reads must also carry the same logical_database_guid.
-            if (createdAt is { } createdOn && createdReadAt is { } createdCollected && objectiveDbAt is { } filesSized
-                && propertiesAt is { } objectiveRead
-                && !FilesPredate(createdOn, filesSized) && !FilesPredate(createdOn, objectiveRead)
-                && createdCollected >= filesSized && createdCollected >= objectiveRead
-                && SameDatabase(info.ObjectiveDatabaseGuid, info.FilesDatabaseGuid))
-            {
-                info = info with { CreateDateBeforeReads = true };
-            }
+                SameDatabaseGuidOnBothReads = sameDatabase,
+                FilesPredateDatabase = filesPredate,
+                ObjectivePredatesDatabase = objectivePredates,
+            };
         }
 
         var names = new HashSet<string>(files.Select(r => r.File.DatabaseName), StringComparer.Ordinal);

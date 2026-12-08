@@ -53,9 +53,9 @@ public enum SqlLimitKind
 /// </param>
 /// <param name="ObjectiveOlderThanFiles">
 /// On Azure SQL Database, true when the service objective was read before the database's newest file rows and those rows do not confirm
-/// it (#10895): they name another objective, so the database was scaled after the read, or the reads may describe different databases under that name
-/// (<paramref name="CreateDateBeforeReads"/> tells a scale from a drop and create, #10928), or they settle nothing (no objective on
-/// some row, a build before V343 or a stamp that failed, or different objectives on different rows). File rows that all name the same
+/// it (#10895): they name another objective, so the database was scaled after the read, or the reads may describe different databases
+/// under that name (<paramref name="SameDatabaseGuidOnBothReads"/> tells a scale from another database under the name, #10935), or they
+/// settle nothing (no objective on some row, a build before V343 or a stamp that failed, or different objectives on different rows). File rows that all name the same
 /// objective, trimmed and case-insensitive, confirm it, and the flag is false. With the flag set the database size is judged against the
 /// cap of the objective the files name (<paramref name="FilesObjective"/>) when the reference table has a row for it, a verdict at every
 /// size (#10906). With no such objective or row the size is kept and gives no verdict at any size, an assumption instead
@@ -66,11 +66,14 @@ public enum SqlLimitKind
 /// <param name="FilesPredateDatabase">
 /// On Azure SQL Database, true when the database now under <paramref name="DatabaseName"/> was created after its newest file rows were
 /// collected (#10651), so those files may be a dropped database's of the same name. The database size and those files then claim no
-/// size and no crossing, whatever their size.
+/// size and no crossing, whatever their size. Never set when both reads carry the same database guid
+/// (<paramref name="SameDatabaseGuidOnBothReads"/>): a cross-tier scale moves create_date, so a create date after the files does not
+/// prove another database (#10935).
 /// </param>
 /// <param name="ObjectivePredatesDatabase">
 /// On Azure SQL Database, true when the database now under <paramref name="DatabaseName"/> was created after the service objective was
-/// read (#10878), so the objective may be a dropped database's of the same name. The scale-up, elastic pool, sibling, database size and
+/// read (#10878), so the objective may be a dropped database's of the same name. Never set when both reads carry the same database
+/// guid, for the same reason as <paramref name="FilesPredateDatabase"/> (#10935). The scale-up, elastic pool, sibling, database size and
 /// cores needed sentences then say so and do not call it the database's, and neither the database size, at any size, nor the cores
 /// needed is checked against its cap (<see cref="SqlLimitFinding.Unverified"/>, #10888). The cores needed are counted from that
 /// objective's vCores, so the need is not given either (<see cref="SqlLimitFinding.UseUnknown"/>, #10895).
@@ -79,18 +82,14 @@ public enum SqlLimitKind
 /// On Azure SQL Database, the one service objective every newest file row of <paramref name="DatabaseName"/> names, trimmed, or null when
 /// they settle none (no objective on some row, or different objectives on different rows), by <see cref="SingleFileObjective"/> (#10906).
 /// </param>
-/// <param name="CreateDateBeforeReads">
-/// On Azure SQL Database, true when a create date was read for the database now under <paramref name="DatabaseName"/>, it is at or
-/// before both the service objective's read and that database's newest file rows, and the <c>database_protection</c> row it came from
-/// was collected at or after both (a tie counts as at or after), so neither read predates the database (#10928), and both reads carry
-/// the same <paramref name="ObjectiveDatabaseGuid"/> and <paramref name="FilesDatabaseGuid"/> (#10935). Files that name another objective
-/// than the one read then say the database was scaled since. The protection row is collected on its own schedule, so one collected
-/// before either read holds the create date of whatever database had the name then, and a drop and a create after it read the same as
-/// a scale. A database renamed into the name keeps its own create date, and a snapshot's time is when its collector run started, not
-/// when it read the database, so the times alone cannot tell a rename from a scale, and the guids can. False when no create date was
-/// read, when either read is missing, when the create date is after either read, when its row was collected before either read, or
-/// when either guid is missing or the two differ: the sentences then say it was scaled since, or the reads may describe different
-/// databases under that name.
+/// <param name="SameDatabaseGuidOnBothReads">
+/// On Azure SQL Database, true when the service objective's read and the newest file rows of <paramref name="DatabaseName"/> carry the
+/// same <paramref name="ObjectiveDatabaseGuid"/> and <paramref name="FilesDatabaseGuid"/> (#10935), so both describe one database. Files
+/// that name another objective than the one read then say the database was scaled since. logical_database_guid stays the same across
+/// every scale, and a copy, a point-in-time restore and a rename swap each read as another guid (the release's Azure check). The create
+/// date plays no part: a database renamed into the name keeps its own create date, and the Azure check saw a cross-tier scale move
+/// create_date. False when either guid is missing (a row collected before V346, a refused read) or the two differ: the sentences then
+/// say it was scaled since, or the reads may describe different databases under that name.
 /// </param>
 /// <param name="ObjectiveDatabaseGuid">
 /// On Azure SQL Database, the service objective read's <c>logical_database_guid</c> (#10935). Null on a row collected before V346, on
@@ -103,7 +102,7 @@ public enum SqlLimitKind
 public sealed record SqlServerEditionInfo(
     PerfCastPlatform Platform, int? MajorVersion, string? Edition, int? EngineEdition = null, string? ServiceObjective = null,
     string? DatabaseName = null, bool ObjectiveOlderThanFiles = false, bool FilesPredateDatabase = false,
-    bool ObjectivePredatesDatabase = false, string? FilesObjective = null, bool CreateDateBeforeReads = false,
+    bool ObjectivePredatesDatabase = false, string? FilesObjective = null, bool SameDatabaseGuidOnBothReads = false,
     Guid? ObjectiveDatabaseGuid = null, Guid? FilesDatabaseGuid = null)
 {
     /// <summary>

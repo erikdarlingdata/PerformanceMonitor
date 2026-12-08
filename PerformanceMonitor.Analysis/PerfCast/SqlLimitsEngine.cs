@@ -112,7 +112,7 @@ public static class SqlLimitsEngine
             }
             else if (row.Platform == PerfCastPlatform.AzureSqlDatabase)
             {
-                assumptions.Add(new("azure_tier_scale_up", ScaleUpSentence(row, e.ServiceObjective!, vcoresOnly: row.ObjectiveSizeCap, objectiveOlder: e.ObjectiveOlderThanFiles, objectivePredates: e.ObjectivePredatesDatabase, scaledKnown: false, sameDatabase: e.CreateDateBeforeReads)));
+                assumptions.Add(new("azure_tier_scale_up", ScaleUpSentence(row, e.ServiceObjective!, vcoresOnly: row.ObjectiveSizeCap, objectiveOlder: e.ObjectiveOlderThanFiles, objectivePredates: e.ObjectivePredatesDatabase, scaledKnown: false, sameDatabase: e.SameDatabaseGuidOnBothReads)));
                 if (row.GenerallyAvailableCores is { } ga)
                 {
                     assumptions.Add(new("dc_series_preview",
@@ -137,14 +137,13 @@ public static class SqlLimitsEngine
             && findings.Count(Checked) - rescaledSizes == databaseSizeFindings;
         if (noneHeldToRowSize || rescaledSizes > 0)
         {
-            // A size judged against the objective its files name says the database was scaled since the read when a create date at or
-            // before both reads, from a protection row collected at or after both, is known and both reads carry the same database guid,
-            // and that it was scaled or the reads may describe different databases under that name when not (#10906, #10928, #10935), so
-            // the scale-up assumption says the same.
+            // A size judged against the objective its files name says the database was scaled since the read when both reads carry the
+            // same database guid, and that it was scaled or the reads may describe different databases under that name when not (#10906,
+            // #10935), so the scale-up assumption says the same.
             var at = assumptions.FindIndex(a => a.Key == "azure_tier_scale_up");
             if (at >= 0)
             {
-                assumptions[at] = new("azure_tier_scale_up", ScaleUpSentence(row!, e.ServiceObjective!, vcoresOnly: row!.ObjectiveSizeCap || noneHeldToRowSize, objectiveOlder: e.ObjectiveOlderThanFiles, objectivePredates: e.ObjectivePredatesDatabase, scaledKnown: rescaledSizes > 0, sameDatabase: e.CreateDateBeforeReads));
+                assumptions[at] = new("azure_tier_scale_up", ScaleUpSentence(row!, e.ServiceObjective!, vcoresOnly: row!.ObjectiveSizeCap || noneHeldToRowSize, objectiveOlder: e.ObjectiveOlderThanFiles, objectivePredates: e.ObjectivePredatesDatabase, scaledKnown: rescaledSizes > 0, sameDatabase: e.SameDatabaseGuidOnBothReads));
             }
         }
         EditionCores(request, row, findings, assumptions);
@@ -173,8 +172,8 @@ public static class SqlLimitsEngine
     /// its database's newest files were sized, so the database may have been scaled since, and the sentence speaks of the objective the
     /// database had when it was read, never of what the database has today, at the top objective and below it (#10875).
     /// <paramref name="scaledKnown"/> says the database's size was judged against another objective its files name (#10906). With
-    /// <paramref name="sameDatabase"/> (<see cref="SqlServerEditionInfo.CreateDateBeforeReads"/>, a create date at or before both reads,
-    /// from a protection row collected at or after both, and the same database guid on both reads) the sentence says it was scaled since,
+    /// <paramref name="sameDatabase"/> (<see cref="SqlServerEditionInfo.SameDatabaseGuidOnBothReads"/>, the same database guid on both
+    /// reads) the sentence says it was scaled since,
     /// and without it that it was scaled since, or the reads may describe different databases under that name (one dropped and created
     /// again under it, or one renamed into it), as that size finding does (#10928, #10935). An objective
     /// read before the database now under that name was created (<paramref name="objectivePredates"/>,
@@ -777,11 +776,10 @@ public static class SqlLimitsEngine
             {
                 rescaled++;
                 var (filesSizeShown, filesCapShown) = MbShown(size, filesCap);
-                // #10928, #10935: only a create date at or before both reads, from a row collected at or after both, with the same
-                // database guid on both reads, says the database is the one the objective was read for. Without it, another database under
-                // that name with another objective (one dropped and created again under it, or one renamed into it) reads the same as a
-                // scaled one.
-                var read = r.Edition.CreateDateBeforeReads
+                // #10935: only the same database guid on both reads says the database is the one the objective was read for. Without it,
+                // another database under that name with another objective (one dropped and created again under it, one renamed into it,
+                // a copy or a restore under it) reads the same as a scaled one.
+                var read = r.Edition.SameDatabaseGuidOnBothReads
                     ? $"the service objective {objective ?? "unknown"} was read before they were sized, so the database was scaled since"
                     : $"the service objective {objective ?? "unknown"} was read before they were sized, so the database was scaled since, or the reads may describe different databases under that name";
                 findings.Add(new(

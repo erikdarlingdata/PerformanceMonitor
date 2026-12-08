@@ -1132,7 +1132,7 @@ public sealed class PerfCastSqlLimitsEngineTests
                 Assert.Single(result.Assumptions, a => a.Key == "azure_tier_scale_up").Sentence);
         }
 
-        var (upSize, upResult) = Judge(AzureDb("General Purpose", "GP_Gen5_4", "app") with { ObjectiveOlderThanFiles = true, FilesObjective = "gp_gen5_40", CreateDateBeforeReads = true }, 900 * Gb);
+        var (upSize, upResult) = Judge(AzureDb("General Purpose", "GP_Gen5_4", "app") with { ObjectiveOlderThanFiles = true, FilesObjective = "gp_gen5_40", SameDatabaseGuidOnBothReads = true }, 900 * Gb);
         Assert.False(upSize.Crossed);
         Assert.False(upSize.Unverified);
         Assert.Equal(4 * Tb, upSize.Limit.Value);
@@ -1172,13 +1172,13 @@ public sealed class PerfCastSqlLimitsEngineTests
     }
 
     /// <summary>
-    /// #10928: GP_Gen5_40 read before files that all name GP_Gen5_4. With no create date at or before both reads, a database dropped and
-    /// created again under that name with GP_Gen5_4 reads the same as a scaled one, so neither the size finding nor the scale-up
-    /// assumption says it was scaled: both say it was scaled or the reads may describe different databases under that name. With that create date both say it was scaled.
-    /// The size is judged against GP_Gen5_4's cap either way.
+    /// #10935: GP_Gen5_40 read before files that all name GP_Gen5_4. Without the same database guid on both reads, another database
+    /// under that name with GP_Gen5_4 reads the same as a scaled one, so neither the size finding nor the scale-up assumption says it was
+    /// scaled: both say it was scaled or the reads may describe different databases under that name. With the same guid both say it was
+    /// scaled. The size is judged against GP_Gen5_4's cap either way.
     /// </summary>
     [Fact]
-    public void AnAzureObjectiveTheFilesReplaceSaysScaledOnlyWithACreateDateBeforeBothReads()
+    public void AnAzureObjectiveTheFilesReplaceSaysScaledOnlyWithTheSameDatabaseGuidOnBothReads()
     {
         var files = new[] { new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 900 * Gb, MaxSizeMb: null, ServiceObjective: "GP_Gen5_4") };
         var older = AzureDb("General Purpose", "GP_Gen5_40", "app") with { ObjectiveOlderThanFiles = true, FilesObjective = "GP_Gen5_4" };
@@ -1191,9 +1191,9 @@ public sealed class PerfCastSqlLimitsEngineTests
             (true, "was scaled since.", " The database's files were sized after that read, so it was scaled since."),
         })
         {
-            var result = SqlLimitsEngine.Evaluate(Request(older with { CreateDateBeforeReads = sameDatabase }, files: files));
+            var result = SqlLimitsEngine.Evaluate(Request(older with { SameDatabaseGuidOnBothReads = sameDatabase }, files: files));
             var size = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize);
-            var label = $"create date before both reads: {sameDatabase}";
+            var label = $"same database guid on both reads: {sameDatabase}";
             Assert.False(size.Crossed, label);
             Assert.False(size.Unverified, label);
             Assert.Equal(1 * Tb, size.Limit.Value);
@@ -1203,19 +1203,19 @@ public sealed class PerfCastSqlLimitsEngineTests
     }
 
     /// <summary>
-    /// #10928: at the family's top objective, GP_Gen5_128 read before files that all name gp_gen5_4 with no own size pair, the scale-up
-    /// sentence speaks of the objective as it was read and says the database was scaled only with a create date at or before both reads,
+    /// #10935: at the family's top objective, GP_Gen5_128 read before files that all name gp_gen5_4 with no own size pair, the scale-up
+    /// sentence speaks of the objective as it was read and says the database was scaled only with the same database guid on both reads,
     /// else that it was scaled or the reads may describe different databases under that name.
     /// </summary>
     [Fact]
-    public void TheTopObjectiveTheFilesReplaceSaysScaledOnlyWithACreateDateBeforeBothReads()
+    public void TheTopObjectiveTheFilesReplaceSaysScaledOnlyWithTheSameDatabaseGuidOnBothReads()
     {
         var files = new[] { new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 900 * Gb, MaxSizeMb: null, ServiceObjective: "gp_gen5_4") };
         var older = AzureDb("General Purpose", "GP_Gen5_128", "app") with { ObjectiveOlderThanFiles = true, FilesObjective = "gp_gen5_4" };
         const string read = "The database had the service objective GP_Gen5_128 when it was read, with the 128 vCores that are the most Azure SQL Database General Purpose standard-series (Gen5) allows on scale-up, so the vCore limit was the vCores it had then.";
 
         var recreated = SqlLimitsEngine.Evaluate(Request(older, files: files));
-        var scaled = SqlLimitsEngine.Evaluate(Request(older with { CreateDateBeforeReads = true }, files: files));
+        var scaled = SqlLimitsEngine.Evaluate(Request(older with { SameDatabaseGuidOnBothReads = true }, files: files));
 
         Assert.Equal(1 * Tb, Assert.Single(recreated.Findings, f => f.Kind == SqlLimitKind.DatabaseSize).Limit.Value);
         Assert.Equal(
