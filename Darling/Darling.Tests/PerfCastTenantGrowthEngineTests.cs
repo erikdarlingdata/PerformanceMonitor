@@ -900,6 +900,47 @@ public sealed class PerfCastTenantGrowthEngineTests
     }
 
     [Fact]
+    public void Schema_DatabaseNameOfAUserDatabaseNamedLikeASystemDatabase_IsMatchedToThatCollectedDatabase()
+    {
+        /* #10998: on a case-sensitive server, the user database Master is collected and master has no row. database_name=Master names it
+           exactly, and MASTER, equal to it only without case, stands it in, so the answer names Master as collected. Master's schemas
+           are never tenants (the engine's NeverTenant rule matches system names without case), so the answer is the system-database
+           reason, for Master, and never the not-collected refusal. */
+        var schemas = FiveSchemas().Concat(Five.Select(d => Schema("Master", d.Name, d.Weight, size: d.Weight * 100 * Mb, growth: d.Weight * Mb))).ToList();
+        foreach (var host in new[] { "Master", "MASTER" })
+        {
+            var result = TenantGrowthEngine.Project(new TenantGrowthRequest(schemas, Server(schemas), Counts(), AsOf, 1)
+            {
+                Unit = TenantUnitKind.Schema,
+                StatementCpuHours = Hours().Select(h => new TenantDatabaseCpuHour(h, Ms(40 * 0.5 * Factor(h)))).ToList(),
+                HostDatabaseName = host,
+                ObservedHostDatabaseNames = ["Master", "app"],
+            });
+            Assert.False(result.ListMismatch, result.RefusalReason);
+            Assert.Null(result.ListMismatchParameter);
+            Assert.StartsWith("Master is a system database, and no schema in master, model, msdb or tempdb is a tenant", result.RefusalReason);
+        }
+    }
+
+    [Fact]
+    public void Schema_DatabaseNameEqualOnlyWithoutCaseToASystemDatabaseAndAUserDatabase_IsRefusedAsNamingNoOneDatabase()
+    {
+        /* #10998: on a case-sensitive server, master and the user database Master are both collected. MASTER equals each only without
+           case and neither exactly, so it names no one database and is refused naming both, as any other two case twins are. */
+        var schemas = FiveSchemas().Concat(Five.Select(d => Schema("Master", d.Name, d.Weight, size: d.Weight * 100 * Mb, growth: d.Weight * Mb))).ToList();
+        var result = TenantGrowthEngine.Project(new TenantGrowthRequest(schemas, Server(schemas), Counts(), AsOf, 1)
+        {
+            Unit = TenantUnitKind.Schema,
+            StatementCpuHours = Hours().Select(h => new TenantDatabaseCpuHour(h, Ms(40 * 0.5 * Factor(h)))).ToList(),
+            HostDatabaseName = "MASTER",
+            ObservedHostDatabaseNames = ["Master", "app", "master"],
+        });
+        Assert.True(result.ListMismatch, result.RefusalReason);
+        Assert.Equal(TenantGrowthEngine.DatabaseNameParameter, result.ListMismatchParameter);
+        Assert.Contains("database_name MASTER matches 2 databases on this server only without case (Master, master)", result.RefusalReason);
+    }
+
+    [Fact]
     public void Schema_DatabaseNameOfABaselineOnlyDatabase_IsEmpty_AndDoesNotProjectFromItsSizedCaseTwin()
     {
         /* #10998: on a case-sensitive server, App has only a baseline procedure stats row and no index row, and app has five schemas

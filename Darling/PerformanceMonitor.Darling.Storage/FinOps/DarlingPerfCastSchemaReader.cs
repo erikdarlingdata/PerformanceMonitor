@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -117,6 +118,7 @@ public static class DarlingPerfCastSchemaReader
     private const string RawAboveRollup = "collection_time >= $5 AND collection_time <= $3";
     private const string RawWindow = "collection_time > $2 AND collection_time <= $3";
     private const string RollupPlaceholder = "$ROLLUP$";
+    private const string MeasuredPlaceholder = "$MEASURED$";
 
     /// <summary>The raw arm over <paramref name="time"/>: per (database, schema, hour), the counted module CPU in ms, rows with a sample
     /// interval and a delta at or above 0, an edge hour trimmed to the part inside the window (<see cref="PerfCastRawCpu.Part"/>).</summary>
@@ -132,12 +134,14 @@ WHERE server_id = $1 AND {time}
 GROUP BY 1, 2, 3";
 
     /// <summary>The rollup arm: the procedure rollup's whole-hour buckets in <paramref name="buckets"/>, each row counted whole. #10998: a
-    /// rollup row with no positive delta counts no CPU, the raw arm's rule for an hour of only baseline rows or negative deltas. The legacy
-    /// hourly keeps baseline rows (a delta of 0), and every procedure hourly keeps negative deltas, so such a bucket reads null, not 0 or
-    /// below, and makes no unit.</summary>
+    /// rollup row counts CPU the way the raw arm counts its rows. A row with a positive delta counts its sum. A row whose largest delta is
+    /// 0 is a measured 0 where <see cref="MeasuredPlaceholder"/> holds (the interval and io hourlies leave baseline rows out, so each of
+    /// their rows is measured), and counts 0. The legacy hourly keeps baseline rows (a delta of 0) and carries no sample interval, so its
+    /// row of largest delta 0 cannot be told from a baseline row and counts no CPU. A row of only negative deltas counts no CPU. A bucket
+    /// with no counted row reads null, not 0 or below, and makes no unit.</summary>
     private static string RollupArm(string buckets) => $@"
 SELECT coalesce(f.database_name, '') AS database_name, coalesce(f.schema_name, 'dbo') AS schema_name, f.bucket AS hour_utc,
-       sum(f.worker_time_sum) FILTER (WHERE f.worker_time_max > 0)::double precision / 1000.0 AS cpu_ms,
+       sum(CASE WHEN f.worker_time_max > 0 THEN f.worker_time_sum WHEN f.worker_time_max = 0 AND {MeasuredPlaceholder} THEN 0 END)::double precision / 1000.0 AS cpu_ms,
        0::bigint AS baseline_rows, 0::bigint AS negative_rows, NULL::integer AS max_interval_seconds,
        true AS from_rollup
 FROM {RollupPlaceholder}
@@ -274,9 +278,13 @@ ORDER BY database_name, schema_name, day_utc";
         var windowHours = DarlingPerfCastTenantReader.HoursOf(start, end).Count;
         if (plan is not null)
         {
-            var rows = await ReadRowsAsync(
-                postgres, StitchedCpuSql.Replace(RollupPlaceholder, plan.Relation, StringComparison.Ordinal), serverId, start, end, timeoutSeconds, ct, plan.From, plan.To);
             var relations = DarlingPerfCastTenantReader.RelationsOf(plan.Relation);
+            var readsLegacy = relations.Contains(legacy, StringComparer.Ordinal);
+            var stitchFloor = readsLegacy && relations.Count > 1 ? coverage.StitchFloor(legacy, RollupCoverage.StitchTier.Hourly, start) : null;
+            var rows = await ReadRowsAsync(
+                postgres, StitchedCpuSql.Replace(RollupPlaceholder, plan.Relation, StringComparison.Ordinal)
+                    .Replace(MeasuredPlaceholder, MeasuredRowsOf(readsLegacy, stitchFloor), StringComparison.Ordinal),
+                serverId, start, end, timeoutSeconds, ct, plan.From, plan.To);
             var rollupHours = new List<DateTime>();
             for (var hour = plan.From; hour < plan.To; hour = hour.AddHours(1))
             {
@@ -284,10 +292,9 @@ ORDER BY database_name, schema_name, day_utc";
             }
 
             var legacyHours = new List<DateTime>();
-            if (relations.Contains(legacy, StringComparer.Ordinal))
+            if (readsLegacy)
             {
-                var boundary = relations.Count > 1 ? coverage.StitchFloor(legacy, RollupCoverage.StitchTier.Hourly, start) : null;
-                legacyHours.AddRange(rollupHours.Where(h => boundary is not DateTime b || h < DateTime.SpecifyKind(b, DateTimeKind.Utc)));
+                legacyHours.AddRange(rollupHours.Where(h => stitchFloor is not DateTime b || h < DateTime.SpecifyKind(b, DateTimeKind.Utc)));
             }
 
             return new ProcedureCpuRead(rows, "procedure_stats+" + string.Join("+", relations), windowHours - rollupHours.Count, rollupHours.Count, legacyHours);
@@ -303,7 +310,8 @@ ORDER BY database_name, schema_name, day_utc";
                 // Buckets [start, the hour of end): as_of's own hour is never read from a bucket that holds CPU stamped after as_of.
                 var bucketEnd = new DateTime(end.Year, end.Month, end.Day, end.Hour, 0, 0, DateTimeKind.Unspecified);
                 var rows = await ReadRowsAsync(
-                    postgres, RollupCpuSql.Replace(RollupPlaceholder, $"collect.{rollup} AS f", StringComparison.Ordinal), serverId, start, bucketEnd, timeoutSeconds, ct);
+                    postgres, RollupCpuSql.Replace(RollupPlaceholder, $"collect.{rollup} AS f", StringComparison.Ordinal)
+                        .Replace(MeasuredPlaceholder, MeasuredRowsOf(false, null), StringComparison.Ordinal), serverId, start, bucketEnd, timeoutSeconds, ct);
                 var served = DarlingPerfCastTenantReader.HoursOf(start, end).Count(h => h >= start && h < bucketEnd);
                 return new ProcedureCpuRead(rows, rollup, 0, served, []);
             }
@@ -312,6 +320,14 @@ ORDER BY database_name, schema_name, day_utc";
         var raw = await ReadRowsAsync(postgres, RawCpuSql, serverId, start, end, timeoutSeconds, ct);
         return new ProcedureCpuRead(raw, "procedure_stats", windowHours, 0, []);
     }
+
+    /// <summary>The rollup arm's predicate for a rollup row built from measured rows only (#10998): every row of the interval and io hourlies,
+    /// none of the legacy hourly's, which serves the buckets below <paramref name="stitchFloor"/> when it is stitched and every bucket when
+    /// it is read alone.</summary>
+    private static string MeasuredRowsOf(bool readsLegacy, DateTime? stitchFloor) =>
+        !readsLegacy ? "true"
+        : stitchFloor is DateTime floor ? $"f.bucket >= timestamp '{floor.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)}'"
+        : "false";
 
     private static async Task<List<SchemaCpuRow>> ReadRowsAsync(
         NpgsqlDataSource postgres, string sql, int serverId, DateTime start, DateTime end, int timeoutSeconds, CancellationToken ct,

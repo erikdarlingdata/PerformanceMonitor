@@ -56,10 +56,7 @@ public static class TenantGrowthEngine
         /* #10942: database_name names one collected database, matched exactly first. With no exact match, the one collected name equal
            without case stands for it. On a case-sensitive instance two collected names can differ only in case: with neither exact,
            database_name names no one database and is refused naming them. */
-        /* #10998: a named system database is never refused as not collected. It has no tenant schema whether or not a read row carries
-           it, so it goes on to the system-database reason. */
-        if (request.Unit == TenantUnitKind.Schema && !string.IsNullOrEmpty(request.HostDatabaseName)
-            && !SystemDatabaseNames.Contains(request.HostDatabaseName, StringComparer.OrdinalIgnoreCase))
+        if (request.Unit == TenantUnitKind.Schema && !string.IsNullOrEmpty(request.HostDatabaseName))
         {
             // #10967: a database whose index rows are all too old for a size, or whose procedure rows count no CPU, has no unit, and is still collected.
             var observed = ObservedHosts(request);
@@ -81,9 +78,13 @@ public static class TenantGrowthEngine
                 {
                     request = request with { HostDatabaseName = collected[0] };
                 }
-                else if (observed.Count > 0)
+                else if (observed.Count > 0 && !SystemDatabaseNames.Contains(request.HostDatabaseName, StringComparer.OrdinalIgnoreCase))
                 {
-                    // #10942: a database_name no read row carries is named as not collected, not as a database without tenant schemas.
+                    /* #10942: a database_name no read row carries is named as not collected, not as a database without tenant schemas.
+                       #10998: a system database name no read row carries in any case is the exception. It has no tenant schema whether or
+                       not a row carries it, so it goes on to the system-database reason. A collected database equal to it without case
+                       is matched above first, so a user database named like a system database keeps its own match, and two such names
+                       keep the refusal. */
                     return RefusedResult(string.Create(
                         CultureInfo.InvariantCulture,
                         $"database_name {request.HostDatabaseName} is not a database collected on this server: no module CPU or index size in the window carries it, in any case. The collected databases are: {NamesOf(observed)}.")) with { ListMismatch = true, ListMismatchParameter = DatabaseNameParameter };
