@@ -62,7 +62,11 @@ public static class CollectorScheduleDefaults
            default_trace_events). Loss bound: a storm big enough to cycle the buffer between polls drops
            events a faster poll would have caught - the buffer's capacity bounds that either way. */
         ["deadlocks"] = new(5, 30),
-        ["server_config"] = new(0, 30),
+        /* #11009: Darling checks server_config hourly, so a setting changed by someone else while the monitor stays connected shows
+           within the hour, and it stores a capture only when a value changed or the newest capture is a day old (see
+           ServerConfigChangeGate), so the hourly check does not grow the table. Lite takes its own default from its schedule
+           table (ScheduleManager, collection_schedule.json), not from this entry, so this line does not move Lite's schedule. */
+        ["server_config"] = new(60, 30),
         ["database_config"] = new(0, 30),
         /* Per-database state as a time series (#db-offline-alert): unlike the load-time
            database_config snapshot (frequency 0), this feeds the "database offline / unhealthy

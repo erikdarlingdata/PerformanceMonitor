@@ -107,7 +107,18 @@ public sealed class SharedCollectorDefaultsPinTests
         {
             Assert.True(CollectorScheduleDefaults.All.TryGetValue(schedule.Name, out var shared),
                 $"shared defaults missing collector '{schedule.Name}'");
-            Assert.Equal(schedule.FrequencyMinutes, shared!.FrequencyMinutes);
+            /* #11009: Darling checks server_config hourly from the shared entry while Lite's own default stays what Lite's schedule
+               table says (0, the connect capture and the daily recapture, or 60 once Lite moves to hourly). Lite's value is
+               pinned to one of those two for this collector, and to the shared value for every other. */
+            if (string.Equals(schedule.Name, "server_config", StringComparison.OrdinalIgnoreCase))
+            {
+                Assert.Contains(schedule.FrequencyMinutes, new[] { 0, shared!.FrequencyMinutes });
+            }
+            else
+            {
+                Assert.Equal(schedule.FrequencyMinutes, shared!.FrequencyMinutes);
+            }
+
             Assert.Equal(schedule.RetentionDays, shared.RetentionDays);
             /* The seeded enabled state must match the shared DefaultEnabled — so an opt-in collector
                (long_query_completions, #1496) can't ship enabled in one SKU and disabled in the other. */
