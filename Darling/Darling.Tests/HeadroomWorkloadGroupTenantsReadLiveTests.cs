@@ -281,9 +281,76 @@ FROM generate_series(1, 3) AS n",
             string note = Text(root, "tenants_note")!;
             Assert.Contains("failed on permissions", note, StringComparison.Ordinal);
             Assert.Contains("VIEW SERVER STATE", note, StringComparison.Ordinal);
+            Assert.Contains("on SQL Server 2022 and later VIEW SERVER PERFORMANCE STATE is enough", note, StringComparison.Ordinal);
             Assert.DoesNotContain("has not run", note, StringComparison.Ordinal);
             Assert.Equal(1.0, root.GetProperty("cpu").GetProperty("queries_multiplier_applied").GetDouble());
         });
+    }
+
+    /// <summary>#10975: runs that all failed, not all on permissions, answer unavailable naming the statuses they logged: the collector
+    /// ran, so it is never "has not run", and a mix with one permission failure is failed runs, not a missing grant.</summary>
+    [Theory]
+    [InlineData("ERROR,ERROR,ERROR", "logged as ERROR (3)")]
+    [InlineData("PERMISSIONS,ERROR", "logged as ERROR (1), PERMISSIONS (1)")]
+    public async Task A_window_whose_runs_all_failed_answers_unavailable_naming_the_logged_statuses(string statuses, string logged)
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await CpuAsync(c, ct, BoxId, BoxServer);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected, drain_rows_read)
+SELECT 900 + s.n, $1, $2, 'resource_governor_stats', $3::timestamp + s.n * interval '1 hour', 5, s.status, 0, NULL
+FROM unnest(string_to_array($4, ',')) WITH ORDINALITY AS s(status, n)",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(AsOf.AddDays(-1)), statuses);
+        }, async (postgres, ct) =>
+        {
+            var root = await AnswerAsync(postgres, 2, ct);
+            Assert.Equal("unavailable", Text(root, "tenants_status"));
+            string note = Text(root, "tenants_note")!;
+            Assert.Contains(logged, note, StringComparison.Ordinal);
+            Assert.DoesNotContain("has not run", note, StringComparison.Ordinal);
+            Assert.DoesNotContain("VIEW SERVER STATE", note, StringComparison.Ordinal);
+            Assert.Equal(1.0, root.GetProperty("cpu").GetProperty("queries_multiplier_applied").GetDouble());
+        });
+    }
+
+    /// <summary>#10975: one server CPU hour with no group CPU is counted under the unit's own key.</summary>
+    [Fact]
+    public async Task An_hour_with_server_cpu_and_no_group_cpu_counts_as_not_collected()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await SeedAsync(c, ct);
+            await DarlingMcpTestData.ExecAsync(c, ct, "DELETE FROM collect.resource_governor_stats WHERE server_id = $1 AND collection_time = $2",
+                BoxId, DarlingMcpTestData.Naive(AsOf.AddDays(-2).AddMinutes(30)));
+        }, async (postgres, ct) =>
+        {
+            var root = await AnswerAsync(postgres, 2, ct);
+            Assert.Equal("ok", Text(root, "tenants_status"));
+            Assert.Equal(1, root.GetProperty("tenants").GetProperty("attributed_share").GetProperty("workload_group_cpu_not_collected_hours").GetInt32());
+        });
+    }
+
+    /// <summary>#10975: with as_of on the hour, as_of's hour holds only the row stamped at as_of, whose interval lies in the hour
+    /// before. 60 requests at 04:30 and 60 at 05:00, each over half an hour, in (04:00, 05:00] are 120 an hour, not 60.</summary>
+    [Fact]
+    public async Task An_as_of_on_the_hour_adds_no_empty_hour_to_the_requests_divisor()
+    {
+        var hour = AsOf.AddHours(-20);
+        await WithStoreAsync(
+            (c, ct) => DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.resource_governor_stats
+    (collection_id, collection_time, server_id, server_name, group_id, group_name, pool_id, statistics_start_time, total_cpu_usage_ms,
+     total_request_count, delta_cpu_usage_ms, delta_request_count, delta_pool_cpu_usage_ms, sample_interval_seconds)
+SELECT 7000 + n, $3::timestamp + n * interval '30 minutes', $1, $2, 257, 'g2', 2, $3::timestamp - interval '1 day', 0, 0, 1000, 60, 0, 1800
+FROM generate_series(1, 2) AS n",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(hour)),
+            async (postgres, ct) =>
+            {
+                var read = await DarlingPerfCastWorkloadGroupReader.ReadAsync(postgres, BoxId, TimeSpan.FromHours(1), hour.AddHours(1), TimeSpan.FromSeconds(30), ct);
+                var g2 = Assert.Single(read.Groups);
+                Assert.Equal(120, g2.MeanRequestsPerHour!.Value, 6);
+            });
     }
 
     /// <summary>A second connection holds an ACCESS EXCLUSIVE lock on collect.resource_governor_stats, which only the tenant read reads,

@@ -49,7 +49,7 @@ internal static class DarlingMcpHeadroomTenants
     internal const string StateFailed = "failed";
     internal const string StateInvalid = "invalid";
 
-    /// <summary>#10539: the workload group unit whose window holds only resource_governor_stats runs that failed on permissions.</summary>
+    /// <summary>#10539, #10975: the workload group unit whose window holds only resource_governor_stats runs that failed.</summary>
     internal const string StateUnavailable = "unavailable";
 
     /// <summary>The one sentence on IO in the section.</summary>
@@ -62,7 +62,7 @@ internal static class DarlingMcpHeadroomTenants
 
     /// <summary>The tenant read and engine for one server. <see cref="Status"/> is ok with <see cref="Result"/>, else not_collected (a
     /// PostgreSQL target), empty (the read found no tenant database), unavailable (the workload group unit's window holds only
-    /// resource_governor_stats runs that failed on permissions) or failed (the read threw or passed its deadline) with
+    /// resource_governor_stats runs that failed) or failed (the read threw or passed its deadline) with
     /// <see cref="Note"/> saying why the tenants were not applied, or invalid with <see cref="Refusal"/> set, the answer instead (a
     /// template that matches no tenant database, on a server that has one).</summary>
     internal sealed record TenantAnswer(string Status, TenantGrowthResult? Result, PerfCastTenantRead? Read, string? Note, string? Refusal)
@@ -173,7 +173,17 @@ internal static class DarlingMcpHeadroomTenants
                 {
                     // The collector ran and was denied, so the gap is a missing grant, not a collector that has not run.
                     return new(StateUnavailable, null, null, string.Create(Inv,
-                        $"The tenants were not applied, so every section answers at today's queries: every resource_governor_stats run for {serverName} in the window ({groupRead.RunsInWindow}) failed on permissions, so no workload group CPU was read. The collector's login needs VIEW SERVER STATE to read the workload group stats."),
+                        $"The tenants were not applied, so every section answers at today's queries: every resource_governor_stats run for {serverName} in the window ({groupRead.RunsInWindow}) failed on permissions, so no workload group CPU was read. The collector's login needs VIEW SERVER STATE to read the workload group stats, and on SQL Server 2022 and later VIEW SERVER PERFORMANCE STATE is enough."),
+                        null) { Unit = unit, GroupRead = groupRead };
+                }
+
+                if (groupRead.OnlyFailedRuns)
+                {
+                    /* #10975: the collector ran and every run failed, some or all not on permissions, so the gap is its failures, named as
+                       the runs logged them, not a collector that has not run or a missing grant. */
+                    string logged = string.Join(", ", groupRead.FailedStatuses.Select(s => string.Create(Inv, $"{(s.Status.Length == 0 ? "no status" : s.Status)} ({s.Runs})")));
+                    return new(StateUnavailable, null, null, string.Create(Inv,
+                        $"The tenants were not applied, so every section answers at today's queries: every resource_governor_stats run for {serverName} in the window ({groupRead.RunsInWindow}) failed, logged as {logged}, so no workload group CPU was read. The collector ran, so its collection log names why."),
                         null) { Unit = unit, GroupRead = groupRead };
                 }
 

@@ -480,7 +480,7 @@ public static class TenantGrowthEngine
         : string.Create(CultureInfo.InvariantCulture, $"{string.Join(", ", names.Take(SentenceNamesShown))} and {names.Count - SentenceNamesShown} more");
 
     /// <summary>#10539: why a server has no tenant workload group: no group CPU read, or only internal and default, which Standard, Web
-    /// and Express before SQL Server 2025 hold alone. A window whose runs all failed on permissions is answered before the engine runs.</summary>
+    /// and Express before SQL Server 2025 hold alone. A window whose runs all failed is answered before the engine runs (#10975).</summary>
     private static string NoGroupReason(TenantGrowthRequest request) => request.Databases.Count == 0
         ? "No workload group CPU was read for this server in the window, so there is no tenant to add more of. The resource_governor_stats collector has not run in it."
         : "This server has only the internal and default workload groups, so there is no tenant workload group to add more of. Standard, Web and Express editions before SQL Server 2025 hold only those two. default is a tenant only when a tenant_include entry is exactly default.";
