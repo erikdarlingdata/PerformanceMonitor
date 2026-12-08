@@ -141,6 +141,17 @@ with tempfile.TemporaryDirectory() as tmp:
     check("jobs API read fails: exit", done.returncode, 2)
     done = subprocess.run([bash, script], env=env, capture_output=True, text=True, timeout=60)
     check("run variables missing: exit", done.returncode, 2)
+    # #11023: --jobs-file with no path, and a jobs file with nothing in it, check nothing: exit 2, not the exit 1 of "not forgiven".
+    done = subprocess.run([bash, script, "--jobs-file"], env=env, capture_output=True, text=True, timeout=60)
+    check("--jobs-file with no path: exit", done.returncode, 2)
+    for label, text in (("empty", ""), ("whitespace only", " 
+	
+")):
+        blank = os.path.join(tmp, "blank.json").replace("\\", "/")
+        with open(blank, "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+        done = subprocess.run([bash, script, "--jobs-file", blank], env=env, capture_output=True, text=True, timeout=60)
+        check(f"{label} jobs file: exit", done.returncode, 2)
 
 if failures:
     print("\n".join(failures))
