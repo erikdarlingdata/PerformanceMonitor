@@ -63,7 +63,7 @@ public sealed class CollectorRetentionFloorShownTests
     }
 
     /// <summary>The reporter's case: a fleet row of 7 on <c>file_io_stats</c>. The window loads what the purge keeps, so it shows 30,
-    /// an unrelated Save is not refused, and the Save writes the 30.</summary>
+    /// an unrelated Save is not refused, and a Save that writes the row carries the 30.</summary>
     [Fact]
     public void TheEditor_LoadsAStoredFleetRetentionUnderTheFloor_AsTheFloor_AndAnUnrelatedSaveIsNotRefused()
     {
@@ -79,8 +79,11 @@ public sealed class CollectorRetentionFloorShownTests
         Assert.Equal(Lower, grid.Single(g => g.Name == Daily).RetentionDays);
         Assert.True(CollectorScheduleOverlay.ValidateSchedule(grid, out var error), error);
 
+        /* file_io_stats ships at 30 days, so a grid at the floor writes no row for it (the table stays sparse). A second edit on the row,
+           its frequency, makes the Save write one, so the retention it carries is checked, and Single fails when no row is written. */
+        grid.Single(g => g.Name == Baseline).FrequencyMinutes = 2;
         var written = CollectorScheduleOverlay.ToFleetOverrideRows(grid);
-        Assert.DoesNotContain(written, r => r.CollectorName == Baseline && r.RetentionDays != BaselineMath.BaselineWindowDays);
+        Assert.Equal(BaselineMath.BaselineWindowDays, written.Single(r => r.CollectorName == Baseline).RetentionDays);
         Assert.Equal(Lower, written.Single(r => r.CollectorName == Daily).RetentionDays);
     }
 
@@ -121,5 +124,92 @@ public sealed class CollectorRetentionFloorShownTests
         Assert.Contains(fleet, l => l.Contains("retention=7 days", StringComparison.Ordinal) && l.Contains(floorText + " days", StringComparison.Ordinal));
         Assert.DoesNotContain(server, l => l.Contains("purge keeps", StringComparison.Ordinal));
         Assert.DoesNotContain(outside, l => l.Contains("purge keeps", StringComparison.Ordinal));
+    }
+
+    private static readonly string[] GatedRawCollectors = { "query_stats", "procedure_stats", "query_store" };
+
+    /// <summary>A store with no raw hypertable has nothing the gated raw purge owns, so a collector's raw rows keep the schedule's days
+    /// and the tool and the read-back add no raw figure.</summary>
+    [Fact]
+    public void RawKeptDays_IsNull_ForEveryCollector_OnAPlainStore()
+    {
+        var plain = new HashSet<string>();
+
+        foreach (var collector in GatedRawCollectors.Append(Baseline).Append(Daily))
+        {
+            Assert.Null(DarlingRetention.RawKeptDays(collector, plain));
+        }
+    }
+
+    /// <summary>On a TimescaleDB store the three raw relations are the gated raw purge's, so the collectors that write them keep raw rows
+    /// for the raw span whatever the schedule says. A collector whose table is not a raw relation says nothing.</summary>
+    [Fact]
+    public void RawKeptDays_IsTheRawSpan_ForTheThreeGatedRawCollectors_OnATimescaleStore()
+    {
+        var timescale = new HashSet<string>(TimescaleSupport.RawRelations, StringComparer.Ordinal);
+        var rawDays = (int)TimescaleSupport.RawRetentionSpan.TotalDays;
+
+        foreach (var collector in GatedRawCollectors)
+        {
+            Assert.True(DarlingRetention.TargetsRawRelation(collector));
+            Assert.Equal(rawDays, DarlingRetention.RawKeptDays(collector, timescale));
+        }
+
+        foreach (var collector in new[] { Baseline, Daily })
+        {
+            Assert.False(DarlingRetention.TargetsRawRelation(collector));
+            Assert.Null(DarlingRetention.RawKeptDays(collector, timescale));
+        }
+    }
+
+    /// <summary>The read-back names the raw days beside a fleet row's retention on a TimescaleDB store, and not on a plain store, on a
+    /// server row (the purge never reads it) or for a collector whose raw table is not gated.</summary>
+    [Fact]
+    public void TheCliReadBack_NamesTheRawDays_OnATimescaleStore_ForAFleetRowOfAGatedRawCollector_Only()
+    {
+        var timescale = new HashSet<string>(TimescaleSupport.RawRelations, StringComparer.Ordinal);
+        var rawText = ((int)TimescaleSupport.RawRetentionSpan.TotalDays).ToString(CultureInfo.InvariantCulture) + " days";
+        var fleetRow = new DarlingCliCommands.CollectorScheduleReadbackRow(null, "query_stats", null, 90, true, null, null);
+
+        var onTimescale = DarlingCliCommands.FormatCollectorScheduleRows("query_stats", new[] { fleetRow }, null, timescale);
+        var onPlain = DarlingCliCommands.FormatCollectorScheduleRows("query_stats", new[] { fleetRow }, null, new HashSet<string>());
+        var server = DarlingCliCommands.FormatCollectorScheduleRows("query_stats", new[]
+        {
+            new DarlingCliCommands.CollectorScheduleReadbackRow(9, "query_stats", null, 90, true, null, "a-server"),
+        }, null, timescale);
+        var outside = DarlingCliCommands.FormatCollectorScheduleRows(Daily, new[]
+        {
+            new DarlingCliCommands.CollectorScheduleReadbackRow(null, Daily, null, 90, true, null, null),
+        }, null, timescale);
+
+        Assert.Contains(onTimescale, l => l.Contains("retention=90 days", StringComparison.Ordinal) && l.Contains("raw rows: " + rawText, StringComparison.Ordinal));
+        Assert.DoesNotContain(onPlain, l => l.Contains("raw rows", StringComparison.Ordinal));
+        Assert.DoesNotContain(server, l => l.Contains("raw rows", StringComparison.Ordinal));
+        Assert.DoesNotContain(outside, l => l.Contains("raw rows", StringComparison.Ordinal));
+    }
+
+    /// <summary>A queued command with a target server cannot store a retention the purge never reads: it takes the refusal the MCP tool and
+    /// the CLI verb give. A fleet-wide retention, a clear on a server and a per-server frequency still plan a write.</summary>
+    [Fact]
+    public void AQueuedRetention_ForOneServer_IsRefused_WithTheSharedText_ButEveryOtherShapeStillPlans()
+    {
+        const string Args = "{\"collector_name\":\"index_object_stats\",\"retention_days\":14}";
+
+        var targeted = DarlingCommandExecutor.ResolvePlan(new ClaimedCommand(0, "set_collector_retention", 7, Args, "test"));
+        var inArgs = DarlingCommandExecutor.ResolvePlan(new ClaimedCommand(0, "set_collector_retention", null,
+            "{\"collector_name\":\"index_object_stats\",\"retention_days\":14,\"server_id\":7}", "test"));
+        var fleet = DarlingCommandExecutor.ResolvePlan(new ClaimedCommand(0, "set_collector_retention", null, Args, "test"));
+        var clearOnServer = DarlingCommandExecutor.ResolvePlan(new ClaimedCommand(0, "set_collector_retention", 7,
+            "{\"collector_name\":\"index_object_stats\",\"retention_days\":\"default\"}", "test"));
+        var frequencyOnServer = DarlingCommandExecutor.ResolvePlan(new ClaimedCommand(0, "set_collector_frequency", 7,
+            "{\"collector_name\":\"index_object_stats\",\"frequency_minutes\":1440}", "test"));
+
+        Assert.Equal(CommandKind.Fail, targeted.Kind);
+        Assert.Equal(DarlingCliCommands.PerServerRetentionRefusalText, targeted.FailReason);
+        Assert.Equal(CommandKind.Fail, inArgs.Kind);
+        Assert.Equal(DarlingCliCommands.PerServerRetentionRefusalText, inArgs.FailReason);
+        Assert.Equal(CommandKind.StoreWrite, fleet.Kind);
+        Assert.Equal(CommandKind.StoreWrite, clearOnServer.Kind);
+        Assert.Equal(CommandKind.StoreWrite, frequencyOnServer.Kind);
     }
 }

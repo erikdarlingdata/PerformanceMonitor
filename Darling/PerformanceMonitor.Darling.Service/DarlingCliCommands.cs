@@ -8918,7 +8918,8 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
     /// layout pins without a store (the <see cref="FormatProbeLine"/> split).
     /// </summary>
     internal static IReadOnlyList<string> FormatCollectorScheduleRows(
-        string collectorName, IReadOnlyList<CollectorScheduleReadbackRow> rows, IReadOnlyList<CollectorRunTimeReadbackRow>? runTimes = null)
+        string collectorName, IReadOnlyList<CollectorScheduleReadbackRow> rows, IReadOnlyList<CollectorRunTimeReadbackRow>? runTimes = null,
+        IReadOnlySet<string>? gatedRawRelations = null)
     {
         var lines = new List<string>();
         var entry = CollectorScheduleDefaults.All.TryGetValue(collectorName, out var e) ? e : null;
@@ -8949,6 +8950,13 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
                 && DarlingRetention.EffectivePurgeRetentionDays(row.CollectorName, stored) is var kept && kept != stored)
             {
                 retention += string.Format(CultureInfo.InvariantCulture, " (the purge keeps {0} days: the anomaly baselines read that many)", kept);
+            }
+
+            /* #11043: on a TimescaleDB store the gated raw purge, not the schedule, ages out the raw rows of a collector that writes a raw
+               relation, so a fleet row says the raw days apart from the retention. */
+            if (row.ServerId is null && gatedRawRelations is not null && DarlingRetention.RawKeptDays(row.CollectorName, gatedRawRelations) is int rawKept)
+            {
+                retention += string.Format(CultureInfo.InvariantCulture, " (raw rows: {0} days on this TimescaleDB store, whatever the retention says)", rawKept);
             }
 
             var line = string.Format(
@@ -9298,7 +9306,11 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
             return CollectorToggleExitCode.StoreUnavailable;
         }
 
-        foreach (var line in FormatCollectorScheduleRows(collectorName, rows, runTimes))
+        /* #11043: the store is asked which raw relations the gated raw purge owns only for a collector that writes one. */
+        var gatedRawRelations = DarlingRetention.TargetsRawRelation(collectorName)
+            ? await DarlingRetention.ProbeGatedRawRelationsAsync(dataSource, null, cancellationToken)
+            : null;
+        foreach (var line in FormatCollectorScheduleRows(collectorName, rows, runTimes, gatedRawRelations))
         {
             output.WriteLine(line);
         }

@@ -132,7 +132,7 @@ public sealed class DarlingMcpCollectorScheduleTools
 
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_collector_schedules"), Description(
-        "Lists the schedule overrides stored for one collector, or for every collector: enabled, frequency_minutes, retention_days, run_at and the database scope, fleet-wide or per server (the purge applies only the fleet-wide retention_days, and a fleet row's retention_kept_days is the days it actually keeps: a stored value under 30 days is raised to 30 for a collector whose raw rows the anomaly baselines read). A server's own value wins over the fleet-wide one, column by column, for the other columns; a missing value means the next level applies, and the code default applies where there is no row; an enabled flag stored as NULL shows as inherited. With collector_name the answer also gives that collector's code default. Use it before and after disable_collector / enable_collector / set_collector_frequency / set_collector_run_at / set_collector_retention. Read only.")]
+        "Lists the schedule overrides stored for one collector, or for every collector: enabled, frequency_minutes, retention_days, run_at and the database scope, fleet-wide or per server (the purge applies only the fleet-wide retention_days, and a fleet row's retention_kept_days is the days it actually keeps: a stored value under 30 days is raised to 30 for a collector whose raw rows the anomaly baselines read, and raw_kept_days is 4 for the raw rows of query_stats, procedure_stats and query_store on a TimescaleDB store, whatever the schedule says, while retention_kept_days still covers their rollups). A server's own value wins over the fleet-wide one, column by column, for the other columns; a missing value means the next level applies, and the code default applies where there is no row; an enabled flag stored as NULL shows as inherited. With collector_name the answer also gives that collector's code default. Use it before and after disable_collector / enable_collector / set_collector_frequency / set_collector_run_at / set_collector_retention. Read only.")]
     public static async Task<string> GetCollectorSchedules(
         NpgsqlDataSource postgres,
         [Description("Optional collector name. Omit to list every collector that has an override.")] string? collector_name = null,
@@ -171,12 +171,17 @@ public sealed class DarlingMcpCollectorScheduleTools
                 .Where(e => serverId is null || e.ServerId is null || e.ServerId == serverId)
                 .ToList();
 
+            /* #11043: the store is asked which raw relations the gated raw purge owns only when a fleet row names a collector that writes one. */
+            IReadOnlySet<string> gatedRawRelations = entries.Any(e => e.ServerId is null && DarlingRetention.TargetsRawRelation(e.Collector))
+                ? await DarlingRetention.ProbeGatedRawRelationsAsync(postgres, null, cancellationToken)
+                : new HashSet<string>();
+
             var node = new JsonObject
             {
                 ["status"] = entries.Count == 0 ? "empty" : "ok",
                 ["collector"] = canonical,
                 ["server"] = serverLabel,
-                ["overrides"] = new JsonArray(entries.Select(EntryJson).ToArray<JsonNode?>()),
+                ["overrides"] = new JsonArray(entries.Select(e => EntryJson(e, gatedRawRelations)).ToArray<JsonNode?>()),
                 ["note"] = "A server's own value wins over the fleet-wide one, column by column. null = no value at that level, so the next level applies; with no row the code default applies.",
             };
             if (canonical is not null && CollectorScheduleDefaults.All.TryGetValue(canonical, out var def))
@@ -233,7 +238,7 @@ public sealed class DarlingMcpCollectorScheduleTools
             .ToList();
     }
 
-    private static JsonNode EntryJson(Entry e) => new JsonObject
+    private static JsonNode EntryJson(Entry e, IReadOnlySet<string> gatedRawRelations) => new JsonObject
     {
         ["collector"] = e.Collector,
         ["scope"] = e.ServerId is null ? "fleet-wide" : "server",
@@ -245,6 +250,9 @@ public sealed class DarlingMcpCollectorScheduleTools
         /* #11043: the purge raises a stored fleet retention under the baseline window for a collector the anomaly baselines read raw, so a
            fleet row says the days it keeps. A server row's retention is never read by the purge, so it carries none. */
         ["retention_kept_days"] = e.ServerId is null && e.RetentionDays is int stored ? DarlingRetention.EffectivePurgeRetentionDays(e.Collector, stored) : null,
+        /* #11043: on a TimescaleDB store the gated raw purge, not the schedule, ages out query_stats, procedure_stats and query_store_stats
+           raw rows, so a fleet row of such a collector says the raw days apart from retention_kept_days (the rollups' days). */
+        ["raw_kept_days"] = e.ServerId is null ? DarlingRetention.RawKeptDays(e.Collector, gatedRawRelations) : null,
         ["run_at"] = e.RunAtMinute is int m ? RunAtText(m) : null,
         ["databases"] = e.Databases is null ? null : new JsonArray(e.Databases.Select(d => (JsonNode?)JsonValue.Create(d)).ToArray()),
     };
@@ -547,7 +555,7 @@ public sealed class DarlingMcpCollectorScheduleTools
                         /* A value stored before today's limits (or written straight into the store) is one this tool now refuses, so the
                            undo it names must not be that call. */
                         var why = !freq && tooBig < CollectorScheduleBounds.RetentionFloorDays(collector)
-                            ? $"below the {CollectorScheduleBounds.RetentionFloorDays(collector)} days this collector keeps (#11043)"
+                            ? $"below the {CollectorScheduleBounds.RetentionFloorDays(collector)} days this collector keeps"
                             : "above what this tool accepts today";
                         notes.Add($"The previous {name} ({tooBig}) is {why}, so the old value cannot be put back with it; the undo clears the override, and the {(serverId is null ? "code default" : "fleet-wide value, else the code default")} applies.");
                     }

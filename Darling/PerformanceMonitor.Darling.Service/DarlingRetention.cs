@@ -105,6 +105,30 @@ public static class DarlingRetention
     }
 
     /// <summary>
+    /// True when the collector's target table is one of the three raw relations, so a store that runs TimescaleDB may keep its raw rows
+    /// under the gated raw purge instead of the schedule (#11043). A caller that only needs the answer for a store asks the probe
+    /// (<see cref="ProbeGatedRawRelationsAsync"/>) only when this is true.
+    /// </summary>
+    internal static bool TargetsRawRelation(string collectorName) =>
+        CollectorCatalog.All.Any(c => string.Equals(c.Name, collectorName, StringComparison.Ordinal)
+            && TimescaleSupport.RawRelations.Contains(c.TargetTable));
+
+    /// <summary>
+    /// The days the store keeps this collector's RAW rows when that is not what the schedule says (#11043), or null when the schedule's
+    /// days (<see cref="EffectivePurgeRetentionDays"/>) are the raw rows' too. A raw relation the sweep leaves to the gated raw purge
+    /// (<paramref name="gatedRawRelations"/>, the set <see cref="ProbeGatedRawRelationsAsync"/> reads) loses its rows at
+    /// <see cref="TimescaleSupport.RawRetentionSpan"/> whatever the schedule holds, while its rollups keep the schedule's days. A plain
+    /// store lists none, so every collector answers null there.
+    /// </summary>
+    internal static int? RawKeptDays(string collectorName, IReadOnlySet<string> gatedRawRelations)
+    {
+        var definition = CollectorCatalog.All.FirstOrDefault(c => string.Equals(c.Name, collectorName, StringComparison.Ordinal));
+        return definition is not null && gatedRawRelations.Contains(definition.TargetTable)
+            ? (int)TimescaleSupport.RawRetentionSpan.TotalDays
+            : null;
+    }
+
+    /// <summary>
     /// The days the purge keeps <c>query_store_stats</c>' raw rows for (#9221): the retention of the collector whose target table it is,
     /// through <see cref="EffectivePurgeRetentionDays"/>, which is the argument <see cref="PurgeAsync"/> builds for that catalog entry. The
     /// collector is named <c>query_store</c> and its table <c>query_store_stats</c>, and the schedule rows and defaults are keyed by the
