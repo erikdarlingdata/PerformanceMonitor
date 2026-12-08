@@ -405,7 +405,7 @@ public sealed class PerfCastSavedProjectionLiveTests
             var pg = Parse(await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, OtherServer, null, T0, ct));
             Assert.Equal("empty", pg.GetProperty("status").GetString());
             Assert.Equal(
-                $"Server '{OtherServer}' has no saved PerfCast projection and no mark of resolved. It runs PostgreSQL, and PerfCast projects only from the SQL Server CPU collection, which this engine does not collect, so save_perfcast_projection saves no projection for it and the list stays empty. get_pg_cpu_utilization reads its CPU on Amazon Aurora.",
+                $"Server '{OtherServer}' has no saved PerfCast projection and no mark of resolved. It runs PostgreSQL, and PerfCast projects only from the SQL Server CPU collection, which this engine does not collect, so save_perfcast_projection saves no projection for it, and the list holds only the marks made for it. get_pg_cpu_utilization reads its CPU on Amazon Aurora.",
                 pg.GetProperty("message").GetString());
 
             var sql = Parse(await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, Server, null, T0, ct));

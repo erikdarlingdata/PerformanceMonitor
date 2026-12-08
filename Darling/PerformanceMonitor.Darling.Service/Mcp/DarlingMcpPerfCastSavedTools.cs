@@ -43,7 +43,7 @@ public sealed class DarlingMcpPerfCastSavedTools
 
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_saved_perfcast_projections"), Description(
-        "Lists one server's saved PerfCast projections, newest first, with the server's marks of resolved, or with projection_id one saved projection in full: its inputs, its hourly band, per hour the top consumers and per limit the headroom it reported. A projection appears only once save_perfcast_projection saves one, so the list is empty until then, and always on a PostgreSQL target, where PerfCast saves none. " +
+        "Lists one server's saved PerfCast projections, newest first, with the server's marks of resolved, or with projection_id one saved projection in full: its inputs, its hourly band, per hour the top consumers and per limit the headroom it reported. A projection appears only once save_perfcast_projection saves one, so the list has none until then, and none on a PostgreSQL target, where PerfCast saves none (a mark made on a valid problem key there is still listed). " +
         "<<GUIDE>>" +
         "Each listed projection: projection_id, saved_at, saved_by, and its inputs (model, lookback_days, lookahead_days, level_shift, queries_multiplier, cpu_count, memory_mb, database (a label longer than 128 characters shows its first 128 and ...), multipliers, detail). " +
         "With projection_id the answer is that projection: hours (metric, hour_start, point, inner_low and inner_high for the 80% band, outer_low and outer_high for the 95% band), consumers (hour_start, kind, rank, name, value, share) and headroom (limit, unit, today_use, limit_value, reached_at_multiplier, not_reached_up_to, reached_on), and ceilings, in get_headroom_projection's ceilings shape, computed only from its saved cpu_p95 hours, cpu limit and consumers (state consumers_not_saved when none were saved, split_not_saved when the SQL Server CPU read failed at save, a failed read named in the sentence and ceilings_note, consumers_on_utc_hours in place of ceilings on a crossing keyed on the server's local clock, as the consumers were saved on UTC hours that can sit an hour off it, and hours_at_what_if on a what-if save already at the limit today or over 1x on a weak 95th percentile fit, as its hours are at the applied multiplier and live judges them at 1x, or crossing under a reach with no date, where live's hours do not), with ceilings_note saying how that differs from live and each consumer's links null with links_note, as a save keeps no findings. " +
@@ -594,7 +594,7 @@ public sealed class DarlingMcpPerfCastSavedTools
         }
 
         return MonitoredEngineKind.IsPostgres(engineKind)
-            ? $"{none} It runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}, and PerfCast projects only from the SQL Server CPU collection, which this engine does not collect, so save_perfcast_projection saves no projection for it and the list stays empty. get_pg_cpu_utilization reads its CPU on Amazon Aurora."
+            ? $"{none} It runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}, and PerfCast projects only from the SQL Server CPU collection, which this engine does not collect, so save_perfcast_projection saves no projection for it, and the list holds only the marks made for it. get_pg_cpu_utilization reads its CPU on Amazon Aurora."
             : $"{none} A projection appears only once save_perfcast_projection saves one, so the list is empty until then.";
     }
 
