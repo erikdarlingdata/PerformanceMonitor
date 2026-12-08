@@ -103,11 +103,12 @@ public enum SqlLimitKind
 /// row of that run carries the same one. Null when any row carries none.
 /// </param>
 /// <param name="FilesOfAnotherDatabase">
-/// On Azure SQL Database, true when the service objective's read is newer than the newest file rows of <paramref name="DatabaseName"/>
-/// and the two carry different database guids, both present (#10991): the database under that name at the newer read is not the one
-/// the files were read in, as when one is renamed into the name or created again under it after both reads, so the files may be another
-/// database's. Like <paramref name="FilesPredateDatabase"/>, the database size and those files then claim no size and no crossing,
-/// whatever their size, and the sentences name the other guid. A missing guid on either read never sets it.
+/// On Azure SQL Database, true when the service objective's row is newer than the newest file rows of <paramref name="DatabaseName"/>
+/// by their stamps and the two carry different database guids, both present (#10991): the two reads describe different databases under
+/// that name, as when one is renamed into the name or created again under it after both reads, so the files may be another database's
+/// than the one under it now. Like <paramref name="FilesPredateDatabase"/>, the database size and those files then claim no size and no
+/// crossing, whatever their size, and the sentences name the other guid. The sentences say "may": each stamp is its run's start, so the
+/// files run may have read last. A missing guid on either read never sets it.
 /// </param>
 public sealed record SqlServerEditionInfo(
     PerfCastPlatform Platform, int? MajorVersion, string? Edition, int? EngineEdition = null, string? ServiceObjective = null,

@@ -385,10 +385,11 @@ LIMIT 1";
     /// <summary>
     /// #10991: true when the objective row, read at <paramref name="objectiveReadAt"/>, is newer than the database's newest files,
     /// collected at <paramref name="filesCollectedAt"/>, and the two carry different guids, both present. The objective row is the newest
-    /// properties row at or before as_of, so the guid it carries is the newest the store holds for the name, and files that carry another
-    /// one may be another database's: one renamed into the name or created again under it after both reads keeps or takes another guid,
-    /// whatever its create date. A properties row at or before the files' time sets nothing: the files are then the newer read, and the
-    /// objective's own flags speak for it. A missing guid on either read never sets it.
+    /// properties row at or before as_of, so the guid it carries is the newest by stamp the store holds for the name, and files that carry
+    /// another one may be another database's: one renamed into the name or created again under it after both reads keeps or takes another
+    /// guid, whatever its create date. It is "may": each stamp is its run's start, so the files run may have read last, and withholding the
+    /// size is the safe side either way. A properties row at or before the files' time sets nothing: the files are then the newer row, and
+    /// the objective's own flags speak for it. A missing guid on either read never sets it.
     /// </summary>
     public static bool FilesOfAnotherDatabase(Guid? objectiveGuid, Guid? filesGuid, DateTime? objectiveReadAt, DateTime? filesCollectedAt) =>
         objectiveGuid is { } objective && filesGuid is { } files && objective != files
