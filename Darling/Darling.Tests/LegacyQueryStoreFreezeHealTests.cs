@@ -1309,13 +1309,21 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// </summary>
     private static async Task EndTheCopysOldBackendAsync(NpgsqlConnection holder, int pid, Task run, CancellationToken ct)
     {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var last = "";
         await TestWait.UntilAsync(
             async () =>
             {
+                await using var dump = new NpgsqlCommand("SELECT string_agg(pid || ' ' || coalesce(state, '-') || ' ' || coalesce(application_name, '') || ' ' || coalesce(client_port::text, '') || ' ' || regexp_replace(left(coalesce(query, ''), 40), '[[:space:]]+', ' ', 'g'), ' ## ') FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()", holder);
+                var now = await dump.ExecuteScalarAsync(ct) as string;
+                if (now != last && Diag.Length < 4000)
+                {
+                    Diag += $" [{clock.ElapsedMilliseconds} ms done={run.IsCompleted} old={pid}] " + now;
+                    last = now ?? "";
+                }
+
                 if (run.IsCompleted)
                 {
-                    await using var dump = new NpgsqlCommand("SELECT string_agg(pid || ' ' || coalesce(state, '-') || ' ' || regexp_replace(left(coalesce(query, ''), 50), '[[:space:]]+', ' ', 'g'), ' ## ') FROM pg_stat_activity WHERE datname = current_database()", holder);
-                    Diag = $"old {pid}, run done: " + (await dump.ExecuteScalarAsync(ct) as string);
                     return true;
                 }
 
@@ -1332,11 +1340,6 @@ public sealed class LegacyQueryStoreFreezeHealTests
         if (run.IsCompleted)
         {
             return;
-        }
-
-        await using (var dump = new NpgsqlCommand("SELECT string_agg(pid || ' ' || coalesce(state, '-') || ' ' || regexp_replace(left(coalesce(query, ''), 50), '[[:space:]]+', ' ', 'g'), ' ## ') FROM pg_stat_activity WHERE datname = current_database()", holder))
-        {
-            Diag = $"old {pid}, at terminate: " + (await dump.ExecuteScalarAsync(ct) as string);
         }
 
         await using var end = new NpgsqlCommand("SELECT pg_terminate_backend($1)", holder);
