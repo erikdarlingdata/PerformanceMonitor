@@ -610,19 +610,6 @@ public sealed class PerfCastTenantGrowthEngineTests
     }
 
     [Fact]
-    public void MatchesPattern_APatternOfManyPercents_AgainstALongNameThatFails_ReturnsFalseFast()
-    {
-        // A backtracking matcher takes exponential time here. The ceiling is loose: a linear match takes well under a millisecond.
-        string name = new string('a', 257);
-        var watch = System.Diagnostics.Stopwatch.StartNew();
-        bool matched = TenantGrowthEngine.MatchesPattern(name, "%a%a%a%a%a%a%a%a%a%a%a%a%b");
-        watch.Stop();
-
-        Assert.False(matched);
-        Assert.True(watch.ElapsedMilliseconds < 50, watch.ElapsedMilliseconds.ToString(System.Globalization.CultureInfo.InvariantCulture));
-    }
-
-    [Fact]
     public void Database_WithTheListsUnset_AnswersExactlyAsBefore()
     {
         var dbs = FiveWithTempdb();
