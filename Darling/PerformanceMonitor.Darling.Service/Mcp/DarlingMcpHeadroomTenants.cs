@@ -79,8 +79,9 @@ internal static class DarlingMcpHeadroomTenants
         public PerfCastWorkloadGroupRead? GroupRead { get; init; }
     }
 
-    /// <summary>#10539: why the workload group unit carries no storage section.</summary>
-    internal const string GroupStorageSentence = "Workload groups hold no storage, so the tenants move only CPU.";
+    /// <summary>#10539: why the workload group unit carries no storage section. It names only storage, so it holds whether CPU is
+    /// offered or not (#11052): the cpu node says what the tenants do to CPU.</summary>
+    internal const string GroupStorageSentence = "Workload groups hold no storage, so storage is unchanged.";
 
     /// <summary>#10539: the workload group unit's one sentence on IO, in the singular for 1 tenant (#11054).</summary>
     internal static string GroupIoSentence(int tenants) =>
