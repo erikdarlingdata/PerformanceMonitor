@@ -21,8 +21,9 @@ namespace PerformanceMonitor.Darling.Storage.FinOps;
 /// counted row for the group, never 0. <paramref name="Requests"/> is the counted <c>delta_request_count</c> per hour, context only:
 /// requests are not the load. <paramref name="MeanRequestsPerHour"/> is the requests summed over the hours that hold counted requests,
 /// divided by the part of those hours inside the window in hours, the span the CPU side divides by (#10893): an edge hour's trimmed
-/// requests are over its covered part, not a whole hour. Null with no counted requests. A group dropped and re-created under a new id is
-/// the same unit by name.</summary>
+/// requests are over its covered part, not a whole hour, and the requests stamped at an as_of on the hour (#10975), in an hour with no
+/// time inside the window, are over the hour before, which counts once. Null with no counted requests. A group dropped and re-created
+/// under a new id is the same unit by name.</summary>
 public sealed record PerfCastWorkloadGroupCpu(string GroupName, IReadOnlyList<double?> CpuMs, IReadOnlyList<double?> Requests, double? MeanRequestsPerHour);
 
 /// <summary>
@@ -42,9 +43,17 @@ public sealed record PerfCastWorkloadGroupRead(
     /// workload group stats.</summary>
     public long PermissionRuns { get; init; }
 
+    /// <summary>#10975: the runs among <see cref="RunsInWindow"/> logged with a failure: any status other than SUCCESS and SKIPPED,
+    /// PERMISSIONS included, each status with its run count, most runs first.</summary>
+    public IReadOnlyList<(string Status, long Runs)> FailedStatuses { get; init; } = [];
+
     /// <summary>True when the window holds runs, every one a permission failure, and no group row: the read is missing a grant, not
     /// a collector that has not run.</summary>
     public bool OnlyPermissionFailures => Groups.Count == 0 && RunsInWindow > 0 && PermissionRuns == RunsInWindow;
+
+    /// <summary>#10975: true when the window holds runs, every one failed, and no group row: the collector ran and failed, so it has
+    /// run. A mix of permission and other failures is failed runs, not a missing grant.</summary>
+    public bool OnlyFailedRuns => Groups.Count == 0 && RunsInWindow > 0 && FailedStatuses.Sum(s => s.Runs) == RunsInWindow;
 
     /// <summary>The engine's inputs: one unit per group, its CPU hours on the read's hour axis. A workload group holds no storage, so no
     /// size or growth. <c>internal</c>, and <c>default</c> unless <paramref name="defaultIsTenant"/>, count toward the CPU tied to workload
@@ -105,16 +114,16 @@ ORDER BY 1, 2";
     public static readonly string CollectorFactsSql = DarlingPerfCastTenantReader.CollectorFactsSql.Replace(
         "l.collector_name = 'query_stats'", "l.collector_name = 'resource_governor_stats'", StringComparison.Ordinal);
 
-    /// <summary>$1 server_id, $2/$3 the window: the resource_governor_stats runs logged in ($2, $3], and those logged as a permission
-    /// failure.</summary>
+    /// <summary>$1 server_id, $2/$3 the window: the resource_governor_stats runs logged in ($2, $3] per status, a NULL status read
+    /// as an empty one.</summary>
     public const string RunStatusSql = @"
-SELECT count(*) AS runs,
-       count(*) FILTER (WHERE l.status = 'PERMISSIONS') AS permission_runs
+SELECT coalesce(l.status, '') AS status, count(*) AS runs
 FROM collect.collection_log AS l
 WHERE l.server_id = $1
 AND   l.collector_name = 'resource_governor_stats'
 AND   l.collection_time > $2
-AND   l.collection_time <= $3";
+AND   l.collection_time <= $3
+GROUP BY 1";
 
     /// <summary>One (group, hour) row of the read.</summary>
     internal sealed record GroupCpuRow(string GroupName, DateTime HourUtc, double? CpuMs, double? Requests, long BaselineRows, long NegativeRows, int? MaxIntervalSeconds);
@@ -143,8 +152,13 @@ AND   l.collection_time <= $3";
             var runsRead = DarlingPerfCastTenantReader.ReadRunsAsync(postgres, CollectorFactsSql, CandidateCap, serverId, start, end, timeoutSeconds, ct);
             var statusRead = ReadRunStatusAsync(postgres, serverId, start, end, timeoutSeconds, ct);
             await Task.WhenAll(cpuRead, runsRead, statusRead);
-            var (runs, permissionRuns) = await statusRead;
-            return Assemble(start, end, await cpuRead, await runsRead) with { RunsInWindow = runs, PermissionRuns = permissionRuns };
+            var statuses = await statusRead;
+            return Assemble(start, end, await cpuRead, await runsRead) with
+            {
+                RunsInWindow = statuses.Sum(s => s.Runs),
+                PermissionRuns = statuses.Where(s => s.Status == PermissionsStatus).Sum(s => s.Runs),
+                FailedStatuses = FailedOf(statuses),
+            };
         }
         catch (OperationCanceledException) when (deadlineSource.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
@@ -156,16 +170,31 @@ AND   l.collection_time <= $3";
         }
     }
 
-    private static async Task<(long Runs, long PermissionRuns)> ReadRunStatusAsync(NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, int timeoutSeconds, CancellationToken ct)
+    /// <summary>The status a run denied its grant logs.</summary>
+    public const string PermissionsStatus = "PERMISSIONS";
+
+    /// <summary>#10975: the statuses that are failures (every one but SUCCESS and SKIPPED), most runs first, ties by status.</summary>
+    internal static List<(string Status, long Runs)> FailedOf(IEnumerable<(string Status, long Runs)> statuses) => statuses
+        .Where(s => s.Status is not ("SUCCESS" or "SKIPPED"))
+        .OrderByDescending(s => s.Runs)
+        .ThenBy(s => s.Status, StringComparer.Ordinal)
+        .ToList();
+
+    private static async Task<List<(string Status, long Runs)>> ReadRunStatusAsync(NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, int timeoutSeconds, CancellationToken ct)
     {
         await using var command = postgres.CreateCommand(RunStatusSql);
         command.CommandTimeout = timeoutSeconds;
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(start);
         command.Parameters.AddWithValue(end);
+        var statuses = new List<(string Status, long Runs)>();
         await using var reader = await command.ExecuteReaderAsync(ct);
-        await reader.ReadAsync(ct);
-        return (reader.GetInt64(0), reader.GetInt64(1));
+        while (await reader.ReadAsync(ct))
+        {
+            statuses.Add((reader.GetString(0), reader.GetInt64(1)));
+        }
+
+        return statuses;
     }
 
     private static async Task<List<GroupCpuRow>> ReadRowsAsync(NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, int timeoutSeconds, CancellationToken ct)
@@ -237,16 +266,20 @@ AND   l.collection_time <= $3";
             runs.RunsWithoutDrain,
             []);
 
-        /* The part of each hour inside (start, end], in hours, as TenantGrowthEngine's CoveredMs takes it: an hour with no time inside
-           the window keeps a whole hour. */
+        /* The part of each hour inside (start, end], in hours. #10975: an hour with no time inside the window is as_of's own hour with
+           as_of on the hour, which holds only the rows stamped exactly at as_of. Those rows' intervals end at as_of and are an hour or
+           less (a longer gap is a baseline), so they lie in the hour before. TenantGrowthEngine's CoveredMs keeps a whole hour there for
+           CPU, where the hour is never counted. */
         var covered = hours.Select(h =>
         {
             var from = start > h ? start : h;
             var to = end < h.AddHours(1) ? end : h.AddHours(1);
             double part = (to - from).TotalHours;
-            return part > 0 ? part : 1.0;
+            return part > 0 ? part : 0.0;
         }).ToList();
 
+        /* #10975: each hour's requests are over that hour's covered part, and the requests in an hour with no covered part are over the
+           hour before, so that hour's part counts once when either of the two holds requests. */
         double? MeanRequests(double?[] perHour)
         {
             double sum = 0, span = 0;
@@ -255,6 +288,12 @@ AND   l.collection_time <= $3";
                 if (perHour[i] is double n)
                 {
                     sum += n;
+                }
+
+                bool holdsOwn = perHour[i] is not null && covered[i] > 0;
+                bool holdsNext = i + 1 < perHour.Length && perHour[i + 1] is not null && covered[i + 1] == 0;
+                if (holdsOwn || holdsNext)
+                {
                     span += covered[i];
                 }
             }
