@@ -583,6 +583,16 @@ public sealed partial class ViewerDataService
         var databaseKeys = new List<string?>();
         var schemaKeys = new List<string?>();
         var objectKeys = new List<string?>();
+        /* #11062: the ranking pass runs with plain index scans off, so its zero-interval rows and its rollup rows are bitmap scans (block order,
+           prefetched), as read from an index each costs a synchronous page wait on a cold first read. The keys are the same, and the lab day's ranking
+           passes took 2.6 s down to 1.2 s cold and 0.66 s down to 0.16 s warm. A tag filter joins more tables this was not measured with, so it
+           keeps the planner's choice. */
+        var noIndexScans = tags is not { Active: true };
+        if (noIndexScans)
+        {
+            await scope.AllowIndexScansAsync(false, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
+        }
+
         await using (var winners = scope.CreateCommand(QueryTagReadJoin.Apply(BuildRankedWinnersSql(fromClause), serverId, tags)))
         {
             winners.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
@@ -599,6 +609,12 @@ public sealed partial class ViewerDataService
                 schemaKeys.Add(reader.IsDBNull(1) ? null : reader.GetString(1));
                 objectKeys.Add(reader.IsDBNull(2) ? null : reader.GetString(2));
             }
+        }
+
+        if (noIndexScans)
+        {
+            /* The detail pass seeks the winners by name through the name index, and the raw fallback below is the planner's own plan. */
+            await scope.AllowIndexScansAsync(true, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
         }
 
         if (databaseKeys.Count == 0 || databaseKeys.Contains(null) || objectKeys.Contains(null))

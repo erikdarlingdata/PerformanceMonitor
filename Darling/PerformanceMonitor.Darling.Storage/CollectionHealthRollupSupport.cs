@@ -112,6 +112,23 @@ public static class CollectionHealthRollupSupport
             await command.ExecuteNonQueryAsync(cancellationToken);
         }
 
+        /// <summary>#11062: turns plain index scans off for the scope's transaction (<paramref name="allowed"/> false), or runs
+        /// <c>RESET enable_indexscan</c> (true), which sets the reset value (the server, database or role default, or the startup options)
+        /// as a session-level set. That equals the value from before the off statement, because the scope's connection is a fresh pooled
+        /// one that nothing set <c>enable_indexscan</c> on, and the rollback on dispose undoes the session-level RESET too.
+        /// The Top Procedures ranking pass reads the zero-interval rows of a day by index, which fetches
+        /// their heap pages one at a time and waits on each, and reads the rollup relation by index off a row estimate of 2 against
+        /// the hundred thousand it holds. Bitmap scans of the same rows read the pages in block order with prefetch. The off statement
+        /// applies only while <c>enable_bitmapscan</c> is on: with bitmap scans off too, only sequential scans would be left.</summary>
+        public async Task AllowIndexScansAsync(bool allowed, int commandTimeoutSeconds, CancellationToken cancellationToken)
+        {
+            await using var command = CreateCommand(allowed
+                ? "RESET enable_indexscan"
+                : "SELECT set_config('enable_indexscan', 'off', true) WHERE current_setting('enable_bitmapscan')::boolean");
+            command.CommandTimeout = commandTimeoutSeconds;
+            await command.ExecuteNonQueryAsync(cancellationToken);
+        }
+
         /// <inheritdoc />
         public async ValueTask DisposeAsync()
         {
