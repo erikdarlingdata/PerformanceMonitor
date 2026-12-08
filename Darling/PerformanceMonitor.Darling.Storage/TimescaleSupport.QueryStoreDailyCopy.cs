@@ -745,13 +745,45 @@ LIMIT $3";
         catch (OperationCanceledException) when (copyBudget.IsCancellationRequested && !passToken.IsCancellationRequested)
         {
             var failedDays = underWay.Value;
-            var (next, whole) = await StepDownQueryStoreDailyCopyBatchAsync(connection, logger, failedDays, passToken);
-            var what = failedDays > 0 ? "and the batch under way rolled back" : "with no batch under way, so no batch rolled back";
-            await RecordQueryStoreDailyCopyPassAsync(
-                connection, logger, QueryStoreDailyCopyOutcome.Refused,
-                string.Create(CultureInfo.InvariantCulture,
-                    $"budget: the pass ran out of its budget after {clock.Elapsed.TotalSeconds:F1} s {what}; the next batch takes {next ?? "the same size"}"),
-                passToken, heal: whole);
+
+            /* #10953: the cancel that ended the copy leaves the connection broken when the server's answer to it does not arrive within
+               the connection's Cancellation Timeout (2000 ms by default). The step-down and the pass record below would then each
+               fail on it and log a Warning, so the batch would never shrink and the failed pass would never be counted. A reopen that
+               fails, or that cannot take the copy's lock back, has logged once: the writes could only fail the same way (or run
+               beside another session's marker write), so the pass answers as it did before. A reopen here leaves the copy's lock held
+               on the new session (the step-down's own try-lock stacks on it), so it is released once the writes are done. When the
+               deferral inside the copy already reopened, the copy's own finally released that lock and the connection is open here. */
+            var reopened = connection.State != System.Data.ConnectionState.Open;
+            if (!await ReopenAfterBudgetCutAsync(connection, logger, passToken))
+            {
+                return QueryStoreDailyCopyOutcome.Copying;
+            }
+
+            try
+            {
+                var (next, whole) = await StepDownQueryStoreDailyCopyBatchAsync(connection, logger, failedDays, passToken);
+                var what = failedDays > 0 ? "and the batch under way rolled back" : "with no batch under way, so no batch rolled back";
+                await RecordQueryStoreDailyCopyPassAsync(
+                    connection, logger, QueryStoreDailyCopyOutcome.Refused,
+                    string.Create(CultureInfo.InvariantCulture,
+                        $"budget: the pass ran out of its budget after {clock.Elapsed.TotalSeconds:F1} s {what}; the next batch takes {next ?? "the same size"}"),
+                    passToken, heal: whole);
+            }
+            finally
+            {
+                if (reopened)
+                {
+                    try
+                    {
+                        await ScalarAsync(connection, "SELECT pg_advisory_unlock($1)", CancellationToken.None, QueryStoreDailyCopyLockKey);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        logger?.LogDebug("Could not release the Query Store corrected daily copy's lock after its reopen (#10953): {Message}", ex.Message);
+                    }
+                }
+            }
+
             return QueryStoreDailyCopyOutcome.Copying;
         }
     }
@@ -961,6 +993,9 @@ LIMIT $3";
         try
         {
             whole = (await ReadQueryStoreDailyCopyMarkerAsync(connection, cancellationToken))?.IsDone == true;
+
+            /* #10953: after a reopen the session already holds the copy's lock (ReopenAfterBudgetCutAsync took it), and a session
+               advisory lock stacks, so this try-lock succeeds and its unlock below balances it. */
             if (await ScalarAsync(connection, "SELECT pg_try_advisory_lock($1)", cancellationToken, QueryStoreDailyCopyLockKey) is not true)
             {
                 return (null, whole);
@@ -2060,44 +2095,54 @@ LIMIT 1";
                 var oneServer = false;
                 var severalServers = false;
                 var sliceCount = 1;
-                using (var shortWait = AfterCutTimeout(pass))
+
+                /* #10953: the budget's cancel can leave the connection broken, which would fail the server read and the marker write below.
+                   The reopen takes the copy's lock on the new session (the old backend held it), so this marker write, the pass record and
+                   the finish work after the break run under the lock as before, and the finally below unlocks it. A reopen that fails, or
+                   a lock that is not had, has logged once and skips the read and the write: the cancel falls through to the step-down.
+                   After a failed lock the new session holds none, and the finally's unlock then only draws a server notice. */
+                var reopened = await ReopenAfterBudgetCutAsync(connection, logger, pass);
+                if (reopened)
                 {
-                    try
+                    using (var shortWait = AfterCutTimeout(pass))
                     {
-                        var dayServers = await QueryStoreDailyCopyServerIdsAsync(connection, days[0], shortWait.Token);
-                        var inSlice = dayServers.Count(id => (range.From is not int lo || id >= lo) && (range.To is not int hi || id < hi));
-                        sliceCount = QueryStoreDailyCopyServerRanges(dayServers, marker.Slices).Count;
-                        severalServers = dayServers.Count > 1;
-                        oneServer = sliced ? inSlice <= 1 || marker.Slices >= QueryStoreDailyCopyMaxSlices : dayServers.Count <= 1;
-                        if (oneServer)
+                        try
                         {
-                            /* #10580: a short or one-time rewrite day that is deferred is owed its rewrite in the same write. Without it the
-                               day holds rows, so once retention moves the heal's edge past it the long-batch step reads it as present, needs
-                               no copy and clears it, and no later pass revisits a day with a row: it stays short for good. The owed day is
-                               rewritten while the heal's range holds it, which is what keeps the long day needed until then. A day that
-                               is already owed keeps the digest its cut stored. */
-                            marker = marker with { LongDay = days[0], LongDayFailures = null };
-
-                            /* #10649: a slice of a several-server day is named by the cursor. A day of one server has one slice, which is the
-                               whole day, so its marker names none, as before. */
-                            if (sliced && dayServers.Count > 1)
+                            var dayServers = await QueryStoreDailyCopyServerIdsAsync(connection, days[0], shortWait.Token);
+                            var inSlice = dayServers.Count(id => (range.From is not int lo || id >= lo) && (range.To is not int hi || id < hi));
+                            sliceCount = QueryStoreDailyCopyServerRanges(dayServers, marker.Slices).Count;
+                            severalServers = dayServers.Count > 1;
+                            oneServer = sliced ? inSlice <= 1 || marker.Slices >= QueryStoreDailyCopyMaxSlices : dayServers.Count <= 1;
+                            if (oneServer)
                             {
-                                marker = marker with { SliceDay = days[0], SliceNext = slice, SliceMaterialization = identity };
-                            }
+                                /* #10580: a short or one-time rewrite day that is deferred is owed its rewrite in the same write. Without it the
+                                   day holds rows, so once retention moves the heal's edge past it the long-batch step reads it as present, needs
+                                   no copy and clears it, and no later pass revisits a day with a row: it stays short for good. The owed day is
+                                   rewritten while the heal's range holds it, which is what keeps the long day needed until then. A day that
+                                   is already owed keeps the digest its cut stored. */
+                                marker = marker with { LongDay = days[0], LongDayFailures = null };
 
-                            if (rewriteDay && marker.BoundaryRewrite is null)
-                            {
-                                marker = marker with { BoundaryRewrite = days[0], BoundaryDigest = null, BoundaryMaterialization = null };
-                            }
+                                /* #10649: a slice of a several-server day is named by the cursor. A day of one server has one slice, which is the
+                                   whole day, so its marker names none, as before. */
+                                if (sliced && dayServers.Count > 1)
+                                {
+                                    marker = marker with { SliceDay = days[0], SliceNext = slice, SliceMaterialization = identity };
+                                }
 
-                            await WriteQueryStoreDailyCopyStateAsync(connection, null, QueryStoreDailyCopyKey, marker.Serialize(), shortWait.Token);
+                                if (rewriteDay && marker.BoundaryRewrite is null)
+                                {
+                                    marker = marker with { BoundaryRewrite = days[0], BoundaryDigest = null, BoundaryMaterialization = null };
+                                }
+
+                                await WriteQueryStoreDailyCopyStateAsync(connection, null, QueryStoreDailyCopyKey, marker.Serialize(), shortWait.Token);
+                            }
                         }
-                    }
-                    catch (Exception) when (!pass.IsCancellationRequested)
-                    {
-                        /* The server read or the marker write failed (or its short timeout ran out): the cancel is the step-down's, as before. */
-                        marker = markerBeforeBatch;
-                        oneServer = false;
+                        catch (Exception) when (!pass.IsCancellationRequested)
+                        {
+                            /* The server read or the marker write failed (or its short timeout ran out): the cancel is the step-down's, as before. */
+                            marker = markerBeforeBatch;
+                            oneServer = false;
+                        }
                     }
                 }
 
@@ -2497,6 +2542,111 @@ ORDER BY d.day";
         var shortWait = CancellationTokenSource.CreateLinkedTokenSource(pass);
         shortWait.CancelAfter(QueryStoreDailyCopyAfterCutTimeout);
         return shortWait;
+    }
+
+    /// <summary>The longest a reopen waits for the copy's own broken session to let go of the copy's advisory lock (#10953).</summary>
+    private static readonly TimeSpan QueryStoreDailyCopyOldSessionLockWait = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// #10953: takes the copy's advisory lock on the session a reopen just opened. The copy's broken session may still hold it:
+    /// Npgsql breaks the connection when the server's answer to the cancel request is slow, which is when the old backend has not yet
+    /// stopped the statement and exited, and the lock goes only with that backend. The try-lock is tried again every 100 ms for up to
+    /// <see cref="QueryStoreDailyCopyOldSessionLockWait"/>. The wait's deadline is checked between the probes and ends only the delay
+    /// between them, never a probe under way: a statement the wait cancels while the server is slow to answer breaks the reopened
+    /// connection again (Npgsql's Cancellation Timeout), and the caller would then reopen it a second time, wait another full wait and
+    /// log a second Warning for one event (#10953). Each probe has the short timeout (<see cref="QueryStoreDailyCopyAfterCutTimeout"/>)
+    /// linked to <paramref name="pass"/> instead, and a probe that reaches it logs the probe-failed Warning. Returns false after one
+    /// Warning (none with a null <paramref name="logger"/>) when the lock was not had in the wait or the probe failed. A cancel of
+    /// <paramref name="pass"/> propagates.
+    /// </summary>
+    private static async Task<bool> RetakeCopyLockAfterReopenAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken pass)
+    {
+        var clock = Stopwatch.StartNew();
+        try
+        {
+            while (true)
+            {
+                using (var probeWait = AfterCutTimeout(pass))
+                {
+                    try
+                    {
+                        if (await ScalarAsync(connection, "SELECT pg_try_advisory_lock($1)", probeWait.Token, QueryStoreDailyCopyLockKey) is true)
+                        {
+                            logger?.LogDebug("The Query Store corrected daily copy's new session holds the copy's lock again after {Milliseconds} ms (#10953).", clock.ElapsedMilliseconds);
+                            return true;
+                        }
+                    }
+                    catch (OperationCanceledException) when (probeWait.IsCancellationRequested && !pass.IsCancellationRequested)
+                    {
+                        logger?.LogWarning(
+                            "The Query Store corrected daily copy could not take its lock on the reopened session within {Seconds:F0} s, so the writes after the cancel (the batch step-down and the failed-pass record) are lost this pass (#10953).",
+                            QueryStoreDailyCopyAfterCutTimeout.TotalSeconds);
+                        return false;
+                    }
+                }
+
+                var remaining = QueryStoreDailyCopyOldSessionLockWait - clock.Elapsed;
+                if (remaining <= TimeSpan.Zero)
+                {
+                    logger?.LogWarning(
+                        "The Query Store corrected daily copy's broken session still held the copy's lock {Seconds:F0} s after its budget cancelled the statement under way, so the writes after the cancel (the batch step-down and the failed-pass record) are lost this pass (#10953).",
+                        QueryStoreDailyCopyOldSessionLockWait.TotalSeconds);
+                    return false;
+                }
+
+                await Task.Delay(remaining < TimeSpan.FromMilliseconds(100) ? remaining : TimeSpan.FromMilliseconds(100), pass);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger?.LogWarning(
+                "The Query Store corrected daily copy could not take its lock on the reopened session, so the writes after the cancel (the batch step-down and the failed-pass record) are lost this pass (#10953): {Message}",
+                ex.Message);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// #10953: after the copy's budget cancel, opens <paramref name="connection"/> again when it is no longer open, and takes the copy's
+    /// advisory lock on the new session (<see cref="RetakeCopyLockAfterReopenAsync"/>), so the writes that follow the cancel (the
+    /// step-down, the pass record, the deferral's marker write and the rest of the pass) run on a live session that holds the lock, as
+    /// the pass did before the cancel. The old session's lock goes with that session, so the pass's own unlock balances the new one.
+    /// Npgsql breaks the connection when the server's answer to the cancel request does not arrive within the connection's
+    /// Cancellation Timeout. The caller's connection object is closed and opened again, not replaced, so the steps after the copy see an
+    /// open connection. The reopen has the short timeout (<see cref="QueryStoreDailyCopyAfterCutTimeout"/>) linked to
+    /// <paramref name="pass"/>. Returns true when the connection is open (and, after a reopen, holds the lock). A reopen that fails or
+    /// reaches the timeout, or a lock that is not had, logs one Warning (none with a null <paramref name="logger"/>) and returns false,
+    /// and the caller skips its writes. A cancel of <paramref name="pass"/> propagates.
+    /// </summary>
+    private static async Task<bool> ReopenAfterBudgetCutAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken pass)
+    {
+        if (connection.State == System.Data.ConnectionState.Open)
+        {
+            return true;
+        }
+
+        pass.ThrowIfCancellationRequested();
+        using (var shortWait = AfterCutTimeout(pass))
+        {
+            try
+            {
+                if (!await ReopenBrokenConnectionAsync(
+                    connection, logger, shortWait.Token,
+                    "The Query Store corrected daily copy's connection broke when its budget cancelled the statement under way, and it could not be reopened, so the writes after the cancel (the batch step-down and the failed-pass record) are lost this pass (#10953): {Message}"))
+                {
+                    return false;
+                }
+            }
+            catch (OperationCanceledException) when (shortWait.IsCancellationRequested && !pass.IsCancellationRequested)
+            {
+                logger?.LogWarning(
+                    "The Query Store corrected daily copy's connection broke when its budget cancelled the statement under way, and it was not reopened within {Seconds:F0} s, so the writes after the cancel (the batch step-down and the failed-pass record) are lost this pass (#10953).",
+                    QueryStoreDailyCopyAfterCutTimeout.TotalSeconds);
+                return false;
+            }
+        }
+
+        return await RetakeCopyLockAfterReopenAsync(connection, logger, pass);
     }
 
     /// <summary>Runs <paramref name="work"/> on the finish budget (or a short timeout): true when it finished, false when the budget cut it (the work is left
