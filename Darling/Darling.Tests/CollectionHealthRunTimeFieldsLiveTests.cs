@@ -43,7 +43,7 @@ public sealed class CollectionHealthRunTimeFieldsLiveTests
     /* Two collectors on a daily interval (the second is an on-load collector the shipped schedule recaptures daily) and
        one on a one-minute interval. */
     private const string DailyCollector = "index_object_stats";
-    private const string SecondDailyCollector = "server_config";
+    private const string SecondDailyCollector = "database_config";
     private const string MinuteCollector = "wait_stats";
 
     /* A run time 12 hours from now, so today's slot and the one before it are both more than 11 hours from now whatever

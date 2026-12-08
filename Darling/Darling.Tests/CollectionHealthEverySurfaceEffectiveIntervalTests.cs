@@ -151,9 +151,9 @@ public sealed class CollectionHealthEverySurfaceEffectiveIntervalTests
     [Fact]
     public void AnOnLoadCollectorReadsAsItsDailyRecapture_AndAnUnknownNameHasNoInterval()
     {
-        Assert.Equal(0, CollectorScheduleDefaults.All["server_config"].FrequencyMinutes);
-        Assert.Equal(CollectorScheduleDefaults.OnLoadRecaptureMinutes, Resolve("server_config"));
-        Assert.Equal(60, Resolve("server_config", Override(null, "server_config", 60)));
+        Assert.Equal(0, CollectorScheduleDefaults.All["database_config"].FrequencyMinutes);
+        Assert.Equal(CollectorScheduleDefaults.OnLoadRecaptureMinutes, Resolve("database_config"));
+        Assert.Equal(60, Resolve("database_config", Override(null, "server_config", 60)));
 
         Assert.Null(Resolve("not_a_collector", Override(null, "not_a_collector", 60)));
     }

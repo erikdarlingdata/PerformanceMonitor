@@ -411,7 +411,7 @@ public sealed class CollectorHealthClassifierTests
     public void ServerConfig_EffectiveCadence_IsDaily()
     {
         // Pins the resolution #4000 depends on: an on-load collector's raw 0 becomes the daily recapture interval.
-        Assert.Equal(0, CollectorScheduleDefaults.All["server_config"].FrequencyMinutes);
+        Assert.Equal(0, CollectorScheduleDefaults.All["database_config"].FrequencyMinutes);
         Assert.Equal(1440, CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(0));
     }
 
