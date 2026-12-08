@@ -139,7 +139,8 @@ public sealed class DatabaseSizeStatsObjectiveRungTests
                 "no chunk of database_size_stats was compressed, so the compressed-chunk ADD COLUMN did not run");
         }
 
-        Assert.Equal(1, await PgMigrations.MigrateAsync(c, ct));
+        // V343 and every rung above it were removed from the version table, so each one applies again.
+        Assert.Equal(PgMigrations.Scripts[^1].Version - 342, await PgMigrations.MigrateAsync(c, ct));
 
         await using var read = new NpgsqlCommand(
             "SELECT service_objective, max_size_bytes FROM collect.database_size_stats WHERE server_id = $1", c);
