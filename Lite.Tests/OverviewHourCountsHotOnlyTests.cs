@@ -119,10 +119,12 @@ public sealed class OverviewHourCountsHotOnlyTests : IDisposable
         Assert.Equal(3, bpr.DeadlockCount);
         Assert.Equal(2, dmv!.BlockingCount);
 
-        /* The views agree: the hour's rows are the hot ones, the archive adds nothing to it. */
-        Assert.Equal(4L, await ScalarAsync($"SELECT count(*) FROM v_blocked_process_reports WHERE server_id = {BprServer} AND event_time >= now()::TIMESTAMP - INTERVAL 1 HOUR"));
-        Assert.Equal(3L, await ScalarAsync($"SELECT count(*) FROM v_deadlocks WHERE server_id = {BprServer} AND deadlock_time >= now()::TIMESTAMP - INTERVAL 1 HOUR"));
-        Assert.Equal(2L, await ScalarAsync($"SELECT count(*) FROM v_dmv_blocking_snapshots WHERE server_id = {DmvServer} AND event_time >= now()::TIMESTAMP - INTERVAL 1 HOUR"));
+        /* The views agree: the hour's rows are the hot ones, the archive adds nothing to it. The cutoff is a UTC instant taken in
+           .NET, as the seeds and the product's own cutoff are: DuckDB's now()::TIMESTAMP follows the session time zone. */
+        var hourAgo = now.AddHours(-1).ToString("yyyy-MM-dd HH:mm:ss.ffffff", System.Globalization.CultureInfo.InvariantCulture);
+        Assert.Equal(4L, await ScalarAsync($"SELECT count(*) FROM v_blocked_process_reports WHERE server_id = {BprServer} AND event_time >= TIMESTAMP '{hourAgo}'"));
+        Assert.Equal(3L, await ScalarAsync($"SELECT count(*) FROM v_deadlocks WHERE server_id = {BprServer} AND deadlock_time >= TIMESTAMP '{hourAgo}'"));
+        Assert.Equal(2L, await ScalarAsync($"SELECT count(*) FROM v_dmv_blocking_snapshots WHERE server_id = {DmvServer} AND event_time >= TIMESTAMP '{hourAgo}'"));
 
         /* Take the archive away. The views still name it, so a read of one fails from here on: the precondition, asserted so
            the step below cannot pass by accident. */
