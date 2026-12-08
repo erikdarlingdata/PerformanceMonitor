@@ -1118,6 +1118,15 @@ Wait-Parts @($liteStarted, $darlingStarted)
 # The M classes after every process above has ended, one process at a time, so each runs with nothing else on the runner: Darling M, then Lite M.
 foreach ($spec in @($darlingFinal, $liteFinal)) { if ($spec) { Invoke-Parts "final phase ($($spec.Suite) M classes)" @($spec) } }
 
+# #10970: a cleanup step after this leg failed to start pwsh (0xC0000142, often desktop heap exhausted by live processes). Say what is still
+# alive while this pwsh still runs, so the next such fault shows what the leg left behind. Never changes the exit code below.
+try {
+    $alive = @(Get-Process)
+    Write-Host "processes still alive at the end of leg $Leg of ${LegCount} (#10970): $($alive.Count) in all, top 10 names by count"
+    $alive | Group-Object Name | Sort-Object Count -Descending | Select-Object -First 10 | ForEach-Object { Write-Host ("  {0,4}  {1}" -f $_.Count, $_.Name) }
+}
+catch { Write-Host "process listing (#10970) failed: $($_.Exception.Message)" }
+
 if ($failed.Count -gt 0) {
     Write-Host "leg $Leg of ${LegCount} FAILED: $($failed -join '; ')"
     exit 1
