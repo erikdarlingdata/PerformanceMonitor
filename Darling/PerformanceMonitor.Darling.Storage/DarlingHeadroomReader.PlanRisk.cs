@@ -58,8 +58,12 @@ public static partial class DarlingHeadroomReader
     /// holding anything else either parses or fails as a plan the same way, so the store's test (<c>~ '[^ \t\r\n\uFEFF]'</c> in
     /// <see cref="PlanRiskPlanReadSql"/>, an explicit class that no collation changes) and this one agree on every string, U+00A0 included.
     /// U+FEFF is blank because the gzip read drops a leading one (<see cref="PayloadDimensions.DecompressContent"/> reads through a UTF-8
-    /// StreamReader): a plan of only a BOM is blank as text exactly as it is blank as gzip. A BOM before a plan is dropped from text the same
-    /// way before the parse (<see cref="DarlingPlanRiskRead.WithoutLeadingBom"/>), so text and gzip with a leading BOM are judged alike.
+    /// StreamReader): a plan of only BOMs is blank as text exactly as it is blank as gzip. Every BOM before a plan is dropped from text before
+    /// the parse (<see cref="DarlingPlanRiskRead.WithoutLeadingBom"/>), so text and gzip with leading BOMs are judged alike. The two are not
+    /// picked alike: the store's test skips a text sample of only BOMs in the one read, but it cannot look inside gzip, so a gzip sample of
+    /// only BOMs is picked, found blank by this test once the read inflates it, and its digest excluded, which spends one of the
+    /// <see cref="PlanRiskPickRounds"/> reads. A hash whose newest samples carry that many distinct such gzip digests counts in plans_missing,
+    /// where the same samples as text are skipped to an older plan.
     /// </summary>
     internal static bool HasPlanContent(string? text) => text is not null && text.AsSpan().IndexOfAnyExcept(" \t\r\n\uFEFF") >= 0;
 
