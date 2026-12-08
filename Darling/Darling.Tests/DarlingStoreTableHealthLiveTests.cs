@@ -35,6 +35,12 @@ public sealed class DarlingStoreTableHealthLiveTests
         await command.ExecuteNonQueryAsync(ct);
     }
 
+    private static async Task<long> ScalarLongAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = 300 };
+        return Convert.ToInt64(await command.ExecuteScalarAsync(ct), System.Globalization.CultureInfo.InvariantCulture);
+    }
+
     /* Statistics counters reach the shared stats a moment after the statement that made them, and an ANALYZE that runs
        first is followed by the older modification counts, which reads as stale statistics. Forcing the flush first makes
        the order the one a real store sees. */
@@ -183,9 +189,13 @@ INSERT INTO collect.zz_vis SELECT g, repeat('x', 100) FROM generate_series(1, 60
         Assert.True(afterVacuum.RelPages > 100);
         Assert.NotNull(afterVacuum.PctAllVisible);
         Assert.True(afterVacuum.PctAllVisible >= 90, $"pct all visible after vacuum {afterVacuum.PctAllVisible}");
-        /* A plain VACUUM passes over a page whose buffer another process holds pinned at that moment, and leaves it unmarked, so on a busy
-           runner one page can stay off the map (1034 of 1035 seen in CI). The reader still has to report the map's own count. */
-        Assert.InRange(afterVacuum.RelAllVisible, afterVacuum.RelPages - 2, afterVacuum.RelPages);
+        /* The reader has to report the map's own count, which is what this asserts: it equals pg_class.relallvisible read on the same connection
+           right after the reader's call. It is not compared with RelPages, because a plain VACUUM passes over a page whose buffer another process
+           holds pinned at that moment and leaves it unmarked, and on a busy runner any number of pages can stay off the map (1034 of 1035 in
+           #9106, 1032 of 1035 in #10990), so no fixed allowance below RelPages is safe. Nothing writes this table between the two reads. */
+        var mapCount = await ScalarLongAsync(connection, "SELECT relallvisible FROM pg_class WHERE oid = 'collect.zz_vis'::regclass", ct);
+        Assert.True(afterVacuum.RelAllVisible == mapCount,
+            $"reader RelAllVisible {afterVacuum.RelAllVisible} differs from pg_class.relallvisible {mapCount} (RelPages {afterVacuum.RelPages})");
 
         await ExecAsync(connection, "UPDATE collect.zz_vis SET payload = payload || 'y'", ct);
         await FlushThenAsync(connection, new[] { "ANALYZE collect.zz_vis" }, ct);
