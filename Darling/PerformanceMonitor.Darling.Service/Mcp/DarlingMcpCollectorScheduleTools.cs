@@ -132,7 +132,7 @@ public sealed class DarlingMcpCollectorScheduleTools
 
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_collector_schedules"), Description(
-        "Lists the schedule overrides stored for one collector, or for every collector: enabled, frequency_minutes, retention_days, run_at and the database scope, fleet-wide or per server (the purge applies only the fleet-wide retention_days, and a fleet row's retention_kept_days is the days it actually keeps: a stored value under 30 days is raised to 30 for a collector whose raw rows the anomaly baselines read, and raw_kept_days is 4 for the raw rows of query_stats, procedure_stats and query_store on a TimescaleDB store, whatever the schedule says, while retention_kept_days still covers their rollups). A server's own value wins over the fleet-wide one, column by column, for the other columns; a missing value means the next level applies, and the code default applies where there is no row; an enabled flag stored as NULL shows as inherited. With collector_name the answer also gives that collector's code default. Use it before and after disable_collector / enable_collector / set_collector_frequency / set_collector_run_at / set_collector_retention. Read only.")]
+        "Lists the schedule overrides stored for one collector, or for every collector: enabled, frequency_minutes, retention_days, run_at and the database scope, fleet-wide or per server (the purge applies only the fleet-wide retention_days, and a fleet row's retention_kept_days is the days it actually keeps: a stored value under 30 days is raised to 30 for a collector whose raw rows the anomaly baselines read. On a TimescaleDB store query_stats, procedure_stats and query_store keep raw rows for raw_kept_days (4) and their rollups keep the store's own rollup policy, whatever retention says, with or without a row here). A server's own value wins over the fleet-wide one, column by column, for the other columns; a missing value means the next level applies, and the code default applies where there is no row; an enabled flag stored as NULL shows as inherited. With collector_name the answer also gives that collector's code default. Use it before and after disable_collector / enable_collector / set_collector_frequency / set_collector_run_at / set_collector_retention. Read only.")]
     public static async Task<string> GetCollectorSchedules(
         NpgsqlDataSource postgres,
         [Description("Optional collector name. Omit to list every collector that has an override.")] string? collector_name = null,
@@ -171,10 +171,14 @@ public sealed class DarlingMcpCollectorScheduleTools
                 .Where(e => serverId is null || e.ServerId is null || e.ServerId == serverId)
                 .ToList();
 
-            /* #11043: the store is asked which raw relations the gated raw purge owns only when a fleet row names a collector that writes one. */
-            IReadOnlySet<string> gatedRawRelations = entries.Any(e => e.ServerId is null && DarlingRetention.TargetsRawRelation(e.Collector))
-                ? await DarlingRetention.ProbeGatedRawRelationsAsync(postgres, null, cancellationToken)
-                : new HashSet<string>();
+            /* #11043: the store is asked which raw relations the gated raw purge owns only when a fleet row names a collector that writes one.
+               A catalog read that fails shows no raw figure and says so, never a figure for a store it could not identify. */
+            IReadOnlySet<string> gatedRawRelations = new HashSet<string>();
+            var gatedRawUnreadable = false;
+            if (entries.Any(e => e.ServerId is null && DarlingRetention.TargetsRawRelation(e.Collector)))
+            {
+                (gatedRawRelations, gatedRawUnreadable) = await DarlingRetention.ReadGatedRawForDisplayAsync(postgres, cancellationToken);
+            }
 
             var node = new JsonObject
             {
@@ -184,6 +188,11 @@ public sealed class DarlingMcpCollectorScheduleTools
                 ["overrides"] = new JsonArray(entries.Select(e => EntryJson(e, gatedRawRelations)).ToArray<JsonNode?>()),
                 ["note"] = "A server's own value wins over the fleet-wide one, column by column. null = no value at that level, so the next level applies; with no row the code default applies.",
             };
+            if (gatedRawUnreadable)
+            {
+                node["raw_kept_days_note"] = "raw_kept_days is not shown: " + DarlingRetention.GatedRawUnreadableNote + ".";
+            }
+
             if (canonical is not null && CollectorScheduleDefaults.All.TryGetValue(canonical, out var def))
             {
                 node["code_default"] = new JsonObject
@@ -254,7 +263,8 @@ public sealed class DarlingMcpCollectorScheduleTools
            fleet row says the days it keeps. A server row's retention is never read by the purge, so it carries none. */
         ["retention_kept_days"] = e.ServerId is null && e.RetentionDays is int stored ? DarlingRetention.EffectivePurgeRetentionDays(e.Collector, stored) : null,
         /* #11043: on a TimescaleDB store the gated raw purge, not the schedule, ages out query_stats, procedure_stats and query_store_stats
-           raw rows, so a fleet row of such a collector says the raw days apart from retention_kept_days (the rollups' days). */
+           raw rows, so a fleet row of such a collector says the raw days. Their rollups follow the store's own rollup policy, which
+           retention_days does not govern either, so no figure is given for them. */
         ["raw_kept_days"] = e.ServerId is null ? DarlingRetention.RawKeptDays(e.Collector, gatedRawRelations) : null,
         ["run_at"] = e.RunAtMinute is int m ? RunAtText(m) : null,
         ["databases"] = e.Databases is null ? null : new JsonArray(e.Databases.Select(d => (JsonNode?)JsonValue.Create(d)).ToArray()),
