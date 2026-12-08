@@ -215,10 +215,11 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval 
                 await lockCommand.ExecuteNonQueryAsync(ct);
             }
 
+            var log = new CapturingTestLogger();
             var section = await DarlingMcpHeadroomResizeSection.ReadSectionAsync(
-                postgres, BoxId, BoxServer, computed.WindowEnd, 21, computed.Request, computed.Projection, 1, null, ct);
+                postgres, BoxId, BoxServer, computed.WindowEnd, 21, computed.Request, computed.Projection, 1, log, ct);
             var node = JsonSerializer.SerializeToElement(section.Node, McpHelpers.JsonOptions);
-            Assert.Equal("resize_measured", node.GetProperty("state").GetString());
+            Assert.True("resize_measured" == node.GetProperty("state").GetString(), node + " | " + log.Joined);
             Assert.Equal(16, node.GetProperty("resize").GetProperty("after").GetProperty("cpu_count").GetInt32());
             await tx.RollbackAsync(ct);
         });
