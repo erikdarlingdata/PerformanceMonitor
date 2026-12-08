@@ -227,6 +227,7 @@ internal static class DarlingMcpHeadroomTenants
             var result = TenantGrowthEngine.Project(request);
             if (result.RefusalReason is { } reason)
             {
+                /* #11073: the template refusal's reason names the template, so the opening does not name it again. */
                 /* Only the request's own faults are refused: a template that matches no tenant unit, or an include or exclude list that leaves
                    out every unit or the template. A server with no tenant unit is empty, template or lists or not. */
                 if (result.ListMismatch)
@@ -235,7 +236,7 @@ internal static class DarlingMcpHeadroomTenants
                     return new(StateInvalid, null, read, null, McpHelpers.Refusal(param, $"Invalid {param} value. {reason}")) { Unit = unit, SchemaRead = schemaRead, GroupRead = groupRead };
                 }
                 return result.TemplateMismatch && templateName is not null
-                    ? new(StateInvalid, null, read, null, McpHelpers.Refusal("tenant_template", $"Invalid tenant_template value '{templateName}'. {reason}")) { Unit = unit, SchemaRead = schemaRead, GroupRead = groupRead }
+                    ? new(StateInvalid, null, read, null, McpHelpers.Refusal("tenant_template", $"Invalid tenant_template value. {reason}")) { Unit = unit, SchemaRead = schemaRead, GroupRead = groupRead }
                     : new(StateEmpty, null, read, $"{EveryAtToday(tenantsToAdd)}{ReasonJoin(reason)}{NewestIndexRunNote(schemaRead)}", null) { Unit = unit, SchemaRead = schemaRead, GroupRead = groupRead };
             }
 

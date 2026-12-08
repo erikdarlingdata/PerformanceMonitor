@@ -251,6 +251,9 @@ WHERE $6 OR d.n < 256",
             Assert.Contains("matches no tenant workload group", none, StringComparison.Ordinal);
             var template = await ToolAsync(postgres, 2, ct, template: "default");
             Assert.Contains("Invalid tenant_template value", template, StringComparison.Ordinal);
+            // #11073: the template is named once, in the reason, and the include list in words.
+            Assert.Contains("Invalid tenant_template value. The template workload group default matches no tenant workload group", template, StringComparison.Ordinal);
+            Assert.Contains("default is one only when the tenant include list names default exactly.", template, StringComparison.Ordinal);
             Assert.Contains("matches no tenant workload group", template, StringComparison.Ordinal);
             Assert.Contains("The tenant workload groups are: g1, g2, g3.", template, StringComparison.Ordinal);
             // A valid template stands for the tenants in place of the median group g2.

@@ -226,7 +226,7 @@ public static class TenantGrowthEngine
             {
                 return RefusedResult(string.Create(
                     CultureInfo.InvariantCulture,
-                    $"The template workload group {request.TemplateDatabaseName} matches no tenant workload group on this server. internal is never a tenant, and default is one only when a tenant_include entry is exactly default. The tenant workload groups are: {NamesOf(candidates.Select(d => d.DatabaseName).ToList())}.")) with { TemplateMismatch = true };
+                    $"The template workload group {request.TemplateDatabaseName} matches no tenant workload group on this server. internal is never a tenant, and default is one only when the tenant include list names default exactly. The tenant workload groups are: {NamesOf(candidates.Select(d => d.DatabaseName).ToList())}.")) with { TemplateMismatch = true };
             }
 
             if (template is null)
