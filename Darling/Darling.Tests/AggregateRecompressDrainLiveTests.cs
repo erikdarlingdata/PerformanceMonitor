@@ -532,7 +532,12 @@ public sealed class AggregateRecompressDrainLiveTests
                     }
 
                     return read;
-                });
+                },
+                /* #10963: the chunk the first start decompressed is a fresh heap, and a background analyze or autovacuum of it holds a lock the compress
+                   waits on. PostgreSQL cancels a blocked autovacuum after deadlock_timeout (1 s), so the 300 ms the held-chunk starts use gave up first and
+                   left the chunk uncompressed for the start after, at random. Five seconds outlasts the cancel, and only this start needs it, because the
+                   second start waits out its timeout on the holder. */
+                lockTimeout: "5s");
             var third = await startAfter.RunAggregatesDetailedAsync(ct);
             Assert.Equal(0, third.Done);
             Assert.Equal(PerfmonRegroupRunEnd.NothingLeft, third.End);
