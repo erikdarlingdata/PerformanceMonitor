@@ -407,7 +407,7 @@ public sealed class CollectorHealthClassifierTests
        index_object_stats, so the boundaries land on the identical hours. */
 
     [Fact]
-    public void ServerConfig_EffectiveCadence_IsDaily()
+    public void DatabaseConfigOnLoadCollector_EffectiveCadence_IsDaily()
     {
         // Pins the resolution #4000 depends on: an on-load collector's raw 0 becomes the daily recapture interval.
         Assert.Equal(0, CollectorScheduleDefaults.All["database_config"].FrequencyMinutes);

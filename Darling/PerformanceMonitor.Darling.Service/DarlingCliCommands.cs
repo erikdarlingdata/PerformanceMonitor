@@ -9328,7 +9328,8 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
         "runs more often than once a day is refused: change its frequency, or clear the time." + Environment.NewLine +
         Environment.NewLine +
         "Collectors that run once a day or less often by default (\"ships OFF\" = opt-in):" + Environment.NewLine +
-        KnownCollectorsText(entry => CollectorRunTime.AllowsRunAt(CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(entry.FrequencyMinutes)));
+        KnownCollectorsText(entry => CollectorRunTime.AllowsRunAt(CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(
+            CollectorScheduleDefaults.ResolveFrequencyMinutes(entry.Name, null, null, runAtSet: true))));
 
     /// <summary>
     /// Parses <c>--set-collector-run-at</c>'s trailing arguments STRICTLY, the posture <see cref="TryParseCollectorToggleArgs"/> takes:
@@ -9443,7 +9444,8 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
     {
         var fleet = rows.FirstOrDefault(r => r.ServerId is null);
         var server = serverId is int id ? rows.FirstOrDefault(r => r.ServerId == id) : null;
-        var frequency = CollectorScheduleDefaults.ResolveFrequencyMinutes(collectorName, server?.FrequencyMinutes, fleet?.FrequencyMinutes);
+        /* #11009: the interval is judged for a run time being written, so a server_config row with no frequency counts as daily. */
+        var frequency = CollectorScheduleDefaults.ResolveFrequencyMinutes(collectorName, server?.FrequencyMinutes, fleet?.FrequencyMinutes, runAtSet: true);
         return CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(frequency);
     }
 

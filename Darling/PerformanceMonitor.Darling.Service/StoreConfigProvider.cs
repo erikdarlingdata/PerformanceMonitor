@@ -3731,7 +3731,9 @@ ORDER BY name", connection) { CommandTimeout = ServiceCommandDeadlines.SerialLoo
            V17 CHECK constraints, the viewer editor's ValidateSchedule, and the DarlingRetention sink clamp. */
         /* #3896: the frequency rule lives in CollectorScheduleDefaults so the analysis pass bounds its
            latest-value reads by exactly the cadence this schedules the collector at. */
-        var frequency = CollectorScheduleDefaults.ResolveFrequencyMinutes(collectorName, perServer?.FrequencyMinutes, fleet?.FrequencyMinutes);
+        /* #11009: a server_config row that sets a run time and no frequency resolves to on-load (daily), as it did before the
+           default became hourly, so its run time is not dropped below. */
+        var frequency = CollectorScheduleDefaults.ResolveScheduledFrequencyMinutes(collectorName, perServer, fleet);
         var retention = ValidRetention(perServer?.RetentionDays) ?? ValidRetention(fleet?.RetentionDays) ?? def.RetentionDays;
         /* No override row falls back to the collector's shared default enabled state — true for nearly
            every collector, but false for an opt-in one like long_query_completions (#1496). Falling back

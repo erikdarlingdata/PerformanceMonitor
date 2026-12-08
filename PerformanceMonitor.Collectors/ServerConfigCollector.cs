@@ -14,9 +14,10 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Server configuration from sys.configurations. Checked hourly by default (#11009), and written only when a
-/// setting changed or the newest stored capture is a day old. Scheduled at 0 or daily or slower, it writes a full
-/// capture every run. Extracted verbatim from Lite's RemoteCollectorService.ServerConfig.cs.
+/// Server configuration from sys.configurations, shared by Darling and Lite. The collector itself reads and returns
+/// every setting on each run. The Darling service checks it hourly by default and writes a capture only when a setting
+/// changed or the newest stored capture is a day old (#11009). Lite runs it at connect and hourly (#11006) and writes
+/// every run. Extracted verbatim from Lite's RemoteCollectorService.ServerConfig.cs.
 /// </summary>
 public sealed class ServerConfigCollector : CollectorDefinitionBase<ServerConfigCollector.Row>
 {

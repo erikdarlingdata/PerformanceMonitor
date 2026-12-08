@@ -460,6 +460,41 @@ public static class CollectorScheduleDefaults
         ?? HonouredFrequency(collectorName, fleetOverride)
         ?? All[collectorName].FrequencyMinutes;
 
+    /// <summary>
+    /// #11009: <see cref="ResolveFrequencyMinutes(string, int?, int?)"/> for a collector that may carry a run time of day.
+    /// <c>server_config</c> was on-load (0, so daily) until #11009 made it hourly, and a row that set only a run time of day
+    /// ran it once a day at that time. Hourly would refuse that time (a run time needs a whole number of days), so a
+    /// <c>server_config</c> row that sets a run time and no frequency at either level still resolves to 0, as before.
+    /// A row with an explicit frequency, and every other collector, resolves as <see cref="ResolveFrequencyMinutes(string, int?, int?)"/>.
+    /// </summary>
+    /// <param name="runAtSet">The run time layered for this server is a time of day (see <see cref="HasLayeredRunAt"/>).</param>
+    public static int ResolveFrequencyMinutes(string collectorName, int? perServerOverride, int? fleetOverride, bool runAtSet) =>
+        runAtSet
+            && string.Equals(collectorName, "server_config", StringComparison.OrdinalIgnoreCase)
+            && HonouredFrequency(collectorName, perServerOverride) is null
+            && HonouredFrequency(collectorName, fleetOverride) is null
+        ? 0
+        : ResolveFrequencyMinutes(collectorName, perServerOverride, fleetOverride);
+
+    /// <summary>
+    /// #11009: <see cref="ResolveFrequencyMinutes(string, int?, int?, bool)"/> over two picked schedule rows, reading the layered
+    /// run time from the rows themselves. The one place the service's scheduler and every interval read resolve the cadence of
+    /// a collector that may have a run time.
+    /// </summary>
+    public static int ResolveScheduledFrequencyMinutes(string collectorName, IScheduleFrequencyOverride? perServer, IScheduleFrequencyOverride? fleet) =>
+        ResolveFrequencyMinutes(
+            collectorName, perServer?.FrequencyMinutes, fleet?.FrequencyMinutes, HasLayeredRunAt(perServer?.RunAtMinute, fleet?.RunAtMinute));
+
+    /// <summary>
+    /// #11009: true when the run time layered for a server is a time of day: the server's own when it holds a valid value (0 to
+    /// 1439, or -1 for "no fixed time", which stops the fleet's), else the fleet's. A value outside that range counts as not set,
+    /// as the service's schedule resolution reads it.
+    /// </summary>
+    public static bool HasLayeredRunAt(int? perServerRunAtMinute, int? fleetRunAtMinute) =>
+        perServerRunAtMinute is >= -1 and <= 1439
+            ? perServerRunAtMinute >= 0
+            : fleetRunAtMinute is >= 0 and <= 1439;
+
     private static int? HonouredFrequency(string collectorName, int? minutes) =>
         minutes is int v
             && v >= 0
@@ -529,7 +564,7 @@ public static class CollectorScheduleDefaults
         }
 
         var (perServer, fleet) = SelectScheduleOverrides(collectorName, serverId, overrides);
-        return EffectiveRecurringIntervalMinutes(ResolveFrequencyMinutes(collectorName, perServer?.FrequencyMinutes, fleet?.FrequencyMinutes));
+        return EffectiveRecurringIntervalMinutes(ResolveScheduledFrequencyMinutes(collectorName, perServer, fleet));
     }
 
     /// <summary>

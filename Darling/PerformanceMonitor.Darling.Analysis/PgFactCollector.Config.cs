@@ -22,6 +22,8 @@ public sealed partial class PgFactCollector
     // a row per capture, so LIMIT-N-ORDER-BY-time returns the newest N ROWS — which collapses to
     // one config when captures are frequent, silently dropping settings. Partition by name and
     // take rn = 1 so each requested setting is its latest value at or before $2, the analysis window's end.
+    // #11009: the read takes only the newest capture for each server within the bound, which is why unchanged hours (no rows
+    // written) do not hide the current values: the newest capture still holds every setting as it stands.
     // #11009: the read is held to the server's newest capture at or before $2 (a capture writes every setting), through a
     // scalar subquery TimescaleDB runs as an InitPlan so it drops the older chunks at run time. Without it the only index is on
     // capture_time, so the read walked every capture the server had ever written to return seven rows.
