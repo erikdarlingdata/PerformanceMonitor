@@ -1314,7 +1314,7 @@ public sealed class LegacyQueryStoreFreezeHealTests
             {
                 if (run.IsCompleted)
                 {
-                    await using var dump = new NpgsqlCommand("SELECT string_agg(pid || ' ' || coalesce(state, '-') || ' ' || left(coalesce(query, ''), 50), ' ## ') FROM pg_stat_activity WHERE datname = current_database()", holder);
+                    await using var dump = new NpgsqlCommand("SELECT string_agg(pid || ' ' || coalesce(state, '-') || ' ' || regexp_replace(left(coalesce(query, ''), 50), '[[:space:]]+', ' ', 'g'), ' ## ') FROM pg_stat_activity WHERE datname = current_database()", holder);
                     Diag = $"old {pid}, run done: " + (await dump.ExecuteScalarAsync(ct) as string);
                     return true;
                 }
@@ -1334,7 +1334,7 @@ public sealed class LegacyQueryStoreFreezeHealTests
             return;
         }
 
-        await using (var dump = new NpgsqlCommand("SELECT string_agg(pid || ' ' || coalesce(state, '-') || ' ' || left(coalesce(query, ''), 50), ' ## ') FROM pg_stat_activity WHERE datname = current_database()", holder))
+        await using (var dump = new NpgsqlCommand("SELECT string_agg(pid || ' ' || coalesce(state, '-') || ' ' || regexp_replace(left(coalesce(query, ''), 50), '[[:space:]]+', ' ', 'g'), ' ## ') FROM pg_stat_activity WHERE datname = current_database()", holder))
         {
             Diag = $"old {pid}, at terminate: " + (await dump.ExecuteScalarAsync(ct) as string);
         }
