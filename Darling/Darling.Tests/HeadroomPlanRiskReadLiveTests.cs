@@ -1303,8 +1303,6 @@ VALUES (4, $4, $2, $3, 0, 2, 900), (1, $1, $2, $3, 0, 2, 200), (2, $1, $2, $3, 1
     /// request_max_memory_grant_percent (#11042).</summary>
     private static async Task GroupCapAsync(NpgsqlConnection c, CancellationToken ct, DateTime at, int groupId, int poolId, double? cap)
     {
-        /* Part A's V349 adds this column. Until a store carries it, this adds it (a no-op once it does), so the test seeds either way. */
-        await DarlingMcpTestData.ExecAsync(c, ct, "ALTER TABLE collect.resource_governor_stats ADD COLUMN IF NOT EXISTS request_max_memory_grant_percent double precision");
         await DarlingMcpTestData.ExecAsync(c, ct,
             @"INSERT INTO collect.resource_governor_stats
     (collection_id, collection_time, server_id, server_name, group_id, group_name, pool_id, statistics_start_time, total_cpu_usage_ms,
