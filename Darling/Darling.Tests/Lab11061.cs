@@ -22,9 +22,11 @@ public sealed class Lab11061
 {
     private const int ServerId = -9111283;
     private const string Db = "lab11061";
-    private static readonly DateTime Today0 = new(2026, 9, 15, 0, 0, 0, DateTimeKind.Unspecified);
-    private static readonly DateTime End = Today0.AddHours(14);
-    private static readonly DateTime TickNow = End.AddMinutes(10);
+    private static readonly DateTime End = DateTime.SpecifyKind(DateTime.Parse(Environment.GetEnvironmentVariable("LAB_END")!, System.Globalization.CultureInfo.InvariantCulture), DateTimeKind.Unspecified);
+    private static readonly DateTime Today0 = End.Date;
+    private static readonly DateTime TickNow = End;
+    private const int Servers = 42;
+    private const int Retention = 10;
 
     private static string Out => Environment.GetEnvironmentVariable("LAB_OUT") ?? "C:/runner/lab11061-out.txt";
 
@@ -98,9 +100,12 @@ public sealed class Lab11061
     private static async Task SeedAsync(CancellationToken ct)
     {
         var sw = Stopwatch.StartNew();
-        var groupsPerInterval = int.Parse(Environment.GetEnvironmentVariable("LAB_A") ?? "2500");
+        var groupsPerInterval = int.Parse(Environment.GetEnvironmentVariable("LAB_A") ?? "3000");
+        var groupsOther = int.Parse(Environment.GetEnvironmentVariable("LAB_B") ?? "300");
         var universe = int.Parse(Environment.GetEnvironmentVariable("LAB_U") ?? "60000");
         var hot = int.Parse(Environment.GetEnvironmentVariable("LAB_HOT") ?? "1200");
+        var universeOther = 20000;
+        var hotOther = 150;
         var admin = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("DARLING_TEST_PG")!) { Database = "postgres" };
         await using (var a = new NpgsqlConnection(admin.ConnectionString))
         {
@@ -117,7 +122,7 @@ public sealed class Lab11061
         var ver = await TextRowsAsync(conn, "SELECT version(), (SELECT extversion FROM pg_extension WHERE extname='timescaledb')", ct);
         Say("versions: " + string.Join(" ; ", ver));
 
-        await QueryStoreIntervalRetentionTestKit.PromoteAsync(conn, QueryStoreIntervalPartitions.Wide, Today0.AddDays(-45), NullLogger.Instance, ct);
+        await QueryStoreIntervalRetentionTestKit.PromoteAsync(conn, QueryStoreIntervalPartitions.Wide, Today0.AddDays(-14), NullLogger.Instance, ct);
         var ahead = await QueryStoreIntervalPartitions.CreateAheadAsync(conn, QueryStoreIntervalPartitions.Wide, Today0.AddDays(3), NullLogger.Instance, ct);
         Say($"promoted + create-ahead {ahead.Outcome} {ahead.Detail} {sw.ElapsedMilliseconds} ms");
 
@@ -126,7 +131,7 @@ public sealed class Lab11061
         await QueryStoreIntervalWideGridLiveTests.SeedGridAsync(runner, ServerId, Today0, ct);
         await ExecAsync(conn, "UPDATE collect.query_store_interval_wide_coverage SET filled_since = @v WHERE server_id = @s", ct, ("s", ServerId), ("v", Today0.AddDays(-90)));
         await ExecAsync(conn, "DELETE FROM collect.query_store_interval_wide WHERE server_id = @s", ct, ("s", ServerId));
-        await ExecAsync(conn, "INSERT INTO collect.servers (server_id, server_name, is_enabled) VALUES (@s, 'lab-11061', TRUE) ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE", ct, ("s", ServerId));
+        await ExecAsync(conn, "INSERT INTO collect.servers (server_id, server_name, is_enabled) SELECT @s + g, 'lab-11061-' || g, TRUE FROM generate_series(0, 41) AS g ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE", ct, ("s", ServerId));
 
         /* The query text table: one row per (database, query id), 600 bytes of text. */
         await ExecAsync(conn, $@"
@@ -136,9 +141,12 @@ FROM generate_series(1, {universe}) AS g", ct, ("s", ServerId), ("now", End));
         Say($"text seeded {sw.ElapsedMilliseconds} ms");
 
         var tail = universe - hot;
-        for (var d = 0; d <= 33; d++)
+        var tailOther = universeOther - hotOther;
+        for (var d = 0; d <= Retention; d++)
+        for (var hour = 0; hour < 24; hour++)
         {
-            var day = Today0.AddDays(d - 33);
+            var day = Today0.AddDays(d - Retention);
+            if (day.AddHours(hour) >= End) { continue; }
             await ExecAsync(conn, $@"
 INSERT INTO collect.query_store_interval_wide
 (
@@ -154,7 +162,7 @@ INSERT INTO collect.query_store_interval_wide
     query_plan_hash, replica_role, runtime_stats_interval_id, interval_start_time_utc, interval_end_time_utc
 )
 SELECT
-    i.starts + interval '70 minutes', @s, 'db' || (g.g % 20), 1000 + g.g, 2000 + g.g,
+    i.starts + interval '70 minutes', @s + sv, 'db' || (g.g % 20), 1000 + g.g, 2000 + g.g,
     CASE WHEN g.g % 6 = 0 THEN 'Aborted' ELSE 'Regular' END, i.starts + interval '10 minutes', i.starts + interval '65 minutes',
     CASE WHEN g.g % 4 = 0 THEN 'dbo.proc_' || g.g END, '0xH' || g.g, 1 + (g.g * 7 + h) % 500,
     v.n, v.n / 2, v.n * 3, v.n + 11, (v.n + 11) / 2, (v.n + 11) * 3,
@@ -167,13 +175,16 @@ SELECT
     CASE WHEN g.g % 3 = 0 THEN 'Compiled Plan' END, NULL, FALSE, g.g % 3,
     CASE WHEN g.g % 11 = 0 THEN 'NO_PLAN' END, 160,
     '0xP' || g.g, NULL, @dn * 24 + h, i.starts, i.starts + interval '1 hour'
-FROM generate_series(0, 23) AS h
+FROM generate_series(@h, @h) AS h
+CROSS JOIN generate_series(0, {Servers - 1}) AS sv
 CROSS JOIN generate_series(1, {groupsPerInterval}) AS q
+CROSS JOIN LATERAL (SELECT CASE WHEN sv = 0 THEN {groupsPerInterval} ELSE {groupsOther} END AS ga, CASE WHEN sv = 0 THEN {hot} ELSE {hotOther} END AS hot, CASE WHEN sv = 0 THEN {tail} ELSE {tailOther} END AS tail) AS p
 CROSS JOIN LATERAL (SELECT @day + make_interval(hours => h) AS starts) AS i
-CROSS JOIN LATERAL (SELECT CASE WHEN q <= {hot} THEN q ELSE {hot} + 1 + (((CAST(@dn AS bigint) * 24 + h) * {groupsPerInterval} + q) * 7919) % {tail} END AS g) AS g
-CROSS JOIN LATERAL (SELECT CAST(1000 + (g.g * 131 + @dn * 17 + h * 7) % 90000 AS bigint) AS n) AS v
-WHERE i.starts < @end", ct, ("s", ServerId), ("day", day), ("dn", d), ("end", End));
-            if (d % 6 == 0) { Say($"day {d} seeded {sw.ElapsedMilliseconds} ms"); }
+CROSS JOIN LATERAL (SELECT CASE WHEN q <= p.hot THEN q ELSE p.hot + 1 + (((CAST(@dn AS bigint) * 24 + h) * p.ga + q) * 7919) % p.tail END AS g) AS g
+CROSS JOIN LATERAL (SELECT CAST(1000 + (g.g * 131 + @dn * 17 + h * 7 + sv) % 90000 AS bigint) AS n) AS v
+WHERE q <= p.ga
+ORDER BY q / 40, sv", ct, ("s", ServerId), ("day", day), ("dn", d + Retention), ("h", hour));
+            if (hour == 0) { Say($"day {d} seeded {sw.ElapsedMilliseconds} ms"); }
         }
 
         Say($"interval rows seeded {sw.ElapsedMilliseconds} ms");
@@ -185,7 +196,7 @@ WHERE i.starts < @end", ct, ("s", ServerId), ("day", day), ("dn", d), ("end", En
         Say($"background indexes {sw.ElapsedMilliseconds} ms");
         await ExecAsync(conn, "DELETE FROM collect.query_store_closed_day_built", ct);
         var store = new QueryStoreClosedDayRollupLiveTests.Store { Scratch = null!, Connection = conn, Postgres = postgres, Runner = runner, Viewer = null! };
-        var tick = await QueryStoreClosedDayRollupLiveTests.TickAsync(store, 400, ct, TickNow, null, allowStepFailure: true);
+        var tick = await QueryStoreClosedDayRollupLiveTests.TickAsync(store, Retention, ct, TickNow, null, allowStepFailure: true);
         Say($"tick built {tick.Built} failed {tick.Failed} {sw.ElapsedMilliseconds} ms");
         var cover = await QueryStoreIntervalWideCoverIndex.EnsureAsync(conn, QueryStoreIntervalPartitions.Wide, End.AddHours(13), NullLogger.Instance, ct);
         Say($"cover {cover.Outcome} {cover.Detail} {cover.Count} {sw.ElapsedMilliseconds} ms");
@@ -193,6 +204,7 @@ WHERE i.starts < @end", ct, ("s", ServerId), ("day", day), ("dn", d), ("end", En
         await ExecAsync(conn, "VACUUM (ANALYZE) collect.query_store_grid_daily", ct);
         await ExecAsync(conn, "VACUUM (ANALYZE) collect.query_store_text", ct);
         await ExecAsync(conn, "CHECKPOINT", ct);
+        await ExecAsync(conn, $"ALTER DATABASE {Db} SET work_mem = '64MB'", ct);
         var sizes = await TextRowsAsync(conn, "SELECT (SELECT count(*) FROM collect.query_store_interval_wide), (SELECT count(*) FROM collect.query_store_grid_daily), pg_size_pretty(pg_total_relation_size('collect.query_store_interval_wide')), pg_size_pretty(pg_total_relation_size('collect.query_store_grid_daily')), (SELECT count(*) FROM collect.query_store_closed_day_built WHERE NOT removed)", ct);
         Say("rows: wide | daily | wide size | daily size | built days: " + string.Join(" ; ", sizes));
         Say($"seed done {sw.ElapsedMilliseconds} ms");
@@ -207,7 +219,7 @@ WHERE i.starts < @end", ct, ("s", ServerId), ("day", day), ("dn", d), ("end", En
     private static async Task ReadAsync(CancellationToken ct)
     {
         var label = Environment.GetEnvironmentVariable("LAB_LABEL") ?? "run";
-        QueryStoreClosedDayRollup.SetReadClockForTests(Db, TickNow, 400);
+        QueryStoreClosedDayRollup.SetReadClockForTests(Db, TickNow, Retention);
         await using var side = new NpgsqlConnection(StoreCs());
         await side.OpenAsync(ct);
         await ExecAsync(side, "SELECT pg_stat_statements_reset()", ct);
@@ -236,7 +248,7 @@ WHERE i.starts < @end", ct, ("s", ServerId), ("day", day), ("dn", d), ("end", En
 
     private static async Task ExplainAsync(CancellationToken ct)
     {
-        QueryStoreClosedDayRollup.SetReadClockForTests(Db, TickNow, 400);
+        QueryStoreClosedDayRollup.SetReadClockForTests(Db, TickNow, Retention);
         await using var conn = new NpgsqlConnection(StoreCs());
         await conn.OpenAsync(ct);
         var runStart = Today0.AddDays(-29);
