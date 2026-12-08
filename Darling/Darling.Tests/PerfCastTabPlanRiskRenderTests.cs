@@ -18,8 +18,9 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #10977: the PerfCast tab's plan risk area, rendered on an STA thread: one row per listed query (hash, crossing multiplier, state word,
-/// grant and line), the count left off the list, and the section's sentence when it lists no risk.
+/// #10977: the PerfCast tab's plan risk area, rendered on an STA thread: one row per listed query (hash, crossing multiplier, state,
+/// grant, line, spills and sentence, the labels in words since #11074), the count left off the list, the section's sentence when it lists
+/// no risk, and the queries multiplier picker after the projection pulls the asked multiplier back.
 /// </summary>
 public sealed class PerfCastTabPlanRiskRenderTests
 {
@@ -71,9 +72,10 @@ public sealed class PerfCastTabPlanRiskRenderTests
             var row = Assert.Single(Rows(tab));
             Assert.Equal("0xE01", row.QueryHash);
             Assert.Equal("1.3x", row.Multiplier);
-            Assert.Equal(PlanRiskEngine.EntryCrossesWithGrowth, row.State);
+            Assert.Equal("crosses with growth", row.State);
             Assert.Equal("40,960 KB", row.Grant);
-            Assert.Equal("per_query_grant_cap 52,428 KB (plan_estimated_available_memory_grant)", row.Line);
+            Assert.Equal("per-query grant cap 52,428 KB (the plan's estimated available memory grant)", row.Line);
+            Assert.Equal("", row.Spills);
 
             Assert.Equal(Visibility.Visible, Line(tab, "PlanRiskLeftOffLine").Visibility);
             Assert.Equal("2 more flagged queries are left off the list.", Line(tab, "PlanRiskLeftOffLine").Text);
@@ -135,7 +137,119 @@ public sealed class PerfCastTabPlanRiskRenderTests
             Assert.Equal("0xE01", Assert.Single(Rows(tab)).QueryHash);
             var note = Line(tab, "PlanRiskNoteLine");
             Assert.Equal(Visibility.Visible, note.Visibility);
-            Assert.Equal("Plan risk (plan_risk): " + sentence, note.Text);
+            Assert.Equal("Plan risk: " + sentence, note.Text);
+        });
+    }
+
+    /// <summary>A listed query that spills today: its own grant is the line, 12 spills in 4 executions, the last at 11-30 21:15 UTC.</summary>
+    private static PlanRiskResult OneSpilling() => new(
+        PlanRiskEngine.StatePlanRisk, "One query spills today.", 1, 1, 0, 0,
+        [new PlanRiskEntry("0xF02", "db", 40000, 1, PlanRiskEngine.SignalSpills, PlanRiskEngine.EntrySpillsToday, 1.0m,
+            PlanRiskEngine.LineItsOwnGrant, null, null, null, null, 4, new DateTime(2026, 11, 30, 21, 15, 0, DateTimeKind.Utc),
+            "estimated", ["Hash Match"], "Today this query spills past its own grant in 4 executions. " + PlanRiskEngine.NotAForecastClause, 12)],
+        0, [PlanRiskEngine.SeekTippingPointLeftOut], [], 2048, null);
+
+    /// <summary>The text of every cell of the plan risk grid's first row as the grid draws it in an off-screen window, by column header.</summary>
+    private static Dictionary<string, string> FirstRowCells(PerfCastTab tab)
+    {
+        var window = new Window { Content = tab, Width = 1400, Height = 900 };
+        try
+        {
+            StaTestThread.ShowOffScreen(window);
+            var grid = (DataGrid)tab.FindName("PlanRiskDataGrid");
+            window.UpdateLayout();
+            grid.ScrollIntoView(grid.Items[0]);
+            grid.UpdateLayout();
+            var row = grid.ItemContainerGenerator.ContainerFromIndex(0) as DataGridRow;
+            Assert.True(row is not null, "the plan risk table drew no row");
+            return grid.Columns.ToDictionary(
+                c => (string)c.Header,
+                c => (c.GetCellContent(row) as TextBlock)?.Text ?? "",
+                StringComparer.Ordinal);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    [Fact]
+    public void ASpillingRow_ShowsItsSentence_ItsSpills_AndItsLabelsInWords()
+    {
+        StaTestThread.Run(() =>
+        {
+            /* #11074: the grid draws the entry's sentence, the spill count and last spill time, and the state and line in words. */
+            var result = OneSpilling();
+            var tab = Shown(new ViewerPerfCastPlanRisk(result.State, result.Sentence, result));
+
+            var cells = FirstRowCells(tab);
+            Assert.Contains(cells.Values, v => v == result.Queries[0].Sentence);
+            Assert.Contains(cells.Values, v => v == "12 spills in 4 spilling executions, last 2026-11-30 21:15 UTC");
+            Assert.Equal("spills today", cells["State"]);
+            Assert.Equal("its own grant", cells["Line"]);
+            Assert.DoesNotContain(cells.Values, v => v.Contains('_', StringComparison.Ordinal));
+        });
+    }
+
+    [Fact]
+    public void TheNoteLine_GivesTheSectionStateInWords_NeverItsEngineLabel()
+    {
+        StaTestThread.Run(() =>
+        {
+            /* #11074: a state the tab has words for, a listed section with its spills not read, and a state it has no words for. */
+            var nothing = new PlanRiskResult(PlanRiskEngine.StateNothingFlagged, "No checked query crosses its line.", 3, 3, 0, 0, [], 0,
+                [PlanRiskEngine.SeekTippingPointLeftOut], [], 2048, null);
+            var tab = Shown(new ViewerPerfCastPlanRisk(nothing.State, nothing.Sentence, nothing));
+            Assert.Equal("Plan risk (nothing flagged): No checked query crosses its line.", Line(tab, "PlanRiskNoteLine").Text);
+
+            var notRead = OneListed(leftOff: 0) with { SpillsRead = false, Sentence = "The spills were not read." };
+            tab.Show(new ViewerPerfCastRead(ViewerPerfCastRead.Data, null, Seed(), PlanRisk: new ViewerPerfCastPlanRisk(notRead.State, notRead.Sentence, notRead)));
+            Assert.Equal("Plan risk: The spills were not read.", Line(tab, "PlanRiskNoteLine").Text);
+
+            var spillsNotRead = nothing with { State = "spills_not_read", Sentence = "The spill read did not finish." };
+            tab.Show(new ViewerPerfCastRead(ViewerPerfCastRead.Data, null, Seed(), PlanRisk: new ViewerPerfCastPlanRisk(spillsNotRead.State, spillsNotRead.Sentence, spillsNotRead)));
+            Assert.Equal("Plan risk (spills not read): The spill read did not finish.", Line(tab, "PlanRiskNoteLine").Text);
+
+            var unknown = nothing with { State = "a_new_engine_state", Sentence = "A new sentence." };
+            tab.Show(new ViewerPerfCastRead(ViewerPerfCastRead.Data, null, Seed(), PlanRisk: new ViewerPerfCastPlanRisk(unknown.State, unknown.Sentence, unknown)));
+            Assert.Equal("Plan risk (a new engine state): A new sentence.", Line(tab, "PlanRiskNoteLine").Text);
+        });
+    }
+
+    [Fact]
+    public void TheLeftOffLine_IsSingularAtOne()
+    {
+        StaTestThread.Run(() =>
+        {
+            var result = OneListed(leftOff: 1);
+            var tab = Shown(new ViewerPerfCastPlanRisk(result.State, result.Sentence, result));
+            Assert.Equal("1 more flagged query is left off the list.", Line(tab, "PlanRiskLeftOffLine").Text);
+        });
+    }
+
+    [Fact]
+    public void ThePicker_ShowsTheMultiplierTheProjectionApplied_AfterAClamp()
+    {
+        StaTestThread.Run(() =>
+        {
+            /* #11074: the choices read as the sentences give a multiplier, and a projection that pulled 3.0x back moves the picker to what
+               it applied: 1.0x, one of the choices, or 1.66x, a value the picker adds a choice for. */
+            var tab = new PerfCastTab();
+            var picker = (ComboBox)tab.FindName("MultiplierComboBox");
+            string Picked() => ((PerfCastTab.PickerChoice<double>)picker.SelectedItem).Text;
+            Assert.Equal(["1.0x", "1.25x", "1.5x", "2.0x", "3.0x"],
+                picker.Items.Cast<PerfCastTab.PickerChoice<double>>().Select(c => c.Text).ToList());
+
+            picker.SelectedIndex = 4;
+            Assert.Equal("3.0x", Picked());
+            tab.Show(new ViewerPerfCastRead(ViewerPerfCastRead.Data, null, Seed() with { QueriesMultiplierApplied = 1.0 }));
+            Assert.Equal("1.0x", Picked());
+            Assert.Equal(5, picker.Items.Count);
+
+            picker.SelectedIndex = 4;
+            tab.Show(new ViewerPerfCastRead(ViewerPerfCastRead.Data, null, Seed() with { QueriesMultiplierApplied = 1.66 }));
+            Assert.Equal("1.66x", Picked());
+            Assert.Equal(1.66, ((PerfCastTab.PickerChoice<double>)picker.SelectedItem).Value);
         });
     }
 

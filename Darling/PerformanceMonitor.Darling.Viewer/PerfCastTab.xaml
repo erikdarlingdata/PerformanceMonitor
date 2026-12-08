@@ -120,9 +120,24 @@
                 <DataGrid.Columns>
                     <DataGridTextColumn Header="Query hash" Binding="{Binding QueryHash}" Width="170"/>
                     <DataGridTextColumn Header="Crosses at" Binding="{Binding Multiplier}" SortMemberPath="MultiplierSort" Width="90"/>
-                    <DataGridTextColumn Header="State" Binding="{Binding State}" Width="150"/>
+                    <DataGridTextColumn Header="State" Binding="{Binding State}" Width="130"/>
                     <DataGridTextColumn Header="Grant today" Binding="{Binding Grant}" SortMemberPath="GrantSortKb" Width="120"/>
-                    <DataGridTextColumn Header="Line" Binding="{Binding Line}" Width="*">
+                    <DataGridTextColumn Header="Line" Binding="{Binding Line}" Width="220">
+                        <DataGridTextColumn.ElementStyle>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="TextWrapping" Value="Wrap"/>
+                            </Style>
+                        </DataGridTextColumn.ElementStyle>
+                    </DataGridTextColumn>
+                    <DataGridTextColumn Header="Spills" Binding="{Binding Spills}" Width="170">
+                        <DataGridTextColumn.ElementStyle>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="TextWrapping" Value="Wrap"/>
+                            </Style>
+                        </DataGridTextColumn.ElementStyle>
+                    </DataGridTextColumn>
+                    <!-- #11074: the entry's sentence says what the row means, so it wraps in its column as the limits table's headroom does. -->
+                    <DataGridTextColumn Header="Risk" Binding="{Binding Sentence}" Width="*">
                         <DataGridTextColumn.ElementStyle>
                             <Style TargetType="TextBlock">
                                 <Setter Property="TextWrapping" Value="Wrap"/>
