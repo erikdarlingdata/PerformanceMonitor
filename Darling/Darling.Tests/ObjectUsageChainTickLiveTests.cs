@@ -485,20 +485,36 @@ VALUES ($1,$2,$3,'tick-sql1',$4,$5,7,'dbo',100,'Orders',$6,'CLUSTERED',$7,0,0,$8
         await PlantServerAsync(connection, ServerOne, ["Alpha", "Beta", "Gamma"], 3, ct);
 
         var calls = new System.Collections.Concurrent.ConcurrentDictionary<string, int>();
+        /* #10947: the order of the two ticks comes from signals, not a delay. Tick one's first build call sets `entered` (it holds the store
+           claim by then) and waits on `release`, so tick two starts only after the claim is held and ends before tick one builds a pair.
+           The claim is a session lock on an idle connection and the tick's bound is five minutes, so the wait is far inside both. */
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         async Task<int> Slow(NpgsqlDataSource ds, int server, string database, int maxSteps, CancellationToken token)
         {
+            if (entered.TrySetResult())
+            {
+                await release.Task.WaitAsync(token);
+            }
+
             calls.AddOrUpdate(database, 1, (_, n) => n + 1);
-            await Task.Delay(400, token);
             return await ObjectUsageChainBuilder.BuildPairAsync(ds, server, database, maxSteps, token);
         }
 
         var first = ObjectUsageChainTick.RunTickAsync(dataSource, int.MaxValue, TimeSpan.FromMinutes(5), Slow, NullLogger.Instance, ct, new ObjectUsageChainTick.TickState());
-        await Task.Delay(150, ct);
-        var second = ObjectUsageChainTick.RunTickAsync(dataSource, int.MaxValue, TimeSpan.FromMinutes(5), Slow, NullLogger.Instance, ct, new ObjectUsageChainTick.TickState());
-        var results = await Task.WhenAll(first, second);
+        if (await Task.WhenAny(entered.Task, first) == first)
+        {
+            await first; // tick one ended without a build call: surface why instead of waiting for a signal that never comes
+        }
 
-        Assert.Equal(new ObjectUsageChainTick.TickResult(3, 9, 0, false), results[0]);
-        Assert.Equal(new ObjectUsageChainTick.TickResult(0, 0, 0, false), results[1]);
+        await entered.Task.WaitAsync(ct);
+        var second = await ObjectUsageChainTick.RunTickAsync(dataSource, int.MaxValue, TimeSpan.FromMinutes(5), Slow, NullLogger.Instance, ct, new ObjectUsageChainTick.TickState());
+        Assert.Equal(new ObjectUsageChainTick.TickResult(0, 0, 0, false), second);
+
+        release.SetResult();
+        var firstResult = await first;
+
+        Assert.Equal(new ObjectUsageChainTick.TickResult(3, 9, 0, false), firstResult);
         Assert.Equal(new[] { 1, 1, 1 }, calls.OrderBy(c => c.Key, StringComparer.Ordinal).Select(c => c.Value).ToArray());
 
         // The claim is released when the tick ends: the next tick takes it.
