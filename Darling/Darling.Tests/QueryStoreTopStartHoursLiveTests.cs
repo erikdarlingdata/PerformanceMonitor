@@ -18,6 +18,7 @@ using NpgsqlTypes;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
 namespace Darling.Tests;
@@ -112,11 +113,15 @@ FROM
         throw new InvalidOperationException("the builder never ran out of hours");
     }
 
+    /// <summary>The running test's scratch database, for a body that opens a <see cref="ViewerDataService"/> on it.</summary>
+    private static readonly AsyncLocal<string?> ScratchConnectionString = new();
+
     private static async Task RunLiveAsync(Func<NpgsqlConnection, NpgsqlDataSource, CancellationToken, Task> body, string? extraSeedSql = null)
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), SkipText);
         var ct = TestContext.Current.CancellationToken;
         await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        ScratchConnectionString.Value = scratch.ConnectionString;
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
@@ -608,7 +613,7 @@ VALUES (TIMESTAMP '2026-01-13 10:20:00', 3, 'db1', 777, 777, 'Regular', TIMESTAM
     /// names the server and the slower route. On the summary route alone the row is missing.
     /// </summary>
     [Fact]
-    public async Task AServerWhoseClockRunsAnHourAhead_KeepsItsRow_AndTheAnswerSaysItTookTheSlowerRoute()
+    public async Task AServerWhoseClockRunsTwoHoursAhead_KeepsItsRow_AndTheAnswerSaysItTookTheSlowerRoute()
     {
         await RunLiveAsync(async (connection, source, ct) =>
         {
@@ -634,6 +639,88 @@ VALUES (TIMESTAMP '2026-01-13 10:20:00', 3, 'db1', 777, 777, 'Regular', TIMESTAM
             Assert.NotEmpty(QueryIds(root));
             Assert.False(root.TryGetProperty("clock_ahead_note", out _));
             Assert.Equal(ReadScope.SourceHourlySummary, scope.Scope.Source);
+        }, SkewedServerSql);
+    }
+
+    /// <summary>
+    /// #10959: the raw table's rows of the skewed server, the same intervals the wide table holds. A window under the grid's and the MCP read's
+    /// minimum reads this table, and its collection-time floor is an hour below the window.
+    /// </summary>
+    private const string SkewedServerRawSql = @"
+INSERT INTO query_store_stats
+    (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc, runtime_stats_interval_id,
+     first_execution_time, last_execution_time, query_hash, query_plan_hash, execution_count, avg_cpu_time_us, avg_duration_us, is_forced_plan,
+     force_failure_count, interval_start_time_utc)
+SELECT 5000000 + row_number() OVER (ORDER BY collection_time, query_id), collection_time, server_id, 'srv3', database_name, query_id, plan_id,
+       execution_type_desc, runtime_stats_interval_id, first_execution_time, last_execution_time, query_hash, query_plan_hash, execution_count,
+       avg_cpu_time_us, avg_duration_us, false, 0, interval_start_time_utc
+FROM collect.query_store_interval_wide
+WHERE server_id = 3;";
+
+    private static async Task<JsonDocument> RawToolAsync(NpgsqlDataSource source, string server, string asOf, CancellationToken ct) =>
+        JsonDocument.Parse(await DarlingMcpDataTools.GetQueryStoreTop(source, server, hours_back: 1, top: Top, database_name: null, as_of: asOf,
+            execution_type: null, module_name: null, full_text: false, previewLength: 100, cancellationToken: ct));
+
+    /// <summary>
+    /// #10959: a one-hour window over every database reads the raw table, whose collection-time floor sat an hour below the window's start. Query 777
+    /// of the server whose clock runs two hours ahead was collected at 10:20 and starts at 12:20, inside [12:00, 13:00), and the floor at 11:00 dropped
+    /// it. The floor moves down by the measured skew, so the row is kept and the answer names the server.
+    /// </summary>
+    [Fact]
+    public async Task ARawRouteReadOfAServerWhoseClockRunsTwoHoursAhead_KeepsItsRow_AndTheAnswerCarriesTheNote()
+    {
+        await RunLiveAsync(async (connection, source, ct) =>
+        {
+            await ExecAsync(connection, SkewedServerRawSql, ct);
+            using var scope = ReadScope.Open(null);
+            using var document = await RawToolAsync(source, "srv3", "2026-01-13T13:00:00Z", ct);
+            var root = document.RootElement;
+            Assert.Equal(ReadScope.SourceRaw, scope.Scope.Source);
+            Assert.Contains(777L, QueryIds(root));
+            Assert.True(root.TryGetProperty("clock_ahead_note", out var note), "the answer names the server whose clock runs ahead");
+            Assert.Contains("srv3", note.GetString(), StringComparison.Ordinal);
+        }, SkewedServerSql);
+    }
+
+    /// <summary>#10959: a raw route read of a server with no skew carries no note, and keeps the rows it always kept.</summary>
+    [Fact]
+    public async Task ARawRouteReadOfAServerWithNoSkew_CarriesNoClockNote()
+    {
+        await RunLiveAsync(async (connection, source, ct) =>
+        {
+            await ExecAsync(connection, SkewedServerRawSql.Replace("'srv3'", "'srv1'", StringComparison.Ordinal).Replace("server_id = 3", "server_id = 1", StringComparison.Ordinal)
+                .Replace("5000000", "6000000", StringComparison.Ordinal), ct);
+            using var document = await RawToolAsync(source, "srv1", "2026-01-13T13:00:00Z", ct);
+            Assert.NotEmpty(QueryIds(document.RootElement));
+            Assert.False(document.RootElement.TryGetProperty("clock_ahead_note", out _));
+        }, SkewedServerSql);
+    }
+
+    /// <summary>#10959: a skewed server's empty answer keeps the note. The window is past every row, so the answer is empty, and the probe still measured the skew.</summary>
+    [Fact]
+    public async Task ASkewedServersEmptyAnswer_StillCarriesTheNote()
+    {
+        await RunLiveAsync(async (connection, source, ct) =>
+        {
+            await ExecAsync(connection, SkewedServerRawSql, ct);
+            using var document = await RawToolAsync(source, "srv3", "2026-01-20T13:00:00Z", ct);
+            var root = document.RootElement;
+            Assert.False(root.TryGetProperty("queries", out var queries) && queries.GetArrayLength() > 0);
+            Assert.True(root.TryGetProperty("clock_ahead_note", out var note), "the empty answer names the server whose clock runs ahead");
+            Assert.Contains("srv3", note.GetString(), StringComparison.Ordinal);
+        }, SkewedServerSql);
+    }
+
+    /// <summary>#10959: the Viewer's grid read of the same window takes the raw table too, and moves its floor by the same skew.</summary>
+    [Fact]
+    public async Task TheViewersRawRead_OfAServerWhoseClockRunsTwoHoursAhead_KeepsItsRow()
+    {
+        await RunLiveAsync(async (connection, source, ct) =>
+        {
+            await ExecAsync(connection, SkewedServerRawSql, ct);
+            await using var viewer = new ViewerDataService(ScratchConnectionString.Value!);
+            var rows = await viewer.GetQueryStoreTopQueriesAsync(3, H(13, 12), H(13, 13), Top, cancellationToken: ct);
+            Assert.Contains(777L, rows.Select(r => r.QueryId));
         }, SkewedServerSql);
     }
 }

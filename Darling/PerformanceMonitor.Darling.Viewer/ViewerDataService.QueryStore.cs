@@ -203,10 +203,12 @@ public sealed partial class ViewerDataService
            The collection_time bounds below are chunk exclusion, not filters, with the slicer read's reasoning: the floor is implied
            by the predicate (an interval is collected after it starts; the hour is clock-skew slack) and the ceiling is the
            longest a row's collection trails its interval's start (QueryStoreIntervalWide.CollectionCeiling). They keep the
-           (server_id, collection_time) index and the chunk pruning. */
+           (server_id, collection_time) index and the chunk pruning.
+           #10959: the floor is the hour plus the skew QueryStoreClockAhead.ApplyAsync set in the read's transaction, so a monitored server
+           whose clock runs ahead keeps the rows it collected before their interval started; with no skew set it is the hour alone. */
         AND   COALESCE(interval_start_time_utc, collection_time) >= $2
         AND   COALESCE(interval_start_time_utc, collection_time) < $3
-        AND   collection_time >= $2 - {{CollectionFloorSlackSql}}
+        AND   collection_time >= $2 - {{QueryStoreClockAhead.CollectionFloorSql}}
         AND   collection_time <= $3 + {{CollectionCeilingSql}}
         AND   ($5::text[] IS NULL OR database_name = ANY($5))
         """;
@@ -1031,6 +1033,12 @@ public sealed partial class ViewerDataService
             {
                 await readOnly.ExecuteNonQueryAsync(cancellationToken);
             }
+
+            /* #10959: a server whose clock runs more than an hour ahead of the store's writes rows collected before their interval started,
+               under this read's collection-time floor. The floor moves down by the measured skew in this transaction. A server with no skew pays
+               the one probe and reads the statement as it was. */
+            await QueryStoreClockAhead.ApplyAsync(
+                connection, transaction, serverId, QueryStoreIntervalWide.PurgeEdgeMargin, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
 
             var rawSql = await WithSelfKeysBeforeCandidateLimitAsync(connection, transaction, QueryTagReadJoin.Apply(QueryStoreTopSql, serverId, tags), cancellationToken);
             await using var command = new Npgsql.NpgsqlCommand(rawSql, connection, transaction);

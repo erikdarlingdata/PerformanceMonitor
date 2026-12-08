@@ -47,19 +47,28 @@ public sealed partial class LocalDataService
     }
 
     /// <summary>
+    /// The collection-time floor of a Query Store read that places a row by its interval's start (#7776, #10959): the window's start less the
+    /// one-day slack, less how far this server's clock runs ahead of ours (<see cref="ReadQueryStoreClockAheadAsync"/>). The top read, the strip,
+    /// the item overlay and the duration trend all take their floor here, so a server whose clock runs ahead keeps its rows in each of them.
+    /// </summary>
+    internal async Task<DateTime> QueryStoreCollectionFloorAsync(int serverId, DateTime startTime) =>
+        startTime.AddDays(-1) - (await ReadQueryStoreClockAheadAsync(serverId) ?? TimeSpan.Zero);
+
+    /// <summary>
     /// The probe (#10959): the server's newest collected rows, from the hot table first. That is where the newest rows are, and it never opens an
-    /// archive file. A server with no hot row (everything archived since its last collection) is probed in the view, bounded below by the archive's
-    /// newest collection time, so DuckDB skips every Parquet row group collected before it. Null: no row found, or the server's clock is not ahead.
+    /// archive file. A server with no hot row (everything archived since its last collection) is probed in the view, which holds the archive:
+    /// bounded by THIS server's newest archived row, since the archive's newest row of any server can be later than this server's last one, and a
+    /// bound at that time would find none of this server's rows. Null: no row found, or the server's clock is not ahead.
     /// </summary>
     internal async Task<TimeSpan?> ReadQueryStoreClockAheadAsync(int serverId)
     {
         var archiveNewest = (await GetArchiveSpanAsync("query_store_stats", "collection_time", CancellationToken.None))?.Newest;
         using var connection = await OpenConnectionAsync();
 
-        var newest = await ReadNewestCollectedAsync(connection, serverId, LiteTextDimensions.HotSource("query_store_stats"), null);
-        if (newest.Collection is null && archiveNewest is DateTime archived)
+        var newest = await ReadNewestCollectedAsync(connection, serverId, LiteTextDimensions.HotSource("query_store_stats"));
+        if (newest.Collection is null && archiveNewest is not null)
         {
-            newest = await ReadNewestCollectedAsync(connection, serverId, "v_query_store_stats", archived);
+            newest = await ReadNewestCollectedAsync(connection, serverId, "v_query_store_stats");
         }
 
         return QueryStoreClockAhead(newest.Collection, newest.IntervalStart);
@@ -68,29 +77,23 @@ public sealed partial class LocalDataService
     /// <summary>One server's newest collection time, and the newest interval start among the rows collected within an hour of it. The hour is the
     /// read's own cycle: a collection pass stamps its rows within it, so no row of the newest pass is missed.</summary>
     private static async Task<(DateTime? Collection, DateTime? IntervalStart)> ReadNewestCollectedAsync(
-        LockedConnection connection, int serverId, string relation, DateTime? notBefore)
+        LockedConnection connection, int serverId, string relation)
     {
-        var bound = notBefore is null ? "" : " AND collection_time >= $2";
-        var joinBound = notBefore is null ? "" : " AND s.collection_time >= $2";
         using var command = connection.CreateCommand();
-        command.CommandText = SwapArchiveView($@"
+        command.CommandText = SwapArchiveView(@"
 WITH newest AS
 (
     SELECT MAX(collection_time) AS collection_time
     FROM v_query_store_stats
-    WHERE server_id = $1{bound}
+    WHERE server_id = $1
 )
 SELECT n.collection_time, MAX(s.interval_start_time_utc)
 FROM newest AS n
 JOIN v_query_store_stats AS s
   ON  s.server_id = $1
-  AND s.collection_time >= n.collection_time - INTERVAL '1 hour'{joinBound}
+  AND s.collection_time >= n.collection_time - INTERVAL '1 hour'
 GROUP BY n.collection_time", "query_store_stats", relation);
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
-        if (notBefore is not null)
-        {
-            command.Parameters.Add(new DuckDBParameter { Value = notBefore.Value });
-        }
 
         using var reader = await command.ExecuteProfiledReaderAsync("query-store-top-clock-ahead");
         if (!await reader.ReadAsync())

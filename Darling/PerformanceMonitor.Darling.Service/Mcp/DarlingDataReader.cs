@@ -3349,11 +3349,14 @@ internal static partial class DarlingDataReader
     /// carries the indentation it renders with inside the top read, which interpolates it at its literal's left margin.
     /// $2/$3 window (naive UTC), $5 databases (NULL = all). The window is the half-open range <c>[$2, $3)</c> by the interval's
     /// start: the interval that starts at $3 belongs to the next window, so back-to-back windows share no interval.
+    /// #10959: the collection-time floor is the hour of slack plus the skew <see cref="QueryStoreClockAhead.ApplyAsync"/> set in the read's
+    /// transaction, so a monitored server whose clock runs ahead keeps the rows it collected before their interval started. With no skew set it
+    /// is the hour alone.
     /// </summary>
     private const string QueryStoreTopRawWindowSql = $$"""
             AND   {{QueryStoreIntervalWide.IntervalStartExpressionSql}} >= $2
             AND   {{QueryStoreIntervalWide.IntervalStartExpressionSql}} < $3
-            AND   collection_time >= $2 - {{QueryStoreIntervalWide.CollectionFloorSlackSql}}
+            AND   collection_time >= $2 - {{QueryStoreClockAhead.CollectionFloorSql}}
             AND   collection_time <= $3 + {{QueryStoreIntervalWide.CollectionCeilingSql}}
             AND   ($5::text[] IS NULL OR database_name = ANY($5))
         """;
@@ -4074,6 +4077,7 @@ internal static partial class DarlingDataReader
            re-read the window; the tail looks up text only until the page is full, so the answer and the lookups
            are the rounds' own (TopFill.FinalCandidates). */
         List<QueryStoreRow> rows;
+        TimeSpan? rawClockAhead;
         /* #7736: the monitor's own statements leave ranked before its candidate limit once the key backfill has run, so the gate and
            the read are one snapshot: one read-only REPEATABLE READ transaction, as the interval-table read below runs in. */
         await using (var connection = await postgres.OpenConnectionAsync(cancellationToken))
@@ -4083,6 +4087,12 @@ internal static partial class DarlingDataReader
             {
                 await readOnly.ExecuteNonQueryAsync(cancellationToken);
             }
+
+            /* #10959: a server whose clock runs more than an hour ahead of the store's writes rows collected before their interval started,
+               under this read's collection-time floor. The floor moves down by the measured skew, in this transaction, and the answer says so.
+               A server with no skew pays the one probe and reads the statement as it was. */
+            rawClockAhead = await QueryStoreClockAhead.ApplyAsync(
+                connection, transaction, serverId, QueryStoreIntervalWide.PurgeEdgeMargin, McpCommandDeadlines.ReadSeconds, cancellationToken);
 
             var rawSql = await WithSelfKeysBeforeCandidateLimitAsync(connection, transaction, QueryTagReadJoin.Apply(QueryStoreTopSql, serverId, tags), cancellationToken);
             await using var command = new NpgsqlCommand(rawSql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds };
@@ -4098,7 +4108,7 @@ internal static partial class DarlingDataReader
 
         ReadScope.NoteSource(ReadScope.SourceRaw);
         ReadScope.NoteRows(rows.Count);
-        return new QueryStoreTopRead(rows, null);
+        return new QueryStoreTopRead(rows, null, ClockAhead: rawClockAhead);
     }
 
     /// <summary>#7736: <paramref name="sql"/> with the self-statement test on the key table in <c>ranked</c>, ahead of its candidate limit,
@@ -4213,7 +4223,7 @@ internal static partial class DarlingDataReader
             TimeSpan? clockAhead = null;
             if (startHours is not null)
             {
-                clockAhead = await ReadQueryStoreTopClockAheadAsync(connection, transaction, serverId, edgeMargin, cancellationToken);
+                clockAhead = await QueryStoreClockAhead.ReadAsync(connection, transaction, serverId, edgeMargin, McpCommandDeadlines.ReadSeconds, cancellationToken);
                 if (clockAhead is not null)
                 {
                     startHours = null;
@@ -4343,27 +4353,6 @@ internal static partial class DarlingDataReader
 
         var startPlan = QueryStoreTopStartHours.Segment(readStart, endUtc, now, edgeMargin, longestSpan, valid);
         return startPlan is { UsesSummary: true } ? startPlan : null;
-    }
-
-    /// <summary>
-    /// #10959: how far this server's clock runs ahead of the store's, from its newest collected hour (<see cref="QueryStoreTopStartHours.ClockAheadProbeSql"/>),
-    /// or null when it does not by more than the hour slack or the server has no row in range. Read in the caller's snapshot.
-    /// </summary>
-    private static async Task<TimeSpan?> ReadQueryStoreTopClockAheadAsync(
-        NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, TimeSpan edgeMargin, CancellationToken cancellationToken)
-    {
-        var probeSql = QueryStoreTopStartHours.ClockAheadProbeSql(edgeMargin);
-        await using var command = new NpgsqlCommand(probeSql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds };
-        AddInt(command, serverId);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        if (!await reader.ReadAsync(cancellationToken))
-        {
-            return null;
-        }
-
-        return QueryStoreTopStartHours.ClockAhead(
-            reader.IsDBNull(0) ? null : reader.GetDateTime(0),
-            reader.IsDBNull(1) ? null : reader.GetDateTime(1));
     }
 
     /// <summary>The longest run of built whole days inside <c>[readStart, endUtc)</c> (<see cref="QueryStoreTopBuiltDaysSql"/>,
@@ -4623,6 +4612,10 @@ internal static partial class DarlingDataReader
         {
             await readOnly.ExecuteNonQueryAsync(cancellationToken);
         }
+
+        /* #10959: the existence probe reads the rows the raw top read ranks, so it moves the same floor by the same skew. */
+        await QueryStoreClockAhead.ApplyAsync(
+            connection, transaction, serverId, QueryStoreIntervalWide.PurgeEdgeMargin, McpCommandDeadlines.ReadSeconds, cancellationToken);
 
         var selfKeysReady = await QueryStoreSelfKeys.ReadyAsync(connection, transaction, McpCommandDeadlines.ReadSeconds, cancellationToken);
         var probeSql = QueryStoreWindowProbeSql(QueryStoreWindowProbeRawRowsSql, selfKeysReady);

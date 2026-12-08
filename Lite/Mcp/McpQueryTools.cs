@@ -651,11 +651,13 @@ public sealed class McpQueryTools
                     ?? McpHelpers.Status("unavailable", "No Query Store data available. Query Store may not be enabled on target databases.");
             }
 
+            /* #10959: an empty answer from a server whose clock runs ahead still says so: a read that did not move its floor would have dropped the
+               rows that clock puts later than their collection, so a caller reading "nothing" sees why that may be wrong. */
             if (rows.Count == 0)
-                return await WithEmptyWindowNoticeAsync(
+                return WithClockAheadNote(await WithEmptyWindowNoticeAsync(
                     await McpRuntimePrecondition.WithQueryStoreNotWritingHintAsync(
                         await EmptyAnswerAsync(), dataService, resolved.ServerId, resolved.DisplayName, database_name),
-                    dataService, QueryWindowRelation.QueryStoreStats, resolved.ServerId, requestedStart, nowUtc, "query_store_stats");
+                    dataService, QueryWindowRelation.QueryStoreStats, resolved.ServerId, requestedStart, nowUtc, "query_store_stats"), resolved.DisplayName, clockAhead);
 
             var result = rows.Select(r => new
             {
@@ -2244,6 +2246,18 @@ public sealed class McpQueryTools
         await EmptyWindowNoticeAsync(dataService, relation, serverId, requestedStart, windowEnd, table) is { } notice
             ? McpHelpers.QuietUnlessCut(notice.WindowTruncated, notice.EffectiveStart, factual, coveredClaim)
             : factual + coveredClaim;
+
+    /// <summary>#10959: <paramref name="answer"/> with <c>clock_ahead_note</c> when the read measured a clock running ahead of the store's.</summary>
+    private static string WithClockAheadNote(string answer, string serverName, TimeSpan? clockAhead)
+    {
+        if (clockAhead is not { } ahead || System.Text.Json.Nodes.JsonNode.Parse(answer) is not System.Text.Json.Nodes.JsonObject node)
+        {
+            return answer;
+        }
+
+        node["clock_ahead_note"] = LocalDataService.QueryStoreClockAheadNote(serverName, ahead);
+        return node.ToJsonString(McpHelpers.JsonOptions);
+    }
 
     /// <summary><see cref="WithWindowNotice"/> over <see cref="EmptyWindowNoticeAsync"/>: the probe runs only for an empty or unavailable answer.</summary>
     internal static async Task<string> WithEmptyWindowNoticeAsync(

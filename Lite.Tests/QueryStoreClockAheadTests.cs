@@ -159,4 +159,59 @@ public sealed class QueryStoreClockAheadTests : IDisposable
         Assert.Equal([801L], QueryIds(root));
         Assert.False(root.TryGetProperty("clock_ahead_note", out _));
     }
+
+    [Fact]
+    public async Task ASkewedServer_WithNothingInTheWindow_StillCarriesTheNoteOnItsEmptyAnswer()
+    {
+        /* The interval sits 52 hours ago; the window [124 h, 100 h) ago holds none of it. The answer is empty and still names the skew (#10959). */
+        await SeedAsync(Skewed, 777, _now.AddHours(-100), TimeSpan.FromDays(2));
+
+        var root = await TopAsync(Skewed, _now.AddHours(-100));
+
+        Assert.Empty(QueryIds(root));
+        Assert.Contains(Skewed, root.GetProperty("clock_ahead_note").GetString());
+    }
+
+    [Fact]
+    public async Task ASkewedServersStrip_KeepsItsBars_AndAServerWithNoSkewLosesNoneOfItsOwn()
+    {
+        /* The strip places a bar by the interval's start and bounded the read with the same one-day collection floor (#10959). Collected 100 hours
+           ago and starting two days later, the interval sits 52 hours ago, inside the window [72 h, 48 h) ago and below that window's floor, 96 hours ago. */
+        await SeedAsync(Skewed, 777, _now.AddHours(-100), TimeSpan.FromDays(2));
+        await SeedAsync(Straight, 801, _now.AddHours(-60), TimeSpan.FromMinutes(-20));
+
+        var skewed = await _service.GetQueryStoreSlicerDataAsync(_ids[Skewed], 24, _now.AddHours(-72), _now.AddHours(-48));
+        var straight = await _service.GetQueryStoreSlicerDataAsync(_ids[Straight], 24, _now.AddHours(-72), _now.AddHours(-48));
+
+        Assert.Equal(1, skewed.Sum(b => b.SessionCount));
+        Assert.Equal(1, straight.Sum(b => b.SessionCount));
+    }
+
+    [Fact]
+    public async Task ASkewedServerWhoseRowsAreAllArchived_IsProbedByItsOwnNewestArchivedRow_NotAnotherServers()
+    {
+        /* Both servers are archived and the hot table is empty. The archive's newest row, 3 hours ago, is the other server's, later than this
+           server's last archived row, 100 hours ago. A probe bounded at the archive's newest time finds none of this server's rows, measures no
+           skew, and the read drops the row below its one-day floor with no note (#10959). */
+        await SeedAsync(Skewed, 777, _now.AddHours(-100), TimeSpan.FromDays(2));
+        await SeedAsync(Straight, 801, _now.AddHours(-3), TimeSpan.FromMinutes(-20));
+        using (var connection = _duckDb.CreateConnection())
+        {
+            await connection.OpenAsync(TestContext.Current.CancellationToken);
+            var parquetPath = Path.Combine(_duckDb.ArchivePath, "20260101_0000_query_store_stats.parquet").Replace("\\", "/");
+            foreach (var sql in new[] { $"COPY query_store_stats TO '{parquetPath}' (FORMAT PARQUET)", "DELETE FROM query_store_stats" })
+            {
+                using var command = connection.CreateCommand();
+                command.CommandText = sql;
+                await command.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+            }
+        }
+
+        await _duckDb.CreateArchiveViewsAsync();
+
+        var root = await TopAsync(Skewed, _now.AddHours(-48));
+
+        Assert.Contains(777L, QueryIds(root));
+        Assert.Contains(Skewed, root.GetProperty("clock_ahead_note").GetString());
+    }
 }

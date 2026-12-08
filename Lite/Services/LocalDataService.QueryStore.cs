@@ -32,14 +32,19 @@ public partial class LocalDataService
         var (startTime, endTime) = GetTimeRange(hoursBack, fromDate, toDate, asOfUtc: null);
         var bucketMinutes = SlicerBuckets.MinutesFor(startTime, endTime);
 
+        /* #10959: the slicer places a bar by the interval's start, as the top read does, so a server whose clock runs ahead of ours has rows below
+           the one-day collection floor. The floor moves down by the skew the probe measures, and is a parameter after the database list. */
+        var collectionFloor = await QueryStoreCollectionFloorAsync(serverId, startTime);
+
         /* #7256: a window that starts after the newest archived row reads the hot table alone. */
-        return await ReadWindowSkippingEmptyArchiveAsync("query_store_stats", "collection_time", startTime.AddDays(-1), ReadAsync, CancellationToken.None);
+        return await ReadWindowSkippingEmptyArchiveAsync("query_store_stats", "collection_time", collectionFloor, ReadAsync, CancellationToken.None);
 
         async Task<List<TimeSliceBucket>> ReadAsync(string relation)
         {
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
         var dbClause = BuildDbInClause(databaseNames, "database_name", 5, out var dbValues);
+        var floorIndex = 5 + dbValues.Count;
         /* $4 is the bucket width in minutes, on the grid every width of SlicerBuckets divides. */
         var bucket = $"time_bucket(to_minutes(CAST($4 AS INTEGER)), COALESCE(interval_start_time_utc, collection_time), {TrendBuckets.OriginSql})";
 
@@ -121,7 +126,7 @@ WITH deduped AS
     -- then back-collected an interval straddling an old window's edge could still omit that one bar; the
     -- data stays in the store, and the alternative (no ceiling) makes every historical window scan to the
     -- present.
-    AND   collection_time >= $2 - INTERVAL '1 day'
+    AND   collection_time >= $" + floorIndex + @"
     AND   collection_time <= $3 + INTERVAL '30 days'" + dbClause + @"
 )
 SELECT
@@ -151,6 +156,7 @@ ORDER BY bucket";
         command.Parameters.Add(new DuckDBParameter { Value = bucketMinutes });
         foreach (var db in dbValues)
             command.Parameters.Add(new DuckDBParameter { Value = db });
+        command.Parameters.Add(new DuckDBParameter { Value = collectionFloor });
 
         var items = new List<TimeSliceBucket>();
         using var reader = await command.ExecuteReaderAsync();
@@ -900,8 +906,12 @@ FROM baseline_winner;";
     {
         var (startTime, endTime) = GetTimeRange(hoursBack, fromDate, toDate, asOfUtc: null);
 
+        /* #10959: the overlay places a point by the interval's start, as the top read does, so its one-day collection floor moves down by the
+           skew the probe measures for a server whose clock runs ahead of ours. The floor is the $7 parameter. */
+        var collectionFloor = await QueryStoreCollectionFloorAsync(serverId, startTime);
+
         /* #7256: a window that starts after the newest archived row reads the hot table alone. */
-        return await ReadWindowSkippingEmptyArchiveAsync("query_store_stats", "collection_time", startTime.AddDays(-1), ReadAsync, CancellationToken.None);
+        return await ReadWindowSkippingEmptyArchiveAsync("query_store_stats", "collection_time", collectionFloor, ReadAsync, CancellationToken.None);
 
         async Task<List<QueryStoreItemTimelinePoint>> ReadAsync(string relation)
         {
@@ -951,7 +961,7 @@ WITH deduped AS
     -- interval is always collected after it starts, and the ceiling is deliberately enormous because a row's
     -- collection_time exceeds its interval start by the interval's length (at most 1 day) plus however far
     -- behind the collector was, which nothing bounds.
-    AND   collection_time >= $5 - INTERVAL '1 day'
+    AND   collection_time >= $7
     AND   collection_time <= $6 + INTERVAL '30 days'
 )
 SELECT
@@ -973,6 +983,7 @@ ORDER BY point_time";
         command.Parameters.Add(new DuckDBParameter { Value = planId });
         command.Parameters.Add(new DuckDBParameter { Value = startTime });
         command.Parameters.Add(new DuckDBParameter { Value = endTime });
+        command.Parameters.Add(new DuckDBParameter { Value = collectionFloor });
 
         var points = new List<QueryStoreItemTimelinePoint>();
         using var reader = await command.ExecuteReaderAsync();
@@ -1360,8 +1371,12 @@ OPTION(RECOMPILE);',
     {
         var (startTime, endTime) = GetTimeRange(hoursBack, fromDate, toDate, asOfUtc);
 
+        /* #10959: the trend places a point by the interval's start, as the top read does, so its one-day collection floor moves down by the
+           skew the probe measures for a server whose clock runs ahead of ours. The floor is a parameter after the database list. */
+        var collectionFloor = await QueryStoreCollectionFloorAsync(serverId, startTime);
+
         /* #7256: a window that starts after the newest archived row reads the hot table alone. */
-        return await ReadWindowSkippingEmptyArchiveAsync("query_store_stats", "collection_time", startTime.AddDays(-1), ReadAsync, CancellationToken.None);
+        return await ReadWindowSkippingEmptyArchiveAsync("query_store_stats", "collection_time", collectionFloor, ReadAsync, CancellationToken.None);
 
         async Task<List<QueryTrendPoint>> ReadAsync(string relation)
         {
@@ -1369,6 +1384,7 @@ OPTION(RECOMPILE);',
         using var command = connection.CreateCommand();
 
         var dbClause = BuildDbInClause(databaseNames, "database_name", 4, out var dbValues);
+        var floorIndex = 4 + dbValues.Count;
 
         command.CommandText = @"
 WITH placed AS
@@ -1406,7 +1422,7 @@ WITH placed AS
         AND   interval_start_time_utc < $3
         -- Pruning bounds only; see the slicer above for why the floor is free and why the ceiling is a
         -- month rather than tight.
-        AND   collection_time >= $2 - INTERVAL '1 day'
+        AND   collection_time >= $" + floorIndex + @"
         AND   collection_time <= $3 + INTERVAL '30 days'
         AND   interval_start_time_utc IS NOT NULL" + dbClause + @"
     ) identified
@@ -1486,6 +1502,7 @@ ORDER BY point_time";
         command.Parameters.Add(new DuckDBParameter { Value = endTime });
         foreach (var db in dbValues)
             command.Parameters.Add(new DuckDBParameter { Value = db });
+        command.Parameters.Add(new DuckDBParameter { Value = collectionFloor });
 
         var items = new List<QueryTrendPoint>();
         using var reader = await command.ExecuteReaderAsync();
