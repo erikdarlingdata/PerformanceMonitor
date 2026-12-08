@@ -216,6 +216,8 @@ public sealed partial class PlanRegressionReducedSourceTests
     public async Task TheYield_EndsWhileAnotherReaderHoldsTheLock_AndTheWriterStillPolls()
     {
         var store = await NewStoreAsync();
+        /* The shipped tail: the host starts every other initializer parked (#8490), and a parked writer is not polling. */
+        store.WriteLockParkTail = DuckDbInitializer.DefaultWriteLockParkTail;
         var token = TestContext.Current.CancellationToken;
         /* Held on a thread of its own: a read lock is exited by the thread that entered it. */
         var held = new ManualResetEventSlim(false);
