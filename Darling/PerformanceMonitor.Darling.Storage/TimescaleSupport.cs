@@ -16895,7 +16895,7 @@ WHERE format('%I.%I', c.chunk_schema, c.chunk_name) = $1)",
             logger?.LogDebug("TimescaleDB: {Table} chunk {Chunk} is still busy, so it is left uncompressed for the next start (#10046)", table, chunk);
         }
 
-        return PerfmonRegroupChunkResult.LeftUncompressed;
+        return extraTry ? PerfmonRegroupChunkResult.Failed : PerfmonRegroupChunkResult.LeftUncompressed;
     }
 
     /* ---------------- aggregate chunk recompress (#10007) ---------------- */
