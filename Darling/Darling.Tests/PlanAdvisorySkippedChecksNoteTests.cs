@@ -44,18 +44,23 @@ public sealed class PlanAdvisorySkippedChecksNoteTests
         return () => now += TimeSpan.FromSeconds(3);
     }
 
+    /// <summary>The clock never advances, so the plan's time limit is never spent.</summary>
+    private static Func<TimeSpan> FrozenClock() => () => TimeSpan.Zero;
+
     [Fact]
     public void WhenTheTimeLimitIsSpent_TheNoteIsOnThePlan_ButNotInThePlanAdvisoryCountsOrList()
     {
         var plan = Plan();
 
-        // The unhurried read: the plan's own warnings, no note.
-        var unhurried = PlanAdvisoryAggregator.Extract([plan]);
-        Assert.DoesNotContain(unhurried.Warnings, w => w.WarningType == PlanAnalyzer.SkippedChecksWarningType);
-
-        PlanRegex.ClockForTest = SlowClock();
+        // The unhurried read: the plan's own warnings, no note. It runs on a frozen clock, so a very
+        // slow machine cannot spend the time limit during it (#11035 review).
+        PlanRegex.ClockForTest = FrozenClock();
         try
         {
+            var unhurried = PlanAdvisoryAggregator.Extract([plan]);
+            Assert.DoesNotContain(unhurried.Warnings, w => w.WarningType == PlanAnalyzer.SkippedChecksWarningType);
+
+            PlanRegex.ClockForTest = SlowClock();
             // The slow read puts the note on the plan, so the aggregator has one to leave out.
             var parsed = PlanAnalysisPipeline.Run(ShowPlanParser.Parse(plan));
             Assert.Contains(parsed.AllWarnings, w => w.WarningType == PlanAnalyzer.SkippedChecksWarningType);
