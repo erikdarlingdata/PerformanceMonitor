@@ -186,10 +186,55 @@ public sealed class PerfCastTabPlanRiskRenderTests
 
             var cells = FirstRowCells(tab);
             Assert.Contains(cells.Values, v => v == result.Queries[0].Sentence);
-            Assert.Contains(cells.Values, v => v == "12 spills in 4 spilling executions, last 2026-11-30 21:15 UTC");
+            Assert.Equal("12 pages spilled, in intervals with 4 executions, last seen 2026-11-30 21:15 UTC", cells["Spills"]);
             Assert.Equal("spills today", cells["State"]);
             Assert.Equal("its own grant", cells["Line"]);
             Assert.DoesNotContain(cells.Values, v => v.Contains('_', StringComparison.Ordinal));
+        });
+    }
+
+    /// <summary>A listed query whose spilling intervals spilled <paramref name="pages"/> pages (null when the store has no count) in
+    /// <paramref name="executions"/> executions.</summary>
+    private static PlanRiskEntry Spilling(string hash, int rank, long? pages, long executions) =>
+        new(hash, "db", 40000 - rank, rank, PlanRiskEngine.SignalSpills, PlanRiskEngine.EntrySpillsToday, 1.0m,
+            PlanRiskEngine.LineItsOwnGrant, null, null, null, null, executions, new DateTime(2026, 12, 8, 14, 0, 0, DateTimeKind.Utc),
+            "estimated", ["Hash Match"], "Sentence.", pages);
+
+    [Fact]
+    public void TheSpillsColumn_SaysPagesSpilled_AndTheExecutionsOfTheSpillingIntervals_SingularAtOne()
+    {
+        StaTestThread.Run(() =>
+        {
+            /* #11074: delta_spills counts 8 KB pages, and the executions are every execution of the intervals that spilled. */
+            var result = new PlanRiskResult(
+                PlanRiskEngine.StatePlanRisk, "Three queries spill today.", 3, 3, 0, 0,
+                [Spilling("0xA", 1, 1, 1), Spilling("0xB", 2, null, 4), Spilling("0xC", 3, 0, 1)],
+                0, [PlanRiskEngine.SeekTippingPointLeftOut], [], 2048, null);
+            var tab = Shown(new ViewerPerfCastPlanRisk(result.State, result.Sentence, result));
+
+            Assert.Equal(
+                [
+                    "1 page spilled, in intervals with 1 execution, last seen 2026-12-08 14:00 UTC",
+                    "spilled in intervals with 4 executions, last seen 2026-12-08 14:00 UTC",
+                    "spilled in intervals with 1 execution, last seen 2026-12-08 14:00 UTC",
+                ],
+                Rows(tab).Select(r => r.Spills).ToList());
+        });
+    }
+
+    [Fact]
+    public void TheSpillsColumn_SortsOnItsNumbers_NotItsText()
+    {
+        StaTestThread.Run(() =>
+        {
+            /* As text, "100 pages spilled, ..." sorts before "9 pages spilled, ...". A query with no spill sorts first. */
+            var result = new PlanRiskResult(
+                PlanRiskEngine.StatePlanRisk, "Three queries.", 3, 3, 0, 0,
+                [Spilling("0xA", 1, 100, 2), Entry("0xB", 2, PlanRiskEngine.EntryCrossesWithGrowth, 2.0m, 10_000), Spilling("0xC", 3, 9, 2)],
+                0, [PlanRiskEngine.SeekTippingPointLeftOut], [], 100_000, null);
+            var tab = Shown(new ViewerPerfCastPlanRisk(result.State, result.Sentence, result));
+
+            Assert.Equal(["0xB", "0xC", "0xA"], SortedOn(tab, "Spills"));
         });
     }
 
@@ -285,6 +330,49 @@ public sealed class PerfCastTabPlanRiskRenderTests
             Assert.Equal(PerfCastTab.LookbackDays[^1], queries[^1].LookbackDays);
             Assert.Equal(3.0, queries[^1].QueriesMultiplier);
             Assert.Equal(Visibility.Collapsed, Line(tab, "MultiplierAppliedLine").Visibility);
+        });
+    }
+
+    [Fact]
+    public void APickerChange_HidesTheAppliedMultiplier_WhenTheNewReadFailsOrDoesNotReturn()
+    {
+        StaTestThread.Run(async () =>
+        {
+            /* #11074: the applied multiplier is the last read's. A lookback change whose read does not return, and a multiplier change
+               whose read fails, both leave no "applied 1.0x" beside the picker. */
+            string answer = "clamp";
+            var never = new TaskCompletionSource<ViewerPerfCastRead>();
+            var tab = new PerfCastTab();
+            tab.InitializeWith(
+                [new DarlingServer(5, "srv-a", "srv-a", true, null)],
+                (_, _) => answer switch
+                {
+                    "clamp" => Task.FromResult(new ViewerPerfCastRead(ViewerPerfCastRead.Data, null, Seed() with { QueriesMultiplierApplied = 1.0 })),
+                    "fail" => Task.FromException<ViewerPerfCastRead>(new InvalidOperationException("seam")),
+                    _ => never.Task,
+                });
+            var lookback = (ComboBox)tab.FindName("LookbackComboBox");
+            var picker = (ComboBox)tab.FindName("MultiplierComboBox");
+            var applied = Line(tab, "MultiplierAppliedLine");
+
+            lookback.SelectedIndex = 0;
+            picker.SelectedIndex = 4;
+            await tab.LoadProjectionAsync();
+            Assert.Equal(Visibility.Visible, applied.Visibility);
+            Assert.Equal("applied 1.0x", applied.Text);
+
+            answer = "never";
+            lookback.SelectedIndex = lookback.Items.Count - 1;
+            Assert.Equal(Visibility.Collapsed, applied.Visibility);
+
+            answer = "clamp";
+            await tab.LoadProjectionAsync();
+            Assert.Equal(Visibility.Visible, applied.Visibility);
+
+            answer = "fail";
+            picker.SelectedIndex = 3;
+            Assert.Equal(Visibility.Collapsed, applied.Visibility);
+            Assert.Equal("2.0x", Picked(tab));
         });
     }
 

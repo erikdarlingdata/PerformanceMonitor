@@ -26,13 +26,15 @@ namespace PerformanceMonitor.Darling.Viewer;
 public sealed record PerfCastLimitRow(string Subject, string TodayUse, string Limit, string Basis, string State, string Headroom, bool IsCurrentProblem);
 
 /// <summary>One row of the PerfCast plan risk table (#10977), built from one listed <see cref="PlanRiskEntry"/>: the query hash, the data
-/// multiplier its grant crosses the line at, the entry's state in words, today's grant, the line with its source in words, the spill
-/// count and last spill time of a query that spills (empty for one that does not), and the entry's sentence (#11074). The grid sorts the
-/// multiplier and grant columns on <paramref name="MultiplierSort"/> (1.0 for a query capped or spilling today, so "today" sorts first) and
-/// <paramref name="GrantSortKb"/> (null when today's grant is not known), not on their display text.</summary>
+/// multiplier its grant crosses the line at, the entry's state in words, today's grant, the line with its source in words, the pages
+/// spilled, the executions of the spilling intervals and the last spilling interval's time of a query that spills (empty for one that does
+/// not), and the entry's sentence (#11074). The grid sorts the multiplier, grant and spills columns on <paramref name="MultiplierSort"/>
+/// (1.0 for a query capped or spilling today, so "today" sorts first), <paramref name="GrantSortKb"/> (null when today's grant is not
+/// known) and <paramref name="SpillSort"/> (the pages spilled, else the executions, null for a query that does not spill), not on their
+/// display text.</summary>
 public sealed record PerfCastPlanRiskRow(
     string QueryHash, string Multiplier, string State, string Grant, string Line, string Spills, string Sentence, decimal MultiplierSort,
-    long? GrantSortKb);
+    long? GrantSortKb, long? SpillSort);
 
 /// <summary>
 /// PerfCast (#10529): one server's CPU headroom projection, read only, over <see cref="ViewerDataService.ReadPerfCastCpuAsync"/>, the
@@ -338,7 +340,7 @@ public partial class PerfCastTab : UserControl
 
     /// <summary>One plan risk row per listed query, in the engine's order. The multiplier is the data multiplier the grant crosses the line
     /// at (none for a query capped or spilling today), the state is in words, the grant is today's in KB, the line is its kind, KB and
-    /// source in words, and the spills are the count and last spill time of a query with spilling executions (#11074).</summary>
+    /// source in words, and the spills are the pages spilled, the executions and the last time of a query's spilling intervals (#11074).</summary>
     internal static IReadOnlyList<PerfCastPlanRiskRow> PlanRiskRows(PlanRiskResult? result) =>
         result is null
             ? Array.Empty<PerfCastPlanRiskRow>()
@@ -357,11 +359,15 @@ public partial class PerfCastTab : UserControl
                     SpillsText(q),
                     q.Sentence,
                     crosses ? q.CrossingMultiplier : 1.0m,
-                    q.TodayKb);
+                    q.TodayKb,
+                    SpillSort(q));
             }).ToList();
 
-    /// <summary>A listed query's spills: the spill count when the store has it, the spilling executions, and the last spill time in UTC,
-    /// empty for a query with no spilling execution.</summary>
+    /// <summary>A listed query's spills as the store measures them: <see cref="PlanRiskEntry.Spills"/> sums delta_spills, the 8 KB pages
+    /// written to tempdb, over the query_stats intervals that ran and spilled; <see cref="PlanRiskEntry.SpillExecutions"/> sums every
+    /// execution in those intervals, spilling or not; and <see cref="PlanRiskEntry.LastSpillUtc"/> is the end of the last of them, in UTC.
+    /// For example "12 pages spilled, in intervals with 4 executions, last seen 2026-12-08 14:00 UTC", or with no page count "spilled in
+    /// intervals with 4 executions, ...". Empty for a query with no spilling interval.</summary>
     internal static string SpillsText(PlanRiskEntry entry)
     {
         if (entry.SpillExecutions is not > 0) return "";
@@ -369,12 +375,21 @@ public partial class PerfCastTab : UserControl
         static string Count(long n, string one, string many) =>
             string.Create(CultureInfo.InvariantCulture, $"{n:N0} {(n == 1 ? one : many)}");
 
-        string executions = Count(entry.SpillExecutions.Value, "spilling execution", "spilling executions");
-        string text = entry.Spills is > 0 ? Count(entry.Spills.Value, "spill", "spills") + " in " + executions : executions;
+        string executions = "in intervals with " + Count(entry.SpillExecutions.Value, "execution", "executions");
+        string text = entry.Spills is > 0
+            ? Count(entry.Spills.Value, "page", "pages") + " spilled, " + executions
+            : "spilled " + executions;
         return entry.LastSpillUtc is { } last
-            ? text + string.Create(CultureInfo.InvariantCulture, $", last {last:yyyy-MM-dd HH:mm} UTC")
+            ? text + string.Create(CultureInfo.InvariantCulture, $", last seen {last:yyyy-MM-dd HH:mm} UTC")
             : text;
     }
+
+    /// <summary>The Spills column's sort key: the pages spilled when the store has them, else the executions of the spilling intervals,
+    /// null for a query with no spilling interval (<see cref="SpillsText"/> is empty for it).</summary>
+    internal static long? SpillSort(PlanRiskEntry entry) =>
+        entry.SpillExecutions is not > 0 ? null
+        : entry.Spills is > 0 ? entry.Spills.Value
+        : entry.SpillExecutions.Value;
 
     /// <summary>#11074: a plan risk label from the engine (a section state, entry state, line kind or line source) in words. A label with
     /// no words here reads as itself with its underscores as spaces, so a state the engine adds never shows blank.</summary>
@@ -810,6 +825,9 @@ public partial class PerfCastTab : UserControl
             ShowLevelStep(null);
         }
 
+        /* The applied multiplier belongs to the last read's projection, so any picker change hides it until the new read shows, and a
+           read that fails or does not return never leaves it beside a picker it no longer matches (#11074). */
+        ShowAppliedMultiplier(projection: null);
         await LoadProjectionAsync();
     }
 
