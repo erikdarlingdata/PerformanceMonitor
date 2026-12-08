@@ -186,9 +186,16 @@ public sealed partial class ViewerDataService
            The plan risk read starts once the CPU read is in and has a counted hour: it fans out to two pooled connections of its own and its
            deadline runs from its start, so it does not spend that deadline waiting for the pool beside the CPU read's connection. The side
            reads take a token of their own, cancelled with the caller's or when the CPU read leaves nothing to project, so none outlives the
-           read. */
+           read.
+           The reads take permits from a gate as wide as this store's pool allows (ViewerReadFanOut.ConcurrentReadsFor), the plan risk read
+           two for its two connections, so a pool smaller than the pick's reads runs them fewer at once instead of queueing them in Npgsql
+           for a connection. Each read's deadline starts once it holds its permits. No fan-out width is declared, so each read keeps the
+           interactive deadline. */
         using var sideReads = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var cpuTask = ViewerServerTab.Timed(timer, "perfcast cpu read", ReadPerfCastCpuHoursAsync(server.ServerId, start, end, timeoutSeconds, cancellationToken));
+        var width = ViewerReadFanOut.ConcurrentReadsFor(PerfCastPoolSizeOverride ?? ViewerStorePool.MaxPoolSizeOf(_dataSource.ConnectionString));
+        using var permits = new SemaphoreSlim(width, width);
+        var cpuTask = ViewerServerTab.Timed(timer, "perfcast cpu read", PermittedAsync(permits, 1, "perfcast cpu read",
+            () => ReadPerfCastCpuHoursAsync(server.ServerId, start, end, timeoutSeconds, cancellationToken), cancellationToken));
 
         /* #10653: the saved projection guardrail, read as of the window's end through the read get_headroom_projection takes, and a tripped
            one turns the quiet answer off. The Viewer reads no perfCast block of darling.json, so it judges at the default tolerance, the
@@ -196,11 +203,13 @@ public sealed partial class ViewerDataService
            unavailable: the projection still shows, never quiet, and an assumption says why. */
         var guardrailRead = GuardrailReadOverride ?? ((serverId, asOf, ct) => PerfCastGuardrailRead.ReadAsync(
             _dataSource, serverId, asOf, PerfCastProjectionCheckRules.DefaultToleranceCpuPoints, timeoutSeconds, ct));
-        var guardrailTask = ViewerServerTab.Timed(timer, "perfcast guardrail read", GuardrailOrUnavailableAsync(
-            ct => guardrailRead(server.ServerId, end, ct), server.DisplayName, timeoutSeconds, sideReads.Token));
-        var limitsFactsTask = ViewerServerTab.Timed(timer, "perfcast sql limits read",
-            ReadPerfCastLimitsFactsAsync(server, end, query.LookbackDays, timeoutSeconds, sideReads.Token));
-        var clockTask = ViewerServerTab.Timed(timer, "perfcast server clock read", ReadPerfCastClockAsync(server, sideReads.Token));
+        var guardrailTask = ViewerServerTab.Timed(timer, "perfcast guardrail read", PermittedAsync(permits, 1, "perfcast guardrail read",
+            () => GuardrailOrUnavailableAsync(ct => guardrailRead(server.ServerId, end, ct), server.DisplayName, timeoutSeconds, sideReads.Token),
+            sideReads.Token));
+        var limitsFactsTask = ViewerServerTab.Timed(timer, "perfcast sql limits read", PermittedAsync(permits, 1, "perfcast sql limits read",
+            () => ReadPerfCastLimitsFactsAsync(server, end, query.LookbackDays, timeoutSeconds, sideReads.Token), sideReads.Token));
+        var clockTask = ViewerServerTab.Timed(timer, "perfcast server clock read", PermittedAsync(permits, 1, "perfcast server clock read",
+            () => ReadPerfCastClockAsync(server, sideReads.Token), sideReads.Token));
 
         HeadroomCpuRead read;
         try
@@ -228,8 +237,8 @@ public sealed partial class ViewerDataService
                 null);
         }
 
-        var planRiskTask = ViewerServerTab.Timed(timer, "perfcast plan risk read",
-            ReadPerfCastPlanRiskAsync(server, end, query.LookbackDays, sideReads.Token));
+        var planRiskTask = ViewerServerTab.Timed(timer, "perfcast plan risk read", PermittedAsync(permits, Math.Min(2, width), "perfcast plan risk read",
+            () => ReadPerfCastPlanRiskAsync(server, end, query.LookbackDays, sideReads.Token), sideReads.Token));
 
         PerfCastGuardrailResult? guardrail;
         PerfCastAssumption? guardrailGap;
@@ -315,6 +324,43 @@ public sealed partial class ViewerDataService
 
         return await DarlingHeadroomReader.ReadAsync(_dataSource, serverId, start, end, timeoutSeconds, cancellationToken);
     }
+
+    /// <summary>#11075: runs <paramref name="read"/> once it holds <paramref name="count"/> of <paramref name="permits"/> (the caller asks
+    /// for no more than the gate holds), and gives them back when it ends however it ends, so a PerfCast pick never holds more pooled connections than its gate
+    /// allows.</summary>
+    private async Task<T> PermittedAsync<T>(SemaphoreSlim permits, int count, string name, Func<Task<T>> read, CancellationToken cancellationToken)
+    {
+        var taken = 0;
+        try
+        {
+            for (; taken < count; taken++)
+            {
+                await permits.WaitAsync(cancellationToken);
+            }
+
+            if (PerfCastReadPermittedOverride is { } permitted)
+            {
+                await permitted(name, cancellationToken);
+            }
+
+            return await read();
+        }
+        finally
+        {
+            if (taken > 0)
+            {
+                permits.Release(taken);
+            }
+        }
+    }
+
+    /// <summary>Runs once a PerfCast read holds its permits, before it starts, with the read's name and token (the tests' seam, #11075).
+    /// Null in the product.</summary>
+    internal Func<string, CancellationToken, Task>? PerfCastReadPermittedOverride { get; set; }
+
+    /// <summary>The pool size a PerfCast pick's gate is sized for in place of the data source's own (the tests' seam, #11075). Null in
+    /// the product.</summary>
+    internal int? PerfCastPoolSizeOverride { get; set; }
 
     /// <summary>Runs just before the CPU read's store read, with its token (the tests' seam, #11075). Null in the product.</summary>
     internal Func<CancellationToken, Task>? CpuReadBeforeOverride { get; set; }

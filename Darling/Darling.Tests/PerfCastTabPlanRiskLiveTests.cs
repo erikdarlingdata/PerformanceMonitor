@@ -197,6 +197,36 @@ VALUES (1, $3, $1, $2, 'db', '0xE01', '0xE01', 50000000, 50000000, 10, 3600, $4,
     }
 
     [Fact]
+    public async Task APoolOfTwo_RunsAtMostTwoOfThePicksReadsAtOnce_AndThePickCompletes()
+    {
+        await WithStoreAsync(async (_, viewer, ct) =>
+        {
+            /* #11075: the pick's gate is sized for a pool of 2 connections (the seam stands in for the data source's pool, since a viewer
+               built on a 2-connection string would publish that pool size to every other test). Every read that gets its permits is held
+               on the hook, so when the pick has started its reads, only as many as the pool allows are past the gate. Released, the pick
+               runs all five and completes. */
+            viewer.PerfCastPoolSizeOverride = 2;
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var permitted = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            viewer.PerfCastReadPermittedOverride = (name, token) =>
+            {
+                permitted.Enqueue(name);
+                return release.Task.WaitAsync(token);
+            };
+
+            var pending = viewer.ReadPerfCastCpuAsync(Query(), ct);
+            Assert.Equal(2, permitted.Count);
+
+            release.SetResult();
+            var read = await pending;
+            Assert.Equal(ViewerPerfCastRead.Data, read.Status);
+            Assert.Equal(5, permitted.Count);
+            Assert.NotNull(read.Guardrail);
+            Assert.Equal(PlanRiskEngine.StatePlanRisk, read.PlanRisk?.State);
+        });
+    }
+
+    [Fact]
     public async Task TheTabsRead_BooksEachReadTheEngineAndTheLimitsJudge_OnTheQuerysClock()
     {
         await WithStoreAsync(async (_, viewer, ct) =>

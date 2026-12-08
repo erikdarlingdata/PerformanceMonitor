@@ -90,7 +90,7 @@ public sealed class PerfCastTabSlowLoadRenderTests
             var calls = 0;
             tab.InitializeWith(
                 new[] { new DarlingServer(5, "Sales", "Sales", true, null) },
-                (query, _) =>
+                (query, token) =>
                 {
                     if (++calls == 1)
                     {
