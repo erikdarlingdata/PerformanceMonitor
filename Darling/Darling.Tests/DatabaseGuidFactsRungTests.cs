@@ -278,7 +278,7 @@ public sealed class DatabaseGuidFactsRungTests
     /// guid NULL and the write succeeds, as does a failed supplemental guid read on the properties row, and a guid that was read is stamped onto every row of its run. A guid that was read but whose stamp
     /// fails (a trigger refuses an UPDATE of database_guid on both tables) rolls back to the stamp's savepoint: the COPY's rows are kept with
     /// the guid NULL and the write still succeeds. The trigger fires only on the guid column, so the earlier stamps behind their own
-    /// savepoints (V341's objective and max size, V343's host facts) are not refused, and every case checks that their values are kept
+    /// savepoints (V341's host facts, V343's objective and max size) are not refused, and every case checks that their values are kept
     /// (#10991).
     /// </summary>
     [Fact]
