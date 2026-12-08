@@ -163,21 +163,20 @@ public sealed class DarlingMcpPerfCastAppliedTools
         }
     }
 
-    /// <summary>An ISO-8601 time as UTC. A time with no offset is taken as UTC.</summary>
+    /// <summary>The ISO-8601 shapes <c>as_of</c> takes (<see cref="McpHelpers.ResolveAsOf"/>), so a date never reads two ways on two hosts.</summary>
+    private static readonly string[] AppliedAtFormats = ["yyyy-MM-dd", "yyyy-MM-ddTHH:mmK", "yyyy-MM-ddTHH:mm:ssK", "yyyy-MM-ddTHH:mm:ss.FFFFFFFK"];
+
+    /// <summary>An ISO-8601 time as UTC. A time with no offset is taken as UTC. A future time parses here and is refused by the caller.</summary>
     internal static bool TryParseUtc(string? value, out DateTime utc)
     {
         utc = default;
-        if (string.IsNullOrWhiteSpace(value))
+        if (string.IsNullOrWhiteSpace(value)
+            || !DateTime.TryParseExact(value.Trim(), AppliedAtFormats, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var parsed))
         {
             return false;
         }
 
-        if (!DateTimeOffset.TryParse(value.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AllowWhiteSpaces, out var parsed))
-        {
-            return false;
-        }
-
-        utc = parsed.UtcDateTime;
+        utc = DateTime.SpecifyKind(parsed, DateTimeKind.Utc);
         return true;
     }
 }

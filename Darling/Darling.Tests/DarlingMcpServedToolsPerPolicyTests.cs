@@ -383,6 +383,7 @@ public sealed class DarlingMcpServedToolsPerPolicyTests
         "purge_now 01100 StoreRequired",
         "recompile_module 01111 StoreRequired server_name",
         "record_investigation_feedback 01100 StoreRequired",
+        "record_perfcast_applied_change 01100 StoreRequired server_name",
         "reject_investigation_note 01100 StoreRequired",
         "reload_config 01100 StoreRequired",
         "remove_alert_source 00100 StoreRequired",
