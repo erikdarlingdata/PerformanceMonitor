@@ -310,16 +310,16 @@ public static class StorageHeadroomProjection
         List<string> hostCaseTwins = [];
         if (addedToDatabase is not null)
         {
-            /* #10942: the host is the files' database named exactly as given. With none, the one database whose name is equal without
-               case stands for it, and with two or more such names (a case-sensitive instance) none takes the addition, so it never lands
-               on a database it may not be. */
+            /* #10942, #10967: the tenant engine names the host as collected, so only the files of the database named exactly take the
+               addition. On a case-sensitive instance a database whose name differs only in case is another database, so with no file
+               named exactly none takes it, and added_to_database names the databases that match only without case. */
             string? hostName = addedToDatabase.DatabaseName;
             if (!files.Any(f => string.Equals(f.DatabaseName, hostName, StringComparison.Ordinal)))
             {
                 hostCaseTwins = files.Select(f => f.DatabaseName)
                     .Where(n => string.Equals(n, hostName, StringComparison.OrdinalIgnoreCase))
                     .Distinct(StringComparer.Ordinal).OrderBy(n => n, StringComparer.Ordinal).ToList();
-                hostName = hostCaseTwins.Count == 1 ? hostCaseTwins[0] : null;
+                hostName = null;
             }
             foreach (var file in files)
             {
@@ -458,8 +458,8 @@ public static class StorageHeadroomProjection
             var growth = (double.IsFinite(addedToDatabase.GrowthMbPerDay) ? Math.Max(0, addedToDatabase.GrowthMbPerDay) : 0).ToString("0.#", CultureInfo.InvariantCulture);
             assumptions.Add(new("added_to_database", taking > 0
                 ? $"The added schemas live in {addedToDatabase.DatabaseName}, so their {Mb(Math.Max(0m, addedToDatabase.SizeMb))} now and {growth} MB a day are spread on its {taking} projected data file{(taking == 1 ? "" : "s")} in proportion to each file's used size, on its used size now and on its slope, and every file limit applies to the sum. SQL Server's proportional fill goes by free space, not used size."
-                : hostCaseTwins.Count > 1
-                    ? $"The added schemas live in {addedToDatabase.DatabaseName}, which no collected data file names exactly, and {hostCaseTwins.Count} databases match it only without case ({string.Join(", ", hostCaseTwins)}), so their {Mb(Math.Max(0m, addedToDatabase.SizeMb))} now and {growth} MB a day were not projected on any of them."
+                : hostCaseTwins.Count > 0
+                    ? $"The added schemas live in {addedToDatabase.DatabaseName}, which no collected data file names exactly, and {(hostCaseTwins.Count == 1 ? "1 database matches" : $"{hostCaseTwins.Count} databases match")} it only without case ({string.Join(", ", hostCaseTwins)}), so their {Mb(Math.Max(0m, addedToDatabase.SizeMb))} now and {growth} MB a day were not projected on {(hostCaseTwins.Count == 1 ? "it" : "any of them")}."
                 : addedToDatabase.SizeMb <= 0m && !(double.IsFinite(addedToDatabase.GrowthMbPerDay) && addedToDatabase.GrowthMbPerDay > 0)
                     ? $"The added schemas live in {addedToDatabase.DatabaseName} and add no size and no growth, so no data file takes them."
                 : hostWithoutLimit > 0

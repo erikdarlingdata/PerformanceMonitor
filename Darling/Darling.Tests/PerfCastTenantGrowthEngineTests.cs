@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Linq;
 using PerformanceMonitor.Analysis.PerfCast;
 using Xunit;
+using SchemaReader = PerformanceMonitor.Darling.Storage.FinOps.DarlingPerfCastSchemaReader;
 
 namespace Darling.Tests;
 
@@ -477,6 +478,99 @@ public sealed class PerfCastTenantGrowthEngineTests
         Assert.Contains("The tenant databases are: alpha.", result.RefusalReason);
     }
 
+    [Fact]
+    public void A_template_left_out_exactly_is_refused_by_name_and_does_not_fall_to_the_unit_equal_without_case()
+    {
+        // #10983: Sample is left out of the size read and sample is collected. tenant_template=Sample names Sample, not sample.
+        var dbs = new List<TenantDatabaseInput> { new("alpha", false, [], 100 * Mb, Mb), new("sample", false, [], 100 * Mb, Mb) };
+        var result = TenantGrowthEngine.Project(new TenantGrowthRequest(dbs, [], Counts(), AsOf, 2, "Sample", new TenantSizeInventory(3, ["Sample"])));
+
+        Assert.Null(result.Tenant);
+        Assert.True(result.TemplateMismatch);
+        Assert.Contains("The template database Sample is on this server, but it has no statement CPU and no file size in the window", result.RefusalReason);
+        Assert.Contains("The tenant databases are: alpha, sample.", result.RefusalReason);
+    }
+
+    [Fact]
+    public void A_template_left_out_in_two_cases_none_exact_is_named_as_typed()
+    {
+        // #10983: Bravo and bravo are both left out and BRAVO is neither, so the left-out message names the template as typed.
+        var lone = new List<TenantDatabaseInput> { new("alpha", false, [], 100 * Mb, Mb) };
+        var result = TenantGrowthEngine.Project(new TenantGrowthRequest(lone, [], Counts(), AsOf, 2, "BRAVO", new TenantSizeInventory(3, ["Bravo", "bravo"])));
+        Assert.Contains("The template database BRAVO matches Bravo and bravo on this server without case, and none exactly. All 2 have no statement CPU", result.RefusalReason);
+        Assert.DoesNotContain("BRAVO is on this server", result.RefusalReason);
+        Assert.True(result.TemplateMismatch);
+    }
+
+    [Fact]
+    public void A_template_left_out_exactly_is_refused_by_name_when_two_collected_databases_equal_it_only_without_case()
+    {
+        // #10983 round 2: Sample is left out, sample and SAMPLE are collected, and none of them is Sample. The exact one is on the server, so
+        // the answer is the left-out message naming Sample, not the case tie.
+        var dbs = new List<TenantDatabaseInput> { new("alpha", false, [], 100 * Mb, Mb), new("sample", false, [], 100 * Mb, Mb), new("SAMPLE", false, [], 100 * Mb, Mb) };
+        var result = TenantGrowthEngine.Project(new TenantGrowthRequest(dbs, [], Counts(), AsOf, 2, "Sample", new TenantSizeInventory(3, ["Sample"])));
+
+        Assert.Null(result.Tenant);
+        Assert.True(result.TemplateMismatch);
+        Assert.Contains("The template database Sample is on this server, but it has no statement CPU and no file size in the window", result.RefusalReason);
+        Assert.DoesNotContain("only without case", result.RefusalReason);
+    }
+
+    [Fact]
+    public void Schema_TemplateNamingASchemaInAnotherDatabase_IsRefused_NamingBothDatabases()
+    {
+        // #10983: Sample.member exists exactly, in database Sample, while database_name is sample.
+        var schemas = new List<TenantDatabaseInput>
+        {
+            Schema("Sample", "member", 2, size: 100 * Mb, growth: Mb),
+            Schema("sample", "member", 2, size: 100 * Mb, growth: Mb),
+            Schema("sample", "other", 3, size: 100 * Mb, growth: Mb),
+        };
+        var result = RunSchemas(schemas, 1, 20, template: "Sample.member", host: "sample");
+
+        Assert.Null(result.Tenant);
+        Assert.True(result.TemplateMismatch);
+        Assert.Contains("names a schema in database Sample, while database_name is sample", result.RefusalReason);
+
+        // The same template with database_name=Sample is the exact unit, and projects.
+        var exact = RunSchemas(schemas, 1, 20, template: "Sample.member", host: "Sample");
+        Assert.Null(exact.RefusalReason);
+        Assert.Equal("Sample.member", exact.Tenant!.DatabaseName);
+    }
+
+    [Fact]
+    public void Schema_TemplateWithNoCaseTwinInTheNamedDatabase_ExactSchemaOnlyInAnotherDatabase_IsRefused_NamingBothDatabases()
+    {
+        // #10983 round 2: other.member matches no unit in database sample, and exists only in database other.
+        // It gets the same refusal as a case twin, not the "matches no tenant schema" list.
+        var schemas = new List<TenantDatabaseInput>
+        {
+            Schema("sample", "member", 2, size: 100 * Mb, growth: Mb),
+            Schema("sample", "other", 3, size: 100 * Mb, growth: Mb),
+            Schema("other", "member", 2, size: 100 * Mb, growth: Mb),
+        };
+        var result = RunSchemas(schemas, 1, 20, template: "other.member", host: "sample");
+
+        Assert.Null(result.Tenant);
+        Assert.True(result.TemplateMismatch);
+        Assert.Contains("names a schema in database other, while database_name is sample", result.RefusalReason);
+    }
+
+    [Fact]
+    public void Schema_TemplateAndDatabaseNameInAnotherCase_StillProjectFromTheOnlyDatabaseCollected()
+    {
+        // #10983: only sample is collected, so SAMPLE.member names no schema in another database.
+        var schemas = new List<TenantDatabaseInput>
+        {
+            Schema("sample", "member", 2, size: 100 * Mb, growth: Mb),
+            Schema("sample", "other", 3, size: 100 * Mb, growth: Mb),
+        };
+        var result = RunSchemas(schemas, 1, 20, template: "SAMPLE.member", host: "SAMPLE");
+
+        Assert.Null(result.RefusalReason);
+        Assert.Equal("sample.member", result.Tenant!.DatabaseName);
+    }
+
     /// <summary>#10539: a schema unit, named database.schema, with the weights of <see cref="Db"/>.</summary>
     private static TenantDatabaseInput Schema(string database, string schema, int weight, long? size = null, double? growth = null) =>
         Db($"{database}.{schema}", weight, size: size, growth: growth) with { HostDatabaseName = database, SchemaName = schema };
@@ -677,6 +771,134 @@ public sealed class PerfCastTenantGrowthEngineTests
         Assert.True(result.ListMismatch);
         Assert.Equal(TenantGrowthEngine.DatabaseNameParameter, result.ListMismatchParameter);
         Assert.Contains("(App, app)", result.RefusalReason);
+    }
+
+    /// <summary>#10967: the five schemas in app, and stale, a database the size read saw whose index rows are all too old for a size
+    /// and which has no module CPU, so it has no unit.</summary>
+    private static TenantGrowthResult RunWithStale(string host)
+    {
+        var schemas = FiveSchemas();
+        return TenantGrowthEngine.Project(new TenantGrowthRequest(schemas, Server(schemas), Counts(), AsOf, 1)
+        {
+            Unit = TenantUnitKind.Schema,
+            StatementCpuHours = Hours().Select(h => new TenantDatabaseCpuHour(h, Ms(20 * 0.5 * Factor(h)))).ToList(),
+            HostDatabaseName = host,
+            ObservedHostDatabaseNames = ["app", "stale"],
+        });
+    }
+
+    [Fact]
+    public void Schema_DatabaseNameOfADatabaseWithOnlyOlderIndexRows_IsEmpty_NotRefusedAsNotCollected()
+    {
+        foreach (var host in new[] { "stale", "STALE" })
+        {
+            var result = RunWithStale(host);
+            Assert.False(result.ListMismatch, result.RefusalReason);
+            Assert.Null(result.ListMismatchParameter);
+            Assert.Contains("stale is collected on this server, but no schema in it has module CPU in the window or an index size in the 3 days before as_of", result.RefusalReason);
+            Assert.DoesNotContain("is not a database collected", result.RefusalReason);
+        }
+
+        // A name no read saw is still refused, and the collected databases it lists include stale.
+        var missing = RunWithStale("nowhere");
+        Assert.True(missing.ListMismatch);
+        Assert.Equal(TenantGrowthEngine.DatabaseNameParameter, missing.ListMismatchParameter);
+        Assert.Contains("database_name nowhere is not a database collected on this server", missing.RefusalReason);
+        Assert.Contains("The collected databases are: app, stale.", missing.RefusalReason);
+    }
+
+    /// <summary>#10967: the schema read of the five schemas in app (module CPU every hour, no size), base with only a baseline procedure
+    /// stats row (a sample interval of 0) and neg with only a negative delta, neither with an index row, fed to the engine as the
+    /// headroom tool feeds it.</summary>
+    private static TenantGrowthResult RunAssembledWithCpuLessDatabases(string host)
+    {
+        var start = DateTime.SpecifyKind(AsOf.AddDays(-28), DateTimeKind.Unspecified);
+        var end = DateTime.SpecifyKind(AsOf, DateTimeKind.Unspecified);
+        var rows = Five.SelectMany(d => Hours().Select(h =>
+                new SchemaReader.SchemaCpuRow("app", d.Name, h, Ms(d.Weight * 0.5 * Factor(h)), 0, 0, 300)))
+            .Append(new SchemaReader.SchemaCpuRow("base", "dbo", AsOf.AddHours(-2), null, 1, 0, null))
+            .Append(new SchemaReader.SchemaCpuRow("neg", "dbo", AsOf.AddHours(-2), null, 0, 1, null))
+            .ToList();
+        var read = SchemaReader.Assemble(
+            start, end,
+            new SchemaReader.ProcedureCpuRead(rows, "procedure_stats", 28 * 24 + 1, 0, []),
+            new PerformanceMonitor.Darling.Storage.FinOps.DarlingPerfCastTenantReader.CpuRead([], "query_stats", 28 * 24 + 1, 0, []),
+            [],
+            new PerformanceMonitor.Darling.Storage.FinOps.DarlingPerfCastTenantReader.RunFacts(null, 0, 0, 0, 0));
+        var (units, _) = read.ToEngineInputs();
+        return TenantGrowthEngine.Project(new TenantGrowthRequest(units, Server(units), Counts(), AsOf, 1)
+        {
+            Unit = TenantUnitKind.Schema,
+            StatementCpuHours = Hours().Select(h => new TenantDatabaseCpuHour(h, Ms(20 * 0.5 * Factor(h)))).ToList(),
+            HostDatabaseName = host,
+            ObservedHostDatabaseNames = read.ObservedDatabases,
+            NewestIndexRunUtc = read.NewestIndexRunUtc,
+        });
+    }
+
+    [Fact]
+    public void Schema_DatabaseNameOfADatabaseWithOnlyBaselineProcedureRows_IsEmpty_NotRefusedAsNotCollected()
+    {
+        foreach (var host in new[] { "base", "neg" })
+        {
+            var result = RunAssembledWithCpuLessDatabases(host);
+            Assert.False(result.ListMismatch, result.RefusalReason);
+            Assert.Null(result.ListMismatchParameter);
+            Assert.DoesNotContain("is not a database collected", result.RefusalReason);
+            Assert.Contains($"{host} is collected on this server, but no schema in it has module CPU in the window or an index size in the 3 days before as_of", result.RefusalReason);
+            // The reason does not claim index rows the database does not have.
+            Assert.DoesNotContain("Its index rows are older", result.RefusalReason);
+        }
+
+        // A name no read saw is still refused, and the collected databases it lists include base and neg.
+        var missing = RunAssembledWithCpuLessDatabases("nowhere");
+        Assert.True(missing.ListMismatch);
+        Assert.Contains("The collected databases are: app, base, neg.", missing.RefusalReason);
+    }
+
+    [Fact]
+    public void Schema_DatabaseNameOfASystemDatabase_GetsTheSystemDatabaseReason_WithOnlyOlderIndexRowsOrWithUnits()
+    {
+        // #10967: msdb has only index rows too old for a size, so it has no unit. It is still a system database.
+        var schemas = FiveSchemas();
+        var stale = TenantGrowthEngine.Project(new TenantGrowthRequest(schemas, Server(schemas), Counts(), AsOf, 1)
+        {
+            Unit = TenantUnitKind.Schema,
+            StatementCpuHours = Hours().Select(h => new TenantDatabaseCpuHour(h, Ms(20 * 0.5 * Factor(h)))).ToList(),
+            HostDatabaseName = "msdb",
+            ObservedHostDatabaseNames = ["app", "msdb"],
+        });
+        Assert.False(stale.ListMismatch, stale.RefusalReason);
+        Assert.Contains("msdb is a system database, and no schema in master, model, msdb or tempdb is a tenant", stale.RefusalReason);
+        Assert.DoesNotContain("is collected on this server, but", stale.RefusalReason);
+
+        // With msdb.dbo as a unit (module CPU in the window), the reason is the same, not that no schema in it has CPU or size.
+        var withUnit = RunSchemas(FiveSchemas().Append(Schema("msdb", "dbo", 9)).ToList(), 1, 20, host: "msdb");
+        Assert.Contains("msdb is a system database", withUnit.RefusalReason);
+        Assert.DoesNotContain("has module CPU or index size in the window", withUnit.RefusalReason);
+    }
+
+    [Fact]
+    public void Schema_NoUnitWithANewestIndexRunRead_SaysTheRunIsTooOld_NotThatTheCollectorMayNotHaveRun()
+    {
+        // #10967: no database_name, and the only index rows (stale's) are too old for a size, so there is no unit at all.
+        TenantGrowthResult RunNoUnit(DateTime? newestRun) =>
+            TenantGrowthEngine.Project(new TenantGrowthRequest([], Server([]), Counts(), AsOf, 1)
+            {
+                Unit = TenantUnitKind.Schema,
+                StatementCpuHours = Hours().Select(h => new TenantDatabaseCpuHour(h, Ms(20 * 0.5 * Factor(h)))).ToList(),
+                ObservedHostDatabaseNames = newestRun is null ? Array.Empty<string>() : new[] { "stale" },
+                NewestIndexRunUtc = newestRun,
+            });
+
+        var named = RunNoUnit(AsOf.AddDays(-5));
+        Assert.Contains("No module CPU and no index size tied to a schema were read", named.RefusalReason);
+        Assert.Contains("The newest index_object_stats run is older than the recent days that give a schema its size", named.RefusalReason);
+        Assert.DoesNotContain("index_object_stats collectors have not run", named.RefusalReason);
+
+        // With no run read, the collector may not have run.
+        var none = RunNoUnit(null);
+        Assert.Contains("The procedure_stats and index_object_stats collectors have not run in it", none.RefusalReason);
     }
 
     [Fact]
