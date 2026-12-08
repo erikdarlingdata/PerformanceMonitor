@@ -33,14 +33,14 @@ public sealed partial class PlanRegressionReducedSourceTests
         private long _now;
         private long? _due;
 
-        public long Timestamp()
+        public long NowTicks()
         {
             lock (_gate) return _now;
         }
 
-        public TimeSpan Since(long from) => Stopwatch.GetElapsedTime(from, Timestamp());
+        public TimeSpan Since(long from) => Stopwatch.GetElapsedTime(from, NowTicks());
 
-        public void Wait(Task wake, TimeSpan duration)
+        public void WaitForWakeOrTime(Task wake, TimeSpan duration)
         {
             lock (_gate)
             {
@@ -141,7 +141,7 @@ public sealed partial class PlanRegressionReducedSourceTests
                         {
                             try
                             {
-                                var started = clock.Timestamp();
+                                var started = clock.NowTicks();
                                 using (store.AcquireWriteLock(PollingWriterBudget))
                                 {
                                     waited = clock.Since(started);
