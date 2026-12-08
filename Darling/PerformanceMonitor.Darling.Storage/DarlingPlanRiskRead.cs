@@ -156,9 +156,11 @@ internal static class DarlingPlanRiskRead
             StoreSnapshotRead: semaphores.Count > 0, SpillsRead: spillsRead, SpillsReadSeconds: NamedSeconds(spillsReadDeadline)));
     }
 
-    /// <summary>The spills read's own deadline in seconds, from its start (#11039). The rank, then the plan and semaphore reads beside the
-    /// spills read, then the plan parse share the section's 10 s: 5 s here leaves the plan parse its time after a slow spills read. Past it
-    /// the answer keeps its ranking, plans, line and judgements, and says the spills were not read.</summary>
+    /// <summary>The spills read's own deadline in seconds, from its start, when the caller passes none (#11039). get_headroom_projection's
+    /// plan_risk section takes it: the rank, then the plan and semaphore reads beside the spills read, then the plan parse share the
+    /// section's 10 s, and 5 s here leaves the plan parse its time after a slow spills read. The Viewer's PerfCast tab passes half its own
+    /// plan risk deadline for the same reason (ViewerDataService.PlanRiskSpillsDeadline). Past the deadline the answer keeps its ranking,
+    /// plans, line and judgements, and says the spills were not read.</summary>
     internal const int SpillsReadSeconds = 5;
 
     /// <summary>The seconds the spills_not_read assumption names: <paramref name="deadline"/>'s whole seconds, at least 1, else
