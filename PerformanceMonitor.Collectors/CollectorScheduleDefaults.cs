@@ -62,7 +62,9 @@ public static class CollectorScheduleDefaults
            default_trace_events). Loss bound: a storm big enough to cycle the buffer between polls drops
            events a faster poll would have caught - the buffer's capacity bounds that either way. */
         ["deadlocks"] = new(5, 30),
-        ["server_config"] = new(0, 30),
+        /* #10999 (Erik, ruled): hourly as well as at connect. A setting changed by someone else while the monitor stays
+           connected showed up only on the daily recapture. sys.configurations is one small read, about 85 rows a capture. */
+        ["server_config"] = new(60, 30),
         ["database_config"] = new(0, 30),
         /* Per-database state as a time series (#db-offline-alert): unlike the load-time
            database_config snapshot (frequency 0), this feeds the "database offline / unhealthy
@@ -530,7 +532,7 @@ public static class CollectorScheduleDefaults
 
     /// <summary>
     /// #3929/#3930 (Erik, ruled 2026-09-23): an on-load collector (<see cref="ResolveFrequencyMinutes"/> = 0 -
-    /// server_config, database_config, database_scoped_config, trace_flags, server_properties) captures on
+    /// database_config, database_scoped_config, trace_flags, server_properties; server_config moved to hourly in #10999) captures on
     /// every connect, but nothing re-ran it on a long, healthy connection. A server connected 30+ days lost its
     /// config snapshot to retention entirely (#3930), and a state that clears — a trace flag turned off — had
     /// no later row to overwrite the stale ON one until the next reconnect (#3929). Both SKUs now ALSO re-run

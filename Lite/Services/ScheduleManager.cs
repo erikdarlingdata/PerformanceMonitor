@@ -790,7 +790,8 @@ public class ScheduleManager
             foreach (var name in s_instanceSnapshotCollectors)
             {
                 var schedule = schedules.FirstOrDefault(s => s.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
-                if (schedule is null || !schedule.Enabled || schedule.FrequencyMinutes != 0)
+                /* #10999: server_config ships hourly, so a collector at 0 or at its shipped frequency is on an unset schedule. */
+                if (schedule is null || !schedule.Enabled || (schedule.FrequencyMinutes != 0 && schedule.FrequencyMinutes != CollectorScheduleDefaults.All[name].FrequencyMinutes))
                 {
                     continue;
                 }
@@ -1409,7 +1410,7 @@ public class ScheduleManager
             new() { Name = "tempdb_stats", Enabled = true, FrequencyMinutes = 1, RetentionDays = 30, Description = "tempdb space usage from sys.dm_db_file_space_usage" },
             new() { Name = "perfmon_stats", Enabled = true, FrequencyMinutes = 1, RetentionDays = 30, Description = "Key performance counters from sys.dm_os_performance_counters" },
             new() { Name = "deadlocks", Enabled = true, FrequencyMinutes = 5, RetentionDays = 30, Description = "Deadlocks from a dedicated PerformanceMonitor_Deadlock XE session (xml_deadlock_report)" },
-            new() { Name = "server_config", Enabled = true, FrequencyMinutes = 0, RetentionDays = 30, Description = "Server configuration (on-load only)" },
+            new() { Name = "server_config", Enabled = true, FrequencyMinutes = 60, RetentionDays = 30, Description = "Server configuration (at connect and hourly)" },
             new() { Name = "database_config", Enabled = true, FrequencyMinutes = 0, RetentionDays = 30, Description = "Database configuration (on-load only)" },
             new() { Name = "database_states", Enabled = true, FrequencyMinutes = 1, RetentionDays = 30, Description = "Per-database state (sys.databases.state_desc) time series; feeds the baseline-deviation database-state alert (not collected on Azure SQL DB)" },
             new() { Name = "memory_grant_stats", Enabled = true, FrequencyMinutes = 1, RetentionDays = 30, Description = "Memory grant statistics from sys.dm_exec_query_memory_grants" },

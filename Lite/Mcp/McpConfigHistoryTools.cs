@@ -41,7 +41,7 @@ public sealed class McpConfigHistoryTools
             requestedStart, windowEnd, table, emptyAnswer: emptyAnswer);
     }
 
-    [McpServerTool(Name = "get_server_config_changes"), Description("Gets server configuration change history by diffing sp_configure (sys.configurations) snapshots. Shows which settings changed, their old vs new configured/in-use values, whether the change requires a restart, and dynamic/advanced flags. NOTE: config is captured on server connect (not on a fixed schedule), so changes are detected between connect snapshots and need at least two.")]
+    [McpServerTool(Name = "get_server_config_changes"), Description("Gets server configuration change history by diffing sp_configure (sys.configurations) snapshots. Shows which settings changed, their old vs new configured/in-use values, whether the change requires a restart, and dynamic/advanced flags. NOTE: server configuration is captured on server connect and then hourly, so changes are detected between snapshots and need at least two.")]
     public static async Task<string> GetServerConfigChanges(
         LocalDataService dataService,
         ServerManager serverManager,
@@ -65,7 +65,7 @@ public sealed class McpConfigHistoryTools
                     /* #10250: a collector with no run ever logged looked at nothing, so the empty answer is unavailable (an offline server keeps its offline answer). */
                     ?? await McpRuntimePrecondition.NeverRanAsync(dataService, resolved.ServerId, resolved.DisplayName, "server_config",
                         await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, McpHelpers.Status("empty",
-                            $"No server configuration changes detected {McpHelpers.InTheLast($"{hours_back} hours")}. Config is captured on connect, so at least two snapshots are needed to detect a change.",
+                            $"No server configuration changes detected {McpHelpers.InTheLast($"{hours_back} hours")}. Server configuration is captured on connect and then hourly, so at least two snapshots are needed to detect a change.",
                             (await WindowNoticeAsync(dataService, QueryWindowRelation.ServerConfig, resolved.ServerId, hours_back, windowEnd, "server_config", emptyAnswer: true)).AsHints()), windowEnd.AddHours(-hours_back)));
 
             var notice = await WindowNoticeAsync(dataService, QueryWindowRelation.ServerConfig, resolved.ServerId, hours_back, windowEnd, "server_config");

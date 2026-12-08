@@ -2855,7 +2855,8 @@ public sealed partial class DarlingWorker
         foreach (var name in s_instanceSnapshotCollectors)
         {
             var effective = StoreConfigProvider.ResolveSchedule(name, server.Runtime.ServerId, _scheduleOverrides);
-            if (!effective.Enabled || effective.FrequencyMinutes != 0)
+            /* #10999: server_config ships hourly, so a collector at 0 or at its shipped frequency is on an unset schedule. */
+            if (!effective.Enabled || (effective.FrequencyMinutes != 0 && effective.FrequencyMinutes != CollectorScheduleDefaults.All[name].FrequencyMinutes))
             {
                 continue;
             }

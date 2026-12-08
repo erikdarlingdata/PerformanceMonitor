@@ -403,7 +403,7 @@ public sealed class CollectorHealthClassifierTests
     /* --- #4000: on-load collectors are no longer staleness-exempt, proven through the real
        CollectorHealthRow (it resolves FrequencyMinutes from CollectorScheduleDefaults by name, same as the
        index_object_stats facts above) rather than a synthetic frequencyMinutes argument - this exercises
-       the catalog-to-1440 resolution and the ladder together. server_config is on-load (FrequencyMinutes 0
+       the catalog-to-1440 resolution and the ladder together. database_config is on-load (FrequencyMinutes 0
        in the catalog); EffectiveRecurringIntervalMinutes gives it the SAME 1440-minute cadence as
        index_object_stats, so the boundaries land on the identical hours. */
 
@@ -411,7 +411,7 @@ public sealed class CollectorHealthClassifierTests
     public void ServerConfig_EffectiveCadence_IsDaily()
     {
         // Pins the resolution #4000 depends on: an on-load collector's raw 0 becomes the daily recapture interval.
-        Assert.Equal(0, CollectorScheduleDefaults.All["server_config"].FrequencyMinutes);
+        Assert.Equal(0, CollectorScheduleDefaults.All["database_config"].FrequencyMinutes);
         Assert.Equal(1440, CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(0));
     }
 
@@ -420,7 +420,7 @@ public sealed class CollectorHealthClassifierTests
     {
         var row = new CollectorHealthRow
         {
-            CollectorName = "server_config",
+            CollectorName = "database_config",
             TotalRuns = 7,
             SuccessCount = 7,
             LastSuccessTime = DateTime.UtcNow.AddHours(-27),
@@ -435,7 +435,7 @@ public sealed class CollectorHealthClassifierTests
            capture that has not succeeded in 37h is now STALE, same boundary as index_object_stats. */
         var row = new CollectorHealthRow
         {
-            CollectorName = "server_config",
+            CollectorName = "database_config",
             TotalRuns = 7,
             SuccessCount = 7,
             LastSuccessTime = DateTime.UtcNow.AddHours(-37),
@@ -453,7 +453,7 @@ public sealed class CollectorHealthClassifierTests
            48h, exactly like any other collector gone dark this long. */
         var viewerRow = new CollectorHealthRow
         {
-            CollectorName = "server_config",
+            CollectorName = "database_config",
             TotalRuns = 7,
             SuccessCount = 7,
             LastSuccessTime = DateTime.UtcNow.AddHours(-49),
@@ -462,7 +462,7 @@ public sealed class CollectorHealthClassifierTests
 
         var serviceRow = new CollectorHealth
         {
-            CollectorName = "server_config",
+            CollectorName = "database_config",
             TotalRuns = 7,
             SuccessCount = 7,
             LastSuccessTime = DateTime.UtcNow.AddHours(-49),
