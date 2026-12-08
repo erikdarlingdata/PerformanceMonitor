@@ -1207,7 +1207,7 @@ public sealed class LegacyQueryStoreFreezeHealTests
             Assert.True(
                 probe.Log.Lines.Count(line => line.Contains("still held the copy's lock", StringComparison.Ordinal)) == 1,
                 $"state {copy.State}: {probe.Log.Joined}");
-            Assert.Equal(1, probe.Log.CountAtLevel(LogLevel.Warning));
+            Assert.True(probe.Log.CountAtLevel(LogLevel.Warning) == 1, $"state {copy.State}: {probe.Log.Joined}");
             Assert.Null(probe.HeldAt("to the long-batch step"));
             Assert.Null((await MarkerAsync(connection, ct))!.LongDay);
         });
