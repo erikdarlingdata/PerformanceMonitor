@@ -191,8 +191,8 @@ public sealed class ServerConfigChangeGateLiveTests
         foreach (var row in rows)
         {
             using var insert = new NpgsqlCommand(
-                "INSERT INTO server_config (config_id, server_id, capture_time, configuration_name, value_configured, value_in_use, is_dynamic, is_advanced) " +
-                "SELECT coalesce(max(config_id), 0) + 1, $1, $2, $3, $4, $5, $6, $7 FROM server_config", connection);
+                "INSERT INTO server_config (config_id, server_id, server_name, capture_time, configuration_name, value_configured, value_in_use, is_dynamic, is_advanced) " +
+                "SELECT coalesce(max(config_id), 0) + 1, $1, 'darling-server-config-gate-e2e', $2, $3, $4, $5, $6, $7 FROM server_config", connection);
             insert.Parameters.AddWithValue(ServerId);
             insert.Parameters.AddWithValue(captureTime);
             insert.Parameters.AddWithValue(row.Name);

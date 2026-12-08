@@ -270,12 +270,11 @@ public sealed class CollectorHealthClassifierTests
         Assert.Equal(expected, CollectorHealthClassifier.StaleThresholdHours(frequencyMinutes), 3);
 
     [Theory]
-    [InlineData("server_config", true)]
     [InlineData("database_config", true)]
     [InlineData("database_scoped_config", true)]
     [InlineData("trace_flags", true)]
     [InlineData("server_properties", true)]
-    [InlineData("SERVER_CONFIG", true)]        // case-insensitive
+    [InlineData("DATABASE_CONFIG", true)]        // case-insensitive
     [InlineData("wait_stats", false)]
     [InlineData("index_object_stats", false)]
     public void IsOnLoadCollector_MatchesTheFreqZeroSet(string collectorName, bool expected) =>
@@ -420,7 +419,7 @@ public sealed class CollectorHealthClassifierTests
     {
         var row = new CollectorHealthRow
         {
-            CollectorName = "server_config",
+            CollectorName = "database_config",
             TotalRuns = 7,
             SuccessCount = 7,
             LastSuccessTime = DateTime.UtcNow.AddHours(-27),
@@ -435,7 +434,7 @@ public sealed class CollectorHealthClassifierTests
            capture that has not succeeded in 37h is now STALE, same boundary as index_object_stats. */
         var row = new CollectorHealthRow
         {
-            CollectorName = "server_config",
+            CollectorName = "database_config",
             TotalRuns = 7,
             SuccessCount = 7,
             LastSuccessTime = DateTime.UtcNow.AddHours(-37),
@@ -453,7 +452,7 @@ public sealed class CollectorHealthClassifierTests
            48h, exactly like any other collector gone dark this long. */
         var viewerRow = new CollectorHealthRow
         {
-            CollectorName = "server_config",
+            CollectorName = "database_config",
             TotalRuns = 7,
             SuccessCount = 7,
             LastSuccessTime = DateTime.UtcNow.AddHours(-49),
@@ -462,7 +461,7 @@ public sealed class CollectorHealthClassifierTests
 
         var serviceRow = new CollectorHealth
         {
-            CollectorName = "server_config",
+            CollectorName = "database_config",
             TotalRuns = 7,
             SuccessCount = 7,
             LastSuccessTime = DateTime.UtcNow.AddHours(-49),

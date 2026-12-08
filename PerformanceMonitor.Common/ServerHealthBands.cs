@@ -2024,7 +2024,6 @@ namespace PerformanceMonitor.Common
         /// </summary>
         private static readonly HashSet<string> OnLoadCollectorNames = new(StringComparer.OrdinalIgnoreCase)
         {
-            "server_config",
             "database_config",
             "database_scoped_config",
             "trace_flags",
@@ -2281,6 +2280,9 @@ namespace PerformanceMonitor.Common
         private static readonly HashSet<string> ZeroIsNormalCollectorNames = new(StringComparer.OrdinalIgnoreCase)
         {
             "trace_flags",
+            /* #11009: Darling checks server_config hourly and stores a capture only when a value changed or the newest one is a
+               day old, so most hourly runs succeed with 0 rows. That is its normal answer, not a stopped collector. */
+            "server_config",
             "running_jobs",
             "plan_correction",
             "pg_replication_slots",
