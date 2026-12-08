@@ -311,7 +311,7 @@ public sealed class QueryStatsSpillsIndexRungTests
 SELECT array_agg(a.attname::text ORDER BY k.ord) FILTER (WHERE k.ord <= i.indnkeyatts),
        array_agg(a.attname::text ORDER BY k.ord) FILTER (WHERE k.ord > i.indnkeyatts),
        pg_get_expr(i.indpred, i.indrelid),
-       i.indrelid::regclass::text
+       (SELECT tn.nspname || '.' || tc.relname FROM pg_class AS tc JOIN pg_namespace AS tn ON tn.oid = tc.relnamespace WHERE tc.oid = i.indrelid)
 FROM pg_index AS i
 JOIN pg_class AS c ON c.oid = i.indexrelid
 JOIN pg_namespace AS n ON n.oid = c.relnamespace
