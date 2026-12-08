@@ -745,7 +745,18 @@ LIMIT $3";
         catch (OperationCanceledException) when (copyBudget.IsCancellationRequested && !passToken.IsCancellationRequested)
         {
             var failedDays = underWay.Value;
-            var (next, whole) = await StepDownQueryStoreDailyCopyBatchAsync(connection, logger, failedDays, passToken);
+
+            /* #10953: the cancel that ended the copy leaves the connection broken when the server's answer to it does not arrive within
+               the connection's Cancellation Timeout (2000 ms by default). The step-down and the pass record below would then each
+               fail on it and log a Warning, so the batch would never shrink and the failed pass would never be counted. A reopen that
+               fails has logged once: the writes could only fail the same way, so the pass answers as it did before. */
+            var wasOpen = connection.State == System.Data.ConnectionState.Open;
+            if (!await ReopenAfterBudgetCutAsync(connection, logger, passToken))
+            {
+                return QueryStoreDailyCopyOutcome.Copying;
+            }
+
+            var (next, whole) = await StepDownQueryStoreDailyCopyBatchAsync(connection, logger, failedDays, passToken, oldSessionMayHoldLock: !wasOpen);
             var what = failedDays > 0 ? "and the batch under way rolled back" : "with no batch under way, so no batch rolled back";
             await RecordQueryStoreDailyCopyPassAsync(
                 connection, logger, QueryStoreDailyCopyOutcome.Refused,
@@ -955,13 +966,13 @@ LIMIT $3";
     /// the copy is whole (the batch was the heal's), read before the lock so a busy lock still names the heal.
     /// </summary>
     private static async Task<(string? Next, bool Whole)> StepDownQueryStoreDailyCopyBatchAsync(
-        NpgsqlConnection connection, ILogger? logger, int failedDays, CancellationToken cancellationToken)
+        NpgsqlConnection connection, ILogger? logger, int failedDays, CancellationToken cancellationToken, bool oldSessionMayHoldLock = false)
     {
         var whole = false;
         try
         {
             whole = (await ReadQueryStoreDailyCopyMarkerAsync(connection, cancellationToken))?.IsDone == true;
-            if (await ScalarAsync(connection, "SELECT pg_try_advisory_lock($1)", cancellationToken, QueryStoreDailyCopyLockKey) is not true)
+            if (!await TakeCopyLockAfterBudgetCutAsync(connection, oldSessionMayHoldLock, cancellationToken))
             {
                 return (null, whole);
             }
@@ -2060,6 +2071,11 @@ LIMIT 1";
                 var oneServer = false;
                 var severalServers = false;
                 var sliceCount = 1;
+
+                /* #10953: the budget's cancel can leave the connection broken, which would fail the server read and the marker write below.
+                   A reopen that fails is not logged here (null logger): the read then fails, the cancel falls through to the step-down,
+                   and the step reopens again and logs that once. */
+                await ReopenAfterBudgetCutAsync(connection, null, pass);
                 using (var shortWait = AfterCutTimeout(pass))
                 {
                     try
@@ -2497,6 +2513,81 @@ ORDER BY d.day";
         var shortWait = CancellationTokenSource.CreateLinkedTokenSource(pass);
         shortWait.CancelAfter(QueryStoreDailyCopyAfterCutTimeout);
         return shortWait;
+    }
+
+    /// <summary>The longest the step-down waits for the copy's own broken session to let go of the copy's advisory lock (#10953).</summary>
+    private static readonly TimeSpan QueryStoreDailyCopyOldSessionLockWait = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// The copy's advisory lock for the step-down. Right after a reopen (<paramref name="oldSessionMayHoldLock"/>, #10953) the copy's
+    /// broken session may still hold it: Npgsql breaks the connection when the server's answer to the cancel request is slow, which
+    /// is when the old backend has not yet stopped the statement and exited, and the lock goes only with that backend. A lock that is
+    /// not free is then tried again every 100 ms for up to <see cref="QueryStoreDailyCopyOldSessionLockWait"/>. A lock another session
+    /// holds past that, or on a connection that was never broken, answers false at once, as before. A cancel of
+    /// <paramref name="cancellationToken"/> propagates.
+    /// </summary>
+    private static async Task<bool> TakeCopyLockAfterBudgetCutAsync(NpgsqlConnection connection, bool oldSessionMayHoldLock, CancellationToken cancellationToken)
+    {
+        if (await ScalarAsync(connection, "SELECT pg_try_advisory_lock($1)", cancellationToken, QueryStoreDailyCopyLockKey) is true)
+        {
+            return true;
+        }
+
+        if (!oldSessionMayHoldLock)
+        {
+            return false;
+        }
+
+        using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        wait.CancelAfter(QueryStoreDailyCopyOldSessionLockWait);
+        while (true)
+        {
+            try
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(100), wait.Token);
+            }
+            catch (OperationCanceledException) when (wait.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            {
+                return false;
+            }
+
+            if (await ScalarAsync(connection, "SELECT pg_try_advisory_lock($1)", cancellationToken, QueryStoreDailyCopyLockKey) is true)
+            {
+                return true;
+            }
+        }
+    }
+
+    /// <summary>
+    /// #10953: after the copy's budget cancel, opens <paramref name="connection"/> again when it is no longer open, so the writes that
+    /// follow the cancel (the step-down, the pass record, the deferral's marker write) run on a live session. Npgsql breaks the connection
+    /// when the server's answer to the cancel request does not arrive within the connection's Cancellation Timeout. The caller's
+    /// connection object is closed and opened again, not replaced, so the steps after the copy see an open connection. The reopen has
+    /// the short timeout (<see cref="QueryStoreDailyCopyAfterCutTimeout"/>) linked to <paramref name="pass"/>. Returns true when the
+    /// connection is open. A reopen that fails or reaches the timeout logs one Warning (none with a null <paramref name="logger"/>)
+    /// and returns false. A cancel of <paramref name="pass"/> propagates. The old session's advisory lock goes with that session.
+    /// </summary>
+    private static async Task<bool> ReopenAfterBudgetCutAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken pass)
+    {
+        if (connection.State == System.Data.ConnectionState.Open)
+        {
+            return true;
+        }
+
+        using var shortWait = AfterCutTimeout(pass);
+        try
+        {
+            return await ReopenBrokenConnectionAsync(
+                connection, logger, shortWait.Token,
+                "The Query Store corrected daily copy's connection broke when its budget cancelled the statement under way, and it could not be reopened, so the writes after the cancel (the batch step-down and the failed-pass record) are lost this pass (#10953): {Message}");
+        }
+        catch (OperationCanceledException) when (shortWait.IsCancellationRequested && !pass.IsCancellationRequested)
+        {
+            logger?.LogWarning(
+                "The Query Store corrected daily copy's connection broke when its budget cancelled the statement under way, and it was not reopened within {Seconds:F0} s, so the writes after the cancel (the batch step-down and the failed-pass record) are lost this pass (#10953).",
+                QueryStoreDailyCopyAfterCutTimeout.TotalSeconds);
+            return false;
+        }
     }
 
     /// <summary>Runs <paramref name="work"/> on the finish budget (or a short timeout): true when it finished, false when the budget cut it (the work is left
