@@ -119,7 +119,12 @@ public static class PlanAdvisoryAggregator
                     byKey[key] = idx;
             }
 
-            warnings.AddRange(plan.AllWarnings);
+            /* #11029: the analyzer's own "Analysis Checks Skipped" note (rule 40, Info) says its time limit cut a check
+               short, which depends on how busy the machine was when the plan was analyzed, not on the plan. Counted as a
+               warning, one plan read twice came out one warning apart (4 against 3 for three plans that raise one each
+               when the first read was slow). The note stays on the statement for the plan viewer. The aggregate counts
+               and lists the plan's own warnings. */
+            warnings.AddRange(plan.AllWarnings.Where(w => w.WarningType != PlanAnalyzer.SkippedChecksWarningType));
         }
 
         return new Details(byKey.Values.ToList(), warnings);
