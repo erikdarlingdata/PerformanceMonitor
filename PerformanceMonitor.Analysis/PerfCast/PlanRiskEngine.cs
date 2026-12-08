@@ -26,9 +26,12 @@ public static class PlanRiskEngine
     /// <summary>At least one query is listed.</summary>
     public const string StatePlanRisk = "plan_risk";
 
-    /// <summary>Every checked query crosses its line at no multiplier in range and none spills (or the spills were not read, which the
-    /// sentence says).</summary>
+    /// <summary>Every checked query crosses its line at no multiplier in range and none spills in reach. Only with the spills read.</summary>
     public const string StateNothingFlagged = "nothing_flagged";
+
+    /// <summary>#11072: no query's grant is listed and the spills read passed its own deadline, so a query that spills today is not known
+    /// to be absent. The sentence says the spills were not read.</summary>
+    public const string StateSpillsNotRead = "spills_not_read";
 
     /// <summary>No stored plan for any candidate and no spill, or no candidate at all: nothing is judged.</summary>
     public const string StateUnavailable = "unavailable";
@@ -167,7 +170,8 @@ public static class PlanRiskEngine
         }
         else
         {
-            state = StateNothingFlagged;
+            /* #11072: with the spills unread, a spilling query goes unlisted, so the state does not say nothing is flagged. */
+            state = request.SpillsRead ? StateNothingFlagged : StateSpillsNotRead;
             sentence = request.SpillsRead
                 ? string.Create(Inv,
                     $"None of the {parsed} queries whose plan was judged against a line passes the most one query can be granted by 10x data, and none of the {candidates.Count} queries with the most CPU spills in reach. Not a forecast of the plans SQL Server picks.")
@@ -175,15 +179,15 @@ public static class PlanRiskEngine
                     $"None of the {parsed} queries whose plan was judged against a line passes the most one query can be granted by 10x data. Not a forecast of the plans SQL Server picks.");
         }
 
-        string onlySpills = request.SpillsRead ? "so only their spills are judged" : "and their spills were not read, so they are not judged";
         if (state != StateUnavailable && missing + tooLarge > 0)
         {
-            sentence += string.Create(Inv, $" {missing + tooLarge} of them had no stored plan the section could read ({tooLarge} too large to read, see get_oversized_plan_backlog), {onlySpills}.");
+            int unreadPlans = missing + tooLarge;
+            sentence += string.Create(Inv, $" {unreadPlans} of them had no stored plan the section could read ({tooLarge} too large to read, see get_oversized_plan_backlog), {OnlySpills(request.SpillsRead, unreadPlans)}.");
         }
 
         if (state != StateUnavailable && withoutLine > 0)
         {
-            sentence += string.Create(Inv, $" {withoutLine} parsed with no line to judge against, {onlySpills}.");
+            sentence += string.Create(Inv, $" {withoutLine} parsed with no line to judge against, {OnlySpills(request.SpillsRead, withoutLine)}.");
         }
 
         if (candidates.Count > 0 && !request.SpillsRead)
@@ -194,6 +198,15 @@ public static class PlanRiskEngine
         return new PlanRiskResult(state, sentence, candidates.Count, parsed, missing, tooLarge, shown, leftOff, LeftOut, assumptions,
             request.LargestGrantGivenKb, request.SpillReachNote, withoutLine, request.SpillsRead);
     }
+
+    /// <summary>The clause that says how <paramref name="count"/> unjudged plans are judged, in the singular at 1 (#11072).</summary>
+    private static string OnlySpills(bool spillsRead, int count) => (spillsRead, count == 1) switch
+    {
+        (true, true) => "so only its spills are judged",
+        (true, false) => "so only their spills are judged",
+        (false, true) => "and its spills were not read, so it is not judged",
+        (false, false) => "and their spills were not read, so they are not judged",
+    };
 
     /// <summary>The spills_not_read assumption's sentence (#11039), also the one the section's sentence ends with.</summary>
     private static string SpillsNotReadSentence(PlanRiskRequest request) => string.Create(Inv,

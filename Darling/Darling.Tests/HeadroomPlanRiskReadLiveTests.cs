@@ -307,6 +307,26 @@ VALUES ($3, $4, $1, $2, 'db', $5, $5, $6, $6, 10, 3600, $7, $8, $9)",
     }
 
     [Fact]
+    public void TheQueriesNoteReadsInTheSingularAtOneAndThePluralAboveIt()
+    {
+        /* #11072: each count in the note takes its own number. */
+        static PlanRiskEntry Entry(int i) => new(
+            "0xF0" + i.ToString(CultureInfo.InvariantCulture), "Sales", 1000.0 * i, i, PlanRiskEngine.SignalGrant,
+            PlanRiskEngine.EntryCrossesWithGrowth, 1.5m, PlanRiskEngine.LinePerQueryGrantCap, 52428, PlanRiskEngine.LineSourcePlan, 40960, 60000,
+            null, null, "estimated", ["Sort"], "sentence");
+        static string? Note(int listed, int shown)
+        {
+            var result = new PlanRiskResult(PlanRiskEngine.StatePlanRisk, "sentence", 10, 10, 0, 0,
+                Enumerable.Range(1, listed).Select(Entry).ToList(), 0, [PlanRiskEngine.SeekTippingPointLeftOut], [], null, null);
+            return Element(DarlingMcpHeadroomPlanRisk.Node(result, shown)).GetProperty("queries_note").GetString();
+        }
+
+        Assert.Equal("The reply budget listed 1 of the 2 queries the section shows, so queries_left_off counts 1 flagged query left off the list.", Note(2, 1));
+        Assert.Equal("The reply budget listed 0 of the 2 queries the section shows, so queries_left_off counts 2 flagged queries left off the list.", Note(2, 0));
+        Assert.Equal("The reply budget listed 0 of the 1 query the section shows, so queries_left_off counts 1 flagged query left off the list.", Note(1, 0));
+    }
+
+    [Fact]
     public async Task TheWholeReplyWithPlanRiskFitsTheBudget()
     {
         await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>

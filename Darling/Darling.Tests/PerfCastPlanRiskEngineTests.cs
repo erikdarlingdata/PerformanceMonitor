@@ -260,15 +260,17 @@ public sealed class PerfCastPlanRiskEngineTests
         static PlanRiskCandidate Unread(string hash, PlanRiskPlanFacts? plan, int rank) => new(hash, "db", 1000, rank, plan, false, null, null, null);
         const string NotRead = "The spill read did not finish within its 5 s, so no query's spills are shown and no query is judged on its spills.";
 
-        /* Judged and not listed: nothing_flagged, with no claim that none spills. */
+        /* #11072: judged and not listed on a grant, spills not read: spills_not_read, never nothing_flagged, with no claim that none
+           spills. */
         var quiet = PlanRiskEngine.Compute(new PlanRiskRequest([Unread("0xA", fixedPlan, 1), Unread("0xB", null, 2)], 1000,
             SpillsRead: false, SpillsReadSeconds: 5));
-        Assert.Equal(PlanRiskEngine.StateNothingFlagged, quiet.State);
+        Assert.Equal(PlanRiskEngine.StateSpillsNotRead, quiet.State);
+        Assert.Equal("spills_not_read", quiet.State);
         Assert.False(quiet.SpillsRead);
         Assert.Empty(quiet.Queries);
         Assert.DoesNotContain("spills in reach", quiet.Sentence, StringComparison.Ordinal);
         Assert.DoesNotContain("only their spills are judged", quiet.Sentence, StringComparison.Ordinal);
-        Assert.Contains("1 of them had no stored plan the section could read (0 too large to read, see get_oversized_plan_backlog), and their spills were not read, so they are not judged.", quiet.Sentence, StringComparison.Ordinal);
+        Assert.Contains("1 of them had no stored plan the section could read (0 too large to read, see get_oversized_plan_backlog), and its spills were not read, so it is not judged.", quiet.Sentence, StringComparison.Ordinal);
         Assert.EndsWith(NotRead, quiet.Sentence, StringComparison.Ordinal);
         Assert.Equal(NotRead, Assert.Single(quiet.Assumptions, a => a.Key == "spills_not_read").Sentence);
 
@@ -278,19 +280,49 @@ public sealed class PerfCastPlanRiskEngineTests
         Assert.Contains("and their spills were not read, so no plan risk is judged.", noLine.Sentence, StringComparison.Ordinal);
         Assert.DoesNotContain("none spills", noLine.Sentence, StringComparison.Ordinal);
 
-        /* A grant still listed keeps its judgement and has no spill fields. */
+        /* A grant still listed keeps its judgement, the state stays plan_risk, and the entry has no spill fields. */
         var listed = PlanRiskEngine.Compute(new PlanRiskRequest([Unread("0xA", Grant(1000, 11000), 1)], 20000, SpillsRead: false, SpillsReadSeconds: 5));
+        Assert.Equal(PlanRiskEngine.StatePlanRisk, listed.State);
+        Assert.EndsWith(NotRead, listed.Sentence, StringComparison.Ordinal);
         var entry = Assert.Single(listed.Queries);
         Assert.Equal(PlanRiskEngine.EntryCrossesWithGrowth, entry.State);
         Assert.Null(entry.Spills);
         Assert.Null(entry.SpillExecutions);
         Assert.Null(entry.LastSpillUtc);
 
-        /* Spills read: no spills_not_read assumption, and the result says they were read. */
+        /* Spills read with nothing flagged: nothing_flagged, no spills_not_read assumption, and the result says they were read. */
         var read = Compute(1000, Candidate("0xA", fixedPlan));
+        Assert.Equal(PlanRiskEngine.StateNothingFlagged, read.State);
         Assert.True(read.SpillsRead);
         Assert.DoesNotContain(read.Assumptions, a => a.Key == "spills_not_read");
         Assert.Contains("spills in reach", read.Sentence, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void UnjudgedPlanClauses_ReadInTheSingularAtOne_AndThePluralAboveIt(bool spillsRead)
+    {
+        /* #11072: one judged plan beside one with no stored plan and one with no line, then two of each. */
+        var judged = Grant(1000, 1100, availableKb: 20000);
+        var noLine = Grant(1000, 11000);
+        PlanRiskCandidate C(string hash, PlanRiskPlanFacts? plan, int rank) =>
+            new(hash, "db", 1000, rank, plan, false, spillsRead ? 0 : null, null, null);
+        PlanRiskResult Run(params PlanRiskCandidate[] cs) =>
+            PlanRiskEngine.Compute(new PlanRiskRequest(cs, null, SpillsRead: spillsRead, SpillsReadSeconds: 5));
+
+        var one = Run(C("0xA", judged, 1), C("0xB", null, 2), C("0xC", noLine, 3));
+        var two = Run(C("0xA", judged, 1), C("0xB", null, 2), C("0xD", null, 3), C("0xC", noLine, 4), C("0xE", noLine, 5));
+
+        string singular = spillsRead ? "so only its spills are judged." : "and its spills were not read, so it is not judged.";
+        string plural = spillsRead ? "so only their spills are judged." : "and their spills were not read, so they are not judged.";
+        Assert.Contains(" 1 of them had no stored plan the section could read (0 too large to read, see get_oversized_plan_backlog), " + singular, one.Sentence, StringComparison.Ordinal);
+        Assert.Contains(" 1 parsed with no line to judge against, " + singular, one.Sentence, StringComparison.Ordinal);
+        Assert.Contains(" 2 of them had no stored plan the section could read (0 too large to read, see get_oversized_plan_backlog), " + plural, two.Sentence, StringComparison.Ordinal);
+        Assert.Contains(" 2 parsed with no line to judge against, " + plural, two.Sentence, StringComparison.Ordinal);
+        string expectedState = spillsRead ? PlanRiskEngine.StateNothingFlagged : PlanRiskEngine.StateSpillsNotRead;
+        Assert.Equal(expectedState, one.State);
+        Assert.Equal(expectedState, two.State);
     }
 
     [Fact]

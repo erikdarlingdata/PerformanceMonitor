@@ -165,6 +165,11 @@ internal static class DarlingMcpHeadroomPlanRisk
         return node;
     }
 
+    /// <summary>The queries_note when the reply budget lists <paramref name="shown"/> of <paramref name="listed"/> queries, in the singular
+    /// at 1 (#11072).</summary>
+    private static string QueriesNote(int shown, int listed, int leftOff) => string.Create(Inv,
+        $"The reply budget listed {shown} of the {listed} {(listed == 1 ? "query" : "queries")} the section shows, so queries_left_off counts {leftOff} flagged {(leftOff == 1 ? "query" : "queries")} left off the list.");
+
     /// <summary>The engine's answer with its first <paramref name="shown"/> queries listed.</summary>
     internal static object Node(PlanRiskResult result, int shown) => new
     {
@@ -201,7 +206,7 @@ internal static class DarlingMcpHeadroomPlanRisk
         }).ToList(),
         queries_left_off = result.QueriesLeftOff + result.Queries.Count - shown,
         queries_note = shown < result.Queries.Count
-            ? string.Create(Inv, $"The reply budget listed {shown} of the {result.Queries.Count} queries the section shows, so queries_left_off counts {result.QueriesLeftOff + result.Queries.Count - shown} flagged queries left off the list.")
+            ? QueriesNote(shown, result.Queries.Count, result.QueriesLeftOff + result.Queries.Count - shown)
             : null,
         spill_reach_note = result.SpillReachNote,
         /* #11039: false when the spills read passed its own deadline, so no query's spill fields are read. */

@@ -79,6 +79,11 @@ public sealed class PerfCastTabPlanRiskRenderTests
             Assert.Equal("2 more flagged queries are left off the list.", Line(tab, "PlanRiskLeftOffLine").Text);
             Assert.Equal(Visibility.Collapsed, Line(tab, "PlanRiskNoteLine").Visibility);
 
+            /* #11072: one query left off reads in the singular. */
+            var one = OneListed(leftOff: 1);
+            var oneTab = Shown(new ViewerPerfCastPlanRisk(one.State, one.Sentence, one));
+            Assert.Equal("1 more flagged query is left off the list.", Line(oneTab, "PlanRiskLeftOffLine").Text);
+
             /* Clearing the view clears the rows. */
             tab.Show(null);
             Assert.Empty(Rows(tab));

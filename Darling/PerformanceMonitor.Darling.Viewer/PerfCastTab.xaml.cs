@@ -329,10 +329,12 @@ public partial class PerfCastTab : UserControl
     /// <summary>The line under the plan risk table that counts the flagged queries left off its list, null when none are.</summary>
     internal static string? PlanRiskLeftOffText(PlanRiskResult? result) =>
         result is { QueriesLeftOff: > 0 }
-            ? string.Create(CultureInfo.InvariantCulture, $"{result.QueriesLeftOff} more flagged queries are left off the list.")
+            ? result.QueriesLeftOff == 1
+                ? "1 more flagged query is left off the list."
+                : string.Create(CultureInfo.InvariantCulture, $"{result.QueriesLeftOff} more flagged queries are left off the list.")
             : null;
 
-    /// <summary>The plan risk section's sentence when its state is not plan_risk (nothing flagged, unavailable, not collected or failed)
+    /// <summary>The plan risk section's sentence when its state is not plan_risk (nothing flagged, spills not read, unavailable, not collected or failed)
     /// or its spills were not read (#11039, the sentence then says so), null when it lists its risks with its spills read or there is no
     /// read.</summary>
     internal static string? PlanRiskNote(ViewerPerfCastPlanRisk? planRisk) =>
