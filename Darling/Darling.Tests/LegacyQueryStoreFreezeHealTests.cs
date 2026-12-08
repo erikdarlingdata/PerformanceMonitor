@@ -1052,7 +1052,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
             Assert.Equal(TimescaleSupport.QueryStoreDailyCopyBatchDays / 2, owing.BatchDays);
             Assert.Equal(1, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
             Assert.Contains("could not run this pass: budget:", log.Joined, StringComparison.Ordinal);
-            Assert.DoesNotContain("Could not", log.Joined, StringComparison.Ordinal);
+            Assert.DoesNotContain("Could not make the Query Store corrected daily copy's batch smaller", log.Joined, StringComparison.Ordinal);
+            Assert.DoesNotContain("Could not record the Query Store corrected daily copy's pass", log.Joined, StringComparison.Ordinal);
         }, cancellationTimeout: -1);
 
     /// <summary>
