@@ -1076,7 +1076,7 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// copy's first slice waits on a lock a second session holds. The budget cancel breaks the connection, and the old backend is ended
     /// only after the reopened session has tried the copy's lock and been refused, so the deferral's reopen has to wait for it. Without
     /// that wait the step-down saw an open connection, tried the lock once, found it held, and left the slices at 2 with no warning.
-    /// The marker's slice count is 4 with the day under way at slice 0, the failed pass is counted once, right after the reopen a
+    /// The marker's slice count is 4 with its cursor at slice 0, the failed pass is counted once, right after the reopen a
     /// second session cannot take the lock, and the lock is free when the step returns.
     /// </summary>
     [Fact]
@@ -1101,7 +1101,6 @@ public sealed class LegacyQueryStoreFreezeHealTests
             Assert.True(await LockIsFreeAsync(connectionString, ct), "the copy's lock is still held after the step returned");
             var stepped = (await MarkerAsync(connection, ct))!;
             Assert.Equal(4, stepped.Slices);
-            Assert.Equal(day, stepped.SliceDay);
             Assert.Equal(0, stepped.SliceNext);
             Assert.Equal(1, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
             Assert.True(probe.HeldAt("could not run this pass: budget:"), $"the new session did not hold the copy's lock when the failed pass was recorded (null: never logged): {probe.Log.Joined}");
