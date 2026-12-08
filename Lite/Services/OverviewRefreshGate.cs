@@ -64,7 +64,7 @@ internal sealed class OverviewRefreshGate
             return false;
         }
 
-        return latestRound != _roundAtLastRefresh || _utcNow() - _lastRefreshAtUtc >= Floor;
+        return latestRound != _roundAtLastRefresh;
     }
 
     /// <summary>Records that a refresh started against <paramref name="latestRound"/>, and when. The floor counts from here.</summary>
