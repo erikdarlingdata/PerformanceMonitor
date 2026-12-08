@@ -123,9 +123,9 @@
     {
       "name": "server_config",
       "enabled": true,
-      "frequency_minutes": 0,
+      "frequency_minutes": 60,
       "retention_days": 30,
-      "description": "Server configuration (on-load only)"
+      "description": "Server configuration (at connect and hourly)"
     },
     {
       "name": "database_config",

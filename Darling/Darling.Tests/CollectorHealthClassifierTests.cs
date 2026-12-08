@@ -270,12 +270,12 @@ public sealed class CollectorHealthClassifierTests
         Assert.Equal(expected, CollectorHealthClassifier.StaleThresholdHours(frequencyMinutes), 3);
 
     [Theory]
-    [InlineData("server_config", true)]
+    [InlineData("server_config", false)]   // hourly since #10999
     [InlineData("database_config", true)]
     [InlineData("database_scoped_config", true)]
     [InlineData("trace_flags", true)]
     [InlineData("server_properties", true)]
-    [InlineData("SERVER_CONFIG", true)]        // case-insensitive
+    [InlineData("DATABASE_CONFIG", true)]        // case-insensitive
     [InlineData("wait_stats", false)]
     [InlineData("index_object_stats", false)]
     public void IsOnLoadCollector_MatchesTheFreqZeroSet(string collectorName, bool expected) =>

@@ -108,7 +108,7 @@ public sealed class CollectionHealthEffectiveCadenceTests
     [Fact]
     public void AnOnLoadCollectorReadsAsItsDailyRecapture_AndAnUnknownNameIsLeftAlone()
     {
-        var onLoad = Row("server_config");
+        var onLoad = Row("database_config");
         Apply(onLoad, (_, _) => null);
         Assert.Equal(CollectorScheduleDefaults.OnLoadRecaptureMinutes, onLoad.FrequencyMinutes);
 
