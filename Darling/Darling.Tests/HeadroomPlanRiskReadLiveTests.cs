@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text;
@@ -17,6 +18,7 @@ using Npgsql;
 using PerformanceMonitor.Analysis.PerfCast;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
 namespace Darling.Tests;
@@ -165,8 +167,8 @@ VALUES ($3, $4, $1, $2, 'db', $5, $5, $6, $6, 10, 3600, $7, $8, $9)",
             Assert.Equal("unavailable", node.GetProperty("state").GetString());
             Assert.Equal(1, node.GetProperty("plans_missing").GetInt32());
             Assert.Equal(0, node.GetProperty("queries").GetArrayLength());
-            Assert.StartsWith("None of the 1 queries with the most CPU has a stored plan at or before as_of, so no plan risk is judged.",
-                node.GetProperty("sentence").GetString(), StringComparison.Ordinal);
+            Assert.Equal("None of the 1 queries with the most CPU has a stored plan in its newest 100 samples at or before as_of, so no plan risk is judged. Plan content is kept for plan_content_retention_days.",
+                node.GetProperty("sentence").GetString());
         });
     }
 
@@ -219,9 +221,17 @@ VALUES ($3, $4, $1, $2, 'db', $5, $5, $6, $6, 10, 3600, $7, $8, $9)",
             await QueryRowAsync(c, ct, 1, Matched.AddMinutes(30), "0xE01", 50_000_000, CrossingPlanXml);
         }, async (postgres, ct) =>
         {
-            DarlingMcpHeadroomPlanRisk.TestOnlyBeforePlanParse.Value = token => Task.Delay(Timeout.Infinite, token);
             try
             {
+                /* The section's own deadline, at 1 s: a parse stalled past it answers failed, the timeout named. */
+                DarlingMcpHeadroomPlanRisk.TestOnlyBeforePlanParse.Value = token => Task.Delay(Timeout.Infinite, token);
+                var node = await SectionAsync(postgres, ct, seconds: 1);
+                Assert.Equal("failed", node.GetProperty("state").GetString());
+                Assert.Equal("The plan risk read timed out after 1 s, so no plan risks are given. The CPU answer is complete.", node.GetProperty("sentence").GetString());
+                Assert.Equal(0, node.GetProperty("queries").GetArrayLength());
+
+                /* A timeout inside the whole answer leaves the CPU answer complete. */
+                DarlingMcpHeadroomPlanRisk.TestOnlyBeforePlanParse.Value = _ => Task.FromException(new TimeoutException("seam"));
                 var root = await HeadroomCeilingsReadLiveTests.ProjectAsync(postgres, BoxServer, ct);
                 Assert.False(string.IsNullOrEmpty(root.GetProperty("cpu").GetProperty("state").GetString()));
                 Assert.True(root.GetProperty("cpu").GetProperty("days_total").GetInt32() > 0);
@@ -230,7 +240,6 @@ VALUES ($3, $4, $1, $2, 'db', $5, $5, $6, $6, 10, 3600, $7, $8, $9)",
                 Assert.Equal(string.Create(CultureInfo.InvariantCulture,
                         $"The plan risk read timed out after {DarlingMcpHeadroomPlanRisk.ReadSeconds} s, so no plan risks are given. The CPU answer is complete."),
                     planRisk.GetProperty("sentence").GetString());
-                Assert.Equal(0, planRisk.GetProperty("queries").GetArrayLength());
             }
             finally
             {
@@ -317,6 +326,276 @@ VALUES ($3, $4, $1, $2, 'db', $5, $5, $6, $6, 10, 3600, $7, $8, $9)",
             Assert.Equal(10 - listed, planRisk.GetProperty("queries_left_off").GetInt32());
             /* The reply is written compact with the options the section's cut measures with, so its own bytes are the section's. */
             Assert.True(Encoding.UTF8.GetByteCount(planRisk.GetRawText()) <= DarlingMcpHeadroomPlanRisk.SectionBytes);
+        });
+    }
+
+    /// <summary>A plan whose grant never scales (desired equals required), so it is judged and never listed.</summary>
+    private static readonly string FixedPlanXml = PlanRiskPlanXml.Plan(PlanRiskPlanXml.Statement(40960, 40960, PlanRiskPlanXml.Sort(PlanRiskPlanXml.Scan(100000, 100000))));
+
+    /// <summary>One query_stats row with every column the plan read and the spill read take.</summary>
+    private static Task FullRowAsync(
+        NpgsqlConnection c, CancellationToken ct, long id, DateTime at, string hash, long cpuMicroseconds, string? planXml = null,
+        long? planBytes = null, long maxGrantKb = 0, byte[]? digest = null, string? planHandle = null, long spills = 0) => DarlingMcpTestData.ExecAsync(c, ct,
+        @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, plan_handle, statement_start_offset, statement_end_offset, delta_worker_time, delta_elapsed_time, delta_execution_count, delta_spills, sample_interval_seconds, query_plan_xml, query_plan_xml_bytes, max_grant_kb, query_plan_digest)
+VALUES ($3, $4, $1, $2, 'db', $5, $5 || '_SQL', $10, 0, 400, $6, $6, 10, $11, 3600, $7, $8, $9, $12)",
+        BoxId, BoxServer, id, DarlingMcpTestData.Naive(at), hash, cpuMicroseconds,
+        (object?)planXml ?? DBNull.Value, planBytes is { } b ? (object)b : DBNull.Value, maxGrantKb,
+        (object?)planHandle ?? DBNull.Value, spills, (object?)digest ?? DBNull.Value);
+
+    /// <summary>A captured oversized backlog copy of <paramref name="hash"/>'s row under <paramref name="planHandle"/>.</summary>
+    private static Task BacklogAsync(NpgsqlConnection c, CancellationToken ct, string hash, string planHandle, DateTime capturedAt) => DarlingMcpTestData.ExecAsync(c, ct,
+        @"INSERT INTO collect.oversized_plan_backlog (server_id, collector_name, plan_handle, sql_handle, statement_start_offset, statement_end_offset, database_name, query_hash, observed_bytes, first_seen_at, last_seen_at, plan_xml, captured_at, attempt_count)
+VALUES ($1, 'query_stats', $2, $3 || '_SQL', 0, 400, 'db', $3, 600000, $4, $4, $5, $4, 0)",
+        BoxId, planHandle, hash, DarlingMcpTestData.Naive(capturedAt), CrossingPlanXml);
+
+    private static Func<NpgsqlDataSource, CancellationToken, ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)>> Rollups(RollupAvailability availability) =>
+        (_, _) => ValueTask.FromResult((availability, new RollupCoverage(new Dictionary<string, DateTime>(StringComparer.Ordinal), new Dictionary<string, DateTime>(StringComparer.Ordinal))));
+
+    [Fact]
+    public async Task AHashWhoseNewestHundredSamplesHoldNoPlanCountsInPlansMissingThoughAnOlderRowDoes()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
+        {
+            await CpuHourAsync(c, ct, Matched);
+            await FullRowAsync(c, ct, 1, Matched.AddMinutes(1), "0xN01", 50_000_000, CrossingPlanXml);
+            for (int i = 0; i < DarlingHeadroomReader.PlanRiskRecentRows; i++)
+            {
+                await FullRowAsync(c, ct, 100 + i, Matched.AddMinutes(2).AddSeconds(10 * i), "0xN01", 1_000_000);
+            }
+        }, async (postgres, ct) =>
+        {
+            var node = await SectionAsync(postgres, ct);
+            Assert.Equal("unavailable", node.GetProperty("state").GetString());
+            Assert.Equal(1, node.GetProperty("plans_missing").GetInt32());
+            Assert.Equal(0, node.GetProperty("plans_parsed").GetInt32());
+            Assert.Equal(0, node.GetProperty("queries").GetArrayLength());
+        });
+    }
+
+    [Fact]
+    public async Task TwoRowsAtTheNewestTimePickTheLargerGrantsPlan()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
+        {
+            await CpuHourAsync(c, ct, Matched);
+            await FullRowAsync(c, ct, 1, Matched.AddMinutes(30), "0xT01", 50_000_000, CrossingPlanXml, maxGrantKb: 4096);
+            await FullRowAsync(c, ct, 2, Matched.AddMinutes(30), "0xT01", 50_000_000, FixedPlanXml, maxGrantKb: 1024);
+            await FullRowAsync(c, ct, 3, Matched.AddMinutes(30), "0xT02", 40_000_000, FixedPlanXml, maxGrantKb: 4096);
+            await FullRowAsync(c, ct, 4, Matched.AddMinutes(30), "0xT02", 40_000_000, CrossingPlanXml, maxGrantKb: 1024);
+        }, async (postgres, ct) =>
+        {
+            var node = await SectionAsync(postgres, ct);
+            Assert.Equal(2, node.GetProperty("plans_parsed").GetInt32());
+            Assert.Equal("0xT01", Assert.Single(node.GetProperty("queries").EnumerateArray()).GetProperty("query_hash").GetString());
+        });
+    }
+
+    [Fact]
+    public async Task ADigestWithNoDimensionRowCountsAsMissing()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
+        {
+            await CpuHourAsync(c, ct, Matched);
+            await FullRowAsync(c, ct, 1, Matched.AddMinutes(30), "0xD01", 50_000_000, digest: [0xde, 0xad, 0xbe, 0xef]);
+        }, async (postgres, ct) =>
+        {
+            var node = await SectionAsync(postgres, ct);
+            Assert.Equal("unavailable", node.GetProperty("state").GetString());
+            Assert.Equal(1, node.GetProperty("plans_missing").GetInt32());
+            Assert.Equal(0, node.GetProperty("plans_too_large").GetInt32());
+        });
+    }
+
+    [Fact]
+    public async Task TheBacklogCopyUnderATooLargeRowsKeyIsReadOnlyWhenCapturedInsideTheLookbackByAsOf()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
+        {
+            await CpuHourAsync(c, ct, Matched);
+            await FullRowAsync(c, ct, 1, Matched.AddMinutes(30), "0xB01", 50_000_000, planBytes: 600_000, planHandle: "0xPH01");
+            await FullRowAsync(c, ct, 2, Matched.AddMinutes(30), "0xB02", 40_000_000, planBytes: 600_000, planHandle: "0xPH02");
+            await FullRowAsync(c, ct, 3, Matched.AddMinutes(30), "0xB03", 30_000_000, planBytes: 600_000, planHandle: "0xPH03");
+            await BacklogAsync(c, ct, "0xB01", "0xPH01", Matched.AddHours(1));
+            await BacklogAsync(c, ct, "0xB02", "0xPH02", AsOf.AddHours(1));
+            await BacklogAsync(c, ct, "0xB03", "0xPH03", HeadroomCeilingsReadLiveTests.From.AddHours(-1));
+        }, async (postgres, ct) =>
+        {
+            var node = await SectionAsync(postgres, ct);
+            Assert.Equal("plan_risk", node.GetProperty("state").GetString());
+            Assert.Equal(1, node.GetProperty("plans_parsed").GetInt32());
+            Assert.Equal(2, node.GetProperty("plans_too_large").GetInt32());
+            Assert.Equal(0, node.GetProperty("plans_missing").GetInt32());
+            var query = Assert.Single(node.GetProperty("queries").EnumerateArray());
+            Assert.Equal("0xB01", query.GetProperty("query_hash").GetString());
+            Assert.Equal(1.3m, query.GetProperty("crossing_multiplier").GetDecimal());
+        });
+    }
+
+    [Fact]
+    public async Task LargestGrantGivenIsTheHighestAmongTheCandidatesNewestRowsOnly()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
+        {
+            await CpuHourAsync(c, ct, Matched);
+            for (int i = 1; i <= DarlingHeadroomReader.PlanRiskCandidates; i++)
+            {
+                await FullRowAsync(c, ct, i, Matched.AddMinutes(30), "0xG" + i.ToString("00", CultureInfo.InvariantCulture), 20_000_000, maxGrantKb: 1000 + i);
+            }
+
+            /* The eleventh hash by CPU is no candidate, so its larger grant is not read. */
+            await FullRowAsync(c, ct, 99, Matched.AddMinutes(30), "0xG99", 1_000_000, maxGrantKb: 99_999);
+        }, async (postgres, ct) =>
+        {
+            var node = await SectionAsync(postgres, ct);
+            Assert.Equal(DarlingHeadroomReader.PlanRiskCandidates, node.GetProperty("queries_checked").GetInt32());
+            Assert.Equal(1000 + DarlingHeadroomReader.PlanRiskCandidates, node.GetProperty("largest_grant_given_kb").GetInt64());
+        });
+    }
+
+    [Fact]
+    public async Task SpillingRowsAreListedWithTheirSpillsAndIntervalExecutionsAndARowAtTheFloorIsNot()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
+        {
+            await CpuHourAsync(c, ct, Matched);
+            await FullRowAsync(c, ct, 1, Matched.AddMinutes(30), "0xS01", 50_000_000, spills: 4);
+            /* At the floor itself (the lookback start on a store with no rollups): instant rows read (floor, as_of]. */
+            await FullRowAsync(c, ct, 2, HeadroomCeilingsReadLiveTests.From, "0xS01", 0, spills: 7);
+        }, async (postgres, ct) =>
+        {
+            DarlingMcpHeadroomCeilings.TestOnlyRollupsOf.Value = Rollups(RollupAvailability.None);
+            try
+            {
+                var node = await SectionAsync(postgres, ct);
+                Assert.Equal("plan_risk", node.GetProperty("state").GetString());
+                var query = Assert.Single(node.GetProperty("queries").EnumerateArray());
+                Assert.Equal("spills_today", query.GetProperty("state").GetString());
+                Assert.Equal(4, query.GetProperty("spills").GetInt64());
+                Assert.Equal(10, query.GetProperty("executions_in_spill_intervals").GetInt64());
+                Assert.Equal(Matched.AddMinutes(30), query.GetProperty("last_spill_utc").GetDateTime().ToUniversalTime());
+                Assert.Equal(JsonValueKind.Null, node.GetProperty("spill_reach_note").ValueKind);
+            }
+            finally
+            {
+                DarlingMcpHeadroomCeilings.TestOnlyRollupsOf.Value = null;
+            }
+        });
+    }
+
+    [Fact]
+    public async Task ASpillBeforeTheReachFloorIsNotReadAndTheNoteSaysWhatDecidedTheFloor()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
+        {
+            await CpuHourAsync(c, ct, Matched);
+            await FullRowAsync(c, ct, 1, Matched.AddMinutes(30), "0xS01", 50_000_000, spills: 4);
+        }, async (postgres, ct) =>
+        {
+            /* A tiered store with no measured raw floor reaches its raw retention back from now, past this as_of. */
+            DarlingMcpHeadroomCeilings.TestOnlyRollupsOf.Value = Rollups(RollupAvailability.All);
+            try
+            {
+                var node = await SectionAsync(postgres, ct);
+                Assert.Equal(0, node.GetProperty("queries").GetArrayLength());
+                var note = node.GetProperty("spill_reach_note").GetString()!;
+                Assert.StartsWith("Spills are read from raw query_stats only, back to ", note, StringComparison.Ordinal);
+                Assert.Contains("the later of the oldest raw row this store keeps (else its raw retention back from now) and the raw window get_query_trend serves", note, StringComparison.Ordinal);
+                Assert.Contains("They cover the last 0 of the section's 504 hours", note, StringComparison.Ordinal);
+            }
+            finally
+            {
+                DarlingMcpHeadroomCeilings.TestOnlyRollupsOf.Value = null;
+            }
+        });
+    }
+
+    [Fact]
+    public async Task AResourceSemaphoreRowForTheDefaultPoolsRegularSemaphoreIsTheLine()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
+        {
+            await CpuHourAsync(c, ct, Matched);
+            await FullRowAsync(c, ct, 1, Matched.AddMinutes(30), "0xL01", 50_000_000, CrossingPlanXml);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.memory_grant_stats (collection_id, collection_time, server_id, server_name, resource_semaphore_id, pool_id, target_memory_mb)
+VALUES (1, $1, $2, $3, 0, 2, 200), (2, $1, $2, $3, 1, 2, 900), (3, $1, $2, $3, 0, 1, 900)",
+                DarlingMcpTestData.Naive(Matched), BoxId, BoxServer);
+        }, async (postgres, ct) =>
+        {
+            var node = await SectionAsync(postgres, ct);
+            var query = Assert.Single(node.GetProperty("queries").EnumerateArray());
+            var line = query.GetProperty("line");
+            /* 25% of 200 MB is 51,200 KB, and the smallest k with 1,024 x 10 + 39,936 x k over 512,000 is 13. */
+            Assert.Equal(PlanRiskEngine.LineSourceSemaphore, line.GetProperty("source").GetString());
+            Assert.Equal(51200, line.GetProperty("kb").GetInt64());
+            Assert.Equal(1.3m, query.GetProperty("crossing_multiplier").GetDecimal());
+        });
+    }
+
+    [Fact]
+    public async Task APlanOverTheParseCapCountsInPlansTooLarge()
+    {
+        /* An XML comment pads the plan past the parse cap's UTF-8 bytes. The row's own size is under the capture cap, so only the parse cap moves it. */
+        string padded = CrossingPlanXml.Replace("<BatchSequence>", "<!--" + new string('x', (int)DarlingMcpHeadroomPlanRisk.PlanRiskMaxParseBytes) + "--><BatchSequence>", StringComparison.Ordinal);
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
+        {
+            await CpuHourAsync(c, ct, Matched);
+            await FullRowAsync(c, ct, 1, Matched.AddMinutes(30), "0xP01", 50_000_000, padded);
+        }, async (postgres, ct) =>
+        {
+            var node = await SectionAsync(postgres, ct);
+            Assert.Equal(1, node.GetProperty("plans_too_large").GetInt32());
+            Assert.Equal(0, node.GetProperty("plans_parsed").GetInt32());
+            Assert.Equal(0, node.GetProperty("plans_missing").GetInt32());
+        });
+    }
+
+    /// <summary>#10535: the one ranking statement picks the ten the per-hour read picked, on hours from the io hourly and edge hours from raw
+    /// rows, with a tie at the tenth place going to the smaller hash.</summary>
+    [Fact]
+    public async Task TheRankingStatementPicksTheSameTenAsThePerHourRead()
+    {
+        var old = new DateTime(2026, 11, 20, 9, 0, 0, DateTimeKind.Utc);
+        var recent = new DateTime(2026, 11, 29, 9, 0, 0, DateTimeKind.Utc);
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
+        {
+            await HeadroomCeilingsReadLiveTests.CpuAsync(c, ct, BoxId, BoxServer, 60);
+            for (int k = 1; k <= 12; k++)
+            {
+                /* Hash 11 ties hash 10 exactly, half its CPU in an hour the io hourly serves and half in an edge hour read raw. */
+                long micro = (13 - (k == 11 ? 10 : k)) * 5_000_000L;
+                string hash = "0xR" + k.ToString("00", CultureInfo.InvariantCulture);
+                await FullRowAsync(c, ct, 1000 + k, old.AddMinutes(30), hash, micro);
+                await FullRowAsync(c, ct, 2000 + k, recent.AddMinutes(30), hash, micro);
+            }
+
+            await DarlingMcpTestData.ExecAsync(c, ct, HeadroomCeilingsReadLiveTests.MaterializedRollup(TimescaleSupport.CreateQueryStatsIoHourlySql));
+            await DarlingMcpTestData.ExecAsync(c, ct, "DELETE FROM collect.query_stats WHERE collection_time < $1", DarlingMcpTestData.Naive(AsOf.AddDays(-4)));
+        }, async (postgres, ct) =>
+        {
+            var from = HeadroomCeilingsReadLiveTests.From;
+            var hours = Enumerable.Range(0, 21 * 24 + 1).Select(i => from.AddHours(i)).Where(h => h < AsOf).ToList();
+            var coverage = HeadroomCeilingsReadLiveTests.CoverageOf(from, AsOf.AddDays(-2));
+
+            var perHour = await DarlingHeadroomReader.ReadCeilingsAsync(postgres, BoxId, from, AsOf, hours, DarlingHeadroomReader.PlanRiskCandidates, 30, coverage, ct);
+            var oldPick = perHour.Consumers
+                .Where(x => x.Kind == DarlingHeadroomReader.QueryKind && !x.Rest && x.Key.Length > 0)
+                .GroupBy(x => x.Key, StringComparer.Ordinal)
+                .Select(g => (Hash: g.Key, CpuMs: g.Sum(x => x.CpuMs)))
+                .OrderByDescending(x => x.CpuMs)
+                .ThenBy(x => x.Hash, StringComparer.Ordinal)
+                .Take(DarlingHeadroomReader.PlanRiskCandidates)
+                .Select(x => x.Hash)
+                .ToList();
+
+            var ranked = await DarlingHeadroomReader.ReadPlanRiskCandidatesAsync(postgres, BoxId, from, AsOf, hours, DarlingHeadroomReader.PlanRiskCandidates, 30, coverage, ct);
+            var newPick = DarlingMcpHeadroomPlanRisk.Ranked(ranked).Select(x => x.Hash).ToList();
+
+            var expected = Enumerable.Range(1, 10).Select(k => "0xR" + k.ToString("00", CultureInfo.InvariantCulture)).ToList();
+            Assert.Equal(expected, oldPick);
+            Assert.Equal(expected, newPick);
+            /* 15,000 ms from the io hourly and 15,000 ms from the raw edge hour. */
+            Assert.Equal(30_000.0, ranked.Single(r => r.QueryHash == "0xR10").CpuMs);
         });
     }
 }

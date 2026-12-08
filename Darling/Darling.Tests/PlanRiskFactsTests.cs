@@ -54,6 +54,9 @@ internal static class PlanRiskPlanXml
     public static string Hash(string build, string probe) =>
         RelOp("Hash Match", "Inner Join", 100000, $"<Hash><DefinedValues /><HashKeysBuild /><HashKeysProbe />{build}{probe}</Hash>");
 
+    public static string Top(double rows, string child) =>
+        RelOp("Top", "Top", rows, $"<Top RowCount=\"0\" IsPercent=\"0\" WithTies=\"0\">{child}</Top>");
+
     public static string NestedLoops(string outer, string inner) =>
         RelOp("Nested Loops", "Inner Join", 30000, $"<NestedLoops Optimized=\"0\">{outer}{inner}</NestedLoops>");
 
@@ -114,6 +117,34 @@ public sealed class PlanRiskFactsTests
 
         var request = new PlanRiskRequest([new PlanRiskCandidate("0xA", "db", 10, 1, actual, false, 0, null)], StoreLineKb: 10000);
         Assert.Equal("actual", Assert.Single(PlanRiskEngine.Compute(request).Queries).PlanKind);
+    }
+
+    [Fact]
+    public void SortOverTop_DoesNotGrow_TheSameSortOverTheScanAloneDoes()
+    {
+        /* TOP (5000) bounds the rows the sort reads, whatever the table below it holds. */
+        var overTop = PlanRiskPlanXml.Facts(PlanRiskPlanXml.Plan(PlanRiskPlanXml.Statement(1024, 40960,
+            PlanRiskPlanXml.Sort(PlanRiskPlanXml.Top(5000, PlanRiskPlanXml.Scan(1_000_000, 1_000_000))))));
+        Assert.False(overTop.ConsumerInputGrows);
+        Assert.False(PlanRiskEngine.Scales(overTop));
+
+        var overScan = PlanRiskPlanXml.Facts(PlanRiskPlanXml.Plan(PlanRiskPlanXml.Statement(1024, 40960,
+            PlanRiskPlanXml.Sort(PlanRiskPlanXml.Scan(1_000_000, 1_000_000)))));
+        Assert.True(overScan.ConsumerInputGrows);
+    }
+
+    [Fact]
+    public void HashMatch_WithASmallBuildAndALargeProbe_DoesNotGrow()
+    {
+        /* The build input sizes the hash table, so only it counts: a 3-row build over a 100,000-row probe holds a fixed grant. */
+        var smallBuild = PlanRiskPlanXml.Facts(PlanRiskPlanXml.Plan(PlanRiskPlanXml.Statement(1024, 40960,
+            PlanRiskPlanXml.Hash(PlanRiskPlanXml.Seek(3, 100000), PlanRiskPlanXml.Scan(100000, 100000)))));
+        Assert.False(smallBuild.ConsumerInputGrows);
+        Assert.Equal(["Hash Match"], smallBuild.MemoryOperators);
+
+        var largeBuild = PlanRiskPlanXml.Facts(PlanRiskPlanXml.Plan(PlanRiskPlanXml.Statement(1024, 40960,
+            PlanRiskPlanXml.Hash(PlanRiskPlanXml.Scan(100000, 100000), PlanRiskPlanXml.Seek(3, 100000)))));
+        Assert.True(largeBuild.ConsumerInputGrows);
     }
 
     [Fact]

@@ -209,8 +209,21 @@ public sealed class PerfCastPlanRiskEngineTests
         Assert.Contains(PlanRiskEngine.Compute(new PlanRiskRequest([Candidate("0xA", Grant(1000, 11000, availableKb: 20000))], null)).Assumptions,
             a => a.Key == "grant_cap_from_plan");
 
-        /* No store line and no plan line: the grant is not judged. */
-        Assert.Empty(Compute(null, Candidate("0xA", Grant(1000, 11000))).Queries);
+        /* No store line and no plan line: the grant is not judged, is not counted as parsed, and the state says no plan was judged. */
+        var noLine = Compute(null, Candidate("0xA", Grant(1000, 11000)));
+        Assert.Empty(noLine.Queries);
+        Assert.Equal(0, noLine.PlansParsed);
+        Assert.Equal(1, noLine.PlansWithoutLine);
+        Assert.Equal(PlanRiskEngine.StateUnavailable, noLine.State);
+        Assert.StartsWith("No plan of the 1 queries with the most CPU could be judged: 1 parsed with no line to judge against", noLine.Sentence, StringComparison.Ordinal);
+
+        /* Beside a judged plan, nothing_flagged names only the judged plans and says the other went unjudged. */
+        var mixed = Compute(null, Candidate("0xA", Grant(1000, 1100, availableKb: 20000)), Candidate("0xB", Grant(1000, 11000)));
+        Assert.Equal(PlanRiskEngine.StateNothingFlagged, mixed.State);
+        Assert.Equal(1, mixed.PlansParsed);
+        Assert.Equal(1, mixed.PlansWithoutLine);
+        Assert.StartsWith("None of the 1 queries whose plan was judged against a line passes", mixed.Sentence, StringComparison.Ordinal);
+        Assert.Contains("1 parsed with no line to judge against, so only their spills are judged.", mixed.Sentence, StringComparison.Ordinal);
     }
 
     [Fact]

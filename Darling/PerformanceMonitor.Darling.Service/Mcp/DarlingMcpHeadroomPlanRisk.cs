@@ -25,11 +25,13 @@ using PerformanceMonitor.PlanAnalysis;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #10535: the plan_risk section of <c>get_headroom_projection</c>. The server's 10 queries with the most CPU over the whole lookback
-/// (read through <see cref="DarlingHeadroomReader.ReadCeilingsAsync"/> at every UTC hour of it), each one's newest stored plan collected at
-/// or before as_of, parsed and reduced to its grant facts (<see cref="PlanRiskFacts.From"/>), its spilling query_stats rows in the spill
-/// reach, and the per-query grant cap read through <see cref="DarlingResourceSemaphoreReader.GetLatestAsync"/>, go to the pure
-/// <see cref="PlanRiskEngine"/>. Every listed query is a risk, never a forecast of the plan SQL Server picks.
+/// #10535: the plan_risk section of <c>get_headroom_projection</c>. The server's 10 queries with the most CPU over the lookback's hours
+/// holding a CPU sample (ranked in the store by <see cref="DarlingHeadroomReader.ReadPlanRiskCandidatesAsync(NpgsqlDataSource, int, DateTime, DateTime, IReadOnlyList{DateTime}, int, int, CancellationToken)"/>
+/// on the relation the ceilings read takes for the query kind), each one's plan from its newest
+/// <see cref="DarlingHeadroomReader.PlanRiskRecentRows"/> samples at or before as_of, parsed and reduced to its grant facts
+/// (<see cref="PlanRiskFacts.From"/>), its spilling query_stats rows in the spill reach, and the per-query grant cap read through
+/// <see cref="DarlingResourceSemaphoreReader.GetLatestAsync"/>, go to the pure <see cref="PlanRiskEngine"/>. Every listed query is a risk,
+/// never a forecast of the plan SQL Server picks.
 /// </summary>
 internal static class DarlingMcpHeadroomPlanRisk
 {
@@ -46,8 +48,9 @@ internal static class DarlingMcpHeadroomPlanRisk
     /// <summary>The most the section takes in the reply, in bytes. Past it the section lists one fewer query at a time.</summary>
     internal const int SectionBytes = 4 * 1024;
 
-    /// <summary>The largest plan the section parses, 4 times the capture cap. A larger backlog plan counts in plans_too_large, so one
-    /// huge plan cannot spend the deadline.</summary>
+    /// <summary>The largest plan the section parses, in UTF-8 bytes of its text: 4 times the capture cap's figure (2 MB). The capture cap is
+    /// measured in the collector's own unit, so this is a bound on the text the parser reads, not a multiple of the cap in its unit. A
+    /// larger plan counts in plans_too_large, so one huge plan cannot spend the deadline.</summary>
     internal const long PlanRiskMaxParseBytes = 4L * QueryPlanXmlCaptureLimits.MaxCapturedPlanXmlBytes;
 
     /// <summary>The share of the default pool's regular semaphore target one query can be granted: the Resource Governor default
@@ -97,16 +100,16 @@ internal static class DarlingMcpHeadroomPlanRisk
                 .Select(i => CpuHeadroomEngine.HourOf(start).AddHours(i))
                 .Where(h => h < end)
                 .ToList();
-            var read = await DarlingHeadroomReader.ReadCeilingsAsync(
-                postgres, serverId, start, end, hours, DarlingHeadroomReader.PlanRiskCandidates, commandTimeoutSeconds, token);
-            var top = read.Consumers
-                .Where(c => c.Kind == DarlingHeadroomReader.QueryKind && !c.Rest && c.Key.Length > 0)
-                .GroupBy(c => c.Key, StringComparer.Ordinal)
-                .Select(g => (Hash: g.Key, CpuMs: g.Sum(c => c.CpuMs)))
-                .OrderByDescending(c => c.CpuMs)
-                .ThenBy(c => c.Hash, StringComparer.Ordinal)
-                .Take(DarlingHeadroomReader.PlanRiskCandidates)
-                .ToList();
+            /* One ranking statement in the store over the hours holding a CPU sample: no other section reads the query kind at every hour
+               of the lookback (ceilings reads only the crossing hours of the week), so there is no read to share. */
+            var rollupsOf = DarlingMcpHeadroomCeilings.TestOnlyRollupsOf.Value;
+            var ranked = rollupsOf is null
+                ? await DarlingHeadroomReader.ReadPlanRiskCandidatesAsync(
+                    postgres, serverId, start, end, hours, DarlingHeadroomReader.PlanRiskCandidates, commandTimeoutSeconds, token)
+                : await DarlingHeadroomReader.ReadPlanRiskCandidatesAsync(
+                    postgres, serverId, start, end, hours, DarlingHeadroomReader.PlanRiskCandidates, commandTimeoutSeconds,
+                    async (source, ct) => (await rollupsOf(source, ct)).Coverage, token);
+            var top = Ranked(ranked);
             if (top.Count == 0)
             {
                 var none = PlanRiskEngine.Compute(new PlanRiskRequest([], null));
@@ -114,14 +117,14 @@ internal static class DarlingMcpHeadroomPlanRisk
             }
 
             var hashes = top.Select(t => t.Hash).ToList();
-            var plans = await DarlingHeadroomReader.ReadPlanRiskPlansAsync(
-                postgres, serverId, hashes, end, QueryPlanXmlCaptureLimits.MaxCapturedPlanXmlBytes, commandTimeoutSeconds, token);
+            var read = await DarlingHeadroomReader.ReadPlanRiskPlansAsync(
+                postgres, serverId, hashes, start, end, QueryPlanXmlCaptureLimits.MaxCapturedPlanXmlBytes, commandTimeoutSeconds, token);
+            var plans = read.Plans;
             var semaphores = await DarlingResourceSemaphoreReader.GetLatestAsync(postgres, serverId, start, end, commandTimeoutSeconds, token);
             long? storeLine = LineKb(semaphores);
-            var spillFloor = await DarlingHeadroomReader.ReadSpillReachFloorAsync(postgres, start, DateTime.UtcNow, DarlingMcpHeadroomCeilings.TestOnlyRollupsOf.Value, token);
+            var spillFloor = await DarlingHeadroomReader.ReadSpillReachFloorAsync(postgres, start, DateTime.UtcNow, rollupsOf, token);
             var spillFrom = spillFloor is { } floor && floor > start ? floor : start;
             var spills = await DarlingHeadroomReader.ReadPlanRiskSpillsAsync(postgres, serverId, hashes, spillFrom, end, commandTimeoutSeconds, token);
-            long? largest = await DarlingHeadroomReader.ReadPlanRiskLargestGrantAsync(postgres, serverId, start, end, commandTimeoutSeconds, token);
 
             if (TestOnlyBeforePlanParse.Value is { } seam)
             {
@@ -144,19 +147,19 @@ internal static class DarlingMcpHeadroomPlanRisk
                     }
                     else
                     {
-                        /* The parser never throws on a bad plan: it sets ParseError. One it could read no statement from is not judged,
-                           and counts in plans_missing. */
+                        /* The parser never throws on a bad plan: it sets ParseError. One that errs, or that it reads no statement from,
+                           is not judged and counts in plans_missing. */
                         var parsed = ShowPlanParser.Parse(xml, token);
-                        facts = parsed.ParseError is not null && !parsed.Batches.Any(b => b.Statements.Count > 0) ? null : PlanRiskFacts.From(parsed);
+                        facts = parsed.ParseError is not null || !parsed.Batches.Any(b => b.Statements.Count > 0) ? null : PlanRiskFacts.From(parsed);
                     }
                 }
 
                 spills.TryGetValue(hash, out var spill);
                 candidates.Add(new PlanRiskCandidate(hash, stored?.DatabaseName, Math.Round(cpuMs, 1), i + 1, facts, tooLarge,
-                    spill?.Executions ?? 0, spill?.LastSpillUtc));
+                    spill?.Executions ?? 0, spill?.LastSpillUtc, spill?.Spills ?? 0));
             }
 
-            var result = PlanRiskEngine.Compute(new PlanRiskRequest(candidates, storeLine, largest, SpillReachNote(spillFloor, start, end)));
+            var result = PlanRiskEngine.Compute(new PlanRiskRequest(candidates, storeLine, read.LargestGrantGivenKb, SpillReachNote(spillFloor, start, end)));
             return new(Fitted(result, SectionBytes), result);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
@@ -168,6 +171,17 @@ internal static class DarlingMcpHeadroomPlanRisk
                 : $"The plan risk read failed ({ex.GetType().Name}), so no plan risks are given. The CPU answer is complete."), null);
         }
     }
+
+    /// <summary>The candidates in rank order: the store's picks with a hash, most CPU first, ties to the smaller hash by ordinal, at most
+    /// <see cref="DarlingHeadroomReader.PlanRiskCandidates"/>.</summary>
+    internal static List<(string Hash, double CpuMs)> Ranked(IReadOnlyList<PlanRiskCandidateCpu> ranked) =>
+        ranked
+            .Where(c => c.QueryHash.Length > 0)
+            .Select(c => (Hash: c.QueryHash, c.CpuMs))
+            .OrderByDescending(c => c.CpuMs)
+            .ThenBy(c => c.Hash, StringComparer.Ordinal)
+            .Take(DarlingHeadroomReader.PlanRiskCandidates)
+            .ToList();
 
     /// <summary>The per-query grant cap in KB: <see cref="GrantCapPercent"/>% of target_memory_mb on the default pool's (pool_id 2) regular
     /// semaphore (resource_semaphore_id 0) in the newest snapshot, null when there is no such row or its target is not above 0.</summary>
@@ -184,7 +198,9 @@ internal static class DarlingMcpHeadroomPlanRisk
     }
 
     /// <summary>The spill_reach_note when the spill source reaches less of the lookback than the section read: spills read raw query_stats
-    /// only. Null when it reaches the whole lookback.</summary>
+    /// only, and the floor is the one the ceilings spill links take (<see cref="DarlingHeadroomReader.ReadSpillReachFloorAsync"/>): the
+    /// oldest raw query_stats row the store's coverage probe measured, else the raw tier's retention back from now, kept inside the raw
+    /// window get_query_trend serves. Null when it reaches the whole lookback.</summary>
     internal static string? SpillReachNote(DateTime? spillFloor, DateTime start, DateTime end)
     {
         if (spillFloor is not { } floor || floor <= start)
@@ -195,7 +211,7 @@ internal static class DarlingMcpHeadroomPlanRisk
         int lookbackHours = (int)Math.Round((end - start).TotalHours);
         int coveredHours = floor >= end ? 0 : (int)Math.Floor((end - floor).TotalHours);
         return string.Create(Inv,
-            $"Spills are read back only to {Format(floor)}, the oldest raw query_stats row this store keeps a spill on, so they cover the last {coveredHours} of the section's {lookbackHours} hours. A spill before that is not judged.");
+            $"Spills are read from raw query_stats only, back to {Format(floor)}: the later of the oldest raw row this store keeps (else its raw retention back from now) and the raw window get_query_trend serves, as the ceilings spill links read them. They cover the last {coveredHours} of the section's {lookbackHours} hours, and a spill before that is not judged.");
     }
 
     private static readonly object Range = new { from = 1.1, to = 10.0, step = 0.1 };
@@ -211,6 +227,7 @@ internal static class DarlingMcpHeadroomPlanRisk
         range = Range,
         queries_checked = 0,
         plans_parsed = 0,
+        plans_without_line = 0,
         plans_missing = 0,
         plans_too_large = 0,
         largest_grant_given_kb = (long?)null,
@@ -246,6 +263,7 @@ internal static class DarlingMcpHeadroomPlanRisk
         range = Range,
         queries_checked = result.QueriesChecked,
         plans_parsed = result.PlansParsed,
+        plans_without_line = result.PlansWithoutLine,
         plans_missing = result.PlansMissing,
         plans_too_large = result.PlansTooLarge,
         largest_grant_given_kb = result.LargestGrantGivenKb,
@@ -261,7 +279,8 @@ internal static class DarlingMcpHeadroomPlanRisk
             line = new { kind = q.LineKind, kb = q.LineKb, source = q.LineSource },
             today_kb = q.TodayKb,
             projected_kb = q.ProjectedKb,
-            spill_executions = q.SpillExecutions,
+            spills = q.Spills,
+            executions_in_spill_intervals = q.SpillExecutions,
             last_spill_utc = Format(q.LastSpillUtc),
             plan_kind = q.PlanKind,
             memory_operators = q.MemoryOperators,
@@ -328,6 +347,13 @@ internal static class PlanRiskFacts
     private static bool IsTopNSort(string logicalOp) =>
         string.Equals(logicalOp, "Top N Sort", StringComparison.Ordinal) || string.Equals(logicalOp, "TopN Sort", StringComparison.Ordinal);
 
+    /// <summary>A Top or Top N operator, or a node whose estimate carries a row goal.</summary>
+    private static bool BoundsRows(PlanNode node) =>
+        string.Equals(node.PhysicalOp, "Top", StringComparison.Ordinal)
+        || string.Equals(node.LogicalOp, "Top", StringComparison.Ordinal)
+        || IsTopNSort(node.LogicalOp)
+        || node.EstimateRowsWithoutRowGoal > 0;
+
     private static void Collect(PlanNode node, List<PlanNode> consumers)
     {
         var stack = new Stack<PlanNode>();
@@ -347,7 +373,9 @@ internal static class PlanRiskFacts
         }
     }
 
-    /// <summary>Does the consumer's input hold a growing base object access?</summary>
+    /// <summary>Does the consumer's input hold a growing base object access? The walk stops at a Top or Top N operator and at a node
+    /// carrying a row goal (EstimateRowsWithoutRowGoal): the rows above it are bounded by the TOP or the goal, not by the table, so a scan
+    /// below it does not make the consumer's input grow.</summary>
     internal static bool InputGrows(PlanNode consumer)
     {
         var inputs = string.Equals(consumer.PhysicalOp, "Hash Match", StringComparison.Ordinal)
@@ -357,6 +385,11 @@ internal static class PlanRiskFacts
         while (stack.Count > 0)
         {
             var n = stack.Pop();
+            if (BoundsRows(n))
+            {
+                continue;
+            }
+
             if (n.HasTableCardinality && n.EstimateRows >= GrowingAccessMinimumRows
                 && (n.PhysicalOp.Contains("Scan", StringComparison.Ordinal) || n.PhysicalOp.Contains("Seek", StringComparison.Ordinal)))
             {

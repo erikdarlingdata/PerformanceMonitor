@@ -261,29 +261,7 @@ ORDER BY 1, 3, 2";
                      (ProcedureKind, TimescaleSupport.ProcedureStatsHourlyView, TimescaleSupport.ProcedureStatsIoHourlyView, CeilingsProcedureStitchedSql, CeilingsProcedureSql),
                  })
         {
-            var (measured, plan) = PerfCastConsumerReader.PlanHourly(coverage, legacyHourly, start, end);
-            string? relation = plan?.Relation;
-            DateTime rollupFrom = plan?.From ?? default;
-            DateTime rollupTo = plan?.To ?? default;
-            if (plan is null && !measured && await HasRelationAsync(postgres, ioHourly, commandTimeoutSeconds, cancellationToken))
-            {
-                /* Coverage not measured (a failed probe on a TimescaleDB store): the io hourly where the store holds it, as
-                   PerfCastConsumerReader.Hourly reads it, so a crossing hour past raw retention still lists its consumers. Its whole
-                   hours are those PlanHourly gives with no floor or ceiling, [the first whole hour at or after start, end's hour), and
-                   the raw rows read only the partial hours at the edges, [start, that first hour) and [end's hour, end], so the hours
-                   match the split's window. A window with no whole hour (inside one clock hour) reads the raw rows alone, so the
-                   upper raw arm never starts before the window start. */
-                var startHour = new DateTime(start.Year, start.Month, start.Day, start.Hour, 0, 0, DateTimeKind.Unspecified);
-                var from = startHour == DateTime.SpecifyKind(start, DateTimeKind.Unspecified) ? startHour : startHour.AddHours(1);
-                var to = new DateTime(end.Year, end.Month, end.Day, end.Hour, 0, 0, DateTimeKind.Unspecified);
-                if (to > from)
-                {
-                    relation = "collect." + ioHourly + " AS f";
-                    rollupFrom = from;
-                    rollupTo = to;
-                }
-            }
-
+            var (relation, rollupFrom, rollupTo) = await QueryRouteAsync(postgres, coverage, legacyHourly, ioHourly, start, end, commandTimeoutSeconds, cancellationToken);
             var sql = relation is null ? rawSql : stitchedSql.Replace(CeilingsRollupPlaceholder, relation, StringComparison.Ordinal);
             await using var command = CeilingsCommand(postgres, sql, serverId, start, end, matchedHours, Math.Max(consumersPerKind, 0), commandTimeoutSeconds);
             if (relation is not null)
@@ -304,6 +282,39 @@ ORDER BY 1, 3, 2";
         }
 
         return new HeadroomCeilingsRead(split, consumers);
+    }
+
+    /// <summary>The stitched relation one kind's read takes (alias f) and the whole hours [From, To) it serves, or a null relation for the raw
+    /// rows alone: <see cref="PerfCastConsumerReader.PlanHourly"/>'s plan, and where the coverage is not measured the io hourly where the
+    /// store holds it.</summary>
+    private static async Task<(string? Relation, DateTime From, DateTime To)> QueryRouteAsync(
+        NpgsqlDataSource postgres, RollupCoverage coverage, string legacyHourly, string ioHourly, DateTime start, DateTime end,
+        int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        var (measured, plan) = PerfCastConsumerReader.PlanHourly(coverage, legacyHourly, start, end);
+        string? relation = plan?.Relation;
+        DateTime rollupFrom = plan?.From ?? default;
+        DateTime rollupTo = plan?.To ?? default;
+        if (plan is null && !measured && await HasRelationAsync(postgres, ioHourly, commandTimeoutSeconds, cancellationToken))
+        {
+            /* Coverage not measured (a failed probe on a TimescaleDB store): the io hourly where the store holds it, as
+               PerfCastConsumerReader.Hourly reads it, so a crossing hour past raw retention still lists its consumers. Its whole
+               hours are those PlanHourly gives with no floor or ceiling, [the first whole hour at or after start, end's hour), and
+               the raw rows read only the partial hours at the edges, [start, that first hour) and [end's hour, end], so the hours
+               match the split's window. A window with no whole hour (inside one clock hour) reads the raw rows alone, so the
+               upper raw arm never starts before the window start. */
+            var startHour = new DateTime(start.Year, start.Month, start.Day, start.Hour, 0, 0, DateTimeKind.Unspecified);
+            var from = startHour == DateTime.SpecifyKind(start, DateTimeKind.Unspecified) ? startHour : startHour.AddHours(1);
+            var to = new DateTime(end.Year, end.Month, end.Day, end.Hour, 0, 0, DateTimeKind.Unspecified);
+            if (to > from)
+            {
+                relation = "collect." + ioHourly + " AS f";
+                rollupFrom = from;
+                rollupTo = to;
+            }
+        }
+
+        return (relation, rollupFrom, rollupTo);
     }
 
     /// <summary>Does the store hold the relation collect.<paramref name="name"/>? A store without TimescaleDB builds no io hourly.</summary>

@@ -108,7 +108,10 @@ public static class PlanRiskEngine
     {
         ArgumentNullException.ThrowIfNull(request);
         var candidates = request.Candidates;
-        int parsed = candidates.Count(c => c.Plan is not null);
+        /* A parsed plan is judged only against a line: the store's, else its own EstimatedAvailableMemoryGrant. One with neither is
+           counted apart and never in plans_parsed, so no sentence claims a comparison that did not happen. */
+        int parsed = candidates.Count(c => c.Plan is not null && HasLine(c.Plan, request.StoreLineKb));
+        int withoutLine = candidates.Count(c => c.Plan is not null && !HasLine(c.Plan, request.StoreLineKb));
         int tooLarge = candidates.Count(c => c.Plan is null && c.PlanTooLarge);
         int missing = candidates.Count(c => c.Plan is null && !c.PlanTooLarge);
         var assumptions = Assumptions(request, candidates);
@@ -144,18 +147,24 @@ public static class PlanRiskEngine
             sentence = string.Create(Inv,
                 $"Of the {candidates.Count} queries with the most CPU in the lookback, {ordered.Count} carry a plan risk: a memory grant that passes the most one query can be granted by 10x data, or a spill today. Risks to tune for before growth, not a forecast of the plans SQL Server picks.");
         }
+        else if (parsed == 0 && withoutLine > 0)
+        {
+            state = StateUnavailable;
+            sentence = string.Create(Inv,
+                $"No plan of the {candidates.Count} queries with the most CPU could be judged: {withoutLine} parsed with no line to judge against (no resource semaphore snapshot in the window and no EstimatedAvailableMemoryGrant in the plan), and none spills in reach, so no plan risk is judged.");
+        }
         else if (parsed == 0)
         {
             state = StateUnavailable;
             sentence = tooLarge > 0
-                ? string.Create(Inv, $"None of the {candidates.Count} queries with the most CPU has a stored plan the section could read at or before as_of ({tooLarge} too large to store, see get_oversized_plan_backlog), so no plan risk is judged.")
-                : string.Create(Inv, $"None of the {candidates.Count} queries with the most CPU has a stored plan at or before as_of, so no plan risk is judged. Plan content is kept for plan_content_retention_days (21 by default).");
+                ? string.Create(Inv, $"None of the {candidates.Count} queries with the most CPU has a stored plan the section could read in its newest {RecentSamples} samples at or before as_of ({tooLarge} too large to store, see get_oversized_plan_backlog), so no plan risk is judged.")
+                : string.Create(Inv, $"None of the {candidates.Count} queries with the most CPU has a stored plan in its newest {RecentSamples} samples at or before as_of, so no plan risk is judged. Plan content is kept for plan_content_retention_days.");
         }
         else
         {
             state = StateNothingFlagged;
             sentence = string.Create(Inv,
-                $"None of the {candidates.Count} queries with the most CPU passes the most one query can be granted by 10x data, and none spills in reach. Not a forecast of the plans SQL Server picks.");
+                $"None of the {parsed} queries whose plan was judged against a line passes the most one query can be granted by 10x data, and none of the {candidates.Count} queries with the most CPU spills in reach. Not a forecast of the plans SQL Server picks.");
         }
 
         if (state != StateUnavailable && missing + tooLarge > 0)
@@ -163,9 +172,21 @@ public static class PlanRiskEngine
             sentence += string.Create(Inv, $" {missing + tooLarge} of them had no stored plan to read ({tooLarge} too large to store, see get_oversized_plan_backlog), so only their spills are judged.");
         }
 
+        if (state != StateUnavailable && withoutLine > 0)
+        {
+            sentence += string.Create(Inv, $" {withoutLine} parsed with no line to judge against, so only their spills are judged.");
+        }
+
         return new PlanRiskResult(state, sentence, candidates.Count, parsed, missing, tooLarge, shown, leftOff, LeftOut, assumptions,
-            request.LargestGrantGivenKb, request.SpillReachNote);
+            request.LargestGrantGivenKb, request.SpillReachNote, withoutLine);
     }
+
+    /// <summary>How many of a query's newest samples the plan read looks at, as the sentences name it (the store reader's
+    /// PlanRiskRecentRows).</summary>
+    public const int RecentSamples = 100;
+
+    /// <summary>Is there a line to judge <paramref name="plan"/> against: the store's, else its own EstimatedAvailableMemoryGrant?</summary>
+    private static bool HasLine(PlanRiskPlanFacts plan, long? storeLineKb) => storeLineKb is not null || plan.EstimatedAvailableKb is > 0;
 
     /// <summary>One candidate's entry, or null when neither signal lists it.</summary>
     private static PlanRiskEntry? Judge(PlanRiskCandidate c, long? storeLineKb)
@@ -181,7 +202,7 @@ public static class PlanRiskEngine
                 ? "This query spills to tempdb today, and no stored plan of it was read, so the operator that spills is not named. More rows make it worse. "
                 : "This query spills to tempdb today, and no sort or hash was found in its stored plan, so the spill may be an exchange's. More rows make it worse. ";
             return new PlanRiskEntry(c.QueryHash, c.DatabaseName, c.CpuMs, c.Rank, SignalSpills, EntrySpillsToday, 1.0m,
-                LineItsOwnGrant, null, null, null, null, c.SpillExecutions, c.LastSpillUtc, planKind, operators, text + NotAForecastClause);
+                LineItsOwnGrant, null, null, null, null, c.SpillExecutions, c.LastSpillUtc, planKind, operators, text + NotAForecastClause, c.Spills);
         }
 
         if (plan is null || !Scales(plan))
@@ -201,7 +222,7 @@ public static class PlanRiskEngine
         {
             return new PlanRiskEntry(c.QueryHash, c.DatabaseName, c.CpuMs, c.Rank, SignalGrant, EntryCappedToday, 1.0m,
                 LinePerQueryGrantCap, lineKb, source, plan.SerialDesiredKb, plan.SerialDesiredKb, null, null, planKind, operators,
-                string.Create(Inv, $"This query's estimated memory grant ({Mb(plan.SerialDesiredKb)} MB today) already passes the {Mb(lineKb)} MB one query can be granted here, and more rows raise it. ") + NotAForecastClause);
+                string.Create(Inv, $"This query's serial desired memory grant ({Mb(plan.SerialDesiredKb)} MB today, the serial grant being the one compared) already passes the {Mb(lineKb)} MB one query can be granted here, and more rows raise it. ") + NotAForecastClause);
         }
 
         if (CrossingTenths(plan.SerialRequiredKb, plan.SerialDesiredKb, lineKb) is not { } k)
@@ -213,7 +234,7 @@ public static class PlanRiskEngine
         return new PlanRiskEntry(c.QueryHash, c.DatabaseName, c.CpuMs, c.Rank, SignalGrant, EntryCrossesWithGrowth, m,
             LinePerQueryGrantCap, lineKb, source, plan.SerialDesiredKb, ProjectedKb(plan.SerialRequiredKb, plan.SerialDesiredKb, k), null, null,
             planKind, operators,
-            string.Create(Inv, $"At {m:0.0}x data, this query's estimated memory grant ({Mb(plan.SerialDesiredKb)} MB today) would pass the {Mb(lineKb)} MB one query can be granted here. ") + NotAForecastClause);
+            string.Create(Inv, $"At {m:0.0}x data, this query's serial desired memory grant ({Mb(plan.SerialDesiredKb)} MB today, the serial grant being the one compared) would pass the {Mb(lineKb)} MB one query can be granted here. ") + NotAForecastClause);
     }
 
     private static List<PlanRiskAssumption> Assumptions(PlanRiskRequest request, IReadOnlyList<PlanRiskCandidate> candidates)
@@ -223,7 +244,7 @@ public static class PlanRiskEngine
             new("selectivity_holds", "Every predicate keeps its selectivity as data grows, so a sort or hash reads rows in proportion to the data."),
             new("serial_grant_lower_bound", "The serial grant is projected for every plan: a parallel plan wants at least that at its DOP, so a crossing multiplier is the latest the risk can start."),
             new("estimated_plans", "Stored plans are estimated plans: the optimizer's row estimates, not what ran. Spills come from query_stats, never from plan XML."),
-            new("newest_plan", "Each query's newest stored plan at or before as_of is judged, which may not be the plan that used the most CPU in the lookback."),
+            new("newest_plan", string.Create(Inv, $"Each query's newest stored plan among its newest {RecentSamples} samples at or before as_of is judged, which may not be the plan that used the most CPU in the lookback.")),
         };
         list.Add(request.StoreLineKb is not null
             ? new("grant_cap_default_percent", "The line is 25% of the default pool's regular resource semaphore target, the Resource Governor default request_max_memory_grant_percent. Workload groups are not collected, so a server that lowered it crosses sooner.")

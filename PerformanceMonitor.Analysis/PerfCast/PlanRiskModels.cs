@@ -26,25 +26,28 @@ public sealed record PlanRiskPlanFacts(
 /// <summary>
 /// One of the server's top queries by CPU (#10535). <paramref name="Plan"/> is null when no stored plan was read for it, and
 /// <paramref name="PlanTooLarge"/> then says the store did not keep it for its size (or it passed the section's parse cap).
-/// <paramref name="SpillExecutions"/> and <paramref name="LastSpillUtc"/> are its spilling query_stats rows in the spill reach.
+/// <paramref name="SpillExecutions"/>, <paramref name="LastSpillUtc"/> and <paramref name="Spills"/> are its spilling query_stats rows in
+/// the spill reach: the executions of the intervals that spilled (not the executions that spilled), the newest such row, and the sum of
+/// their delta_spills.
 /// </summary>
 public sealed record PlanRiskCandidate(
     string QueryHash, string? DatabaseName, double CpuMs, int Rank, PlanRiskPlanFacts? Plan, bool PlanTooLarge,
-    long SpillExecutions, DateTime? LastSpillUtc);
+    long SpillExecutions, DateTime? LastSpillUtc, long Spills = 0);
 
 /// <summary>
 /// The engine's input (#10535): the candidates, and <paramref name="StoreLineKb"/>, the per-query grant cap read from the store (null when
 /// no resource semaphore row was read, so each plan's own EstimatedAvailableMemoryGrant is its line). <paramref name="LargestGrantGivenKb"/>
-/// is context only and never decides a listing.
+/// is the highest grant among the candidates' newest samples, context only, and never decides a listing.
 /// </summary>
 public sealed record PlanRiskRequest(
     IReadOnlyList<PlanRiskCandidate> Candidates, long? StoreLineKb, long? LargestGrantGivenKb = null, string? SpillReachNote = null);
 
-/// <summary>One listed query (#10535). The grant fields are null on a spills_today entry, the spill fields null on a grant entry.</summary>
+/// <summary>One listed query (#10535). The grant fields are null on a spills_today entry, the spill fields null on a grant entry.
+/// <paramref name="SpillExecutions"/> counts the executions of the intervals that spilled and <paramref name="Spills"/> their spills.</summary>
 public sealed record PlanRiskEntry(
     string QueryHash, string? DatabaseName, double CpuMs, int Rank, string Signal, string State, decimal CrossingMultiplier,
     string LineKind, long? LineKb, string? LineSource, long? TodayKb, long? ProjectedKb, long? SpillExecutions, DateTime? LastSpillUtc,
-    string PlanKind, IReadOnlyList<string> MemoryOperators, string Sentence);
+    string PlanKind, IReadOnlyList<string> MemoryOperators, string Sentence, long? Spills = null);
 
 /// <summary>A signal the section does not judge, and why.</summary>
 public sealed record PlanRiskLeftOut(string Signal, string Reason);
@@ -52,8 +55,10 @@ public sealed record PlanRiskLeftOut(string Signal, string Reason);
 /// <summary>One stated assumption of the section.</summary>
 public sealed record PlanRiskAssumption(string Key, string Sentence);
 
-/// <summary>The engine's answer (#10535). <paramref name="QueriesLeftOff"/> counts flagged queries past the display cap.</summary>
+/// <summary>The engine's answer (#10535). <paramref name="QueriesLeftOff"/> counts flagged queries past the display cap.
+/// <paramref name="PlansParsed"/> counts the plans judged against a line, and <paramref name="PlansWithoutLine"/> the parsed plans with no
+/// line to judge against (no resource semaphore snapshot and no EstimatedAvailableMemoryGrant), which are not judged.</summary>
 public sealed record PlanRiskResult(
     string State, string Sentence, int QueriesChecked, int PlansParsed, int PlansMissing, int PlansTooLarge,
     IReadOnlyList<PlanRiskEntry> Queries, int QueriesLeftOff, IReadOnlyList<PlanRiskLeftOut> LeftOut,
-    IReadOnlyList<PlanRiskAssumption> Assumptions, long? LargestGrantGivenKb, string? SpillReachNote);
+    IReadOnlyList<PlanRiskAssumption> Assumptions, long? LargestGrantGivenKb, string? SpillReachNote, int PlansWithoutLine = 0);

@@ -13,15 +13,24 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using NpgsqlTypes;
+using PerformanceMonitor.Analysis.PerfCast;
 
 namespace PerformanceMonitor.Darling.Storage;
 
-/// <summary>The newest stored plan of one query hash at or before as_of (#10535). <paramref name="Xml"/> is null when none was read, and
-/// <paramref name="TooLarge"/> then says a row at or before as_of was not stored for its size.</summary>
+/// <summary>The plan of one query hash read from its newest <see cref="DarlingHeadroomReader.PlanRiskRecentRows"/> samples at or before
+/// as_of (#10535). <paramref name="Xml"/> is null when none was read, and <paramref name="TooLarge"/> then says one of those samples was not
+/// stored for its size and no backlog copy was read.</summary>
 public sealed record PlanRiskStoredPlan(string QueryHash, string? Xml, string? DatabaseName, bool FromBacklog, bool TooLarge);
 
-/// <summary>One query hash's spilling query_stats rows in the spill reach (#10535).</summary>
-public sealed record PlanRiskSpill(string QueryHash, long Executions, DateTime LastSpillUtc);
+/// <summary>The plans of the candidates and the highest grant among their newest samples (#10535).</summary>
+public sealed record PlanRiskPlansRead(IReadOnlyDictionary<string, PlanRiskStoredPlan> Plans, long? LargestGrantGivenKb);
+
+/// <summary>One query hash's spilling query_stats rows in the spill reach (#10535): <paramref name="Spills"/> sums their delta_spills and
+/// <paramref name="Executions"/> their delta_execution_count, the executions of the intervals that spilled.</summary>
+public sealed record PlanRiskSpill(string QueryHash, long Spills, long Executions, DateTime LastSpillUtc);
+
+/// <summary>One plan-risk candidate: a query hash and its query_stats CPU over the lookback's hours holding a CPU sample (#10535).</summary>
+public sealed record PlanRiskCandidateCpu(string QueryHash, double CpuMs);
 
 public static partial class DarlingHeadroomReader
 {
@@ -29,85 +38,164 @@ public static partial class DarlingHeadroomReader
     public const int PlanRiskCandidates = 10;
 
     /// <summary>
-    /// The newest stored plan of each query hash in $2 collected at or before $3, one index read per hash on
-    /// idx_query_stats_server_hash_time. v_query_stats carries the inline text or the plan dimension's gzip bytes, and the C# side resolves
-    /// text-else-gz (<see cref="PayloadDimensions.ResolveContent"/>). query_hash is text, so $2 is text[].
+    /// How many of a candidate's newest query_stats samples at or before as_of the plan read looks at (#10535). A hash whose newest 100
+    /// samples carry no plan has its plan capture off or its plan too large for the store, and an older plan would be the plan of a query
+    /// that has since changed, so the read never walks the hash's whole history: each candidate costs at most this many index rows.
     /// </summary>
-    internal const string PlanRiskPlansSql = @"
-SELECT h.query_hash, p.query_plan_xml, p.query_plan_gz, p.database_name
-FROM unnest($2::text[]) AS h(query_hash)
-CROSS JOIN LATERAL (
-    SELECT v.query_plan_xml, v.query_plan_gz, v.database_name
-    FROM v_query_stats AS v
-    WHERE v.server_id = $1
-    AND   v.query_hash = h.query_hash
-    AND   v.collection_time <= $3
-    AND   (v.query_plan_xml IS NOT NULL OR v.query_plan_gz IS NOT NULL)
-    ORDER BY v.collection_time DESC
-    LIMIT 1
-) AS p";
+    public const int PlanRiskRecentRows = 100;
 
     /// <summary>
-    /// For each hash in $2 the plan read missed: the newest oversized backlog copy captured at or before $3, and whether a query_stats row at
-    /// or before $3 was not stored for its size (query_plan_xml_bytes over $4, the capture cap).
+    /// The plan read (#10535), one statement for every candidate. $1 server_id, $2 the hashes (text[]), $3 as_of, $4 the capture cap in
+    /// bytes, $5 the lookback start, $6 <see cref="PlanRiskRecentRows"/>.
+    /// <list type="bullet">
+    /// <item>recent: each hash's newest $6 query_stats rows at or before as_of, one LIMIT read per hash on idx_query_stats_server_hash_time,
+    /// carrying small columns only (no plan text leaves the table here).</item>
+    /// <item>picked: the newest of those rows that carries a plan (a digest or inline xml), ties at one collection_time going to the larger
+    /// max_grant_kb, then the larger digest, then the larger collection_id. Its content is the plan dimension's row by digest (a digest whose
+    /// dimension row is gone reads no plan) or, for an inline row, one exact lookup of that row.</item>
+    /// <item>too_large: the rows among them whose plan was over the capture cap. For a hash with no picked row, the distinct backlog keys of
+    /// those rows are probed on oversized_plan_backlog's primary key, captured in ($5, $3], and the newest captured copy wins. The backlog is
+    /// never scanned by query_hash.</item>
+    /// <item>largest_grant_kb: the highest max_grant_kb over every candidate's recent rows, context only.</item>
+    /// </list>
     /// </summary>
-    internal const string PlanRiskBacklogSql = @"
-SELECT
-    h.query_hash,
-    b.plan_xml,
-    b.database_name,
-    EXISTS (
-        SELECT 1
+    internal const string PlanRiskPlanReadSql = @"
+WITH recent AS MATERIALIZED (
+    SELECT
+        h.query_hash,
+        r.collection_id,
+        r.collection_time,
+        r.query_plan_digest,
+        r.has_inline,
+        r.query_plan_xml_bytes,
+        r.max_grant_kb,
+        r.plan_handle,
+        r.sql_handle,
+        r.statement_start_offset,
+        r.statement_end_offset,
+        r.database_name
+    FROM unnest($2::text[]) AS h(query_hash)
+    CROSS JOIN LATERAL (
+        SELECT
+            s.collection_id,
+            s.collection_time,
+            s.query_plan_digest,
+            s.query_plan_xml IS NOT NULL AS has_inline,
+            s.query_plan_xml_bytes,
+            s.max_grant_kb,
+            s.plan_handle,
+            s.sql_handle,
+            s.statement_start_offset,
+            s.statement_end_offset,
+            s.database_name
         FROM collect.query_stats AS s
         WHERE s.server_id = $1
         AND   s.query_hash = h.query_hash
         AND   s.collection_time <= $3
-        AND   s.query_plan_xml_bytes > $4
-    ) AS too_large
-FROM unnest($2::text[]) AS h(query_hash)
-LEFT JOIN LATERAL (
-    SELECT o.plan_xml, o.database_name
-    FROM collect.oversized_plan_backlog AS o
-    WHERE o.server_id = $1
-    AND   o.collector_name = 'query_stats'
-    AND   o.query_hash = h.query_hash
+        ORDER BY s.collection_time DESC
+        LIMIT $6
+    ) AS r
+),
+picked AS (
+    SELECT DISTINCT ON (r.query_hash)
+        r.query_hash,
+        r.collection_id,
+        r.collection_time,
+        r.query_plan_digest,
+        r.has_inline,
+        r.database_name
+    FROM recent AS r
+    WHERE r.has_inline
+    OR    r.query_plan_digest IS NOT NULL
+    ORDER BY r.query_hash, r.collection_time DESC, r.max_grant_kb DESC NULLS LAST, r.query_plan_digest DESC NULLS LAST, r.collection_id DESC
+),
+too_large AS (
+    SELECT DISTINCT
+        r.query_hash,
+        r.plan_handle,
+        r.sql_handle,
+        r.statement_start_offset,
+        r.statement_end_offset
+    FROM recent AS r
+    WHERE r.query_plan_xml_bytes > $4
+),
+backlog AS (
+    SELECT DISTINCT ON (t.query_hash)
+        t.query_hash,
+        o.plan_xml,
+        o.database_name
+    FROM too_large AS t
+    JOIN collect.oversized_plan_backlog AS o
+      ON  o.server_id = $1
+      AND o.collector_name = 'query_stats'
+      AND o.plan_handle = t.plan_handle
+      AND o.sql_handle = t.sql_handle
+      AND o.statement_start_offset = t.statement_start_offset
+      AND o.statement_end_offset = t.statement_end_offset
+    WHERE NOT EXISTS (SELECT 1 FROM picked AS p WHERE p.query_hash = t.query_hash)
     AND   o.plan_xml IS NOT NULL
     AND   o.captured_at <= $3
-    ORDER BY o.captured_at DESC
+    AND   o.captured_at > $5
+    ORDER BY t.query_hash, o.captured_at DESC
+)
+SELECT
+    h.query_hash,
+    p.query_hash IS NOT NULL AS picked,
+    i.query_plan_xml AS inline_xml,
+    d.query_plan_xml AS dim_xml,
+    d.query_plan_gz AS dim_gz,
+    coalesce(p.database_name, b.database_name) AS database_name,
+    b.plan_xml AS backlog_xml,
+    EXISTS (SELECT 1 FROM too_large AS t WHERE t.query_hash = h.query_hash) AS too_large,
+    (SELECT max(r.max_grant_kb) FROM recent AS r)::bigint AS largest_grant_kb
+FROM unnest($2::text[]) AS h(query_hash)
+LEFT JOIN picked AS p
+  ON p.query_hash = h.query_hash
+LEFT JOIN collect.query_plan_dim AS d
+  ON  NOT p.has_inline
+  AND d.digest = p.query_plan_digest
+LEFT JOIN LATERAL (
+    SELECT s.query_plan_xml
+    FROM collect.query_stats AS s
+    WHERE p.has_inline
+    AND   s.server_id = $1
+    AND   s.query_hash = p.query_hash
+    AND   s.collection_time = p.collection_time
+    AND   s.collection_id = p.collection_id
+    AND   s.query_plan_xml IS NOT NULL
     LIMIT 1
-) AS b ON true";
+) AS i ON true
+LEFT JOIN backlog AS b
+  ON b.query_hash = h.query_hash";
 
     /// <summary>
-    /// The spilling rows of each hash in $2 inside [$3, $4], by the rule QUERY_SPILLS counts a spilling query by (as
-    /// <see cref="CeilingsLinksSql"/>'s spill arm): a row that ran and spilled. Executions sums those rows' delta_execution_count.
+    /// The spilling rows of each hash in $2 inside ($3, $4], by the rule QUERY_SPILLS counts a spilling query by (as
+    /// <see cref="CeilingsLinksSql"/>'s spill arm): a row that ran and spilled. Rows are instants, so the window is open at its start and
+    /// closed at as_of. spills sums delta_spills and executions sums delta_execution_count over those rows only.
     /// </summary>
     internal const string PlanRiskSpillsSql = @"
-SELECT s.query_hash, sum(s.delta_execution_count)::bigint AS executions, max(s.collection_time) AS last_spill
+SELECT
+    s.query_hash,
+    sum(s.delta_spills)::bigint AS spills,
+    sum(s.delta_execution_count)::bigint AS executions,
+    max(s.collection_time) AS last_spill
 FROM collect.query_stats AS s
 WHERE s.server_id = $1
 AND   s.query_hash = ANY($2::text[])
-AND   s.collection_time >= $3
+AND   s.collection_time > $3
 AND   s.collection_time <= $4
 AND   s.delta_execution_count > 0
 AND   s.delta_spills > 0
 GROUP BY s.query_hash";
 
-    /// <summary>The highest max_grant_kb on the server's query_stats rows in ($2, $3], context only.</summary>
-    internal const string PlanRiskLargestGrantSql = @"
-SELECT max(s.max_grant_kb)::bigint
-FROM collect.query_stats AS s
-WHERE s.server_id = $1
-AND   s.collection_time > $2
-AND   s.collection_time <= $3";
-
     /// <summary>
-    /// The newest stored plan of each of <paramref name="queryHashes"/> collected at or before <paramref name="asOf"/>: the query_stats
-    /// copy, else the oversized backlog copy captured by then. A hash with neither maps to a null plan, TooLarge saying whether the store
-    /// skipped it for its size. Two statements at most, none per hash.
+    /// The plans of <paramref name="queryHashes"/> from each one's newest <see cref="PlanRiskRecentRows"/> samples collected at or before
+    /// <paramref name="asOf"/>, the backlog copy for a hash with no plan among them and a too-large row, and the highest grant among those
+    /// samples (<see cref="PlanRiskPlanReadSql"/>). One statement for every hash.
     /// </summary>
-    public static async Task<IReadOnlyDictionary<string, PlanRiskStoredPlan>> ReadPlanRiskPlansAsync(
-        NpgsqlDataSource postgres, int serverId, IReadOnlyCollection<string> queryHashes, DateTime asOf, long captureCapBytes,
-        int commandTimeoutSeconds, CancellationToken cancellationToken = default)
+    public static async Task<PlanRiskPlansRead> ReadPlanRiskPlansAsync(
+        NpgsqlDataSource postgres, int serverId, IReadOnlyCollection<string> queryHashes, DateTime lookbackStart, DateTime asOf,
+        long captureCapBytes, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(postgres);
         ArgumentNullException.ThrowIfNull(queryHashes);
@@ -115,56 +203,46 @@ AND   s.collection_time <= $3";
         var plans = new Dictionary<string, PlanRiskStoredPlan>(StringComparer.Ordinal);
         if (hashes.Length == 0)
         {
-            return plans;
+            return new PlanRiskPlansRead(plans, null);
         }
 
-        var bound = DateTime.SpecifyKind(asOf, DateTimeKind.Unspecified);
-        await using (var command = postgres.CreateCommand(PlanRiskPlansSql))
+        long? largest = null;
+        await using var command = postgres.CreateCommand(PlanRiskPlanReadSql);
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Text, hashes);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(asOf, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(captureCapBytes);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(lookbackStart, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(PlanRiskRecentRows);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
         {
-            command.CommandTimeout = commandTimeoutSeconds;
-            command.Parameters.AddWithValue(serverId);
-            command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Text, hashes);
-            command.Parameters.AddWithValue(bound);
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
+            string hash = reader.GetString(0);
+            bool picked = reader.GetBoolean(1);
+            string? database = reader.IsDBNull(5) ? null : reader.GetString(5);
+            if (!reader.IsDBNull(8))
             {
-                string hash = reader.GetString(0);
-                string? xml = PayloadDimensions.ResolveContent(
-                    reader.IsDBNull(1) ? null : reader.GetString(1),
-                    reader.IsDBNull(2) ? null : reader.GetFieldValue<byte[]>(2));
-                if (xml is not null)
-                {
-                    plans[hash] = new PlanRiskStoredPlan(hash, xml, reader.IsDBNull(3) ? null : reader.GetString(3), false, false);
-                }
+                largest = reader.GetInt64(8);
             }
-        }
 
-        var missed = hashes.Where(h => !plans.ContainsKey(h)).ToArray();
-        if (missed.Length == 0)
-        {
-            return plans;
-        }
-
-        await using (var command = postgres.CreateCommand(PlanRiskBacklogSql))
-        {
-            command.CommandTimeout = commandTimeoutSeconds;
-            command.Parameters.AddWithValue(serverId);
-            command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Text, missed);
-            command.Parameters.AddWithValue(bound);
-            command.Parameters.AddWithValue(captureCapBytes);
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
+            if (picked)
             {
-                string hash = reader.GetString(0);
-                string? xml = reader.IsDBNull(1) ? null : reader.GetString(1);
-                plans[hash] = new PlanRiskStoredPlan(hash, xml, reader.IsDBNull(2) ? null : reader.GetString(2), xml is not null, xml is null && reader.GetBoolean(3));
+                string? xml = reader.IsDBNull(2)
+                    ? PayloadDimensions.ResolveContent(reader.IsDBNull(3) ? null : reader.GetString(3), reader.IsDBNull(4) ? null : reader.GetFieldValue<byte[]>(4))
+                    : reader.GetString(2);
+                plans[hash] = new PlanRiskStoredPlan(hash, xml, database, false, false);
+                continue;
             }
+
+            string? backlog = reader.IsDBNull(6) ? null : reader.GetString(6);
+            plans[hash] = new PlanRiskStoredPlan(hash, backlog, database, backlog is not null, backlog is null && reader.GetBoolean(7));
         }
 
-        return plans;
+        return new PlanRiskPlansRead(plans, largest);
     }
 
-    /// <summary>The spilling rows of each of <paramref name="queryHashes"/> inside [<paramref name="from"/>, <paramref name="asOf"/>].</summary>
+    /// <summary>The spilling rows of each of <paramref name="queryHashes"/> inside (<paramref name="from"/>, <paramref name="asOf"/>].</summary>
     public static async Task<IReadOnlyDictionary<string, PlanRiskSpill>> ReadPlanRiskSpillsAsync(
         NpgsqlDataSource postgres, int serverId, IReadOnlyCollection<string> queryHashes, DateTime from, DateTime asOf,
         int commandTimeoutSeconds, CancellationToken cancellationToken = default)
@@ -188,23 +266,97 @@ AND   s.collection_time <= $3";
         while (await reader.ReadAsync(cancellationToken))
         {
             string hash = reader.GetString(0);
-            spills[hash] = new PlanRiskSpill(hash, reader.IsDBNull(1) ? 0 : reader.GetInt64(1), DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc));
+            spills[hash] = new PlanRiskSpill(hash, reader.IsDBNull(1) ? 0 : reader.GetInt64(1), reader.IsDBNull(2) ? 0 : reader.GetInt64(2),
+                DateTime.SpecifyKind(reader.GetDateTime(3), DateTimeKind.Utc));
         }
 
         return spills;
     }
 
-    /// <summary>The highest max_grant_kb the server's query_stats rows hold in (<paramref name="start"/>, <paramref name="asOf"/>], null
-    /// with none.</summary>
-    public static async Task<long?> ReadPlanRiskLargestGrantAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime start, DateTime asOf, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
+    /* The ranking statement's hours: the lookback hours in $4 that hold a SQL Server CPU sample, by the split's own rules
+       (CeilingsSplitSql), so the candidates are ranked over the hours the old per-hour read matched, with no split rows returned. */
+    private const string PlanRiskRankHours = @"
+WITH hours AS (
+    SELECT DISTINCT date_trunc('hour', coalesce(u.sample_time_utc, u.collection_time)) AS hour_utc
+    FROM collect.cpu_utilization_stats AS u
+    WHERE u.server_id = $1
+    AND   u.collection_time >= $2 - interval '2 hours'
+    AND   u.collection_time < $3
+    AND   coalesce(u.sample_time_utc, u.collection_time) >= $2
+    AND   coalesce(u.sample_time_utc, u.collection_time) < $3
+    AND   u.sqlserver_cpu_utilization IS NOT NULL
+    AND   date_trunc('hour', coalesce(u.sample_time_utc, u.collection_time)) = ANY($4::timestamp[])
+),";
+
+    /// <summary>
+    /// The plan-risk candidates in one statement (#10535): the query kind's CPU per hour and hash from <paramref name="per"/> (the same arms
+    /// the ceilings query read takes), over the hours holding a CPU sample, summed per hash and ranked in the store, the $5 with the most
+    /// CPU, ties to the smaller hash. No per-hour row leaves the store.
+    /// </summary>
+    private static string PlanRiskRankSql(string per) => PlanRiskRankHours + $@"
+per AS ({per}
+)
+SELECT p.consumer_key, sum(p.cpu_ms) AS cpu_ms
+FROM per AS p
+GROUP BY p.consumer_key
+HAVING sum(p.cpu_ms) > 0
+ORDER BY sum(p.cpu_ms) DESC, p.consumer_key
+LIMIT $5";
+
+    /// <summary>The ranking over the raw query_stats rows only.</summary>
+    internal static readonly string PlanRiskRankRawSql = PlanRiskRankSql(CeilingsRawPerHour("collect.query_stats", QueryKey, QueryFilter));
+
+    /// <summary>The ranking over the stitched hourly for its whole hours and the raw query_stats rows at the edges.</summary>
+    internal static readonly string PlanRiskRankStitchedSql = PlanRiskRankSql(CeilingsStitched(
+        "collect.query_stats", QueryKey, QueryFilter, "f.query_hash", "f.query_hash IS NOT NULL"));
+
+    /// <summary>
+    /// The <paramref name="limit"/> query hashes with the most query_stats CPU at <paramref name="hoursUtc"/> inside [<paramref name="start"/>,
+    /// <paramref name="end"/>) that hold a SQL Server CPU sample, most CPU first, ties to the smaller hash, ranked in one statement on the
+    /// relation <see cref="ReadCeilingsAsync(NpgsqlDataSource, int, DateTime, DateTime, IReadOnlyList{DateTime}, int, int, CancellationToken)"/>
+    /// reads for the query kind (#10535). Its picks are that read's top query consumers, with no CPU split, procedure or per-hour rows.
+    /// </summary>
+    public static Task<IReadOnlyList<PlanRiskCandidateCpu>> ReadPlanRiskCandidatesAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, IReadOnlyList<DateTime> hoursUtc, int limit,
+        int commandTimeoutSeconds, CancellationToken cancellationToken = default) =>
+        ReadPlanRiskCandidatesAsync(
+            postgres, serverId, start, end, hoursUtc, limit, commandTimeoutSeconds,
+            async (source, ct) => (await ComposeStoreAvailability.GetRollupsAsync(source, ct)).Coverage, cancellationToken);
+
+    /// <summary><see cref="ReadPlanRiskCandidatesAsync(NpgsqlDataSource, int, DateTime, DateTime, IReadOnlyList{DateTime}, int, int, CancellationToken)"/>
+    /// routed on the coverage <paramref name="coverageOf"/> answers, as the ceilings read routes its query kind.</summary>
+    internal static async Task<IReadOnlyList<PlanRiskCandidateCpu>> ReadPlanRiskCandidatesAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, IReadOnlyList<DateTime> hoursUtc, int limit,
+        int commandTimeoutSeconds, Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> coverageOf,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(postgres);
-        await using var command = postgres.CreateCommand(PlanRiskLargestGrantSql);
-        command.CommandTimeout = commandTimeoutSeconds;
-        command.Parameters.AddWithValue(serverId);
-        command.Parameters.AddWithValue(DateTime.SpecifyKind(start, DateTimeKind.Unspecified));
-        command.Parameters.AddWithValue(DateTime.SpecifyKind(asOf, DateTimeKind.Unspecified));
-        return await command.ExecuteScalarAsync(cancellationToken) is long kb ? kb : null;
+        ArgumentNullException.ThrowIfNull(coverageOf);
+        ArgumentNullException.ThrowIfNull(hoursUtc);
+        var hours = hoursUtc.Select(h => DateTime.SpecifyKind(CpuHeadroomEngine.HourOf(h), DateTimeKind.Unspecified)).Distinct().ToArray();
+        var candidates = new List<PlanRiskCandidateCpu>();
+        if (hours.Length == 0)
+        {
+            return candidates;
+        }
+
+        var coverage = await coverageOf(postgres, cancellationToken);
+        var (relation, rollupFrom, rollupTo) = await QueryRouteAsync(
+            postgres, coverage, TimescaleSupport.QueryStatsHourlyView, TimescaleSupport.QueryStatsIoHourlyView, start, end, commandTimeoutSeconds, cancellationToken);
+        var sql = relation is null ? PlanRiskRankRawSql : PlanRiskRankStitchedSql.Replace(CeilingsRollupPlaceholder, relation, StringComparison.Ordinal);
+        await using var command = CeilingsCommand(postgres, sql, serverId, start, end, hours, Math.Max(limit, 0), commandTimeoutSeconds);
+        if (relation is not null)
+        {
+            command.Parameters.AddWithValue(DateTime.SpecifyKind(rollupFrom, DateTimeKind.Unspecified));
+            command.Parameters.AddWithValue(DateTime.SpecifyKind(rollupTo, DateTimeKind.Unspecified));
+        }
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            candidates.Add(new PlanRiskCandidateCpu(reader.GetString(0), reader.GetDouble(1)));
+        }
+
+        return candidates;
     }
 }
