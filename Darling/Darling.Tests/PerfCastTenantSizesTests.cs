@@ -124,6 +124,29 @@ public sealed class PerfCastTenantSizesTests
             result.RefusalReason);
     }
 
+    [Fact]
+    public void A_read_of_a_file_with_a_blank_database_name_and_no_used_size_names_it_not_a_system_database_file()
+    {
+        // #11071: a file with a blank database name, no used size and no statement CPU is not a system database's file.
+        string Reason(IReadOnlyList<StorageFileSeries> series)
+        {
+            var (sizes, inventory) = DarlingPerfCastTenantReader.SizesOf(series, AsOf);
+            Assert.Empty(sizes);
+            var read = new PerfCastTenantRead([], [], sizes, Facts(), "query_stats") { SizeInventory = inventory };
+            return TenantGrowthEngine.Project(new TenantGrowthRequest(DarlingMcpHeadroomTenants.Inputs(read), [], [], AsOf, 1, null, inventory)).RefusalReason!;
+        }
+
+        Assert.Equal(
+            "The only database files read for this server are 1 file with no database name, and no database statement CPU was read in the window, so there is no tenant to add more of.",
+            Reason([File("", 1, "ROWS", null, 50m)]));
+        Assert.Equal(
+            "The only database files read for this server are the system databases' and 1 file with no database name, and no database statement CPU was read in the window, so there is no tenant to add more of.",
+            Reason([File("master", 1, "ROWS", null, 50m), File("", 1, "ROWS", null, 50m)]));
+        Assert.Equal(
+            "The only database files read for this server other than the system databases' are those of rdsadmin, the cloud platform's own database, which is never a tenant, and 2 files with no database name, and no database statement CPU was read in the window, so there is no tenant to add more of.",
+            Reason([File("rdsadmin", 1, "ROWS", null, 50m), File("", 1, "ROWS", null, 50m), File("", 2, "ROWS", null, 50m)]));
+    }
+
     private static JsonElement CollectorNode(PerfCastTenantCollectorFacts facts)
     {
         var read = new PerfCastTenantRead([], [], [], facts, "query_stats");

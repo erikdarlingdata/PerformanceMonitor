@@ -34,7 +34,9 @@ public static class DatabaseScopeFilter
     /// enter <c>rdsadmin</c> on RDS, so a per-database list that does not screen it collects Amazon's own database (Query Store
     /// READ_WRITE, its scoped configurations, its user tables). One definition for every default screen: the three Query Store
     /// lists and the five lists that carry <see cref="VendorControlledDatabaseScreen"/>. The names are
-    /// <see cref="PerformanceMonitor.Common.VendorControlledDatabase"/>'s, which the PerfCast tenant engine reads too (#11071).
+    /// <see cref="PerformanceMonitor.Common.VendorControlledDatabase"/>'s, which the PerfCast tenant engine reads too (#11071). It is a
+    /// const built from that class's name consts because const SQL texts splice it, and a const cannot be built from
+    /// <see cref="PerformanceMonitor.Common.VendorControlledDatabase.Names"/>, so a name added to that list is added here too.
     /// </summary>
     public const string VendorControlledDatabaseNames =
         "N'" + PerformanceMonitor.Common.VendorControlledDatabase.RdsAdmin + "', N'" + PerformanceMonitor.Common.VendorControlledDatabase.CloudSqlAdmin + "'";

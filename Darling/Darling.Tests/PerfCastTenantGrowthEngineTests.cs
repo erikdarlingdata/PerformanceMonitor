@@ -1538,6 +1538,28 @@ public sealed class PerfCastTenantGrowthEngineTests
     }
 
     [Fact]
+    public void A_schema_read_with_no_unit_whose_only_rows_are_rdsadmin_baselines_names_rdsadmin_not_an_unrun_collector()
+    {
+        /* #11071: no database_name, and the reads saw rows only in rdsadmin (procedure_stats baselines that count no CPU), so there is no
+           unit at all. The collectors have run, so the reason names the platform's own database. */
+        TenantGrowthResult RunNoUnit(string[] observed, DateTime? newestRun) =>
+            TenantGrowthEngine.Project(new TenantGrowthRequest([], Server([]), Counts(), AsOf, 1)
+            {
+                Unit = TenantUnitKind.Schema,
+                StatementCpuHours = Hours().Select(h => new TenantDatabaseCpuHour(h, Ms(20 * 0.5 * Factor(h)))).ToList(),
+                ObservedHostDatabaseNames = observed,
+                NewestIndexRunUtc = newestRun,
+            });
+
+        const string vendorNote = "Every schema read is in a system database, in rdsadmin, the cloud platform's own database, or is sys, INFORMATION_SCHEMA or guest, so there is no tenant schema to add more of.";
+        Assert.Equal(vendorNote, RunNoUnit(["rdsadmin"], null).RefusalReason);
+        Assert.Equal(vendorNote, RunNoUnit(["master", "rdsadmin"], AsOf.AddDays(-5)).RefusalReason);
+
+        // A user database seen beside it keeps the reasons that do not call every schema a system or vendor one.
+        Assert.Contains("The newest index_object_stats run is older", RunNoUnit(["rdsadmin", "stale"], AsOf.AddDays(-5)).RefusalReason);
+    }
+
+    [Fact]
     public void A_server_whose_only_other_database_is_a_vendor_database_names_it_in_the_no_tenant_reason()
     {
         // #11071: rdsadmin beside master is not a tenant, and the reason names it rather than saying the server has only the system databases.

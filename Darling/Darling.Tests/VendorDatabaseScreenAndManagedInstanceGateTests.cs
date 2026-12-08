@@ -6,6 +6,7 @@
 
 using System;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 using Xunit;
 
 namespace Darling.Tests;
@@ -35,14 +36,30 @@ public sealed class VendorDatabaseScreenAndManagedInstanceGateTests
             Target = new CollectorTargetInfo(),
         };
 
-    private const string VendorScreen = "d.name NOT IN (N'rdsadmin', N'gcloud_cloudsqladmin')";
+    /// <summary>
+    /// #11071: every name in <see cref="VendorControlledDatabase.Names"/>, the list the PerfCast tenant engine reads, is in the list's
+    /// vendor screen, so a name added to that list and not to the collectors' SQL screen fails here.
+    /// </summary>
+    private static void AssertScreensEveryVendorName(string text)
+    {
+        const string start = "d.name NOT IN (";
+        var screens = new System.Collections.Generic.List<string>();
+        for (int at = text.IndexOf(start, StringComparison.Ordinal); at >= 0; at = text.IndexOf(start, at + 1, StringComparison.Ordinal))
+        {
+            int from = at + start.Length;
+            int close = text.IndexOf(')', from);
+            screens.Add(close < 0 ? text[from..] : text[from..close]);
+        }
+
+        Assert.Contains(screens, screen => System.Linq.Enumerable.All(VendorControlledDatabase.Names, name => screen.Contains($"N'{name}'", StringComparison.Ordinal)));
+    }
 
     [Fact]
     public void DatabaseScopedConfigList_LeavesOutTheVendorControlledDatabases()
     {
         var text = DatabaseScopedConfigCollector.Instance.BuildEnumerationQuery(NewContext())!.Text;
 
-        Assert.Contains(VendorScreen, text, StringComparison.Ordinal);
+        AssertScreensEveryVendorName(text);
     }
 
     [Fact]
@@ -50,7 +67,7 @@ public sealed class VendorDatabaseScreenAndManagedInstanceGateTests
     {
         var text = QueryStoreHealthCollector.Instance.BuildEnumerationQuery(NewContext())!.Text;
 
-        Assert.Contains(VendorScreen, text, StringComparison.Ordinal);
+        AssertScreensEveryVendorName(text);
     }
 
     [Fact]
@@ -58,7 +75,7 @@ public sealed class VendorDatabaseScreenAndManagedInstanceGateTests
     {
         var text = PlanCorrectionCollector.Instance.BuildEnumerationQuery(NewContext())!.Text;
 
-        Assert.Contains(VendorScreen, text, StringComparison.Ordinal);
+        AssertScreensEveryVendorName(text);
     }
 
     [Fact]
@@ -66,15 +83,6 @@ public sealed class VendorDatabaseScreenAndManagedInstanceGateTests
     {
         var text = IndexObjectStatsCollector.Instance.BuildEnumerationQuery(NewContext())!.Text;
 
-        Assert.Contains(VendorScreen, text, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheCollectorsSqlScreen_NamesExactlyTheNamesThePerfCastTenantEngineLeavesOut()
-    {
-        // #11071: the SQL screen and the tenant engine's never-tenant check read one list, so a name added to it reaches both.
-        string fromList = string.Join(", ", System.Linq.Enumerable.Select(PerformanceMonitor.Common.VendorControlledDatabase.Names, n => $"N'{n}'"));
-
-        Assert.Equal(DatabaseScopeFilter.VendorControlledDatabaseNames, fromList);
+        AssertScreensEveryVendorName(text);
     }
 }

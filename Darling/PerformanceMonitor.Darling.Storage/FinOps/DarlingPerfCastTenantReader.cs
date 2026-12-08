@@ -362,7 +362,8 @@ ORDER BY 1, 2";
     /// <see cref="StorageHeadroomProjection.RecentSampleDays"/> days before as_of. The used size and 14-day slope are the projection's. A
     /// database other than the system databases with no projected data file and an allocated size has a row with that size, a null used
     /// size and growth and 0 data files. The inventory counts every file read, names the databases other than the system and
-    /// vendor-controlled databases with no row, and names the vendor-controlled databases with a file read.
+    /// vendor-controlled databases with no row, names the vendor-controlled databases with a file read, and counts the files with a blank
+    /// database name.
     /// </summary>
     internal static (List<PerfCastTenantDatabaseSize> Sizes, TenantSizeInventory Inventory) SizesOf(IReadOnlyList<StorageFileSeries> series, DateTime asOfUtc)
     {
@@ -431,7 +432,8 @@ ORDER BY 1, 2";
             .Distinct(StringComparer.Ordinal)
             .OrderBy(n => n, StringComparer.Ordinal)
             .ToList();
-        return (sizes, new TenantSizeInventory(series.Count, leftOut, vendorRead));
+        int unnamed = series.Count(f => string.IsNullOrEmpty(f.DatabaseName));
+        return (sizes, new TenantSizeInventory(series.Count, leftOut, vendorRead, unnamed));
     }
 
     /// <summary>The collector run facts <see cref="CollectorFactsSql"/> reads.</summary>

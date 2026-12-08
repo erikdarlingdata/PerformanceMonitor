@@ -75,8 +75,9 @@ public sealed record TenantPlacedShare(
 /// vendor-controlled databases with no size: every file the storage projection left out (no recent sample, no used size, not in the latest collection)
 /// and no data file with an allocated size in a recent row. <paramref name="VendorDatabasesRead"/> names the vendor-controlled databases
 /// (rdsadmin, gcloud_cloudsqladmin) the size read holds a file of (#11071), so a no-tenant reason names them, not a collector that has not
-/// run. Null reads as none.</summary>
-public sealed record TenantSizeInventory(int FilesRead, IReadOnlyList<string> DatabasesLeftOut, IReadOnlyList<string>? VendorDatabasesRead = null);
+/// run. Null reads as none. <paramref name="UnnamedFilesRead"/> counts the files among <paramref name="FilesRead"/> with a blank database
+/// name, so a no-tenant reason does not read them as system database files (#11071).</summary>
+public sealed record TenantSizeInventory(int FilesRead, IReadOnlyList<string> DatabasesLeftOut, IReadOnlyList<string>? VendorDatabasesRead = null, int UnnamedFilesRead = 0);
 
 /// <summary>What the tenant unit is asked for, for one server (#10528). <paramref name="ServerCpuHours"/> and
 /// <paramref name="CpuCounts"/> are the server's hourly CPU and CPU counts as <see cref="CpuHeadroomEngine"/> reads them (the same

@@ -577,6 +577,16 @@ public static class TenantGrowthEngine
 
         if (request.Databases.Count == 0)
         {
+            /* #11071: when every database the reads saw rows for is a system or vendor-controlled one (an RDS server whose only rows are
+               rdsadmin's baselines), the collectors have run, so the reason names the platform's own database rather than an unrun
+               collector. */
+            var observed = ObservedHosts(request);
+            var observedVendors = observed.Where(VendorControlledDatabase.IsName).ToList();
+            if (observedVendors.Count > 0 && observed.All(n => SystemDatabase.IsName(n) || VendorControlledDatabase.IsName(n)))
+            {
+                return VendorSchemaSentence(observedVendors);
+            }
+
             /* #10967: when the read found an index run, the index collector has run, and the empty note names that run, so the reason
                says the run is too old to give a schema a size rather than that the collector may not have run. */
             return request.NewestIndexRunUtc is not null
@@ -593,8 +603,13 @@ public static class TenantGrowthEngine
         var vendors = VendorDatabasesRead(request);
         return vendors.Count == 0
             ? "Every schema read is in a system database or is sys, INFORMATION_SCHEMA or guest, so there is no tenant schema to add more of."
-            : string.Create(CultureInfo.InvariantCulture, $"Every schema read is in a system database, in {VendorWords(vendors)}, or is sys, INFORMATION_SCHEMA or guest, so there is no tenant schema to add more of.");
+            : VendorSchemaSentence(vendors);
     }
+
+    /// <summary>#11071: the empty note when the schemas read are in system databases, in vendor-controlled ones, or are sys,
+    /// INFORMATION_SCHEMA or guest.</summary>
+    private static string VendorSchemaSentence(List<string> vendors) =>
+        string.Create(CultureInfo.InvariantCulture, $"Every schema read is in a system database, in {VendorWords(vendors)}, or is sys, INFORMATION_SCHEMA or guest, so there is no tenant schema to add more of.");
 
     /// <summary>#11071: the vendor-controlled databases the request read, by exact lower-case name: a database unit's name, a schema
     /// unit's host and the databases the size read holds a file of, in ordinal order.</summary>
@@ -706,13 +721,26 @@ public static class TenantGrowthEngine
 
         if (request.Databases.Count == 0)
         {
-            /* #11071: files read whose databases give no unit are the system databases' or the platform's own (with no size a tenant can
-               take), so the size collector has run and the sentence says which databases it read. */
+            /* #11071: files read whose databases give no unit are the system databases', the platform's own or files with a blank
+               database name (with no size a tenant can take), so the size collector has run and the sentence says which it read. */
             if (inventory is { FilesRead: > 0 })
             {
-                return vendors.Count > 0
-                    ? string.Create(CultureInfo.InvariantCulture, $"The only database files read for this server other than the system databases' are those of {VendorWords(vendors)}, {(vendors.Count == 1 ? "which is never a tenant" : "which are never tenants")}, and no database statement CPU was read in the window, so there is no tenant to add more of.")
-                    : "The only database files read for this server are the system databases', and no database statement CPU was read in the window, so there is no tenant to add more of.";
+                // A file with a blank database name is named as such, not read as a system database's.
+                int unnamed = inventory.UnnamedFilesRead;
+                string unnamedWords = string.Create(CultureInfo.InvariantCulture, $"{CountText.Plural(unnamed, "file")} with no database name");
+                if (vendors.Count > 0)
+                {
+                    return string.Create(CultureInfo.InvariantCulture, $"The only database files read for this server other than the system databases' are those of {VendorWords(vendors)}, {(vendors.Count == 1 ? "which is never a tenant" : "which are never tenants")}{(unnamed > 0 ? ", and " + unnamedWords : "")}, and no database statement CPU was read in the window, so there is no tenant to add more of.");
+                }
+
+                if (unnamed == 0)
+                {
+                    return "The only database files read for this server are the system databases', and no database statement CPU was read in the window, so there is no tenant to add more of.";
+                }
+
+                return inventory.FilesRead > unnamed
+                    ? string.Create(CultureInfo.InvariantCulture, $"The only database files read for this server are the system databases' and {unnamedWords}, and no database statement CPU was read in the window, so there is no tenant to add more of.")
+                    : string.Create(CultureInfo.InvariantCulture, $"The only database files read for this server are {unnamedWords}, and no database statement CPU was read in the window, so there is no tenant to add more of.");
             }
 
             return "No database statement CPU and no database file size were read for this server in the window, so there is no tenant to add more of. The query_stats and database_size_stats collectors have not run in it.";
