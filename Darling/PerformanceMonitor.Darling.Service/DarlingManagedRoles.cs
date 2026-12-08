@@ -1624,13 +1624,13 @@ END $$;
 -- The MCP PerfCast applied change tool (#10536): record_perfcast_applied_change inserts one config.perfcast_applied_changes row. INSERT
 -- only: a record is never changed or removed over MCP, and the hourly applied-change pass that writes its state runs as the owner. The id
 -- is GENERATED ALWAYS AS IDENTITY, so no sequence grant, and its RETURNING row and get_change_watches read on SELECT on all of config.
--- Created by V344 and guarded on the table, so a store below V344 skips the grant and still commits the rest. No grant to web.
+-- Created by V346 and guarded on the table, so a store below V346 skips the grant and still commits the rest. No grant to web.
 DO $$
 BEGIN
    IF pg_catalog.to_regclass('{config}.perfcast_applied_changes') IS NOT NULL THEN
-      EXECUTE $v344a$
+      EXECUTE $v346a$
 GRANT INSERT ON {config}.perfcast_applied_changes TO {mcp};
-$v344a$;
+$v346a$;
    END IF;
 END $$;
 -- The MCP PerfCast maintenance job tools (#10527): set_maintenance_job upserts (INSERT, UPDATE) one row of

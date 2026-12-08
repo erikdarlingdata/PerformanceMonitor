@@ -166,6 +166,7 @@ public static class CollectorEngineCapability
             ["plan_cache_stats"] = "the plan-cache composition statistics",
             ["plan_correction"] = "the sys.dm_db_tuning_recommendations automatic plan corrections",
             ["pvs_stats"] = "the persistent version store statistics",
+            ["resource_governor_stats"] = "the Resource Governor workload group and resource pool counters",
             ["session_stats"] = "the connection and session snapshot",
             ["blocked_process_report"] = "the blocked process report capture",
             ["deadlocks"] = "the captured deadlock graphs",

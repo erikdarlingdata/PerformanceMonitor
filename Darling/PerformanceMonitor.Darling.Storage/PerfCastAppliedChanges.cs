@@ -41,7 +41,7 @@ public sealed record PerfCastAppliedClassCount(string ChangeClass, int Applied, 
 public sealed record PerfCastNamedChangeWindow(IReadOnlyList<int> ServerIds, DateTime StartsAt, DateTime EndsAt);
 
 /// <summary>
-/// V344 (#10536): <c>config.perfcast_applied_changes</c>, one row per change a user says was applied ("I applied this at T"), written by the
+/// V346 (#10536): <c>config.perfcast_applied_changes</c>, one row per change a user says was applied ("I applied this at T"), written by the
 /// MCP tool <c>record_perfcast_applied_change</c> and measured by the service's hourly applied-change pass against a control set it chooses
 /// once. The one copy of the SQL over the table.
 ///
@@ -51,7 +51,7 @@ public sealed record PerfCastNamedChangeWindow(IReadOnlyList<int> ServerIds, Dat
 public static class PerfCastAppliedChangeStore
 {
     /// <summary>The rung that adds the table.</summary>
-    public const int Version = 344;
+    public const int Version = 346;
 
     /// <summary>The table, and the viewer probe's sentinel.</summary>
     public const string Table = "config.perfcast_applied_changes";

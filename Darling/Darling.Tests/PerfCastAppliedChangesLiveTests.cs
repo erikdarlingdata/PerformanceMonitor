@@ -26,7 +26,7 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #10536 PR B: the applied-change record (V344, <c>record_perfcast_applied_change</c>), the hourly pass that chooses each record's control
+/// #10536 PR B: the applied-change record (V346, <c>record_perfcast_applied_change</c>), the hourly pass that chooses each record's control
 /// set once and measures it (<see cref="PerfCastAppliedChangePass"/>), and the applied keys of <c>get_change_watches</c>. The pass's CPU
 /// hours come from a test read, so each test states the cores every server used; the record, the control set, the drops and the reply
 /// run on the store. #1776 own-store: each test mints its own scratch database through <see cref="ScratchPostgres"/>.

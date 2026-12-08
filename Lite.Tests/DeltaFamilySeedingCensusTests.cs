@@ -98,7 +98,7 @@ public sealed class DeltaFamilySeedingCensusTests
     public void EveryDeltaFamily_IsSeededByEveryHostThatMonitorsIt()
     {
         var families = Families();
-        Assert.Equal(10, families.Count); /* the floor that makes the equalities below mean something */
+        Assert.Equal(11, families.Count); /* the floor that makes the equalities below mean something */
 
         foreach (var host in Hosts())
         {

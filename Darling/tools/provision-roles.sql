@@ -3177,7 +3177,7 @@ END $do$;
 --      and get_change_watches reads the table, so mcp gets INSERT and mcp and the read roles get SELECT (step 2's SELECT on all of
 --      config reaches it too once the table exists). INSERT only: a record is never changed or removed over MCP, and the hourly
 --      applied-change pass that writes the state and the result runs as the owner. The id is GENERATED ALWAYS AS IDENTITY, so no
---      sequence grant. The table is created by V344: on a store below it the block warns and skips, so the rest of the script still
+--      sequence grant. The table is created by V346: on a store below it the block warns and skips, so the rest of the script still
 --      runs. Re-run the script once the service has migrated the store. Until then the record answers a permission error.
 DO $do$
 BEGIN

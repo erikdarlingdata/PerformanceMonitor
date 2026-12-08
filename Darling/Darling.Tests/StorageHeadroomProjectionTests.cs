@@ -575,6 +575,50 @@ public sealed class StorageHeadroomProjectionTests
     }
 
     [Fact]
+    public void AddedSchemas_GoOnlyOnTheHostNamedExactly_NotOnADatabaseWhoseNameDiffersOnlyInCase()
+    {
+        /* #10942: on a case-sensitive instance SalesDb and SALESDB are two databases. The addition names SalesDb as collected, so all
+           400 MB go on its file and none on SALESDB's. */
+        var host = Series("ROWS", 1, 60, _ => 1_000m, -1m, 100_000m);
+        var twin = Series("ROWS", 1, 60, _ => 1_000m, -1m, 100_000m, database: "SALESDB");
+
+        var result = StorageHeadroomProjection.Project(new[] { host, twin }, AsOf, 30, 1m, addedToDatabase: new StorageDatabaseAddition("SalesDb", 400m, 0));
+
+        Assert.Equal(1_400m, result.Files.Single(f => f.DatabaseName == "SalesDb").CurrentUsedMb);
+        Assert.Equal(1_000m, result.Files.Single(f => f.DatabaseName == "SALESDB").CurrentUsedMb);
+        Assert.Equal(1, result.FilesTakingDatabaseAddition);
+    }
+
+    [Fact]
+    public void AddedSchemas_WithNoExactHost_GoOnTheOneNameEqualWithoutCase_AndOnNoneOfTwo()
+    {
+        /* #10942: no file names salesdb exactly. With SALESDB alone it stands for the host. With SALESDB and SalesDb neither takes the
+           addition, and added_to_database names both. */
+        var upper = Series("ROWS", 1, 60, _ => 1_000m, -1m, 100_000m, database: "SALESDB");
+        var one = StorageHeadroomProjection.Project(new[] { upper }, AsOf, 30, 1m, addedToDatabase: new StorageDatabaseAddition("salesdb", 400m, 0));
+        Assert.Equal(1_400m, one.Files.Single().CurrentUsedMb);
+        Assert.Equal(1, one.FilesTakingDatabaseAddition);
+
+        var mixed = Series("ROWS", 1, 60, _ => 1_000m, -1m, 100_000m);
+        var two = StorageHeadroomProjection.Project(new[] { upper, mixed }, AsOf, 30, 1m, addedToDatabase: new StorageDatabaseAddition("salesdb", 400m, 0));
+        Assert.All(two.Files, f => Assert.Equal(1_000m, f.CurrentUsedMb));
+        Assert.Equal(0, two.FilesTakingDatabaseAddition);
+        Assert.Contains("2 databases match it only without case (SALESDB, SalesDb)", two.Assumptions.Single(a => a.Key == "added_to_database").Sentence, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AddedSchemas_WithNoSizeAndNoGrowth_AreTakenByNoFile()
+    {
+        // #10942: empty schemas add nothing, so no file counts as taking them.
+        var host = Series("ROWS", 1, 60, _ => 1_000m, -1m, 100_000m);
+        var result = StorageHeadroomProjection.Project(new[] { host }, AsOf, 30, 1m, addedToDatabase: new StorageDatabaseAddition("SalesDb", 0m, 0));
+
+        Assert.Equal(0, result.FilesTakingDatabaseAddition);
+        Assert.Equal(1_000m, result.Files.Single().CurrentUsedMb);
+        Assert.Contains("add no size and no growth", result.Assumptions.Single(a => a.Key == "added_to_database").Sentence, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void LogFile_IsNotProjected_AndIsNamedAsLeftOut()
     {
         var data = Series("ROWS", 1, 60, d => 1000m + 10m * d, -1m, 500m);
