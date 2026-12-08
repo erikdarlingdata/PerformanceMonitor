@@ -383,7 +383,7 @@ FROM (VALUES (1, '_a', 30000000::bigint), (2, '_b', 70000000::bigint)) AS p(n, s
     }
 
     /// <summary>A store's io hourly materialized from the raw rows as a table, so a store without TimescaleDB holds it.</summary>
-    private static string MaterializedRollup(string createSql) =>
+    internal static string MaterializedRollup(string createSql) =>
         createSql
             .Replace("CREATE MATERIALIZED VIEW IF NOT EXISTS", "CREATE TABLE", StringComparison.Ordinal)
             .Replace("WITH (timescaledb.continuous) AS", "AS", StringComparison.Ordinal)
@@ -392,7 +392,7 @@ FROM (VALUES (1, '_a', 30000000::bigint), (2, '_b', 70000000::bigint)) AS p(n, s
 
     /// <summary>A TimescaleDB store's coverage: every rollup present, the legacy hourlies empty, and the interval and io hourlies holding the
     /// buckets from <paramref name="floor"/> to below <paramref name="ceiling"/>.</summary>
-    private static Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> CoverageOf(DateTime floor, DateTime ceiling)
+    internal static Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> CoverageOf(DateTime floor, DateTime ceiling)
     {
         string[] views =
         [

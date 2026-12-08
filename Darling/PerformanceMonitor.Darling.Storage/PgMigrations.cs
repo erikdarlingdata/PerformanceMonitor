@@ -4256,6 +4256,9 @@ END $$;";
            leaves the new sequence as it was, which trails for every pair it rewrites (see TopStartHourSql), so rolling forward again rebuilds those hours. */
         new Migration(QueryStoreComposeStamp.TopStartHourRungVersion, "query-store-top-start-hour",
             "SET LOCAL lock_timeout = '" + (MigrationCommandTimeoutSeconds - 20) + "s';\n" + QueryStoreComposeStamp.TopStartHourSql),
+        /* V346 (#10536): config.perfcast_applied_changes, one row per applied change a user records, measured by the hourly applied-change pass.
+           A new table an older build never reads, so rolling back past it loses only the records and needs no rollback line. */
+        new Migration(PerfCastAppliedChangeStore.Version, "perfcast-applied-changes", PerfCastAppliedChangeStore.MigrationSql),
     };
 
     /// <summary>

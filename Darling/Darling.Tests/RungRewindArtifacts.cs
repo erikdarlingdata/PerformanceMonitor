@@ -1143,6 +1143,8 @@ CREATE OR REPLACE VIEW collect.v_database_size_stats AS SELECT * FROM collect.da
         // V345 (#10929): the top-hourly start_hour and the ledger's top_start_built_seq, the probe's sentinel. The rewind drops both columns, so a re-run
         // of V345 adds them again, NULL on every row.
         new(345, "hasQueryStoreTopStartHour", "ALTER TABLE IF EXISTS collect.query_store_top_hourly DROP COLUMN IF EXISTS start_hour; ALTER TABLE IF EXISTS collect.query_store_compose_stamp_built DROP COLUMN IF EXISTS top_start_built_seq;"),
+        // V346 (#10536): the PerfCast applied changes table, the probe's sentinel. The rewind drops it, so a re-run of V346 creates it again, empty.
+        new(346, "hasPerfCastAppliedChanges", "DROP TABLE IF EXISTS config.perfcast_applied_changes;"),
     ];
 
     /// <summary>
