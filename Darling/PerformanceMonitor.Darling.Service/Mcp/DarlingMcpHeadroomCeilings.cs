@@ -112,8 +112,11 @@ internal static class DarlingMcpHeadroomCeilings
             }
 
             double limit = projection.Summary.Limit.Value;
-            var end = DateTime.SpecifyKind(windowEnd, DateTimeKind.Utc);
-            var start = end.AddDays(-lookbackDays);
+            /* #11026: each end cut to the microsecond on its own, as the tenants section and the SQL cut them, so the engine bounds a
+               partial first or last hour over the window the split and consumer reads count it over. */
+            var asOf = DateTime.SpecifyKind(windowEnd, DateTimeKind.Utc);
+            var end = PerfCastRawCpu.ToMicrosecond(asOf);
+            var start = PerfCastRawCpu.ToMicrosecond(asOf.AddDays(-lookbackDays));
             // Edition 5 is an Azure SQL Database: its CPU percent is of the database's quota, and its other-process CPU is a placeholder.
             // The window is the one the split and consumer reads below take, so a partial first or last hour is bounded at its part (#10885).
             var request = new CeilingsRequest(hours, limit, [], [], projection.HeadroomMultiplier, lookaheadDays, projection.HourOfWeek,

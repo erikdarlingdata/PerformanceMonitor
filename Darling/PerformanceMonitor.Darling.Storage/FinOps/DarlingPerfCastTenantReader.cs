@@ -298,9 +298,12 @@ ORDER BY 1, 2";
                    10:30 never reads the 10:00 bucket, which holds CPU stamped up to 10:59. A start inside an hour leaves that hour unread,
                    and end's own hour is unread too, so neither tier serves those. */
                 var bucketEnd = new DateTime(end.Year, end.Month, end.Day, end.Hour, 0, 0, DateTimeKind.Unspecified);
+                /* #11026: the SQL's $2 and the served count both take the start cut to the microsecond, so they read one instant, and a
+                   start under 1 us past an hour reads and counts that hour's bucket. */
+                var cutStart = PerfCastRawCpu.ToMicrosecond(start);
                 var rows = await ReadRowsAsync(
-                    postgres, RollupCpuSql.Replace(RollupPlaceholder, $"collect.{rollup} AS f", StringComparison.Ordinal), serverId, start, bucketEnd, timeoutSeconds, ct);
-                var served = HoursOf(start, end).Count(h => h >= start && h < bucketEnd);
+                    postgres, RollupCpuSql.Replace(RollupPlaceholder, $"collect.{rollup} AS f", StringComparison.Ordinal), serverId, cutStart, bucketEnd, timeoutSeconds, ct);
+                var served = HoursOf(start, end).Count(h => h >= cutStart && h < bucketEnd);
                 return new CpuRead(rows, rollup, 0, served, []);
             }
         }

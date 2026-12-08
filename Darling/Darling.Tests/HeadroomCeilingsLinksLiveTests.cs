@@ -307,6 +307,22 @@ FROM generate_series(301, 380) AS q",
         });
     }
 
+    /// <summary>#11026: the section's window end is as_of cut to the microsecond, so an as_of one tick past the hour gives the spill link
+    /// the as_of on the hour, the instant the section read up to, and the same hours_back.</summary>
+    [Fact]
+    public async Task AnAsOfOneTickPastTheHour_GivesTheSpillLinkTheAsOfOnTheHour()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(SeedAsync, async (postgres, ct) =>
+        {
+            var ceilings = (await HeadroomCeilingsReadLiveTests.ProjectAsync(postgres, BoxServer, ct, Iso(AsOf.AddTicks(1)))).GetProperty("ceilings");
+            Assert.Equal("ceilings", ceilings.GetProperty("state").GetString());
+            var big = Assert.Single(Consumers(ceilings), x => x.GetProperty("key").GetString() == "0x02");
+            var spill = Assert.Single(big.GetProperty("links").EnumerateArray(), l => l.GetProperty("source").GetString() == "spill").GetProperty("args");
+            Assert.Equal(HeadroomCeilingsReadLiveTests.AsOfText, spill.GetProperty("as_of").GetString());
+            Assert.Equal(106, spill.GetProperty("hours_back").GetInt32());
+        });
+    }
+
     [Fact]
     public async Task AFailedLinksReadListsTheConsumersWithNullLinksAndANote()
     {
