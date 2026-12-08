@@ -110,6 +110,20 @@ public sealed class PerfCastTenantSizesTests
             result.RefusalReason);
     }
 
+    [Fact]
+    public void A_read_of_only_a_system_database_file_with_no_used_size_says_so_not_that_the_size_collector_has_not_run()
+    {
+        // #11071: master's only data file has no used size and no statement CPU was read, but the size read did read a file.
+        var (sizes, inventory) = DarlingPerfCastTenantReader.SizesOf([File("master", 1, "ROWS", null, 50m)], AsOf);
+        Assert.Empty(sizes);
+        Assert.Empty(inventory.VendorDatabasesRead!);
+        var read = new PerfCastTenantRead([], [], sizes, Facts(), "query_stats") { SizeInventory = inventory };
+        var result = TenantGrowthEngine.Project(new TenantGrowthRequest(DarlingMcpHeadroomTenants.Inputs(read), [], [], AsOf, 1, null, inventory));
+        Assert.Equal(
+            "The only database files read for this server are the system databases', and no database statement CPU was read in the window, so there is no tenant to add more of.",
+            result.RefusalReason);
+    }
+
     private static JsonElement CollectorNode(PerfCastTenantCollectorFacts facts)
     {
         var read = new PerfCastTenantRead([], [], [], facts, "query_stats");

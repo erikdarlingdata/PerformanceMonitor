@@ -71,8 +71,8 @@ public sealed record TenantPlacedShare(
     string Sentence);
 
 /// <summary>What the size read found for one server (#10528), so a request with no tenant database says why: <paramref name="FilesRead"/>
-/// is every file the size read holds, of any type, and <paramref name="DatabasesLeftOut"/> names the databases other than the system
-/// databases with no size: every file the storage projection left out (no recent sample, no used size, not in the latest collection)
+/// is every file the size read holds, of any type, and <paramref name="DatabasesLeftOut"/> names the databases other than the system and
+/// vendor-controlled databases with no size: every file the storage projection left out (no recent sample, no used size, not in the latest collection)
 /// and no data file with an allocated size in a recent row. <paramref name="VendorDatabasesRead"/> names the vendor-controlled databases
 /// (rdsadmin, gcloud_cloudsqladmin) the size read holds a file of (#11071), so a no-tenant reason names them, not a collector that has not
 /// run. Null reads as none.</summary>
