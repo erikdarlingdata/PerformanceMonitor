@@ -1053,9 +1053,9 @@ public sealed class LegacyQueryStoreFreezeHealTests
             var probe = new LockProbeLogger(connectionString);
             var (_, owing) = await OweIntactDay15Async(connection, connectionString, ct, probe.Log, proxy, copy);
 
-            Assert.Equal(System.Data.ConnectionState.Open, copy.State);
+            Assert.True(copy.State == System.Data.ConnectionState.Open, $"state {copy.State}: {probe.Log.Joined}");
             Assert.NotEqual(sessionBefore, copy.ProcessID);
-            Assert.False(probe.SecondSessionGotTheLock, "a second session took the copy's lock right after the reopen (null: the reopen never logged)");
+            Assert.False(probe.SecondSessionGotTheLock, $"a second session took the copy's lock right after the reopen (null: the reopen never logged): {probe.Log.Joined}");
             Assert.True(await LockIsFreeAsync(connectionString, ct), "the copy's lock is still held after the step returned");
             Assert.Equal(TimescaleSupport.QueryStoreDailyCopyBatchDays / 2, owing.BatchDays);
             Assert.Equal(1, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
@@ -1089,9 +1089,9 @@ public sealed class LegacyQueryStoreFreezeHealTests
             var probe = new LockProbeLogger(connectionString);
             Assert.Equal(QueryStoreDailyCopyOutcome.Copying, await CutTheStepOnAHeldLockAsync(connection, copy, proxy, connectionString, ct, probe.Log));
 
-            Assert.Equal(System.Data.ConnectionState.Open, copy.State);
+            Assert.True(copy.State == System.Data.ConnectionState.Open, $"state {copy.State}: {probe.Log.Joined}");
             Assert.NotEqual(sessionBefore, copy.ProcessID);
-            Assert.False(probe.SecondSessionGotTheLock, "a second session took the copy's lock right after the reopen (null: the reopen never logged)");
+            Assert.False(probe.SecondSessionGotTheLock, $"a second session took the copy's lock right after the reopen (null: the reopen never logged): {probe.Log.Joined}");
             Assert.True(await LockIsFreeAsync(connectionString, ct), "the copy's lock is still held after the step returned");
             var stepped = (await MarkerAsync(connection, ct))!;
             Assert.Equal(4, stepped.Slices);
@@ -1123,9 +1123,9 @@ public sealed class LegacyQueryStoreFreezeHealTests
             var probe = new LockProbeLogger(connectionString);
             await CutTheStepOnAHeldLockAsync(connection, copy, proxy, connectionString, ct, probe.Log);
 
-            Assert.Equal(System.Data.ConnectionState.Open, copy.State);
+            Assert.True(copy.State == System.Data.ConnectionState.Open, $"state {copy.State}: {probe.Log.Joined}");
             Assert.NotEqual(sessionBefore, copy.ProcessID);
-            Assert.False(probe.SecondSessionGotTheLock, "a second session took the copy's lock right after the reopen (null: the reopen never logged)");
+            Assert.False(probe.SecondSessionGotTheLock, $"a second session took the copy's lock right after the reopen (null: the reopen never logged): {probe.Log.Joined}");
             Assert.True(await LockIsFreeAsync(connectionString, ct), "the copy's lock is still held after the step returned");
             Assert.Equal(day, (await MarkerAsync(connection, ct))!.LongDay);
             Assert.Equal(0, probe.Log.CountAtLevel(LogLevel.Warning));
