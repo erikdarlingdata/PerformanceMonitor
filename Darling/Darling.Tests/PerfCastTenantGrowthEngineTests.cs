@@ -593,6 +593,8 @@ public sealed class PerfCastTenantGrowthEngineTests
         Assert.Null(exact.RefusalReason);
         Assert.Equal("App", exact.Storage!.HostDatabase);
         Assert.Equal(1, exact.Storage.TenantDatabases);
+        // Only App's two schemas are tenants: taking app's five as well would make the median tenant app.delta.
+        Assert.StartsWith("App.", exact.Tenant!.DatabaseName, StringComparison.Ordinal);
 
         var other = RunSchemas(FiveSchemasAndTwoInAnotherCase(), 1, 20, host: "app");
         Assert.Equal("app", other.Storage!.HostDatabase);
