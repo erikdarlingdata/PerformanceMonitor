@@ -1158,6 +1158,14 @@ public sealed class PerfCastSqlLimitsEngineTests
             // #10935: no size was judged against the files' objective, but the files still name another objective than the one read, so
             // the scale-up assumption says it was scaled since, or the reads may describe different databases under that name.
             Assert.EndsWith(" The database's files were sized after that read and name another service objective, so it was scaled since, or the reads may describe different databases under that name.", Assert.Single(result.Assumptions, a => a.Key == "azure_tier_scale_up").Sentence, StringComparison.Ordinal);
+
+            // #11008: with the same guid on both reads the sentence claims no read order, as the files-row arm says it.
+            var (sameSize, sameResult) = Judge(down with { FilesObjective = filesObjective, SameDatabaseGuidOnBothReads = true }, 900 * Gb);
+            Assert.True(sameSize.Unverified, filesObjective);
+            Assert.False(sameSize.Crossed, filesObjective);
+            Assert.Equal(
+                $"The data files of app name the service objective {filesObjective}, which the reference table has no size cap for: the server properties read the service objective GP_Gen5_40, so the two reads saw different objectives for one database, which was scaled between them, and the size is not checked against the size cap that is the most Azure SQL Database General Purpose standard-series (Gen5) allows on scale-up.",
+                Assert.Single(sameResult.Assumptions, a => a.Key == "database_size_objective_unverified").Sentence);
         }
 
         var (droppedSize, droppedResult) = Judge(down with { ObjectivePredatesDatabase = true }, 900 * Gb);
@@ -1276,14 +1284,22 @@ public sealed class PerfCastSqlLimitsEngineTests
                 Assert.True(file.UseUnknown, subject);
                 Assert.Equal(0d, file.Used);
                 Assert.EndsWith("was collected before the database now under that name was created, so its size is not known.", file.Sentence, StringComparison.Ordinal);
+                // #11008: the file's limit (its own max size, or its own size with growth disabled) is withheld with its size.
+                Assert.True(file.LimitUnknown, subject);
+                Assert.Equal(0d, file.Limit.Value);
+                Assert.Equal(SqlLimitsEngine.WithheldFileLimitBasis, file.Limit.Basis);
             }
 
-            Assert.True(Assert.Single(result.Findings, f => f.Subject == "other other_capped").Crossed);
+            var other = Assert.Single(result.Findings, f => f.Subject == "other other_capped");
+            Assert.True(other.Crossed);
+            Assert.False(other.LimitUnknown);
+            Assert.Equal(20 * Gb, other.Limit.Value);
+            Assert.False(size.LimitUnknown);
         }
     }
 
     /// <summary>
-    /// #10991: a newer server properties read of app carries another database guid than its newest files, so the files may be another
+    /// #10991: a server properties row of app with a later collection time carries another database guid than its newest files, so the files may be another
     /// database's than the one now under that name. Over and under the cap, its size and its files claim no size and no verdict and say
     /// why by the guid, while another database's capped file keeps its crossing.
     /// </summary>
@@ -1304,9 +1320,9 @@ public sealed class PerfCastSqlLimitsEngineTests
             Assert.False(size.Crossed);
             Assert.True(size.UseUnknown, $"{total} MB");
             Assert.Equal(0d, size.Used);
-            Assert.Equal("The data files of app carry another database guid than the newer server properties read of that name, so they may be another database's, and its size is not known.", size.Sentence);
+            Assert.Equal("The data files of app carry another database guid than a server properties row of that name with a later collection time, so they may be another database's, and its size is not known.", size.Sentence);
             Assert.StartsWith(
-                "The data files of app carry another database guid than the newer server properties read of that name, so they may be another database's, and no size of the database and no crossing of ",
+                "The data files of app carry another database guid than a server properties row of that name with a later collection time, so they may be another database's, and no size of the database and no crossing of ",
                 Assert.Single(result.Assumptions, a => a.Key == "database_size_objective_unverified").Sentence, StringComparison.Ordinal);
             foreach (var subject in new[] { "app app_capped", "app app_full" })
             {
@@ -1314,10 +1330,18 @@ public sealed class PerfCastSqlLimitsEngineTests
                 Assert.False(file.Crossed, subject);
                 Assert.True(file.UseUnknown, subject);
                 Assert.Equal(0d, file.Used);
-                Assert.EndsWith(" carries another database guid than the newer server properties read of that name, so it may be another database's, and its size is not known.", file.Sentence, StringComparison.Ordinal);
+                Assert.EndsWith(" carries another database guid than a server properties row of that name with a later collection time, so it may be another database's, and its size is not known.", file.Sentence, StringComparison.Ordinal);
+                // #11008: the file's limit (its own max size, or its own size with growth disabled) is withheld with its size.
+                Assert.True(file.LimitUnknown, subject);
+                Assert.Equal(0d, file.Limit.Value);
+                Assert.Equal(SqlLimitsEngine.WithheldFileLimitBasis, file.Limit.Basis);
             }
 
-            Assert.True(Assert.Single(result.Findings, f => f.Subject == "other other_capped").Crossed);
+            var other = Assert.Single(result.Findings, f => f.Subject == "other other_capped");
+            Assert.True(other.Crossed);
+            Assert.False(other.LimitUnknown);
+            Assert.Equal(20 * Gb, other.Limit.Value);
+            Assert.False(size.LimitUnknown);
         }
     }
 

@@ -1482,6 +1482,12 @@ public sealed partial class DarlingWorker : BackgroundService
        nothing is lost but the slot. */
     private Task? _fleetSweep;
 
+    /* #10996: a test seam, null in the product. The collection loop's teardown raises it once, right before it starts waiting for the
+       in-flight sweeps, and passes the tasks it is about to wait for. A test's stand-in sweep signals only when its own task is in
+       that list, so it can tell "the drain took my task" from "teardown never waited for it". A signal from anywhere later cannot
+       work: a correct teardown blocks in that wait on the held stand-in. */
+    internal Action<IReadOnlyCollection<Task>>? ShutdownDrainStartingForTest;
+
     /* MinValue = the first sweep after startup records the store self-metrics snapshot (#2068), then every
        s_storeMetricsInterval. Fleet-level (one shared store), so it is a single field, not per-server. NOT
        gated on _timescaleAvailable at the loop: the dimension and whole-store rows apply to plain-PG stores
