@@ -154,7 +154,7 @@ public sealed class ServerConfigChangeGateLiveTests
         /* #11009: 23 of 24 hourly checks store nothing and are logged as successful runs of 0 rows. */
         var now = DateTime.UtcNow;
 
-        Assert.False(ServerHealthBands.ProducedThenStopped("server_config", 23, now.AddHours(-23), now, Hourly));
+        Assert.False(CollectorHealthClassifier.ProducedThenStopped("server_config", 23, now.AddHours(-23), now, Hourly));
     }
 
     private static Task<bool> ShouldWriteAsync(
