@@ -18,7 +18,7 @@ namespace PerformanceMonitor.Darling.Storage;
 /// #10959: a monitored server whose clock runs ahead of the store's writes rows whose interval starts later than they were collected. The raw
 /// Query Store reads place a window by the interval's start and bound <c>collection_time</c> below by the window's start less an hour of slack
 /// (<see cref="QueryStoreIntervalWide.CollectionFloorSlackSql"/>), so a row collected more than that before its interval started falls under the
-/// floor and the read drops it. The skew is measured once from the server's newest collected hour (<see cref="ReadAsync"/>), and the floor
+/// floor and the read drops it. The skew is measured once from the server's newest collected hour (<see cref="ReadAsync"/>, <see cref="ReadRawAsync"/>), and the floor
 /// moves down by it for the read's own transaction (<see cref="ApplyAsync"/>). Both products read the one probe.
 /// </summary>
 public static class QueryStoreClockAhead
@@ -53,8 +53,8 @@ public static class QueryStoreClockAhead
     /// the edge margin (every stored row has <c>first_execution_time &gt; collection_time - margin</c>, so the newest hour's rows are in it) and not
     /// above, so the existing <c>first_execution_time</c> index drives the read and a fast clock's rows are kept. The newest collection time is
     /// taken from those rows, and the newest interval start is read over the collections within an hour of it. Returns one row (newest collection,
-    /// newest interval start), or none when the server has no row in range. The read costs the rows in the margin, so a caller passes the narrowest
-    /// margin it can trust (<see cref="ReadAsync"/>): the 26 hour <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> reads a busy server's whole day.
+    /// newest interval start), or none when the server has no row in range. The summary route's probe, which has already resolved the margin
+    /// for its own read and so reads the wide table and its coverage row anyway. The raw route reads <see cref="RawProbeSql"/> instead.
     /// </summary>
     public static string ProbeSql(TimeSpan edgeMargin) => $"""
         WITH recent AS
@@ -81,40 +81,49 @@ public static class QueryStoreClockAhead
         GROUP BY n.collection_time
         """;
 
-    /// <summary>
-    /// The edge margin for a probe the caller has no resolved margin for (#10959, round 3): the server's trusted edge margin
-    /// (<see cref="QueryStoreIntervalWide.ResolveEdgeMarginAsync"/>) at the coverage watermark, where the probe's rows sit, or null when the server
-    /// has no coverage row (the probe reads nothing). The margin is the 26 hour <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> only where no
-    /// interval length can be trusted, so a server on 60 minute intervals pays about three hours of rows instead of a day. No store index serves
-    /// <c>collection_time</c> by server (a btree there would end the writer's heap-only updates, <c>QueryStoreIntervalWideBrinIndex</c>), so the
-    /// narrower margin is what bounds the read.
-    /// </summary>
-    private static async Task<TimeSpan?> ResolveEdgeMarginAsync(
-        NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, int commandTimeoutSeconds, CancellationToken cancellationToken)
-    {
-        await using var applied = new NpgsqlCommand(QueryStoreIntervalWide.AppliedThroughSql, connection) { Transaction = transaction, CommandTimeout = commandTimeoutSeconds };
-        applied.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
-        if (await applied.ExecuteScalarAsync(cancellationToken) is not DateTime through)
-        {
-            return null;
-        }
-
-        return await QueryStoreIntervalWide.ResolveEdgeMarginAsync(connection, serverId, through, through, commandTimeoutSeconds, cancellationToken);
-    }
-
     /// <summary>Runs <see cref="ProbeSql"/> in the caller's snapshot: the server's skew, or null when it does not run ahead by more than
-    /// <see cref="Slack"/> or has no row in range. <paramref name="trustedEdgeMargin"/> is a margin the caller already resolved for the
-    /// server (the summary route's); null resolves one here (<see cref="ResolveEdgeMarginAsync"/>).</summary>
+    /// <see cref="Slack"/> or has no row in range. For the summary route, which has already resolved the server's edge margin and reads the
+    /// wide table and its coverage row itself.</summary>
     public static async Task<TimeSpan?> ReadAsync(
-        NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, TimeSpan? trustedEdgeMargin, int commandTimeoutSeconds, CancellationToken cancellationToken)
-    {
-        var edgeMargin = trustedEdgeMargin ?? await ResolveEdgeMarginAsync(connection, transaction, serverId, commandTimeoutSeconds, cancellationToken);
-        if (edgeMargin is not { } margin)
-        {
-            return null;
-        }
+        NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, TimeSpan edgeMargin, int commandTimeoutSeconds, CancellationToken cancellationToken) =>
+        await RunAsync(ProbeSql(edgeMargin), connection, transaction, serverId, commandTimeoutSeconds, cancellationToken);
 
-        await using var command = new NpgsqlCommand(ProbeSql(margin), connection) { Transaction = transaction, CommandTimeout = commandTimeoutSeconds };
+    /// <summary>
+    /// The raw route's probe: $1 the server. The raw reads depend on <c>collect.query_store_stats</c> alone, so the probe reads that table and
+    /// nothing else: no wide table and no coverage row, which a store can lack or deny without taking a raw read down (the raw route is what a
+    /// refused or faulted table read falls back to). The server's newest <c>collection_time</c> comes first, from the table's
+    /// <c>(server_id, collection_time)</c> index read backward for one row, and the newest interval start is read over the collections within an
+    /// hour of it, by the same index. Neither step reads a margin's worth of rows, so the cost does not grow with the interval length or with a
+    /// server that stopped collecting. Returns one row (newest collection, newest interval start), or none when the server has no raw row.
+    /// </summary>
+    public static readonly string RawProbeSql = $"""
+        WITH newest AS
+        (
+            SELECT s.collection_time
+            FROM collect.query_store_stats AS s
+            WHERE s.server_id = $1
+            ORDER BY s.collection_time DESC
+            LIMIT 1
+        )
+        SELECT n.collection_time, max(r.interval_start_time_utc)
+        FROM newest AS n
+        JOIN collect.query_store_stats AS r
+          ON  r.server_id = $1
+          AND r.collection_time > n.collection_time - {QueryStoreIntervalWide.CollectionFloorSlackSql}
+          AND r.collection_time <= n.collection_time
+        GROUP BY n.collection_time
+        """;
+
+    /// <summary>Runs <see cref="RawProbeSql"/> in the caller's snapshot: the server's skew, or null when it does not run ahead by more than
+    /// <see cref="Slack"/> or has no raw row.</summary>
+    public static async Task<TimeSpan?> ReadRawAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, int commandTimeoutSeconds, CancellationToken cancellationToken) =>
+        await RunAsync(RawProbeSql, connection, transaction, serverId, commandTimeoutSeconds, cancellationToken);
+
+    private static async Task<TimeSpan?> RunAsync(
+        string sql, NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(sql, connection) { Transaction = transaction, CommandTimeout = commandTimeoutSeconds };
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
@@ -128,14 +137,14 @@ public static class QueryStoreClockAhead
     }
 
     /// <summary>
-    /// Measures the server's skew and, when it runs ahead, sets it for the rest of <paramref name="transaction"/>, so a raw read in it floors
-    /// <c>collection_time</c> by <see cref="CollectionFloorSql"/>. A server with no skew pays the probe and nothing else, and reads the statement
-    /// as it always was. Returns the skew, for the answer's note.
+    /// Measures the server's skew from the raw table (<see cref="RawProbeSql"/>) and, when it runs ahead, sets it for the rest of
+    /// <paramref name="transaction"/>, so a raw read in it floors <c>collection_time</c> by <see cref="CollectionFloorSql"/>. A server with no skew
+    /// pays the probe and nothing else, and reads the statement as it always was. Returns the skew, for the answer's note.
     /// </summary>
     public static async Task<TimeSpan?> ApplyAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
-        var ahead = await ReadAsync(connection, transaction, serverId, null, commandTimeoutSeconds, cancellationToken);
+        var ahead = await ReadRawAsync(connection, transaction, serverId, commandTimeoutSeconds, cancellationToken);
         if (ahead is not { } skew)
         {
             return null;

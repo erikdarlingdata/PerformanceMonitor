@@ -62,8 +62,26 @@ FROM newest AS n JOIN recent AS r ON r.collection_time > n.collection_time - int
 GROUP BY n.collection_time";
     }
 
+    private const string RawSeedSql = @"
+INSERT INTO collect.query_store_stats
+ (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc, runtime_stats_interval_id,
+  first_execution_time, last_execution_time, query_hash, query_plan_hash, execution_count, avg_cpu_time_us, avg_duration_us, is_forced_plan,
+  force_failure_count, interval_start_time_utc)
+SELECT @sid::bigint * 1000000000 + row_number() OVER (), t.t, @sid, @name, 'db' || (q % 4), q, q, 'Regular',
+       (extract(epoch from date_trunc('hour', t.t)) / 3600)::bigint,
+       date_trunc('hour', t.t) + make_interval(hours => @skew) + (q % 55) * interval '1 minute',
+       date_trunc('hour', t.t) + make_interval(hours => @skew) + (q % 55) * interval '1 minute' + interval '1 minute',
+       'h' || q, 'ph0', 5, 10, 100, false, 0, date_trunc('hour', t.t) + make_interval(hours => @skew)
+FROM (SELECT @te::timestamp - make_interval(mins => 5 * i) AS t FROM generate_series(0, @ticks) AS i) AS t
+CROSS JOIN generate_series(1, @r) AS q;";
+
     [Fact]
-    public async Task Rig()
+    public Task RigPlain() => RigAsync(false);
+
+    [Fact]
+    public Task RigHypertable() => RigAsync(true);
+
+    private static async Task RigAsync(bool hypertable)
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "needs DARLING_TEST_PG");
         var ct = TestContext.Current.CancellationToken;
@@ -72,6 +90,13 @@ GROUP BY n.collection_time";
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
         var output = new StringBuilder();
+        if (hypertable)
+        {
+            Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct));
+            await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+        }
+
+        output.AppendLine("MODE: " + (hypertable ? "raw query_store_stats is a hypertable" : "raw query_store_stats is a plain table"));
         var utcNow = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Utc);
         var now = new DateTime(utcNow.Year, utcNow.Month, utcNow.Day, utcNow.Hour, utcNow.Minute / 5 * 5, 0, DateTimeKind.Unspecified);
         var logger = Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
@@ -98,6 +123,19 @@ GROUP BY n.collection_time";
             var sw = Stopwatch.StartNew();
             await seed.ExecuteNonQueryAsync(ct);
             output.AppendLine(string.Create(CultureInfo.InvariantCulture, $"seed {s.Name}: {sw.ElapsedMilliseconds} ms"));
+            await using (var rawSeed = new NpgsqlCommand(RawSeedSql, connection) { CommandTimeout = 900 })
+            {
+                rawSeed.Parameters.AddWithValue("sid", s.Id);
+                rawSeed.Parameters.AddWithValue("name", s.Name);
+                rawSeed.Parameters.AddWithValue("skew", s.Skew);
+                rawSeed.Parameters.AddWithValue("r", s.N / 5);
+                rawSeed.Parameters.AddWithValue("ticks", 26 * 12);
+                rawSeed.Parameters.Add(new NpgsqlParameter("te", NpgsqlDbType.Timestamp) { Value = te });
+                var swr = Stopwatch.StartNew();
+                await rawSeed.ExecuteNonQueryAsync(ct);
+                output.AppendLine(string.Create(CultureInfo.InvariantCulture, $"raw seed {s.Name}: {swr.ElapsedMilliseconds} ms"));
+            }
+
             await Exec(connection, $"INSERT INTO collect.query_store_interval_wide_coverage (server_id, filled_since, applied_through) VALUES ({s.Id}, TIMESTAMP '{now.AddDays(-10):yyyy-MM-dd HH:mm:ss}', TIMESTAMP '{now.AddHours(-s.AppliedAgo):yyyy-MM-dd HH:mm:ss}')", ct);
             await Exec(connection, $"INSERT INTO collect.servers (server_id, server_name, is_enabled) VALUES ({s.Id}, '{s.Name}', TRUE)", ct);
             await Exec(connection,
@@ -111,8 +149,9 @@ GROUP BY n.collection_time";
         }
 
         await Exec(connection, "ANALYZE collect.query_store_interval_wide", ct);
+        await Exec(connection, "ANALYZE collect.query_store_stats", ct);
         output.AppendLine("INDEXES:");
-        await using (var ix = new NpgsqlCommand("SELECT tablename || ' ' || indexdef FROM pg_indexes WHERE schemaname = 'collect' AND tablename IN ('query_store_interval_wide') ORDER BY 1", connection))
+        await using (var ix = new NpgsqlCommand("SELECT tablename || ' ' || indexdef FROM pg_indexes WHERE schemaname = 'collect' AND tablename IN ('query_store_stats') ORDER BY 1", connection))
         await using (var r = await ix.ExecuteReaderAsync(ct))
         {
             while (await r.ReadAsync(ct))
@@ -123,7 +162,8 @@ GROUP BY n.collection_time";
 
         output.AppendLine("EXTENSIONS: " + await Scalar(connection, "SELECT string_agg(extname, ',') FROM pg_extension", ct)
             + " | parts: " + await Scalar(connection, "SELECT count(*) FROM pg_inherits WHERE inhparent = 'collect.query_store_interval_wide'::regclass", ct)
-            + " | rows: " + await Scalar(connection, "SELECT count(*) FROM collect.query_store_interval_wide", ct));
+            + " | wide rows: " + await Scalar(connection, "SELECT count(*) FROM collect.query_store_interval_wide", ct)
+            + " | raw rows: " + await Scalar(connection, "SELECT count(*) FROM collect.query_store_stats", ct));
 
         foreach (var s in servers)
         {
@@ -133,7 +173,7 @@ GROUP BY n.collection_time";
             {
                 ("V0 old 26h applied", Variant("V0", QueryStoreIntervalWide.PurgeEdgeMargin, false)),
                 ("V1 resolved applied", Variant("V1", margin, false)),
-                ("V2 resolved newest-first-exec", Variant("V2", margin, true)),
+                ("R raw probe (product)", QueryStoreClockAhead.RawProbeSql),
             };
             foreach (var (label, sql) in variants)
             {
@@ -168,12 +208,12 @@ GROUP BY n.collection_time";
 
             var swp = Stopwatch.StartNew();
             await using var tx = await connection.BeginTransactionAsync(ct);
-            var product = await QueryStoreClockAhead.ReadAsync(connection, tx, s.Id, null, 60, ct);
-            output.AppendLine(string.Create(CultureInfo.InvariantCulture, $"-- product ReadAsync(null): {swp.Elapsed.TotalMilliseconds:F0} ms (cold-ish, incl resolve), skew {product}"));
+            var product = await QueryStoreClockAhead.ReadRawAsync(connection, tx, s.Id, 60, ct);
+            output.AppendLine(string.Create(CultureInfo.InvariantCulture, $"-- product ReadRawAsync: {swp.Elapsed.TotalMilliseconds:F0} ms, skew {product}"));
             await tx.CommitAsync(ct);
         }
 
-        File.WriteAllText(Path.Combine(Path.GetTempPath(), "probe-rig-out.txt"), output.ToString());
+        File.WriteAllText(Path.Combine(Path.GetTempPath(), "probe-rig-" + (hypertable ? "hyper" : "plain") + ".txt"), output.ToString());
         await LiveStoreCleanup.RunAsync(scratch.ConnectionString, true, async (_, _) => { });
     }
 
