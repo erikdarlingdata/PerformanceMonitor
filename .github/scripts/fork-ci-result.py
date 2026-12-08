@@ -50,6 +50,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 
 VERDICT_JOB = "CI verdict"
@@ -57,6 +58,8 @@ PR_WORKFLOW = "pr.yml"
 PR_WORKFLOW_PATH = ".github/workflows/" + PR_WORKFLOW
 SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 RUN_ID_RE = re.compile(r"^[0-9]{1,20}$")
+FORGIVE_TRIES = 3  # #11023: forgive checks per decision
+FORGIVE_WAIT_SECONDS = 5
 DESCRIPTION_MAX = 140  # a commit status description holds 140 characters
 # The permissions that make a reviewer a maintainer: the collaborator permission endpoint's legacy `permission` (admin, write,
 # read, none) and its `role_name` (admin, maintain, write, triage, read, or a custom role).
@@ -122,6 +125,7 @@ class Decision:
     sha: str = ""
     run_id: str = ""
     reason: str = ""
+    fail: bool = False  # #11023: no status is written, but the relay job must fail so the gap shows
 
 
 def skip(reason: str) -> Decision:
@@ -289,10 +293,30 @@ def forgives_failed_legs(repo: str, run_id: str, attempt) -> "bool | None":
     return {0: True, 1: False}.get(code)
 
 
-def decide(event: dict, fetch, forgive=forgives_failed_legs) -> Decision:
+def decide(event: dict, fetch, forgive=forgives_failed_legs, sleep=time.sleep) -> Decision:
     """The decision for one event payload (workflow_run, or workflow_dispatch with a run_id input). fetch(path, params=None,
     paginate=False) answers a GitHub API GET with parsed JSON or raises FetchError; the rules that need no fact of GitHub's
-    run first and read nothing. forgive(repo, run_id, attempt) answers whether the run's failed legs are forgiven (#11000)."""
+    run first and read nothing. forgive(repo, run_id, attempt) answers whether the run's failed legs are forgiven (#11000).
+    sleep(seconds) is the wait between forgive checks (#11023), injectable so a check does not wait.
+
+    #11023: the attempt check inside _decide runs near the start, and the reads and the forgive script after it take time. A relay
+    of attempt 1 that stalls until attempt 2 has finished and posted would write its result over attempt 2's. So the run's current
+    attempt is read once more here, after every rule has answered, and a decision that would write a status or fail the job is
+    dropped when the attempt moved. A dispatch's run was read from the API at the start, so it has no event attempt to compare."""
+    decision = _decide(event, fetch, forgive, sleep)
+    run = event.get("workflow_run")
+    if run is None or not (decision.write or decision.fail):
+        return decision
+    repo = (event.get("repository") or {}).get("full_name") or ""
+    attempt = run.get("run_attempt")
+    current = (fetch(f"repos/{repo}/actions/runs/{run.get('id')}") or {}).get("run_attempt")
+    if current != attempt:
+        return skip(f"the event is for attempt {attempt}, but the run moved to attempt {current} while this relay ran, "
+                    "and the later attempt's event relays its result")
+    return decision
+
+
+def _decide(event: dict, fetch, forgive, sleep) -> Decision:
     repo = (event.get("repository") or {}).get("full_name") or ""
     run, why = _run_of(event, repo, fetch)
     if run is None:
@@ -353,11 +377,22 @@ def decide(event: dict, fetch, forgive=forgives_failed_legs) -> Decision:
     # steps (#10970). The run still concludes failure then, so the same script decides it here, and a run it does not forgive
     # keeps the failure.
     if run_conclusion == "failure":
-        forgiven = forgive(repo, run_id, attempt)
+        # #11023: a jobs API error is usually one bad answer, so ask up to FORGIVE_TRIES times, FORGIVE_WAIT_SECONDS apart.
+        forgiven = None
+        for tried in range(FORGIVE_TRIES):
+            if tried:
+                sleep(FORGIVE_WAIT_SECONDS)
+            forgiven = forgive(repo, run_id, attempt)
+            if forgiven is not None:
+                break
         if forgiven is None:
             # #11015: the check could not run (a jobs API error), so nothing is known: a repeat relay of a run that was already
-            # green must not write a failure over it.
-            return skip("the failed legs could not be checked (ci-forgive-cleanup-legs.sh did not answer), so it writes no status")
+            # green must not write a failure over it. #11023: on a first relay that leaves the pull request with no status at
+            # all, so the job fails and says to run it again.
+            return Decision(write=False, fail=True, run_id=run_id,
+                            reason=f"the failed legs could not be checked after {FORGIVE_TRIES} tries "
+                                   "(ci-forgive-cleanup-legs.sh did not answer), so no status is written: "
+                                   "re-run the \"PR CI fork result\" job for this run")
         if forgiven:
             run_conclusion = "success"
     if run_conclusion != "success":
@@ -390,7 +425,7 @@ def write_output(decision: Decision, path: str) -> None:
             fh.write(f"{key}={value}\n")
 
 
-def main(argv: "list[str] | None" = None, fetch=gh_fetch) -> int:
+def main(argv: "list[str] | None" = None, fetch=gh_fetch, forgive=forgives_failed_legs, sleep=time.sleep) -> int:
     parser = argparse.ArgumentParser(description="Decide the CI result status of a fork pull request's finished PR CI run.")
     parser.add_argument("--event", required=True, help="the event payload ($GITHUB_EVENT_PATH): workflow_run, or workflow_dispatch with run_id")
     parser.add_argument("--github-output", required=True, help="where the decision's key=value lines go ($GITHUB_OUTPUT)")
@@ -398,12 +433,15 @@ def main(argv: "list[str] | None" = None, fetch=gh_fetch) -> int:
     with open(args.event, encoding="utf-8") as fh:
         event = json.load(fh)
     try:
-        decision = decide(event, fetch)
+        decision = decide(event, fetch, forgive, sleep)
     except FetchError as exc:
         write_output(skip(f"a read failed: {exc}"), args.github_output)
         print(f"::error title=CI result not relayed::A GitHub API read failed, so nothing is written: {exc}")
         return 1
     write_output(decision, args.github_output)
+    if decision.fail:
+        print(f"::error title=CI result not relayed::{decision.reason}")
+        return 1
     if decision.write:
         print(f"CI result will be set to {decision.state} on {decision.sha}: {decision.reason}")
     else:

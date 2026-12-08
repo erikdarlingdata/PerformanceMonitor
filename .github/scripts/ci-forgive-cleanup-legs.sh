@@ -13,7 +13,7 @@
 # stands, whatever its steps say), has its test step succeeded and only cleanup steps failed. Each forgiven leg is named in a
 # ::notice::. Exit 1 on anything else: a leg that did not conclude `failure`, another failed step, a test step that failed,
 # was cancelled or skipped, a leg with no steps listed, or no non-success leg found. Exit 2 (#11015): the check could not run (the
-# jobs API read failed, the jobs file could not be read, or a variable is missing), so nothing is known about the legs. A caller that
+# jobs API read failed, the jobs file could not be read, is empty or has no path after --jobs-file, or a variable is missing), so nothing is known about the legs. A caller that
 # only asks "forgiven or not" treats 2 like 1, as pr.yml's verdict does. fork-ci-result.py tells 2 apart and writes no status.
 #
 # #11015: the nightly's publish gate judges the darling-pg shards with the same rule. Its legs have other names, so the job name
@@ -23,7 +23,17 @@ set -uo pipefail
 
 jobs_file=""
 if [ "${1:-}" = "--jobs-file" ]; then
-  jobs_file="${2:?--jobs-file needs a path}"
+  # #11023: exit 2, not 1 (what `${2:?}` gave): a missing path and an empty file check nothing. An empty file reads as no rows, which
+  # the filter below would call "no failed leg found" (exit 1). tr also fails on a file that is missing or unreadable.
+  jobs_file="${2:-}"
+  if [ -z "${jobs_file}" ]; then
+    echo "--jobs-file needs a path, so the legs were not checked."
+    exit 2
+  fi
+  if [ -z "$(tr -d '[:space:]' < "${jobs_file}" 2>/dev/null)" ]; then
+    echo "The jobs file is missing, unreadable or empty, so the legs were not checked."
+    exit 2
+  fi
 elif [ -z "${GITHUB_REPOSITORY:-}" ] || [ -z "${GITHUB_RUN_ID:-}" ] || [ -z "${GITHUB_RUN_ATTEMPT:-}" ]; then
   # #11015: not exit 1, which says "checked, not forgiven".
   echo "::warning title=Test legs not checked::GITHUB_REPOSITORY, GITHUB_RUN_ID or GITHUB_RUN_ATTEMPT is not set, so the legs were not checked."
