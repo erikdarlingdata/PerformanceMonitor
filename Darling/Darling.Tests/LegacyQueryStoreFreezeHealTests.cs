@@ -1164,9 +1164,9 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// <summary>
     /// #10953: cancels the copy's budget while its statement waits on a held lock, and breaks its connection the way a server whose
     /// answer to the cancel is late does, with the old backend still alive and still holding the copy's advisory lock. The proxy drops
-    /// the server's bytes (so the client never sees the cancel's answer), the cancel reaches the backend and stops its statement, and
-    /// the client's sockets are then cut, which breaks the copy's connection while it waits for that answer. The old backend stays
-    /// alive until <see cref="EndTheCopysOldBackendAsync"/> ends it.
+    /// the server's bytes on the copy's connection (so the client never sees the cancel's answer), the cancel reaches the backend and
+    /// stops its statement, and Npgsql breaks the connection when its Cancellation Timeout runs out. The old backend stays alive until
+    /// <see cref="EndTheCopysOldBackendAsync"/> ends it.
     /// </summary>
     private static async Task CancelAndBreakTheCopysConnectionAsync(
         BreakableProxy proxy, NpgsqlConnection holder, int pid, CancellationTokenSource copyBudget, Task run, CancellationToken ct)
@@ -1182,15 +1182,14 @@ public sealed class LegacyQueryStoreFreezeHealTests
             },
             "the cancel never stopped the copy's statement waiting on the held lock",
             TimeSpan.FromSeconds(60), ct);
-        proxy.SeverClients();
         await EndTheCopysOldBackendAsync(holder, pid, run, ct);
     }
 
     /// <summary>
     /// #10953: a TCP proxy between a test connection and the test database. <see cref="DropServerBytes"/> stops the database's answers
-    /// reaching the client, and <see cref="SeverClients"/> cuts every client socket while leaving the database's sockets open, so the
-    /// client's connection breaks and the backend behind it stays alive (a backend waiting on a lock or idle does not notice a dead
-    /// client), as it does when the server's answer to a cancel is slower than the connection's Cancellation Timeout.
+    /// reaching the client on the connections open at that moment (a connection opened later is untouched), so the client's connection
+    /// breaks when its Cancellation Timeout runs out and the backend behind it stays alive (a backend waiting on a lock or idle does
+    /// not notice a dead client), as it does when the server's answer to a cancel is slower than that timeout.
     /// </summary>
     private sealed class BreakableProxy : IAsyncDisposable
     {
@@ -1198,7 +1197,7 @@ public sealed class LegacyQueryStoreFreezeHealTests
         private readonly List<System.Net.Sockets.TcpClient> _clients = new();
         private readonly List<System.Net.Sockets.TcpClient> _upstreams = new();
         private readonly string _connectionString;
-        private volatile bool _dropServerBytes;
+        private readonly List<System.Runtime.CompilerServices.StrongBox<bool>> _drops = new();
 
         public BreakableProxy(string connectionString)
         {
@@ -1207,8 +1206,7 @@ public sealed class LegacyQueryStoreFreezeHealTests
             _ = AcceptAsync();
         }
 
-        /// <summary>A connection to the database through this proxy, waiting however long the server takes to answer a cancel
-        /// (Cancellation Timeout 0), so only <see cref="SeverClients"/> breaks it.</summary>
+        /// <summary>A connection to the database through this proxy (Cancellation Timeout 1 s).</summary>
         public async Task<NpgsqlConnection> OpenAsync(CancellationToken ct)
         {
             var through = new NpgsqlConnectionStringBuilder(_connectionString)
@@ -1216,26 +1214,22 @@ public sealed class LegacyQueryStoreFreezeHealTests
                 Host = "127.0.0.1",
                 Port = ((System.Net.IPEndPoint)_listener.LocalEndpoint).Port,
                 Pooling = false,
-                CancellationTimeout = 0,
+                CancellationTimeout = 1000,
             };
             var connection = new NpgsqlConnection(through.ConnectionString);
             await connection.OpenAsync(ct);
             return connection;
         }
 
-        public void DropServerBytes() => _dropServerBytes = true;
-
-        public void SeverClients()
+        public void DropServerBytes()
         {
             lock (_clients)
             {
-                foreach (var client in _clients)
+                foreach (var drop in _drops)
                 {
-                    client.Close();
+                    drop.Value = true;
                 }
             }
-
-            _dropServerBytes = false;
         }
 
         private async Task AcceptAsync()
@@ -1255,18 +1249,20 @@ public sealed class LegacyQueryStoreFreezeHealTests
 
                 var upstream = new System.Net.Sockets.TcpClient();
                 await upstream.ConnectAsync(target.Host!, target.Port);
+                var drop = new System.Runtime.CompilerServices.StrongBox<bool>(false);
                 lock (_clients)
                 {
                     _clients.Add(client);
                     _upstreams.Add(upstream);
+                    _drops.Add(drop);
                 }
 
-                _ = PumpAsync(client, upstream, serverToClient: false);
-                _ = PumpAsync(upstream, client, serverToClient: true);
+                _ = PumpAsync(client, upstream, null);
+                _ = PumpAsync(upstream, client, drop);
             }
         }
 
-        private async Task PumpAsync(System.Net.Sockets.TcpClient from, System.Net.Sockets.TcpClient to, bool serverToClient)
+        private static async Task PumpAsync(System.Net.Sockets.TcpClient from, System.Net.Sockets.TcpClient to, System.Runtime.CompilerServices.StrongBox<bool>? drop)
         {
             var buffer = new byte[8192];
             try
@@ -1276,7 +1272,7 @@ public sealed class LegacyQueryStoreFreezeHealTests
                 int read;
                 while ((read = await source.ReadAsync(buffer)) > 0)
                 {
-                    if (serverToClient && _dropServerBytes)
+                    if (drop is { Value: true })
                     {
                         continue;
                     }
