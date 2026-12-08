@@ -312,6 +312,60 @@ internal static class QueryStoreTopStartHours
         string.Create(CultureInfo.InvariantCulture, $"{plan.SummaryHours.Count} summary hours, {plan.WideHours} wide hours");
 
     /// <summary>
+    /// #10959: how far the server's clock runs ahead of the store's, or null when it does not by more than <see cref="ClockAheadSlack"/>. Both arms
+    /// of the summary route read the collection hours <c>[S - 1 h, ...)</c>, which holds every row whose interval starts at most the hour slack
+    /// (<see cref="QueryStoreIntervalWide.CollectionFloorSlackSql"/>) after it was collected. A row whose interval starts later than that, which a
+    /// monitored server with a fast clock writes, sits in neither arm, so the read drops it. A clock is the server's own, so its newest collected
+    /// hour shows it: the newest interval start there is compared with the newest collection time.
+    /// </summary>
+    internal static TimeSpan? ClockAhead(DateTime? newestCollection, DateTime? newestIntervalStart) =>
+        newestCollection is { } collected && newestIntervalStart is { } started && started - collected > ClockAheadSlack
+            ? started - collected
+            : null;
+
+    /// <summary>The slack a row's interval start may sit after its collection time before the summary route misses it (#10959): the hour of
+    /// clock slack the collection-hour range keeps below the window's start.</summary>
+    internal static readonly TimeSpan ClockAheadSlack = TimeSpan.FromHours(1);
+
+    /// <summary>
+    /// #10959: the probe, over ONE server's newest collected hour: $1 the server. <c>first_execution_time</c> is bound below by the coverage
+    /// watermark less the edge margin (every stored row has <c>first_execution_time &gt; collection_time - margin</c>, so the newest hour's rows are
+    /// in it) and not above, so the existing <c>first_execution_time</c> index drives the read and a fast clock's rows are kept. The newest
+    /// collection time is taken from those rows, and the newest interval start is read over the collections within an hour of it. Returns one row
+    /// (newest collection, newest interval start), or none when the server has no row in range.
+    /// </summary>
+    internal static string ClockAheadProbeSql(TimeSpan edgeMargin) => $"""
+        WITH recent AS
+        (
+            SELECT w.collection_time, w.interval_start_time_utc
+            FROM collect.query_store_interval_wide AS w
+            WHERE w.server_id = $1
+            AND   w.first_execution_time >=
+                  (
+                      SELECT c.applied_through
+                      FROM collect.query_store_interval_wide_coverage AS c
+                      WHERE c.server_id = $1
+                  ) - {QueryStoreIntervalWide.EdgeMarginSqlFor(edgeMargin)}
+        ),
+        newest AS
+        (
+            SELECT max(r.collection_time) AS collection_time
+            FROM recent AS r
+        )
+        SELECT n.collection_time, max(r.interval_start_time_utc)
+        FROM newest AS n
+        JOIN recent AS r
+          ON r.collection_time > n.collection_time - {QueryStoreIntervalWide.CollectionFloorSlackSql}
+        GROUP BY n.collection_time
+        """;
+
+    /// <summary>The note the answer carries when <see cref="ClockAhead"/> sent a server's part of the window to the split statement (#10959).</summary>
+    internal static string ClockAheadNote(string serverName, TimeSpan ahead) =>
+        string.Create(CultureInfo.InvariantCulture,
+            $"The clock of {serverName} runs about {Math.Round(ahead.TotalHours, 1)} hours ahead of the store's: its newest Query Store interval starts that long after it was collected. "
+            + "Its part of this window took the slower route, the split statement over the interval table, which keeps those rows. The hourly summary route would have dropped them.");
+
+    /// <summary>
     /// The needed collection hours <c>[$2, $3)</c> whose top rows the ledger says hold <c>start_hour</c> exactly for server $1: an hour the builder
     /// has done with no pair of the server whose <c>top_start_built_seq</c> trails <c>late_seq</c>. NULL (every pair built before V345) trails, so an hour whose rows carry no <c>start_hour</c> is never read from the summary.
     /// A pair that does not exist is valid with no rows: any later write would have created it, stale. Read in the read's own snapshot.
