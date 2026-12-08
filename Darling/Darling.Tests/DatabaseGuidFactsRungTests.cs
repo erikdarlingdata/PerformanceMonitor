@@ -131,18 +131,19 @@ public sealed class DatabaseGuidFactsRungTests
         return table;
     }
 
-    private static DataTable PropertiesTable(object? guid)
+    /// <summary>The main statement's 22 columns: the guid is not among them, it comes from the supplemental query.</summary>
+    private static DataTable PropertiesTable()
     {
         var types = new[]
         {
             typeof(string), typeof(string), typeof(string), typeof(string), typeof(string), typeof(int), typeof(int), typeof(int),
             typeof(long), typeof(int), typeof(int), typeof(bool), typeof(bool), typeof(string), typeof(DateTime), typeof(string),
-            typeof(string), typeof(int), typeof(string), typeof(string), typeof(string), typeof(int), typeof(Guid),
+            typeof(string), typeof(int), typeof(string), typeof(string), typeof(string), typeof(int),
         };
         var values = new object?[]
         {
             "srv", "Azure SQL Database (General Purpose)", "12.0.2000.8", "RTM", null, 5, 8, 1, 1024L, 1, 8, false, false, "GP_Gen5_8", null,
-            null, "Standalone", 0, null, null, "app", null, guid,
+            null, "Standalone", 0, null, null, "app", null,
         };
         var table = new DataTable();
         for (var i = 0; i < types.Length; i++)
@@ -154,6 +155,36 @@ public sealed class DatabaseGuidFactsRungTests
         return table;
     }
 
+    /// <summary>The Azure SQL Database supplemental query's one column; NULL is a refused read, no row is a failed query.</summary>
+    private static DataTable GuidTable(object? guid, bool failed = false)
+    {
+        var table = new DataTable();
+        table.Columns.Add("database_guid", typeof(Guid));
+        if (!failed)
+        {
+            table.Rows.Add(guid ?? DBNull.Value);
+        }
+
+        return table;
+    }
+
+    /// <summary>The main statement's read, then the supplemental guid read applied to it, the order the runner runs them in.</summary>
+    private static async Task<List<ServerPropertiesCollector.Row>> ReadPropertiesAsync(CollectorContext context, object? guid, bool guidReadFailed, CancellationToken ct)
+    {
+        List<ServerPropertiesCollector.Row> rows;
+        using (var reader = PropertiesTable().CreateDataReader())
+        {
+            rows = await ServerPropertiesCollector.Instance.ReadAsync(reader, context, ct);
+        }
+
+        using (var reader = GuidTable(guid, guidReadFailed).CreateDataReader())
+        {
+            await ServerPropertiesCollector.Instance.ApplySupplementalAsync(rows, reader, context, ct);
+        }
+
+        return rows;
+    }
+
     private static CollectorContext AzureContext(int id, string name, DateTime at) => new()
     {
         ServerId = id, ServerName = name, CollectionTime = at, Deltas = new CollectorDeltaCalculator(),
@@ -161,11 +192,12 @@ public sealed class DatabaseGuidFactsRungTests
     };
 
     /// <summary>
-    /// The collectors' reads: ordinal 22 is the guid. A refused read leaves the T-SQL variable NULL, so the column comes back NULL and the row
-    /// is still read with the guid null. A result from an older query shape (22 columns) leaves it null too.
+    /// The collectors' reads: the file rows carry the guid at ordinal 22, and the properties row takes it from the Azure SQL Database
+    /// supplemental query. A refused read leaves the T-SQL variable NULL, so the column comes back NULL and the row is still read with the
+    /// guid null; a failed supplemental (no row) leaves the properties guid null with every other column kept.
     /// </summary>
     [Fact]
-    public async Task BothCollectorsRead_TheGuidFromOrdinal22_AndARefusedReadIsNull()
+    public async Task BothCollectorsRead_TheGuid_AndARefusedOrFailedReadIsNull()
     {
         var ct = TestContext.Current.CancellationToken;
         var context = AzureContext(1, "database-guid-read", AsOf);
@@ -182,16 +214,16 @@ public sealed class DatabaseGuidFactsRungTests
             Assert.Equal("GP_Gen5_2", row.ServiceObjective);
         }
 
-        using (var reader = PropertiesTable(AppGuid).CreateDataReader())
-        {
-            Assert.Equal(AppGuid, Assert.Single(await ServerPropertiesCollector.Instance.ReadAsync(reader, context, ct)).DatabaseGuid);
-        }
+        Assert.Equal(AppGuid, Assert.Single(await ReadPropertiesAsync(context, AppGuid, false, ct)).DatabaseGuid);
 
-        using (var reader = PropertiesTable(null).CreateDataReader())
+        foreach (var failed in new[] { false, true })
         {
-            var row = Assert.Single(await ServerPropertiesCollector.Instance.ReadAsync(reader, context, ct));
+            var row = Assert.Single(await ReadPropertiesAsync(context, null, failed, ct));
             Assert.Null(row.DatabaseGuid);
             Assert.Equal("app", row.DatabaseName);
+            Assert.Equal("GP_Gen5_8", row.ServiceObjective);
+            Assert.Equal(8, row.VcoreCount);
+            Assert.Equal("Azure SQL Database (General Purpose)", row.Edition);
         }
     }
 
@@ -234,7 +266,7 @@ public sealed class DatabaseGuidFactsRungTests
 
     /// <summary>
     /// The runner's store write, from the collectors' read to the stored rows: a refused guid read (the column NULL) stores every row with the
-    /// guid NULL and the write succeeds, and a guid that was read is stamped onto every row of its run. A guid that was read but whose stamp
+    /// guid NULL and the write succeeds, as does a failed supplemental guid read on the properties row, and a guid that was read is stamped onto every row of its run. A guid that was read but whose stamp
     /// fails (a trigger refuses the UPDATE on both tables) rolls back to the stamp's savepoint: the COPY's rows are kept with the guid NULL
     /// and the write still succeeds.
     /// </summary>
@@ -244,11 +276,12 @@ public sealed class DatabaseGuidFactsRungTests
         var ctx = TestContext.Current.CancellationToken;
         await DarlingMcpTestData.ExecAsync(c, ct,
             "CREATE OR REPLACE FUNCTION public.refuse_database_guid_stamp() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'database guid stamp refused'; END $f$");
-        foreach (var (name, guid, stampFails) in new (string, Guid?, bool)[]
+        foreach (var (name, guid, stampFails, guidReadFailed) in new (string, Guid?, bool, bool)[]
         {
-            ("database-guid-refused", null, false),
-            ("database-guid-read", AppGuid, false),
-            ("database-guid-stamp-fails", AppGuid, true),
+            ("database-guid-refused", null, false, false),
+            ("database-guid-read-fails", null, false, true),
+            ("database-guid-read", AppGuid, false, false),
+            ("database-guid-stamp-fails", AppGuid, true, false),
         })
         {
             foreach (var table in new[] { "database_size_stats", "server_properties" })
@@ -270,11 +303,7 @@ public sealed class DatabaseGuidFactsRungTests
             }
 
             sizes.Add(sizes[0] with { FileId = 2, FileTypeDesc = "LOG", FileName = "app_log" });
-            List<ServerPropertiesCollector.Row> properties;
-            using (var reader = PropertiesTable((object?)guid).CreateDataReader())
-            {
-                properties = await ServerPropertiesCollector.Instance.ReadAsync(reader, context, ctx);
-            }
+            var properties = await ReadPropertiesAsync(context, guid, guidReadFailed, ctx);
 
             Assert.Equal(2, await WriteAsync(cs, DatabaseSizeStatsCollector.Instance, sizes, id, name, at, ct));
             Assert.Equal(1, await WriteAsync(cs, ServerPropertiesCollector.Instance, properties, id, name, at, ct));
