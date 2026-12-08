@@ -241,7 +241,7 @@ public sealed class DarlingMcpCollectorScheduleTools
     /* #11043: the rows a reset removed are gone from the store, so no raw span is read for them. */
     private static readonly IReadOnlySet<string> NoGatedRawRelations = new HashSet<string>();
 
-    private static JsonNode EntryJson(Entry e, IReadOnlySet<string> gatedRawRelations) => new JsonObject
+    private static JsonObject EntryJson(Entry e, IReadOnlySet<string> gatedRawRelations) => new JsonObject
     {
         ["collector"] = e.Collector,
         ["scope"] = e.ServerId is null ? "fleet-wide" : "server",
