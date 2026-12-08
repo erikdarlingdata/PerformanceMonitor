@@ -30,8 +30,8 @@ public static class PlanRiskEngine
     /// <summary>Every checked query crosses its line at no multiplier in range and none spills in reach. Only with the spills read.</summary>
     public const string StateNothingFlagged = "nothing_flagged";
 
-    /// <summary>#11072: no query's grant is listed and the spills read passed its own deadline, so a query that spills today is not known
-    /// to be absent. The sentence says the spills were not read.</summary>
+    /// <summary>#11072: no query's grant is listed and the spills were not read (the read passed its own deadline, or the spill floor is at
+    /// or after the window end, #11082), so a query that spills today is not known to be absent. The sentence says the spills were not read.</summary>
     public const string StateSpillsNotRead = "spills_not_read";
 
     /// <summary>No stored plan for any candidate and no spill, or no candidate at all: nothing is judged.</summary>
@@ -250,9 +250,12 @@ public static class PlanRiskEngine
         (false, false) => "and their spills were not read, so they are not judged",
     };
 
-    /// <summary>The spills_not_read assumption's sentence (#11039), also the one the section's sentence ends with.</summary>
-    private static string SpillsNotReadSentence(PlanRiskRequest request) => string.Create(Inv,
-        $"The spill read did not finish within its {request.SpillsReadSeconds} s, so no query's spills are shown and no query is judged on its spills.");
+    /// <summary>The spills_not_read assumption's sentence (#11039), also the one the section's sentence ends with. It names why: the spill
+    /// floor at or after the window end (#11082), else the read's own deadline.</summary>
+    private static string SpillsNotReadSentence(PlanRiskRequest request) => request.SpillsOutOfReach
+        ? "No spill row is in reach: the spill floor is at or after the window end, as spill_reach_note says, so no query's spills are shown and no query is judged on its spills."
+        : string.Create(Inv,
+            $"The spill read did not finish within its {request.SpillsReadSeconds} s, so no query's spills are shown and no query is judged on its spills.");
 
     /// <summary>How many of a query's newest samples the plan read looks at, as the sentences name it (the store reader's
     /// PlanRiskRecentRows).</summary>

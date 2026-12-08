@@ -1290,6 +1290,39 @@ VALUES ($1, 'query_stats', $2, $3 || '_SQL', 0, 400, 'db', $3, 600000, $4, $4, $
     }
 
     [Fact]
+    public async Task ASpillFloorPastTheWindowEndSaysTheSpillsWereNotReadNotNothingFlagged()
+    {
+        /* #11082: a judged plan that crosses no line and a spill the floor leaves out of reach. With the floor past as_of no spill row is
+           in reach, so the answer is spills_not_read with spills_read false, never nothing_flagged, and it names the floor, not a deadline. */
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
+        {
+            await CpuHourAsync(c, ct, Matched);
+            await FullRowAsync(c, ct, 1, Matched.AddMinutes(30), "0xR01", 50_000_000, FixedPlanXml, spills: 4);
+        }, async (postgres, ct) =>
+        {
+            /* A tiered store with no measured raw floor reaches its raw retention back from now, past this as_of. */
+            DarlingMcpHeadroomCeilings.TestOnlyRollupsOf.Value = Rollups(RollupAvailability.All);
+            try
+            {
+                var node = await SectionAsync(postgres, ct);
+                Assert.Equal("spills_not_read", node.GetProperty("state").GetString());
+                Assert.False(node.GetProperty("spills_read").GetBoolean());
+                Assert.Equal(1, node.GetProperty("plans_parsed").GetInt32());
+                Assert.Equal(0, node.GetProperty("queries").GetArrayLength());
+                Assert.Contains("They cover the last 0 of the section's 504 hours", node.GetProperty("spill_reach_note").GetString()!, StringComparison.Ordinal);
+                const string OutOfReach = "No spill row is in reach: the spill floor is at or after the window end, as spill_reach_note says, so no query's spills are shown and no query is judged on its spills.";
+                var assumption = Assert.Single(node.GetProperty("assumptions").EnumerateArray(), a => a.GetProperty("key").GetString() == "spills_not_read");
+                Assert.Equal(OutOfReach, assumption.GetProperty("sentence").GetString());
+                Assert.EndsWith(OutOfReach, node.GetProperty("sentence").GetString(), StringComparison.Ordinal);
+            }
+            finally
+            {
+                DarlingMcpHeadroomCeilings.TestOnlyRollupsOf.Value = null;
+            }
+        });
+    }
+
+    [Fact]
     public async Task AResourceSemaphoreRowForTheDefaultPoolsRegularSemaphoreIsTheLine()
     {
         var older = Matched.AddHours(-2);
