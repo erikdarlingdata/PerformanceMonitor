@@ -123,6 +123,23 @@ public sealed class PerfCastTabPlanRiskRenderTests
     }
 
     [Fact]
+    public void AListedSectionWhoseSpillsWereNotRead_ShowsItsSentence_BesideItsRows()
+    {
+        StaTestThread.Run(() =>
+        {
+            /* #11039: the rows stay, and the note says the spills were not read. */
+            const string sentence = "One query's grant would pass its line. The spill read did not finish within its 5 s, so no query's spills are shown and no query is judged on its spills.";
+            var result = OneListed(leftOff: 0) with { Sentence = sentence, SpillsRead = false };
+            var tab = Shown(new ViewerPerfCastPlanRisk(result.State, result.Sentence, result));
+
+            Assert.Equal("0xE01", Assert.Single(Rows(tab)).QueryHash);
+            var note = Line(tab, "PlanRiskNoteLine");
+            Assert.Equal(Visibility.Visible, note.Visibility);
+            Assert.Equal("Plan risk (plan_risk): " + sentence, note.Text);
+        });
+    }
+
+    [Fact]
     public void ASectionThatFailed_ShowsItsSentence_AndNoRows()
     {
         StaTestThread.Run(() =>

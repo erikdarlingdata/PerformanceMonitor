@@ -1709,8 +1709,13 @@ jobs:
       # and this env block is NOT meant to grow to match: ci-select.py always selects every class whose source names
       # such a variable (GATE_ENV_LITERAL), so the map needs no coverage edge for them. CiSelectMapSelectGuardTests pins
       # this block to ci-select.py's MAP_SHARD_ENV.
+      # #11055: a hung test held this step for the whole 120-minute job and the log said nothing, because the last
+      # lines were printed only when the runner exited. The step now stops at 60 minutes (the longest normal shard
+      # run is about 30), and the runner's own long-running detection (-longRunning, in seconds) prints a
+      # "[Long Running Test]" line naming each test still running after 5 minutes, live, into the step log.
       - name: Run this shard's classes (instrumented, AltCover runner)
         shell: pwsh
+        timeout-minutes: 60
         env:
           DARLING_TEST_PG: ${{ matrix.suite == 'darling' && 'Host=127.0.0.1;Port=5541;Username=darling;Database=darling' || '' }}
           DARLING_TEST_PGRUNTIME: ${{ matrix.suite == 'darling' && format('{0}\Darling\artifacts\pg-runtime', github.workspace) || '' }}
@@ -1724,8 +1729,9 @@ jobs:
               $number++
               $classes = @(Get-Content $chunk.FullName | Where-Object { $_ })
               $classArgs = foreach ($class in $classes) { '-class'; $class }
-              & "$env:RUNNER_TEMP\altcover-tool\altcover.exe" Runner --recorderDirectory $env:MAP_BIN --workingDirectory $env:MAP_BIN --executable "$env:MAP_BIN\$env:MAP_EXE" -- @classArgs -xml "$env:MAP_OUT\chunk-$number.xml" 2>&1 | Tee-Object -FilePath "$env:MAP_OUT\altcover-run-$number.log" | Select-Object -Last 8
+              & "$env:RUNNER_TEMP\altcover-tool\altcover.exe" Runner --recorderDirectory $env:MAP_BIN --workingDirectory $env:MAP_BIN --executable "$env:MAP_BIN\$env:MAP_EXE" -- @classArgs -longRunning 300 -xml "$env:MAP_OUT\chunk-$number.xml" 2>&1 | Tee-Object -FilePath "$env:MAP_OUT\altcover-run-$number.log" | ForEach-Object { if ($_ -match 'Long Running Test') { Write-Host $_ } }
               $code = $LASTEXITCODE
+              Get-Content "$env:MAP_OUT\altcover-run-$number.log" -Tail 8
               if ($code -gt $worst) { $worst = $code }
               Copy-Item "$env:MAP_OUT\coverage.xml" "$env:MAP_OUT\coverage-$number.xml"
               Write-Host "chunk ${number}: $($classes.Count) classes, exit $code"
@@ -1734,6 +1740,16 @@ jobs:
           Write-Host "instrumented run: $($chunks.Count) chunk(s) in $([math]::Round($watch.Elapsed.TotalSeconds, 1)) s, worst exit $worst"
           "$worst" | Set-Content "$env:MAP_OUT\tests-exit.txt"
           @{ run_seconds = [math]::Round($watch.Elapsed.TotalSeconds, 1); chunks = $chunks.Count; worst_exit = $worst } | ConvertTo-Json | Set-Content "$env:MAP_OUT\timing.json"
+          exit 0
+
+      # #11055: a step stopped at its 60-minute limit never reaches the Get-Content -Tail 8 above, so the hung
+      # chunk's last runner lines would be lost. This prints them when the step before it failed or was stopped.
+      - name: Print the last runner log tail
+        if: failure() || cancelled()
+        shell: pwsh
+        run: |
+          $log = Get-ChildItem "$env:MAP_OUT" -Filter 'altcover-run-*.log' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1
+          if ($log) { Write-Host "$($log.Name):"; Get-Content $log.FullName -Tail 30 }
           exit 0
 
       # AltCover makes an instrumented async test wait on its own task, so a dynamic skip arrives wrapped in an

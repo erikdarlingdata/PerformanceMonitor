@@ -332,10 +332,12 @@ public partial class PerfCastTab : UserControl
             ? string.Create(CultureInfo.InvariantCulture, $"{result.QueriesLeftOff} more flagged queries are left off the list.")
             : null;
 
-    /// <summary>The plan risk section's sentence when its state is not plan_risk (nothing flagged, unavailable, not collected or failed),
-    /// null when it lists its risks or there is no read.</summary>
+    /// <summary>The plan risk section's sentence when its state is not plan_risk (nothing flagged, unavailable, not collected or failed)
+    /// or its spills were not read (#11039, the sentence then says so), null when it lists its risks with its spills read or there is no
+    /// read.</summary>
     internal static string? PlanRiskNote(ViewerPerfCastPlanRisk? planRisk) =>
-        planRisk is null || string.Equals(planRisk.State, PlanRiskEngine.StatePlanRisk, StringComparison.Ordinal)
+        planRisk is null
+        || (string.Equals(planRisk.State, PlanRiskEngine.StatePlanRisk, StringComparison.Ordinal) && planRisk.Result is not { SpillsRead: false })
             ? null
             : "Plan risk (" + planRisk.State + "): " + planRisk.Sentence;
 
