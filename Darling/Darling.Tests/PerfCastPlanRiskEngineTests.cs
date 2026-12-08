@@ -301,7 +301,7 @@ public sealed class PerfCastPlanRiskEngineTests
         var result = Compute(20000, Candidate("0xA", Grant(1000, 11000)));
         var sentence = Assert.Single(result.Assumptions, a => a.Key == "grant_cap_default_percent").Sentence;
         Assert.Equal("No stored default workload group setting is in the window, so the line is 25% of the default pool's regular resource semaphore target, the Resource Governor default request_max_memory_grant_percent. "
-            + "A server that lowered it crosses sooner, and a query in another resource pool has that pool's own limit.", sentence);
+            + "A server that lowered it crosses sooner, and a query classified into another workload group is held to that group's own cap.", sentence);
         Assert.DoesNotContain(result.Assumptions, a => a.Key == "grant_cap_from_plan");
     }
 
@@ -352,8 +352,32 @@ public sealed class PerfCastPlanRiskEngineTests
         var sentence = Assert.Single(atCap.Assumptions, a => a.Key == "grant_cap_default_group_percent").Sentence;
         Assert.Contains("default workload group", sentence, StringComparison.Ordinal);
         Assert.Contains("(12.5%)", sentence, StringComparison.Ordinal);
+        Assert.EndsWith("The line is the default workload group's setting, and a query classified into another workload group is held to that group's own cap.", sentence, StringComparison.Ordinal);
         Assert.DoesNotContain(atCap.Assumptions, a => a.Key == "grant_cap_default_percent");
         Assert.DoesNotContain(atDefault.Assumptions, a => a.Key == "grant_cap_default_group_percent");
+    }
+
+    [Fact]
+    public void AStoredZeroCap_JudgesNoGrantAgainstAnyLine_ButStillJudgesSpills()
+    {
+        /* #11042: 0xA's grant crosses a 25% line (20,480 KB) at 2.0x, but a default group set to 0 runs each query at the memory it requires, so
+           no grant is judged against the store's line or the plan's own. Spills are not grants and stay judged. */
+        PlanRiskCandidate[] candidates = [Candidate("0xA", Grant(1000, 11000, availableKb: 5000))];
+        var request = new PlanRiskRequest(candidates, 20480, StoreSnapshotRead: true, GrantCapZeroSnapshotUtc: AsOf);
+
+        var result = PlanRiskEngine.Compute(request);
+        Assert.Empty(result.Queries);
+        Assert.Equal(PlanRiskEngine.StateUnavailable, result.State);
+        var zero = Assert.Single(result.Assumptions, a => a.Key == "grant_cap_default_group_zero").Sentence;
+        Assert.Contains($"snapshot at {AsOf:o},", zero, StringComparison.Ordinal);
+        Assert.DoesNotContain(result.Assumptions, a => a.Key == "grant_cap_default_percent");
+        Assert.DoesNotContain(result.Assumptions, a => a.Key == "grant_cap_default_group_percent");
+        Assert.DoesNotContain(result.Assumptions, a => a.Key == "grant_cap_from_plan");
+
+        var spilling = PlanRiskEngine.Compute(request with { Candidates = [Candidate("0xA", Grant(1000, 11000), spills: 3)] });
+        var entry = Assert.Single(spilling.Queries);
+        Assert.Equal(PlanRiskEngine.SignalSpills, entry.Signal);
+        Assert.Equal(PlanRiskEngine.StatePlanRisk, spilling.State);
     }
 
     [Theory]

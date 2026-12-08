@@ -1346,7 +1346,6 @@ VALUES (1, $1, $2, $3, 0, 2, 200)",
 
     [Theory]
     [InlineData(null)]
-    [InlineData(0.0)]
     [InlineData(150.0)]
     public async Task ANullOrOutOfRangeDefaultGroupCap_KeepsTheQuarterLine(double? stored)
     {
@@ -1364,6 +1363,28 @@ VALUES (1, $1, $2, $3, 0, 2, 200)",
             Assert.Equal(1.3m, query.GetProperty("crossing_multiplier").GetDecimal());
             var keys = node.GetProperty("assumptions").EnumerateArray().Select(a => a.GetProperty("key").GetString()).ToList();
             Assert.Contains("grant_cap_default_percent", keys);
+            Assert.DoesNotContain("grant_cap_default_group_percent", keys);
+        });
+    }
+
+    [Fact]
+    public async Task AStoredZeroDefaultGroupCap_IsKeptApartFromNoRow_AndNoGrantIsJudgedAgainstALine()
+    {
+        /* #11042: a 0 cap runs each query at the memory it requires. The plan that crosses the 25% line (see the test above) is not flagged. */
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
+        {
+            await CpuHourAsync(c, ct, Matched);
+            await FullRowAsync(c, ct, 1, Matched.AddMinutes(30), "0xG03", 50_000_000, CrossingPlanXml);
+            await SemaphoreAsync(c, ct);
+            await GroupCapAsync(c, ct, Matched.AddMinutes(10), 2, 2, 0.0);
+        }, async (postgres, ct) =>
+        {
+            var node = await SectionAsync(postgres, ct);
+            Assert.Empty(node.GetProperty("queries").EnumerateArray());
+            Assert.Equal(PlanRiskEngine.StateUnavailable, node.GetProperty("state").GetString());
+            var keys = node.GetProperty("assumptions").EnumerateArray().Select(a => a.GetProperty("key").GetString()).ToList();
+            Assert.Contains("grant_cap_default_group_zero", keys);
+            Assert.DoesNotContain("grant_cap_default_percent", keys);
             Assert.DoesNotContain("grant_cap_default_group_percent", keys);
         });
     }

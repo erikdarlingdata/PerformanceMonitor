@@ -67,7 +67,8 @@ internal static class DarlingPlanRiskRead
 
     /// <summary>The default workload group's newest stored request_max_memory_grant_percent in the window as
     /// <see cref="PlanRiskEngine.ValidGrantCapPercent"/> reads it: null when no row holds one (an older row, the collector not run, the
-    /// column NULL) or it is outside what the setting allows, and the line is then the 25% default (#11042).</summary>
+    /// column NULL) or it is outside what the setting allows, and the line is then the 25% default (#11042). A stored 0 is returned as a 0 with
+    /// its collection time, never as null: SQL Server runs the group's queries at the memory they require then, so the 25% line does not apply.</summary>
     internal static async Task<(double Percent, DateTime CollectionTime)?> ReadDefaultGroupGrantCapAsync(
         NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, int commandTimeoutSeconds, CancellationToken token)
     {
@@ -82,7 +83,13 @@ internal static class DarlingPlanRiskRead
             return null;
         }
 
-        return PlanRiskEngine.ValidGrantCapPercent(reader.GetDouble(0)) is { } percent ? (percent, reader.GetDateTime(1)) : null;
+        double stored = reader.GetDouble(0);
+        if (stored == 0)
+        {
+            return (0, reader.GetDateTime(1));
+        }
+
+        return PlanRiskEngine.ValidGrantCapPercent(stored) is { } percent ? (percent, reader.GetDateTime(1)) : null;
     }
 
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
@@ -164,7 +171,9 @@ internal static class DarlingPlanRiskRead
 
         var (spillsRead, spillFloor, spills) = await spillsTask;
         var plans = read.Plans;
-        long? storeLine = LineKb(semaphores, grantCap?.Percent);
+        /* #11042: a stored 0 cap is no 25% line and no line at all. The engine gets it apart from the percent. */
+        bool zeroCap = grantCap is { Percent: 0 };
+        long? storeLine = zeroCap ? null : LineKb(semaphores, grantCap?.Percent);
         DateTime? storeLineSnapshot = LineRow(semaphores)?.CollectionTime;
 
         if (beforePlanParse is not null)
@@ -210,7 +219,8 @@ internal static class DarlingPlanRiskRead
         return PlanRiskEngine.Compute(new PlanRiskRequest(candidates, storeLine, read.LargestGrantGivenKb,
             spillsRead ? SpillReachNote(spillFloor, start, end) : null, storeLineSnapshot,
             StoreSnapshotRead: semaphores.Count > 0, SpillsRead: spillsRead, SpillsReadSeconds: NamedSeconds(spillsReadDeadline),
-            GrantCapPercent: grantCap?.Percent, GrantCapSnapshotUtc: grantCap?.CollectionTime));
+            GrantCapPercent: zeroCap ? null : grantCap?.Percent, GrantCapSnapshotUtc: zeroCap ? null : grantCap?.CollectionTime,
+            GrantCapZeroSnapshotUtc: zeroCap ? grantCap?.CollectionTime : null));
     }
 
     /// <summary>The spills read's own deadline in seconds, from its start, when the caller passes none (#11039). get_headroom_projection's

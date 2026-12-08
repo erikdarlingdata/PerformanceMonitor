@@ -57,7 +57,8 @@ public static class PlanRiskEngine
     /// <summary>
     /// <paramref name="percent"/> when it can be a default workload group's request_max_memory_grant_percent (#11042), else null: finite, above 0
     /// and at most 100. The setting allows 0 through 100 (a fraction from SQL Server 2019, an integer from 1 before it), but the default group
-    /// runs a query at the memory it requires when that is over its cap, so a 0 cap is no line a grant is judged against and counts as not read.
+    /// runs a query at the memory it requires when that is over its cap, so a 0 cap is no line a grant is judged against. This range excludes
+    /// it: a stored 0 is handled apart (<see cref="PlanRiskRequest.GrantCapZeroSnapshotUtc"/>), never as the 25% fallback.
     /// </summary>
     public static double? ValidGrantCapPercent(double? percent) =>
         percent is { } p && double.IsFinite(p) && p > 0 && p <= 100 ? p : null;
@@ -124,8 +125,10 @@ public static class PlanRiskEngine
         var candidates = request.Candidates;
         /* A parsed plan is judged only against a line: the store's, else its own EstimatedAvailableMemoryGrant. One with neither is
            counted apart and never in plans_parsed, so no sentence claims a comparison that did not happen. */
-        int parsed = candidates.Count(c => c.Plan is not null && HasLine(c.Plan, request.StoreLineKb));
-        int withoutLine = candidates.Count(c => c.Plan is not null && !HasLine(c.Plan, request.StoreLineKb));
+        bool zeroCap = request.GrantCapZeroSnapshotUtc is not null;
+        long? storeLineKb = zeroCap ? null : request.StoreLineKb;
+        int parsed = candidates.Count(c => c.Plan is not null && HasLine(c.Plan, storeLineKb, zeroCap));
+        int withoutLine = candidates.Count(c => c.Plan is not null && !HasLine(c.Plan, storeLineKb, zeroCap));
         int tooLarge = candidates.Count(c => c.Plan is null && c.PlanTooLarge);
         int missing = candidates.Count(c => c.Plan is null && !c.PlanTooLarge);
         var assumptions = Assumptions(request, candidates);
@@ -133,7 +136,7 @@ public static class PlanRiskEngine
         var flagged = new List<PlanRiskEntry>();
         foreach (var c in candidates)
         {
-            if (Judge(c, request.StoreLineKb) is { } entry)
+            if (Judge(c, storeLineKb, zeroCap) is { } entry)
             {
                 /* The store's line names the snapshot its kb was read from. A plan's own line has no snapshot. */
                 flagged.Add(entry.LineSource == LineSourceSemaphore ? entry with { LineSnapshotUtc = request.StoreLineSnapshotUtc } : entry);
@@ -169,7 +172,7 @@ public static class PlanRiskEngine
                 ? string.Create(Inv, $", {missing + tooLarge} had no stored plan the section could read ({tooLarge} too large to read, see get_oversized_plan_backlog)")
                 : "";
             sentence = string.Create(Inv,
-                $"No plan of the {candidates.Count} queries with the most CPU could be judged: {withoutLine} parsed with no line to judge against ({NoStoreLine(request)} and no EstimatedAvailableMemoryGrant in the plan){unread}, and {(request.SpillsRead ? "none spills in reach" : "their spills were not read")}, so no plan risk is judged.");
+                $"No plan of the {candidates.Count} queries with the most CPU could be judged: {withoutLine} parsed with no line to judge against ({(zeroCap ? NoStoreLine(request) : NoStoreLine(request) + " and no EstimatedAvailableMemoryGrant in the plan")}){unread}, and {(request.SpillsRead ? "none spills in reach" : "their spills were not read")}, so no plan risk is judged.");
         }
         else if (parsed == 0)
         {
@@ -218,15 +221,19 @@ public static class PlanRiskEngine
 
     /// <summary>Why the store gave no line (#10978): no resource semaphore snapshot in the window, or a snapshot whose default pool regular
     /// semaphore row is missing or has no target above 0.</summary>
-    private static string NoStoreLine(PlanRiskRequest request) => request.StoreSnapshotRead
+    private static string NoStoreLine(PlanRiskRequest request) => request.GrantCapZeroSnapshotUtc is not null
+        ? "the default workload group's grant cap is 0, so no grant is judged against a line"
+        : request.StoreSnapshotRead
         ? "no default pool regular semaphore with a target above 0 in the newest resource semaphore snapshot"
         : "no resource semaphore snapshot in the window";
 
-    /// <summary>Is there a line to judge <paramref name="plan"/> against: the store's, else its own EstimatedAvailableMemoryGrant?</summary>
-    private static bool HasLine(PlanRiskPlanFacts plan, long? storeLineKb) => storeLineKb is not null || plan.EstimatedAvailableKb is > 0;
+    /// <summary>Is there a line to judge <paramref name="plan"/> against: the store's, else its own EstimatedAvailableMemoryGrant? Never
+    /// with a zero cap (#11042), where SQL Server holds no grant to any line.</summary>
+    private static bool HasLine(PlanRiskPlanFacts plan, long? storeLineKb, bool zeroCap) =>
+        !zeroCap && (storeLineKb is not null || plan.EstimatedAvailableKb is > 0);
 
     /// <summary>One candidate's entry, or null when neither signal lists it.</summary>
-    private static PlanRiskEntry? Judge(PlanRiskCandidate c, long? storeLineKb)
+    private static PlanRiskEntry? Judge(PlanRiskCandidate c, long? storeLineKb, bool zeroCap)
     {
         var plan = c.Plan;
         string planKind = plan?.Actual == true ? "actual" : "estimated";
@@ -242,7 +249,7 @@ public static class PlanRiskEngine
                 LineItsOwnGrant, null, null, null, null, c.SpillExecutions, c.LastSpillUtc, planKind, operators, text + NotAForecastClause, c.Spills);
         }
 
-        if (plan is null || !Scales(plan))
+        if (plan is null || !Scales(plan) || zeroCap)
         {
             return null;
         }
@@ -283,7 +290,14 @@ public static class PlanRiskEngine
             new("estimated_plans", "Stored plans are estimated plans: the optimizer's row estimates, not what ran. Spills come from query_stats, never from plan XML."),
             new("newest_plan", string.Create(Inv, $"Each query's newest stored plan among its newest {RecentSamples} samples at or before as_of is judged, which may not be the plan that used the most CPU in the lookback.")),
         };
-        if (request.StoreLineKb is null)
+        if (request.GrantCapZeroSnapshotUtc is { } zeroAt)
+        {
+            /* #11042: a stored 0 is kept apart from no row. The default group then runs each query at the memory it requires, so no grant is
+               judged against any line, the store's or the plan's own. */
+            list.Add(new("grant_cap_default_group_zero", string.Create(Inv,
+                $"The default workload group's request_max_memory_grant_percent is 0 in the snapshot at {DateTime.SpecifyKind(zeroAt, DateTimeKind.Utc):o}, so SQL Server runs each query in that group at the memory it requires and no grant is judged against a line. A query classified into another workload group is held to that group's own cap.")));
+        }
+        else if (request.StoreLineKb is null)
         {
             list.Add(new("grant_cap_from_plan", string.Create(Inv, $"There is {NoStoreLine(request)}, so each plan's own EstimatedAvailableMemoryGrant is its line.")));
         }
@@ -292,11 +306,11 @@ public static class PlanRiskEngine
             /* #11042: the line is drawn at the percent the server's default workload group is set to. */
             string stored = request.GrantCapSnapshotUtc is { } at ? string.Create(Inv, $", as stored at {DateTime.SpecifyKind(at, DateTimeKind.Utc):o}") : "";
             list.Add(new("grant_cap_default_group_percent", string.Create(Inv,
-                $"The line is the default workload group's request_max_memory_grant_percent ({cap:0.####}%) of the default pool's regular resource semaphore target{stored}. query_stats does not record a query's workload group, so the default group is the one read, and a query in another workload group has that group's cap.")));
+                $"The line is the default workload group's request_max_memory_grant_percent ({cap:0.####}%) of the default pool's regular resource semaphore target{stored}. query_stats does not record a query's workload group, so the default group is the one read. The line is the default workload group's setting, and a query classified into another workload group is held to that group's own cap.")));
         }
         else
         {
-            list.Add(new("grant_cap_default_percent", "No stored default workload group setting is in the window, so the line is 25% of the default pool's regular resource semaphore target, the Resource Governor default request_max_memory_grant_percent. A server that lowered it crosses sooner, and a query in another resource pool has that pool's own limit."));
+            list.Add(new("grant_cap_default_percent", "No stored default workload group setting is in the window, so the line is 25% of the default pool's regular resource semaphore target, the Resource Governor default request_max_memory_grant_percent. A server that lowered it crosses sooner, and a query classified into another workload group is held to that group's own cap."));
         }
 
         if (candidates.Count > 0 && !request.SpillsRead)
