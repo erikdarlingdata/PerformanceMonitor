@@ -1312,7 +1312,7 @@ VALUES ($1, 'query_stats', $2, $3 || '_SQL', 0, 400, 'db', $3, 600000, $4, $4, $
                 Assert.False(node.GetProperty("spills_read").GetBoolean());
                 Assert.Equal(1, node.GetProperty("plans_parsed").GetInt32());
                 Assert.Equal(0, node.GetProperty("queries").GetArrayLength());
-                Assert.Contains("They cover the last 0 of the section's 504 hours", node.GetProperty("spill_reach_note").GetString()!, StringComparison.Ordinal);
+                Assert.EndsWith("That is at or after as_of, so no spill row is in reach at this as_of, and no spill in the section's 504 hours is judged.", node.GetProperty("spill_reach_note").GetString()!, StringComparison.Ordinal);
                 const string OutOfReach = "No spill row is in reach: the spill floor is at or after the window end, as spill_reach_note says, so no query's spills are shown and no query is judged on its spills.";
                 var assumption = Assert.Single(node.GetProperty("assumptions").EnumerateArray(), a => a.GetProperty("key").GetString() == "spills_not_read");
                 Assert.Equal(OutOfReach, assumption.GetProperty("sentence").GetString());
