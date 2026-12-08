@@ -694,23 +694,47 @@ ORDER BY kind, last_collected DESC, query_hash, database_name";
     /// cap. It is not a row of the page.</summary>
     internal const string PlanCacheLateOverRowKind = "late_over";
 
-    /// <summary>#10940: whether pg_trgm can take a trigram from <paramref name="pattern"/> for a LIKE match: a run of at least three letters or
-    /// digits. The match wraps the pattern in <c>%</c> on both sides, so pg_trgm pads no word and takes trigrams only from inside such runs. Any
-    /// other character (punctuation, space, <c>_</c>, <c>%</c>) ends a run, and <see cref="EscapeLike"/> only adds backslashes, so the raw pattern
-    /// and the escaped one have the same runs. With no run the trigram index cannot narrow the match, which is then a read of every text. A
-    /// non-ASCII letter or digit counts as one, as pg_trgm counts it in a database whose locale classes it alphanumeric: a pattern the index might
-    /// narrow keeps the match read, and only a pattern no locale lets it narrow is sent to the span read. Text elements past the BMP are read as
-    /// one character each.</summary>
-    internal static bool HasTrigramRun(string pattern)
+    /// <summary>#10940: whether pg_trgm takes a trigram from <paramref name="pattern"/> for the match's <c>ILIKE '%' || pattern || '%'</c>, so the
+    /// trigram index can narrow it. pg_trgm reads the pattern as words, runs of letters and digits, and pads a word with two spaces in front when a
+    /// character of the pattern comes before it and with one space behind when one comes after it, but not at the <c>%</c> on either side. A
+    /// word with three characters once padded gives a trigram: a run of three, any run a character comes before (<c>@p1</c>), or a run of two at
+    /// the start with a character after it (<c>ab.</c>). So the pattern gives none only when its sole letter or digit, if any, is its first
+    /// character (<c>)=(</c>, <c>a)=(</c>), and then the match is a read of every text. Any other character (punctuation, a space, <c>_</c>,
+    /// <c>%</c>) ends a word, and <see cref="EscapeLike"/> only adds backslashes, which pg_trgm reads as escapes, so the raw pattern and the
+    /// escaped one have the same words. A non-ASCII letter or digit counts as one, as pg_trgm counts it where the database locale classes it
+    /// alphanumeric. Where the locale does not, such a pattern keeps the match read, today's read, and the rows are the same either way. A
+    /// character past the BMP is one character.</summary>
+    internal static bool PatternHasTrigram(string pattern)
     {
+        var at = 0;
         var run = 0;
+        var runStart = 0;
         foreach (var rune in pattern.EnumerateRunes())
         {
-            run = Rune.IsLetterOrDigit(rune) ? run + 1 : 0;
-            if (run >= 3)
+            if (Rune.IsLetterOrDigit(rune))
             {
-                return true;
+                if (run == 0)
+                {
+                    runStart = at;
+                }
+
+                run++;
+                if (runStart > 0 || run >= 3)
+                {
+                    return true;
+                }
             }
+            else
+            {
+                if (run >= 2)
+                {
+                    return true;
+                }
+
+                run = 0;
+            }
+
+            at++;
         }
 
         return false;
@@ -721,9 +745,10 @@ ORDER BY kind, last_collected DESC, query_hash, database_name";
     /// joined to their own texts, span by span. <see cref="SampleReadLookup"/> (all servers, #9605): the matched texts were not counted, because the
     /// newest samples filled the page before they were read, the budget ended first, or the match read ran out of its timeout, so each span's samples
     /// were joined to their own texts. <see cref="SampleReadPlain"/> (one server, #8570): more than <see cref="ProbeDigestCap"/> texts matched, or the
-    /// match read ran out of its timeout, was refused, or was still running when the spans were done (#10916), or (#10940) the pattern has no run
-    /// the text index can narrow (<see cref="HasTrigramRun"/>), so no match read ran, so each span tested its texts against the pattern, or a
-    /// probe span's <c>late</c> found more texts than the cap, so that span and the spans left tested theirs. One server's <see cref="SampleReadProbe"/> can follow spans that tested their texts while the match read ran: the spans
+    /// match read ran out of its timeout, was refused, or was still running when the spans were done (#10916), or (#10940) the pattern gives the
+    /// text index no trigram to narrow by (<see cref="PatternHasTrigram"/>), so no match read ran, so each span tested its texts against the
+    /// pattern, or a probe span's <c>late</c> found more texts than the cap, so that span and the spans left tested theirs. One server's
+    /// <see cref="SampleReadProbe"/> can follow spans that tested their texts while the match read ran: the spans
     /// read after it came back were read by the digests. A match read that found no text after a span had been read by testing its texts (#10937)
     /// hands the spans left to the probe with no digests bound, and says <see cref="SampleReadProbe"/> with <c>matched_texts</c> 0. A match read
     /// that came back when the budget had no time left for a span read by the probe says <see cref="SampleReadPlain"/>, as every span read tested
@@ -786,7 +811,7 @@ ORDER BY kind, last_collected DESC, query_hash, database_name";
 
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "find_queries_by_text"), Description(
-        "Finds statements whose text contains a piece of text (a table name, a fragment of SQL), and returns the keys the other query reads take: query_id and database for get_query_store_query_history, query_hash for get_query_trend. pattern is a literal substring, case-insensitive (% and _ match themselves), at least 3 characters. Name a server with server_name: database_name narrows it and makes the search much faster. Two sources, each reported separately with its own horizon: Query Store text and the plan-cache text of the raw tier. The text is not indexed unless the operator turns an index on, so each source has a 4 second budget. One server's Query Store text is read through its opt-in trigram index when that index is ready (darling.json queryStoreTextTrigramIndexEnabled; get_store_metrics query_store_text_index says its state), which makes a rare pattern fast. One server's plan-cache text is read through the plan-cache text index when that one is ready (queryTextTrigramIndexEnabled): its source then says sample_read probe (the matching texts were found in time, and either none matched before any span was read or a span's statement was bound to read its samples by them, if any, and by any matching text stored since, a statement the budget then cut included; matched_texts says how many texts the match read found, not counting a text a span matched again, 0 when it found none once a span had been read) or plain (more than 1000 texts matched, finding them was slow, or the pattern has no run of three letters or digits, which the text index cannot narrow, so each span's texts were tested). With a server named, the two sources run at the same time, so the call takes about one budget. A source that runs out is reported stopped with the rows it had found by then (the plan-cache text is searched newest first, in spans of the raw window, so those rows are the newest matches and the message says how much of the window was searched; name a server, and a database, to narrow it). The plan-cache source also carries searched: the servers, the raw window it covers (window_from to window_to) and the part of it the page is the exact answer for (searched_from to searched_to, null when none is; complete says whether the page is the whole-window answer): a search that finished is, even when it stopped reading because the page was full (spans run newest first, so older spans cannot change a full page, and truncated says more matches exist), and a search the budget cut is the answer for the newest spans it finished only. Leave server_name out to search the plan-cache text of every server: that is served only when the opt-in trigram index is ready (darling.json queryTextTrigramIndexEnabled; get_store_metrics query_text_index says its state), is refused with the state otherwise, and does not search Query Store text, which is searched one server at a time. It reads the newest samples first and tests each one's text: a page that fills there, or a raw tier with no more samples than that read takes, is the answer (sample_read lookup, matched_texts null). Otherwise the trigram index finds the matching texts and the samples are read by those texts' digests (sample_read probe, with matched_texts saying how many matched), which a second index the same option builds on query_stats serves on uncompressed chunks. A pattern more than 1000 texts contain (sample_read join), or one whose matching texts were not found in time (sample_read lookup), is searched on newest first in spans of a bounded number of samples, each sample's text tested, which on a large store can reach the 4 second budget and report stopped with the newest part searched. Each source in the reply carries a status: ok (rows found), empty (searched, nothing matched), stopped (the budget ran out, so the rows listed may be incomplete), not_searched (the all-servers scope does not search that source, Query Store text) or not_collected (a PostgreSQL target has neither SQL Server source: both sources say so and nothing was searched; read PostgreSQL statement text with get_pg_top_queries, full_text true). Refused when mcp.dataDetail hides statement text, because a search on hidden text would reveal it. Rows carry a ~300 character excerpt around the first match, never the whole text; a statement the sensitive-statement filter withholds is listed with the withheld marker in place of the excerpt.")]
+        "Finds statements whose text contains a piece of text (a table name, a fragment of SQL), and returns the keys the other query reads take: query_id and database for get_query_store_query_history, query_hash for get_query_trend. pattern is a literal substring, case-insensitive (% and _ match themselves), at least 3 characters. Name a server with server_name: database_name narrows it and makes the search much faster. Two sources, each reported separately with its own horizon: Query Store text and the plan-cache text of the raw tier. The text is not indexed unless the operator turns an index on, so each source has a 4 second budget. One server's Query Store text is read through its opt-in trigram index when that index is ready (darling.json queryStoreTextTrigramIndexEnabled; get_store_metrics query_store_text_index says its state), which makes a rare pattern fast. One server's plan-cache text is read through the plan-cache text index when that one is ready (queryTextTrigramIndexEnabled): its source then says sample_read probe (the matching texts were found in time, and either none matched before any span was read or a span's statement was bound to read its samples by them, if any, and by any matching text stored since, a statement the budget then cut included; matched_texts says how many texts the match read found, not counting a text a span matched again, 0 when it found none once a span had been read) or plain (more than 1000 texts matched, finding them was slow, or the pattern has no letter or digit but its first character, so the text index cannot narrow it, so each span's texts were tested). With a server named, the two sources run at the same time, so the call takes about one budget. A source that runs out is reported stopped with the rows it had found by then (the plan-cache text is searched newest first, in spans of the raw window, so those rows are the newest matches and the message says how much of the window was searched; name a server, and a database, to narrow it). The plan-cache source also carries searched: the servers, the raw window it covers (window_from to window_to) and the part of it the page is the exact answer for (searched_from to searched_to, null when none is; complete says whether the page is the whole-window answer): a search that finished is, even when it stopped reading because the page was full (spans run newest first, so older spans cannot change a full page, and truncated says more matches exist), and a search the budget cut is the answer for the newest spans it finished only. Leave server_name out to search the plan-cache text of every server: that is served only when the opt-in trigram index is ready (darling.json queryTextTrigramIndexEnabled; get_store_metrics query_text_index says its state), is refused with the state otherwise, and does not search Query Store text, which is searched one server at a time. It reads the newest samples first and tests each one's text: a page that fills there, or a raw tier with no more samples than that read takes, is the answer (sample_read lookup, matched_texts null). Otherwise the trigram index finds the matching texts and the samples are read by those texts' digests (sample_read probe, with matched_texts saying how many matched), which a second index the same option builds on query_stats serves on uncompressed chunks. A pattern more than 1000 texts contain (sample_read join), or one whose matching texts were not found in time (sample_read lookup), is searched on newest first in spans of a bounded number of samples, each sample's text tested, which on a large store can reach the 4 second budget and report stopped with the newest part searched. Each source in the reply carries a status: ok (rows found), empty (searched, nothing matched), stopped (the budget ran out, so the rows listed may be incomplete), not_searched (the all-servers scope does not search that source, Query Store text) or not_collected (a PostgreSQL target has neither SQL Server source: both sources say so and nothing was searched; read PostgreSQL statement text with get_pg_top_queries, full_text true). Refused when mcp.dataDetail hides statement text, because a search on hidden text would reveal it. Rows carry a ~300 character excerpt around the first match, never the whole text; a statement the sensitive-statement filter withholds is listed with the withheld marker in place of the excerpt.")]
     public static Task<string> FindQueriesByText(
         NpgsqlDataSource postgres,
         [Description("Text to find in the statement. A literal substring, matched ignoring case; % and _ match themselves. At least 3 characters.")] string pattern,
@@ -1790,7 +1815,7 @@ LIMIT 1";
     /// null when the match read ran out of its timeout, failed, or was cancelled by <paramref name="matchToken"/> (#10916: the source's answer came
     /// in first), and the search takes the span read. The index state is read under <paramref name="cancellationToken"/> only, so a cancelled match
     /// read still says whether the index was ready. A cancellation of <paramref name="cancellationToken"/> is not caught. #10940: a pattern the
-    /// index cannot narrow (<see cref="HasTrigramRun"/>, read from <paramref name="text"/>) runs no match read, which would read every text, and
+    /// index cannot narrow (<see cref="PatternHasTrigram"/>, read from <paramref name="text"/>) runs no match read, which would read every text, and
     /// <c>Matched</c> is null, so the spans take the span read.</summary>
     private static async Task<(bool Probe, List<byte[]>? Matched)> ReadMatchAheadAsync(
         NpgsqlDataSource postgres, QueryTextTrigramIndexTracker tracker, string text, string escaped, SourceBudget budget,
@@ -1811,7 +1836,7 @@ LIMIT 1";
                 return (false, null);
             }
 
-            if (!HasTrigramRun(text))
+            if (!PatternHasTrigram(text))
             {
                 return (true, null);
             }

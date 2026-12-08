@@ -897,17 +897,18 @@ public sealed class FindQueriesByTextOneServerProbeLiveTests
         public int Compare(byte[]? x, byte[]? y) => x.AsSpan().SequenceCompareTo(y);
     }
 
-    /// <summary>#10940: a pattern with no run of three letters or digits (<c>_77 </c>: the run is two digits), which the text index cannot narrow.
-    /// No match read runs, every span takes the span read, and the reply says plain and equals the index-off read.</summary>
+    /// <summary>#10940: a rare pattern with no letter or digit, <c>)=(</c>, which gives the text index no trigram to narrow by. No match read runs,
+    /// every span takes the span read, and the reply says plain and equals the index-off read.</summary>
     [Fact]
-    public async Task IndexReady_APatternWithNoRunOfThree_RunsNoMatchReadAndTakesTheSpanRead()
+    public async Task IndexReady_APatternWithNoTrigram_RunsNoMatchReadAndTakesTheSpanRead()
     {
         var ct = TestContext.Current.CancellationToken;
         await using var scratch = await FindQueriesByTextIndexScopeLiveTests.OpenScratchAsync(ct);
         await using var data = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await ALateText(data, "no-trigram", "SELECT a FROM dbo.Pairs WHERE (a)=(b)", "0xE301", ct)();
         var tracker = await FindQueriesByTextIndexScopeLiveTests.BuildIndexAsync(data, ct);
-        const string pattern = "_77 ";
-        Assert.False(DarlingMcpFindQueriesByTextTools.HasTrigramRun(pattern));
+        const string pattern = ")=(";
+        Assert.False(DarlingMcpFindQueriesByTextTools.PatternHasTrigram(pattern));
         var bound = new List<NpgsqlDbType>();
         var matchReads = 0;
         var budget = Recording(bound) with { MatchStarting = () => Interlocked.Increment(ref matchReads) };
@@ -916,7 +917,7 @@ public sealed class FindQueriesByTextOneServerProbeLiveTests
         var plain = await PlanCacheAsync(data, pattern, "ix-a", null, 20, new QueryTextTrigramIndexTracker(), ct);
 
         Assert.True(planCache.GetProperty("status").GetString() == "ok", planCache.GetProperty("message").ToString());
-        Assert.Equal(["0xA001@Sales"], Keys(planCache));
+        Assert.Equal(["0xE301@Sales"], Keys(planCache));
         AssertSameRows(planCache, plain);
         Assert.Equal(0, Volatile.Read(ref matchReads));
         Assert.Equal(DarlingMcpFindQueriesByTextTools.SampleReadPlain, planCache.GetProperty("sample_read").GetString());

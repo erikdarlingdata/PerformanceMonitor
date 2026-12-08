@@ -96,26 +96,30 @@ public sealed class FindQueriesByTextTests
     public void EscapeLike_EscapesTheBackslashThePercentAndTheUnderscore() =>
         Assert.Equal(@"a\\b\%c\_d", DarlingMcpFindQueriesByTextTools.EscapeLike(@"a\b%c_d"));
 
-    /// <summary>#10940: a pattern has a run pg_trgm takes a trigram from when three letters or digits stand together. Punctuation, a space, <c>_</c>
-    /// and <c>%</c> end a run, and a non-ASCII letter counts as a letter.</summary>
+    /// <summary>#10940: pg_trgm takes a trigram from a word of the pattern that has three characters once padded: two spaces in front when a
+    /// character comes before it, one behind when one comes after it. Punctuation, a space, <c>_</c> and <c>%</c> end a word, and a non-ASCII
+    /// letter counts as a letter.</summary>
     [Theory]
     [InlineData("orders", true)]
     [InlineData("123", true)]
-    [InlineData("@p1", false)]
+    [InlineData("a1b", true)]
+    [InlineData("@p1", true)]
+    [InlineData("' = 'k", true)]
+    [InlineData("zq.", true)]
+    [InlineData("zq w", true)]
+    [InlineData("ab_cd", true)]
+    [InlineData("ab%cd", true)]
     [InlineData(")=(", false)]
     [InlineData("','", false)]
-    [InlineData("x = @p1, y", false)]
-    [InlineData("ab_cd", false)]
-    [InlineData("ab%cd", false)]
-    [InlineData("ab cd", false)]
-    [InlineData("a1b", true)]
-    [InlineData("(@p12)", true)]
-    [InlineData("ab.cd.efg", true)]
+    [InlineData("((()))", false)]
+    [InlineData("a)=(", false)]
+    [InlineData("1 = (", false)]
     [InlineData("élè", true)]
     [InlineData("名前表", true)]
-    [InlineData("é.è", false)]
-    public void HasTrigramRun_IsARunOfThreeLettersOrDigits(string pattern, bool expected) =>
-        Assert.Equal(expected, DarlingMcpFindQueriesByTextTools.HasTrigramRun(pattern));
+    [InlineData("é)=(", false)]
+    [InlineData("(é)", true)]
+    public void PatternHasTrigram_IsAWordOfThreeCharactersOncePadded(string pattern, bool expected) =>
+        Assert.Equal(expected, DarlingMcpFindQueriesByTextTools.PatternHasTrigram(pattern));
 
     /// <summary>A raw window whose floor was taken two seconds before <c>now</c>: the Query Store source runs between the two readings of the
     /// clock, so the window the spans tile is always a hair longer than the raw tier.</summary>
