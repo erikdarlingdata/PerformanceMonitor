@@ -257,7 +257,7 @@ public static class PlanRiskEngine
             new("newest_plan", string.Create(Inv, $"Each query's newest stored plan among its newest {RecentSamples} samples at or before as_of is judged, which may not be the plan that used the most CPU in the lookback.")),
         };
         list.Add(request.StoreLineKb is not null
-            ? new("grant_cap_default_percent", "The line is 25% of the default pool's regular resource semaphore target, the Resource Governor default request_max_memory_grant_percent. Workload groups are not collected, so a server that lowered it crosses sooner.")
+            ? new("grant_cap_default_percent", "The line is 25% of the default pool's regular resource semaphore target, the Resource Governor default request_max_memory_grant_percent. The workload group's own setting is not read, so a server that lowered it crosses sooner, and a query in another resource pool has that pool's own limit.")
             : new("grant_cap_from_plan", string.Create(Inv, $"There is {NoStoreLine(request)}, so each plan's own EstimatedAvailableMemoryGrant is its line.")));
         if (candidates.Count > 0)
         {

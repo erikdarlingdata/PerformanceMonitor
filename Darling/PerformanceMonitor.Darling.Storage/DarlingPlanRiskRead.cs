@@ -37,7 +37,7 @@ internal static class DarlingPlanRiskRead
     internal const long PlanRiskMaxParseBytes = 4L * QueryPlanXmlCaptureLimits.MaxCapturedPlanXmlBytes;
 
     /// <summary>The share of the default pool's regular semaphore target one query can be granted: the Resource Governor default
-    /// request_max_memory_grant_percent (workload groups are not collected).</summary>
+    /// request_max_memory_grant_percent (the workload group's own setting is not read).</summary>
     internal const int GrantCapPercent = 25;
 
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
