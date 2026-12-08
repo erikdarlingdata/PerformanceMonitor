@@ -2002,6 +2002,20 @@ public sealed partial class DarlingWorker
             inFlightSweeps.Add(_fleetSelfAlertStep);
         }
 
+        /* #10981: and the fleet sweep and the oversized-plan backlog sweep, the two background tasks that run on the store's data
+           source and were not in this wait. This method's `await using var postgres` disposes that data source at scope exit,
+           so a sweep still running then threw ObjectDisposedException and logged a false Error. The stopping token has
+           already cancelled both, so the wait is short, and the drain budget below bounds it. */
+        if (_fleetSweep is { IsCompleted: false })
+        {
+            inFlightSweeps.Add(_fleetSweep);
+        }
+
+        if (_oversizedPlanSweep is { IsCompleted: false })
+        {
+            inFlightSweeps.Add(_oversizedPlanSweep);
+        }
+
         /* #5642: and so is the engine pass. */
         if (_alertEnginePass is { IsCompleted: false })
         {
