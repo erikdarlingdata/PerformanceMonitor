@@ -40,7 +40,7 @@ internal static class DarlingMcpHeadroomTenants
 
     /// <summary>#10539: the most the tenants section takes, in bytes. A schema's name is up to 257 characters (database.schema), so past
     /// it each name list names one fewer, down to none, every count kept, then the storage sentence, which names units, is left out,
-    /// and names_note says so.</summary>
+    /// then the long names the section repeats are cut (#10942), and names_note says so.</summary>
     internal const int SectionBytes = 6144;
 
     internal const string StateOk = "ok";
@@ -277,8 +277,9 @@ internal static class DarlingMcpHeadroomTenants
     }
 
     /// <summary>The CPU assumptions the tenants add: applied (the share, the check and the growth, and the clamp when the multiplier
-    /// stopped at the highest load shown), or not applied with why.</summary>
-    internal static List<PerfCastAssumption> CpuAssumptions(TenantAnswer? answer, TenantCpuApplied? applied, string? notOffered)
+    /// stopped at the highest load shown), or not applied with why. <paramref name="storageAtTenants"/> is the storage projection with
+    /// the tenants, null when it was not made.</summary>
+    internal static List<PerfCastAssumption> CpuAssumptions(TenantAnswer? answer, TenantCpuApplied? applied, string? notOffered, StorageHeadroomResult? storageAtTenants)
     {
         var list = new List<PerfCastAssumption>();
         if (answer is null)
@@ -310,14 +311,15 @@ internal static class DarlingMcpHeadroomTenants
         }
 
         if (answer.Unit == TenantUnitKind.Schema)
-            list.AddRange(SchemaAssumptions(answer.Result, applied is not null));
+            list.AddRange(SchemaAssumptions(answer.Result, applied is not null, storageAtTenants?.FilesTakingDatabaseAddition ?? 0));
         return list;
     }
 
     /// <summary>#10539: the schema unit's stated assumptions. With <paramref name="cpuApplied"/>, where its CPU is placed and how the
-    /// statement CPU it cannot place moves (the placed share's sentence). When storage takes the added schemas, applied to CPU or not, how
-    /// their size is split on the host database's files and which database that is.</summary>
-    internal static List<PerfCastAssumption> SchemaAssumptions(TenantGrowthResult result, bool cpuApplied)
+    /// statement CPU it cannot place moves (the placed share's sentence). When storage takes the added schemas, applied to CPU or not,
+    /// which database they live in, and, only when <paramref name="filesTaking"/> host files took a part of them (#10942), how their size
+    /// is split on those files. With no file taking it, storage's added_to_database assumption says the addition was not projected.</summary>
+    internal static List<PerfCastAssumption> SchemaAssumptions(TenantGrowthResult result, bool cpuApplied, int filesTaking)
     {
         var list = new List<PerfCastAssumption>();
         if (cpuApplied)
@@ -330,8 +332,11 @@ internal static class DarlingMcpHeadroomTenants
 
         if (DatabaseAddition(result.Storage) is not null && result.Storage is { HostDatabase: { } host } storage)
         {
-            list.Add(new("tenants_schema_file_split",
-                $"The added schemas' size and growth are spread on {host}'s data files in proportion to each file's used size now. SQL Server's proportional fill goes by free space, so a file with more free space can take more than this split gives it."));
+            if (filesTaking > 0)
+            {
+                list.Add(new("tenants_schema_file_split",
+                    $"The added schemas' size and growth are spread on {host}'s data files in proportion to each file's used size now. SQL Server's proportional fill goes by free space, so a file with more free space can take more than this split gives it."));
+            }
             string where = storage.TenantDatabases > 1
                 ? string.Create(Inv, $"The tenant schemas live in {storage.TenantDatabases} databases, and the added schemas are taken to live in {host}, the template's database, else database_name, else the database of the median schema by size.")
                 : $"The added schemas are taken to live in {host}, the database the tenant schemas live in.";
@@ -341,9 +346,13 @@ internal static class DarlingMcpHeadroomTenants
         return list;
     }
 
+    /// <summary>#10942: in the section's last step, each dot-separated part of a long name is cut to this many characters.</summary>
+    internal const int NamePartChars = 16;
+
     /// <summary>The tenants section, bounded: every list names at most <see cref="NamesShown"/> units and counts the rest, and the section
     /// takes at most <see cref="SectionBytes"/> (#10539): past it each list names one fewer, down to none, then the storage sentence is
-    /// left out, every count kept, and names_note says so.</summary>
+    /// left out, then (#10942) every unit, template and host name the section repeats is cut to <see cref="NamePartChars"/> characters a
+    /// part wherever it appears, every count kept, and names_note says so.</summary>
     internal static object? Node(
         TenantAnswer? answer, int tenantsToAdd, string? template, TenantCpuApplied? applied, string? notOffered,
         StorageHeadroomResult? storageAtTenants, StorageHeadroomResult? storageAtUpper)
@@ -356,29 +365,56 @@ internal static class DarlingMcpHeadroomTenants
             node = Node(answer, tenantsToAdd, template, applied, notOffered, storageAtTenants, storageAtUpper, shown, true);
         if (SectionSize(node) > SectionBytes)
             node = Node(answer, tenantsToAdd, template, applied, notOffered, storageAtTenants, storageAtUpper, 0, false);
+        if (SectionSize(node) > SectionBytes)
+            node = Node(answer, tenantsToAdd, template, applied, notOffered, storageAtTenants, storageAtUpper, 0, false, cutNames: true);
         return node;
     }
+
+    /// <summary>#10942: <paramref name="name"/> with each dot-separated part longer than <see cref="NamePartChars"/> cut to that many
+    /// characters (one fewer where the cut would split a surrogate pair) and "..." after it.</summary>
+    internal static string CutName(string name) => string.Join(".", name.Split('.').Select(part =>
+    {
+        if (part.Length <= NamePartChars)
+            return part;
+        int keep = char.IsHighSurrogate(part[NamePartChars - 1]) ? NamePartChars - 1 : NamePartChars;
+        return part[..keep] + "...";
+    }));
 
     /// <summary>The section's size in bytes, as the reply serializes it.</summary>
     internal static int SectionSize(object? node) => node is null ? 0 : JsonSerializer.SerializeToUtf8Bytes(node, McpHelpers.JsonOptions).Length;
 
     private static object? Node(
         TenantAnswer answer, int tenantsToAdd, string? template, TenantCpuApplied? applied, string? notOffered,
-        StorageHeadroomResult? storageAtTenants, StorageHeadroomResult? storageAtUpper, int shown, bool storageSentence)
+        StorageHeadroomResult? storageAtTenants, StorageHeadroomResult? storageAtUpper, int shown, bool storageSentence, bool cutNames = false)
     {
         var r = answer.Result!;
         bool schema = answer.Unit == TenantUnitKind.Schema;
 
+        /* #10942: the names the section repeats, longest first so a unit name is cut before the host name it starts with. With
+           cutNames, T cuts each of them wherever a value or sentence carries it. */
+        var longNames = cutNames
+            ? new[] { template, r.Tenant?.DatabaseName, r.UpperTenant?.DatabaseName, r.Placed?.LargestUnitName, r.Storage?.HostDatabase }
+                .OfType<string>().Where(n => CutName(n) != n).Distinct(StringComparer.Ordinal).OrderByDescending(n => n.Length).ToList()
+            : [];
+        string? T(string? s)
+        {
+            if (s is null || longNames.Count == 0)
+                return s;
+            foreach (var n in longNames)
+                s = s.Replace(n, CutName(n), StringComparison.Ordinal);
+            return s;
+        }
+
         object? Profile(TenantProfile? p) => p is null ? null : schema
             ? (object)new
             {
-                schema = p.DatabaseName,
+                schema = T(p.DatabaseName),
                 mean_cpu_percent = Math.Round(p.MeanCpuPercent, 4),
                 counted_hours = p.CountedHours,
             }
             : new
             {
-                database = p.DatabaseName,
+                database = T(p.DatabaseName),
                 mean_cpu_percent = Math.Round(p.MeanCpuPercent, 4),
                 counted_hours = p.CountedHours,
             };
@@ -393,7 +429,9 @@ internal static class DarlingMcpHeadroomTenants
             ? null
             : storageSentence
                 ? string.Create(Inv, $"Each name list names {(shown == 0 ? "no unit" : shown == 1 ? "1 unit" : $"{shown} units")}, not {NamesShown}, because the tenants section would pass its {SectionBytes:N0} bytes. Every count is kept.")
-                : string.Create(Inv, $"Each name list names no unit, not {NamesShown}, and storage.sentence is left out, because the tenants section with them would pass its {SectionBytes:N0} bytes. Every count and number is kept.");
+                : longNames.Count == 0
+                    ? string.Create(Inv, $"Each name list names no unit, not {NamesShown}, and storage.sentence is left out, because the tenants section with them would pass its {SectionBytes:N0} bytes. Every count and number is kept.")
+                    : string.Create(Inv, $"Each name list names no unit, not {NamesShown}, storage.sentence is left out, and each part of a long unit, template or host name is cut to its first {NamePartChars} characters and \"...\" wherever the section names it, because the tenants section would pass its {SectionBytes:N0} bytes. Every count and number is kept.");
 
         object? Nearest(StorageHeadroomResult? result)
         {
@@ -419,7 +457,7 @@ internal static class DarlingMcpHeadroomTenants
             counted_hours = s.CountedHours,
             server_cpu_not_counted_hours = s.ServerCpuNotCountedHours,
             database_cpu_not_collected_hours = s.DatabaseCpuNotCollectedHours,
-            sentence = s.Sentence,
+            sentence = T(s.Sentence),
         };
         object? check = r.Check is not { } c ? null : new
         {
@@ -428,10 +466,10 @@ internal static class DarlingMcpHeadroomTenants
             slope = Math.Round(c.Slope, 4),
             in_sample_fit_error_points = Math.Round(c.InSampleError, 2),
             busy_hour_fit_error_points = Math.Round(c.BusyHourError, 2),
-            sentence = c.Sentence,
+            sentence = T(c.Sentence),
         };
         object cpuNode = applied is null
-            ? (object)new { offered = false, reason = notOffered }
+            ? (object)new { offered = false, reason = T(notOffered) }
             : new
             {
                 offered = true,
@@ -444,7 +482,7 @@ internal static class DarlingMcpHeadroomTenants
                 upper_state = upperHeadroom is null ? null : Snake(upperHeadroom.State.ToString()),
                 upper_reached_at_utc = Format(upperHeadroom?.ReachedAtUtc),
                 upper_projected_weekly_peak_percent = applied.Upper.ProjectedWeeklyPeak,
-                sentence = r.Cpu.Sentence,
+                sentence = T(r.Cpu.Sentence),
             };
 
         if (!schema)
@@ -455,7 +493,7 @@ internal static class DarlingMcpHeadroomTenants
             var dbNode = new Dictionary<string, object?>(StringComparer.Ordinal)
             {
                 ["tenants_to_add"] = tenantsToAdd,
-                ["template"] = template,
+                ["template"] = T(template),
                 ["tenant"] = Profile(r.Tenant),
                 ["upper_tenant"] = Profile(r.UpperTenant),
                 ["attributed_share"] = attributedShare,
@@ -470,7 +508,7 @@ internal static class DarlingMcpHeadroomTenants
                     gap_hours = dbCollector.GapHoursUtc.Count,
                     excluded_databases = Names(dbCollector.ExcludedDatabases ?? []),
                     legacy_hourly_hours = dbCollector.LegacyHourlyHoursUtc.Count,
-                    sentence = CollectorSentence(dbCollector, shown),
+                    sentence = T(CollectorSentence(dbCollector, shown)),
                 },
             };
             if (namesNote is not null)
@@ -489,7 +527,7 @@ internal static class DarlingMcpHeadroomTenants
                 nearest_at_upper = Nearest(storageAtUpper),
                 databases_without_size = Names(dst.DatabasesWithoutSize),
                 databases_without_growth = Names(dst.DatabasesWithoutGrowth),
-                sentence = storageSentence ? dst.Sentence : null,
+                sentence = storageSentence ? T(dst.Sentence) : null,
             };
             dbNode["io"] = IoSentence;
             return dbNode;
@@ -501,7 +539,7 @@ internal static class DarlingMcpHeadroomTenants
         {
             unit = "schema",
             tenants_to_add = tenantsToAdd,
-            template = template,
+            template = T(template),
             tenant = Profile(r.Tenant),
             upper_tenant = Profile(r.UpperTenant),
             attributed_share = attributedShare,
@@ -512,9 +550,9 @@ internal static class DarlingMcpHeadroomTenants
                 counted_hours = pl.CountedHours,
                 floor_percent = TenantGrowthEngine.SchemaPlacedFloorPercent,
                 passed = pl.Passed,
-                largest_schema = pl.LargestUnitName,
+                largest_schema = T(pl.LargestUnitName),
                 largest_schema_share_percent = pl.LargestUnitSharePercent,
-                sentence = pl.Sentence,
+                sentence = T(pl.Sentence),
             },
             unplaced_statement_percent = r.Placed?.UnplacedStatementPercent,
             collector = collector is null ? null : new
@@ -530,9 +568,9 @@ internal static class DarlingMcpHeadroomTenants
                 gap_hours = collector.GapHoursUtc.Count,
                 excluded_databases = Names(collector.ExcludedDatabases ?? []),
                 legacy_hourly_hours = collector.LegacyHourlyHoursUtc.Count,
-                sentence = CollectorSentence(collector, shown),
+                sentence = T(CollectorSentence(collector, shown, TenantUnitKind.Schema)),
             },
-            host_database = r.Storage?.HostDatabase,
+            host_database = T(r.Storage?.HostDatabase),
             newest_index_run_utc = Format(answer.SchemaRead?.NewestIndexRunUtc),
             schemas_without_recent_sample = answer.SchemaRead is { } sr ? Names(sr.SchemasWithoutRecentSample) : null,
             names_note = namesNote,
@@ -550,7 +588,7 @@ internal static class DarlingMcpHeadroomTenants
                 nearest_at_upper = Nearest(storageAtUpper),
                 schemas_without_size = Names(st.DatabasesWithoutSize),
                 schemas_without_growth = Names(st.DatabasesWithoutGrowth),
-                sentence = storageSentence ? st.Sentence : null,
+                sentence = storageSentence ? T(st.Sentence) : null,
             },
             io = IoSentence,
         };
@@ -559,8 +597,8 @@ internal static class DarlingMcpHeadroomTenants
 
     /// <summary>What the attributed share cannot see, or null when the collector excludes no database and no hour came from the legacy
     /// hourly. Names are cut as the section's lists are: <paramref name="shown"/> (<see cref="NamesShown"/> unless the section's bytes
-    /// cut it), then how many more.</summary>
-    internal static string? CollectorSentence(PerfCastTenantCollectorFacts collector, int shown = NamesShown)
+    /// cut it), then how many more. The legacy hourly part names the CPU tied to the <paramref name="unit"/>'s noun (#10942).</summary>
+    internal static string? CollectorSentence(PerfCastTenantCollectorFacts collector, int shown = NamesShown, TenantUnitKind unit = TenantUnitKind.Database)
     {
         var parts = new List<string>();
         if (collector.ExcludedDatabases is { Count: > 0 } excluded)
@@ -576,7 +614,7 @@ internal static class DarlingMcpHeadroomTenants
         int legacy = collector.LegacyHourlyHoursUtc.Count;
         if (legacy > 0)
         {
-            parts.Add(string.Create(Inv, $"{legacy} hour{(legacy == 1 ? "" : "s")} came from the legacy hourly, whose sums may include baseline rows, so the CPU tied to databases in {(legacy == 1 ? "it" : "them")} may run high."));
+            parts.Add(string.Create(Inv, $"{legacy} hour{(legacy == 1 ? "" : "s")} came from the legacy hourly, whose sums may include baseline rows, so the CPU tied to {Noun(unit)}s in {(legacy == 1 ? "it" : "them")} may run high."));
         }
 
         return parts.Count == 0 ? null : string.Join(" ", parts);

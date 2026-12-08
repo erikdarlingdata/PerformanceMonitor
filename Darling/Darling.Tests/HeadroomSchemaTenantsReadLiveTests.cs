@@ -432,4 +432,43 @@ CROSS JOIN generate_series(1, 12) AS n",
             Assert.Equal(4000, storage.GetProperty("added_size_mb").GetDouble(), 0);
         });
     }
+
+    [Fact]
+    public async Task With_128_character_non_ascii_names_the_section_cuts_the_names_it_repeats_and_stays_within_its_bytes()
+    {
+        // #10942: a 128-character database and 128-character schemas of non-ASCII letters, which the reply writes as \uXXXX escapes.
+        string database = new('д', 128);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await SeedAsync(c, ct);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.procedure_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
+SELECT (extract(epoch FROM t)::bigint / 3600) * 100 + 30 + n, t + interval '30 minutes', $1, $2, $5, 's' || lpad(n::text, 2, '0') || repeat(chr(1078), 125), 'q', '0x0d',
+       1000000, 1000, 10, 3600
+FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval '1 hour') AS t
+CROSS JOIN generate_series(1, 12) AS n",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(From), DarlingMcpTestData.Naive(AsOf), database);
+        }, async (postgres, ct) =>
+        {
+            var root = await AnswerAsync(postgres, 2, "schema", ct);
+            Assert.Equal("ok", Text(root, "tenants_status"));
+            var tenants = root.GetProperty("tenants");
+            int bytes = Encoding.UTF8.GetByteCount(tenants.GetRawText());
+            Assert.True(bytes <= DarlingMcpHeadroomTenants.SectionBytes, bytes.ToString(CultureInfo.InvariantCulture));
+            var storage = tenants.GetProperty("storage");
+            Assert.Equal(12, storage.GetProperty("schemas_without_size").GetProperty("count").GetInt32());
+            Assert.Equal(12, storage.GetProperty("schemas_without_growth").GetProperty("count").GetInt32());
+            Assert.Contains("is cut to its first 16 characters", tenants.GetProperty("names_note").GetString(), StringComparison.Ordinal);
+            Assert.DoesNotContain(database, tenants.GetRawText().Replace("\\u0434", "д", StringComparison.Ordinal), StringComparison.Ordinal);
+        });
+    }
+
+    [Theory]
+    [InlineData("short.name", "short.name")]
+    [InlineData("abcdefghijklmnopq.s", "abcdefghijklmnop....s")]
+    [InlineData("a\U0001F600\U0001F600\U0001F600\U0001F600\U0001F600\U0001F600\U0001F600\U0001F600\U0001F600", "a\U0001F600\U0001F600\U0001F600\U0001F600\U0001F600\U0001F600\U0001F600...")]
+    public void CutName_cuts_each_dot_separated_part_and_never_splits_a_surrogate_pair(string name, string expected)
+    {
+        Assert.Equal(expected, DarlingMcpHeadroomTenants.CutName(name));
+    }
 }

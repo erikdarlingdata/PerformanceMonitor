@@ -92,8 +92,10 @@ public sealed record PerfCastSchemaRead(
 /// </summary>
 public static class DarlingPerfCastSchemaReader
 {
-    /// <summary>Days of index_object_stats read for the size and growth, #10525's reach.</summary>
-    public const int SizeWindowDays = StorageHeadroomProjection.LongLineDays;
+    /// <summary>Days of index_object_stats read for the size and growth (#10942): the 14-day line the growth uses plus one day, so an
+    /// as_of inside a day still reaches 14 daily samples. A schema whose samples are all older is not read, so it has no size and no
+    /// growth, and the engine lists it under both.</summary>
+    public const int SizeWindowDays = StorageHeadroomProjection.ShortLineDays + 1;
 
     /// <summary>The most candidate rows the procedure stats collector reads a run. A run whose drain read this many is at its cap.</summary>
     public const int CandidateCap = ProcedureStatsCollector.MaxCandidateRows;
@@ -330,7 +332,8 @@ ORDER BY database_name, schema_name, day_utc";
         return rows;
     }
 
-    private static async Task<List<SizeRow>> ReadSizeRowsAsync(NpgsqlDataSource postgres, int serverId, DateTime end, int timeoutSeconds, CancellationToken ct)
+    /// <summary>The size rows over (<paramref name="end"/> minus <see cref="SizeWindowDays"/> days, <paramref name="end"/>].</summary>
+    internal static async Task<List<SizeRow>> ReadSizeRowsAsync(NpgsqlDataSource postgres, int serverId, DateTime end, int timeoutSeconds, CancellationToken ct)
     {
         await using var command = postgres.CreateCommand(SizeSql);
         command.CommandTimeout = timeoutSeconds;

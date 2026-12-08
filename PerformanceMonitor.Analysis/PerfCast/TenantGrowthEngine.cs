@@ -53,11 +53,39 @@ public static class TenantGrowthEngine
         }
 
         var w = WordsFor(request.Unit);
+        /* #10942: database_name names one collected database, matched exactly first. With no exact match, the one collected name equal
+           without case stands for it. On a case-sensitive instance two collected names can differ only in case: with neither exact,
+           database_name names no one database and is refused naming them. */
+        if (request.Unit == TenantUnitKind.Schema && !string.IsNullOrEmpty(request.HostDatabaseName))
+        {
+            var collected = request.Databases
+                .Select(d => d.HostDatabaseName)
+                .OfType<string>()
+                .Where(n => string.Equals(n, request.HostDatabaseName, StringComparison.OrdinalIgnoreCase))
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(n => n, StringComparer.Ordinal)
+                .ToList();
+            if (!collected.Contains(request.HostDatabaseName, StringComparer.Ordinal))
+            {
+                if (collected.Count > 1)
+                {
+                    return RefusedResult(string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"database_name {request.HostDatabaseName} matches {collected.Count} databases on this server only without case ({string.Join(", ", collected)}), and none exactly, so it names no one database. Name one as collected.")) with { ListMismatch = true, ListMismatchParameter = DatabaseNameParameter };
+                }
+
+                if (collected.Count == 1)
+                {
+                    request = request with { HostDatabaseName = collected[0] };
+                }
+            }
+        }
+
         var all = request.Databases
             .Where(d => !NeverTenant(d, request.Unit) && !string.IsNullOrEmpty(d.DatabaseName))
             .Where(d => request.Unit != TenantUnitKind.Schema
                 || string.IsNullOrEmpty(request.HostDatabaseName)
-                || string.Equals(d.HostDatabaseName, request.HostDatabaseName, StringComparison.OrdinalIgnoreCase))
+                || string.Equals(d.HostDatabaseName, request.HostDatabaseName, StringComparison.Ordinal))
             .OrderBy(d => d.DatabaseName, StringComparer.Ordinal)
             .ToList();
         if (all.Count == 0)
@@ -270,6 +298,10 @@ public static class TenantGrowthEngine
 
     /// <summary>The exclude list's parameter name, as a <see cref="TenantGrowthResult.ListMismatchParameter"/>.</summary>
     public const string ExcludeParameter = "tenant_exclude";
+
+    /// <summary>#10942: database_name, as a <see cref="TenantGrowthResult.ListMismatchParameter"/> when it matches two collected
+    /// databases only without case.</summary>
+    public const string DatabaseNameParameter = "database_name";
 
     /// <summary>True when the whole of <paramref name="name"/> matches the LIKE <paramref name="pattern"/>: <c>%</c> is any run of
     /// characters, <c>_</c> exactly one character, every other character itself, compared by <see cref="char.ToUpperInvariant"/>. No
@@ -569,15 +601,13 @@ public static class TenantGrowthEngine
         }
 
         /* #10539: added schemas live in an existing database, so their storage grows that database's files: the template's database,
-           else database_name, else the database of the median schema by size. database_name is matched without case, so the host is
-           named as collected, the name the database's files carry. */
+           else database_name, else the database of the median schema by size. Project has already turned database_name into the
+           collected name (#10942), the name the database's files carry. */
         string? host = null;
         if (request.Unit == TenantUnitKind.Schema)
         {
             host = template?.HostDatabaseName
-                ?? (string.IsNullOrEmpty(request.HostDatabaseName)
-                    ? null
-                    : candidates.Select(d => d.HostDatabaseName).FirstOrDefault(n => string.Equals(n, request.HostDatabaseName, StringComparison.OrdinalIgnoreCase)) ?? request.HostDatabaseName)
+                ?? (string.IsNullOrEmpty(request.HostDatabaseName) ? null : request.HostDatabaseName)
                 ?? candidates.FirstOrDefault(d => d.DatabaseName == sizeName)?.HostDatabaseName
                 ?? candidates.Select(d => d.HostDatabaseName).FirstOrDefault(n => !string.IsNullOrEmpty(n));
         }
