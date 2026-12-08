@@ -1284,9 +1284,17 @@ public sealed class PerfCastSqlLimitsEngineTests
                 Assert.True(file.UseUnknown, subject);
                 Assert.Equal(0d, file.Used);
                 Assert.EndsWith("was collected before the database now under that name was created, so its size is not known.", file.Sentence, StringComparison.Ordinal);
+                // #11008: the file's limit (its own max size, or its own size with growth disabled) is withheld with its size.
+                Assert.True(file.LimitUnknown, subject);
+                Assert.Equal(0d, file.Limit.Value);
+                Assert.Equal(SqlLimitsEngine.WithheldFileLimitBasis, file.Limit.Basis);
             }
 
-            Assert.True(Assert.Single(result.Findings, f => f.Subject == "other other_capped").Crossed);
+            var other = Assert.Single(result.Findings, f => f.Subject == "other other_capped");
+            Assert.True(other.Crossed);
+            Assert.False(other.LimitUnknown);
+            Assert.Equal(20 * Gb, other.Limit.Value);
+            Assert.False(size.LimitUnknown);
         }
     }
 
