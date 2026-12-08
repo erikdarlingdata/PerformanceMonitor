@@ -15,6 +15,7 @@ using System.Text.RegularExpressions;
 using Npgsql;
 using PerformanceMonitor.Analysis.PerfCast;
 using PerformanceMonitor.Collectors;
+using VendorControlledDatabase = PerformanceMonitor.Common.VendorControlledDatabase;
 
 namespace PerformanceMonitor.Darling.Storage.FinOps;
 
@@ -360,8 +361,9 @@ ORDER BY 1, 2";
     /// counts its used size), plus its log files' allocated size, a log counted when it has a row in the
     /// <see cref="StorageHeadroomProjection.RecentSampleDays"/> days before as_of. The used size and 14-day slope are the projection's. A
     /// database other than the system databases with no projected data file and an allocated size has a row with that size, a null used
-    /// size and growth and 0 data files. The inventory counts every file read and names the databases other than the system databases with
-    /// no row.
+    /// size and growth and 0 data files. The inventory counts every file read, names the databases other than the system and
+    /// vendor-controlled databases with no row, names the vendor-controlled databases with a file read, and counts the files with a blank
+    /// database name.
     /// </summary>
     internal static (List<PerfCastTenantDatabaseSize> Sizes, TenantSizeInventory Inventory) SizesOf(IReadOnlyList<StorageFileSeries> series, DateTime asOfUtc)
     {
@@ -396,9 +398,9 @@ ORDER BY 1, 2";
             .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.Ordinal);
         /* A database whose every data file the projection left out (each used-space probe failed, say) still has its allocated size, so it
            is sized from that alone: no used size and no growth were measured, so both are null, and no projected file is counted. A system
-           database or a blank name with no projected file stays out, as the left-out list leaves it out. */
+           database, a vendor-controlled database (#11071) or a blank name with no projected file stays out, as the left-out list leaves it out. */
         var allocatedOnly = allocatedByDatabase.Keys
-            .Where(n => !projectedByDatabase.ContainsKey(n) && n.Length > 0 && !SystemDatabase.IsName(n));
+            .Where(n => !projectedByDatabase.ContainsKey(n) && n.Length > 0 && !SystemDatabase.IsName(n) && !VendorControlledDatabase.IsName(n));
         var sizes = projectedByDatabase.Keys
             .Concat(allocatedOnly)
             .OrderBy(n => n, StringComparer.Ordinal)
@@ -420,11 +422,18 @@ ORDER BY 1, 2";
             .ToList();
         var projected = new HashSet<string>(sizes.Select(s => s.DatabaseName), StringComparer.Ordinal);
         var leftOut = series.Select(f => f.DatabaseName)
-            .Where(n => n.Length > 0 && !SystemDatabase.IsName(n) && !projected.Contains(n))
+            .Where(n => n.Length > 0 && !SystemDatabase.IsName(n) && !VendorControlledDatabase.IsName(n) && !projected.Contains(n))
             .Distinct(StringComparer.Ordinal)
             .OrderBy(n => n, StringComparer.Ordinal)
             .ToList();
-        return (sizes, new TenantSizeInventory(series.Count, leftOut));
+        // #11071: the platform's own databases with a file read, so a no-tenant reason names them rather than an unrun size collector.
+        var vendorRead = series.Select(f => f.DatabaseName)
+            .Where(VendorControlledDatabase.IsName)
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(n => n, StringComparer.Ordinal)
+            .ToList();
+        int unnamed = series.Count(f => string.IsNullOrEmpty(f.DatabaseName));
+        return (sizes, new TenantSizeInventory(series.Count, leftOut, vendorRead, unnamed));
     }
 
     /// <summary>The collector run facts <see cref="CollectorFactsSql"/> reads.</summary>

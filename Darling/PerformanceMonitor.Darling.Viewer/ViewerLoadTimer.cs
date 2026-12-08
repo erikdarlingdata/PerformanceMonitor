@@ -332,6 +332,18 @@ public sealed class ViewerLoadTimer
         }
     }
 
+    /// <summary>The names of every read handed to Track so far, in the order they started, ended or not (a test reads it, #11075).</summary>
+    internal IReadOnlyList<string> TrackedNames
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _tracked.Select(t => t.Phase).ToList();
+            }
+        }
+    }
+
     /// <summary>The names of the client steps this load has run, in order (a test reads it).</summary>
     internal IReadOnlyList<string> StepNames
     {
@@ -388,10 +400,13 @@ public sealed class ViewerLoadTimer
             List<(string Phase, long StartedMs, long EndedMs, string Marker)>? stopped = null;
             if (_superseded)
             {
+                /* #11075: a read whose task has ended, not cancelled, but whose watcher has not booked it yet finished on its own, so it is
+                   booked as ended now (see #9249 below), never marked stopped. */
                 const string marker = "stopped by a newer pick";
                 stopped = _cancelled.Select(c => (c.Phase, c.StartedMs, c.EndedMs, Marker: marker))
-                    .Concat(_inFlight.Values.Select(f => (f.Phase, f.StartedMs, EndedMs: now, Marker: marker)))
+                    .Concat(_inFlight.Values.Where(f => !f.Task.IsCompleted || f.Task.IsCanceled).Select(f => (f.Phase, f.StartedMs, EndedMs: now, Marker: marker)))
                     .ToList();
+                phases.AddRange(_inFlight.Values.Where(f => f.Task.IsCompleted && !f.Task.IsCanceled).Select(f => (f.Phase, f.StartedMs, now)));
             }
             else
             {

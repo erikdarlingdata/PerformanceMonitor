@@ -1792,8 +1792,9 @@ public static class SqlLimitsEngine
     private static string Mb(double mb) => mb.ToString("N0", Inv) + " MB";
 
     /// <summary>
-    /// A size and the limit it is stated against, as the sentence prints them. A size that reaches the limit prints both as <see cref="Mb"/>.
-    /// A size under it is floored and the limit rounded at the fewest decimals (whole MB first, up to 6) at which the printed size is under
+    /// A size and the limit it is stated against, as the sentence prints them. A size that reaches the limit prints both in whole MB,
+    /// rounded away from zero. A size under it whose whole MB rounds under the limit's prints the same way, so 100.125 MB of a 100.5 MB
+    /// file reads 100 MB of 101 MB. Else it is floored and the limit rounded at the fewest decimals (whole MB first, up to 6) at which the printed size is under
     /// the printed limit, so an uncrossed size never prints as its limit at any size: 10,239.6 MB of a 10,240 MB cap reads 10,239 MB of
     /// 10,240 MB, and 100.12 MB of a 100.25 MB file reads 100.1 MB of 100.3 MB. A size within a millionth of a MB of its limit, under a
     /// byte, is the one case that prints equal. The comparison is the finding's own (size at or over the limit), and a computed size is
@@ -1801,9 +1802,20 @@ public static class SqlLimitsEngine
     /// </summary>
     private static (string Size, string Limit) MbShown(double mb, double limit)
     {
+        // #11073: whole MB round away from zero on both sides, as the storage section prints a file's size, so one file reads one size
+        // across the reply, and the limit prints as the value it is compared to. Away from zero never orders two values the other way,
+        // so a crossed size never prints under its limit.
+        var rounded = Math.Round(Settled(mb), MidpointRounding.AwayFromZero);
+        var limitRounded = Math.Round(limit, MidpointRounding.AwayFromZero);
         if (mb >= limit)
         {
-            return (Mb(mb), Mb(limit));
+            return (Mb(rounded), Mb(limitRounded));
+        }
+
+        // A size whose whole MB rounds under the limit's prints rounded. Only a size that would round to its limit or past it is floored.
+        if (rounded < limitRounded)
+        {
+            return (Mb(rounded), Mb(limitRounded));
         }
 
         for (var decimals = 0; ; decimals++)

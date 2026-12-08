@@ -1260,7 +1260,7 @@ VALUES ($1, 'query_stats', $2, $3 || '_SQL', 0, 400, 'db', $3, 600000, $4, $4, $
                 var note = node.GetProperty("spill_reach_note").GetString()!;
                 Assert.StartsWith("Spills are read from raw query_stats only, back to ", note, StringComparison.Ordinal);
                 Assert.Contains("the later of the oldest raw row this store keeps (else its raw retention back from now) and the raw window get_query_trend serves", note, StringComparison.Ordinal);
-                Assert.Contains("They cover the last 0 of the section's 504 hours", note, StringComparison.Ordinal);
+                Assert.Contains("That is at or after as_of, so no spill row is in reach at this as_of, and no spill in the section's 504 hours is judged.", note, StringComparison.Ordinal);
             }
             finally
             {

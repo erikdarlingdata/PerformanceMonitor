@@ -228,7 +228,8 @@ FROM generate_series(301, 380) AS q",
                    the section's end and the reach covers none of it. */
                 var note = ceilings.GetProperty("links_note").GetString();
                 Assert.StartsWith("Spill links reach back only to ", note);
-                Assert.EndsWith(", the oldest raw query_stats row get_query_trend still shows a spill from on this store, so they cover the last 0 of the section's 504 hours. A consumer's empty links then means no spill in that reach, and no forced plan or plan correction in the whole lookback.", note);
+                Assert.EndsWith(", the oldest raw query_stats row get_query_trend still shows a spill from on this store. That is at or after as_of, so no spill row is in reach at this as_of, and no spill in the section's 504 hours is linked. A consumer's empty links then means no forced plan or plan correction in the whole lookback.", note);
+                Assert.DoesNotContain("the last 0", note, StringComparison.Ordinal);
                 var big = Assert.Single(Consumers(ceilings), x => x.GetProperty("key").GetString() == "0x02");
                 Assert.Equal(new[] { "forced_plan", "plan_correction" },
                     big.GetProperty("links").EnumerateArray().Select(l => l.GetProperty("source").GetString()).ToArray());
@@ -238,6 +239,29 @@ FROM generate_series(301, 380) AS q",
                 DarlingMcpHeadroomCeilings.TestOnlyRollupsOf.Value = null;
             }
         });
+    }
+
+    /// <summary>#11073: a spill reach under an hour before as_of covers part of one hour, so the note says under an hour, not the last 0.</summary>
+    [Fact]
+    public void ASpillReachUnderAnHourBeforeAsOf_SaysUnderAnHour()
+    {
+        var end = new DateTime(2026, 11, 30, 0, 0, 0, DateTimeKind.Utc);
+        var note = DarlingMcpHeadroomCeilings.SpillReachNote(end.AddMinutes(-20), end.AddDays(-21), end);
+
+        Assert.NotNull(note);
+        Assert.EndsWith(", so they cover under an hour of the section's 504 hours. A consumer's empty links then means no spill in that reach, and no forced plan or plan correction in the whole lookback.", note, StringComparison.Ordinal);
+        Assert.DoesNotContain("the last 0", note, StringComparison.Ordinal);
+    }
+
+    /// <summary>#11073: a spill reach hours before as_of gives the whole hours it covers, floored.</summary>
+    [Fact]
+    public void ASpillReachHoursBeforeAsOf_GivesTheWholeHoursCovered()
+    {
+        var end = new DateTime(2026, 11, 30, 0, 0, 0, DateTimeKind.Utc);
+        var note = DarlingMcpHeadroomCeilings.SpillReachNote(end.AddHours(-5).AddMinutes(-10), end.AddDays(-21), end);
+
+        Assert.NotNull(note);
+        Assert.EndsWith(", so they cover the last 5 of the section's 504 hours. A consumer's empty links then means no spill in that reach, and no forced plan or plan correction in the whole lookback.", note, StringComparison.Ordinal);
     }
 
     /// <summary>The spill reach on its own clock: the measured raw floor decides when the trend's raw boundary is older, the boundary

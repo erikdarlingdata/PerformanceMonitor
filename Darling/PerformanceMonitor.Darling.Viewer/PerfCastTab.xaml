@@ -26,12 +26,18 @@
             <ComboBox x:Name="LookaheadComboBox" Width="80" VerticalAlignment="Center" SelectionChanged="Picker_SelectionChanged"/>
             <TextBlock Text="Growth in queries:" VerticalAlignment="Center" Margin="12,0,4,0" Foreground="{DynamicResource ForegroundMutedBrush}"/>
             <ComboBox x:Name="MultiplierComboBox" Width="70" VerticalAlignment="Center" SelectionChanged="Picker_SelectionChanged"/>
+            <!-- #11074: the multiplier the projection applied, shown only when it is under the one picked. -->
+            <TextBlock x:Name="MultiplierAppliedLine" Visibility="Collapsed" VerticalAlignment="Center" Margin="6,0,0,0"
+                       Foreground="{DynamicResource WarningBrush}"/>
             <Button Content="Refresh" Click="RefreshButton_Click" Margin="12,0,0,0" Padding="10,4" MinWidth="70"/>
             <TextBlock x:Name="LastRefreshedIndicator" Text="" Margin="12,0,0,0" VerticalAlignment="Center"
                        FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}"/>
         </WrapPanel>
 
         <StackPanel Grid.Row="1" Margin="10,0,10,6">
+            <!-- #11087: the answer below is the previous read's while a picker change's read runs, or after a read fails. -->
+            <TextBlock x:Name="PreviousAnswerLine" Visibility="Collapsed" TextWrapping="Wrap" Margin="0,0,0,2"
+                       Foreground="{DynamicResource WarningBrush}"/>
             <TextBlock x:Name="StateLine" FontWeight="SemiBold" TextWrapping="Wrap" Foreground="{DynamicResource ForegroundBrush}"/>
             <TextBlock x:Name="LowConfidenceLine" Visibility="Collapsed" TextWrapping="Wrap" Margin="0,2,0,0"
                        Foreground="{DynamicResource WarningBrush}"/>
@@ -120,12 +126,36 @@
                 <DataGrid.Columns>
                     <DataGridTextColumn Header="Query hash" Binding="{Binding QueryHash}" Width="170"/>
                     <DataGridTextColumn Header="Crosses at" Binding="{Binding Multiplier}" SortMemberPath="MultiplierSort" Width="90"/>
-                    <DataGridTextColumn Header="State" Binding="{Binding State}" Width="150"/>
+                    <DataGridTextColumn Header="State" Binding="{Binding State}" Width="130"/>
                     <DataGridTextColumn Header="Grant today" Binding="{Binding Grant}" SortMemberPath="GrantSortKb" Width="120"/>
-                    <DataGridTextColumn Header="Line" Binding="{Binding Line}" Width="*">
+                    <DataGridTextColumn Header="Line" Binding="{Binding Line}" Width="220">
                         <DataGridTextColumn.ElementStyle>
                             <Style TargetType="TextBlock">
                                 <Setter Property="TextWrapping" Value="Wrap"/>
+                            </Style>
+                        </DataGridTextColumn.ElementStyle>
+                    </DataGridTextColumn>
+                    <DataGridTextColumn Header="Spills" Binding="{Binding Spills}" SortMemberPath="SpillSort" Width="170">
+                        <DataGridTextColumn.ElementStyle>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="TextWrapping" Value="Wrap"/>
+                            </Style>
+                        </DataGridTextColumn.ElementStyle>
+                    </DataGridTextColumn>
+                    <!-- #11074: the entry's sentence says what the row means, so it wraps in its column as the limits table's headroom does.
+                         The fixed columns before it take about 900 DIPs, so it keeps a MinWidth, and its cell's tooltip gives the whole sentence,
+                         wrapped at 480 DIPs as the FinOps tab's tooltips are (#11087), since a tooltip holding a plain string does not wrap. -->
+                    <DataGridTextColumn Header="Risk" Binding="{Binding Sentence}" Width="*" MinWidth="260">
+                        <DataGridTextColumn.ElementStyle>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="TextWrapping" Value="Wrap"/>
+                                <Setter Property="ToolTip">
+                                    <Setter.Value>
+                                        <ToolTip MaxWidth="480" Content="{Binding Sentence}">
+                                            <ToolTip.ContentTemplate><DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap"/></DataTemplate></ToolTip.ContentTemplate>
+                                        </ToolTip>
+                                    </Setter.Value>
+                                </Setter>
                             </Style>
                         </DataGridTextColumn.ElementStyle>
                     </DataGridTextColumn>
