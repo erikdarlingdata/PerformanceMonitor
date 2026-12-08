@@ -4352,7 +4352,8 @@ internal static partial class DarlingDataReader
     private static async Task<TimeSpan?> ReadQueryStoreTopClockAheadAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, TimeSpan edgeMargin, CancellationToken cancellationToken)
     {
-        await using var command = new NpgsqlCommand(QueryStoreTopStartHours.ClockAheadProbeSql(edgeMargin), connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds };
+        var probeSql = QueryStoreTopStartHours.ClockAheadProbeSql(edgeMargin);
+        await using var command = new NpgsqlCommand(probeSql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds };
         AddInt(command, serverId);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
