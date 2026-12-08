@@ -318,7 +318,12 @@ internal static class PlanRiskFacts
     /// <summary>Is <paramref name="node"/> a memory consumer: a Sort or Hash Match that is not a TopN Sort?</summary>
     internal static bool IsConsumer(PlanNode node) =>
         (string.Equals(node.PhysicalOp, "Sort", StringComparison.Ordinal) || string.Equals(node.PhysicalOp, "Hash Match", StringComparison.Ordinal))
-        && !string.Equals(node.LogicalOp, "TopN Sort", StringComparison.Ordinal);
+        && !IsTopNSort(node.LogicalOp);
+
+    /// <summary>A TopN Sort: the parser names a TopSort element's logical operator "Top N Sort", and showplan's own attribute is
+    /// "TopN Sort".</summary>
+    private static bool IsTopNSort(string logicalOp) =>
+        string.Equals(logicalOp, "Top N Sort", StringComparison.Ordinal) || string.Equals(logicalOp, "TopN Sort", StringComparison.Ordinal);
 
     private static void Collect(PlanNode node, List<PlanNode> consumers)
     {
