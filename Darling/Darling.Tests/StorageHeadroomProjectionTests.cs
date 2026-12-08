@@ -590,6 +590,24 @@ public sealed class StorageHeadroomProjectionTests
     }
 
     [Fact]
+    public void AddedSchemas_GoOnAUserDatabaseTempdb_WhileTempdbStaysLeftOut()
+    {
+        /* #11019: on a case-sensitive instance Tempdb is a user database that can host tenant schemas, and tempdb the system one. Both
+           have measured files. Tempdb is projected and takes all 400 MB, and tempdb is left out as tempdb. */
+        var user = Series("ROWS", 1, 60, _ => 1_000m, -1m, 100_000m, database: "Tempdb");
+        var system = Series("ROWS", 1, 60, _ => 1_000m, -1m, 100_000m, database: "tempdb");
+
+        var result = StorageHeadroomProjection.Project(new[] { user, system }, AsOf, 30, 1m, addedToDatabase: new StorageDatabaseAddition("Tempdb", 400m, 0));
+
+        Assert.Equal(1_400m, Assert.Single(result.Files, f => f.DatabaseName == "Tempdb").CurrentUsedMb);
+        Assert.DoesNotContain(result.Files, f => f.DatabaseName == "tempdb");
+        Assert.Equal(1, result.FilesTakingDatabaseAddition);
+        var left = Assert.Single(result.LeftOut);
+        Assert.Equal(StorageLeftOutKind.Tempdb, left.Kind);
+        Assert.Equal("tempdb", Assert.Single(left.FirstFiles).DatabaseName);
+    }
+
+    [Fact]
     public void AddedSchemas_WithNoFileOfTheHostNamedExactly_GoOnNoDatabaseWhoseNameDiffersOnlyInCase()
     {
         /* #10967: on a case-sensitive instance App holds the tenant schemas and has no file rows, and APP is another database with a

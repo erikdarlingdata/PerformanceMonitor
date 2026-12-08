@@ -350,8 +350,6 @@ ORDER BY 1, 2";
         return SizesOf(series, asOfUtc);
     }
 
-    private static readonly HashSet<string> SystemDatabases = new(StringComparer.OrdinalIgnoreCase) { "master", "model", "msdb", "tempdb" };
-
     /// <summary>
     /// Each database's sizes from its file series (#10528). A new database like it takes its allocated size on disk, so
     /// <see cref="PerfCastTenantDatabaseSize.SizeBytes"/> is the allocated size of every data file with a newest row at or before as_of in the
@@ -371,7 +369,7 @@ ORDER BY 1, 2";
                 ? row
                 : f.Samples.Where(s => s.CollectionTimeUtc <= asOfUtc).MaxBy(s => s.CollectionTimeUtc);
         var logs = series
-            .Where(f => string.Equals(f.FileTypeDesc, "LOG", StringComparison.OrdinalIgnoreCase) && !string.Equals(f.DatabaseName, "tempdb", StringComparison.OrdinalIgnoreCase))
+            .Where(f => string.Equals(f.FileTypeDesc, "LOG", StringComparison.OrdinalIgnoreCase) && !SystemDatabase.IsTempdb(f.DatabaseName))
             .Select(f => (f.DatabaseName, Row: Newest(f)))
             .Where(l => l.Row is { } r && r.CollectionTimeUtc >= recentFrom && (r.TotalSizeMb ?? r.UsedSizeMb).HasValue)
             .GroupBy(l => l.DatabaseName, StringComparer.Ordinal)
@@ -381,7 +379,7 @@ ORDER BY 1, 2";
            size collection may be dropped, so it is left out, as the projection leaves it out. tempdb's data files are read as other files
            and are never a tenant's. */
         var dataAllocated = series
-            .Where(f => StorageHeadroomProjection.IsProjected(f.FileTypeDesc) && !string.Equals(f.DatabaseName, "tempdb", StringComparison.OrdinalIgnoreCase))
+            .Where(f => StorageHeadroomProjection.IsProjected(f.FileTypeDesc) && !SystemDatabase.IsTempdb(f.DatabaseName))
             .GroupBy(f => (f.DatabaseName, f.FileId))
             .Select(g => (Key: g.Key, File: g.First(), Row: Newest(g.First())))
             .Where(d => d.Row is { } r && r.CollectionTimeUtc >= recentFrom && r.TotalSizeMb.HasValue
@@ -397,7 +395,7 @@ ORDER BY 1, 2";
            is sized from that alone: no used size and no growth were measured, so both are null, and no projected file is counted. A system
            database or a blank name with no projected file stays out, as the left-out list leaves it out. */
         var allocatedOnly = allocatedByDatabase.Keys
-            .Where(n => !projectedByDatabase.ContainsKey(n) && n.Length > 0 && !SystemDatabases.Contains(n));
+            .Where(n => !projectedByDatabase.ContainsKey(n) && n.Length > 0 && !SystemDatabase.IsName(n));
         var sizes = projectedByDatabase.Keys
             .Concat(allocatedOnly)
             .OrderBy(n => n, StringComparer.Ordinal)
@@ -419,7 +417,7 @@ ORDER BY 1, 2";
             .ToList();
         var projected = new HashSet<string>(sizes.Select(s => s.DatabaseName), StringComparer.Ordinal);
         var leftOut = series.Select(f => f.DatabaseName)
-            .Where(n => n.Length > 0 && !SystemDatabases.Contains(n) && !projected.Contains(n))
+            .Where(n => n.Length > 0 && !SystemDatabase.IsName(n) && !projected.Contains(n))
             .Distinct(StringComparer.Ordinal)
             .OrderBy(n => n, StringComparer.Ordinal)
             .ToList();

@@ -31,7 +31,7 @@ namespace PerformanceMonitor.Darling.Storage;
 /// </summary>
 internal static class DarlingPlanRiskRead
 {
-    /// <summary>The largest plan the read parses, in UTF-8 bytes of its text: 4 times the capture cap's figure (2 MB). The capture cap is
+    /// <summary>The largest plan the read parses, in UTF-8 bytes of its text less its leading BOMs (<see cref="WithoutLeadingBom"/>): 4 times the capture cap's figure (2 MB). The capture cap is
     /// measured in the collector's own unit, so this is a bound on the text the parser reads, not a multiple of the cap in its unit. A
     /// larger plan counts in plans_too_large, so one huge plan cannot spend the deadline.</summary>
     internal const long PlanRiskMaxParseBytes = 4L * QueryPlanXmlCaptureLimits.MaxCapturedPlanXmlBytes;
@@ -100,7 +100,10 @@ internal static class DarlingPlanRiskRead
             bool tooLarge = stored?.TooLarge == true;
             if (stored?.Xml is { } xml)
             {
-                if (Encoding.UTF8.GetByteCount(xml) > PlanRiskMaxParseBytes)
+                /* The cap is measured on the text the parse reads, after its leading BOMs are dropped, so a plan meets the same cap as
+                   text and as gzip (whose read drops a leading BOM before this) (#11025). It counts the bytes without copying the text, so
+                   an over-cap plan is never copied. */
+                if (ParseBytes(xml) > PlanRiskMaxParseBytes)
                 {
                     tooLarge = true;
                 }
@@ -122,15 +125,28 @@ internal static class DarlingPlanRiskRead
             StoreSnapshotRead: semaphores.Count > 0));
     }
 
-    /// <summary>The text the plan parse reads: <paramref name="xml"/> less one leading byte order mark U+FEFF (#11011). The gzip read drops a
-    /// leading one (<see cref="PayloadDimensions.DecompressContent"/> reads through a UTF-8 StreamReader), and an XmlReader over a string
-    /// fails on it at line 1, position 1, so without this a plan stored as text with a BOM would count in plans_missing while the same plan
-    /// as gzip is judged. Only the first character is dropped: a U+FEFF anywhere else is the plan's own text and is kept.</summary>
+    /// <summary>The text the plan parse reads and its size cap measures: <paramref name="xml"/> less every leading byte order mark U+FEFF
+    /// (#11011, #11025). The gzip read drops a leading one (<see cref="PayloadDimensions.DecompressContent"/> reads through a UTF-8
+    /// StreamReader), and an XmlReader over a string fails on one at line 1, position 1. Dropping every leading U+FEFF here means a plan with
+    /// any count of them is judged alike as text and as gzip. A U+FEFF after the first other character is the plan's own text and is kept.</summary>
     internal static string WithoutLeadingBom(string xml)
     {
         ArgumentNullException.ThrowIfNull(xml);
-        return xml.Length > 0 && xml[0] == '\uFEFF' ? xml[1..] : xml;
+        var kept = LeadingBomsDropped(xml);
+        return kept.Length == xml.Length ? xml : kept.ToString();
     }
+
+    /// <summary>The UTF-8 bytes of the text the plan parse reads (<see cref="WithoutLeadingBom"/>), counted on a span of
+    /// <paramref name="xml"/> without making that text (#11025).</summary>
+    internal static long ParseBytes(string xml)
+    {
+        ArgumentNullException.ThrowIfNull(xml);
+        return Encoding.UTF8.GetByteCount(LeadingBomsDropped(xml));
+    }
+
+    /// <summary><paramref name="xml"/> less every leading U+FEFF, as a span over it: the one strip <see cref="WithoutLeadingBom"/> and
+    /// <see cref="ParseBytes"/> share.</summary>
+    private static ReadOnlySpan<char> LeadingBomsDropped(string xml) => xml.AsSpan().TrimStart('\uFEFF');
 
     /// <summary>The candidates in rank order: the store's picks with a hash, most CPU first, ties to the smaller hash by ordinal, at most
     /// <see cref="DarlingHeadroomReader.PlanRiskCandidates"/>.</summary>
