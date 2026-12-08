@@ -253,6 +253,47 @@ public sealed class PerfCastPlanRiskEngineTests
     }
 
     [Fact]
+    public void SpillsNotRead_NoSentenceSaysAQueryHasNoSpills_AndTheAssumptionNamesTheDeadline()
+    {
+        /* #11039: the spills read passed its own deadline, so every candidate's spill fields are null. */
+        var fixedPlan = PlanRiskPlanXml.Facts(PlanRiskPlanXml.Plan(PlanRiskPlanXml.Statement(40960, 40960, PlanRiskPlanXml.Sort(PlanRiskPlanXml.Scan(100000, 100000)))));
+        static PlanRiskCandidate Unread(string hash, PlanRiskPlanFacts? plan, int rank) => new(hash, "db", 1000, rank, plan, false, null, null, null);
+        const string NotRead = "The spill read did not finish within its 5 s, so no query's spills are shown and no query is judged on its spills.";
+
+        /* Judged and not listed: nothing_flagged, with no claim that none spills. */
+        var quiet = PlanRiskEngine.Compute(new PlanRiskRequest([Unread("0xA", fixedPlan, 1), Unread("0xB", null, 2)], 1000,
+            SpillsRead: false, SpillsReadSeconds: 5));
+        Assert.Equal(PlanRiskEngine.StateNothingFlagged, quiet.State);
+        Assert.False(quiet.SpillsRead);
+        Assert.Empty(quiet.Queries);
+        Assert.DoesNotContain("spills in reach", quiet.Sentence, StringComparison.Ordinal);
+        Assert.DoesNotContain("only their spills are judged", quiet.Sentence, StringComparison.Ordinal);
+        Assert.Contains("1 of them had no stored plan the section could read (0 too large to read, see get_oversized_plan_backlog), and their spills were not read, so they are not judged.", quiet.Sentence, StringComparison.Ordinal);
+        Assert.EndsWith(NotRead, quiet.Sentence, StringComparison.Ordinal);
+        Assert.Equal(NotRead, Assert.Single(quiet.Assumptions, a => a.Key == "spills_not_read").Sentence);
+
+        /* No line to judge against: unavailable, its spills named as not read. */
+        var noLine = PlanRiskEngine.Compute(new PlanRiskRequest([Unread("0xA", Grant(1000, 11000), 1)], null, SpillsRead: false, SpillsReadSeconds: 5));
+        Assert.Equal(PlanRiskEngine.StateUnavailable, noLine.State);
+        Assert.Contains("and their spills were not read, so no plan risk is judged.", noLine.Sentence, StringComparison.Ordinal);
+        Assert.DoesNotContain("none spills", noLine.Sentence, StringComparison.Ordinal);
+
+        /* A grant still listed keeps its judgement and has no spill fields. */
+        var listed = PlanRiskEngine.Compute(new PlanRiskRequest([Unread("0xA", Grant(1000, 11000), 1)], 20000, SpillsRead: false, SpillsReadSeconds: 5));
+        var entry = Assert.Single(listed.Queries);
+        Assert.Equal(PlanRiskEngine.EntryCrossesWithGrowth, entry.State);
+        Assert.Null(entry.Spills);
+        Assert.Null(entry.SpillExecutions);
+        Assert.Null(entry.LastSpillUtc);
+
+        /* Spills read: no spills_not_read assumption, and the result says they were read. */
+        var read = Compute(1000, Candidate("0xA", fixedPlan));
+        Assert.True(read.SpillsRead);
+        Assert.DoesNotContain(read.Assumptions, a => a.Key == "spills_not_read");
+        Assert.Contains("spills in reach", read.Sentence, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void LineKb_IsAQuarterOfTheDefaultPoolsRegularSemaphoreTarget()
     {
         var rows = new List<PerformanceMonitor.Darling.Storage.ResourceSemaphoreRow>
