@@ -170,9 +170,14 @@ internal static class DarlingMcpHeadroomCeilings
         }
 
         int lookbackHours = (int)Math.Round((end - start).TotalHours);
-        int coveredHours = floor >= end ? 0 : (int)Math.Floor((end - floor).TotalHours);
-        return string.Create(Inv,
-            $"Spill links reach back only to {Format(floor)}, the oldest raw query_stats row get_query_trend still shows a spill from on this store, so they cover the last {coveredHours} of the section's {lookbackHours} hours. A consumer's empty links then means no spill in that reach, and no forced plan or plan correction in the whole lookback.");
+        string source = string.Create(Inv,
+            $"Spill links reach back only to {Format(floor)}, the oldest raw query_stats row get_query_trend still shows a spill from on this store");
+        // #11073: a floor at or past as_of leaves no spill row in reach, so it does not say "the last 0" hours.
+        return floor >= end
+            ? string.Create(Inv,
+                $"{source}. That is at or after as_of, so no spill row is in reach at this as_of, and no spill in the section's {lookbackHours} hours is linked. A consumer's empty links then means no forced plan or plan correction in the whole lookback.")
+            : string.Create(Inv,
+                $"{source}, so they cover {DarlingPlanRiskRead.SpillCoveredSpan(floor, end)} of the section's {lookbackHours} hours. A consumer's empty links then means no spill in that reach, and no forced plan or plan correction in the whole lookback.");
     }
 
     /// <summary>

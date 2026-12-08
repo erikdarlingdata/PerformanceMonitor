@@ -411,6 +411,8 @@ FROM generate_series(0, 19) AS g",
             Assert.Equal("ok", Text(root, "tenants_status"));
             var tenants = root.GetProperty("tenants");
             Assert.False(tenants.GetProperty("check").GetProperty("passed").GetBoolean());
+            // #11073: check.sentence and cpu.reason name the tenants one way.
+            Assert.StartsWith("The tenants are not offered for CPU: server CPU ", tenants.GetProperty("check").GetProperty("sentence").GetString(), StringComparison.Ordinal);
             var cpu = tenants.GetProperty("cpu");
             Assert.False(cpu.GetProperty("offered").GetBoolean());
             // #11040: the check's reason reads as one sentence after the tenants' own opening.
@@ -422,20 +424,7 @@ FROM generate_series(0, 19) AS g",
             Assert.Contains("Storage still uses the tenants", Assumption(root, "tenants_not_applied"), StringComparison.Ordinal);
             Assert.True(tenants.GetProperty("storage").GetProperty("applied").GetBoolean());
             Assert.Equal(16000 + 40 * LookaheadDays, VolumeLimit(today, "alpha") - VolumeLimit(root, "alpha"), 0);
-        });
-    }
-
-    /// <summary>#11064: with the check failing CPU is not offered, and the io sentence says only why IO is not projected, never that
-    /// the tenants move CPU.</summary>
-    [Fact]
-    public async Task With_the_check_failing_the_io_sentence_says_nothing_about_cpu()
-    {
-        await WithStoreAsync((c, ct) => SeedAsync(c, ct, against: true), async (postgres, ct) =>
-        {
-            var root = await AnswerAsync(postgres, 2, null, ct);
-            Assert.Equal("ok", Text(root, "tenants_status"));
-            var tenants = root.GetProperty("tenants");
-            Assert.False(tenants.GetProperty("cpu").GetProperty("offered").GetBoolean());
+            // #11064: with CPU not offered, the io sentence says only why IO is not projected, never that the tenants move CPU.
             string io = tenants.GetProperty("io").GetString()!;
             Assert.Equal("IO is not projected per tenant: the file IO collected per database file is not tied to a growth line yet.", io);
             Assert.DoesNotContain("CPU", io, StringComparison.Ordinal);
@@ -517,8 +506,8 @@ FROM generate_series(0, 19) AS g",
     }
 
     [Theory]
-    [InlineData(1, "The tenant was not applied, so every section answers at today's queries: No database statement CPU and no database file size were read")]
-    [InlineData(2, "The tenants were not applied, so every section answers at today's queries: No database statement CPU and no database file size were read")]
+    [InlineData(1, "The tenant was not applied, so every section answers at today's queries. No database statement CPU and no database file size were read")]
+    [InlineData(2, "The tenants were not applied, so every section answers at today's queries. No database statement CPU and no database file size were read")]
     public async Task A_server_with_no_tenant_database_answers_empty_and_says_nothing_was_read(int tenantsToAdd, string opening)
     {
         await WithStoreAsync((c, ct) => CpuAsync(c, ct, BoxId, BoxServer), async (postgres, ct) =>
