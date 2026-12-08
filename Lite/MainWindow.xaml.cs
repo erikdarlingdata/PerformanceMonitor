@@ -170,6 +170,8 @@ public partial class MainWindow : Window
     private readonly Dictionary<string, bool> _previousCollectorErrorStates = new();
     private readonly Dictionary<string, bool> _previousXeSessionFailureStates = new();
     private readonly DispatcherTimer _statusTimer;
+    /* #10946: whether the status timer's tick runs the Overview refresh. */
+    private readonly OverviewRefreshGate _overviewRefreshGate = new();
 
     /* #8533: the collection label's own tick. Its age is worded to the second and a cycle ends once a minute, so the 30 second
        status timer alone would repaint it at the same two points of every cycle. StartCollectionStatus starts it. */
@@ -325,7 +327,8 @@ public partial class MainWindow : Window
         _statusTimer.Tick += async (s, e) =>
         {
             UpdateStatusBar();
-            await RefreshOverviewAsync();
+            /* #10946: the tick's refresh is skipped when no collector round has finished since the last one. */
+            await RefreshOverviewAsync(manual: false);
             CheckConnectionsAndNotify();
             CheckWebhookChannelsAndNotify();
 
@@ -1333,9 +1336,23 @@ public partial class MainWindow : Window
             _ => name,
         }));
 
-    private async Task RefreshOverviewAsync()
+    /// <param name="manual">True for every caller but the status timer: a refresh somebody asked for always runs. The
+    /// timer's tick passes false and is skipped by <see cref="OverviewRefreshGate"/> when nothing new can have landed (#10946).</param>
+    private async Task RefreshOverviewAsync(bool manual = true)
     {
         if (_dataService == null) return;
+
+        var round = _backgroundService?.LastCollectionTime;
+        if (!_overviewRefreshGate.ShouldRun(
+                manual,
+                windowMinimized: WindowState == WindowState.Minimized || !IsVisible,
+                alertsEnabled: App.AlertsEnabled,
+                round))
+        {
+            return;
+        }
+
+        _overviewRefreshGate.NoteRefresh(round);
 
         var servers = _serverManager.GetAllServers();
         OverviewSortToolbar.Visibility = servers.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
@@ -1398,6 +1415,8 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
+            /* A failed refresh shows nothing new, so the next tick reads again instead of waiting for the next round. */
+            _overviewRefreshGate.Forget();
             AppLogger.Info("Overview", $"RefreshOverviewAsync failed: {ex.Message}");
         }
     }
