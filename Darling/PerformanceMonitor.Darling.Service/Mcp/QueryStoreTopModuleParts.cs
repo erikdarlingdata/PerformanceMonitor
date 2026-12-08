@@ -25,7 +25,7 @@ internal static class QueryStoreTopModuleParts
 {
     private const string PartsHead = "WITH parts AS NOT MATERIALIZED (";
     private const string PartsDefinition = "parts AS NOT MATERIALIZED (";
-    private const string RankedHead ="top_keys AS (";
+    private const string RankedHead = "top_keys AS (";
 
     /// <summary>
     /// <paramref name="sql"/> with <c>parts</c> read once and filtered to <c>$7</c>, the module. A statement that does not open with the

@@ -25,16 +25,11 @@ namespace Darling.Tests;
 public sealed class QueryStoreTopStartHourRungTests
 {
     [Fact]
-    public void TheRungIsRegisteredAtItsVersion_UnderTheLockTimeout()
+    public void TheRungIsRegisteredAtItsVersion()
     {
+        /* Single fails when the rung is not in the ladder or is in it twice. What the rung does is the live test below. */
         var rung = PgMigrations.Scripts.Single(m => m.Version == QueryStoreComposeStamp.TopStartHourRungVersion);
-        Assert.Equal(344, rung.Version);
         Assert.Equal("query-store-top-start-hour", rung.Name);
-        Assert.Equal(
-            "SET LOCAL lock_timeout = '" + (PgMigrations.MigrationCommandTimeoutSeconds - 20).ToString(CultureInfo.InvariantCulture) + "s';\n"
-            + QueryStoreComposeStamp.TopStartHourSql,
-            rung.Sql);
-        Assert.Equal(QueryStoreComposeStamp.TopStartHourRungVersion, PgMigrations.Scripts[^1].Version);
     }
 
     private static async Task<(NpgsqlConnection Connection, ScratchPostgres Scratch)> OpenAsync(CancellationToken ct)

@@ -4249,8 +4249,8 @@ END $$;";
         new Migration(DatabaseSizeStatsObjective.Version, "database-size-stats-objective", DatabaseSizeStatsObjective.MigrationSql),
         /* V344 (#10929): collect.query_store_top_hourly.start_hour and collect.query_store_compose_stamp_built.top_start_built_seq, the interval-start
            hour as a finer grain of the hourly summary and the sequence that says which hours hold it. Nullable, no DEFAULT, no backfill in the rung:
-           every pair reads stale for the new sequence and the ordinary tick rebuilds it, newest first. An older build writes NULL in both and reads
-           the summary as before, so no rollback line. */
+           every pair reads stale for the new sequence and the ordinary tick rebuilds it, newest first. An older build reads the summary as before and
+           leaves the new sequence as it was, which trails for every pair it rewrites (see TopStartHourSql), so rolling forward again rebuilds those hours. */
         new Migration(QueryStoreComposeStamp.TopStartHourRungVersion, "query-store-top-start-hour",
             "SET LOCAL lock_timeout = '" + (MigrationCommandTimeoutSeconds - 20) + "s';\n" + QueryStoreComposeStamp.TopStartHourSql),
     };

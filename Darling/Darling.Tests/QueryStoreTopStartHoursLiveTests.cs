@@ -412,7 +412,8 @@ AND   NOT EXISTS (SELECT 1 FROM collect.query_store_compose_stamp_built AS b WHE
             var start = H(13, 10).AddMinutes(17);
             var end = H(14, 10).AddMinutes(17);
             using var scope = ReadScope.Open(null);
-            var read = await DarlingDataReader.GetQueryStoreTopWithReachAsync(source, ServerId, start, end, Top, (string?)null, null, null, ct);
+            /* The window's own filters (a database and an outcome), the parameters the read sends, so the plan is the one the read runs. */
+            var read = await DarlingDataReader.GetQueryStoreTopWithReachAsync(source, ServerId, start, end, Top, "db1", "Regular", null, ct);
             var readStart = read.Table!.Value.ReadStart;
             var now = BuildNow.AddDays(30);
             var (margin, span) = await QueryStoreIntervalWide.ResolveEdgeMarginAndLongestSpanAsync(connection, ServerId, readStart, end, 60, ct);
@@ -444,8 +445,8 @@ AND   NOT EXISTS (SELECT 1 FROM collect.query_store_compose_stamp_built AS b WHE
             explain.Parameters.Add(Stamp(readStart));
             explain.Parameters.Add(Stamp(end));
             explain.Parameters.Add(Int(Top));
-            explain.Parameters.Add(DatabaseFilter.One(null).Parameter());
-            explain.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = DBNull.Value });
+            explain.Parameters.Add(DatabaseFilter.One("db1").Parameter());
+            explain.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = "Regular" });
             explain.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = DBNull.Value });
             explain.Parameters.Add(Stamp(plan.S));
             explain.Parameters.Add(Stamp(plan.E));
@@ -467,6 +468,97 @@ AND   NOT EXISTS (SELECT 1 FROM collect.query_store_compose_stamp_built AS b WHE
             /* The four edge arms once, and each wide run twice (it stays inline in parts, one read per step of the rank). */
             var allowed = 4 + (2 * plan.WideRuns.Count);
             Assert.True(scans <= allowed, $"the plan holds {scans} scans of the wide table for {allowed} allowed: an edge arm runs once per step of the rank");
+        });
+    }
+
+    /// <summary>
+    /// #10941: a window whose needed hours reach the current hour leaves the last wide run open (no ceiling), the arm no other test reaches because the
+    /// seeded rows are in the past and the read's clock is the real one. The read's clock is injected so "now" falls inside the seeded days. A row
+    /// of the window's own interval-start hour is collected after that injected "now" (a late collection, ten hours after its start), so only the open run
+    /// can read it, and it ranks first: the answer is the split statement's only when the open run ran.
+    /// </summary>
+    [Fact]
+    public async Task AWindowThatReachesNow_ReadsItsLastWideRunOpen_AndEqualsTheSplitStatement()
+    {
+        await RunLiveAsync(async (connection, source, ct) =>
+        {
+            /* Query 900 is a key of its own, so no existing key's rows split between hour buckets. */
+            await ExecAsync(connection, @"
+INSERT INTO collect.query_store_interval_wide
+(collection_time, server_id, database_name, query_id, plan_id, execution_type_desc, first_execution_time, last_execution_time,
+ module_name, query_hash, execution_count, avg_duration_us, avg_cpu_time_us, avg_logical_io_reads, avg_logical_io_writes,
+ avg_physical_io_reads, avg_rowcount, query_plan_hash, replica_role, runtime_stats_interval_id, interval_start_time_utc)
+VALUES (TIMESTAMP '2026-01-14 15:20:00', 1, 'db1', 900, 900, 'Regular', TIMESTAMP '2026-01-14 05:10:00', TIMESTAMP '2026-01-14 05:20:00',
+        NULL, 'h900', 50, 5000000, 10, 100, 1, 1, 1, 'ph0', NULL, 900100000, TIMESTAMP '2026-01-14 05:00:00')", ct);
+
+            var start = H(13, 3).AddMinutes(20);
+            var end = H(14, 6).AddMinutes(50);
+            DarlingDataReader.TestOnlyStartHoursNow.Value = () => H(14, 7).AddMinutes(10);
+            try
+            {
+                var answer = await ReadAsync(connection, source, start, end, null, null, null, ct);
+                Assert.True(ReadScope.SourceHourlySummary == answer.Source, $"source {answer.Source} ({answer.Reason})");
+                Assert.Contains(answer.Split, row => row.StartsWith("db1|900|", StringComparison.Ordinal));
+                Assert.True(answer.Split.SequenceEqual(answer.Rows), "the answer differs from the split statement's: the open last run did not read the late collection");
+            }
+            finally
+            {
+                DarlingDataReader.TestOnlyStartHoursNow.Value = null;
+            }
+        });
+    }
+
+    /// <summary>
+    /// #10941: a build that does not know <c>top_start_built_seq</c> (the build before V344, after a rollback) rewrites a pair's top rows with a NULL
+    /// <c>start_hour</c> and leaves the column as it was. It rebuilds a pair only when <c>built_seq</c> or another sequence it knows trails <c>late_seq</c>.
+    /// The state under test is the one the top-only pass can leave: a late write between its plan and its read of <c>late_seq</c>, so the pair has
+    /// <c>built_seq</c> behind and the pass marks <c>top_built_seq</c> at the new value. The pass must not mark <c>top_start_built_seq</c> then, or the
+    /// older build's rebuild would leave the pair level for it with rows that carry no <c>start_hour</c>, and the summary arm would drop them.
+    /// </summary>
+    [Fact]
+    public async Task AnOlderBuildsRebuildOfAPairTheTopOnlyPassMarked_ReadsTheHourWide_NotAsAnUndercount()
+    {
+        await RunLiveAsync(async (connection, source, ct) =>
+        {
+            var hour = H(13, 12);
+            await ExecAsync(connection, @"
+UPDATE collect.query_store_compose_stamp_built
+SET late_seq = 5, built_seq = 4, hash_built_seq = 4, fleet_built_seq = 4, top_built_seq = NULL, top_start_built_seq = NULL
+WHERE hour = TIMESTAMP '2026-01-13 12:00:00' AND server_id = 1", ct);
+            Assert.NotNull(await QueryStoreComposeStamp.BuildTopHourAsync(connection, hour, ct));
+
+            Assert.Equal(1L, await ScalarAsync(connection, @"
+SELECT count(*) FROM collect.query_store_compose_stamp_built
+WHERE hour = TIMESTAMP '2026-01-13 12:00:00' AND server_id = 1 AND top_built_seq = 5 AND top_start_built_seq IS NULL", ct));
+
+            /* The older build's rebuild of that pair: the top rows rewritten with no start_hour, and the effect of its upsert (the build before V344,
+               QueryStoreComposeStamp.UpsertBuiltSql as of the #10597 merge): its ON CONFLICT list names the four sequences it knows, set to the
+               late_seq it read, and never top_start_built_seq. */
+            await ExecAsync(connection, @"
+UPDATE collect.query_store_top_hourly SET start_hour = NULL WHERE hour = TIMESTAMP '2026-01-13 12:00:00' AND server_id = 1;
+UPDATE collect.query_store_compose_stamp_built
+SET built_seq = 5, hash_built_seq = 5, fleet_built_seq = 5, top_built_seq = 5
+WHERE hour = TIMESTAMP '2026-01-13 12:00:00' AND server_id = 1", ct);
+
+            var valid = new List<DateTime>();
+            await using (var hours = new NpgsqlCommand(QueryStoreTopStartHours.ValidHoursSql, connection))
+            {
+                hours.Parameters.Add(Int(ServerId));
+                hours.Parameters.Add(Stamp(H(13, 0)));
+                hours.Parameters.Add(Stamp(H(14, 0)));
+                await using var reader = await hours.ExecuteReaderAsync(ct);
+                while (await reader.ReadAsync(ct))
+                {
+                    valid.Add(reader.GetDateTime(0));
+                }
+            }
+
+            Assert.DoesNotContain(hour, valid);
+            Assert.Contains(H(13, 11), valid);
+
+            var answer = await ReadAsync(connection, source, H(13, 10).AddMinutes(17), H(14, 10).AddMinutes(17), null, null, null, ct);
+            Assert.True(ReadScope.SourceHourlySummary == answer.Source, $"source {answer.Source} ({answer.Reason})");
+            Assert.True(answer.Split.SequenceEqual(answer.Rows), "the hour whose rows an older build rewrote was read from the summary and under-counted");
         });
     }
 }

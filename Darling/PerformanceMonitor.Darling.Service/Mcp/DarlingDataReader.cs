@@ -4120,6 +4120,10 @@ internal static partial class DarlingDataReader
     /// does not read it. Never set by product code.</summary>
     internal static readonly System.Threading.AsyncLocal<Func<Exception>?> TestOnlyTableReadFault = new();
 
+    /// <summary>Test seam (#10929): the clock the interval-start-hour read compares the current hour against, so a live test can read a window
+    /// that reaches "now" (the open last wide run) over seeded rows in the past. Null reads <see cref="DateTime.UtcNow"/>. Never set by product code.</summary>
+    internal static readonly System.Threading.AsyncLocal<Func<DateTime>?> TestOnlyStartHoursNow = new();
+
     /// <summary>
     /// #3953's gate and table read for the MCP/web top-queries surface, on ONE connection in ONE read-only
     /// REPEATABLE READ transaction (M1, ruling issuecomment-5836972848), mirroring the viewer's
@@ -4302,7 +4306,7 @@ internal static partial class DarlingDataReader
         NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, DateTime readStart, DateTime endUtc, TimeSpan edgeMargin,
         TimeSpan longestSpan, CancellationToken cancellationToken)
     {
-        var now = DateTime.UtcNow;
+        var now = TestOnlyStartHoursNow.Value?.Invoke() ?? DateTime.UtcNow;
         if (QueryStoreTopStartHours.Needed(readStart, endUtc, now, edgeMargin) is not var (_, _, neededStart, neededEnd, _))
         {
             return null;

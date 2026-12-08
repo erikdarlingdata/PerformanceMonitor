@@ -759,8 +759,12 @@ ALTER TABLE collect.query_store_compose_stamp_built
     /// The rung of <see cref="TopStartHourRungVersion"/> (#10929): <c>start_hour</c> on <c>collect.query_store_top_hourly</c>, the hour of the row's
     /// interval start (<c>COALESCE(interval_start_time_utc, collection_time)</c>) as a finer grain inside the collection hour, and
     /// <c>top_start_built_seq</c> on <c>collect.query_store_compose_stamp_built</c>, the <c>late_seq</c> a pair's top rows were built against with
-    /// <c>start_hour</c> filled. Both nullable with no default, so catalog only. NULL on every pair built before the rung and on a pair a build that does
-    /// not know the column rebuilt, so the planner rebuilds those hours through the ordinary tick and the interval-start read does not trust them.
+    /// <c>start_hour</c> filled. Both nullable with no default, so catalog only. NULL on every pair built before the rung, so the planner rebuilds those
+    /// hours through the ordinary tick and the interval-start read does not trust them. A build that does not know the column leaves it as it was and
+    /// writes its top rows with a NULL <c>start_hour</c>. That is safe because the column only ever equals <c>late_seq</c> while <c>built_seq</c>,
+    /// <c>hash_built_seq</c>, <c>fleet_built_seq</c> and <c>top_built_seq</c> do (<see cref="UpsertBuiltSql"/> writes all five together and
+    /// <see cref="MarkTopBuiltSql"/> only when the other three are level): the older build rebuilds a pair only when one of those four trails
+    /// <c>late_seq</c>, and <c>late_seq</c> never falls, so a pair it rewrites trails for the column until the next build writes it again.
     /// The ledger ALTER takes an ACCESS EXCLUSIVE lock on the table the late-row triggers write, so the rung runs it under V296's lock timeout.
     /// </summary>
     public const string TopStartHourSql = """
@@ -819,11 +823,17 @@ ORDER BY {FactAlias}.server_id;";
     /// aggregated, $3 those <c>late_seq</c> values. Sets <c>top_built_seq</c> to the value READ BEFORE the aggregate and nothing else, never
     /// <c>late_seq</c> or <c>built_seq</c>. A writer that bumped a pair's <c>late_seq</c> after that read leaves the pair stale for the table, so the
     /// next tick builds it again. A pair a late writer created after the read is not in the arrays and stays stale.
+    /// <c>top_start_built_seq</c> (#10929) moves to the value read only when <c>built_seq</c>, <c>hash_built_seq</c> and <c>fleet_built_seq</c> equal it
+    /// too, so a pair is level for the interval-start read only while a build that does not know the column also reads it as built. A late writer that
+    /// bumps <c>late_seq</c> between the plan and the read of this pass leaves <c>built_seq</c> behind: marking the column anyway would let an older
+    /// build, which rebuilds that pair for its <c>built_seq</c> and writes the top rows with a NULL <c>start_hour</c>, leave it level with rows the
+    /// interval-start read would then drop. Left behind, the full build writes all five sequences together at the next tick.
     /// </summary>
     public const string MarkTopBuiltSql = @"
 UPDATE collect.query_store_compose_stamp_built AS b
 SET top_built_seq = u.late_seq,
-    top_start_built_seq = u.late_seq
+    top_start_built_seq = CASE WHEN b.built_seq = u.late_seq AND b.hash_built_seq = u.late_seq AND b.fleet_built_seq = u.late_seq
+                               THEN u.late_seq ELSE b.top_start_built_seq END
 FROM unnest($2::integer[], $3::bigint[]) AS u (server_id, late_seq)
 WHERE b.hour = $1
   AND b.server_id = u.server_id;";

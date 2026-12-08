@@ -54,7 +54,9 @@ internal static class QueryStoreTopStartHours
         /// <summary>True when the window ends inside an hour, so <c>[E, WindowEnd)</c> is read by the split statement's arms.</summary>
         public bool TrailingEdge => E < WindowEnd;
 
-        /// <summary>The needed collection hours read from the wide table.</summary>
+        /// <summary>The needed collection hours read from the wide table, up to <see cref="NeededEnd"/>. The open last run, when there is one, starts at
+        /// <c>NeededEnd</c> and reads every later collection, so it has no hour count and is not in this number: the reason text the read scope carries
+        /// names the closed hours only (#10941).</summary>
         public int WideHours => (int)(NeededEnd - NeededStart).TotalHours - SummaryHours.Count;
     }
 
@@ -311,8 +313,7 @@ internal static class QueryStoreTopStartHours
 
     /// <summary>
     /// The needed collection hours <c>[$2, $3)</c> whose top rows the ledger says hold <c>start_hour</c> exactly for server $1: an hour the builder
-    /// has done with no pair of the server whose <c>top_start_built_seq</c> trails <c>late_seq</c>. NULL (every pair built before V344, and every
-    /// pair a build that does not know the column rebuilt) trails, so an hour whose rows carry no <c>start_hour</c> is never read from the summary.
+    /// has done with no pair of the server whose <c>top_start_built_seq</c> trails <c>late_seq</c>. NULL (every pair built before V344) trails, so an hour whose rows carry no <c>start_hour</c> is never read from the summary.
     /// A pair that does not exist is valid with no rows: any later write would have created it, stale. Read in the read's own snapshot.
     /// </summary>
     internal const string ValidHoursSql = """
