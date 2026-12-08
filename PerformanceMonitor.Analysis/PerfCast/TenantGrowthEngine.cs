@@ -122,8 +122,19 @@ public static class TenantGrowthEngine
         TenantDatabaseInput? template = null;
         if (!string.IsNullOrEmpty(request.TemplateDatabaseName))
         {
-            template = candidates.FirstOrDefault(d => IsTemplate(d, request));
-            var listedOut = template is null ? all.FirstOrDefault(d => IsTemplate(d, request)) : null;
+            /* #10962: tenant_template follows the rule database_name has (#10942). The unit named exactly wins, else the one unit equal
+               without case. Two or more equal only without case name no one unit, and the template is refused naming them. The pick is
+               made over every unit, so an include or exclude list does not decide which of two names the caller meant. */
+            var named = FindTemplate(all, request, out var tiedOnCase);
+            if (tiedOnCase.Count > 1)
+            {
+                return RefusedResult(string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"tenant_template {request.TemplateDatabaseName} matches {tiedOnCase.Count} {w.Noun}s on this server only without case ({string.Join(", ", tiedOnCase)}), and none exactly, so it names no one {w.Noun}. Name one as collected.")) with { ListMismatch = true, ListMismatchParameter = TemplateParameter };
+            }
+
+            template = named is not null && candidates.Contains(named) ? named : null;
+            var listedOut = template is null ? named : null;
             if (listedOut is not null)
             {
                 bool byInclude = include.Count > 0 && !include.Any(p => MatchesPattern(listedOut.DatabaseName, p));
@@ -310,6 +321,10 @@ public static class TenantGrowthEngine
     /// databases only without case.</summary>
     public const string DatabaseNameParameter = "database_name";
 
+    /// <summary>#10962: tenant_template, as a <see cref="TenantGrowthResult.ListMismatchParameter"/> when it matches two units only
+    /// without case.</summary>
+    public const string TemplateParameter = "tenant_template";
+
     /// <summary>True when the whole of <paramref name="name"/> matches the LIKE <paramref name="pattern"/>: <c>%</c> is any run of
     /// characters, <c>_</c> exactly one character, every other character itself, compared by <see cref="char.ToUpperInvariant"/>. No
     /// escape character. A greedy two-pointer match that backs up only to the last <c>%</c>, so its time is at most the product of the
@@ -354,12 +369,33 @@ public static class TenantGrowthEngine
     private static bool Listed(string name, List<string> include, List<string> exclude) =>
         (include.Count == 0 || include.Any(p => MatchesPattern(name, p))) && !exclude.Any(p => MatchesPattern(name, p));
 
-    /// <summary>A schema template is <c>database.schema</c>, or the schema alone when the request names its database.</summary>
-    private static bool IsTemplate(TenantDatabaseInput unit, TenantGrowthRequest request) =>
-        string.Equals(unit.DatabaseName, request.TemplateDatabaseName, StringComparison.OrdinalIgnoreCase)
+    /// <summary>The unit <c>tenant_template</c> names (#10962): the unit equal to it exactly, else the one equal without case. When no
+    /// unit is equal exactly and two or more are equal without case, none is returned and <paramref name="tiedOnCase"/> lists their
+    /// names. A schema template is <c>database.schema</c>, or the schema alone when the request names its database.</summary>
+    private static TenantDatabaseInput? FindTemplate(List<TenantDatabaseInput> units, TenantGrowthRequest request, out List<string> tiedOnCase)
+    {
+        tiedOnCase = [];
+        var exact = units.FirstOrDefault(d => IsTemplate(d, request, StringComparison.Ordinal));
+        if (exact is not null)
+        {
+            return exact;
+        }
+
+        var equalWithoutCase = units.Where(d => IsTemplate(d, request, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (equalWithoutCase.Count > 1)
+        {
+            tiedOnCase = equalWithoutCase.Select(d => d.DatabaseName).ToList();
+            return null;
+        }
+
+        return equalWithoutCase.FirstOrDefault();
+    }
+
+    private static bool IsTemplate(TenantDatabaseInput unit, TenantGrowthRequest request, StringComparison comparison) =>
+        string.Equals(unit.DatabaseName, request.TemplateDatabaseName, comparison)
         || (request.Unit == TenantUnitKind.Schema
             && !string.IsNullOrEmpty(request.HostDatabaseName)
-            && string.Equals(unit.SchemaName, request.TemplateDatabaseName, StringComparison.OrdinalIgnoreCase));
+            && string.Equals(unit.SchemaName, request.TemplateDatabaseName, comparison));
 
     /// <summary>Why there is no tenant schema.</summary>
     private static string NoSchemaReason(TenantGrowthRequest request)

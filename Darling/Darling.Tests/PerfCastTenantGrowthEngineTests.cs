@@ -144,6 +144,65 @@ public sealed class PerfCastTenantGrowthEngineTests
         Assert.Equal(200 * Mb * 2, result.Storage!.AddedSizeBytes);
     }
 
+    /// <summary>#10962: the five databases and two more whose names differ from one of them only by case, as on a case-sensitive instance.</summary>
+    private static List<TenantDatabaseInput> FiveAndTwoInAnotherCase() =>
+        FiveWithTempdb().Append(Db("Delta", 1, size: Mb, growth: 1000.0)).Append(Db("ALPHA", 1, size: Mb, growth: 1000.0)).ToList();
+
+    [Fact]
+    public void Template_AnExactNameWinsOverNamesEqualOnlyWithoutCase()
+    {
+        // delta, Delta: the order the engine holds them in puts Delta first, so a first-match rule takes it for "delta".
+        var result = Run(FiveAndTwoInAnotherCase(), 1, "delta");
+
+        Assert.Null(result.RefusalReason);
+        Assert.Equal("delta", result.Tenant!.DatabaseName);
+        Assert.Equal("delta", result.UpperTenant!.DatabaseName);
+
+        var other = Run(FiveAndTwoInAnotherCase(), 1, "Delta");
+        Assert.Equal("Delta", other.Tenant!.DatabaseName);
+    }
+
+    [Fact]
+    public void Template_WithNoExactName_TakesTheOneUnitEqualWithoutCase()
+    {
+        // Only charlie is equal to CHARLIE without case: it stands for the template, where "ALPHA" and "alpha" are a tie.
+        var result = Run(FiveAndTwoInAnotherCase(), 1, "CHARLIE");
+
+        Assert.Null(result.RefusalReason);
+        Assert.Equal("charlie", result.Tenant!.DatabaseName);
+    }
+
+    [Fact]
+    public void Template_EqualToTwoNamesOnlyWithoutCase_IsRefusedOnTenantTemplate_NamingBoth()
+    {
+        var result = Run(FiveAndTwoInAnotherCase(), 1, "DeLtA");
+
+        Assert.True(result.ListMismatch);
+        Assert.Equal(TenantGrowthEngine.TemplateParameter, result.ListMismatchParameter);
+        Assert.Contains("tenant_template DeLtA matches 2 databases on this server only without case (Delta, delta)", result.RefusalReason);
+        Assert.Null(result.Tenant);
+    }
+
+    [Fact]
+    public void Schema_Template_FollowsTheSameRule_ForTheSchemaName()
+    {
+        // app.delta and app.Delta: "delta" is exact for one, "DELTA" is equal to both only without case, "ECHO" to the one.
+        var schemas = FiveSchemas().Append(Schema("app", "Delta", 1, size: 100 * Mb, growth: Mb)).ToList();
+
+        var exact = RunSchemas(schemas, 1, 20, template: "delta", host: "app");
+        Assert.Null(exact.RefusalReason);
+        Assert.Equal("app.delta", exact.Tenant!.DatabaseName);
+
+        var single = RunSchemas(schemas, 1, 20, template: "ECHO", host: "app");
+        Assert.Null(single.RefusalReason);
+        Assert.Equal("app.echo", single.Tenant!.DatabaseName);
+
+        var tie = RunSchemas(schemas, 1, 20, template: "DELTA", host: "app");
+        Assert.True(tie.ListMismatch);
+        Assert.Equal(TenantGrowthEngine.TemplateParameter, tie.ListMismatchParameter);
+        Assert.Contains("matches 2 schemas on this server only without case (app.Delta, app.delta)", tie.RefusalReason);
+    }
+
     [Fact]
     public void UpperEdge_IsTheDatabaseAtTheNinetiethPercentile_NotTheBusiest()
     {
