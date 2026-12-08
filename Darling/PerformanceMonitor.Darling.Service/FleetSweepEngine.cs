@@ -1045,6 +1045,14 @@ public static class FleetSweepEngine
             /* Shutdown mid-sweep: nothing persisted (the store's transaction is all-or-nothing past
                its connection open), so the previous sweep stands as the newest complete one. */
         }
+        catch (Exception ex) when (cancellationToken.IsCancellationRequested)
+        {
+            /* #10981: a stop cancels the token, and the store's data source can be gone by the time the sweep touches it
+               (an ObjectDisposedException, or a driver fault wrapping one). An exception that arrives after the token is
+               cancelled is the shutdown, not a lost sweep, so it is a Debug line and never an Error. The store's write is
+               all-or-nothing, so the previous sweep stands as the newest complete one. */
+            logger.LogDebug(ex, "Fleet sweep ended by a service stop: {Message}", ex.Message);
+        }
         catch (Exception ex)
         {
             /* One sweep lost, loudly; the next slot tries again. The previous sweep remains the
