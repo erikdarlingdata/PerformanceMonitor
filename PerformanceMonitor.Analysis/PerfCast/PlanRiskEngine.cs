@@ -121,7 +121,8 @@ public static class PlanRiskEngine
         {
             if (Judge(c, request.StoreLineKb) is { } entry)
             {
-                flagged.Add(entry);
+                /* The store's line names the snapshot its kb was read from. A plan's own line has no snapshot. */
+                flagged.Add(entry.LineSource == LineSourceSemaphore ? entry with { LineSnapshotUtc = request.StoreLineSnapshotUtc } : entry);
             }
         }
 
@@ -157,8 +158,8 @@ public static class PlanRiskEngine
         {
             state = StateUnavailable;
             sentence = tooLarge > 0
-                ? string.Create(Inv, $"None of the {candidates.Count} queries with the most CPU has a stored plan the section could read in its newest {RecentSamples} samples at or before as_of ({tooLarge} too large to store, see get_oversized_plan_backlog), so no plan risk is judged.")
-                : string.Create(Inv, $"None of the {candidates.Count} queries with the most CPU has a stored plan in its newest {RecentSamples} samples at or before as_of, so no plan risk is judged. Plan content is kept for plan_content_retention_days.");
+                ? string.Create(Inv, $"None of the {candidates.Count} queries with the most CPU has a stored plan the section could read in its newest {RecentSamples} samples at or before as_of ({tooLarge} too large to read, see get_oversized_plan_backlog), so no plan risk is judged.")
+                : string.Create(Inv, $"None of the {candidates.Count} queries with the most CPU has a stored plan the section could read in its newest {RecentSamples} samples at or before as_of, so no plan risk is judged. Plan content is kept for plan_content_retention_days.");
         }
         else
         {
@@ -169,7 +170,7 @@ public static class PlanRiskEngine
 
         if (state != StateUnavailable && missing + tooLarge > 0)
         {
-            sentence += string.Create(Inv, $" {missing + tooLarge} of them had no stored plan to read ({tooLarge} too large to store, see get_oversized_plan_backlog), so only their spills are judged.");
+            sentence += string.Create(Inv, $" {missing + tooLarge} of them had no stored plan the section could read ({tooLarge} too large to read, see get_oversized_plan_backlog), so only their spills are judged.");
         }
 
         if (state != StateUnavailable && withoutLine > 0)

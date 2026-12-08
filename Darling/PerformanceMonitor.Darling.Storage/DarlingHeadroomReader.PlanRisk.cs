@@ -274,7 +274,7 @@ GROUP BY s.query_hash";
     }
 
     /* The ranking statement's hours: the lookback hours in $4 that hold a SQL Server CPU sample, by the split's own rules
-       (CeilingsSplitSql), so the candidates are ranked over the hours the old per-hour read matched, with no split rows returned. */
+       (CeilingsSplitSql), each arm's semi-join, with no split rows returned. */
     private const string PlanRiskRankHours = @"
 WITH hours AS (
     SELECT DISTINCT date_trunc('hour', coalesce(u.sample_time_utc, u.collection_time)) AS hour_utc
@@ -289,9 +289,9 @@ WITH hours AS (
 ),";
 
     /// <summary>
-    /// The plan-risk candidates in one statement (#10535): the query kind's CPU per hour and hash from <paramref name="per"/> (the same arms
-    /// the ceilings query read takes), over the hours holding a CPU sample, summed per hash and ranked in the store, the $5 with the most
-    /// CPU, ties to the smaller hash. No per-hour row leaves the store.
+    /// The plan-risk candidates in one statement (#10535): the query kind's CPU per hash from <paramref name="per"/>'s (consumer_key, cpu_ms)
+    /// arms, over the hours holding a CPU sample, summed per hash and ranked in the store, the $5 with the most CPU, ties to the smaller hash.
+    /// Each arm groups by hash only, so no per-hour row is built or carried up.
     /// </summary>
     private static string PlanRiskRankSql(string per) => PlanRiskRankHours + $@"
 per AS ({per}
@@ -303,12 +303,49 @@ HAVING sum(p.cpu_ms) > 0
 ORDER BY sum(p.cpu_ms) DESC, p.consumer_key
 LIMIT $5";
 
-    /// <summary>The ranking over the raw query_stats rows only.</summary>
-    internal static readonly string PlanRiskRankRawSql = PlanRiskRankSql(CeilingsRawPerHour("collect.query_stats", QueryKey, QueryFilter));
+    /// <summary>
+    /// The raw query_stats rows in one time range (<paramref name="time"/>) whose collection_time hour is one of the ranking's hours, CPU
+    /// per hash. Each row is counted by the ceilings read's own rules (<see cref="CeilingsRawCpuMs"/> and <see cref="PerfCastRawCpu.Counts"/>):
+    /// in an edge hour only the part of its interval inside the window and that hour, in a whole hour the whole row.
+    /// </summary>
+    private static string PlanRiskRankRawArm(string time) => $@"
+    SELECT
+        {QueryKey} AS consumer_key,
+        {CeilingsRawCpuMs} AS cpu_ms
+    FROM collect.query_stats AS s
+    WHERE s.server_id = $1
+    AND   {time}
+    AND   date_trunc('hour', s.collection_time) IN (SELECT h.hour_utc FROM hours AS h)
+    AND   s.delta_worker_time IS NOT NULL
+    AND   s.sample_interval_seconds IS DISTINCT FROM 0
+    AND   {PerfCastRawCpu.Counts("s.")}
+    AND   {QueryFilter}
+    GROUP BY 1";
 
-    /// <summary>The ranking over the stitched hourly for its whole hours and the raw query_stats rows at the edges.</summary>
-    internal static readonly string PlanRiskRankStitchedSql = PlanRiskRankSql(CeilingsStitched(
-        "collect.query_stats", QueryKey, QueryFilter, "f.query_hash", "f.query_hash IS NOT NULL"));
+    /// <summary>The ranking over the raw query_stats rows only, [$2, $3], a row collected at as_of in (#10677).</summary>
+    internal static readonly string PlanRiskRankRawSql = PlanRiskRankSql(PlanRiskRankRawArm("s.collection_time >= $2 AND s.collection_time <= $3"));
+
+    /// <summary>
+    /// The ranking over the stitched hourly (<see cref="CeilingsRollupPlaceholder"/>, alias f) for its whole hours [$6, $7) and the raw
+    /// query_stats rows at the edges, [$2, $6) below and [$7, $3] above. A bucket counts only when its hour holds a CPU sample (the semi-join
+    /// on hours), so each arm reads the same hours.
+    /// </summary>
+    internal static readonly string PlanRiskRankStitchedSql = PlanRiskRankSql($@"
+{PlanRiskRankRawArm("s.collection_time >= $2 AND s.collection_time < $6")}
+    UNION ALL
+    SELECT
+        f.query_hash AS consumer_key,
+        sum(f.worker_time_sum)::double precision / 1000.0 AS cpu_ms
+    FROM {CeilingsRollupPlaceholder}
+    WHERE f.server_id = $1
+    AND   f.bucket >= $6
+    AND   f.bucket < $7
+    AND   f.bucket IN (SELECT h.hour_utc FROM hours AS h)
+    AND   f.worker_time_sum IS NOT NULL
+    AND   f.query_hash IS NOT NULL
+    GROUP BY f.query_hash
+    UNION ALL
+{PlanRiskRankRawArm("s.collection_time >= $7 AND s.collection_time <= $3")}");
 
     /// <summary>
     /// The <paramref name="limit"/> query hashes with the most query_stats CPU at <paramref name="hoursUtc"/> inside [<paramref name="start"/>,

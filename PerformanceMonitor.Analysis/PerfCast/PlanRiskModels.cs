@@ -37,17 +37,20 @@ public sealed record PlanRiskCandidate(
 /// <summary>
 /// The engine's input (#10535): the candidates, and <paramref name="StoreLineKb"/>, the per-query grant cap read from the store (null when
 /// no resource semaphore row was read, so each plan's own EstimatedAvailableMemoryGrant is its line). <paramref name="LargestGrantGivenKb"/>
-/// is the highest grant among the candidates' newest samples, context only, and never decides a listing.
+/// is the highest grant among the candidates' newest samples, context only, and never decides a listing. <paramref name="StoreLineSnapshotUtc"/>
+/// is the collection time of the resource semaphore snapshot <paramref name="StoreLineKb"/> was read from.
 /// </summary>
 public sealed record PlanRiskRequest(
-    IReadOnlyList<PlanRiskCandidate> Candidates, long? StoreLineKb, long? LargestGrantGivenKb = null, string? SpillReachNote = null);
+    IReadOnlyList<PlanRiskCandidate> Candidates, long? StoreLineKb, long? LargestGrantGivenKb = null, string? SpillReachNote = null,
+    DateTime? StoreLineSnapshotUtc = null);
 
 /// <summary>One listed query (#10535). The grant fields are null on a spills_today entry, the spill fields null on a grant entry.
-/// <paramref name="SpillExecutions"/> counts the executions of the intervals that spilled and <paramref name="Spills"/> their spills.</summary>
+/// <paramref name="SpillExecutions"/> counts the executions of the intervals that spilled and <paramref name="Spills"/> their spills.
+/// <paramref name="LineSnapshotUtc"/> is the resource semaphore snapshot's collection time when the line is the store's, else null.</summary>
 public sealed record PlanRiskEntry(
     string QueryHash, string? DatabaseName, double CpuMs, int Rank, string Signal, string State, decimal CrossingMultiplier,
     string LineKind, long? LineKb, string? LineSource, long? TodayKb, long? ProjectedKb, long? SpillExecutions, DateTime? LastSpillUtc,
-    string PlanKind, IReadOnlyList<string> MemoryOperators, string Sentence, long? Spills = null);
+    string PlanKind, IReadOnlyList<string> MemoryOperators, string Sentence, long? Spills = null, DateTime? LineSnapshotUtc = null);
 
 /// <summary>A signal the section does not judge, and why.</summary>
 public sealed record PlanRiskLeftOut(string Signal, string Reason);

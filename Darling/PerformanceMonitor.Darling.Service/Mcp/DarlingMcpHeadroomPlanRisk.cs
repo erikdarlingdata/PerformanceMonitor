@@ -122,6 +122,7 @@ internal static class DarlingMcpHeadroomPlanRisk
             var plans = read.Plans;
             var semaphores = await DarlingResourceSemaphoreReader.GetLatestAsync(postgres, serverId, start, end, commandTimeoutSeconds, token);
             long? storeLine = LineKb(semaphores);
+            DateTime? storeLineSnapshot = LineRow(semaphores)?.CollectionTime;
             var spillFloor = await DarlingHeadroomReader.ReadSpillReachFloorAsync(postgres, start, DateTime.UtcNow, rollupsOf, token);
             var spillFrom = spillFloor is { } floor && floor > start ? floor : start;
             var spills = await DarlingHeadroomReader.ReadPlanRiskSpillsAsync(postgres, serverId, hashes, spillFrom, end, commandTimeoutSeconds, token);
@@ -159,7 +160,7 @@ internal static class DarlingMcpHeadroomPlanRisk
                     spill?.Executions ?? 0, spill?.LastSpillUtc, spill?.Spills ?? 0));
             }
 
-            var result = PlanRiskEngine.Compute(new PlanRiskRequest(candidates, storeLine, read.LargestGrantGivenKb, SpillReachNote(spillFloor, start, end)));
+            var result = PlanRiskEngine.Compute(new PlanRiskRequest(candidates, storeLine, read.LargestGrantGivenKb, SpillReachNote(spillFloor, start, end), storeLineSnapshot));
             return new(Fitted(result, SectionBytes), result);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
@@ -185,16 +186,16 @@ internal static class DarlingMcpHeadroomPlanRisk
 
     /// <summary>The per-query grant cap in KB: <see cref="GrantCapPercent"/>% of target_memory_mb on the default pool's (pool_id 2) regular
     /// semaphore (resource_semaphore_id 0) in the newest snapshot, null when there is no such row or its target is not above 0.</summary>
-    internal static long? LineKb(IReadOnlyList<ResourceSemaphoreRow> rows)
+    internal static long? LineKb(IReadOnlyList<ResourceSemaphoreRow> rows) =>
+        LineRow(rows) is { } regular ? (long)Math.Floor(regular.TargetMemoryMb * 1024.0 * GrantCapPercent / 100.0) : null;
+
+    /// <summary>The newest snapshot's row <see cref="LineKb"/> reads (the default pool's regular semaphore with a target above 0), whose
+    /// collection time the line names as snapshot_utc, or null when there is none.</summary>
+    internal static ResourceSemaphoreRow? LineRow(IReadOnlyList<ResourceSemaphoreRow> rows)
     {
         ArgumentNullException.ThrowIfNull(rows);
         var regular = rows.FirstOrDefault(r => r.PoolId == 2 && r.ResourceSemaphoreId == 0);
-        if (regular is null || !(regular.TargetMemoryMb > 0))
-        {
-            return null;
-        }
-
-        return (long)Math.Floor(regular.TargetMemoryMb * 1024.0 * GrantCapPercent / 100.0);
+        return regular is null || !(regular.TargetMemoryMb > 0) ? null : regular;
     }
 
     /// <summary>The spill_reach_note when the spill source reaches less of the lookback than the section read: spills read raw query_stats
@@ -276,7 +277,10 @@ internal static class DarlingMcpHeadroomPlanRisk
             signal = q.Signal,
             state = q.State,
             crossing_multiplier = q.CrossingMultiplier,
-            line = new { kind = q.LineKind, kb = q.LineKb, source = q.LineSource },
+            /* snapshot_utc only on the store's line: the semaphore snapshot its kb was read from. Any other line has no snapshot. */
+            line = q.LineSource == PlanRiskEngine.LineSourceSemaphore
+                ? new { kind = q.LineKind, kb = q.LineKb, source = q.LineSource, snapshot_utc = Format(q.LineSnapshotUtc) }
+                : (object)new { kind = q.LineKind, kb = q.LineKb, source = q.LineSource },
             today_kb = q.TodayKb,
             projected_kb = q.ProjectedKb,
             spills = q.Spills,
