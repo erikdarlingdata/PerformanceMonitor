@@ -77,7 +77,7 @@ public sealed class ProcedureStatsRankingBitmapLiveTests
             var fromClause = coverage.StitchedRelationSql(TimescaleSupport.ProcedureStatsIoHourlyView, "f", Window.Start, RollupCoverage.StitchTier.Hourly);
 
             /* The control: the ranking statement with the planner's own settings fetches the zero-interval rows by plain index scans. */
-            var before = await FetchedAsync(connection, ct, 0);
+            var before = await FetchedAsync(connection, ct, -1);
             await using (var control = new NpgsqlConnection(scratch.ConnectionString))
             {
                 await control.OpenAsync(ct);
