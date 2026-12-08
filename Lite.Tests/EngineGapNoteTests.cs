@@ -237,15 +237,15 @@ public sealed class EngineGapNoteTests
 
         Assert.Equal(FirstCollected, fresh.ServerFirstCollectedUtc);
         Assert.Equal(FirstCollected.AddMinutes(2), fresh.ServerLastCollectedUtc);
-        Assert.NotNull(fresh.NotYetRunNote(ServerName, "server_config"));
+        Assert.NotNull(fresh.NotYetRunNote(ServerName, "database_config"));
 
         var later = await CollectorRunHistory.ReadAsync(
             fresh, () => Task.FromResult(HistoryCollectingFrom(FirstCollected.AddMinutes(1), FirstCollected.AddMinutes(30), "wait_stats")));
 
         Assert.Equal(FirstCollected, later.ServerFirstCollectedUtc);
         Assert.Equal(FirstCollected.AddMinutes(30), later.ServerLastCollectedUtc);
-        Assert.Null(later.NotYetRunNote(ServerName, "server_config"));
-        Assert.True(later.NeverRan("server_config"));
+        Assert.Null(later.NotYetRunNote(ServerName, "database_config"));
+        Assert.True(later.NeverRan("database_config"));
     }
 
     [Fact]
