@@ -81,4 +81,45 @@ public sealed class CollectorCadenceRunTimeLiveTests
             await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => { });
         }
     }
+
+    [Fact]
+    public async Task ARunTimeReadThatFails_CostsTheRunTimes_NotTheScheduleRowsAlreadyRead()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+
+        var bodySucceeded = false;
+        try
+        {
+            /* #11009: the run-time read answers a missing table (42P01) and a refused role (42501) itself. A column it selects
+               that is gone gives 42703, a failure it does not swallow, standing for any other failure of that read (a timeout, say).
+               The schedule rows were read before it, and health must still judge a collector by its frequency override. */
+            await ExecAsync(connection,
+                "INSERT INTO config.config_collector_schedules (server_id, collector_name, frequency_minutes) VALUES (7, 'server_config', 30)", ct);
+            await ExecAsync(connection,
+                "ALTER TABLE config.config_collector_run_times RENAME COLUMN run_at_minute TO run_at_minute_gone", ct);
+
+            await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+            var overrides = await DarlingDataReader.ReadScheduleOverridesAsync(source, serverId: 7, ct);
+            var row = Assert.Single(overrides);
+            Assert.Equal("server_config", row.CollectorName);
+            Assert.Equal(30, row.FrequencyMinutes);
+            Assert.Null(row.RunAtMinute);
+
+            /* A caller that needs the failure rather than a degraded answer still sees it. */
+            await Assert.ThrowsAsync<PostgresException>(
+                () => DarlingDataReader.ReadScheduleOverridesAsync(source, serverId: 7, ct, throwOnFailure: true));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => { });
+        }
+    }
 }

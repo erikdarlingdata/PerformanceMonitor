@@ -543,12 +543,12 @@ public sealed class CollectorDatabaseScopeRungTests
         Assert.Empty(CollectorScheduleOverlay.ToFleetOverrideRows(edited));
 
         /* Server save is a full WYSIWYG snapshot: blank writes the explicit empty array. */
-        var serverRows = CollectorScheduleOverlay.ToServerOverrideRows(edited, 7);
+        var serverRows = CollectorScheduleOverlay.ToServerOverrideRows(edited, 7, Array.Empty<CollectorScheduleRow>());
         Assert.All(serverRows, r => Assert.NotNull(r.Databases));
         Assert.All(serverRows, r => Assert.Empty(r.Databases!));
 
         edited.Single(i => i.Name == "index_object_stats").DatabasesText = "RefDb";
-        var scopedServerRows = CollectorScheduleOverlay.ToServerOverrideRows(edited, 7);
+        var scopedServerRows = CollectorScheduleOverlay.ToServerOverrideRows(edited, 7, Array.Empty<CollectorScheduleRow>());
         Assert.Equal(new[] { "RefDb" }, scopedServerRows.Single(r => r.CollectorName == "index_object_stats").Databases);
     }
 

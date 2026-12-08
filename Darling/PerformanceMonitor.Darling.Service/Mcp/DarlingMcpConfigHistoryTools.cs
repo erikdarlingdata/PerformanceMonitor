@@ -497,9 +497,13 @@ public sealed class DarlingMcpConfigHistoryTools
             "empty",
             snapshotCount <= 1
                 ? serverConfig
-                    /* #11009: server_config is checked hourly and stored only when a setting changed (or the newest capture is a
-                       day old), so a window with one capture holds no change between captures, not a wait for a second connect. */
-                    ? "No server configuration change found between captures in this window. The service checks the configuration hourly and stores a capture only when a setting changed, so a change shows within the hour of the check that sees it."
+                    /* #11009: server_config is checked hourly, or once a day at a run time, and stored when a setting changed or the
+                       newest capture is a day old, so fewer than two captures (counted over the stored history up to the answer's
+                       upper edge, DistinctCaptures) leave nothing to compare. Zero and one say different things. */
+                    ? (snapshotCount == 0
+                        ? "No server configuration capture is stored for this server yet."
+                        : "Only one server configuration capture is stored for this server, so there is nothing to compare it with.")
+                      + " The service checks the configuration hourly, or once a day at the collector's run time when one is set, and stores a capture when a setting changed or the newest capture is a day old. A change shows after the next check that sees it."
                     : (databaseScope is null
                         ? "No configuration change history yet: fewer than two config snapshots have been captured for this server."
                         : $"No configuration change history yet: fewer than two config snapshots have been captured for {databaseScope} on this server.")

@@ -69,14 +69,56 @@ public sealed class ServerConfigRunAtViewerTests
     [Fact]
     public void ARunTimeTypedOnAServerRowAtTheDefault_IsSavedWithNoFrequency_SoTheServiceReadsItDaily()
     {
-        var rows = CollectorScheduleOverlay.ToServerOverrideRows(new[] { Item("02:00") }, ServerId);
+        var none = Array.Empty<CollectorScheduleRow>();
+        var rows = CollectorScheduleOverlay.ToServerOverrideRows(new[] { Item("02:00") }, ServerId, none);
         Assert.Null(Assert.Single(rows).FrequencyMinutes);
 
-        var withoutTime = CollectorScheduleOverlay.ToServerOverrideRows(new[] { Item("Use default") }, ServerId);
-        Assert.Equal(CollectorScheduleDefaults.All[ServerConfig].FrequencyMinutes, Assert.Single(withoutTime).FrequencyMinutes);
-
-        var explicitDaily = CollectorScheduleOverlay.ToServerOverrideRows(new[] { Item("02:00", 1440) }, ServerId);
+        var explicitDaily = CollectorScheduleOverlay.ToServerOverrideRows(new[] { Item("02:00", 1440) }, ServerId, none);
         Assert.Equal(1440, Assert.Single(explicitDaily).FrequencyMinutes);
+    }
+
+    [Fact]
+    public void AServerSave_UnderAFleetRunTime_DoesNotTurnTheInheritedTimeIntoHourlyWithARunTime()
+    {
+        /* #11009 round 3: the fleet holds 02:00 for server_config and sets no frequency. A Save of any unrelated edit on a server
+           writes a row for every collector. An explicit 60 on this one would be hourly under the inherited time, which the service
+           refuses by dropping the time. The row the Save writes must resolve as the grid shows it. */
+        var shipped = CollectorScheduleDefaults.All[ServerConfig].FrequencyMinutes;
+        var fleetRow = new CollectorScheduleRow(null, ServerConfig, null, 14, null, null, 120);
+        var fleetRows = new[] { fleetRow };
+
+        var inherited = Assert.Single(CollectorScheduleOverlay.ToServerOverrideRows(new[] { Item("Use default") }, ServerId, fleetRows));
+        var daily = CollectorScheduleDefaults.ResolveFrequencyMinutes(ServerConfig, null, null, runAtSet: true);
+        Assert.NotEqual(shipped, daily);
+        Assert.Equal(daily, CollectorScheduleDefaults.ResolveScheduledFrequencyMinutes(ServerConfig, inherited, fleetRow));
+
+        /* "None" on the server stops the fleet's time, so the same row is hourly. */
+        var stopped = Assert.Single(CollectorScheduleOverlay.ToServerOverrideRows(new[] { Item("None") }, ServerId, fleetRows)) with { RunAtMinute = -1 };
+        Assert.Equal(shipped, CollectorScheduleDefaults.ResolveScheduledFrequencyMinutes(ServerConfig, stopped, fleetRow));
+
+        /* A fleet row that sets a frequency keeps a server's explicit one: held at 60 under a fleet 120 stays 60. */
+        var fleetWithFrequency = new CollectorScheduleRow(null, ServerConfig, 120, null, null, null);
+        var held = Assert.Single(CollectorScheduleOverlay.ToServerOverrideRows(
+            new[] { Item("Use default", shipped) }, ServerId, new[] { fleetWithFrequency }));
+        Assert.Equal(shipped, held.FrequencyMinutes);
+    }
+
+    [Fact]
+    public void AFleetSave_WithAFleetRunTimeAndACustomRetention_WritesNoFrequencyForTheDefaultCadence()
+    {
+        /* #11009 round 3: a custom retention makes the fleet row exist, and its frequency column must not carry the default 60,
+           which would make the fleet's 02:00 hourly with a run time. NULL falls through to the shipped default, and a reload
+           shows that default on the grid. */
+        var item = Item("02:00");
+        item.RetentionDays = 7;
+
+        var row = Assert.Single(CollectorScheduleOverlay.ToFleetOverrideRows(new[] { item }));
+        Assert.Null(row.FrequencyMinutes);
+        Assert.Equal(7, row.RetentionDays);
+
+        var reloaded = CollectorScheduleOverlay.BuildEffectiveSchedule(new[] { row }, null).Single(i => i.Name == ServerConfig);
+        Assert.Equal(CollectorScheduleDefaults.All[ServerConfig].FrequencyMinutes, reloaded.FrequencyMinutes);
+        Assert.Equal(7, reloaded.RetentionDays);
     }
 
     [Fact]

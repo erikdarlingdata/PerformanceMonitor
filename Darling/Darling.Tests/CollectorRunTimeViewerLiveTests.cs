@@ -92,7 +92,7 @@ public sealed class CollectorRunTimeViewerLiveTests
         var clearRunTimes = resetToDefaults || usesDefault;
         var changes = CollectorScheduleOverlay.ToRunTimeChanges(editing, runTimes, serverId, usesDefault, clearRunTimes);
         var rows = serverId is int sid
-            ? (usesDefault ? new List<CollectorScheduleRow>() : CollectorScheduleOverlay.ToServerOverrideRows(editing, sid))
+            ? (usesDefault ? new List<CollectorScheduleRow>() : CollectorScheduleOverlay.ToServerOverrideRows(editing, sid, Array.Empty<CollectorScheduleRow>()))
             : CollectorScheduleOverlay.ToFleetOverrideRows(editing);
         await viewer.SaveCollectorScheduleAsync(serverId, rows, changes, clearRunTimes, ct);
     }
