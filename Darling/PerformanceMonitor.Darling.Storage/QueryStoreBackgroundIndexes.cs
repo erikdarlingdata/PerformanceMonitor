@@ -38,7 +38,10 @@ namespace PerformanceMonitor.Darling.Storage;
 ///
 /// <para><b>An interrupted build leaves an INVALID index behind</b> (a <c>CREATE INDEX CONCURRENTLY</c> that is
 /// cancelled or fails mid-build). <c>IF NOT EXISTS</c> would silently keep it, so <see cref="EnsureAsync"/> reads
-/// validity first and drops an INVALID leftover before building.</para>
+/// validity first and drops an INVALID leftover before building. #11061: a build that fails (not one cut short by the
+/// service stopping) also drops its own leftover at once, under a short deadline, because an INVALID index is kept up by
+/// every insert and read by none. On a stop the drop is left to the next start, since <c>DROP INDEX CONCURRENTLY</c> waits
+/// on other transactions and would hold the stop up.</para>
 ///
 /// <para><b>Plain tables only.</b> Every index here is built <c>CREATE INDEX CONCURRENTLY</c>
 /// (<see cref="IndexSpec.PlainCreateSql"/>), which blocks no writes. TimescaleDB refuses <c>CONCURRENTLY</c> on a
@@ -668,13 +671,61 @@ SELECT EXISTS
         }
 
         var started = System.Diagnostics.Stopwatch.StartNew();
-        await using (var build = new NpgsqlCommand(spec.PlainCreateSql, connection) { CommandTimeout = BuildTimeoutSeconds })
+        try
         {
+            await using var build = new NpgsqlCommand(spec.PlainCreateSql, connection) { CommandTimeout = BuildTimeoutSeconds };
             await build.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            await DropInvalidLeftoverOfFailedBuildAsync(connection, spec.IndexName, spec.PlainDropSql, logger).ConfigureAwait(false);
+            throw;
         }
 
         logger.LogInformation(
             "Query Store index {Index} built in {Seconds:F1}s (valid).", spec.IndexName, started.Elapsed.TotalSeconds);
+    }
+
+    /// <summary>Deadline, in seconds, of the drop that cleans up after a failed build (#11061), on a command and a token of its own.</summary>
+    internal const int FailedBuildDropTimeoutSeconds = 30;
+
+    /// <summary>
+    /// #11061: a <c>CREATE INDEX CONCURRENTLY</c> that fails part way (a statement timeout, a deadlock, a full disk) leaves its index
+    /// INVALID. Inserts keep maintaining it and no read uses it, so a leftover costs write time for nothing until the next start's
+    /// state check drops it. The build's own failure path drops it now, on a fresh command under a deadline of its own, since the
+    /// caller's token may be the thing that ended the build. The drop is skipped when the index turned out valid (the failure came
+    /// after the build committed). A drop that fails is a Warning and the original failure still propagates: the next start's check
+    /// covers the leftover as before. The caller does not call this when its own token is cancelled, because the service is stopping
+    /// then and <c>DROP INDEX CONCURRENTLY</c> waits on other transactions, which would hold the stop up.
+    /// </summary>
+    private static async Task DropInvalidLeftoverOfFailedBuildAsync(
+        NpgsqlConnection connection, string indexName, string dropSql, ILogger logger)
+    {
+        try
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(FailedBuildDropTimeoutSeconds));
+            bool valid;
+            await using (var probe = new NpgsqlCommand(BuiltSql, connection) { CommandTimeout = FailedBuildDropTimeoutSeconds })
+            {
+                probe.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = indexName });
+                valid = await probe.ExecuteScalarAsync(deadline.Token).ConfigureAwait(false) is true;
+            }
+
+            if (valid)
+            {
+                return;
+            }
+
+            await using var drop = new NpgsqlCommand(dropSql, connection) { CommandTimeout = FailedBuildDropTimeoutSeconds };
+            await drop.ExecuteNonQueryAsync(deadline.Token).ConfigureAwait(false);
+            logger.LogInformation("Query Store index {Index}: the failed build's INVALID leftover was dropped.", indexName);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(
+                "Query Store index {Index}: dropping the failed build's INVALID leftover did not finish, so the next start drops it: {ExceptionType}{SqlState}: {Message}",
+                indexName, ex.GetType().Name, SqlStateSuffix(ex), ex.Message);
+        }
     }
 
     /// <summary>Deadline for the lock wait of the short DDL the partitioned path runs, in seconds.</summary>
@@ -802,9 +853,19 @@ ORDER BY c.relname;";
 
                 if (childValid is null)
                 {
-                    await using var build = new NpgsqlCommand(
-                        $"CREATE INDEX CONCURRENTLY IF NOT EXISTS {childName} ON {leaf} {spec.IndexDefinition};", connection) { CommandTimeout = BuildTimeoutSeconds };
-                    await build.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                    try
+                    {
+                        await using var build = new NpgsqlCommand(
+                            $"CREATE INDEX CONCURRENTLY IF NOT EXISTS {childName} ON {leaf} {spec.IndexDefinition};", connection) { CommandTimeout = BuildTimeoutSeconds };
+                        await build.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception) when (!cancellationToken.IsCancellationRequested)
+                    {
+                        /* #11061: the leaf's failed build leaves its child INVALID and unattached; drop it now, as the plain path does. */
+                        await DropInvalidLeftoverOfFailedBuildAsync(
+                            connection, childQualified, $"DROP INDEX CONCURRENTLY IF EXISTS {childQualified};", logger).ConfigureAwait(false);
+                        throw;
+                    }
                 }
 
                 try

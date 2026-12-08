@@ -57,22 +57,34 @@ VALUES
     private static async Task<QueryStoreClosedDayRollupLiveTests.Store> BuiltStoreAsync(CancellationToken ct)
     {
         var store = await QueryStoreClosedDayRollupLiveTests.SeedAsync(ct);
-        var tick = await QueryStoreClosedDayRollupLiveTests.TickAsync(store, QueryStoreClosedDayRollupLiveTests.KeepEverything, ct);
-        Assert.True(tick.Built >= 38, $"the tick built {tick.Built} day(s); all 38 seeded days are closed");
-        await AddTiesAndNullKeysAsync(store.Connection, ct);
-        return store;
+        try
+        {
+            var tick = await QueryStoreClosedDayRollupLiveTests.TickAsync(store, QueryStoreClosedDayRollupLiveTests.KeepEverything, ct);
+            Assert.True(tick.Built >= 38, $"the tick built {tick.Built} day(s); all 38 seeded days are closed");
+            await AddTiesAndNullKeysAsync(store.Connection, ct);
+            return store;
+        }
+        catch
+        {
+            /* #11061: the caller's `await using` starts only once this returns, so a throw after the seed would leave the scratch store behind. */
+            await store.DisposeAsync();
+            throw;
+        }
     }
 
     private static Task VacuumAnalyzeAsync(NpgsqlConnection connection, CancellationToken ct) =>
         QueryStoreClosedDayRollupLiveTests.ExecuteAsync(connection, "VACUUM (ANALYZE) collect.query_store_grid_daily", ct);
 
-    /// <summary>The keys statement's plan with the scans that would hide the question turned off, as text, one line per node.</summary>
-    private static async Task<string> KeysPlanAsync(QueryStoreClosedDayRollupLiveTests.Store store, CancellationToken ct)
+    /// <summary>
+    /// The keys statement's plan with the scans that would hide the question turned off, as text, one line per node. <paramref name="splitBuilt"/>
+    /// picks the statement the read picks once the NULL-start partial index is built (the split shape) or before it (the unsplit one).
+    /// </summary>
+    private static async Task<string> KeysPlanAsync(QueryStoreClosedDayRollupLiveTests.Store store, bool splitBuilt, CancellationToken ct)
     {
         var start = QueryStoreClosedDayRollupLiveTests.DataEnd.AddDays(-30);
         var served = await QueryStoreClosedDayRollup.ResolveServedDaysAsync(store.Connection, null, ServerId, start, QueryStoreClosedDayRollupLiveTests.DataEnd, 30, ct)
             ?? throw new InvalidOperationException("the built days of the window were not served from the rollup");
-        var (keysSql, _) = ViewerDataService.QueryStoreTopRollupStatements(splitBuilt: false, TimeSpan.FromHours(24));
+        var (keysSql, _) = ViewerDataService.QueryStoreTopRollupStatements(splitBuilt, TimeSpan.FromHours(24));
 
         await using var transaction = await store.Connection.BeginTransactionAsync(ct);
         await QueryStoreClosedDayRollupLiveTests.ExecuteAsync(store.Connection, "SET LOCAL enable_seqscan = off; SET LOCAL enable_bitmapscan = off", ct);
@@ -107,15 +119,23 @@ VALUES
         await VacuumAnalyzeAsync(store.Connection, ct);
 
         /* Without the index no plan can name it, so the check below can fail. */
-        var before = await KeysPlanAsync(store, ct);
-        Assert.DoesNotContain(IndexShortName, before, StringComparison.Ordinal);
+        foreach (var splitBuilt in new[] { false, true })
+        {
+            var before = await KeysPlanAsync(store, splitBuilt, ct);
+            Assert.DoesNotContain(IndexShortName, before, StringComparison.Ordinal);
+        }
 
         await QueryStoreBackgroundIndexes.EnsureAsync(store.Connection, QueryStoreBackgroundIndexes.GridDailyRanking, NullLogger.Instance, ct);
         await VacuumAnalyzeAsync(store.Connection, ct);
 
-        /* The statement's reads on the daily table are all in the index: an Index Only Scan, not an Index Scan that goes to the heap for the sum. */
-        var after = await KeysPlanAsync(store, ct);
-        Assert.Contains("Index Only Scan using " + IndexShortName, after, StringComparison.Ordinal);
+        /* The statement's reads on the daily table are all in the index: an Index Only Scan, not an Index Scan that goes to the heap for the sum.
+           The read takes the split shape once the NULL-start index is built and the unsplit one before it, so both are asked. */
+        foreach (var splitBuilt in new[] { false, true })
+        {
+            var after = await KeysPlanAsync(store, splitBuilt, ct);
+            Assert.True(after.Contains("Index Only Scan using " + IndexShortName, StringComparison.Ordinal), $"splitBuilt={splitBuilt}: the keys statement does not read the ranking index alone:
+{after}");
+        }
     }
 
     private static async Task<Dictionary<string, List<string>>> ReadGridsAsync(ViewerDataService viewer, CancellationToken ct)
