@@ -238,11 +238,19 @@ internal static class QueryStoreTopStartHours
             + SplitFloors + Trailing;
     }
 
+    /// <summary>The head of the statement when a window has a partial edge: the edge arms as their own <c>MATERIALIZED</c> CTE, which
+    /// <c>parts</c> then reads (<see cref="QueryStoreTopModuleParts.Apply"/> accepts it ahead of the <c>parts</c> CTE).</summary>
+    internal const string EdgesHead = "WITH edges AS MATERIALIZED (\n";
+
     /// <summary>
     /// The statement: <c>parts</c> as the summary arm, one wide arm per run and the two edges' arms, then the daily form's two-step rank and the
-    /// shared tail. It opens with <c>WITH parts AS NOT MATERIALIZED (</c> and has <c>top_keys</c> after it, the form
-    /// <see cref="QueryStoreTopModuleParts.Apply"/> rewrites for a module call, and it carries the self-statement and tag slots in
-    /// <c>top_keys</c> as the daily form does.
+    /// shared tail. It has <c>top_keys</c> after <c>parts</c>, the form <see cref="QueryStoreTopModuleParts.Apply"/> rewrites for a module call,
+    /// and it carries the self-statement and tag slots in <c>top_keys</c> as the daily form does.
+    /// <para>The tail reads <c>parts</c> twice (<c>top_keys</c> picks the limit's keys, <c>ranked</c> reads their rows), and <c>parts</c> is
+    /// <c>NOT MATERIALIZED</c>, so each arm in it runs twice. The summary arm and the wide runs read their tables by index and stay inline. An
+    /// edge is a wide-table read of one partial hour's rows by interval start, and most of what it reads the filters drop: on a 48-server store
+    /// the second pass of the two edges was two thirds of the statement's cold page reads (#10941). The edges are one <c>MATERIALIZED</c> CTE,
+    /// run once, and their kept rows are few, so <c>parts</c> reads them back from it.</para>
     /// </summary>
     internal static string BuildSql(Plan plan)
     {
@@ -255,17 +263,25 @@ internal static class QueryStoreTopStartHours
             arms.Add(WideArm(startAt, endAt));
         }
 
+        var edges = new List<string>();
         if (plan.LeadingEdge)
         {
-            arms.Add(EdgeArms("$2", "$8::timestamp", "$2", plan.LongestSpan));
+            edges.Add(EdgeArms("$2", "$8::timestamp", "$2", plan.LongestSpan));
         }
 
         if (plan.TrailingEdge)
         {
-            arms.Add(EdgeArms("$9::timestamp", "$3", "$9::timestamp", plan.LongestSpan));
+            edges.Add(EdgeArms("$9::timestamp", "$3", "$9::timestamp", plan.LongestSpan));
         }
 
-        return "WITH parts AS NOT MATERIALIZED (\n"
+        var head = "WITH parts AS NOT MATERIALIZED (\n";
+        if (edges.Count > 0)
+        {
+            head = EdgesHead + string.Join("            UNION ALL\n", edges) + "),\n        parts AS NOT MATERIALIZED (\n";
+            arms.Add("            SELECT * FROM edges\n");
+        }
+
+        return head
             + string.Join("            UNION ALL\n", arms)
             + "),\n"
             + DarlingDataReader.QueryStoreTopDailyRankedSql

@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -373,6 +374,93 @@ AND   NOT EXISTS (SELECT 1 FROM collect.query_store_compose_stamp_built AS b WHE
             Assert.Equal(ReadScope.SourceIntervalTable, answer.Source);
             Assert.Equal("split arms", answer.Reason);
             Assert.Equal(answer.Split, answer.Rows);
+        });
+    }
+
+    private static NpgsqlParameter Int(int value) => new NpgsqlParameter<int> { TypedValue = value };
+
+    private static NpgsqlParameter Stamp(DateTime value) =>
+        new() { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(value, DateTimeKind.Unspecified) };
+
+    private static IEnumerable<JsonElement> PlanNodes(JsonElement node)
+    {
+        yield return node;
+        if (node.TryGetProperty("Plans", out var children))
+        {
+            foreach (var child in children.EnumerateArray())
+            {
+                foreach (var inner in PlanNodes(child))
+                {
+                    yield return inner;
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// #10941: the tail of the statement reads <c>parts</c> twice, once to pick the limit's keys and once to read their rows, and an arm of a
+    /// <c>NOT MATERIALIZED</c> CTE runs once per read. The summary arm and the wide runs read their tables by index, but a partial edge is a
+    /// wide-table read that drops most of what it reads, so its two arms (rows with an interval start, rows without) run once for the whole
+    /// statement. With both edges and no other arm over the wide table the plan holds at most four scans of it, one per edge arm. Run twice
+    /// they were eight. The rows of the same read are checked against the split statement above.
+    /// </summary>
+    [Fact]
+    public async Task TheEdgeArmsOfAPartialEdgeWindow_AreScannedOnceInThePlan_NotOncePerStepOfTheRank()
+    {
+        await RunLiveAsync(async (connection, source, ct) =>
+        {
+            var start = H(13, 10).AddMinutes(17);
+            var end = H(14, 10).AddMinutes(17);
+            using var scope = ReadScope.Open(null);
+            var read = await DarlingDataReader.GetQueryStoreTopWithReachAsync(source, ServerId, start, end, Top, (string?)null, null, null, ct);
+            var readStart = read.Table!.Value.ReadStart;
+            var now = DateTime.UtcNow;
+            var (margin, span) = await QueryStoreIntervalWide.ResolveEdgeMarginAndLongestSpanAsync(connection, ServerId, readStart, end, 60, ct);
+            var (_, _, neededStart, neededEnd, _) = QueryStoreTopStartHours.Needed(readStart, end, now, margin)!.Value;
+            var valid = new List<DateTime>();
+            await using (var hours = new NpgsqlCommand(QueryStoreTopStartHours.ValidHoursSql, connection))
+            {
+                hours.Parameters.Add(Int(ServerId));
+                hours.Parameters.Add(Stamp(neededStart));
+                hours.Parameters.Add(Stamp(neededEnd));
+                await using var reader = await hours.ExecuteReaderAsync(ct);
+                while (await reader.ReadAsync(ct))
+                {
+                    valid.Add(reader.GetDateTime(0));
+                }
+            }
+
+            var plan = QueryStoreTopStartHours.Segment(readStart, end, now, margin, span, valid)!;
+            Assert.True(plan.LeadingEdge && plan.TrailingEdge, "the window has both partial edges");
+            Assert.Empty(plan.WideRuns);
+
+            var sql = QueryStoreTopStartHours.BuildSql(plan);
+            if (margin < QueryStoreIntervalWide.PurgeEdgeMargin)
+            {
+                sql = QueryStoreIntervalWide.WithEdgeMargin(sql, QueryStoreIntervalWide.EdgeMarginSqlFor(margin));
+            }
+
+            await using var explain = new NpgsqlCommand("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, connection);
+            explain.Parameters.Add(Int(ServerId));
+            explain.Parameters.Add(Stamp(readStart));
+            explain.Parameters.Add(Stamp(end));
+            explain.Parameters.Add(Int(Top));
+            explain.Parameters.Add(DatabaseFilter.One(null).Parameter());
+            explain.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = DBNull.Value });
+            explain.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = DBNull.Value });
+            explain.Parameters.Add(Stamp(plan.S));
+            explain.Parameters.Add(Stamp(plan.E));
+            explain.Parameters.Add(Int(TopFill.FinalCandidates(Top)));
+            explain.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Timestamp, Value = QueryStoreTopStartHours.HourValues(plan) });
+            var json = Convert.ToString(await explain.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture)!;
+            using var document = JsonDocument.Parse(json);
+            var scans = PlanNodes(document.RootElement[0].GetProperty("Plan"))
+                .Count(n => n.GetProperty("Node Type").GetString()!.Contains("Scan", StringComparison.Ordinal)
+                    && ((n.TryGetProperty("Relation Name", out var relation) && relation.GetString()!.Contains("query_store_interval_wide", StringComparison.Ordinal))
+                        || (n.TryGetProperty("Alias", out var alias) && alias.GetString()!.Contains("query_store_interval_wide", StringComparison.Ordinal))));
+
+            Assert.True(scans >= 1, "the plan scans the wide table for the edges");
+            Assert.True(scans <= 4, $"the plan holds {scans} scans of the wide table for four edge arms: an edge arm runs once per step of the rank");
         });
     }
 }
