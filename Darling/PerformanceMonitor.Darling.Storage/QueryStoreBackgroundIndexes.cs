@@ -345,8 +345,8 @@ public static class QueryStoreBackgroundIndexes
     ///
     /// <para><b>Why.</b> The Query Store grid's keys statement (<c>QueryStoreTopRollupKeysSql</c>) ranks every group of the window by
     /// <c>SUM(avg_duration_us_wsum)</c>. For the closed days it reads, from each daily row, the six group columns and that one sum, and nothing
-    /// else, but the rows are wide (33 more double precision columns and the plan-state columns), so a bitmap heap scan loaded a wide page for each
-    /// 18 rows: on a field store 24,191 blocks for 435,000 rows. This index holds those seven columns for the same rows, so the planner takes an
+    /// else, but the rows are wide (33 more double precision columns and the plan-state columns), so a bitmap heap scan loaded a wide page for about each
+    /// 57 rows: on #11061's lab store 7,395 heap blocks for 420,000 rows. This index holds those seven columns for the same rows, so the planner takes an
     /// Index Only Scan over a quarter of the width. The ranking is fixed (<c>RankByDuration</c>, not chosen per sort), so one sum is the whole
     /// INCLUDE list. The by-keys statement reads the wide rows of its kept keys through <c>idx_query_store_grid_daily_query</c> and does not use this
     /// index. The unique index has the six group columns too but no sum, so it cannot serve the read alone.</para>
