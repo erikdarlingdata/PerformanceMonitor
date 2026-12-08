@@ -224,6 +224,11 @@ public partial class DuckDbInitializer : IDisposable
        writer asks again at once instead of at its next 50 ms tick. */
     private static readonly PollSignal s_writerWake = new();
 
+    /* #10673: budgeted writers that have ended their poll to park, from the moment the poll's count drops until the park's lock wait
+       returns. The yield waits while this or the polling count is above zero, so no instant exists between the poll's end and the writer's
+       queue position at which a read sees no writer and takes its next hold ahead of it. */
+    private static int s_parkingWriters;
+
     /* #10673: writers to readers. A writer raises it when it leaves its poll, holding the lock or parked, and a read that yielded to it
        waits on it. */
     private static readonly PollSignal s_pollEnded = new();
@@ -481,6 +486,9 @@ public partial class DuckDbInitializer : IDisposable
                 var now = clock.NowTicks();
                 if (now >= parkAt)
                 {
+                    /* #10673: counted as a parking writer before the polling count drops, so a read in its yield sees a writer without a gap
+                       from the poll's first ask until the park's lock wait returns. */
+                    Interlocked.Increment(ref s_parkingWriters);
                     break;
                 }
 
@@ -495,15 +503,15 @@ public partial class DuckDbInitializer : IDisposable
             s_pollEnded.CompleteAndRenew();
         }
 
-        var remaining = Stopwatch.GetElapsedTime(clock.NowTicks(), deadline);
-        if (remaining < TimeSpan.Zero)
-        {
-            remaining = TimeSpan.Zero;
-        }
-
         Interlocked.Increment(ref _parkedWriters);
         try
         {
+            var remaining = Stopwatch.GetElapsedTime(clock.NowTicks(), deadline);
+            if (remaining < TimeSpan.Zero)
+            {
+                remaining = TimeSpan.Zero;
+            }
+
             WriterParkedForTests?.Invoke();
             if (!s_dbLock.TryEnterWriteLock(remaining))
             {
@@ -513,6 +521,10 @@ public partial class DuckDbInitializer : IDisposable
         finally
         {
             Interlocked.Decrement(ref _parkedWriters);
+            /* #10673: the writer stops being counted on every exit of the park, holding the lock, timed out or thrown, and a read waiting in
+               its yield is woken to see it. */
+            Interlocked.Decrement(ref s_parkingWriters);
+            s_pollEnded.CompleteAndRenew();
         }
 
         return new LockReleaser(s_dbLock, write: true, StoreLockHolders.Register(holderMember, holderFile, write: true), WriteHoldWarnAfter);
@@ -527,32 +539,46 @@ public partial class DuckDbInitializer : IDisposable
     /// </summary>
     private static readonly TimeSpan WriteLockPollInterval = TimeSpan.FromMilliseconds(50);
 
+    /* #10673 test seam: how long YieldToPollingWriterAsync waits for a polling writer to hold the lock or park, 100 ms (two poll
+       intervals) in the product. The wait ends the moment the writer leaves its poll, so a longer bound costs a test nothing when the
+       writer arrives. A test that runs its writer on the virtual poll clock raises it, because that clock does not move real time and a
+       thread-pool or GC stall past 100 ms of real time would otherwise end the wait before the writer took the lock. The test restores
+       the default in a finally. */
+    internal static TimeSpan PollingWriterYieldBoundForTests { get; set; } = 2 * WriteLockPollInterval;
+
+    /* Two counter reads: all a read with no writer waiting pays. The parking count is raised before the polling count drops, so a writer
+       moving from one to the other is never missed. */
+    private static bool AWriterIsPollingOrParking() =>
+        Volatile.Read(ref s_pollingWriters) > 0 || Volatile.Read(ref s_parkingWriters) > 0;
+
     /// <summary>
     /// #10673: for a split read to call after it has let go of its read lock and before it asks for the next hold's. A polling writer
     /// (<see cref="TryEnterWriteLockPollingFirst"/>) is not a waiting writer as far as the lock knows, and it asks once every
     /// <see cref="WriteLockPollInterval"/>, so a read that asks for its next hold well under a millisecond after the last one ended
     /// leaves it no gap to land in: a writer that arrived as a short hold began polled through that hold, found the next hold's lock taken
     /// at once, and parked behind a hold of seconds, past its budget. With a writer polling, this raises the writers' wake, so the writer
-    /// asks for the lock now, and waits until no writer is polling, that is until the writer holds the lock or parks, so the read's own
-    /// ask for the next hold queues behind it. The wait ends at the token or after two poll intervals, which is what a writer held off
+    /// asks for the lock now, and waits until no writer is polling or parking, that is until the writer holds the lock or its park's lock
+    /// wait has returned, so the read's own ask for the next hold queues behind it and not ahead of it. A writer is counted from its first
+    /// ask to the end of that wait with no gap between the two, because a gap at the end of the poll let a read take its next hold before
+    /// the writer queued. The wait ends at the token or after <see cref="PollingWriterYieldBoundForTests"/> (two poll intervals in the product), which is what a writer held off
     /// by another reader's hold costs it, so it is bounded whatever else holds the lock. With no writer polling it returns at once and
     /// raises nothing.
     /// </summary>
     internal async Task YieldToPollingWriterAsync(CancellationToken cancellationToken)
     {
-        if (Volatile.Read(ref s_pollingWriters) == 0)
+        if (!AWriterIsPollingOrParking())
         {
             return;
         }
 
         Interlocked.Increment(ref _pollingWriterYields);
         s_writerWake.CompleteAndRenew();
-        var give = Stopwatch.GetTimestamp() + ToTimestampTicks(2 * WriteLockPollInterval);
-        while (Volatile.Read(ref s_pollingWriters) > 0)
+        var give = Stopwatch.GetTimestamp() + ToTimestampTicks(PollingWriterYieldBoundForTests);
+        while (AWriterIsPollingOrParking())
         {
             /* Taken before the count is read again, so a writer that leaves between the two ends the wait. */
             var ended = s_pollEnded.Upcoming;
-            if (Volatile.Read(ref s_pollingWriters) == 0)
+            if (!AWriterIsPollingOrParking())
             {
                 return;
             }

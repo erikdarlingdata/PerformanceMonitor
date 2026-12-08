@@ -114,6 +114,9 @@ public sealed partial class PlanRegressionReducedSourceTests
         var store = await NewStoreAsync();
         /* The shipped tail: the host starts every other initializer parked (#8490). */
         store.WriteLockParkTail = DuckDbInitializer.DefaultWriteLockParkTail;
+        /* The park tail is set by the shipped floor alone: a hold's wall-clock length, which a CI stall can stretch, is not noted, so it
+           cannot lengthen the adaptive tail the virtual clock's writer parks for (#10673). */
+        store.NotesNoMeasuredReadHoldForTests = true;
         var clock = new VirtualPollClock(() => store.PollingWriterCountForTests > 0);
         store.WritePollClockForTests = clock;
         var rows = new List<Row>();
@@ -125,6 +128,11 @@ public sealed partial class PlanRegressionReducedSourceTests
         var reads = 0;
         Func<PollingWriterOutcome>? writerResult = null;
         Thread? writer = null;
+        /* The writer runs on the virtual clock, which does not move real time, so a thread-pool or GC stall of over 100 ms before it takes
+           the lock would end the yield's real-time wait and let the read take another hold. The wait ends the moment the writer leaves its
+           poll, so a bound of seconds costs nothing when it arrives (#10673). */
+        var shippedYieldBound = DuckDbInitializer.PollingWriterYieldBoundForTests;
+        DuckDbInitializer.PollingWriterYieldBoundForTests = TimeSpan.FromSeconds(5);
         try
         {
             await DuckDbFactCollector.ReadPlanRegressionByDatabaseAsync(
@@ -171,6 +179,7 @@ public sealed partial class PlanRegressionReducedSourceTests
         }
         finally
         {
+            DuckDbInitializer.PollingWriterYieldBoundForTests = shippedYieldBound;
             if (writer is not null) Assert.True(writer.Join(PollingWriterHang), "the writer neither got the lock nor gave up");
         }
 
@@ -209,17 +218,12 @@ public sealed partial class PlanRegressionReducedSourceTests
     }
 
     /// <summary>
-    /// A writer held off by another reader's hold does not keep the read waiting for good: the wait ends after the poll's two
-    /// intervals, while the writer is still polling.
+    /// A budgeted writer held off by another reader's hold, polling for the lock with a long budget, and the other reader's hold: returns a
+    /// function that lets the hold go, waits for the writer to finish and returns its failure. The writer is on a thread of its own, and so
+    /// is the hold, because a read lock is exited by the thread that entered it.
     /// </summary>
-    [Fact]
-    public async Task TheYield_EndsWhileAnotherReaderHoldsTheLock_AndTheWriterStillPolls()
+    private static Func<Exception?> StartAPollingWriterBehindAnotherReader(DuckDbInitializer store)
     {
-        var store = await NewStoreAsync();
-        /* The shipped tail: the host starts every other initializer parked (#8490), and a parked writer is not polling. */
-        store.WriteLockParkTail = DuckDbInitializer.DefaultWriteLockParkTail;
-        var token = TestContext.Current.CancellationToken;
-        /* Held on a thread of its own: a read lock is exited by the thread that entered it. */
         var held = new ManualResetEventSlim(false);
         var release = new ManualResetEventSlim(false);
         var otherReader = new Thread(() =>
@@ -247,18 +251,147 @@ public sealed partial class PlanRegressionReducedSourceTests
             }
         }) { IsBackground = true };
         writer.Start();
+        TestWait.WaitUntil(() => store.PollingWriterCountForTests > 0, PollingWriterHang, TimeSpan.FromMilliseconds(1), "the writer polling for the lock");
+        return () =>
+        {
+            release.Set();
+            otherReader.Join(PollingWriterHang);
+            Assert.True(writer.Join(PollingWriterHang), "the writer neither got the lock nor gave up");
+            return failure;
+        };
+    }
+
+    /// <summary>
+    /// A writer held off by another reader's hold does not keep the read waiting for good: the wait ends at its cap, while the writer is
+    /// still polling. The cap is set short for this test so it does not depend on the shipped 100 ms.
+    /// </summary>
+    [Fact]
+    public async Task TheYield_EndsAtItsCap_WhileAnotherReaderHoldsTheLock_AndTheWriterStillPolls()
+    {
+        var store = await NewStoreAsync();
+        /* The shipped tail: the host starts every other initializer parked (#8490), and a parked writer is not polling. */
+        store.WriteLockParkTail = DuckDbInitializer.DefaultWriteLockParkTail;
+        var token = TestContext.Current.CancellationToken;
+        var finish = StartAPollingWriterBehindAnotherReader(store);
+        var shipped = DuckDbInitializer.PollingWriterYieldBoundForTests;
+        DuckDbInitializer.PollingWriterYieldBoundForTests = TimeSpan.FromMilliseconds(200);
         try
         {
-            TestWait.WaitUntil(() => store.PollingWriterCountForTests > 0, PollingWriterHang, TimeSpan.FromMilliseconds(1), "the writer polling for the lock");
-
             await store.YieldToPollingWriterAsync(token).WaitAsync(PollingWriterHang, token);
             Assert.Equal(1, store.PollingWriterYieldCountForTests);
             Assert.Equal(1, store.PollingWriterCountForTests);
         }
         finally
         {
+            DuckDbInitializer.PollingWriterYieldBoundForTests = shipped;
+            Assert.Null(finish());
+        }
+    }
+
+    /// <summary>
+    /// A cancelled token ends the wait at once, with the cap far off: the yield is waiting on a writer that another reader's hold keeps
+    /// polling, and the token's cancellation is what ends it.
+    /// </summary>
+    [Fact]
+    public async Task TheYield_EndsAtOnce_WhenItsTokenIsCancelled()
+    {
+        var store = await NewStoreAsync();
+        store.WriteLockParkTail = DuckDbInitializer.DefaultWriteLockParkTail;
+        var finish = StartAPollingWriterBehindAnotherReader(store);
+        var shipped = DuckDbInitializer.PollingWriterYieldBoundForTests;
+        DuckDbInitializer.PollingWriterYieldBoundForTests = TimeSpan.FromSeconds(30);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        try
+        {
+            var yielding = store.YieldToPollingWriterAsync(cts.Token);
+            Assert.False(yielding.IsCompleted, "the yield returned with a writer polling and its cap 30 s off");
+            await cts.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => yielding.WaitAsync(PollingWriterHang));
+        }
+        finally
+        {
+            DuckDbInitializer.PollingWriterYieldBoundForTests = shipped;
+            Assert.Null(finish());
+        }
+    }
+
+    private sealed class FrozenPollClock : IWritePollClock
+    {
+        public long NowTicks() => 0;
+
+        public void WaitForWakeOrTime(Task wake, TimeSpan duration)
+        {
+        }
+    }
+
+    /// <summary>
+    /// The writer's poll has ended and it has not yet queued for the lock, held there by the test: a read that yields then waits for the
+    /// writer and does not return to take its next hold ahead of it. Before the park was counted from the poll's end, the yield saw no
+    /// writer at that instant and returned at once (#10673).
+    /// </summary>
+    [Fact]
+    public async Task TheYield_WaitsForAWriterBetweenItsPollAndItsQueue_AndEndsWhenTheWriterHoldsTheLock()
+    {
+        var store = await NewStoreAsync();
+        store.WriteLockParkTail = DuckDbInitializer.DefaultWriteLockParkTail;
+        /* A clock that never moves: a budget no longer than the tail parks at its first failed ask, with no timing in the test. */
+        store.WritePollClockForTests = new FrozenPollClock();
+        var inHook = new ManualResetEventSlim(false);
+        var leaveHook = new ManualResetEventSlim(false);
+        store.WriterParkedForTests = () =>
+        {
+            inHook.Set();
+            leaveHook.Wait(PollingWriterHang);
+        };
+        var held = new ManualResetEventSlim(false);
+        var release = new ManualResetEventSlim(false);
+        var otherReader = new Thread(() =>
+        {
+            using (store.AcquireReadLock())
+            {
+                held.Set();
+                release.Wait(PollingWriterHang);
+            }
+        }) { IsBackground = true };
+        otherReader.Start();
+        Assert.True(held.Wait(PollingWriterHang), "the other reader never took the read lock");
+        Exception? failure = null;
+        var writer = new Thread(() =>
+        {
+            try
+            {
+                using (store.AcquireWriteLock(DuckDbInitializer.DefaultWriteLockParkTail))
+                {
+                }
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+        }) { IsBackground = true };
+        writer.Start();
+        var shipped = DuckDbInitializer.PollingWriterYieldBoundForTests;
+        DuckDbInitializer.PollingWriterYieldBoundForTests = TimeSpan.FromSeconds(30);
+        try
+        {
+            Assert.True(inHook.Wait(PollingWriterHang), "the writer never reached its park");
+            Assert.Equal(0, store.PollingWriterCountForTests);
+            Assert.Equal(1, store.ParkedWriterCountForTests);
+
+            var yielding = store.YieldToPollingWriterAsync(TestContext.Current.CancellationToken);
+            Assert.False(yielding.IsCompleted, "the yield returned with a writer between its poll and its queue, and the read would take its next hold ahead of it");
+
+            /* The lock is free before the writer queues, so it holds it as soon as it leaves the hook, and that ends the wait with the cap far off. */
             release.Set();
-            otherReader.Join(PollingWriterHang);
+            Assert.True(otherReader.Join(PollingWriterHang), "the other reader never let go");
+            leaveHook.Set();
+            await yielding.WaitAsync(PollingWriterHang, TestContext.Current.CancellationToken);
+        }
+        finally
+        {
+            DuckDbInitializer.PollingWriterYieldBoundForTests = shipped;
+            release.Set();
+            leaveHook.Set();
             Assert.True(writer.Join(PollingWriterHang), "the writer neither got the lock nor gave up");
         }
 
