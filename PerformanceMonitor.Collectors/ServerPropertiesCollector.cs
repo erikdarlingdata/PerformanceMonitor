@@ -84,7 +84,12 @@ public sealed class ServerPropertiesCollector : CollectorDefinitionBase<ServerPr
            is read in. Neither is a payload column: PayloadColumns is shared with Lite's DuckDB schema, which has neither, so WritePayload
            leaves them out and Darling stamps them onto the stored row after its COPY (ServerPropertiesHostFacts). */
         string? VirtualMachineType = null,
-        string? DatabaseName = null);
+        string? DatabaseName = null,
+        /* #10935: on Azure SQL Database, sys.dm_user_db_resource_governance.logical_database_guid of the database the row is read in,
+           the same for the database's life (a rename or a service objective change keeps it), set by the supplemental query. NULL on every
+           other engine and where the read is refused or fails. Not a payload column, for the reason above: Darling stamps it after its COPY
+           (DatabaseGuidFacts). */
+        Guid? DatabaseGuid = null);
 
     private const string QueryText = @"
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
@@ -303,6 +308,32 @@ SELECT /* PerformanceMonitorLite */
         @mi_vcores
 OPTION(RECOMPILE);";
 
+    /* #10935: the database's logical_database_guid, which Microsoft documents as unchanged for the life of a user database, a rename and a
+       service objective change included, so the PerfCast limits can tell a scale from another database under the name. Azure SQL Database
+       only (EngineEdition 5), filtered to the current database because the view can hold the rows of an elastic pool's other databases. The
+       view needs VIEW DATABASE STATE (on Basic, S0, S1 and elastic pool databases the server admin or ##MS_ServerStateReader##), so the read
+       is the Azure SQL Database supplemental query, apart from the main statement: a refused read leaves NULL, which the limits read as
+       unknown, and the row the main statement read is still written with every other column. */
+    private const string DatabaseGuidQueryText = @"
+SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
+
+DECLARE @database_guid uniqueidentifier = NULL;
+
+IF CONVERT(integer, SERVERPROPERTY(N'EngineEdition')) = 5
+BEGIN
+    BEGIN TRY
+        EXEC sys.sp_executesql
+            N'SELECT TOP (1) /* PerformanceMonitorLite */ @g = rg.logical_database_guid FROM sys.dm_user_db_resource_governance AS rg WHERE rg.database_id = DB_ID();',
+            N'@g uniqueidentifier OUTPUT', @g = @database_guid OUTPUT;
+    END TRY
+    BEGIN CATCH
+        SET @database_guid = NULL;
+    END CATCH;
+END;
+
+SELECT /* PerformanceMonitorLite */
+    database_guid = @database_guid;";
+
     private const string ServerHealthQueryText = @"
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
 
@@ -392,9 +423,12 @@ SELECT /* PerformanceMonitorLite */
 
     public override CollectorQuery BuildQuery(CollectorContext context) => new(QueryText);
 
-    /// <summary>WS5 health probe — meaningless/unavailable on Azure SQL DB, so skipped there.</summary>
+    /// <summary>
+    /// The WS5 health probe off Azure SQL Database (it is meaningless or unavailable there), and on Azure SQL Database the database guid read
+    /// (#10935). Either way a refused read or a failed query leaves its columns NULL and the row is still written.
+    /// </summary>
     public override CollectorQuery? BuildSupplementalQuery(CollectorContext context)
-        => context.Target.IsAzureSqlDb ? null : new CollectorQuery(ServerHealthQueryText);
+        => new(context.Target.IsAzureSqlDb ? DatabaseGuidQueryText : ServerHealthQueryText);
 
     public override IReadOnlyList<CollectorColumn> PayloadColumns { get; } = new[]
     {
@@ -507,6 +541,13 @@ SELECT /* PerformanceMonitorLite */
     {
         if (rows.Count == 0 || !await reader.ReadAsync(cancellationToken))
         {
+            return;
+        }
+
+        /* #10935: on Azure SQL Database the supplemental is the database guid read, one column, NULL where the read was refused. */
+        if (context.Target.IsAzureSqlDb)
+        {
+            rows[0] = rows[0] with { DatabaseGuid = reader.IsDBNull(0) ? null : reader.GetGuid(0) };
             return;
         }
 
