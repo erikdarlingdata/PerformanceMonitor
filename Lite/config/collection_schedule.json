@@ -1,5 +1,6 @@
 {
   "version": 2,
+  "schedule_version": 2,
   "default_schedule": [
     {
       "name": "wait_stats",

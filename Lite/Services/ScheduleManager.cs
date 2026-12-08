@@ -104,6 +104,14 @@ public class ScheduleManager
     private List<CollectorSchedule> _defaultSchedule;
     private Dictionary<string, ServerScheduleOverride> _serverOverrides;
 
+    /// <summary>#10999: the schedule_version of the file the schedules were read from (0 when it has none, and for a v1 file).
+    /// Only the load reads it. A save always writes <see cref="CurrentScheduleVersion"/>.</summary>
+    private int _loadedScheduleVersion;
+
+    /// <summary>#10999: version 2 is the first that moves a saved server_config of 0 to hourly. A file below it is moved once on
+    /// load and saved at this version, and a file already at it is never moved again, so an operator who sets 0 afterwards keeps it.</summary>
+    internal const int CurrentScheduleVersion = 2;
+
     /// <summary>
     /// Per-server runtime state: serverId → (collectorName → lastRunTime).
     /// Kept separate from config because runtime state is not persisted to JSON.
@@ -996,6 +1004,7 @@ public class ScheduleManager
                 var config = new ScheduleConfigV2
                 {
                     Version = 2,
+                    ScheduleVersion = CurrentScheduleVersion,
                     DefaultSchedule = _defaultSchedule,
                     ServerOverrides = _serverOverrides
                 };
@@ -1034,6 +1043,13 @@ public class ScheduleManager
                 try { File.Copy(_schedulePath, _schedulePath + ".bak", overwrite: true); }
                 catch { /* best effort */ }
 
+                /* #10999: the file is backed up as it was read, then moved once and stamped with the schedule version. */
+                if (_loadedScheduleVersion < CurrentScheduleVersion)
+                {
+                    ApplyScheduleVersionMoves();
+                    SaveSchedules();
+                }
+
                 _logger?.LogInformation(
                     "Loaded v2 schedule config: {DefaultCount} default collectors, {OverrideCount} server override(s)",
                     _defaultSchedule.Count, _serverOverrides.Count);
@@ -1049,6 +1065,8 @@ public class ScheduleManager
                 try { File.Copy(_schedulePath, _schedulePath + ".v1.bak", overwrite: true); }
                 catch { /* best effort */ }
 
+                /* #10999: a v1 file has no schedule version, so it is moved before the save stamps it. */
+                ApplyScheduleVersionMoves();
                 SaveSchedules();
 
                 _logger?.LogInformation(
@@ -1090,6 +1108,9 @@ public class ScheduleManager
                         runningOn = $"the {_defaultSchedule.Count} collectors in collection_schedule.json.bak (v1 format)";
                     }
 
+                    /* #10999: the backup is moved in memory only. collection_schedule.json is not written here, and the file's own
+                       schedule version stays as it was until the next save, so a bak with no version is not stamped unmoved. */
+                    ApplyScheduleVersionMoves();
                     SanitizeDeltaFrequencies(save: false);
                 }
                 catch (Exception bakEx)
@@ -1121,7 +1142,42 @@ public class ScheduleManager
 
         _defaultSchedule = config.DefaultSchedule ?? GetDefaultSchedules();
         _serverOverrides = config.ServerOverrides ?? new Dictionary<string, ServerScheduleOverride>();
+        _loadedScheduleVersion = config.ScheduleVersion;
         return true;
+    }
+
+    /// <summary>
+    /// #10999: moves a saved default that the shipped defaults have since changed, once, for a file below
+    /// <see cref="CurrentScheduleVersion"/>. server_config shipped on-load only (frequency 0), and an existing install kept
+    /// that 0 because nothing moves a saved default to a new one, so a setting changed outside the monitor took up to a
+    /// day to show. A server_config at exactly 0 becomes 60, in the default schedule and in every server override.
+    /// Enabled, any other frequency (an operator's 15 or 1440) and every other collector stay as they are. The caller saves.
+    /// </summary>
+    private void ApplyScheduleVersionMoves()
+    {
+        if (_loadedScheduleVersion >= CurrentScheduleVersion)
+            return;
+
+        MoveServerConfigToHourly("the default schedule", _defaultSchedule);
+        foreach (var (serverId, serverOverride) in _serverOverrides)
+            MoveServerConfigToHourly($"the override for server {serverId}", serverOverride?.Collectors);
+
+        /* The moves are done: a later save in this load, or in the bak fallback, must not run them again. */
+        _loadedScheduleVersion = CurrentScheduleVersion;
+    }
+
+    private void MoveServerConfigToHourly(string where, List<CollectorSchedule>? collectors)
+    {
+        const string collector = "server_config";
+        const int hourly = 60;
+        var row = collectors?.FirstOrDefault(c => string.Equals(c.Name, collector, StringComparison.OrdinalIgnoreCase));
+        if (row == null || row.FrequencyMinutes != 0)
+            return;
+
+        row.FrequencyMinutes = hourly;
+        _logger?.LogInformation(
+            "Moved collector '{Name}' in {Where} from {Old} to {New} minutes (schedule version {Version}, #10999)",
+            collector, where, 0, hourly, CurrentScheduleVersion);
     }
 
     /// <summary>
@@ -1459,6 +1515,10 @@ public class ScheduleManager
     {
         [JsonPropertyName("version")]
         public int Version { get; set; } = 2;
+
+        /// <summary>#10999: absent in a file saved before it, which reads as 0.</summary>
+        [JsonPropertyName("schedule_version")]
+        public int ScheduleVersion { get; set; }
 
         [JsonPropertyName("default_schedule")]
         public List<CollectorSchedule> DefaultSchedule { get; set; } = new();

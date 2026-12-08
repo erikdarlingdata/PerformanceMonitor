@@ -160,8 +160,9 @@ public static class DataWindowFloor
         public bool EndExclusive { get; }
 
         /// <summary>
-        /// The two config snapshot tables the probe reads without an index: they hold one snapshot per server a day,
-        /// and every read of them here carries the window's bounds, so TimescaleDB reads only the window's chunks and
+        /// The two config snapshot tables the probe reads without an index: <c>database_config</c> holds one snapshot per
+        /// server a day and <c>server_config</c> one an hour (#10999, about 2,000 rows a day per server, every
+        /// <c>sys.configurations</c> row each capture), and every read of them here carries the window's bounds, so TimescaleDB reads only the window's chunks and
         /// the oldest-row walk (which would read the whole table) never applies to them.
         /// </summary>
         private static readonly HashSet<string> s_configSnapshotTables =
