@@ -2253,6 +2253,7 @@ AND   c.hypertable_name = $1", connection) { CommandTimeout = DeleteTimeoutSecon
         => schema switch
         {
             AttentionCollector => ServerIndexedTimeSlicedDeleteSql(schema.TargetTable, schema.PrefixTimeColumnName),
+            ResourceGovernorStatsCollector => ServerIndexedTimeSlicedDeleteSql(schema.TargetTable, schema.PrefixTimeColumnName),
             ObjectDependenciesCollector => ObjectListSliceDeleteSql(ObjectDependenciesTable),
             ObjectInventoryCollector => ObjectListSliceDeleteSql(ObjectInventoryTable),
             _ => TimeSlicedDeleteSql(schema.TargetTable, schema.PrefixTimeColumnName),
@@ -2446,8 +2447,8 @@ AND   d.collection_time < g.state_time";
     /// then reads the heap three times instead of once. Here the server ids are listed with a loose index scan (one
     /// index probe per server), each server's oldest expired time is one index probe on <c>(server_id, {col})</c>,
     /// and the smallest of those is the same global minimum, computed once for both bounds.</para>
-    /// <para>Needs <c>(server_id, {col})</c> as an index: only the attention table (V179) is routed here, and the
-    /// loose scan is unsafe on a table without that index. Table and column come from catalog constants (never user
+    /// <para>Needs <c>(server_id, {col})</c> as an index: only the attention table (V179) and the plain
+    /// resource_governor_stats table (V344, #10539) are routed here, and the loose scan is unsafe on a table without that index. Table and column come from catalog constants (never user
     /// input), so interpolation is safe.</para>
     /// </summary>
     internal static string ServerIndexedTimeSlicedDeleteSql(string table, string timeColumn)

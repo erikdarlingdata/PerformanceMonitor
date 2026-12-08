@@ -1138,6 +1138,11 @@ DO $$ BEGIN IF to_regclass('config.perfcast_saved_projections') IS NOT NULL THEN
         new(343, "hasDatabaseSizeStatsObjective", @"DROP VIEW IF EXISTS collect.v_database_size_stats;
 ALTER TABLE IF EXISTS collect.database_size_stats DROP COLUMN IF EXISTS max_size_bytes, DROP COLUMN IF EXISTS service_objective;
 CREATE OR REPLACE VIEW collect.v_database_size_stats AS SELECT * FROM collect.database_size_stats;"),
+        // V344 (#10539): the resource_governor_stats table, the probe's sentinel. The rewind drops it, so a re-run of V344 creates it again, empty.
+        new(344, "hasResourceGovernorStats", "DROP TABLE IF EXISTS collect.resource_governor_stats;"),
+        // V345 (#10929): the top-hourly start_hour and the ledger's top_start_built_seq, the probe's sentinel. The rewind drops both columns, so a re-run
+        // of V345 adds them again, NULL on every row.
+        new(345, "hasQueryStoreTopStartHour", "ALTER TABLE IF EXISTS collect.query_store_top_hourly DROP COLUMN IF EXISTS start_hour; ALTER TABLE IF EXISTS collect.query_store_compose_stamp_built DROP COLUMN IF EXISTS top_start_built_seq;"),
         // V346 (#10935): the server_properties and database_size_stats database guid columns, the probe's sentinel. The rewind drops the view, both
         // columns and re-creates the view (V270's shape), so a re-run of V346 adds them again, NULL on every row.
         new(346, "hasDatabaseGuidFacts", @"DROP VIEW IF EXISTS collect.v_database_size_stats;
