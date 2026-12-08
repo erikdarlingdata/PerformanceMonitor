@@ -219,13 +219,14 @@ public static class AppliedChangeEffectEngine
     /// The control set at start, from data before the applied time only. A candidate qualifies when it is not the changed server, has
     /// its engine and Azure SQL Database flag, is enabled, has <see cref="AppliedChangeRules.CoverageHours"/> before-window hours with a
     /// value, had no CPU count change between the before window's start and the applied time (by the samples and by the counted hours),
-    /// has a before-window mean of at least <see cref="AppliedChangeRules.CoreFloor"/> cores, has no applied change of its own and is
-    /// named by no change window inside <c>[before start, after end)</c>. Candidates are taken in server_id order up to
+    /// has a before-window mean of at least <see cref="AppliedChangeRules.CoreFloor"/> cores (by <see cref="BelowFloor"/>), has no
+    /// applied change of its own and is named by no change window inside <c>[before start, after end)</c>. Candidates are taken in
+    /// server_id order up to
     /// <see cref="AppliedChangeRules.ControlCap"/>, so a resumed pass picks the same set. A PostgreSQL changed server, or one whose CPU
     /// count changed inside the before window, is unmeasured at start with no set. The samples rule is over time, not hour buckets, so
     /// a resize and revert between the hour start and a mid-hour applied time is a box change at start, though that hour is in neither
-    /// window: each count change is a restart of the box beside the change, and the engine does not judge whether a revert restored the
-    /// workload. The same pair after the applied time in that hour is a box change at measurement.
+    /// window: a resize and a revert are two count changes beside the change, and the engine does not judge whether the revert restored
+    /// the workload. The same pair after the applied time in that hour is a box change at measurement.
     /// </summary>
     public static AppliedChangeControlSet SelectControls(AppliedChangeServer changed, IReadOnlyList<AppliedChangeServer> candidates, DateTime appliedAt)
     {
