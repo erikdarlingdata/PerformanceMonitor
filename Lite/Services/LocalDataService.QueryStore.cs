@@ -177,7 +177,7 @@ ORDER BY bucket";
     }
         }
 
-    public async Task<List<QueryStoreRow>> GetQueryStoreTopQueriesAsync(int serverId, int hoursBack = 24, int top = 50, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null, string? executionType = null, string? moduleName = null, QueryTagReadScope? tags = null, bool untilExhausted = false, Action<TimeSpan>? onClockAhead = null)
+    public async Task<List<QueryStoreRow>> GetQueryStoreTopQueriesAsync(int serverId, int hoursBack = 24, int top = 50, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null, string? executionType = null, string? moduleName = null, QueryTagReadScope? tags = null, bool untilExhausted = false)
     {
         using var _q = TimeQuery("GetQueryStoreTopQueriesAsync", "v_query_store_stats top N");
         var (startTime, endTime) = GetTimeRange(hoursBack, fromDate, toDate, asOfUtc);
@@ -185,13 +185,7 @@ ORDER BY bucket";
         /* #7256: a window that starts after the newest archived row ranks on the hot table alone, and each candidate's latest row and text
            come from it too. Only a candidate with no text in the hot table opens the archive (see the end of the round). */
         /* #7776: the floor is a day below the window, as the slicer's is: the window is placed by interval start, and a row's collection can trail it. */
-        /* #10959: a server whose clock runs more than the floor's day ahead has rows whose interval starts inside the window and whose collection
-           time sits below the one-day floor. The probe finds that server from its newest rows; its read has no lower collection-time bound, which
-           also moves the archive check and the latest-row floor to the start of time. onClockAhead hands the caller how far ahead the clock runs. */
-        var clockAhead = await ReadQueryStoreClockAheadAsync(serverId);
-        if (clockAhead is { } ahead) onClockAhead?.Invoke(ahead);
-        var skewed = clockAhead is not null;
-        return await ReadWindowSkippingEmptyArchiveAsync("query_store_stats", "collection_time", skewed ? DateTime.MinValue : startTime.AddDays(-1), ReadAsync, CancellationToken.None);
+        return await ReadWindowSkippingEmptyArchiveAsync("query_store_stats", "collection_time", startTime.AddDays(-1), ReadAsync, CancellationToken.None);
 
         async Task<List<QueryStoreRow>> ReadAsync(string relation)
         {
@@ -218,8 +212,6 @@ ORDER BY bucket";
         if (tags is not null) { dbClause += QueryTagReadScope.HashToken("query_hash"); tagValues.AddRange(tags.ParameterValues); }
 
         /* #5313: one round at a candidate limit; TopFill asks again with a larger one while WAITFOR shells left the page short. */
-        /* #7776: the floor below the window; #10959: none for a server whose clock runs ahead. */
-        var collectionFloor = skewed ? "" : "    AND   collection_time >= $2 - INTERVAL '1 day'";
         async Task<(List<QueryStoreRow> Rows, int CandidateCount)> RunRoundAsync(int candidates)
         {
         using var command = connection.CreateCommand();
@@ -264,7 +256,7 @@ WITH latest AS (
        bounds (see GetQueryStoreSlicerDataAsync for the reasoning), not filters. */
     AND   COALESCE(interval_start_time_utc, collection_time) >= $2
     AND   COALESCE(interval_start_time_utc, collection_time) < $3
-" + collectionFloor + @"
+    AND   collection_time >= $2 - INTERVAL '1 day'
     AND   collection_time <= $3 + INTERVAL '30 days'" + dbClause + executionTypeClause + @"
 
     GROUP BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
@@ -289,7 +281,7 @@ deduped AS (
     /* #7776: the same window as the ranking above; the join on (id, time) already picks the winning snapshots, so this only has to keep them. */
     AND   COALESCE(interval_start_time_utc, collection_time) >= $2
     AND   COALESCE(interval_start_time_utc, collection_time) < $3
-" + collectionFloor + @"
+    AND   collection_time >= $2 - INTERVAL '1 day'
     AND   collection_time <= $3 + INTERVAL '30 days'" + dbClause + executionTypeClause + @"
 ),
 ranked AS (
@@ -520,7 +512,7 @@ ORDER BY p.page_ord";
            and the archive holds nothing that new), so the latest row and its text are read there. */
         var candidateKeys = candidateRows.Select(r => (r.DatabaseName, r.QueryId)).ToList();
         /* #9195: every candidate has a row collected at or after this floor (the ranking's own), so its newest row is too. */
-        DateTime? latestFloor = skewed ? null : startTime.AddDays(-1);
+        var latestFloor = startTime.AddDays(-1);
         var latestRows = new Dictionary<(string DatabaseName, long QueryId), (long CollectionId, DateTime CollectionTime)>();
         var texts = new Dictionary<(long CollectionId, DateTime CollectionTime), string?>();
         var remainingKeys = candidateKeys;
