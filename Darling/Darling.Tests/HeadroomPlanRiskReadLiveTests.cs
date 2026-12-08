@@ -632,9 +632,9 @@ VALUES ($1, 'query_stats', $2, $3 || '_SQL', 0, 400, 'db', $3, 600000, $4, $4, $
             await FullRowAsync(c, ct, 8, Matched.AddMinutes(40), "0xX03", 30_000_000, digest: [0x40, 0x05]);
             await DimRowAsync(c, ct, [0x40, 0x06], null, PayloadDimensions.CompressContent(" "));
             await DimRowAsync(c, ct, [0x40, 0x07], null, PayloadDimensions.CompressContent("\t"));
-            await FullRowAsync(c, ct, 9, Matched.AddMinutes(10), "0xX04", 20_000_000, CrossingPlanXml);
-            await FullRowAsync(c, ct, 10, Matched.AddMinutes(20), "0xX04", 20_000_000, digest: [0x40, 0x06]);
-            await FullRowAsync(c, ct, 11, Matched.AddMinutes(30), "0xX04", 20_000_000, digest: [0x40, 0x07]);
+            await FullRowAsync(c, ct, 9, Matched.AddMinutes(10), "0xX04", 60_000_000, CrossingPlanXml);
+            await FullRowAsync(c, ct, 10, Matched.AddMinutes(20), "0xX04", 60_000_000, digest: [0x40, 0x06]);
+            await FullRowAsync(c, ct, 11, Matched.AddMinutes(30), "0xX04", 60_000_000, digest: [0x40, 0x07]);
         }, async (postgres, ct) =>
         {
             Assert.Empty(PayloadDimensions.CompressContent(""));
@@ -642,7 +642,9 @@ VALUES ($1, 'query_stats', $2, $3 || '_SQL', 0, 400, 'db', $3, 600000, $4, $4, $
             Assert.Equal("plan_risk", node.GetProperty("state").GetString());
             Assert.Equal(3, node.GetProperty("plans_parsed").GetInt32());
             Assert.Equal(1, node.GetProperty("plans_missing").GetInt32());
-            Assert.Equal(["0xX01", "0xX02", "0xX04"], ListedHashes(node));
+            /* All three cross at 1.3x, so 0xX04, with the most CPU, is shown first; the section's size decides how many of the rest it shows. */
+            Assert.Equal("0xX04", node.GetProperty("queries")[0].GetProperty("query_hash").GetString());
+            Assert.Equal(3, node.GetProperty("queries").GetArrayLength() + node.GetProperty("queries_left_off").GetInt32());
             Assert.All(node.GetProperty("queries").EnumerateArray(), q => Assert.Equal(1.3m, q.GetProperty("crossing_multiplier").GetDecimal()));
         });
     }
@@ -738,7 +740,7 @@ VALUES ($1, 'query_stats', $2, $3 || '_SQL', 0, 400, 'db', $3, 600000, $4, $4, $
         /* #11011: the gzip read drops a leading U+FEFF, so gzip of only a BOM inflates to no content, and text of only a BOM is no content
            to the store's test and the read's alike. Each newest sample holds a BOM, alone or with whitespace: inline (0xF01, 0xF02),
            dimension text (0xF03, 0xF04), gzip (0xF05, 0xF06) and gzip of two BOMs (0xF07, which inflates to one BOM). Each falls through
-           to its older crossing plan, which is read and parsed (9 crossing plans, of which the section shows its first 5). 0xF08's only sample is a BOM as dimension text beside gzip of a crossing plan, read
+           to its older crossing plan, which is read and listed (9 crossing plans, shown or left off for the section's size). 0xF08's only sample is a BOM as dimension text beside gzip of a crossing plan, read
            from the gzip. 0xF09's newer captured backlog copy is a BOM, so its older captured copy is read. */
         await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
         {
@@ -769,7 +771,7 @@ VALUES ($1, 'query_stats', $2, $3 || '_SQL', 0, 400, 'db', $3, 600000, $4, $4, $
             Assert.Equal("plan_risk", node.GetProperty("state").GetString());
             Assert.Equal(0, node.GetProperty("plans_missing").GetInt32());
             Assert.Equal(9, node.GetProperty("plans_parsed").GetInt32());
-            Assert.Equal(PlanRiskEngine.QueriesShown, node.GetProperty("queries").GetArrayLength());
+            Assert.Equal(9, node.GetProperty("queries").GetArrayLength() + node.GetProperty("queries_left_off").GetInt32());
             Assert.All(node.GetProperty("queries").EnumerateArray(), q => Assert.Equal(1.3m, q.GetProperty("crossing_multiplier").GetDecimal()));
         });
     }
