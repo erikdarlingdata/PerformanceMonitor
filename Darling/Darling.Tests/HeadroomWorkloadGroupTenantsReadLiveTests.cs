@@ -352,8 +352,9 @@ WHERE $6 OR d.n < 256",
         });
     }
 
-    /// <summary>#11073: a failed edition read leaves the empty group note without an edition claim, and the section still answers empty,
-    /// not failed. The server has an edition row, so only the fault keeps the edition out of the note.</summary>
+    /// <summary>#11073: a failed edition read leaves the empty group note saying the edition could not be read, not that the store holds
+    /// none, and the section still answers empty, not failed. The server has an edition row, so only the fault keeps the edition out of
+    /// the note. The read is made once.</summary>
     [Fact]
     public async Task A_failed_edition_read_leaves_the_section_empty_with_no_edition_claim()
     {
@@ -365,17 +366,61 @@ WHERE $6 OR d.n < 256",
                 PerformanceMonitor.Collectors.CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddDays(-1)), BoxId, BoxServer, "Standard Edition (64-bit)", "16.0.4135.4", 2);
         }, async (postgres, ct) =>
         {
+            var reads = new System.Runtime.CompilerServices.StrongBox<int>();
+            DarlingMcpHeadroomTenants.EditionReadsForTests.Value = reads;
             DarlingMcpHeadroomTenants.EditionReadFaultForTests.Value = new InvalidOperationException("edition read fault for the test");
             try
             {
                 var root = await AnswerAsync(postgres, 2, ct);
                 Assert.Equal("empty", Text(root, "tenants_status"));
-                Assert.Contains("so there is no tenant workload group to add more of. The store holds no edition for this server, and no user workload group was read. The default group", Text(root, "tenants_note"), StringComparison.Ordinal);
+                string note = Text(root, "tenants_note")!;
+                Assert.Contains("so there is no tenant workload group to add more of. Its edition could not be read from the store, so this note does not say whether its edition can define user workload groups. The default group", note, StringComparison.Ordinal);
+                Assert.DoesNotContain("holds no edition", note, StringComparison.Ordinal);
                 Assert.Equal(1.0, root.GetProperty("cpu").GetProperty("queries_multiplier_applied").GetDouble());
+                Assert.Equal(1, reads.Value);
             }
             finally
             {
                 DarlingMcpHeadroomTenants.EditionReadFaultForTests.Value = null;
+                DarlingMcpHeadroomTenants.EditionReadsForTests.Value = null;
+            }
+        });
+    }
+
+    /// <summary>#11073: a window with no group row answers empty saying no workload group CPU was read, a note that names no edition, so
+    /// the edition is not read. The server has an edition row, and the counting hook sees every edition read this answer makes.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_window_with_no_group_row_makes_no_edition_read(bool runsLogged)
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await CpuAsync(c, ct, BoxId, BoxServer);
+            if (runsLogged)
+            {
+                await DarlingMcpTestData.ExecAsync(c, ct,
+                    @"INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected, drain_rows_read)
+VALUES (901, $1, $2, 'resource_governor_stats', $3, 5, 'SUCCESS', 0, NULL)",
+                    BoxId, BoxServer, DarlingMcpTestData.Naive(AsOf.AddDays(-1)));
+            }
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO collect.server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, engine_edition, cpu_count, socket_count, cores_per_socket) VALUES ($1, $2, $3, $4, $5, $6, $7, 8, 1, 8)",
+                PerformanceMonitor.Collectors.CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddDays(-1)), BoxId, BoxServer, "Standard Edition (64-bit)", "16.0.4135.4", 2);
+        }, async (postgres, ct) =>
+        {
+            var reads = new System.Runtime.CompilerServices.StrongBox<int>();
+            DarlingMcpHeadroomTenants.EditionReadsForTests.Value = reads;
+            try
+            {
+                var root = await AnswerAsync(postgres, 2, ct);
+                Assert.Equal("empty", Text(root, "tenants_status"));
+                Assert.Contains("No workload group CPU was read for this server in the window", Text(root, "tenants_note"), StringComparison.Ordinal);
+                Assert.Equal(0, reads.Value);
+            }
+            finally
+            {
+                DarlingMcpHeadroomTenants.EditionReadsForTests.Value = null;
             }
         });
     }

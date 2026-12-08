@@ -138,6 +138,10 @@ public sealed record TenantGrowthRequest(
 
     /// <summary>#11073, the workload group unit: the SQL Server major version from the same row (17 is SQL Server 2025), null when unknown.</summary>
     public int? SqlMajorVersion { get; init; }
+
+    /// <summary>#11073, the workload group unit: the edition read failed or passed its deadline, so <see cref="EngineEdition"/> is null
+    /// without saying the store holds no edition row, and the edition sentence says the edition could not be read.</summary>
+    public bool EditionReadFailed { get; init; }
 }
 
 /// <summary>A database the tenant unit takes as a tenant (#10528): its mean CPU over the counted hours it was collected in, in percent

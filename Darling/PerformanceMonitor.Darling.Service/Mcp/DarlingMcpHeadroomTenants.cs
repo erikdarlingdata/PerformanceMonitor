@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -226,12 +227,18 @@ internal static class DarlingMcpHeadroomTenants
             }
 
             var result = TenantGrowthEngine.Project(request);
-            if (unit == TenantUnitKind.WorkloadGroup && result.RefusalReason is not null && !result.ListMismatch && !result.TemplateMismatch)
+            if (unit == TenantUnitKind.WorkloadGroup && result.RefusalReason is not null && !result.ListMismatch && !result.TemplateMismatch
+                && TenantGrowthEngine.GroupNoteNamesEdition(request))
             {
-                /* #11073: the edition only words the note of a server with no tenant workload group, so it is read only for that answer,
-                   and the engine, which reads nothing, runs again with it. */
-                var (engineEdition, sqlMajorVersion) = await ReadEditionOrNoneAsync(postgres, serverId, asOf, seconds, logger, linked.Token, cancellationToken);
-                result = TenantGrowthEngine.Project(request with { EngineEdition = engineEdition, SqlMajorVersion = sqlMajorVersion });
+                /* #11073: the edition only words the note of a server whose groups are internal and default alone, so it is read only for
+                   that answer, not for a window with no group row, and the engine, which reads nothing, runs again with it. */
+                var edition = await ReadEditionOrNoneAsync(postgres, serverId, asOf, seconds, logger, linked.Token, cancellationToken);
+                result = TenantGrowthEngine.Project(request with
+                {
+                    EngineEdition = edition?.EngineEdition,
+                    SqlMajorVersion = edition?.MajorVersion,
+                    EditionReadFailed = edition is null,
+                });
             }
 
             if (result.RefusalReason is { } reason)
@@ -262,22 +269,27 @@ internal static class DarlingMcpHeadroomTenants
     /// <summary>#11073: a fault the edition read throws in place of reading the store, for a test. Null outside a test.</summary>
     internal static readonly AsyncLocal<Exception?> EditionReadFaultForTests = new();
 
-    /// <summary>#11073: the server's engine edition and major version as of <paramref name="asOf"/>, or (null, null) when the read fails
-    /// or passes its deadline. The edition only words one sentence of an empty answer, so its failure gives the sentence with no edition
-    /// claim and the section stands. A caller's cancel propagates.</summary>
-    private static async Task<(int? EngineEdition, int? MajorVersion)> ReadEditionOrNoneAsync(
+    /// <summary>#11073: each edition read this flow makes adds 1 to the box, for a test. Null outside a test.</summary>
+    internal static readonly AsyncLocal<StrongBox<int>?> EditionReadsForTests = new();
+
+    /// <summary>#11073: the server's engine edition and major version as of <paramref name="asOf"/> (each null when the store holds no
+    /// edition row), or null when the read fails or passes its deadline. The edition only words one sentence of an empty answer, so its
+    /// failure gives the sentence that says the edition could not be read, and the section stands. A caller's cancel propagates.</summary>
+    private static async Task<(int? EngineEdition, int? MajorVersion)?> ReadEditionOrNoneAsync(
         NpgsqlDataSource postgres, int serverId, DateTime asOf, int seconds, ILogger? logger, CancellationToken token, CancellationToken caller)
     {
         try
         {
+            if (EditionReadsForTests.Value is { } reads)
+                Interlocked.Increment(ref reads.Value);
             if (EditionReadFaultForTests.Value is { } fault)
                 throw fault;
             return await StoreReadDeadline.WithinAsync(t => DarlingSqlLimitsReader.ReadEditionAsync(postgres, serverId, asOf, seconds, t), token);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !caller.IsCancellationRequested)
         {
-            logger?.LogWarning(ex, "get_headroom_projection: the edition read for server {ServerId} failed; the empty group note makes no edition claim.", serverId);
-            return (null, null);
+            logger?.LogWarning(ex, "get_headroom_projection: the edition read for server {ServerId} failed; the empty group note says the edition could not be read.", serverId);
+            return null;
         }
     }
 
