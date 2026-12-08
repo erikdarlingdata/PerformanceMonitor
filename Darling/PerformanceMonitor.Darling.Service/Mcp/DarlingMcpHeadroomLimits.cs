@@ -177,9 +177,10 @@ internal static class DarlingMcpHeadroomLimits
                 kind = Snake(s.Finding.Kind.ToString()),
                 subject = s.Finding.Subject,
                 subject_kind = s.Summary.Subject.Kind,
-                /* Worker threads read as the sentence shows them, a whole count. The summaries keep the unrounded projection (#11073). A
-                   finding reached at today's queries carries today's use, a whole count, in place of the finding's own. */
-                used = s.Summary.TodayUse is double today && s.Finding.UsedShown is double shown && today == s.Finding.Used ? shown : s.Summary.TodayUse,
+                /* A worker threads finding reads as its sentence shows it, a whole count (UsedShown), and the summaries keep the unrounded
+                   projection (#11073). A finding reached at today's queries already carries today's whole count there. Any other finding
+                   reads today's use, and one whose use is unknown reads none. */
+                used = s.Finding.UseUnknown ? null : s.Finding.UsedShown ?? s.Summary.TodayUse,
                 // A file withheld as another database's gives no limit value: its limit is withheld with its size (#11008).
                 limit = new { resource = s.Finding.Limit.Resource, value = s.Finding.LimitUnknown ? (double?)null : s.Finding.Limit.Value, unit = s.Finding.Limit.Unit, basis = s.Finding.Limit.Basis },
                 crossed = s.Finding.Crossed,
