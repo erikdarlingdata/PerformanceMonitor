@@ -188,6 +188,76 @@ public sealed class QueryStatsSpillsIndexRungTests
         }
     }
 
+    /// <summary>
+    /// The upgrade a TimescaleDB store takes: the rung runs over a hypertable at V347 that already holds rows in one-day chunks, the oldest of them
+    /// compressed. The parent gets the index, every uncompressed chunk gets its own from the parent's, and the spills read over both kinds of chunk
+    /// returns the worked-out rows, the same rows a run with index and bitmap scans off returns.
+    /// </summary>
+    [Fact]
+    public async Task AHypertableAt347WithACompressedChunk_ClimbsToTheIndex_OnTheParentAndEveryUncompressedChunk()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        var bodySucceeded = false;
+        try
+        {
+            await PgMigrations.MigrateAsync(connection, ct);
+            Assert.SkipWhen(!await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct), "The hypertable climb needs TimescaleDB.");
+            await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "SELECT _timescaledb_functions.stop_background_workers()");
+            await RungRewindArtifacts.DropSentinelsAboveAsync(connection, RungVersion - 1, ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct, $"DELETE FROM darling_schema_version WHERE version >= {RungVersion}");
+            Assert.Null(await IndexOidAsync(connection, ct));
+
+            await DarlingMcpTestData.ExecAsync(connection, ct, "SELECT set_chunk_time_interval('collect.query_stats', INTERVAL '1 day')");
+            await SeedAsync(connection, ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "ALTER TABLE collect.query_stats SET (timescaledb.compress, timescaledb.compress_segmentby = 'server_id')");
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"SELECT compress_chunk(format('%I.%I', chunk_schema, chunk_name)::regclass, if_not_compressed => true)
+                  FROM timescaledb_information.chunks
+                  WHERE hypertable_schema = 'collect' AND hypertable_name = 'query_stats'
+                  ORDER BY range_start
+                  LIMIT 1");
+            Assert.Equal(1L, await ScalarAsync(connection,
+                "SELECT count(*) FROM timescaledb_information.chunks WHERE hypertable_schema = 'collect' AND hypertable_name = 'query_stats' AND is_compressed", ct));
+            Assert.True((long)(await ScalarAsync(connection,
+                "SELECT count(*) FROM timescaledb_information.chunks WHERE hypertable_schema = 'collect' AND hypertable_name = 'query_stats' AND NOT is_compressed", ct))! >= 1,
+                "the seed left no uncompressed chunk");
+
+            Assert.Equal(PgMigrations.Scripts.Count(m => m.Version >= RungVersion), await PgMigrations.MigrateAsync(connection, ct));
+            await AssertTheIndexAsync(connection, ct);
+            Assert.Equal(0L, await ScalarAsync(connection,
+                @"SELECT count(*)
+                  FROM timescaledb_information.chunks AS ch
+                  WHERE ch.hypertable_schema = 'collect'
+                  AND   ch.hypertable_name = 'query_stats'
+                  AND   NOT ch.is_compressed
+                  AND   NOT EXISTS
+                        (
+                            SELECT 1
+                            FROM pg_index AS i
+                            JOIN pg_class AS ic ON ic.oid = i.indexrelid
+                            WHERE i.indrelid = format('%I.%I', ch.chunk_schema, ch.chunk_name)::regclass
+                            AND   ic.relname LIKE '%" + QueryStatsSpillsIndex.IndexName + @"'
+                            AND   pg_get_expr(i.indpred, i.indrelid) = '" + Predicate + @"'
+                        )", ct));
+
+            await DarlingMcpTestData.ExecAsync(connection, ct, "ANALYZE collect.query_stats");
+            var (_, indexedRows) = await ReadSpillsAsync(connection, forceNoIndex: false, ct);
+            var (_, scanRows) = await ReadSpillsAsync(connection, forceNoIndex: true, ct);
+            Assert.Equal(ExpectedRows(), indexedRows);
+            Assert.Equal(scanRows, indexedRows);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
     private static DateTime s_end;
 
     /* The window the read asks for: the two seeded days, open at the start and closed at the end. */

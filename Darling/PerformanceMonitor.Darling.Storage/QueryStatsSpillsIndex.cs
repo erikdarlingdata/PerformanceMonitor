@@ -24,7 +24,11 @@ namespace PerformanceMonitor.Darling.Storage;
 /// 20 s). A chunk created afterwards gets the index with the chunk, and an insert pays for it only on a row that spilled.</para>
 ///
 /// <para><b>Rolling back.</b> Additive: an older build never reads the index, and no GRANT is needed for an index, so a rollback needs no step
-/// and no README line. <c>DROP INDEX IF EXISTS collect.idx_query_stats_spills</c> removes it.</para>
+/// and no README line. <c>DROP INDEX IF EXISTS collect.idx_query_stats_spills</c> removes it, and on its own it leaves the store half at V348:
+/// the 348 row in <c>darling_schema_version</c> stays, so the ladder never builds the index again, and a V348 Viewer's store schema probe, which
+/// looks for this index, reads the store as V347 and refuses to connect. So a drop is followed by one of two steps: build the index again by hand
+/// with <see cref="CreateSql"/> before a V348 Viewer connects, or delete the row too (<c>DELETE FROM darling_schema_version WHERE version &gt;= 348</c>)
+/// so the next V348 service start runs the rung again.</para>
 /// </summary>
 public static class QueryStatsSpillsIndex
 {
