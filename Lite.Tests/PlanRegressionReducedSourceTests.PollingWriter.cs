@@ -27,7 +27,7 @@ public sealed partial class PlanRegressionReducedSourceTests
     /// when the read raises the writer's wake. <see cref="Advance"/> moves it to each point the waiting writer is due, and waits for
     /// the writer to ask and wait again before it goes on, so the writer's asks fall at the same points of a hold on every run.
     /// </summary>
-    private sealed class VirtualPollClock(Func<bool> writerPolling) : DuckDbInitializer.IWritePollClock
+    private sealed class VirtualPollClock(Func<bool> writerPolling) : IWritePollClock
     {
         private readonly object _gate = new();
         private long _now;

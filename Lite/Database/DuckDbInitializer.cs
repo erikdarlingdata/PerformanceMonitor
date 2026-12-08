@@ -243,16 +243,6 @@ public partial class DuckDbInitializer : IDisposable
         private static TaskCompletionSource New() => new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
-    /* #10673 test seam: the clock and the wait a budgeted writer's poll runs on, so a test drives a writer's budget in virtual time. The
-       product's is the stopwatch and a wait on the signal, with the poll's own interval as the longest wait. */
-    internal interface IWritePollClock
-    {
-        long NowTicks();
-
-        /// <summary>Returns when <paramref name="duration"/> has passed on this clock or <paramref name="wake"/> completes.</summary>
-        void WaitForWakeOrTime(Task wake, TimeSpan duration);
-    }
-
     private sealed class StopwatchPollClock : IWritePollClock
     {
         public long NowTicks() => Stopwatch.GetTimestamp();
@@ -4604,4 +4594,15 @@ QUALIFY ROW_NUMBER() OVER (PARTITION BY {dedupKey} ORDER BY collection_time {(Ar
         globs.Count == 1
             ? $"'{EscapeSqlPath(globs[0])}'"
             : "[" + string.Join(", ", globs.Select(g => $"'{EscapeSqlPath(g)}'")) + "]";
+}
+
+/* #10673 test seam: the clock and the wait a budgeted writer's poll runs on, so a test drives a writer's budget in virtual time. The
+   product's is the stopwatch and a wait on the signal, with the poll's own interval as the longest wait. Outside the initializer so a
+   test class that implements it is not read as a subclass of the initializer (DuckDbInitializerDisposalGuardTests). */
+internal interface IWritePollClock
+{
+    long NowTicks();
+
+    /// <summary>Returns when <paramref name="duration"/> has passed on this clock or <paramref name="wake"/> completes.</summary>
+    void WaitForWakeOrTime(Task wake, TimeSpan duration);
 }
