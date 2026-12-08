@@ -974,7 +974,7 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// read before it ran, and day 15 still holds its corrected totals. Returns those totals and the marker.
     /// </summary>
     private static async Task<((long Rows, string Hash) Corrected15, QueryStoreDailyCopyMarker Owing)> OweIntactDay15Async(
-        NpgsqlConnection connection, string connectionString, CancellationToken ct, ILogger? logger = null, bool terminateAtCancel = false)
+        NpgsqlConnection connection, string connectionString, CancellationToken ct, ILogger? logger = null, BreakableProxy? proxy = null, NpgsqlConnection? copy = null)
     {
         await SeedDeeperLegacyAsync(connection, ct);
         var day15 = D0.AddDays(15);
@@ -1000,15 +1000,20 @@ public sealed class LegacyQueryStoreFreezeHealTests
                 await lockMat.ExecuteNonQueryAsync(ct);
             }
 
-            var pid = connection.ProcessID;
+            /* #10953: with a proxy, the copy runs on <paramref name="copy"/> (a connection through that proxy) and the cancel breaks it. */
+            var copyConnection = copy ?? connection;
+            var pid = copyConnection.ProcessID;
             using (var copyBudget = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
-                var run = TimescaleSupport.RunQueryStoreDailyCopyStepAsync(connection, logger, Reached.AddDays(1), copyBudget, TimeSpan.FromHours(1), ct);
+                var run = TimescaleSupport.RunQueryStoreDailyCopyStepAsync(copyConnection, logger, Reached.AddDays(1), copyBudget, TimeSpan.FromHours(1), ct);
                 Assert.True(await WaitUntilWaitsForALockAsync(connectionString, pid, run, ct), "the heal's cut never waited for the held lock");
-                copyBudget.Cancel();
-                if (terminateAtCancel)
+                if (proxy is not null)
                 {
-                    await EndTheCopysOldBackendAsync(holder, pid, run, ct);
+                    await CancelAndBreakTheCopysConnectionAsync(proxy, holder, pid, copyBudget, run, ct);
+                }
+                else
+                {
+                    copyBudget.Cancel();
                 }
 
                 Assert.Equal(QueryStoreDailyCopyOutcome.Copying, await run);
@@ -1028,10 +1033,11 @@ public sealed class LegacyQueryStoreFreezeHealTests
 
     /// <summary>
     /// #10953: a budget cancel that breaks the copy's connection still steps the batch down and records the failed pass. The test
-    /// connection has Cancellation Timeout -1, which breaks it at once when the cancel reaches the cut waiting on a held lock (the
-    /// stand-in for a server whose answer to the cancel arrives after the Cancellation Timeout), and the cut's backend is then
-    /// terminated from a second session so the old session lets go of the copy's advisory lock the way a backend that finally
-    /// answers the cancel does, but only once the reopened session has tried the copy's lock and been refused (so the reopen's lock
+    /// copy runs on a connection through a proxy that cuts it when the cancel reaches the cut waiting on a held lock, with the old
+    /// backend still alive (<see cref="CancelAndBreakTheCopysConnectionAsync"/>, the stand-in for a server whose answer to the cancel
+    /// arrives after the Cancellation Timeout), and the cut's old backend is then terminated from a second session so the old session
+    /// lets go of the copy's advisory lock the way a backend that finally answers the cancel does, but only once the reopened session
+    /// has tried the copy's lock and been refused (so the reopen's lock
     /// wait runs for certain, not only when it wins a race against the old backend's exit). The reopened session takes that lock,
     /// right after the reopen a second session cannot take it, the marker's batch halves from 30 to 15 days, the failed pass is
     /// counted once and logged with the cause "budget", the caller's connection object is open on a new session and the lock is free
@@ -1041,12 +1047,14 @@ public sealed class LegacyQueryStoreFreezeHealTests
     public Task ABudgetCancelThatBreaksTheConnection_StillStepsTheBatchDown_AndRecordsTheFailedPass()
         => RunLiveAsync("budget cancel breaks the connection", async (connection, connectionString, ct) =>
         {
-            var sessionBefore = connection.ProcessID;
+            await using var proxy = new BreakableProxy(connectionString);
+            await using var copy = await proxy.OpenAsync(ct);
+            var sessionBefore = copy.ProcessID;
             var probe = new LockProbeLogger(connectionString);
-            var (_, owing) = await OweIntactDay15Async(connection, connectionString, ct, probe.Log, terminateAtCancel: true);
+            var (_, owing) = await OweIntactDay15Async(connection, connectionString, ct, probe.Log, proxy, copy);
 
-            Assert.Equal(System.Data.ConnectionState.Open, connection.State);
-            Assert.NotEqual(sessionBefore, connection.ProcessID);
+            Assert.Equal(System.Data.ConnectionState.Open, copy.State);
+            Assert.NotEqual(sessionBefore, copy.ProcessID);
             Assert.False(probe.SecondSessionGotTheLock, "a second session took the copy's lock right after the reopen (null: the reopen never logged)");
             Assert.True(await LockIsFreeAsync(connectionString, ct), "the copy's lock is still held after the step returned");
             Assert.Equal(TimescaleSupport.QueryStoreDailyCopyBatchDays / 2, owing.BatchDays);
@@ -1054,7 +1062,7 @@ public sealed class LegacyQueryStoreFreezeHealTests
             Assert.Contains("could not run this pass: budget:", probe.Log.Joined, StringComparison.Ordinal);
             Assert.DoesNotContain("Could not make the Query Store corrected daily copy's batch smaller", probe.Log.Joined, StringComparison.Ordinal);
             Assert.DoesNotContain("Could not record the Query Store corrected daily copy's pass", probe.Log.Joined, StringComparison.Ordinal);
-        }, cancellationTimeout: -1);
+        });
 
     /// <summary>
     /// #10953: a one-day batch of a several-server day that outruns the budget on a connection the cancel breaks (the deferral path of
@@ -1075,12 +1083,14 @@ public sealed class LegacyQueryStoreFreezeHealTests
             await DropCorrectedDayAsync(connection, day, ct);
             await WriteMarkerAsync(connection, (await MarkerAsync(connection, ct))! with { BatchDays = 1, Slices = 2 }, ct);
 
-            var sessionBefore = connection.ProcessID;
+            await using var proxy = new BreakableProxy(connectionString);
+            await using var copy = await proxy.OpenAsync(ct);
+            var sessionBefore = copy.ProcessID;
             var probe = new LockProbeLogger(connectionString);
-            Assert.Equal(QueryStoreDailyCopyOutcome.Copying, await CutTheStepOnAHeldLockAsync(connection, connectionString, ct, probe.Log));
+            Assert.Equal(QueryStoreDailyCopyOutcome.Copying, await CutTheStepOnAHeldLockAsync(connection, copy, proxy, connectionString, ct, probe.Log));
 
-            Assert.Equal(System.Data.ConnectionState.Open, connection.State);
-            Assert.NotEqual(sessionBefore, connection.ProcessID);
+            Assert.Equal(System.Data.ConnectionState.Open, copy.State);
+            Assert.NotEqual(sessionBefore, copy.ProcessID);
             Assert.False(probe.SecondSessionGotTheLock, "a second session took the copy's lock right after the reopen (null: the reopen never logged)");
             Assert.True(await LockIsFreeAsync(connectionString, ct), "the copy's lock is still held after the step returned");
             var stepped = (await MarkerAsync(connection, ct))!;
@@ -1089,7 +1099,7 @@ public sealed class LegacyQueryStoreFreezeHealTests
             Assert.Equal(0, stepped.SliceNext);
             Assert.Equal(1, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
             Assert.Equal(0, probe.Log.CountAtLevel(LogLevel.Warning));
-        }, cancellationTimeout: -1);
+        });
 
     /// <summary>
     /// #10953: the deferral's marker write runs under the copy's lock. Day 8 (one server) is gone from a whole copy at a 1-day batch,
@@ -1107,25 +1117,27 @@ public sealed class LegacyQueryStoreFreezeHealTests
             await DropCorrectedDayAsync(connection, day, ct);
             await WriteMarkerAsync(connection, (await MarkerAsync(connection, ct))! with { BatchDays = 1, Slices = 1 }, ct);
 
-            var sessionBefore = connection.ProcessID;
+            await using var proxy = new BreakableProxy(connectionString);
+            await using var copy = await proxy.OpenAsync(ct);
+            var sessionBefore = copy.ProcessID;
             var probe = new LockProbeLogger(connectionString);
-            await CutTheStepOnAHeldLockAsync(connection, connectionString, ct, probe.Log);
+            await CutTheStepOnAHeldLockAsync(connection, copy, proxy, connectionString, ct, probe.Log);
 
-            Assert.Equal(System.Data.ConnectionState.Open, connection.State);
-            Assert.NotEqual(sessionBefore, connection.ProcessID);
+            Assert.Equal(System.Data.ConnectionState.Open, copy.State);
+            Assert.NotEqual(sessionBefore, copy.ProcessID);
             Assert.False(probe.SecondSessionGotTheLock, "a second session took the copy's lock right after the reopen (null: the reopen never logged)");
             Assert.True(await LockIsFreeAsync(connectionString, ct), "the copy's lock is still held after the step returned");
             Assert.Equal(day, (await MarkerAsync(connection, ct))!.LongDay);
             Assert.Equal(0, probe.Log.CountAtLevel(LogLevel.Warning));
-        }, cancellationTimeout: -1);
+        });
 
     /// <summary>
     /// #10953: a step whose copy waits on a lock a second session holds on the corrected daily's materialization, cancelled by its
-    /// budget while it waits. The connection (Cancellation Timeout -1) breaks at once, the cut's backend is ended only after the
-    /// reopened session has tried the copy's lock and been refused, and the step's outcome is returned.
+    /// budget while it waits. The copy's connection breaks (<see cref="CancelAndBreakTheCopysConnectionAsync"/>), the old backend is
+    /// ended only after the reopened session has tried the copy's lock and been refused, and the step's outcome is returned.
     /// </summary>
     private static async Task<QueryStoreDailyCopyOutcome> CutTheStepOnAHeldLockAsync(
-        NpgsqlConnection connection, string connectionString, CancellationToken ct, ILogger logger)
+        NpgsqlConnection connection, NpgsqlConnection copy, BreakableProxy proxy, string connectionString, CancellationToken ct, ILogger logger)
     {
         await using var holder = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(connectionString) { Pooling = false }.ConnectionString);
         await holder.OpenAsync(ct);
@@ -1135,14 +1147,13 @@ public sealed class LegacyQueryStoreFreezeHealTests
             await lockMat.ExecuteNonQueryAsync(ct);
         }
 
-        var pid = connection.ProcessID;
+        var pid = copy.ProcessID;
         QueryStoreDailyCopyOutcome outcome;
         using (var copyBudget = CancellationTokenSource.CreateLinkedTokenSource(ct))
         {
-            var run = TimescaleSupport.RunQueryStoreDailyCopyStepAsync(connection, logger, Reached.AddDays(1), copyBudget, TimeSpan.FromHours(1), ct);
+            var run = TimescaleSupport.RunQueryStoreDailyCopyStepAsync(copy, logger, Reached.AddDays(1), copyBudget, TimeSpan.FromHours(1), ct);
             Assert.True(await WaitUntilWaitsForALockAsync(connectionString, pid, run, ct), "the copy's batch never waited for the held lock");
-            copyBudget.Cancel();
-            await EndTheCopysOldBackendAsync(holder, pid, run, ct);
+            await CancelAndBreakTheCopysConnectionAsync(proxy, holder, pid, copyBudget, run, ct);
             outcome = await run;
         }
 
@@ -1151,11 +1162,154 @@ public sealed class LegacyQueryStoreFreezeHealTests
     }
 
     /// <summary>
+    /// #10953: cancels the copy's budget while its statement waits on a held lock, and breaks its connection the way a server whose
+    /// answer to the cancel is late does, with the old backend still alive and still holding the copy's advisory lock. The proxy drops
+    /// the server's bytes (so the client never sees the cancel's answer), the cancel reaches the backend and stops its statement, and
+    /// the client's sockets are then cut, which breaks the copy's connection while it waits for that answer. The old backend stays
+    /// alive until <see cref="EndTheCopysOldBackendAsync"/> ends it.
+    /// </summary>
+    private static async Task CancelAndBreakTheCopysConnectionAsync(
+        BreakableProxy proxy, NpgsqlConnection holder, int pid, CancellationTokenSource copyBudget, Task run, CancellationToken ct)
+    {
+        proxy.DropServerBytes();
+        copyBudget.Cancel();
+        await TestWait.UntilAsync(
+            async () =>
+            {
+                await using var waiting = new NpgsqlCommand("SELECT NOT EXISTS (SELECT 1 FROM pg_locks WHERE pid = $1 AND NOT granted)", holder);
+                waiting.Parameters.AddWithValue(pid);
+                return await waiting.ExecuteScalarAsync(ct) is true;
+            },
+            "the cancel never stopped the copy's statement waiting on the held lock",
+            TimeSpan.FromSeconds(60), ct);
+        proxy.SeverClients();
+        await EndTheCopysOldBackendAsync(holder, pid, run, ct);
+    }
+
+    /// <summary>
+    /// #10953: a TCP proxy between a test connection and the test database. <see cref="DropServerBytes"/> stops the database's answers
+    /// reaching the client, and <see cref="SeverClients"/> cuts every client socket while leaving the database's sockets open, so the
+    /// client's connection breaks and the backend behind it stays alive (a backend waiting on a lock or idle does not notice a dead
+    /// client), as it does when the server's answer to a cancel is slower than the connection's Cancellation Timeout.
+    /// </summary>
+    private sealed class BreakableProxy : IAsyncDisposable
+    {
+        private readonly System.Net.Sockets.TcpListener _listener = new(System.Net.IPAddress.Loopback, 0);
+        private readonly List<System.Net.Sockets.TcpClient> _clients = new();
+        private readonly List<System.Net.Sockets.TcpClient> _upstreams = new();
+        private readonly string _connectionString;
+        private volatile bool _dropServerBytes;
+
+        public BreakableProxy(string connectionString)
+        {
+            _connectionString = connectionString;
+            _listener.Start();
+            _ = AcceptAsync();
+        }
+
+        /// <summary>A connection to the database through this proxy, waiting however long the server takes to answer a cancel
+        /// (Cancellation Timeout 0), so only <see cref="SeverClients"/> breaks it.</summary>
+        public async Task<NpgsqlConnection> OpenAsync(CancellationToken ct)
+        {
+            var through = new NpgsqlConnectionStringBuilder(_connectionString)
+            {
+                Host = "127.0.0.1",
+                Port = ((System.Net.IPEndPoint)_listener.LocalEndpoint).Port,
+                Pooling = false,
+                CancellationTimeout = 0,
+            };
+            var connection = new NpgsqlConnection(through.ConnectionString);
+            await connection.OpenAsync(ct);
+            return connection;
+        }
+
+        public void DropServerBytes() => _dropServerBytes = true;
+
+        public void SeverClients()
+        {
+            lock (_clients)
+            {
+                foreach (var client in _clients)
+                {
+                    client.Close();
+                }
+            }
+
+            _dropServerBytes = false;
+        }
+
+        private async Task AcceptAsync()
+        {
+            var target = new NpgsqlConnectionStringBuilder(_connectionString);
+            while (true)
+            {
+                System.Net.Sockets.TcpClient client;
+                try
+                {
+                    client = await _listener.AcceptTcpClientAsync();
+                }
+                catch (Exception)
+                {
+                    return;
+                }
+
+                var upstream = new System.Net.Sockets.TcpClient();
+                await upstream.ConnectAsync(target.Host!, target.Port);
+                lock (_clients)
+                {
+                    _clients.Add(client);
+                    _upstreams.Add(upstream);
+                }
+
+                _ = PumpAsync(client, upstream, serverToClient: false);
+                _ = PumpAsync(upstream, client, serverToClient: true);
+            }
+        }
+
+        private async Task PumpAsync(System.Net.Sockets.TcpClient from, System.Net.Sockets.TcpClient to, bool serverToClient)
+        {
+            var buffer = new byte[8192];
+            try
+            {
+                var source = from.GetStream();
+                var sink = to.GetStream();
+                int read;
+                while ((read = await source.ReadAsync(buffer)) > 0)
+                {
+                    if (serverToClient && _dropServerBytes)
+                    {
+                        continue;
+                    }
+
+                    await sink.WriteAsync(buffer.AsMemory(0, read));
+                }
+            }
+            catch (Exception)
+            {
+                /* a severed or closed socket ends the pump */
+            }
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            _listener.Stop();
+            lock (_clients)
+            {
+                foreach (var socket in _clients.Concat(_upstreams))
+                {
+                    socket.Close();
+                }
+            }
+
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    /// <summary>
     /// #10953: ends the copy's old backend (<paramref name="pid"/>) from <paramref name="holder"/>, as the server ends it when a cancel it
-    /// received is answered late, so the old session lets go of the copy's advisory lock and the statement under way rolls back. On a
-    /// connection that breaks at once the cancel request is never sent, so the backend keeps waiting for the held lock until this runs.
-    /// It first waits until the reopened session has tried the copy's lock (the old backend still holds it, so that try fails and the
-    /// reopen's lock wait is certain to run), or until the step has returned (a step that never tried fails its own asserts).
+    /// received is answered late, so the old session lets go of the copy's advisory lock. It first waits until the reopened session has
+    /// tried the copy's lock (the old backend is alive and holds it, so that try fails and the reopen's lock wait is certain to run), or
+    /// until the step has returned (a step that never tried fails its own asserts).
     /// </summary>
     private static async Task EndTheCopysOldBackendAsync(NpgsqlConnection holder, int pid, Task run, CancellationToken ct)
     {
