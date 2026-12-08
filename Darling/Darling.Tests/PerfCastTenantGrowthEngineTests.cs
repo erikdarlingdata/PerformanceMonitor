@@ -407,6 +407,22 @@ public sealed class PerfCastTenantGrowthEngineTests
     }
 
     [Fact]
+    public void Storage_GrowthsThatShowAsZeroTieAndTheNameBreaksTheTie_InOneSentenceForm()
+    {
+        // #11073: alpha, bravo, charlie and delta all show as 0 MB a day, with noise either way that moves between two as_of values.
+        // Each set of noise picks charlie, third of the four by name, and the sentence takes the no-growth form.
+        var first = new Dictionary<string, double> { ["alpha"] = 0.001, ["bravo"] = -0.002, ["charlie"] = 0.003, ["delta"] = 0, ["echo"] = 5 };
+        var second = new Dictionary<string, double> { ["alpha"] = -0.001, ["bravo"] = 0.004, ["charlie"] = 0.002, ["delta"] = 0.0001, ["echo"] = 5 };
+        foreach (var growths in new[] { first, second })
+        {
+            var dbs = Five.Select(d => Db(d.Name, d.Weight, size: d.Weight * 100 * Mb, growth: growths[d.Name] * Mb)).ToList();
+            var sentence = Run(dbs, 1).Storage!.Sentence;
+            Assert.Contains("It adds no growth, since charlie, the median database by growth, is not growing, at 0 MB a day (5 MB a day like echo, the database at the 90th percentile by growth).", sentence, StringComparison.Ordinal);
+            Assert.DoesNotContain("0 MB a day of growth", sentence, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
     public void TenantMean_RunsOverEveryCountedHour_SoAnHourOfCpuInTenIsATenth()
     {
         // alpha has CPU in every hour, so every hour of the window is counted. bravo has 10% in one hour and no rows in the rest.
@@ -1292,6 +1308,13 @@ public sealed class PerfCastTenantGrowthEngineTests
         Assert.Equal(
             "The tenant is not offered for CPU: only 2 hours have both server CPU and CPU tied to databases, and the check needs 24.",
             PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.NotOfferedReason(r.CpuNotOfferedReason, 1));
+        // #11073: check.sentence reads in the same wording as cpu.reason, never "The tenant unit".
+        Assert.Equal(
+            "The tenants are not offered for CPU: only 2 hours have both server CPU and CPU tied to databases, and the check needs 24.",
+            PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.CheckSentence(r.Check.Sentence, 2));
+        Assert.Equal(
+            "The schema is fine.",
+            PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.CheckSentence("The schema is fine.", 2));
     }
 
     [Theory]

@@ -1793,7 +1793,7 @@ public static class SqlLimitsEngine
 
     /// <summary>
     /// A size and the limit it is stated against, as the sentence prints them. A size that reaches the limit prints both as <see cref="Mb"/>.
-    /// A size under it is floored and the limit rounded at the fewest decimals (whole MB first, up to 6) at which the printed size is under
+    /// A size under it whose whole MB rounds under the limit's prints rounded, both in whole MB. Else it is floored and the limit rounded at the fewest decimals (whole MB first, up to 6) at which the printed size is under
     /// the printed limit, so an uncrossed size never prints as its limit at any size: 10,239.6 MB of a 10,240 MB cap reads 10,239 MB of
     /// 10,240 MB, and 100.12 MB of a 100.25 MB file reads 100.1 MB of 100.3 MB. A size within a millionth of a MB of its limit, under a
     /// byte, is the one case that prints equal. The comparison is the finding's own (size at or over the limit), and a computed size is
@@ -1804,6 +1804,14 @@ public static class SqlLimitsEngine
         if (mb >= limit)
         {
             return (Mb(mb), Mb(limit));
+        }
+
+        // A size whose whole MB rounds under the limit's prints rounded, as the storage section prints a file's size (#11073), so one
+        // file reads one size across the reply. Only a size that would round to its limit or past it is floored.
+        var rounded = Math.Round(Settled(mb), MidpointRounding.AwayFromZero);
+        if (rounded < Math.Round(limit, MidpointRounding.AwayFromZero))
+        {
+            return (Mb(rounded), Mb(limit));
         }
 
         for (var decimals = 0; ; decimals++)

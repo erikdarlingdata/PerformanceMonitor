@@ -372,6 +372,8 @@ CROSS JOIN (VALUES (4, 'Master'), (5, 'master')) AS d(n, db)",
             Assert.Equal("ok", Text(root, "tenants_status"));
             var tenants = root.GetProperty("tenants");
             Assert.False(tenants.GetProperty("check").GetProperty("passed").GetBoolean());
+            // #11073: check.sentence and cpu.reason name the tenants one way.
+            Assert.StartsWith("The tenants are not offered for CPU: server CPU ", tenants.GetProperty("check").GetProperty("sentence").GetString(), StringComparison.Ordinal);
             var cpu = tenants.GetProperty("cpu");
             Assert.False(cpu.GetProperty("offered").GetBoolean());
             // #11040: the check's reason reads as one sentence after the tenants' own opening.
@@ -478,8 +480,8 @@ CROSS JOIN (VALUES (4, 'Master'), (5, 'master')) AS d(n, db)",
     }
 
     [Theory]
-    [InlineData(1, "The tenant was not applied, so every section answers at today's queries: No database statement CPU and no database file size were read")]
-    [InlineData(2, "The tenants were not applied, so every section answers at today's queries: No database statement CPU and no database file size were read")]
+    [InlineData(1, "The tenant was not applied, so every section answers at today's queries. No database statement CPU and no database file size were read")]
+    [InlineData(2, "The tenants were not applied, so every section answers at today's queries. No database statement CPU and no database file size were read")]
     public async Task A_server_with_no_tenant_database_answers_empty_and_says_nothing_was_read(int tenantsToAdd, string opening)
     {
         await WithStoreAsync((c, ct) => CpuAsync(c, ct, BoxId, BoxServer), async (postgres, ct) =>

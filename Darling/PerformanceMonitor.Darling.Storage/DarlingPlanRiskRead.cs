@@ -266,8 +266,15 @@ internal static class DarlingPlanRiskRead
 
         int lookbackHours = (int)Math.Round((end - start).TotalHours);
         int coveredHours = floor >= end ? 0 : (int)Math.Floor((end - floor).TotalHours);
-        return string.Create(Inv,
-            $"Spills are read from raw query_stats only, back to {Format(floor)}: the later of the oldest raw row this store keeps (else its raw retention back from now) and the raw window get_query_trend serves, as the ceilings spill links read them. They cover the last {coveredHours} of the section's {lookbackHours} hours, and a spill before that is not judged.");
+        string source = string.Create(Inv,
+            $"Spills are read from raw query_stats only, back to {Format(floor)}: the later of the oldest raw row this store keeps (else its raw retention back from now) and the raw window get_query_trend serves, as the ceilings spill links read them.");
+        // #11073: a floor at or past as_of leaves no spill row in reach, and a floor under an hour before it covers part of one hour, so
+        // neither says "the last 0" hours.
+        return floor >= end
+            ? string.Create(Inv, $"{source} That is at or after as_of, so no spill row is in reach at this as_of, and no spill in the section's {lookbackHours} hours is judged.")
+            : coveredHours == 0
+                ? string.Create(Inv, $"{source} They cover under an hour of the section's {lookbackHours} hours, and a spill before that is not judged.")
+                : string.Create(Inv, $"{source} They cover the last {coveredHours} of the section's {lookbackHours} hours, and a spill before that is not judged.");
     }
 }
 

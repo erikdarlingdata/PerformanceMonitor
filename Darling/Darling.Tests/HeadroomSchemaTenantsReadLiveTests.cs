@@ -355,7 +355,7 @@ FROM generate_series(0, 9) AS g",
             var root = await AnswerAsync(postgres, 2, "schema", ct);
             Assert.Equal("empty", Text(root, "tenants_status"));
             Assert.False(root.TryGetProperty("tenants", out var section) && section.ValueKind == JsonValueKind.Object);
-            Assert.EndsWith($"The newest index_object_stats run at or before as_of is {legacyRun.ToString("o", CultureInfo.InvariantCulture)}.", Text(root, "tenants_note"), StringComparison.Ordinal);
+            Assert.EndsWith($"The newest index_object_stats run at or before as_of is at {legacyRun.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)} UTC.", Text(root, "tenants_note"), StringComparison.Ordinal);
             // #10967: beside a named run the reason says the run is too old, not that the index collector may not have run.
             Assert.Contains("The newest index_object_stats run is older than the recent days that give a schema its size", Text(root, "tenants_note"), StringComparison.Ordinal);
             Assert.DoesNotContain("index_object_stats collectors have not run", Text(root, "tenants_note"), StringComparison.Ordinal);

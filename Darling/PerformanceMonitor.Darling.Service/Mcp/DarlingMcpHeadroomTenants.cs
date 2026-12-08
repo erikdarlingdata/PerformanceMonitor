@@ -236,7 +236,7 @@ internal static class DarlingMcpHeadroomTenants
                 }
                 return result.TemplateMismatch && templateName is not null
                     ? new(StateInvalid, null, read, null, McpHelpers.Refusal("tenant_template", $"Invalid tenant_template value '{templateName}'. {reason}")) { Unit = unit, SchemaRead = schemaRead, GroupRead = groupRead }
-                    : new(StateEmpty, null, read, $"{EveryAtToday(tenantsToAdd)}: {reason}{NewestIndexRunNote(schemaRead)}", null) { Unit = unit, SchemaRead = schemaRead, GroupRead = groupRead };
+                    : new(StateEmpty, null, read, $"{EveryAtToday(tenantsToAdd)}{ReasonJoin(reason)}{NewestIndexRunNote(schemaRead)}", null) { Unit = unit, SchemaRead = schemaRead, GroupRead = groupRead };
             }
 
             return new(StateOk, result, read, null, null) { Unit = unit, SchemaRead = schemaRead, GroupRead = groupRead };
@@ -256,6 +256,11 @@ internal static class DarlingMcpHeadroomTenants
     /// <paramref name="tenants"/>.</summary>
     internal static string EveryAtToday(int tenants) =>
         $"{(tenants == 1 ? "The tenant was" : "The tenants were")} not applied, so every section answers at today's queries";
+
+    /// <summary>#11073: the reason after <see cref="EveryAtToday"/>: a clause that opens in lower case follows a colon, and a whole
+    /// sentence (an upper-case opening) follows a period, so no capital letter comes after a colon.</summary>
+    internal static string ReasonJoin(string reason) =>
+        reason.Length > 0 && char.IsUpper(reason[0]) ? ". " + reason : ": " + reason;
 
     /// <summary>The note for a target whose engine (<paramref name="engine"/>, as DescribeEngineKind names it) collects none of
     /// <paramref name="collects"/>.</summary>
@@ -425,6 +430,19 @@ internal static class DarlingMcpHeadroomTenants
                 return $"{subject} not offered for CPU: {checkReason[prefix.Length..]}";
         }
         return $"{subject} not offered for CPU, because the tenant check did not pass. {checkReason}";
+    }
+
+    /// <summary>#11073: check.sentence in the same wording as cpu.reason. A check reason that opens "The tenant unit is not offered for
+    /// CPU: " (or the schema unit's) takes the tenants' own opening, as <see cref="NotOfferedReason"/> gives it. Any other sentence, a
+    /// passing check's included, is kept as it is.</summary>
+    internal static string CheckSentence(string sentence, int tenants)
+    {
+        foreach (var prefix in CheckReasonPrefixes)
+        {
+            if (sentence.StartsWith(prefix, StringComparison.Ordinal))
+                return $"{NotOfferedSubject(tenants)} not offered for CPU: {sentence[prefix.Length..]}";
+        }
+        return sentence;
     }
 
     /// <summary>#11040: "The tenant is" for 1 tenant, else "The tenants are".</summary>
@@ -696,7 +714,7 @@ internal static class DarlingMcpHeadroomTenants
             slope = Math.Round(c.Slope, 4),
             in_sample_fit_error_points = Math.Round(c.InSampleError, 2),
             busy_hour_fit_error_points = Math.Round(c.BusyHourError, 2),
-            sentence = T(c.Sentence),
+            sentence = T(CheckSentence(c.Sentence, tenantsToAdd)),
         };
         object cpuNode = applied is null
             ? (object)new { offered = false, reason = T(notOffered) }
@@ -903,12 +921,13 @@ internal static class DarlingMcpHeadroomTenants
 
     /// <summary>#10967: the empty schema answer has no tenants section, so its note names the newest index_object_stats run the read
     /// found at or before as_of (before the size window too), or says the read found none. A run can commit after the read, so the
-    /// note states what the read saw, not what the store holds. Empty for the database unit.</summary>
+    /// note states what the read saw, not what the store holds. The time is to the second in UTC, as a sentence gives one (#11073). Empty
+    /// for the database unit.</summary>
     private static string NewestIndexRunNote(PerfCastSchemaRead? schemaRead) =>
         schemaRead is null
             ? ""
             : schemaRead.NewestIndexRunUtc is { } newest
-                ? $" The newest index_object_stats run at or before as_of is {Format(newest)}."
+                ? string.Create(Inv, $" The newest index_object_stats run at or before as_of is at {DateTime.SpecifyKind(newest, DateTimeKind.Utc):yyyy-MM-dd HH:mm:ss} UTC.")
                 : " The read found no index_object_stats run at or before as_of.";
 
     private static string? Format(DateTime? t) =>

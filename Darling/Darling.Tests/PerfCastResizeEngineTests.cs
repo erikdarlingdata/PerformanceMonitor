@@ -71,8 +71,8 @@ public sealed class PerfCastResizeEngineTests
         Assert.Equal(151, result.CountedHours);
         Assert.Equal(
             "CPU count went from 8 to 16, first counted on 16 CPUs at 11-06 06:00 UTC. "
-            + "On 8 CPUs (11-02 00:00 to 11-06 05:00 UTC, 101 hours), at 10000 executions per hour, SQL Server CPU was 95% of the box at the 95th percentile and 60% on average, and query CPU 1000 seconds per hour and 100 ms per execution. "
-            + "On 16 CPUs (11-06 06:00 to 11-08 08:00 UTC, 50 hours), at 20000 executions per hour, SQL Server CPU was 35% of the box at the 95th percentile and 30% on average, and query CPU 1100 seconds per hour and 55 ms per execution. "
+            + "On 8 CPUs (11-02 00:00 through the hour ending 11-06 05:00 UTC, 101 hours), at 10,000 executions per hour, SQL Server CPU was 95% of the box at the 95th percentile and 60% on average, and query CPU 1,000 seconds per hour and 100 ms per execution. "
+            + "On 16 CPUs (11-06 06:00 through the hour ending 11-08 08:00 UTC, 50 hours), at 20,000 executions per hour, SQL Server CPU was 35% of the box at the 95th percentile and 30% on average, and query CPU 1,100 seconds per hour and 55 ms per execution. "
             + "The two windows' workloads can differ, so each side's figures are shown at its own load. "
             + "1 hour holds a CPU count change and is left out, so no hour is read on a mix of two counts.",
             result.Sentence);
@@ -445,7 +445,7 @@ public sealed class PerfCastResizeEngineTests
         Assert.Equal(0.0, resize.After.QueryCpuSecondsPerHour);
         Assert.Equal(0.0, resize.After.ExecutionsPerHour);
         Assert.Null(resize.After.CpuMsPerExecution);
-        Assert.Contains("On 8 CPUs (11-02 00:00 to 11-04 02:00 UTC, 50 hours), at a load not measured (no hour collected both query CPU and executions), SQL Server CPU was 70% of the box at the 95th percentile and 60% on average.", result.Sentence, StringComparison.Ordinal);
+        Assert.Contains("On 8 CPUs (11-02 00:00 through the hour ending 11-04 02:00 UTC, 50 hours), at a load not measured (no hour collected both query CPU and executions), SQL Server CPU was 70% of the box at the 95th percentile and 60% on average.", result.Sentence, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -464,7 +464,7 @@ public sealed class PerfCastResizeEngineTests
         Assert.Equal(800.0, resize.Before.QueryCpuSecondsPerHour);
         Assert.Equal(4000.0, resize.Before.ExecutionsPerHour);
         Assert.Equal(200.0, resize.Before.CpuMsPerExecution);
-        Assert.Contains("at 4000 executions per hour (over 1500 collected minutes in 25 of its 50 hours)", result.Sentence, StringComparison.Ordinal);
+        Assert.Contains("at 4,000 executions per hour (over 1,500 collected minutes in 25 of its 50 hours)", result.Sentence, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -486,7 +486,7 @@ public sealed class PerfCastResizeEngineTests
         Assert.Equal(1000.0, resize.Before.QueryCpuSecondsPerHour);
         Assert.Equal(10000.0, resize.Before.ExecutionsPerHour);
         Assert.Equal(100.0, resize.Before.CpuMsPerExecution);
-        Assert.Contains("at 10000 executions per hour (over 90 collected minutes in 2 of its 2 hours)", result.Sentence, StringComparison.Ordinal);
+        Assert.Contains("at 10,000 executions per hour (over 90 collected minutes in 2 of its 2 hours)", result.Sentence, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -511,7 +511,7 @@ public sealed class PerfCastResizeEngineTests
         Assert.Contains(
             "at a load not measured (no hour collected both query CPU and executions), SQL Server CPU was 70% of the box at the 95th percentile and 60% on average. "
             + "Of its hours, 25 hours collected query CPU only, 800 seconds per hour, with no executions to pair it with. "
-            + "Of its hours, 25 hours collected executions only, 4000 per hour, with no query CPU to pair it with.",
+            + "Of its hours, 25 hours collected executions only, 4,000 per hour, with no query CPU to pair it with.",
             result.Sentence, StringComparison.Ordinal);
     }
 

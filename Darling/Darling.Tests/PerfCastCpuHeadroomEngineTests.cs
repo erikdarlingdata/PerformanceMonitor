@@ -228,8 +228,29 @@ public sealed class PerfCastCpuHeadroomEngineTests
         Assert.Equal(new CpuCountChange(LookbackStart.AddHours(1), 4, 8), result.CpuCountChanges[0]);
         Assert.Equal(new CpuCountChange(LookbackStart.AddHours(240 - listed + 2), 8, 4), result.CpuCountChanges[1]);
         Assert.Equal(new CpuCountChange(LookbackStart.AddHours(240), 8, 4), result.CpuCountChanges[^1]);
-        Assert.StartsWith("CPU count went from 4 to 8 on 11-02 01:00, then from 8 to 4 on 11-11 06:00 and back on 11-11 07:00", result.CpuCountSentence, StringComparison.Ordinal);
-        Assert.EndsWith(" and back on 11-12 00:00. History is shown in today's 4 CPUs. 220 CPU count changes between the first and the newest 19 are left out.", result.CpuCountSentence, StringComparison.Ordinal);
+        Assert.StartsWith("CPU count went from 4 to 8 on 11-02 01:00, then from 8 to 4 on 11-11 06:00, then switched between 4 and 8 CPUs on 11-11 07:00, 11-11 08:00, ", result.CpuCountSentence, StringComparison.Ordinal);
+        Assert.EndsWith(", 11-11 23:00 and 11-12 00:00. History is shown in today's 4 CPUs. 220 CPU count changes between the first and the newest 19 are left out.", result.CpuCountSentence, StringComparison.Ordinal);
+        Assert.DoesNotContain("and back on", result.CpuCountSentence, StringComparison.Ordinal);
+    }
+
+    /// <summary>#11073: changes that each go back to the count before read as one clause that lists their times, not as "and back on"
+    /// chained.</summary>
+    [Fact]
+    public void ACpuCountSwitchingBackAndForth_ListsTheSwitchesInOneClause()
+    {
+        var counts = new List<CpuCountSample>
+        {
+            new(LookbackStart, 4),
+            new(LookbackStart.AddDays(7), 8),
+            new(LookbackStart.AddDays(7).AddMinutes(6), 4),
+            new(LookbackStart.AddDays(7).AddMinutes(9), 8),
+            new(LookbackStart.AddDays(14), 4),
+        };
+
+        var result = Project(Cpu((h, i) => Pattern(h) + Noise(i)), counts);
+
+        Assert.Equal(4, result.CpuCountChanges.Count);
+        Assert.Equal("CPU count went from 4 to 8 on 11-09 00:00, then switched between 8 and 4 CPUs on 11-09 00:06, 11-09 00:09 and 11-16 00:00. History is shown in today's 4 CPUs.", result.CpuCountSentence);
     }
 
     [Fact]
@@ -443,6 +464,19 @@ public sealed class PerfCastCpuHeadroomEngineTests
         var measured = Assert.Single(result.Summary.Assumptions, a => a.Key == "measured_load_only");
         Assert.Equal("The queries multiplier stops at the highest load the server has shown (150 batch requests/sec), so no hour is projected past measured load.", measured.Sentence);
         Assert.InRange(late.ProjectedP95, 70.0 - 1, 70.0 + 1);
+    }
+
+    [Fact]
+    public void TenantLoadClampSpeaksOfTheTenantsNotTheQueriesMultiplier()
+    {
+        // #11073: on a tenant load the multiplier comes from tenants_to_add, so the clamp names what the tenants come to.
+        var cpu = Cpu((h, i) => 5.0 + 0.4 * LoadWithSpike(h) + Noise(i));
+        var result = CpuHeadroomEngine.Project(new CpuProjectionRequest(cpu, FourCpus, LoadHours(), AsOf, QueriesMultiplier: 2.0)
+            with { LoadLabel = CpuLoadLabel.DatabaseCpu });
+
+        var clamp = Assert.Single(result.Summary!.Assumptions, a => a.Key == "queries_multiplier_clamped");
+        Assert.Equal("The added tenants come to 2.0x the CPU tied to databases, past the highest the server offers, so the projection is at 1.2x.", clamp.Sentence);
+        Assert.DoesNotContain("queries multiplier 2.0x", result.Summary.Headroom.Sentence, StringComparison.Ordinal);
     }
 
     [Fact]

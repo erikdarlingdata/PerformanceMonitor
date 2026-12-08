@@ -219,6 +219,18 @@ public sealed class PerfCastSqlLimitsEngineTests
     }
 
     [Fact]
+    public void FileSizeUnderTheEngineCapRoundsAsTheStorageSectionDoes()
+    {
+        // #11073: a size far under its cap rounds to the whole MB, as the storage section prints the same file, never floored.
+        var files = new[] { new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 487_974.6, MaxSizeMb: null) };
+        var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Enterprise Edition (64-bit)"), files: files));
+
+        var file = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.FileSize);
+        Assert.Equal("The data file app_data in app is 487,975 MB of the engine's 16 TB data file cap.", file.Sentence);
+        Assert.Equal("487,975 MB", StorageHeadroomProjection.Mb(487_974.6m));
+    }
+
+    [Fact]
     public void EnterpriseServerCalLicensingCanUseTwentyCores()
     {
         var result = SqlLimitsEngine.Evaluate(Request(Box(16, "Enterprise Edition (64-bit)"), cpuCount: 32, coresNeeded: 18, sockets: 2, coresPerSocket: 16));

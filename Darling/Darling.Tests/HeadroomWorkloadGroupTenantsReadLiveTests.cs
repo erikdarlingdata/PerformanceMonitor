@@ -313,6 +313,10 @@ WHERE $6 OR d.n < 256",
             var root = await AnswerAsync(postgres, 2, ct);
             Assert.Equal("empty", Text(root, "tenants_status"));
             Assert.Contains("only the internal and default workload groups", Text(root, "tenants_note"), StringComparison.Ordinal);
+            // #11073: the note's whole sentence follows a period, not a colon, and names the include list in words.
+            Assert.StartsWith("The tenants were not applied, so every section answers at today's queries. This server has only", Text(root, "tenants_note"), StringComparison.Ordinal);
+            Assert.Contains("The default group is a tenant only when the tenant include list names default exactly.", Text(root, "tenants_note"), StringComparison.Ordinal);
+            Assert.DoesNotContain("tenant_include", Text(root, "tenants_note"), StringComparison.Ordinal);
             Assert.Equal(1.0, root.GetProperty("cpu").GetProperty("queries_multiplier_applied").GetDouble());
         });
     }

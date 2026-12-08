@@ -365,9 +365,13 @@ public static class CpuHeadroomEngine
         double highestOffered = check.Passed ? check.HighestMultiplier : 1.0;
         double multiplier = check.Passed ? Math.Min(Math.Max(0, requestedMultiplier), highestOffered) : 1.0;
         bool clamped = check.Passed && requestedMultiplier > highestOffered;
-        string? clampSentence = clamped
-            ? string.Create(CultureInfo.InvariantCulture, $"The queries multiplier {requestedMultiplier:0.0#}x is past the highest the server offers, so the projection is at {highestOffered:0.0#}x.")
-            : null;
+        // A tenant load (any label but batch requests) comes from tenants_to_add, not from a queries multiplier the caller set, so the clamp
+        // speaks of the multiplier the tenants come to (#11073).
+        string? clampSentence = !clamped
+            ? null
+            : ReferenceEquals(label, CpuLoadLabel.BatchRequests)
+                ? string.Create(CultureInfo.InvariantCulture, $"The queries multiplier {requestedMultiplier:0.0#}x is past the highest the server offers, so the projection is at {highestOffered:0.0#}x.")
+                : string.Create(CultureInfo.InvariantCulture, $"The added tenants come to {requestedMultiplier:0.0#}x {label.Load}, past the highest the server offers, so the projection is at {highestOffered:0.0#}x.");
         assumptions.Add(new("queries_multiplier", check.Sentence));
         if (!check.Passed && requestedMultiplier != 1.0)
         {
@@ -835,11 +839,36 @@ public static class CpuHeadroomEngine
         text.Append(CultureInfo.InvariantCulture, $"CPU count went from {changes[0].From} to {changes[0].To} on {changes[0].ChangedAtUtc:MM-dd HH:mm}");
         for (int i = 1; i < changes.Count; i++)
         {
-            text.Append(leftOut > 0 && i == 1
-                ? string.Create(CultureInfo.InvariantCulture, $", then from {changes[i].From} to {changes[i].To} on {changes[i].ChangedAtUtc:MM-dd HH:mm}")
-                : changes[i].To == changes[i - 1].From
-                    ? string.Create(CultureInfo.InvariantCulture, $" and back on {changes[i].ChangedAtUtc:MM-dd HH:mm}")
-                    : string.Create(CultureInfo.InvariantCulture, $", then to {changes[i].To} on {changes[i].ChangedAtUtc:MM-dd HH:mm}"));
+            if (leftOut > 0 && i == 1)
+            {
+                text.Append(CultureInfo.InvariantCulture, $", then from {changes[i].From} to {changes[i].To} on {changes[i].ChangedAtUtc:MM-dd HH:mm}");
+                continue;
+            }
+
+            if (changes[i].To != changes[i - 1].From)
+            {
+                text.Append(CultureInfo.InvariantCulture, $", then to {changes[i].To} on {changes[i].ChangedAtUtc:MM-dd HH:mm}");
+                continue;
+            }
+
+            // #11073: a run of changes that each go back to the count before reads as one clause with its times listed, not as
+            // "and back on" repeated.
+            int last = i;
+            while (last + 1 < changes.Count && changes[last + 1].To == changes[last].From)
+            {
+                last++;
+            }
+
+            if (last == i)
+            {
+                text.Append(CultureInfo.InvariantCulture, $" and back on {changes[i].ChangedAtUtc:MM-dd HH:mm}");
+                continue;
+            }
+
+            var times = changes.Skip(i).Take(last - i + 1).Select(c => c.ChangedAtUtc.ToString("MM-dd HH:mm", CultureInfo.InvariantCulture)).ToList();
+            text.Append(CultureInfo.InvariantCulture,
+                $", then switched between {changes[i].From} and {changes[i].To} CPUs on {string.Join(", ", times.Take(times.Count - 1))} and {times[^1]}");
+            i = last;
         }
 
         text.Append(CultureInfo.InvariantCulture, $". History is shown in today's {today} CPUs.");
