@@ -241,6 +241,102 @@ VALUES (1, $1, $2, 'procedure_stats', $3, 5, 'SUCCESS', $4, $4)",
     }
 
     [Fact]
+    public async Task A_rollup_bucket_of_only_negative_deltas_counts_no_cpu_hour_and_makes_no_unit()
+    {
+        // #10998: the io hourly keeps negative deltas, so neg.dbo's only bucket sums below 0. The raw arm counts no CPU for that hour.
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await ProcedureAsync(c, ct, "app", "t1", Day.AddHours(3).AddMinutes(20), 2_000_000);
+            await ProcedureAsync(c, ct, "neg", "dbo", Day.AddHours(3).AddMinutes(20), -4_000_000);
+        }, async (postgres, connectionString, ct) =>
+        {
+            await using (var owner = new NpgsqlConnection(connectionString))
+            {
+                await owner.OpenAsync(ct);
+                await DarlingMcpTestData.ExecAsync(owner, ct, MaterializedProcedureIoHourly());
+                await DarlingMcpTestData.ExecAsync(owner, ct, "DELETE FROM collect.procedure_stats");
+            }
+
+            var read = await ReadAsync(postgres, ct);
+            Assert.Equal(TimescaleSupport.ProcedureStatsIoHourlyView, read.CpuSource);
+            Assert.Equal(new double?[] { null, null, null, 2000, null, null }, CpuOf(read, "app", "t1"));
+            Assert.DoesNotContain(read.SchemaCpu, s => s.DatabaseName == "neg");
+            Assert.Contains("neg", read.ObservedDatabases);
+        });
+    }
+
+    [Fact]
+    public async Task A_rollup_bucket_whose_largest_measured_delta_is_zero_counts_zero_as_the_raw_arm_does()
+    {
+        /* #10998: the io hourly leaves baseline rows out, so each of its rows is measured. zero.dbo's one row has a delta of 0, and
+           mix.dbo's object has a delta of 0 and a negative delta in the same hour. The raw arm counts 0 for each hour, and so does the
+           rollup: not null, and not mix.dbo's sum below 0. */
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await ProcedureAsync(c, ct, "app", "t1", Day.AddHours(3).AddMinutes(20), 2_000_000);
+            await ProcedureAsync(c, ct, "zero", "dbo", Day.AddHours(3).AddMinutes(20), 0);
+            await ProcedureAsync(c, ct, "mix", "dbo", Day.AddHours(3).AddMinutes(10), 0);
+            await ProcedureAsync(c, ct, "mix", "dbo", Day.AddHours(3).AddMinutes(40), -3_000_000);
+        }, async (postgres, connectionString, ct) =>
+        {
+            var raw = await ReadAsync(postgres, ct);
+            Assert.Equal("procedure_stats", raw.CpuSource);
+            Assert.Equal(new double?[] { null, null, null, 0, null, null }, CpuOf(raw, "zero", "dbo"));
+            Assert.Equal(new double?[] { null, null, null, 0, null, null }, CpuOf(raw, "mix", "dbo"));
+
+            await using (var owner = new NpgsqlConnection(connectionString))
+            {
+                await owner.OpenAsync(ct);
+                await DarlingMcpTestData.ExecAsync(owner, ct, MaterializedProcedureIoHourly());
+                await DarlingMcpTestData.ExecAsync(owner, ct, "DELETE FROM collect.procedure_stats");
+            }
+
+            var rollup = await ReadAsync(postgres, ct);
+            Assert.Equal(TimescaleSupport.ProcedureStatsIoHourlyView, rollup.CpuSource);
+            Assert.Equal(new double?[] { null, null, null, 2000, null, null }, CpuOf(rollup, "app", "t1"));
+            Assert.Equal(new double?[] { null, null, null, 0, null, null }, CpuOf(rollup, "zero", "dbo"));
+            Assert.Equal(new double?[] { null, null, null, 0, null, null }, CpuOf(rollup, "mix", "dbo"));
+        });
+    }
+
+    [Fact]
+    public async Task A_legacy_hourly_bucket_of_only_baseline_rows_counts_no_cpu_hour_and_makes_no_unit()
+    {
+        /* #10998: the legacy procedure hourly has no sample interval filter, so base.dbo's baseline row (a sample interval of 0 and a delta
+           of 0) is a bucket whose sum is 0. The raw arm counts no CPU for that hour. */
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await ProcedureAsync(c, ct, "app", "t1", Day.AddHours(3).AddMinutes(20), 2_000_000);
+            await ProcedureAsync(c, ct, "base", "dbo", Day.AddHours(3).AddMinutes(20), 0, intervalSeconds: 0);
+        }, async (postgres, connectionString, ct) =>
+        {
+            await using (var owner = new NpgsqlConnection(connectionString))
+            {
+                await owner.OpenAsync(ct);
+                await DarlingMcpTestData.ExecAsync(owner, ct, TimescaleSupport.CreateProcedureStatsHourlySql
+                    .Replace("CREATE MATERIALIZED VIEW IF NOT EXISTS", "CREATE TABLE", StringComparison.Ordinal)
+                    .Replace("WITH (timescaledb.continuous) AS", "AS", StringComparison.Ordinal)
+                    .Replace("WITH NO DATA", "", StringComparison.Ordinal)
+                    .Replace("time_bucket('1 hour', collection_time)", "date_trunc('hour', collection_time)", StringComparison.Ordinal));
+                await DarlingMcpTestData.ExecAsync(owner, ct, "DELETE FROM collect.procedure_stats");
+            }
+
+            // The legacy hourly alone is measured, from 00:00 to 05:00, so it serves 01:00 to 04:00 and raw reads the edges.
+            var legacy = TimescaleSupport.ProcedureStatsHourlyView;
+            var coverage = new RollupCoverage(
+                new Dictionary<string, DateTime>(StringComparer.Ordinal) { [legacy] = DarlingMcpTestData.Naive(Day) },
+                new Dictionary<string, DateTime>(StringComparer.Ordinal),
+                RollupAvailability.None,
+                new Dictionary<string, DateTime>(StringComparer.Ordinal) { [legacy] = DarlingMcpTestData.Naive(Day.AddHours(5)) });
+            var read = await ReadAsync(postgres, ct, (_, _) => ValueTask.FromResult(coverage));
+            Assert.Equal("procedure_stats+" + legacy, read.CpuSource);
+            Assert.Equal(new double?[] { null, null, null, 2000, null, null }, CpuOf(read, "app", "t1"));
+            Assert.DoesNotContain(read.SchemaCpu, s => s.DatabaseName == "base");
+            Assert.Contains("base", read.ObservedDatabases);
+        });
+    }
+
+    [Fact]
     public async Task Sizes_take_the_newest_row_per_index_per_day_and_leave_out_an_index_missing_from_the_newest_run()
     {
         await WithStoreAsync(async (c, ct) =>

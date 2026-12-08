@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Analysis.PerfCast;
 
@@ -78,9 +79,13 @@ public static class TenantGrowthEngine
                 {
                     request = request with { HostDatabaseName = collected[0] };
                 }
-                else if (observed.Count > 0)
+                else if (observed.Count > 0 && !SystemDatabaseNames.Contains(request.HostDatabaseName, StringComparer.OrdinalIgnoreCase))
                 {
-                    // #10942: a database_name no read row carries is named as not collected, not as a database without tenant schemas.
+                    /* #10942: a database_name no read row carries is named as not collected, not as a database without tenant schemas.
+                       #10998: a system database name no read row carries in any case is the exception. It has no tenant schema whether or
+                       not a row carries it, so it goes on to the system-database reason. A collected database equal to it without case
+                       is matched above first, so a user database named like a system database keeps its own match, and two such names
+                       keep the refusal. */
                     return RefusedResult(string.Create(
                         CultureInfo.InvariantCulture,
                         $"database_name {request.HostDatabaseName} is not a database collected on this server: no module CPU or index size in the window carries it, in any case. The collected databases are: {NamesOf(observed)}.")) with { ListMismatch = true, ListMismatchParameter = DatabaseNameParameter };
@@ -571,7 +576,7 @@ public static class TenantGrowthEngine
     /// written, so the collector is not said to have not run.</summary>
     private static string NoGroupReason(TenantGrowthRequest request) => request.Databases.Count == 0
         ? request.CollectorRunsInWindow > 0
-            ? string.Create(CultureInfo.InvariantCulture, $"No workload group CPU was read for this server in the window, so there is no tenant to add more of. The resource_governor_stats collector logged {request.CollectorRunsInWindow} runs in it, but the store holds no workload group row for the window: the rows aged out of the store's retention or were never written.")
+            ? string.Create(CultureInfo.InvariantCulture, $"No workload group CPU was read for this server in the window, so there is no tenant to add more of. The resource_governor_stats collector logged {CountText.Plural(request.CollectorRunsInWindow, "run")} in it, but the store holds no workload group row for the window: the rows aged out of the store's retention or were never written.")
             : "No workload group CPU was read for this server in the window, so there is no tenant to add more of. The resource_governor_stats collector has not run in it."
         : "This server has only the internal and default workload groups, so there is no tenant workload group to add more of. Standard, Web and Express editions before SQL Server 2025 hold only those two. default is a tenant only when a tenant_include entry is exactly default.";
 

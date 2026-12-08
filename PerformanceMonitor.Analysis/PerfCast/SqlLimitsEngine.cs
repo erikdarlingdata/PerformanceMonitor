@@ -426,18 +426,22 @@ public static class SqlLimitsEngine
     }
 
     /// <summary>#10651: true for the database an Azure SQL Database's service objective describes when it was created after its newest file
-    /// rows were collected, so those files may be a dropped database's of the same name, or when a newer server properties read of it
+    /// rows were collected, so those files may be a dropped database's of the same name, or when a server properties row of it with a later collection time
     /// carries another database guid than those files (<see cref="SqlServerEditionInfo.FilesOfAnotherDatabase"/>, #10991), so they may
     /// be another database's.</summary>
     private static bool PredatesDatabase(SqlServerEditionInfo edition, string database) =>
         edition.Platform == PerfCastPlatform.AzureSqlDatabase && (edition.FilesPredateDatabase || edition.FilesOfAnotherDatabase)
         && string.Equals(edition.DatabaseName, database, StringComparison.Ordinal);
 
-    /// <summary>#10991: why files <see cref="SqlServerEditionInfo.FilesOfAnotherDatabase"/> marks may be another database's.</summary>
-    private const string OtherGuidFiles = "carry another database guid than the newer server properties read of that name, so they may be another database's";
+    /// <summary>#10991: why files <see cref="SqlServerEditionInfo.FilesOfAnotherDatabase"/> marks may be another database's. It claims no
+    /// read order (#11008): the flag compares collection times, each its run's start.</summary>
+    private const string OtherGuidFiles = "carry another database guid than a server properties row of that name with a later collection time, so they may be another database's";
 
     /// <summary>#10991: <see cref="OtherGuidFiles"/> for one file.</summary>
-    private const string OtherGuidFile = "carries another database guid than the newer server properties read of that name, so it may be another database's";
+    private const string OtherGuidFile = "carries another database guid than a server properties row of that name with a later collection time, so it may be another database's";
+
+    /// <summary>#11008: the basis of a file's limit withheld with its size (<see cref="SqlLimitFinding.LimitUnknown"/>).</summary>
+    internal const string WithheldFileLimitBasis = "not known, because the file may be another database's";
 
     private static void FileSizes(
         IReadOnlyList<DatabaseFileSize> files, SqlServerEditionInfo edition, bool boxed, int nearestListed, List<SqlLimitFinding> findings,
@@ -458,12 +462,16 @@ public static class SqlLimitsEngine
         var noFileCap = 0;
 
         // #10651: a file of the database an Azure SQL Database's service objective describes, collected before the database now under
-        // that name was created, may be a dropped database's, so it claims no size and no verdict and ranks with the unmeasured files.
+        // that name was created, may be a dropped database's, so it claims no size and no verdict and ranks with the unmeasured files. Its
+        // limit is withheld too (#11008): a file's limit is its own size or max size, or a cap only its use is judged against, so it says
+        // nothing about the database now under that name.
         (SqlLimitFinding, double, bool) Ranked(SqlLimitFinding finding, double ratio, DatabaseFileSize f, string kind) =>
             PredatesDatabase(edition, f.DatabaseName)
                 ? (finding with
                 {
                     Used = 0d,
+                    Limit = finding.Limit with { Value = 0d, Basis = WithheldFileLimitBasis },
+                    LimitUnknown = true,
                     Crossed = false,
                     Sentence = edition.FilesOfAnotherDatabase
                         ? $"The {kind} file {f.FileName} in {f.DatabaseName} {OtherGuidFile}, and its size is not known."
@@ -857,7 +865,10 @@ public static class SqlLimitsEngine
                 assumptions.Add(new("database_size_objective_unverified", droppedObjective
                     ? $"The data files of {db.Key} were sized after the service objective {objective ?? "unknown"} was read, which was before the database now under that name was created, so the objective may be a dropped database's, and the size is not checked against {capHeld}."
                     : filesObjective is not null
-                        ? $"The data files of {db.Key} name the service objective {filesObjective}, which the reference table has no size cap for, and were sized after the service objective {objective ?? "unknown"} was read, so the size is not checked against {capHeld}."
+                        // #11008: with the same guid on both reads, in no order, as the files-row arm above says it (#10991).
+                        ? r.Edition.SameDatabaseGuidOnBothReads
+                            ? $"The data files of {db.Key} name the service objective {filesObjective}, which the reference table has no size cap for: the server properties read the service objective {objective ?? "unknown"}, {SameGuidScaled}, and the size is not checked against {capHeld}."
+                            : $"The data files of {db.Key} name the service objective {filesObjective}, which the reference table has no size cap for, and were sized after the service objective {objective ?? "unknown"} was read, so the size is not checked against {capHeld}."
                         : r.Edition.SameDatabaseGuidOnBothReads
                             ? $"The data files of {db.Key} name no one service objective: the server properties read the service objective {objective ?? "unknown"}, {SameGuidMayHaveScaled}, and the size is not checked against {(objectiveCap ? "its size cap" : capHeld)}."
                             : $"The data files of {db.Key} were sized after the service objective {objective ?? "unknown"} was read, so the database may have been scaled since, and the size is not checked against {(objectiveCap ? "its size cap" : capHeld)}."));

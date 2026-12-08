@@ -2030,6 +2030,7 @@ public sealed partial class DarlingWorker
         }
 
         /* #4938: the daily runs detached from those bodies join the wait inside DrainInFlightAsync. */
+        ShutdownDrainStartingForTest?.Invoke(inFlightSweeps);
         await DrainInFlightAsync(inFlightSweeps);
 
         /* #5985: the last query-tag sightings flush. The collection bodies have drained, so nothing appends any more; what
