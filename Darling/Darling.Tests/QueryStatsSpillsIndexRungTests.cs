@@ -246,8 +246,10 @@ public sealed class QueryStatsSpillsIndexRungTests
                         )", ct));
 
             await DarlingMcpTestData.ExecAsync(connection, ct, "ANALYZE collect.query_stats");
-            var (_, indexedRows) = await ReadSpillsAsync(connection, forceNoIndex: false, ct);
-            var (_, scanRows) = await ReadSpillsAsync(connection, forceNoIndex: true, ct);
+            var (indexed, indexedRows) = await ReadSpillsAsync(connection, forceNoIndex: false, ct);
+            Assert.True(indexed, "the spills read beside a compressed chunk does not scan " + QueryStatsSpillsIndex.IndexName);
+            var (scanIndexed, scanRows) = await ReadSpillsAsync(connection, forceNoIndex: true, ct);
+            Assert.False(scanIndexed, "the run with index and bitmap scans off still reads the index");
             Assert.Equal(ExpectedRows(), indexedRows);
             Assert.Equal(scanRows, indexedRows);
             bodySucceeded = true;

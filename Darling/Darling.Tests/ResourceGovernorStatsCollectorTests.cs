@@ -90,7 +90,7 @@ public sealed class ResourceGovernorStatsCollectorTests
             }
 
             var row = new ResourceGovernorStatsCollector.Row(
-                g.Id, g.Name, g.PoolId, g.Epoch, g.CpuMs, g.Requests, 0, 0, 1, 0, 0, "MEDIUM", 0, 0, 0, pool, 0, 100, 100, 1024, 512, 0, true, 0);
+                g.Id, g.Name, g.PoolId, g.Epoch, g.CpuMs, g.Requests, 0, 0, 1, 0, 0, "MEDIUM", 0, 0, 0, pool, 0, 100, 100, 1024, 512, 0, true, 0, 12.5);
             var writer = new ResourceGovernorRecordingWriter();
             ResourceGovernorStatsCollector.Instance.WritePayload(row, writer, context);
             Assert.Equal(ResourceGovernorStatsCollector.Instance.PayloadColumns.Count, writer.Values.Count);
@@ -222,11 +222,13 @@ public sealed class ResourceGovernorStatsCollectorTests
             table.Columns.Add(column.Name, type);
         }
 
+        table.Columns.Add("request_max_memory_grant_percent", typeof(double));
+
         object?[] Values(int groupId, string name, object? importance) => new object?[]
         {
             groupId, name, 2, Epoch1, 100L, 10L, DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value, importance ?? DBNull.Value,
             DBNull.Value, DBNull.Value, DBNull.Value, "default", Epoch1, 900L, DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value,
-            DBNull.Value, DBNull.Value, DBNull.Value,
+            DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value,
         };
 
         table.Rows.Add(Values(2, "default", "MEDIUM"));
@@ -242,6 +244,65 @@ public sealed class ResourceGovernorStatsCollectorTests
         Assert.Null(rows[0].TotalQueuedRequestCount);
         Assert.Null(rows[0].ResourceGovernorEnabled);
         Assert.Null(rows[0].CapCpuPercent);
+        Assert.Null(rows[0].RequestMaxMemoryGrantPercent);
+    }
+
+    /// <summary>
+    /// #11042: the read maps the grant cap at its ordinal as a double, a fractional cap intact and a whole one from a server with only the
+    /// integer column (which the statement converts to float) unchanged, and the payload carries it last, as read, never differenced.
+    /// </summary>
+    [Fact]
+    public async Task TheReadCarriesTheGrantCapAsADoubleAndThePayloadWritesItLast()
+    {
+        using var table = ReadTable((2, "default", 2, "default", Epoch1, 1000, 10, 5000), (256, "reports", 2, "default", Epoch1, 2000, 20, 5000));
+        table.Rows[0]["request_max_memory_grant_percent"] = 12.5;
+        table.Rows[1]["request_max_memory_grant_percent"] = 25.0;
+
+        var (_, written) = await ReadAndWriteAsync(new CollectorDeltaCalculator(), T0, table);
+
+        var last = ResourceGovernorStatsCollector.Instance.PayloadColumns.Count - 1;
+        Assert.Equal("request_max_memory_grant_percent", ResourceGovernorStatsCollector.Instance.PayloadColumns[last].Name);
+        Assert.Equal(12.5, written[0][last]);
+        Assert.Equal(25.0, written[1][last]);
+    }
+
+    /// <summary>#11042: a cap the server did not return is stored NULL, never 0, so a reader treats it as unknown.</summary>
+    [Fact]
+    public async Task AGrantCapTheServerDidNotReturnIsWrittenNull()
+    {
+        using var table = ReadTable((2, "default", 2, "default", Epoch1, 1000, 10, 5000));
+        table.Rows[0]["request_max_memory_grant_percent"] = DBNull.Value;
+
+        var (_, written) = await ReadAndWriteAsync(new CollectorDeltaCalculator(), T0, table);
+
+        Assert.Null(written[0][ResourceGovernorStatsCollector.Instance.PayloadColumns.Count - 1]);
+    }
+
+    /// <summary>
+    /// #11042: SQL Server 2019 and later and Managed Instance have the numeric column and an older server lacks it, so the statement differs by
+    /// version, an unknown version takes the older server's statement (naming a missing column fails the batch), and the same engine gets the
+    /// same statement however it is asked.
+    /// </summary>
+    [Fact]
+    public void TheStatementReadsTheNumericCapOnlyWhereTheServerHasIt()
+    {
+        static string TextFor(CollectorTargetInfo target) => ResourceGovernorStatsCollector.Instance.BuildQuery(new CollectorContext
+        {
+            ServerId = 7,
+            ServerName = "example-sql-01",
+            CollectionTime = T0,
+            Deltas = new CollectorDeltaCalculator(),
+            Target = target,
+        }).Text;
+
+        var sql2017 = TextFor(new CollectorTargetInfo { SqlMajorVersion = 14 });
+        var sql2019 = TextFor(new CollectorTargetInfo { SqlMajorVersion = 15 });
+        Assert.NotEqual(sql2017, sql2019);
+        Assert.Equal(sql2019, TextFor(new CollectorTargetInfo { SqlMajorVersion = 17 }));
+        Assert.Equal(sql2017, TextFor(new CollectorTargetInfo { SqlMajorVersion = 13 }));
+        Assert.Equal(sql2017, TextFor(new CollectorTargetInfo()));
+        /* Managed Instance reports a low major version and carries the current engine. */
+        Assert.Equal(sql2019, TextFor(new CollectorTargetInfo { IsAzureManagedInstance = true, SqlMajorVersion = 12 }));
     }
 
     /// <summary>A result set in the statement's 26 ordinals: one row per group, with its pool's id, name, epoch and CPU beside it.</summary>
@@ -261,11 +322,13 @@ public sealed class ResourceGovernorStatsCollectorTests
             table.Columns.Add(column.Name, type);
         }
 
+        table.Columns.Add("request_max_memory_grant_percent", typeof(double));
+
         foreach (var g in groups)
         {
             table.Rows.Add(
                 g.GroupId, g.Name, g.PoolId, Epoch1, g.CpuMs, g.Requests, 0L, 0L, 1, 0, 0, "MEDIUM", 0, 0, 0,
-                g.PoolName, g.PoolEpoch, g.PoolCpuMs, 0, 100, 100, 1024L, 512L, 0L, true, 0);
+                g.PoolName, g.PoolEpoch, g.PoolCpuMs, 0, 100, 100, 1024L, 512L, 0L, true, 0, 25.0);
         }
 
         return table;

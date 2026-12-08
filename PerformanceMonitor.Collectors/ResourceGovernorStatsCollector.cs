@@ -125,7 +125,8 @@ public sealed class ResourceGovernorStatsCollector : CollectorDefinitionBase<Res
         long? UsedMemoryKb,
         long? OutOfMemoryCount,
         bool? ResourceGovernorEnabled,
-        int? ClassifierFunctionId)
+        int? ClassifierFunctionId,
+        double? RequestMaxMemoryGrantPercent)
     {
         internal string Key => SeriesKey(GroupId, GroupName, StatisticsStartTime);
     }
@@ -139,7 +140,21 @@ public sealed class ResourceGovernorStatsCollector : CollectorDefinitionBase<Res
         => id.ToString(CultureInfo.InvariantCulture) + ":" + (name ?? string.Empty) + ":"
            + (statisticsStartTime?.ToString("yyyy-MM-ddTHH:mm:ss.fff", CultureInfo.InvariantCulture) ?? "none");
 
-    private const string QueryText = @"
+    /// <summary>
+    /// The workload group's per-request memory grant cap, as a double either way (#11042). SQL Server 2019 and later, and Managed Instance, carry
+    /// <c>request_max_memory_grant_percent_numeric</c>, which holds a fractional cap such as 12.5 that the integer column rounds. An older server
+    /// has only the integer column. Both are compile-time constants swapped into the text, never collected text.
+    /// </summary>
+    private const string GrantPercentToken = "{grant_percent}";
+
+    private const string GrantPercentNumeric = "wg.request_max_memory_grant_percent_numeric";
+
+    private const string GrantPercentInteger = "CONVERT(float, wg.request_max_memory_grant_percent)";
+
+    /// <summary>The first release with <c>request_max_memory_grant_percent_numeric</c>: SQL Server 2019 (Microsoft Learn).</summary>
+    internal const int NumericGrantPercentMajorVersion = 15;
+
+    private const string QueryTextTemplate = @"
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
 
 SELECT /* PerformanceMonitorLite */
@@ -168,7 +183,8 @@ SELECT /* PerformanceMonitorLite */
     used_memory_kb = rp.used_memory_kb,
     out_of_memory_count = rp.out_of_memory_count,
     resource_governor_enabled = rgc.is_enabled,
-    classifier_function_id = drgc.classifier_function_id
+    classifier_function_id = drgc.classifier_function_id,
+    request_max_memory_grant_percent = {grant_percent}
 FROM sys.dm_resource_governor_workload_groups AS wg
 JOIN sys.dm_resource_governor_resource_pools AS rp
   ON rp.pool_id = wg.pool_id
@@ -184,6 +200,10 @@ ORDER BY
     wg.pool_id,
     wg.group_id
 OPTION(RECOMPILE);";
+
+    private static readonly string QueryTextNumericGrant = QueryTextTemplate.Replace(GrantPercentToken, GrantPercentNumeric, StringComparison.Ordinal);
+
+    private static readonly string QueryTextIntegerGrant = QueryTextTemplate.Replace(GrantPercentToken, GrantPercentInteger, StringComparison.Ordinal);
 
     public override string Name => "resource_governor_stats";
 
@@ -210,7 +230,12 @@ OPTION(RECOMPILE);";
 
     public override bool RunsPerDatabase(CollectorTargetInfo target) => false;
 
-    public override CollectorQuery BuildQuery(CollectorContext context) => new(QueryText);
+    /// <summary>
+    /// SQL Server 2019 and later and Managed Instance read the numeric cap. An unknown version (0) takes the integer column: naming a column the
+    /// server lacks fails the whole batch, which is worse than a rounded cap (#11042). Azure SQL Database never reaches here (<see cref="AppliesTo"/>).
+    /// </summary>
+    public override CollectorQuery BuildQuery(CollectorContext context)
+        => new(context.Target.MeetsMinimumVersion(NumericGrantPercentMajorVersion, unknownIsNewest: false) ? QueryTextNumericGrant : QueryTextIntegerGrant);
 
     public override IReadOnlyList<CollectorColumn> PayloadColumns { get; } = new[]
     {
@@ -244,6 +269,9 @@ OPTION(RECOMPILE);";
         new CollectorColumn("delta_request_count", CollectorColumnType.BigInt),
         new CollectorColumn("delta_pool_cpu_usage_ms", CollectorColumnType.BigInt),
         new CollectorColumn("sample_interval_seconds", CollectorColumnType.Integer),
+        /* #11042: appended LAST, after the delta columns, so a store the V349 ALTER upgraded and a fresh store (generated from this list) share one
+           physical column order. A setting, not a counter: stored as read, never differenced. */
+        new CollectorColumn("request_max_memory_grant_percent", CollectorColumnType.Double),
     };
 
     public override async ValueTask<List<Row>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
@@ -288,7 +316,8 @@ OPTION(RECOMPILE);";
                 UsedMemoryKb: NullableInt64(reader, 22),
                 OutOfMemoryCount: NullableInt64(reader, 23),
                 ResourceGovernorEnabled: reader.IsDBNull(24) ? null : Convert.ToBoolean(reader.GetValue(24), CultureInfo.InvariantCulture),
-                ClassifierFunctionId: NullableInt32(reader, 25)));
+                ClassifierFunctionId: NullableInt32(reader, 25),
+                RequestMaxMemoryGrantPercent: NullableDouble(reader, 26)));
         }
 
         /* The group families key on the group key and the pool family on the pool key, so each takes its own snapshot: a write that fails
@@ -350,7 +379,8 @@ OPTION(RECOMPILE);";
             .Value(deltaCpu)
             .Value(deltaRequests)
             .Value(pool.Delta)
-            .Value(sampleIntervalSeconds);
+            .Value(sampleIntervalSeconds)
+            .Value(row.RequestMaxMemoryGrantPercent);
     }
 
     private static string? NullableString(DbDataReader reader, int ordinal) => reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);
@@ -359,6 +389,9 @@ OPTION(RECOMPILE);";
 
     private static long? NullableInt64(DbDataReader reader, int ordinal)
         => reader.IsDBNull(ordinal) ? null : Convert.ToInt64(reader.GetValue(ordinal), CultureInfo.InvariantCulture);
+
+    private static double? NullableDouble(DbDataReader reader, int ordinal)
+        => reader.IsDBNull(ordinal) ? null : Convert.ToDouble(reader.GetValue(ordinal), CultureInfo.InvariantCulture);
 
     private static int? NullableInt32(DbDataReader reader, int ordinal)
         => reader.IsDBNull(ordinal) ? null : Convert.ToInt32(reader.GetValue(ordinal), CultureInfo.InvariantCulture);

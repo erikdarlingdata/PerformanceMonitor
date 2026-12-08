@@ -4267,6 +4267,9 @@ END $$;";
            plan_risk spills read. Additive: an older build never reads it, so no rollback line. Runs under V348CommandTimeoutSeconds for a store
            without TimescaleDB, where the build reads the whole heap. */
         new Migration(QueryStatsSpillsIndex.Version, "query-stats-spills-index", QueryStatsSpillsIndex.MigrationSql),
+        /* V349 (#11042): collect.resource_governor_stats.request_max_memory_grant_percent, the workload group's per-request memory grant cap. Nullable,
+           no DEFAULT, no backfill, on a plain table. An older build writes NULL there and reads nothing different, so no rollback line. */
+        new Migration(ResourceGovernorGrantPercent.Version, "resource-governor-grant-percent", ResourceGovernorGrantPercent.MigrationSql),
     };
 
     /// <summary>
