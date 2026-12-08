@@ -62,8 +62,9 @@ public static partial class DarlingHeadroomReader
     /// the parse (<see cref="DarlingPlanRiskRead.WithoutLeadingBom"/>), so text and gzip with leading BOMs are judged alike. The two are not
     /// picked alike: the store's test skips a text sample of only BOMs in the one read, but it cannot look inside gzip, so a gzip sample of
     /// only BOMs is picked, found blank by this test once the read inflates it, and its digest excluded, which spends one of the
-    /// <see cref="PlanRiskPickRounds"/> reads. A hash whose newest samples carry that many distinct such gzip digests counts in plans_missing,
-    /// where the same samples as text are skipped to an older plan.
+    /// <see cref="PlanRiskPickRounds"/> reads. Excluded digests are shared by every hash in the call, so one read can pass over several such
+    /// digests. A hash counts in plans_missing this way only when every one of its reads picks a gzip sample of only BOMs, where the same
+    /// samples as text are skipped to an older plan.
     /// </summary>
     internal static bool HasPlanContent(string? text) => text is not null && text.AsSpan().IndexOfAnyExcept(" \t\r\n\uFEFF") >= 0;
 
