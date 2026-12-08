@@ -25,9 +25,22 @@ internal sealed class CapturingTestLogger : ILogger
     private readonly List<string> _lines = new();
     private readonly List<Exception?> _exceptions = new();
 
-    /// <summary>Every line logged so far, joined for embedding in an assertion message. It also carries each line's
-    /// exception as a bracketed type and message, because the formatted line does not print it (#10961).</summary>
+    /// <summary>Every line logged so far, joined for embedding in an assertion message.</summary>
     public string Joined
+    {
+        get
+        {
+            lock (_lines)
+            {
+                return _lines.Count == 0 ? "(no log lines captured)" : string.Join(" | ", _lines);
+            }
+        }
+    }
+
+    /// <summary>The same join as <see cref="Joined"/>, with each line's exception appended as <c> [Type: message]</c>.
+    /// It is for failure messages only, because a structured formatter does not print the exception (#10961).
+    /// Assertions on log content use <see cref="Joined"/>, so an exception message cannot match them.</summary>
+    public string JoinedWithExceptions
     {
         get
         {
