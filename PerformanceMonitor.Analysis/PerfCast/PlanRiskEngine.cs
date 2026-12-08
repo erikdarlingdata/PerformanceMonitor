@@ -43,11 +43,24 @@ public static class PlanRiskEngine
     public const string LinePerQueryGrantCap = "per_query_grant_cap";
     public const string LineItsOwnGrant = "its_own_grant";
 
-    /// <summary>The store line's source: 25% of the default pool's regular resource semaphore target.</summary>
+    /// <summary>The store line's source: the default workload group's request_max_memory_grant_percent (25% unless the store holds the group's own
+    /// setting, #11042) of the default pool's regular resource semaphore target.</summary>
     public const string LineSourceSemaphore = "resource_semaphore_target_memory";
 
     /// <summary>The fallback line's source: the plan's own EstimatedAvailableMemoryGrant.</summary>
     public const string LineSourcePlan = "plan_estimated_available_memory_grant";
+
+    /// <summary>The Resource Governor default request_max_memory_grant_percent, the share the line takes when the store holds no cap for the default
+    /// workload group (#11042).</summary>
+    public const double DefaultGrantCapPercent = 25;
+
+    /// <summary>
+    /// <paramref name="percent"/> when it can be a default workload group's request_max_memory_grant_percent (#11042), else null: finite, above 0
+    /// and at most 100. The setting allows 0 through 100 (a fraction from SQL Server 2019, an integer from 1 before it), but the default group
+    /// runs a query at the memory it requires when that is over its cap, so a 0 cap is no line a grant is judged against and counts as not read.
+    /// </summary>
+    public static double? ValidGrantCapPercent(double? percent) =>
+        percent is { } p && double.IsFinite(p) && p > 0 && p <= 100 ? p : null;
 
     /// <summary>The smallest row-dependent grant part, in KB, that counts as scaling with rows.</summary>
     public const long ScalingPartMinimumKb = 1024;
@@ -270,9 +283,22 @@ public static class PlanRiskEngine
             new("estimated_plans", "Stored plans are estimated plans: the optimizer's row estimates, not what ran. Spills come from query_stats, never from plan XML."),
             new("newest_plan", string.Create(Inv, $"Each query's newest stored plan among its newest {RecentSamples} samples at or before as_of is judged, which may not be the plan that used the most CPU in the lookback.")),
         };
-        list.Add(request.StoreLineKb is not null
-            ? new("grant_cap_default_percent", "The line is 25% of the default pool's regular resource semaphore target, the Resource Governor default request_max_memory_grant_percent. The workload group's own setting is not read, so a server that lowered it crosses sooner, and a query in another resource pool has that pool's own limit.")
-            : new("grant_cap_from_plan", string.Create(Inv, $"There is {NoStoreLine(request)}, so each plan's own EstimatedAvailableMemoryGrant is its line.")));
+        if (request.StoreLineKb is null)
+        {
+            list.Add(new("grant_cap_from_plan", string.Create(Inv, $"There is {NoStoreLine(request)}, so each plan's own EstimatedAvailableMemoryGrant is its line.")));
+        }
+        else if (request.GrantCapPercent is { } cap)
+        {
+            /* #11042: the line is drawn at the percent the server's default workload group is set to. */
+            string stored = request.GrantCapSnapshotUtc is { } at ? string.Create(Inv, $", as stored at {DateTime.SpecifyKind(at, DateTimeKind.Utc):o}") : "";
+            list.Add(new("grant_cap_default_group_percent", string.Create(Inv,
+                $"The line is the default workload group's request_max_memory_grant_percent ({cap:0.####}%) of the default pool's regular resource semaphore target{stored}. query_stats does not record a query's workload group, so the default group is the one read, and a query in another workload group has that group's cap.")));
+        }
+        else
+        {
+            list.Add(new("grant_cap_default_percent", "The line is 25% of the default pool's regular resource semaphore target, the Resource Governor default request_max_memory_grant_percent. The workload group's own setting is not read, so a server that lowered it crosses sooner, and a query in another resource pool has that pool's own limit."));
+        }
+
         if (candidates.Count > 0 && !request.SpillsRead)
         {
             list.Add(new("spills_not_read", SpillsNotReadSentence(request)));

@@ -1297,6 +1297,75 @@ VALUES (4, $4, $2, $3, 0, 2, 900), (1, $1, $2, $3, 0, 2, 200), (2, $1, $2, $3, 1
         });
     }
 
+    private static int _rgId = 9000;
+
+    /// <summary>One resource_governor_stats group row collected at <paramref name="at"/> with <paramref name="cap"/> as its
+    /// request_max_memory_grant_percent (#11042).</summary>
+    private static Task GroupCapAsync(NpgsqlConnection c, CancellationToken ct, DateTime at, int groupId, int poolId, double? cap) =>
+        DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.resource_governor_stats
+    (collection_id, collection_time, server_id, server_name, group_id, group_name, pool_id, statistics_start_time, total_cpu_usage_ms,
+     total_request_count, delta_cpu_usage_ms, delta_request_count, delta_pool_cpu_usage_ms, sample_interval_seconds, request_max_memory_grant_percent)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, 0, 0, 0, 0, 300, $9)",
+            (long)Interlocked.Increment(ref _rgId), DarlingMcpTestData.Naive(at), BoxId, BoxServer, groupId, groupId == 2 ? "default" : "g" + groupId,
+            poolId, DarlingMcpTestData.Naive(Matched.AddDays(-30)), (object?)cap ?? DBNull.Value);
+
+    private static Task SemaphoreAsync(NpgsqlConnection c, CancellationToken ct) => DarlingMcpTestData.ExecAsync(c, ct,
+        @"INSERT INTO collect.memory_grant_stats (collection_id, collection_time, server_id, server_name, resource_semaphore_id, pool_id, target_memory_mb)
+VALUES (1, $1, $2, $3, 0, 2, 200)",
+        DarlingMcpTestData.Naive(Matched), BoxId, BoxServer);
+
+    [Fact]
+    public async Task TheDefaultWorkloadGroupsStoredCapIsTheLine_AndAnotherGroupsPoolsOrLaterRowsAreNot()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
+        {
+            await CpuHourAsync(c, ct, Matched);
+            await FullRowAsync(c, ct, 1, Matched.AddMinutes(30), "0xG01", 50_000_000, CrossingPlanXml);
+            await SemaphoreAsync(c, ct);
+            await GroupCapAsync(c, ct, Matched.AddMinutes(1), 2, 2, 50);       /* an older default group cap */
+            await GroupCapAsync(c, ct, Matched.AddMinutes(10), 2, 2, 12.5);    /* the newest in the window: the line */
+            await GroupCapAsync(c, ct, Matched.AddMinutes(20), 256, 2, 10);    /* another group, newer: ignored */
+            await GroupCapAsync(c, ct, Matched.AddMinutes(25), 2, 1, 3);       /* the default group's id in another pool: ignored */
+            await GroupCapAsync(c, ct, AsOf.AddHours(1), 2, 2, 5);             /* after the window end: ignored */
+        }, async (postgres, ct) =>
+        {
+            var node = await SectionAsync(postgres, ct);
+            var query = Assert.Single(node.GetProperty("queries").EnumerateArray());
+            var line = query.GetProperty("line");
+            /* 12.5% of 200 MB is 25,600 KB, under the plan's 40,960 KB serial desired grant, so it is over the line today. */
+            Assert.Equal(25600, line.GetProperty("kb").GetInt64());
+            Assert.Equal(PlanRiskEngine.EntryCappedToday, query.GetProperty("state").GetString());
+            var keys = node.GetProperty("assumptions").EnumerateArray().Select(a => a.GetProperty("key").GetString()).ToList();
+            Assert.Contains("grant_cap_default_group_percent", keys);
+            Assert.DoesNotContain("grant_cap_default_percent", keys);
+        });
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(0.0)]
+    [InlineData(150.0)]
+    public async Task ANullOrOutOfRangeDefaultGroupCap_KeepsTheQuarterLine(double? stored)
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
+        {
+            await CpuHourAsync(c, ct, Matched);
+            await FullRowAsync(c, ct, 1, Matched.AddMinutes(30), "0xG02", 50_000_000, CrossingPlanXml);
+            await SemaphoreAsync(c, ct);
+            await GroupCapAsync(c, ct, Matched.AddMinutes(10), 2, 2, stored);
+        }, async (postgres, ct) =>
+        {
+            var node = await SectionAsync(postgres, ct);
+            var query = Assert.Single(node.GetProperty("queries").EnumerateArray());
+            Assert.Equal(51200, query.GetProperty("line").GetProperty("kb").GetInt64());
+            Assert.Equal(1.3m, query.GetProperty("crossing_multiplier").GetDecimal());
+            var keys = node.GetProperty("assumptions").EnumerateArray().Select(a => a.GetProperty("key").GetString()).ToList();
+            Assert.Contains("grant_cap_default_percent", keys);
+            Assert.DoesNotContain("grant_cap_default_group_percent", keys);
+        });
+    }
+
     [Fact]
     public async Task ASnapshotWithNoDefaultPoolRowIsNamedAsSuchWhenNoPlanHasALine()
     {

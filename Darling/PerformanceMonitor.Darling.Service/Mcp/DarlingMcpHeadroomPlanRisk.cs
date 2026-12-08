@@ -45,7 +45,7 @@ internal static class DarlingMcpHeadroomPlanRisk
     /// <summary>The largest plan the section parses (<see cref="DarlingPlanRiskRead.PlanRiskMaxParseBytes"/>).</summary>
     internal const long PlanRiskMaxParseBytes = DarlingPlanRiskRead.PlanRiskMaxParseBytes;
 
-    /// <summary>The share of the default pool's regular semaphore target one query can be granted (<see cref="DarlingPlanRiskRead.GrantCapPercent"/>).</summary>
+    /// <summary>The share of the default pool's regular semaphore target one query can be granted when the store holds no cap for the default workload group (<see cref="DarlingPlanRiskRead.GrantCapPercent"/>, #11042).</summary>
     internal const int GrantCapPercent = DarlingPlanRiskRead.GrantCapPercent;
 
     /// <summary>Test seam (#10535): runs just before the plans are parsed with the token the section reads under, so a test can fail or

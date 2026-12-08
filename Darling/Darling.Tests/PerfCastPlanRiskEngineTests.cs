@@ -317,4 +317,56 @@ public sealed class PerfCastPlanRiskEngineTests
         Assert.Equal(1_024_000, DarlingMcpHeadroomPlanRisk.LineKb(rows));
         Assert.Null(DarlingMcpHeadroomPlanRisk.LineKb(rows.Take(2).ToList()));
     }
+
+    [Fact]
+    public void ADefaultGroupCapOf12Point5_MovesTheLineAndTheFlaggedSet_ComparedWithThe25PercentDefault()
+    {
+        /* #11042: the default pool's regular semaphore target is 80 MB. 25% of it is 20,480 KB and 12.5% is 10,240 KB. */
+        var rows = new List<PerformanceMonitor.Darling.Storage.ResourceSemaphoreRow>
+        {
+            new(AsOf, 0, 2, 80, null, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, null),
+        };
+        PlanRiskCandidate[] candidates =
+        [
+            Candidate("0xA", Grant(1000, 11000), rank: 1),
+            Candidate("0xB", Grant(1000, 2100), rank: 2),
+        ];
+
+        long? defaultLine = DarlingMcpHeadroomPlanRisk.LineKb(rows);
+        long? cappedLine = PerformanceMonitor.Darling.Storage.DarlingPlanRiskRead.LineKb(rows, 12.5);
+        Assert.Equal(20480, defaultLine);
+        Assert.Equal(10240, cappedLine);
+
+        var atDefault = PlanRiskEngine.Compute(new PlanRiskRequest(candidates, defaultLine));
+        var atCap = PlanRiskEngine.Compute(new PlanRiskRequest(candidates, cappedLine, GrantCapPercent: 12.5, GrantCapSnapshotUtc: AsOf));
+
+        /* At 25% only 0xA crosses (at 2.0x), and 0xB would need over 10x. At 12.5% 0xA's own 11,000 KB is over the line today and 0xB crosses at 8.4x. */
+        var onlyA = Assert.Single(atDefault.Queries);
+        Assert.Equal("0xA", onlyA.QueryHash);
+        Assert.Equal(PlanRiskEngine.EntryCrossesWithGrowth, onlyA.State);
+        Assert.Equal(2, atCap.Queries.Count);
+        Assert.Equal(PlanRiskEngine.EntryCappedToday, atCap.Queries.Single(q => q.QueryHash == "0xA").State);
+        Assert.Equal(8.4m, atCap.Queries.Single(q => q.QueryHash == "0xB").CrossingMultiplier);
+
+        /* The assumption names the group and the percent, and the 25% one is gone. */
+        var sentence = Assert.Single(atCap.Assumptions, a => a.Key == "grant_cap_default_group_percent").Sentence;
+        Assert.Contains("default workload group", sentence, StringComparison.Ordinal);
+        Assert.Contains("(12.5%)", sentence, StringComparison.Ordinal);
+        Assert.DoesNotContain(atCap.Assumptions, a => a.Key == "grant_cap_default_percent");
+        Assert.DoesNotContain(atDefault.Assumptions, a => a.Key == "grant_cap_default_group_percent");
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(0.0)]
+    [InlineData(-5.0)]
+    [InlineData(150.0)]
+    [InlineData(double.NaN)]
+    public void ACapOutsideTheSettingsRange_IsNotRead(double? percent) => Assert.Null(PlanRiskEngine.ValidGrantCapPercent(percent));
+
+    [Theory]
+    [InlineData(0.5)]
+    [InlineData(12.5)]
+    [InlineData(100.0)]
+    public void ACapInsideTheSettingsRange_IsRead(double percent) => Assert.Equal(percent, PlanRiskEngine.ValidGrantCapPercent(percent));
 }

@@ -42,11 +42,15 @@ public sealed record PlanRiskCandidate(
 /// says a snapshot was read in the window, so a null <paramref name="StoreLineKb"/> means that snapshot had no default pool regular
 /// semaphore row with a target above 0 rather than no snapshot at all (#10978). <paramref name="SpillsRead"/> is false when the spills read
 /// did not finish within its own <paramref name="SpillsReadSeconds"/> (#11039): no query is judged on its spills, and no sentence says
-/// one has none.
+/// one has none. <paramref name="GrantCapPercent"/> is the default workload group's own request_max_memory_grant_percent as the store read it
+/// (#11042), the share of the semaphore target <paramref name="StoreLineKb"/> was drawn at: null when the store holds none (an older row,
+/// the collector not yet run) or one outside what the setting allows, and the line is then the Resource Governor default of 25%.
+/// <paramref name="GrantCapSnapshotUtc"/> is the collection time of the stored row the cap was read from.
 /// </summary>
 public sealed record PlanRiskRequest(
     IReadOnlyList<PlanRiskCandidate> Candidates, long? StoreLineKb, long? LargestGrantGivenKb = null, string? SpillReachNote = null,
-    DateTime? StoreLineSnapshotUtc = null, bool StoreSnapshotRead = false, bool SpillsRead = true, int SpillsReadSeconds = 0);
+    DateTime? StoreLineSnapshotUtc = null, bool StoreSnapshotRead = false, bool SpillsRead = true, int SpillsReadSeconds = 0,
+    double? GrantCapPercent = null, DateTime? GrantCapSnapshotUtc = null);
 
 /// <summary>One listed query (#10535). The grant fields are null on a spills_today entry, the spill fields null on a grant entry.
 /// <paramref name="SpillExecutions"/> counts the executions of the intervals that spilled and <paramref name="Spills"/> their spills.
