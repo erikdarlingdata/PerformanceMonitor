@@ -140,9 +140,10 @@ def answers(verdict="success", pulls=None, files=(), entries=None, changed_files
     return out
 
 
-def decide(ev=None, **kw):
+def decide(ev=None, forgive=None, **kw):
+    """forgive stands for ci-forgive-cleanup-legs.sh (#11000): by default it forgives nothing, so no check runs the real script."""
     stub = Stub(answers(**kw))
-    return fr.decide(ev or event(), stub), stub
+    return fr.decide(ev or event(), stub, forgive or (lambda *a: False)), stub
 
 
 # --- the happy path: a green fork run, head unchanged, approved on that sha by a maintainer, writes success --------------------
@@ -173,6 +174,26 @@ check("run failed, verdict success: state", (d.write, d.state), (True, "failure"
 check("run failed, verdict success: description names the run", "run" in d.description and "failure" in d.description, True)
 d, _ = decide(event(conclusion="cancelled"))
 check("run cancelled, verdict success: state", (d.write, d.state), (True, "failure"))
+
+# --- #11000: a failed run whose failed legs the forgive script forgives counts as passed, as the verdict job counts it ---------
+asked = []
+def forgiving(repo, run_id, attempt):
+    asked.append((repo, run_id, attempt))
+    return True
+ev = event(conclusion="failure")
+ev["workflow_run"]["run_attempt"] = 2
+d, _ = decide(ev, forgive=forgiving)
+check("run failed, legs forgiven: state", (d.write, d.state), (True, "success"))
+check("run failed, legs forgiven: asks the script for this repository, run and attempt", asked, [(REPO, str(RUN_ID), 2)])
+d, _ = decide(event(conclusion="failure"), forgive=lambda *a: False)
+check("run failed, legs not forgiven: state", (d.write, d.state), (True, "failure"))
+asked.clear()
+d, _ = decide(event(conclusion="cancelled"), forgive=forgiving)
+check("run cancelled: the script is not asked and the run fails", (d.state, asked), ("failure", []))
+d, _ = decide(verdict="failure", forgive=forgiving)
+check("red verdict: the script is not asked", (d.state, asked), ("failure", []))
+d, _ = decide(event(conclusion="failure"), forgive=forgiving, reviews=[])
+check("run failed, legs forgiven, no approval: pending as for a green run", d.state, "pending")
 d, stub = decide(event(conclusion=None))
 check("run not completed: no write", d.write, False)
 check("run not completed: no reads", stub.asked, [])
