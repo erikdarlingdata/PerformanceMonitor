@@ -52,9 +52,9 @@ internal static class DarlingMcpHeadroomTenants
     /// <summary>#10539, #10975: the workload group unit whose window holds only resource_governor_stats runs that failed.</summary>
     internal const string StateUnavailable = "unavailable";
 
-    /// <summary>The one sentence on IO in the section.</summary>
-    internal const string IoSentence =
-        "IO is not projected per tenant: the file IO collected per database file is not tied to a growth line yet, so the added databases move only CPU and storage.";
+    /// <summary>The one sentence on IO in the database and schema units' section. It says only why IO is not projected, never what the
+    /// tenants move, so it holds whether CPU and storage take the tenants or not (#11064): the cpu and storage nodes say that.</summary>
+    internal const string IoSentence = "IO is not projected per tenant: the file IO collected per database file is not tied to a growth line yet.";
 
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
@@ -75,12 +75,13 @@ internal static class DarlingMcpHeadroomTenants
         public PerfCastWorkloadGroupRead? GroupRead { get; init; }
     }
 
-    /// <summary>#10539: why the workload group unit carries no storage section.</summary>
-    internal const string GroupStorageSentence = "Workload groups hold no storage, so the tenants move only CPU.";
+    /// <summary>#10539: why the workload group unit carries no storage section. It names only storage, so it holds whether CPU is
+    /// offered or not (#11052): the cpu node says what the tenants do to CPU.</summary>
+    internal const string GroupStorageSentence = "Workload groups hold no storage, so storage is unchanged.";
 
-    /// <summary>#10539: the workload group unit's one sentence on IO.</summary>
-    internal const string GroupIoSentence =
-        "IO is not projected per tenant: no IO is collected per workload group, so the added workload groups move only CPU.";
+    /// <summary>#10539: the workload group unit's one sentence on IO. It says only why IO is not projected, so it holds whether CPU is
+    /// offered or not (#11064): the cpu node says what the tenants do to CPU.</summary>
+    internal const string GroupIoSentence = "IO is not projected per tenant: no IO is collected per workload group.";
 
     /// <summary>#10539: what the tenants are asked as. <paramref name="Include"/> and <paramref name="Exclude"/> are names or LIKE
     /// patterns, null when not asked. <paramref name="DatabaseName"/> is the tool's database_name, which for the schema unit limits the
@@ -141,18 +142,14 @@ internal static class DarlingMcpHeadroomTenants
                     TenantUnitKind.WorkloadGroup => "Resource Governor workload group CPU",
                     _ => "database CPU or file sizes",
                 };
-                return new(StateNotCollected, null, null,
-                    $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}, which collects no SQL Server {collects}, so the tenants were not applied and every section answers at today's queries. This is a permanent engine gap, not a collection outage.",
-                    null) { Unit = unit };
+                return new(StateNotCollected, null, null, EngineGapNote(serverName, MonitoredEngineKind.DescribeEngineKind(engineKind), collects, tenantsToAdd), null) { Unit = unit };
             }
 
             if (unit == TenantUnitKind.WorkloadGroup
                 && (await DarlingEngineCapability.ReadServerEngineAsync(postgres, serverId, linked.Token)).EngineEdition == CollectorEngineCapability.AzureSqlDatabaseEngineEdition)
             {
                 // #10539: the resource_governor_stats collector does not run on an Azure SQL Database (AppliesTo), which has no user groups.
-                return new(StateNotCollected, null, null,
-                    $"{serverName} is an Azure SQL Database, which has no user-configured Resource Governor workload groups, so the tenants were not applied and every section answers at today's queries. This is a permanent engine gap, not a collection outage.",
-                    null) { Unit = unit };
+                return new(StateNotCollected, null, null, AzureGroupNote(serverName, tenantsToAdd), null) { Unit = unit };
             }
 
             var asOf = DateTime.SpecifyKind(windowEnd, DateTimeKind.Utc);
@@ -174,9 +171,7 @@ internal static class DarlingMcpHeadroomTenants
                 if (groupRead.OnlyPermissionFailures)
                 {
                     // The collector ran and was denied, so the gap is a missing grant, not a collector that has not run.
-                    return new(StateUnavailable, null, null, string.Create(Inv,
-                        $"The tenants were not applied, so every section answers at today's queries: every resource_governor_stats run for {serverName} in the window ({groupRead.RunsInWindow}) failed on permissions, so no workload group CPU was read. The collector's login needs VIEW SERVER STATE to read the workload group stats, and on SQL Server 2022 and later VIEW SERVER PERFORMANCE STATE is enough."),
-                        null) { Unit = unit, GroupRead = groupRead };
+                    return new(StateUnavailable, null, null, GroupPermissionNote(serverName, groupRead.RunsInWindow, tenantsToAdd), null) { Unit = unit, GroupRead = groupRead };
                 }
 
                 if (groupRead.OnlyFailedRuns)
@@ -184,9 +179,7 @@ internal static class DarlingMcpHeadroomTenants
                     /* #10975: the collector ran and every run failed, some or all not on permissions, so the gap is its failures, named as
                        the runs logged them, not a collector that has not run or a missing grant. */
                     string logged = string.Join(", ", groupRead.FailedStatuses.Select(s => string.Create(Inv, $"{(s.Status.Length == 0 ? "no status" : s.Status)} ({s.Runs})")));
-                    return new(StateUnavailable, null, null, string.Create(Inv,
-                        $"The tenants were not applied, so every section answers at today's queries: every resource_governor_stats run for {serverName} in the window ({groupRead.RunsInWindow}) failed, logged as {logged}, so no workload group CPU was read. The collector ran, so its collection log names why."),
-                        null) { Unit = unit, GroupRead = groupRead };
+                    return new(StateUnavailable, null, null, GroupFailedRunsNote(serverName, groupRead.RunsInWindow, logged, tenantsToAdd), null) { Unit = unit, GroupRead = groupRead };
                 }
 
                 bool defaultIsTenant = ask.Include?.Any(n => string.Equals(n.Trim(), DarlingPerfCastWorkloadGroupReader.DefaultGroup, StringComparison.OrdinalIgnoreCase)) == true;
@@ -243,7 +236,7 @@ internal static class DarlingMcpHeadroomTenants
                 }
                 return result.TemplateMismatch && templateName is not null
                     ? new(StateInvalid, null, read, null, McpHelpers.Refusal("tenant_template", $"Invalid tenant_template value '{templateName}'. {reason}")) { Unit = unit, SchemaRead = schemaRead, GroupRead = groupRead }
-                    : new(StateEmpty, null, read, $"The tenants were not applied, so every section answers at today's queries: {reason}{NewestIndexRunNote(schemaRead)}", null) { Unit = unit, SchemaRead = schemaRead, GroupRead = groupRead };
+                    : new(StateEmpty, null, read, $"{EveryAtToday(tenantsToAdd)}: {reason}{NewestIndexRunNote(schemaRead)}", null) { Unit = unit, SchemaRead = schemaRead, GroupRead = groupRead };
             }
 
             return new(StateOk, result, read, null, null) { Unit = unit, SchemaRead = schemaRead, GroupRead = groupRead };
@@ -252,11 +245,43 @@ internal static class DarlingMcpHeadroomTenants
         {
             logger?.LogWarning(ex, "get_headroom_projection: the tenant read for server {ServerId} failed; the answer goes at today's queries.", serverId);
             var timedOut = ex is TimeoutException || ex.InnerException is TimeoutException || ex is OperationCanceledException;
-            return new(StateFailed, null, null, timedOut
-                ? string.Create(Inv, $"The tenants were not applied, because their read did not finish within {seconds} s, so every section answers at today's queries.")
-                : $"The tenants were not applied, because their read failed ({ex.GetType().Name}), so every section answers at today's queries.",
-                null) { Unit = unit };
+            return new(StateFailed, null, null, ReadFailedNote(tenantsToAdd, timedOut, seconds, ex.GetType().Name), null) { Unit = unit };
         }
+    }
+
+    /// <summary>#11054: "the tenant was not applied" for 1 tenant (tenants_to_add), else "the tenants were not applied".</summary>
+    internal static string NotApplied(int tenants) => tenants == 1 ? "the tenant was not applied" : "the tenants were not applied";
+
+    /// <summary>#11054: the opening of a note that leaves every section at today's queries, its subject following
+    /// <paramref name="tenants"/>.</summary>
+    internal static string EveryAtToday(int tenants) =>
+        $"{(tenants == 1 ? "The tenant was" : "The tenants were")} not applied, so every section answers at today's queries";
+
+    /// <summary>The note for a target whose engine (<paramref name="engine"/>, as DescribeEngineKind names it) collects none of
+    /// <paramref name="collects"/>.</summary>
+    internal static string EngineGapNote(string serverName, string engine, string collects, int tenants) =>
+        $"{serverName} runs {engine}, which collects no SQL Server {collects}, so {NotApplied(tenants)} and every section answers at today's queries. This is a permanent engine gap, not a collection outage.";
+
+    /// <summary>#10539: the note for a workload group unit on an Azure SQL Database, which has no user-configured groups.</summary>
+    internal static string AzureGroupNote(string serverName, int tenants) =>
+        $"{serverName} is an Azure SQL Database, which has no user-configured Resource Governor workload groups, so {NotApplied(tenants)} and every section answers at today's queries. This is a permanent engine gap, not a collection outage.";
+
+    /// <summary>#10539: the note for a workload group window whose resource_governor_stats runs all failed on permissions.</summary>
+    internal static string GroupPermissionNote(string serverName, long runsInWindow, int tenants) => string.Create(Inv,
+        $"{EveryAtToday(tenants)}: every resource_governor_stats run for {serverName} in the window ({runsInWindow}) failed on permissions, so no workload group CPU was read. The collector's login needs VIEW SERVER STATE to read the workload group stats, and on SQL Server 2022 and later VIEW SERVER PERFORMANCE STATE is enough.");
+
+    /// <summary>#10975: the note for a workload group window whose resource_governor_stats runs all failed, named as
+    /// <paramref name="logged"/> lists them.</summary>
+    internal static string GroupFailedRunsNote(string serverName, long runsInWindow, string logged, int tenants) => string.Create(Inv,
+        $"{EveryAtToday(tenants)}: every resource_governor_stats run for {serverName} in the window ({runsInWindow}) failed, logged as {logged}, so no workload group CPU was read. The collector ran, so its collection log names why.");
+
+    /// <summary>The note for a tenant read that passed its deadline of <paramref name="seconds"/> or threw <paramref name="exceptionName"/>.</summary>
+    internal static string ReadFailedNote(int tenants, bool timedOut, int seconds, string exceptionName)
+    {
+        string opening = tenants == 1 ? "The tenant was not applied, because its read" : "The tenants were not applied, because their read";
+        return timedOut
+            ? string.Create(Inv, $"{opening} did not finish within {seconds} s, so every section answers at today's queries.")
+            : $"{opening} failed ({exceptionName}), so every section answers at today's queries.";
     }
 
     /// <summary>The read's databases as the engine takes them: each database's hourly CPU on the read's hour axis, its size now and growth
@@ -416,7 +441,7 @@ internal static class DarlingMcpHeadroomTenants
             return list;
         if (answer.Result is null)
         {
-            list.Add(new("tenants_not_applied", answer.Note ?? "The tenants were not applied, so CPU is at today's queries."));
+            list.Add(new("tenants_not_applied", answer.Note ?? $"{(one ? "The tenant was" : "The tenants were")} not applied, so CPU is at today's queries."));
             return list;
         }
 

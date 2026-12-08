@@ -185,7 +185,7 @@ CROSS JOIN (VALUES (1, 'alpha', 1000, 10), (2, 'bravo', 2000, 20), (3, 'charlie'
             Assert.True(storage.GetProperty("applied").GetBoolean());
             Assert.Equal(16000 + 40 * LookaheadDays, VolumeLimit(today, "alpha") - VolumeLimit(root, "alpha"), 0);
             Assert.Contains(root.GetProperty("storage").GetProperty("assumptions").EnumerateArray(), a => a.GetProperty("key").GetString() == "added_databases");
-            Assert.Equal(DarlingMcpHeadroomTenants.IoSentence, tenants.GetProperty("io").GetString());
+            Assert.Equal("IO is not projected per tenant: the file IO collected per database file is not tied to a growth line yet.", tenants.GetProperty("io").GetString());
         });
     }
 
@@ -386,6 +386,23 @@ CROSS JOIN (VALUES (4, 'Master'), (5, 'master')) AS d(n, db)",
         });
     }
 
+    /// <summary>#11064: with the check failing CPU is not offered, and the io sentence says only why IO is not projected, never that
+    /// the tenants move CPU.</summary>
+    [Fact]
+    public async Task With_the_check_failing_the_io_sentence_says_nothing_about_cpu()
+    {
+        await WithStoreAsync((c, ct) => SeedAsync(c, ct, against: true), async (postgres, ct) =>
+        {
+            var root = await AnswerAsync(postgres, 2, null, ct);
+            Assert.Equal("ok", Text(root, "tenants_status"));
+            var tenants = root.GetProperty("tenants");
+            Assert.False(tenants.GetProperty("cpu").GetProperty("offered").GetBoolean());
+            string io = tenants.GetProperty("io").GetString()!;
+            Assert.Equal("IO is not projected per tenant: the file IO collected per database file is not tied to a growth line yet.", io);
+            Assert.DoesNotContain("CPU", io, StringComparison.Ordinal);
+        });
+    }
+
     [Fact]
     public async Task Tenants_past_the_highest_load_shown_are_projected_to_that_edge_and_say_so()
     {
@@ -460,14 +477,17 @@ CROSS JOIN (VALUES (4, 'Master'), (5, 'master')) AS d(n, db)",
         });
     }
 
-    [Fact]
-    public async Task A_server_with_no_tenant_database_answers_empty_and_says_nothing_was_read()
+    [Theory]
+    [InlineData(1, "The tenant was not applied, so every section answers at today's queries: No database statement CPU and no database file size were read")]
+    [InlineData(2, "The tenants were not applied, so every section answers at today's queries: No database statement CPU and no database file size were read")]
+    public async Task A_server_with_no_tenant_database_answers_empty_and_says_nothing_was_read(int tenantsToAdd, string opening)
     {
         await WithStoreAsync((c, ct) => CpuAsync(c, ct, BoxId, BoxServer), async (postgres, ct) =>
         {
-            var root = await AnswerAsync(postgres, 2, null, ct);
+            var root = await AnswerAsync(postgres, tenantsToAdd, null, ct);
             Assert.Equal("empty", Text(root, "tenants_status"));
-            Assert.Contains("No database statement CPU and no database file size were read", Text(root, "tenants_note"), StringComparison.Ordinal);
+            // #11054: the note's subject follows tenants_to_add.
+            Assert.StartsWith(opening, Text(root, "tenants_note"), StringComparison.Ordinal);
             Assert.DoesNotContain("no database other than the system databases", Text(root, "tenants_note"), StringComparison.Ordinal);
         });
     }
@@ -502,8 +522,10 @@ CROSS JOIN (VALUES (4, 'Master'), (5, 'master')) AS d(n, db)",
         });
     }
 
-    [Fact]
-    public async Task With_no_counted_cpu_hour_storage_still_takes_the_tenants()
+    [Theory]
+    [InlineData(1, "The tenant is not offered for CPU: the window has no counted CPU hour, so CPU is not projected.")]
+    [InlineData(2, "The tenants are not offered for CPU: the window has no counted CPU hour, so CPU is not projected.")]
+    public async Task With_no_counted_cpu_hour_storage_still_takes_the_tenants(int tenantsToAdd, string reason)
     {
         await WithStoreAsync(async (c, ct) =>
         {
@@ -512,13 +534,14 @@ CROSS JOIN (VALUES (4, 'Master'), (5, 'master')) AS d(n, db)",
         }, async (postgres, ct) =>
         {
             var today = Parse(await ToolAsync(postgres, BoxServer, null, null, ct));
-            var root = Parse(await ToolAsync(postgres, BoxServer, 2, null, ct));
+            var root = Parse(await ToolAsync(postgres, BoxServer, tenantsToAdd, null, ct));
             Assert.Equal("unavailable", Text(root, "status"));
             Assert.Equal("ok", Text(root, "tenants_status"));
             var tenants = root.GetProperty("tenants");
-            Assert.Contains(DarlingMcpHeadroomTools.NoCpuHourTenantsReason(2), tenants.ToString(), StringComparison.Ordinal);
+            Assert.Equal(reason, tenants.GetProperty("cpu").GetProperty("reason").GetString());
             Assert.True(tenants.GetProperty("storage").GetProperty("applied").GetBoolean());
-            Assert.Equal(16000 + 40 * LookaheadDays, VolumeLimit(today, "alpha") - VolumeLimit(root, "alpha"), 0);
+            // bravo, the median database, adds 8,000 MB now and 20 MB a day per tenant.
+            Assert.Equal(tenantsToAdd * (8000 + 20 * LookaheadDays), VolumeLimit(today, "alpha") - VolumeLimit(root, "alpha"), 0);
         });
     }
 

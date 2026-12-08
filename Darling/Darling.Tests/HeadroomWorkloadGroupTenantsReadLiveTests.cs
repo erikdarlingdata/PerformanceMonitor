@@ -96,8 +96,9 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval 
     }
 
     /// <summary>Each group's CPU every hour, collected at half past over the hour: its share of 8 CPUs at the server's percent, and 60
-    /// requests an hour for g2. With <paramref name="userGroups"/> false only internal and default are written.</summary>
-    private static Task GroupCpuAsync(NpgsqlConnection c, CancellationToken ct, bool userGroups = true) =>
+    /// requests an hour for g2. With <paramref name="userGroups"/> false only internal and default are written. <paramref name="groupFrom"/>
+    /// starts the group rows later than the window (the server's CPU still covers it), null for the whole window.</summary>
+    private static Task GroupCpuAsync(NpgsqlConnection c, CancellationToken ct, bool userGroups = true, DateTime? groupFrom = null) =>
         DarlingMcpTestData.ExecAsync(c, ct,
             @"INSERT INTO collect.resource_governor_stats
     (collection_id, collection_time, server_id, server_name, group_id, group_name, pool_id, statistics_start_time, total_cpu_usage_ms,
@@ -107,7 +108,7 @@ SELECT (extract(epoch FROM t)::bigint / 3600) * 100 + d.n, t + interval '30 minu
 FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval '1 hour') AS t
 CROSS JOIN (VALUES (1, 'internal', 0.10, 5), (2, 'default', 0.10, 5), (256, 'g1', 0.10, 20), (257, 'g2', 0.15, 60), (258, 'g3', 0.25, 90)) AS d(n, g, share, requests)
 WHERE $6 OR d.n < 256",
-            BoxId, BoxServer, DarlingMcpTestData.Naive(From), DarlingMcpTestData.Naive(AsOf), DarlingMcpTestData.Naive(BurstDay), userGroups);
+            BoxId, BoxServer, DarlingMcpTestData.Naive(groupFrom ?? From), DarlingMcpTestData.Naive(AsOf), DarlingMcpTestData.Naive(BurstDay), userGroups);
 
     private static async Task SeedAsync(NpgsqlConnection c, CancellationToken ct, bool userGroups = true)
     {
@@ -179,7 +180,60 @@ WHERE $6 OR d.n < 256",
 
             // Workload groups hold no storage.
             Assert.Equal(JsonValueKind.Null, tenants.GetProperty("storage").ValueKind);
-            Assert.Equal("Workload groups hold no storage, so the tenants move only CPU.", tenants.GetProperty("storage_note").GetString());
+            Assert.Equal("Workload groups hold no storage, so storage is unchanged.", tenants.GetProperty("storage_note").GetString());
+        });
+    }
+
+    /// <summary>#11052: with group CPU in only 10 hours the group check has fewer than the 24 hours it needs, so CPU is not offered, and
+    /// the storage note and the not-applied assumption say only that storage is unchanged, and the io sentence only why IO is not
+    /// projected, never that the tenants move CPU (#11064).</summary>
+    [Fact]
+    public async Task With_the_group_check_failing_the_storage_note_says_nothing_about_cpu()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await CpuAsync(c, ct, BoxId, BoxServer);
+            await GroupCpuAsync(c, ct, groupFrom: AsOf.AddHours(-10));
+        }, async (postgres, ct) =>
+        {
+            var root = await AnswerAsync(postgres, 2, ct);
+            Assert.Equal("ok", Text(root, "tenants_status"));
+            var tenants = root.GetProperty("tenants");
+            Assert.False(tenants.GetProperty("check").GetProperty("passed").GetBoolean());
+            Assert.Contains("the check needs 24", tenants.GetProperty("check").GetProperty("sentence").GetString(), StringComparison.Ordinal);
+            Assert.False(tenants.GetProperty("cpu").GetProperty("offered").GetBoolean());
+            Assert.Equal(1.0, root.GetProperty("cpu").GetProperty("queries_multiplier_applied").GetDouble());
+
+            Assert.Equal(JsonValueKind.Null, tenants.GetProperty("storage").ValueKind);
+            string note = tenants.GetProperty("storage_note").GetString()!;
+            Assert.Equal("Workload groups hold no storage, so storage is unchanged.", note);
+            Assert.DoesNotContain("CPU", note, StringComparison.Ordinal);
+
+            string notApplied = Assumption(root, "tenants_not_applied")!;
+            Assert.EndsWith("CPU is projected at today's queries. Workload groups hold no storage, so storage is unchanged.", notApplied, StringComparison.Ordinal);
+            Assert.DoesNotContain("move only CPU", notApplied, StringComparison.Ordinal);
+
+            // #11064: the io sentence says only why IO is not projected, never that the tenants move CPU.
+            string io = tenants.GetProperty("io").GetString()!;
+            Assert.Equal("IO is not projected per tenant: no IO is collected per workload group.", io);
+            Assert.DoesNotContain("CPU", io, StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#11064: with CPU offered, at 1 tenant and at 2, the section's io sentence says only why IO is not projected.</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task The_io_sentence_says_only_why_io_is_not_projected(int tenantsToAdd)
+    {
+        await WithStoreAsync((c, ct) => SeedAsync(c, ct), async (postgres, ct) =>
+        {
+            var root = await AnswerAsync(postgres, tenantsToAdd, ct);
+            Assert.Equal("ok", Text(root, "tenants_status"));
+            var tenants = root.GetProperty("tenants");
+            Assert.Equal(tenantsToAdd, tenants.GetProperty("tenants_to_add").GetInt32());
+            Assert.True(tenants.GetProperty("cpu").GetProperty("offered").GetBoolean());
+            Assert.Equal("IO is not projected per tenant: no IO is collected per workload group.", tenants.GetProperty("io").GetString());
         });
     }
 
@@ -263,8 +317,11 @@ WHERE $6 OR d.n < 256",
         });
     }
 
-    [Fact]
-    public async Task A_window_whose_only_runs_failed_on_permissions_answers_unavailable_naming_view_server_state()
+    /// <summary>#11054: the note's subject follows tenants_to_add, "The tenant was" for 1.</summary>
+    [Theory]
+    [InlineData(1, "The tenant was")]
+    [InlineData(2, "The tenants were")]
+    public async Task A_window_whose_only_runs_failed_on_permissions_answers_unavailable_naming_view_server_state(int tenantsToAdd, string subject)
     {
         await WithStoreAsync(async (c, ct) =>
         {
@@ -277,10 +334,11 @@ FROM generate_series(1, 3) AS n",
                 BoxId, BoxServer, DarlingMcpTestData.Naive(AsOf.AddDays(-1)));
         }, async (postgres, ct) =>
         {
-            var root = await AnswerAsync(postgres, 2, ct);
+            var root = await AnswerAsync(postgres, tenantsToAdd, ct);
             Assert.Equal("unavailable", Text(root, "tenants_status"));
             string note = Text(root, "tenants_note")!;
-            Assert.Contains("failed on permissions", note, StringComparison.Ordinal);
+            Assert.StartsWith(subject + " not applied, so every section answers at today's queries: every resource_governor_stats run for "
+                + BoxServer + " in the window (3) failed on permissions, so no workload group CPU was read.", note, StringComparison.Ordinal);
             Assert.Contains("VIEW SERVER STATE", note, StringComparison.Ordinal);
             Assert.Contains("on SQL Server 2022 and later VIEW SERVER PERFORMANCE STATE is enough", note, StringComparison.Ordinal);
             Assert.DoesNotContain("has not run", note, StringComparison.Ordinal);
@@ -289,11 +347,13 @@ FROM generate_series(1, 3) AS n",
     }
 
     /// <summary>#10975: runs that all failed, not all on permissions, answer unavailable naming the statuses they logged: the collector
-    /// ran, so it is never "has not run", and a mix with one permission failure is failed runs, not a missing grant.</summary>
+    /// ran, so it is never "has not run", and a mix with one permission failure is failed runs, not a missing grant. The note's subject
+    /// follows tenants_to_add (#11054), "The tenant was" for 1.</summary>
     [Theory]
-    [InlineData("ERROR,ERROR,ERROR", "logged as ERROR (3)")]
-    [InlineData("PERMISSIONS,ERROR", "logged as ERROR (1), PERMISSIONS (1)")]
-    public async Task A_window_whose_runs_all_failed_answers_unavailable_naming_the_logged_statuses(string statuses, string logged)
+    [InlineData("ERROR,ERROR,ERROR", "logged as ERROR (3)", 2)]
+    [InlineData("PERMISSIONS,ERROR", "logged as ERROR (1), PERMISSIONS (1)", 2)]
+    [InlineData("ERROR,ERROR,ERROR", "logged as ERROR (3)", 1)]
+    public async Task A_window_whose_runs_all_failed_answers_unavailable_naming_the_logged_statuses(string statuses, string logged, int tenantsToAdd)
     {
         await WithStoreAsync(async (c, ct) =>
         {
@@ -305,10 +365,12 @@ FROM unnest(string_to_array($4, ',')) WITH ORDINALITY AS s(status, n)",
                 BoxId, BoxServer, DarlingMcpTestData.Naive(AsOf.AddDays(-1)), statuses);
         }, async (postgres, ct) =>
         {
-            var root = await AnswerAsync(postgres, 2, ct);
+            var root = await AnswerAsync(postgres, tenantsToAdd, ct);
             Assert.Equal("unavailable", Text(root, "tenants_status"));
             string note = Text(root, "tenants_note")!;
-            Assert.Contains(logged, note, StringComparison.Ordinal);
+            string subject = tenantsToAdd == 1 ? "The tenant was" : "The tenants were";
+            int runs = statuses.Split(',').Length;
+            Assert.StartsWith(string.Create(CultureInfo.InvariantCulture, $"{subject} not applied, so every section answers at today's queries: every resource_governor_stats run for {BoxServer} in the window ({runs}) failed, {logged}, so no workload group CPU was read."), note, StringComparison.Ordinal);
             Assert.DoesNotContain("has not run", note, StringComparison.Ordinal);
             Assert.DoesNotContain("VIEW SERVER STATE", note, StringComparison.Ordinal);
             Assert.Equal(1.0, root.GetProperty("cpu").GetProperty("queries_multiplier_applied").GetDouble());
