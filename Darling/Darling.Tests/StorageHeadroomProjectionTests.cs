@@ -496,7 +496,7 @@ public sealed class StorageHeadroomProjectionTests
         var file = Series("ROWS", 1, 60, _ => 5_000m, -1m, 100_000m, allocatedOverUsedMb: 1_000m, autoGrowthMb: 0m);
 
         var onVolume = StorageHeadroomProjection.Project(new[] { file }, AsOf, 30, 1m, addedOnVolume: new StorageVolumeAddition(2_000m, 0));
-        var inDatabase = StorageHeadroomProjection.Project(new[] { file }, AsOf, 30, 1m, addedToDatabase: new StorageDatabaseAddition("salesdb", 2_000m, 0));
+        var inDatabase = StorageHeadroomProjection.Project(new[] { file }, AsOf, 30, 1m, addedToDatabase: new StorageDatabaseAddition("SalesDb", 2_000m, 0));
 
         var v = Assert.Single(onVolume.Files);
         Assert.Equal(StorageLimitKind.AllocatedSize, v.FirstLimit.Kind);
