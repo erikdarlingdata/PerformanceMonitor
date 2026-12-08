@@ -162,8 +162,10 @@ VALUES ($1, $2, $3, $4, 'SQLServer:SQL Statistics', 'Batch Requests/sec', '', $5
             var workers = Assert.Single(Findings(root.GetProperty("limits")), f => f.GetProperty("kind").GetString() == "worker_threads");
             string sentence = workers.GetProperty("sentence").GetString()!;
             Assert.StartsWith(workersSentence, sentence, StringComparison.Ordinal);
-            // The reply's used is the count the sentence shows.
-            Assert.Contains(string.Create(CultureInfo.InvariantCulture, $"becomes {workers.GetProperty("used").GetDouble():0} of the 960 max worker threads"), sentence, StringComparison.Ordinal);
+            // The reply's used is the whole count the sentence shows, not the unrounded projection.
+            double used = workers.GetProperty("used").GetDouble();
+            Assert.Equal(Math.Round(used), used);
+            Assert.Contains("becomes " + used.ToString(CultureInfo.InvariantCulture) + " of the 960 max worker threads", sentence, StringComparison.Ordinal);
         });
     }
 
