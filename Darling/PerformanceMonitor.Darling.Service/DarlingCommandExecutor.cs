@@ -852,6 +852,17 @@ WHERE status = 'in_progress'
         var clear = raw is { ValueKind: JsonValueKind.String } word
             && (string.Equals(word.GetString()?.Trim(), "default", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(word.GetString()?.Trim(), "none", StringComparison.OrdinalIgnoreCase));
+        var serverId = command.TargetServerId ?? TryReadInt(command.ArgsJson, "server_id", "serverId");
+
+        /* #11043: the purge reads only the fleet-wide retention, so a retention set for one server would be stored and never used. The
+           MCP tool and the CLI verb refuse it with this text, and a queued command takes the same refusal. It comes before the bounds and the
+           baseline floor: no per-server retention is ever used, so a value that also falls under a floor gets this answer, not a floor to
+           raise it to. Clearing one stays allowed. */
+        if (!frequency && !clear && serverId is not null)
+        {
+            return Fail(DarlingCliCommands.PerServerRetentionRefusalText);
+        }
+
         var value = 0;
         if (!clear)
         {
@@ -869,7 +880,6 @@ WHERE status = 'in_progress'
             }
         }
 
-        var serverId = command.TargetServerId ?? TryReadInt(command.ArgsJson, "server_id", "serverId");
         var what = frequency ? "collector frequency" : "collector retention";
 
         if (clear)
