@@ -209,6 +209,7 @@ query_text_dim_seen,internal,no,liveness stamp of each stored query text
 raw_chunk_interval_reconcile_runs,internal,no,chunk interval migration history
 raw_chunk_interval_rung_history,internal,no,chunk interval migration history
 read_latency,internal,no,read latency telemetry
+resource_governor_stats,collected,yes,
 running_jobs,collected,yes,
 schema_capture_passes,collected,yes,
 schema_capture_state,internal,no,schema capture progress
