@@ -65,7 +65,7 @@ public sealed class McpConfigHistoryTools
                     /* #10250: a collector with no run ever logged looked at nothing, so the empty answer is unavailable (an offline server keeps its offline answer). */
                     ?? await McpRuntimePrecondition.NeverRanAsync(dataService, resolved.ServerId, resolved.DisplayName, "server_config",
                         await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, McpHelpers.Status("empty",
-                            $"No server configuration changes detected {McpHelpers.InTheLast($"{hours_back} hours")}. Server configuration is captured on connect and then hourly, so at least two snapshots are needed to detect a change.",
+                            $"No server configuration changes detected {McpHelpers.InTheLast($"{hours_back} hours")}. Server configuration is captured on connect and then on its schedule (hourly by default), so at least two snapshots are needed to detect a change.",
                             (await WindowNoticeAsync(dataService, QueryWindowRelation.ServerConfig, resolved.ServerId, hours_back, windowEnd, "server_config", emptyAnswer: true)).AsHints()), windowEnd.AddHours(-hours_back)));
 
             var notice = await WindowNoticeAsync(dataService, QueryWindowRelation.ServerConfig, resolved.ServerId, hours_back, windowEnd, "server_config");

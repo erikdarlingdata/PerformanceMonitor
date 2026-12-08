@@ -649,7 +649,17 @@ public class ScheduleManager
     }
 
     /// <summary>
-    /// Gets on-load only collectors for a specific server.
+    /// #10999: server_config is scheduled hourly in Lite's default row but is still re-collected by the server tab's manual
+    /// Refresh, as it was while it was on-load only. Without this it would leave the Refresh set, and a setting someone just
+    /// changed would take up to an hour to show.
+    /// </summary>
+    private const string RefreshedWhileScheduledCollector = "server_config";
+
+    /// <summary>
+    /// Gets the collectors the server tab's manual Refresh re-runs: the enabled on-load only collectors, plus server_config
+    /// while enabled even though it is now scheduled hourly (#10999). A disabled collector stays out. The tab-open sweep reads
+    /// <see cref="GetCollectorsForTabOpen"/> instead, which already runs every enabled non-daily scheduled collector, so
+    /// server_config is not run twice there.
     /// </summary>
     public IReadOnlyList<CollectorSchedule> GetOnLoadCollectorsForServer(string serverId)
     {
@@ -659,7 +669,8 @@ public class ScheduleManager
                 ? over.Collectors
                 : _defaultSchedule;
 
-            return schedules.Where(s => s.Enabled && !s.IsScheduled).ToList();
+            return schedules.Where(s => s.Enabled
+                && (!s.IsScheduled || s.Name.Equals(RefreshedWhileScheduledCollector, StringComparison.OrdinalIgnoreCase))).ToList();
         }
     }
 
@@ -1049,7 +1060,7 @@ public class ScheduleManager
                 if (_loadedScheduleVersion < CurrentScheduleVersion)
                 {
                     ApplyScheduleVersionMoves();
-                    SaveSchedules();
+                    SaveMovedSchedules();
                 }
 
                 _logger?.LogInformation(
@@ -1168,15 +1179,42 @@ public class ScheduleManager
         _loadedScheduleVersion = CurrentScheduleVersion;
     }
 
+    /// <summary>
+    /// #10999: saves the file after the one-time move, on its own. A read-only file or a full disk is not a rejected read: the
+    /// load keeps the moved schedule (and every per-server override) in memory instead of falling to the #9772 catch. The file is
+    /// left as it was, still below <see cref="CurrentScheduleVersion"/>, so the next load moves it and tries the save again.
+    /// </summary>
+    private void SaveMovedSchedules()
+    {
+        try
+        {
+            SaveSchedules();
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(ex,
+                "Could not save collection_schedule.json after the schedule version move (#10999). The moved schedule is used for this run, and the move is tried again on the next load.");
+        }
+    }
+
     private void MoveServerConfigToHourly(string where, List<CollectorSchedule>? collectors)
     {
         const string collector = "server_config";
         const int hourly = 60;
+        const string oldStockDescription = "Server configuration (on-load only)";
         var row = collectors?.FirstOrDefault(c => string.Equals(c.Name, collector, StringComparison.OrdinalIgnoreCase));
         if (row == null || row.FrequencyMinutes != 0)
             return;
 
+        /* A row at 0 with a valid run time is a daily run at that time. At 60 the run time would be ignored (an hourly interval takes
+           none) and UpdateSchedule would refuse every edit that keeps it, so such a row stays as the operator set it. */
+        if (!string.IsNullOrWhiteSpace(row.RunAt) && RunAtError(collector, row.FrequencyMinutes, row.RunAt) is null)
+            return;
+
         row.FrequencyMinutes = hourly;
+        /* Only the old stock text moves to the new one. An operator's own description stays. */
+        if (string.Equals(row.Description, oldStockDescription, StringComparison.Ordinal))
+            row.Description = "Server configuration (at connect and hourly)";
         _logger?.LogInformation(
             "Moved collector '{Name}' in {Where} from {Old} to {New} minutes (schedule version {Version}, #10999)",
             collector, where, 0, hourly, CurrentScheduleVersion);
