@@ -1136,9 +1136,9 @@ public sealed class PerfCastSqlLimitsEngineTests
         Assert.False(upSize.Crossed);
         Assert.False(upSize.Unverified);
         Assert.Equal(4 * Tb, upSize.Limit.Value);
-        Assert.Contains("is the most Azure SQL Database General Purpose standard-series (Gen5) allows on scale-up, for the service objective gp_gen5_40 the files name: the service objective GP_Gen5_4 was read before they were sized, so the database was scaled since.", upSize.Sentence, StringComparison.Ordinal);
+        Assert.Contains("is the most Azure SQL Database General Purpose standard-series (Gen5) allows on scale-up, for the service objective gp_gen5_40 the files name: the server properties read the service objective GP_Gen5_4, so the two reads saw different objectives for one database, which was scaled between them.", upSize.Sentence, StringComparison.Ordinal);
         Assert.DoesNotContain(upResult.Assumptions, a => a.Key == "database_size_objective_unverified");
-        Assert.EndsWith(" The database's files were sized after that read, so it was scaled since.", Assert.Single(upResult.Assumptions, a => a.Key == "azure_tier_scale_up").Sentence, StringComparison.Ordinal);
+        Assert.EndsWith(" The database's newest files name another service objective, so the two reads saw different objectives for one database, which was scaled between them.", Assert.Single(upResult.Assumptions, a => a.Key == "azure_tier_scale_up").Sentence, StringComparison.Ordinal);
 
         var (tierSize, _) = Judge(AzureDb("General Purpose", "GP_Gen5_8", "app") with { ObjectiveOlderThanFiles = true, FilesObjective = "HS_Gen5_8" }, 3 * Tb);
         Assert.False(tierSize.Crossed);
@@ -1185,29 +1185,41 @@ public sealed class PerfCastSqlLimitsEngineTests
         var files = new[] { new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 900 * Gb, MaxSizeMb: null, ServiceObjective: "GP_Gen5_4") };
         var ownPairFiles = new[] { files[0] with { MaxSizeBytes = 1024L * 1024L * 1024L * 1024L } };
         var older = AzureDb("General Purpose", "GP_Gen5_40", "app") with { ObjectiveOlderThanFiles = true, FilesObjective = "GP_Gen5_4" };
-        const string scaleUp = "The vCore limit is the most Azure SQL Database General Purpose standard-series (Gen5) allows on scale-up, not the vCores of the service objective GP_Gen5_40 the database had when it was read.";
-        const string sizeSentence = "The data files of app total 921,600 MB of the 1,048,576 MB the service objective GP_Gen5_4 allows, the objective the files name: the service objective GP_Gen5_40 was read before they were sized, so the database ";
+        // The fragments the guid rule turns on: the two reads saw different objectives for one database, in no order (#10991), or the
+        // hedge. Each sentence is checked for its fragment and for the one it must not carry, not as a whole sentence, and the same-guid
+        // sentences for no order between the reads: each collection_time is its run's start, so the run that started first may read last.
+        const string scaled = "so the two reads saw different objectives for one database, which was scaled between them.";
+        string[] order = { "sized after", "read before", "since" };
+        const string hedge = "was scaled since, or the reads may describe different databases under that name.";
 
-        foreach (var (sameDatabase, sizeEnd, scaleUpEnd) in new[]
+        foreach (var sameDatabase in new[] { false, true })
         {
-            (false, "was scaled since, or the reads may describe different databases under that name.", " The database's files were sized after that read and name another service objective, so it was scaled since, or the reads may describe different databases under that name."),
-            (true, "was scaled since.", " The database's files were sized after that read, so it was scaled since."),
-        })
-        {
+            var (says, never) = sameDatabase ? (scaled, hedge) : (hedge, scaled);
+            var label = $"same database guid on both reads: {sameDatabase}";
             var result = SqlLimitsEngine.Evaluate(Request(older with { SameDatabaseGuidOnBothReads = sameDatabase }, files: files));
             var size = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize);
-            var label = $"same database guid on both reads: {sameDatabase}";
             Assert.False(size.Crossed, label);
             Assert.False(size.Unverified, label);
             Assert.Equal(1 * Tb, size.Limit.Value);
-            Assert.Equal(sizeSentence + sizeEnd, size.Sentence);
-            Assert.Equal(scaleUp + scaleUpEnd, Assert.Single(result.Assumptions, a => a.Key == "azure_tier_scale_up").Sentence);
+            Assert.Contains("the service objective GP_Gen5_4 allows, the objective the files name", size.Sentence, StringComparison.Ordinal);
+            Assert.EndsWith(says, size.Sentence, StringComparison.Ordinal);
+            Assert.DoesNotContain(never, size.Sentence, StringComparison.Ordinal);
+            Assert.True(!sameDatabase || !order.Any(o => size.Sentence.Contains(o, StringComparison.Ordinal)), $"{label}: {size.Sentence}");
+            var scaleUp = Assert.Single(result.Assumptions, a => a.Key == "azure_tier_scale_up").Sentence;
+            Assert.Contains("not the vCores of the service objective GP_Gen5_40 the database had when it was read.", scaleUp, StringComparison.Ordinal);
+            Assert.EndsWith(says, scaleUp, StringComparison.Ordinal);
+            Assert.DoesNotContain(never, scaleUp, StringComparison.Ordinal);
+            Assert.True(!sameDatabase || !order.Any(o => scaleUp.Contains(o, StringComparison.Ordinal)), $"{label}: {scaleUp}");
 
             var ownPair = SqlLimitsEngine.Evaluate(Request(older with { SameDatabaseGuidOnBothReads = sameDatabase }, files: ownPairFiles));
             var ownSize = Assert.Single(ownPair.Findings, f => f.Kind == SqlLimitKind.DatabaseSize);
             Assert.Equal(1 * Tb, ownSize.Limit.Value);
-            Assert.Equal("The data files of app total 921,600 MB of its MaxSizeInBytes of 1,048,576 MB, the same as the service objective GP_Gen5_4 allows.", ownSize.Sentence);
-            Assert.Equal(scaleUp + scaleUpEnd, Assert.Single(ownPair.Assumptions, a => a.Key == "azure_tier_scale_up").Sentence);
+            Assert.Contains("of its MaxSizeInBytes of 1,048,576 MB", ownSize.Sentence, StringComparison.Ordinal);
+            Assert.DoesNotContain("scaled", ownSize.Sentence, StringComparison.Ordinal);
+            var ownScaleUp = Assert.Single(ownPair.Assumptions, a => a.Key == "azure_tier_scale_up").Sentence;
+            Assert.Contains("not the vCores of the service objective GP_Gen5_40 the database had when it was read.", ownScaleUp, StringComparison.Ordinal);
+            Assert.EndsWith(says, ownScaleUp, StringComparison.Ordinal);
+            Assert.DoesNotContain(never, ownScaleUp, StringComparison.Ordinal);
         }
     }
 
@@ -1231,7 +1243,7 @@ public sealed class PerfCastSqlLimitsEngineTests
             read + " The database's files were sized after that read and name another service objective, so it was scaled since, or the reads may describe different databases under that name.",
             Assert.Single(recreated.Assumptions, a => a.Key == "azure_tier_scale_up").Sentence);
         Assert.Equal(
-            read + " The database's files were sized after that read, so it was scaled since.",
+            read + " The database's newest files name another service objective, so the two reads saw different objectives for one database, which was scaled between them.",
             Assert.Single(scaled.Assumptions, a => a.Key == "azure_tier_scale_up").Sentence);
     }
 
@@ -1264,6 +1276,45 @@ public sealed class PerfCastSqlLimitsEngineTests
                 Assert.True(file.UseUnknown, subject);
                 Assert.Equal(0d, file.Used);
                 Assert.EndsWith("was collected before the database now under that name was created, so its size is not known.", file.Sentence, StringComparison.Ordinal);
+            }
+
+            Assert.True(Assert.Single(result.Findings, f => f.Subject == "other other_capped").Crossed);
+        }
+    }
+
+    /// <summary>
+    /// #10991: a newer server properties read of app carries another database guid than its newest files, so the files may be another
+    /// database's than the one now under that name. Over and under the cap, its size and its files claim no size and no verdict and say
+    /// why by the guid, while another database's capped file keeps its crossing.
+    /// </summary>
+    [Fact]
+    public void AzureFilesOfAnotherGuidThanANewerPropertiesRead_ClaimNoSizeAndNoVerdict_AtAnySize()
+    {
+        foreach (var total in new[] { 3.5 * Tb, 1 * Tb })
+        {
+            var files = new[]
+            {
+                new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: total, MaxSizeMb: null),
+                new DatabaseFileSize("app", "app_capped", IsLog: false, SizeMb: 20 * Gb, MaxSizeMb: 20 * Gb),
+                new DatabaseFileSize("app", "app_full", IsLog: false, SizeMb: 8_000, MaxSizeMb: -1, UsedSizeMb: 8_000, GrowthDisabled: true),
+                new DatabaseFileSize("other", "other_capped", IsLog: false, SizeMb: 20 * Gb, MaxSizeMb: 20 * Gb),
+            };
+            var result = SqlLimitsEngine.Evaluate(Request(AzureDb("Business Critical", "BC_DC_16", "app") with { FilesOfAnotherDatabase = true }, files: files));
+            var size = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize);
+            Assert.False(size.Crossed);
+            Assert.True(size.UseUnknown, $"{total} MB");
+            Assert.Equal(0d, size.Used);
+            Assert.Equal("The data files of app carry another database guid than the newer server properties read of that name, so they may be another database's, and its size is not known.", size.Sentence);
+            Assert.StartsWith(
+                "The data files of app carry another database guid than the newer server properties read of that name, so they may be another database's, and no size of the database and no crossing of ",
+                Assert.Single(result.Assumptions, a => a.Key == "database_size_objective_unverified").Sentence, StringComparison.Ordinal);
+            foreach (var subject in new[] { "app app_capped", "app app_full" })
+            {
+                var file = Assert.Single(result.Findings, f => f.Subject == subject);
+                Assert.False(file.Crossed, subject);
+                Assert.True(file.UseUnknown, subject);
+                Assert.Equal(0d, file.Used);
+                Assert.EndsWith(" carries another database guid than the newer server properties read of that name, so it may be another database's, and its size is not known.", file.Sentence, StringComparison.Ordinal);
             }
 
             Assert.True(Assert.Single(result.Findings, f => f.Subject == "other other_capped").Crossed);
@@ -2569,6 +2620,19 @@ public sealed class PerfCastSqlLimitsEngineTests
             Assert.Equal(
                 $"The cores needed are counted from the vCores of the service objective {objective}, which was read before the database's newest files were sized and is not confirmed by them, so the database may have been scaled since, and the need is not known and not checked against the {cap} vCores that are the most {product} allows on scale-up.",
                 Assert.Single(result.Assumptions, a => a.Key == "edition_cores_objective_unverified").Sentence);
+
+            // #10991: with the same database guid on both reads the sentences say the two reads may have seen different objectives for
+            // one database, in no order.
+            const string sameGuid = "which the database's newest files do not confirm, so the two reads may have seen different objectives for one database";
+            var (same, sameResult) = Cores(AzureDb("General Purpose", objective, "app") with { ObjectiveOlderThanFiles = true, SameDatabaseGuidOnBothReads = true }, needed);
+            Assert.False(same.Finding.Crossed, label);
+            Assert.True(same.Finding.UseUnknown, label);
+            Assert.Equal(
+                $"At today's queries, the vCores CPU needs are not known: they are counted from the vCores of the service objective {objective}, {sameGuid}, and no need is checked against the {cap} vCores that are the most {product} allows on scale-up.",
+                same.Finding.Sentence);
+            Assert.Equal(
+                $"The cores needed are counted from the vCores of the service objective {objective}, {sameGuid}, and the need is not known and not checked against the {cap} vCores that are the most {product} allows on scale-up.",
+                Assert.Single(sameResult.Assumptions, a => a.Key == "edition_cores_objective_unverified").Sentence);
         }
 
         var confirmed = AzureDb("General Purpose", "GP_S_Gen5_40", "app");
@@ -2607,6 +2671,16 @@ public sealed class PerfCastSqlLimitsEngineTests
         Assert.Equal(
             $"The data files of app were sized after the service objective GP_Gen5_40 was read, which was before the database now under that name was created, so the objective may be a dropped database's, and the size is not checked against {cap}.",
             Note(older with { ObjectivePredatesDatabase = true }));
+
+        // #10991: with the same database guid on both reads the note and the scale-up sentence claim no order between the reads.
+        var sameGuid = older with { SameDatabaseGuidOnBothReads = true };
+        Assert.Equal(
+            $"The data files of app name no one service objective: the server properties read the service objective GP_Gen5_40, which the database's newest files do not confirm, so the two reads may have seen different objectives for one database, and the size is not checked against {cap}.",
+            Note(sameGuid));
+        Assert.EndsWith(
+            " The database's newest files do not confirm that read, so the two reads may have seen different objectives for one database.",
+            Assert.Single(SqlLimitsEngine.Evaluate(Request(sameGuid, files: over)).Assumptions, a => a.Key == "azure_tier_scale_up").Sentence,
+            StringComparison.Ordinal);
     }
 
     /// <summary>
