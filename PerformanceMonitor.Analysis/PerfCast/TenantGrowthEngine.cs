@@ -262,7 +262,7 @@ public static class TenantGrowthEngine
             }
         }
 
-        // #10539: workload groups hold no storage, so the group unit moves only CPU.
+        // #10539: workload groups hold no storage, so the group unit leaves storage unchanged.
         TenantStorageGrowth? storage = request.Unit == TenantUnitKind.WorkloadGroup ? null : StorageGrowth(candidates, template, tenants, w, request);
 
         // CPU counts as the CPU engine reads them: positive counts, UTC, oldest first. Today's count is the count at the as-of time.

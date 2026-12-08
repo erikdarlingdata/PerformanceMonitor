@@ -52,13 +52,9 @@ internal static class DarlingMcpHeadroomTenants
     /// <summary>#10539, #10975: the workload group unit whose window holds only resource_governor_stats runs that failed.</summary>
     internal const string StateUnavailable = "unavailable";
 
-    /// <summary>The one sentence on IO in the database and schema units' section, naming the added <paramref name="unit"/> in the
-    /// singular for 1 tenant (#11054).</summary>
-    internal static string IoSentence(TenantUnitKind unit, int tenants) =>
-        $"IO is not projected per tenant: the file IO collected per database file is not tied to a growth line yet, so {TheAdded(unit, tenants)} {(tenants == 1 ? "moves" : "move")} only CPU and storage.";
-
-    /// <summary>#11054: "the added database" for 1 tenant, else "the added databases", in the unit's noun.</summary>
-    private static string TheAdded(TenantUnitKind unit, int tenants) => tenants == 1 ? $"the added {Noun(unit)}" : $"the added {Noun(unit)}s";
+    /// <summary>The one sentence on IO in the database and schema units' section. It says only why IO is not projected, never what the
+    /// tenants move, so it holds whether CPU and storage take the tenants or not (#11064): the cpu and storage nodes say that.</summary>
+    internal const string IoSentence = "IO is not projected per tenant: the file IO collected per database file is not tied to a growth line yet.";
 
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
@@ -79,12 +75,13 @@ internal static class DarlingMcpHeadroomTenants
         public PerfCastWorkloadGroupRead? GroupRead { get; init; }
     }
 
-    /// <summary>#10539: why the workload group unit carries no storage section.</summary>
-    internal const string GroupStorageSentence = "Workload groups hold no storage, so the tenants move only CPU.";
+    /// <summary>#10539: why the workload group unit carries no storage section. It names only storage, so it holds whether CPU is
+    /// offered or not (#11052): the cpu node says what the tenants do to CPU.</summary>
+    internal const string GroupStorageSentence = "Workload groups hold no storage, so storage is unchanged.";
 
-    /// <summary>#10539: the workload group unit's one sentence on IO, in the singular for 1 tenant (#11054).</summary>
-    internal static string GroupIoSentence(int tenants) =>
-        $"IO is not projected per tenant: no IO is collected per workload group, so {TheAdded(TenantUnitKind.WorkloadGroup, tenants)} {(tenants == 1 ? "moves" : "move")} only CPU.";
+    /// <summary>#10539: the workload group unit's one sentence on IO. It says only why IO is not projected, so it holds whether CPU is
+    /// offered or not (#11064): the cpu node says what the tenants do to CPU.</summary>
+    internal const string GroupIoSentence = "IO is not projected per tenant: no IO is collected per workload group.";
 
     /// <summary>#10539: what the tenants are asked as. <paramref name="Include"/> and <paramref name="Exclude"/> are names or LIKE
     /// patterns, null when not asked. <paramref name="DatabaseName"/> is the tool's database_name, which for the schema unit limits the
@@ -758,7 +755,7 @@ internal static class DarlingMcpHeadroomTenants
                 cpu = cpuNode,
                 storage = (object?)null,
                 storage_note = GroupStorageSentence,
-                io = GroupIoSentence(tenantsToAdd),
+                io = GroupIoSentence,
             };
             return groupNode;
         }
@@ -807,7 +804,7 @@ internal static class DarlingMcpHeadroomTenants
                 databases_without_growth = Names(dst.DatabasesWithoutGrowth),
                 sentence = storageSentence ? T(dst.Sentence) : null,
             };
-            dbNode["io"] = IoSentence(TenantUnitKind.Database, tenantsToAdd);
+            dbNode["io"] = IoSentence;
             return dbNode;
         }
 
@@ -868,7 +865,7 @@ internal static class DarlingMcpHeadroomTenants
                 schemas_without_growth = Names(st.DatabasesWithoutGrowth),
                 sentence = storageSentence ? T(st.Sentence) : null,
             },
-            io = IoSentence(TenantUnitKind.Schema, tenantsToAdd),
+            io = IoSentence,
         };
         return schemaNode;
     }

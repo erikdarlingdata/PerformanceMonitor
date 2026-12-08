@@ -1460,22 +1460,4 @@ public sealed class PerfCastTenantGrowthEngineTests
 
         Assert.Equal(expected, list.Single(a => a.Key == "tenants_not_applied").Sentence);
     }
-
-    [Theory]
-    [InlineData(1, TenantUnitKind.Database, "IO is not projected per tenant: the file IO collected per database file is not tied to a growth line yet, so the added database moves only CPU and storage.")]
-    [InlineData(2, TenantUnitKind.Database, "IO is not projected per tenant: the file IO collected per database file is not tied to a growth line yet, so the added databases move only CPU and storage.")]
-    [InlineData(1, TenantUnitKind.Schema, "IO is not projected per tenant: the file IO collected per database file is not tied to a growth line yet, so the added schema moves only CPU and storage.")]
-    [InlineData(2, TenantUnitKind.Schema, "IO is not projected per tenant: the file IO collected per database file is not tied to a growth line yet, so the added schemas move only CPU and storage.")]
-    public void IoSentence_FollowsTheCount(int tenants, TenantUnitKind unit, string expected)
-    {
-        Assert.Equal(expected, PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.IoSentence(unit, tenants));
-    }
-
-    [Theory]
-    [InlineData(1, "IO is not projected per tenant: no IO is collected per workload group, so the added workload group moves only CPU.")]
-    [InlineData(2, "IO is not projected per tenant: no IO is collected per workload group, so the added workload groups move only CPU.")]
-    public void GroupIoSentence_FollowsTheCount(int tenants, string expected)
-    {
-        Assert.Equal(expected, PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.GroupIoSentence(tenants));
-    }
 }
