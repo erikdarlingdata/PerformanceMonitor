@@ -375,7 +375,7 @@ public partial class CollectorScheduleEditorWindow : Window
         LookBackHintText.Text =
             "Look back (days) deletes nothing. The query_store collector reads it as how far back its Query Store backfill goes, " +
             $"and Lite writes a log warning when a collector that feeds the anomaly baselines is set under {BaselineMath.BaselineWindowDays} days, " +
-            "which leaves those baselines short of history. " +
+            "but the warning changes nothing, because the baselines read the hot rows and the archive files whatever this column says. " +
             $"Lite keeps rows for {ArchiveService.HotDataDays} days, then moves them to archive files, " +
             $"and deletes an archive file after about {RetentionService.ArchiveRetentionMonths} months, whatever this column says.";
     }

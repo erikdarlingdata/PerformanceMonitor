@@ -64,7 +64,7 @@ public class BaselineProvider
     /// Resolves a collector's configured retention in days, or null when it cannot be determined (#1757).
     /// A SEAM rather than a ScheduleManager dependency: this provider is constructed in two places and has
     /// never needed the schedule, so taking the whole manager to read one integer would couple the analysis
-    /// path to the collection path for no other reason. Null disables the warning entirely, which keeps
+    /// path to the collection path for no other reason. Null disables that log line entirely, which keeps
     /// every existing caller and every test working unchanged.
     /// </summary>
     private readonly Func<string, int?>? _retentionDaysForCollector;
@@ -112,18 +112,15 @@ public class BaselineProvider
     };
 
     /// <summary>
-    /// Warns ONCE per family per process-run when a baseline source table is retained for less than the
-    /// baseline window (#1757).
+    /// Logs ONCE per family per process-run when a baseline source collector's Look back (<c>retention_days</c>) is
+    /// under the baseline window (#1757).
     ///
     /// <para>Darling hit this as a product bug: tiered retention shrank raw to 4 days while the baseline
     /// asks for 30, and the thresholds silently degraded — seven day-of-week buckets cannot be filled from
-    /// four days. Lite ships every baseline source at 30 days so it is NOT affected by default, but its
-    /// retention is user-editable, so the same silent degradation is one settings change away and nothing
-    /// would say so. This is what says so.</para>
-    ///
-    /// <para>Deliberately a warning and not a correction: shortening retention is a legitimate choice for
-    /// disk reasons, and the user is entitled to make it — they are just not entitled to be surprised by
-    /// what it does to anomaly detection.</para>
+    /// four days. Lite is not affected (#11043): its <c>retention_days</c> deletes nothing, and the baseline reads the
+    /// <c>v_</c> views (hot rows plus archive files, kept for <see cref="RetentionService.ArchiveRetentionMonths"/>
+    /// months) over the whole baseline window, so nothing cuts a baseline by this value. The line says so, for
+    /// someone who lowered the column expecting an effect.</para>
     /// </summary>
     private void WarnIfRetentionUndercutsBaselineWindow(string metricName)
     {
@@ -145,10 +142,10 @@ public class BaselineProvider
 
         AppLogger.Warn(
             "Baselines",
-            $"{collector} is retained for {days} days but the {metricName} baseline window is " +
-            $"{BaselineMath.BaselineWindowDays} days: baselines for {metricName} are computed from " +
-            $"{days} days of history, so anomaly thresholds are degraded. Raise {collector}'s retention to " +
-            $"at least {BaselineMath.BaselineWindowDays} days, or expect less reliable detection.");
+            $"{collector} has Look back (days) set to {days}, under the {metricName} baseline window of " +
+            $"{BaselineMath.BaselineWindowDays} days. This changes nothing: Lite deletes no rows by Look back, and the " +
+            $"{metricName} baseline reads the hot rows and the archive files over its whole window, so it is computed " +
+            "from all the history the store holds.");
     }
 
     /// <summary>

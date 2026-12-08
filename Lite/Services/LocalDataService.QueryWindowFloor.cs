@@ -355,8 +355,7 @@ public partial class LocalDataService
     /// (<c>get_top_queries_by_cpu</c>, <c>get_top_procedures_by_cpu</c>, <c>get_query_store_top</c>), so there is
     /// one place that computes the floor rather than near-identical copies that can drift apart. Twin of Darling's
     /// <c>DarlingDataReader.GetQueryStoreWindowFloorAsync</c> (#2364) and of #4953's <c>DataWindowFloor</c>: Lite's
-    /// <c>retention_days</c> is user-settable (lower it and the raw table is shorter than a "Last 7 days" ask), a
-    /// custom range can start before the archive's oldest month
+    /// a custom range can start before the archive's oldest month
     /// (<see cref="RetentionService.ArchiveRetentionMonths"/>), and a server added mid-window has less history than
     /// the window asks for regardless of the setting. The silent cut #2364 fixed on Darling's
     /// <c>query_store_stats</c> can happen on any of these relations.
