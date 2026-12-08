@@ -47,7 +47,7 @@ internal sealed class OverviewRefreshGate
             return false;
         }
 
-        return latestRound != _roundAtLastRefresh;
+        return true;
     }
 
     /// <summary>Records that a refresh started against <paramref name="latestRound"/>.</summary>
