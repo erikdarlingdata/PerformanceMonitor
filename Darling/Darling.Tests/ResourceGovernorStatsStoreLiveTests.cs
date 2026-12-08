@@ -31,16 +31,25 @@ public sealed class ResourceGovernorStatsStoreLiveTests
     private const int ServerId = 41;
     private const string ServerName = "example-sql-41";
 
-    private static async Task RunAsync(Func<NpgsqlConnection, NpgsqlDataSource, CancellationToken, Task> body)
+    /// <summary>
+    /// A migrated scratch store. On a cluster with TimescaleDB the scratch database has the extension and its scheduler is stopped so no
+    /// policy job runs beside the test. On plain PostgreSQL there is no scheduler to stop, and a fact that needs TimescaleDB skips.
+    /// </summary>
+    private static async Task RunAsync(Func<NpgsqlConnection, NpgsqlDataSource, CancellationToken, Task> body, bool needsTimescale = false)
     {
         var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the live resource_governor_stats store test.");
         var ct = TestContext.Current.CancellationToken;
         await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        Assert.SkipWhen(needsTimescale && !scratch.TimescaleEnabled, "TimescaleDB is not available on this cluster.");
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
-        await DarlingMcpTestData.ExecAsync(connection, ct, "SELECT _timescaledb_functions.stop_background_workers()");
+        if (scratch.TimescaleEnabled)
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, "SELECT _timescaledb_functions.stop_background_workers()");
+        }
+
         await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
         await body(connection, dataSource, ct);
     }
@@ -74,13 +83,18 @@ VALUES ($1, $2, $3, $4, 2, 'default', 2, 1000, 10, 100, 1, 100, 300)",
         var stored = DateTime.SpecifyKind(DateTime.UtcNow.AddMinutes(-1), DateTimeKind.Unspecified);
         /* A millisecond the datetime epoch can hold, so the key read back from the store is the key the collector builds. */
         var epoch = new DateTime(2026, 12, 1, 8, 0, 0, 123, DateTimeKind.Unspecified);
-        await DarlingMcpTestData.ExecAsync(connection, ct, @"
+        /* A second pool whose epoch differs from its group's, so its key shares no part with the group key of the same row. */
+        var tenantsEpoch = new DateTime(2026, 11, 30, 7, 30, 0, 457, DateTimeKind.Unspecified);
+        const string Insert = @"
 INSERT INTO collect.resource_governor_stats
     (collection_id, collection_time, server_id, server_name, group_id, group_name, pool_id, statistics_start_time, total_cpu_usage_ms,
      total_request_count, pool_name, pool_statistics_start_time, pool_total_cpu_usage_ms, delta_cpu_usage_ms, delta_request_count,
      delta_pool_cpu_usage_ms, sample_interval_seconds)
-VALUES ($1, $2, $3, $4, 2, 'default', 2, $5, 1000, 10, 'default', $5, 5000, 0, 0, 0, 0)",
-            CollectionIdGenerator.Next(), stored, ServerId, ServerName, epoch);
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 0, 0, 0, 0)";
+        await DarlingMcpTestData.ExecAsync(connection, ct, Insert,
+            CollectionIdGenerator.Next(), stored, ServerId, ServerName, 2, "default", 2, epoch, 1000L, 10L, "default", epoch, 5000L);
+        await DarlingMcpTestData.ExecAsync(connection, ct, Insert,
+            CollectionIdGenerator.Next(), stored, ServerId, ServerName, 256, "reports", 3, epoch, 2000L, 20L, "tenants", tenantsEpoch, 9000L);
 
         var deltas = new DarlingDeltaCalculator();
         await deltas.SeedFromStoreAsync(dataSource, null, ct);
@@ -94,6 +108,17 @@ VALUES ($1, $2, $3, $4, 2, 'default', 2, $5, 1000, 10, 'default', $5, 5000, 0, 0
         Assert.True(requestsInterval > 0, $"rg_group_requests interval {requestsInterval}");
         Assert.Equal(700, deltas.CalculateDeltaWithInterval(ServerId, "rg_pool_cpu", key, 5700, out var poolInterval, now, CollectorDeltaCalculator.DefaultMaxGapSeconds));
         Assert.True(poolInterval > 0, $"rg_pool_cpu interval {poolInterval}");
+
+        /* The group in the second pool seeds its group families under its group key and the pool family under the pool's own key, built
+           from the pool columns. */
+        var reportsKey = ResourceGovernorStatsCollector.SeriesKey(256, "reports", epoch);
+        var tenantsKey = ResourceGovernorStatsCollector.SeriesKey(3, "tenants", tenantsEpoch);
+        Assert.Equal(250, deltas.CalculateDeltaWithInterval(ServerId, "rg_group_cpu", reportsKey, 2250, out var reportsCpuInterval, now, CollectorDeltaCalculator.DefaultMaxGapSeconds));
+        Assert.True(reportsCpuInterval > 0, $"reports rg_group_cpu interval {reportsCpuInterval}");
+        Assert.Equal(3, deltas.CalculateDeltaWithInterval(ServerId, "rg_group_requests", reportsKey, 23, out var reportsRequestsInterval, now, CollectorDeltaCalculator.DefaultMaxGapSeconds));
+        Assert.True(reportsRequestsInterval > 0, $"reports rg_group_requests interval {reportsRequestsInterval}");
+        Assert.Equal(300, deltas.CalculateDeltaWithInterval(ServerId, "rg_pool_cpu", tenantsKey, 9300, out var tenantsInterval, now, CollectorDeltaCalculator.DefaultMaxGapSeconds));
+        Assert.True(tenantsInterval > 0, $"tenants rg_pool_cpu interval {tenantsInterval}");
     });
 
     [Fact]
@@ -161,7 +186,7 @@ VALUES ($1, $2, $3, $4, 2, 'default', 2, $5, 1000, 10, 'default', $5, 5000, 0, 0
 
         Assert.Equal(0L, await CountOlderThanAsync(connection, now.AddDays(-5), ct));
         Assert.Equal(1L, await CountAsync(connection, ct));
-    });
+    }, needsTimescale: true);
 
     [Fact]
     public Task StoreHealthSizesListTheTable() => RunAsync(async (connection, dataSource, ct) =>

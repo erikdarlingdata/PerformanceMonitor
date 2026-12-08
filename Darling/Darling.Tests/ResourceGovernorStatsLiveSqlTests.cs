@@ -21,7 +21,8 @@ namespace Darling.Tests;
 /// <summary>
 /// The resource_governor_stats collector's real statement against a live SQL Server (#10539): the rows it reads, a statistics reset and a
 /// group created or re-created under a reused id between runs, and what a login without VIEW SERVER STATE gets. Runs only with
-/// DARLING_TEST_SQL set, on a throwaway instance: it changes the instance's Resource Governor configuration. The collector reads run as
+/// DARLING_TEST_SQL set, on a throwaway instance: it changes the instance's Resource Governor configuration and resets its statistics, and
+/// it drops the groups it made and disables Resource Governor again when it was disabled before the test. The collector reads run as
 /// DARLING_TEST_SQL_USER, the monitoring login, and the groups and the test login are made with the admin pair
 /// (DARLING_TEST_SQL_ADMIN_USER and DARLING_TEST_SQL_ADMIN_PASSWORD) when it is set.
 /// </summary>
@@ -30,6 +31,7 @@ public sealed class ResourceGovernorStatsLiveSqlTests
 {
     private const int GroupName = 1;
     private const int StatisticsStartTime = 3;
+    private const int ResourceGovernorEnabled = 24;
     private const int Interval = 29;
 
     private static bool AdminPairIsSet() => !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DARLING_TEST_SQL_ADMIN_USER"));
@@ -77,6 +79,16 @@ public sealed class ResourceGovernorStatsLiveSqlTests
         await command.ExecuteNonQueryAsync(ct);
     }
 
+    /// <summary>Whether Resource Governor is enabled, or null when the login cannot see <c>sys.resource_governor_configuration</c>.</summary>
+    private static async Task<bool?> ResourceGovernorEnabledAsync(string connectionString, CancellationToken ct)
+    {
+        await using var connection = new SqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await using var command = new SqlCommand("SELECT c.is_enabled FROM sys.resource_governor_configuration AS c;", connection) { CommandTimeout = 60 };
+        var value = await command.ExecuteScalarAsync(ct);
+        return value is null || value is DBNull ? null : Convert.ToBoolean(value, System.Globalization.CultureInfo.InvariantCulture);
+    }
+
     /// <summary>One collector run the way the host makes it: the real statement and read, then every row's write, under the given calculator.</summary>
     private static async Task<List<List<object?>>> RunAsync(string connectionString, ICollectorDeltaCalculator deltas, DateTime time, CancellationToken ct)
     {
@@ -117,6 +129,10 @@ public sealed class ResourceGovernorStatsLiveSqlTests
         var cs = builder!.ConnectionString;
         var adminCs = Builder("pm-10539-rg-live-test", admin: true)!.ConnectionString;
         var ct = TestContext.Current.CancellationToken;
+
+        /* CREATE WORKLOAD GROUP and ALTER RESOURCE GOVERNOR RECONFIGURE turn Resource Governor on, so the state it had before the test is
+           read first and put back at the end. */
+        var wasEnabled = await ResourceGovernorEnabledAsync(adminCs, ct);
         try
         {
             var deltas = new CollectorDeltaCalculator();
@@ -163,6 +179,10 @@ public sealed class ResourceGovernorStatsLiveSqlTests
                 + "IF EXISTS (SELECT 1 FROM sys.resource_governor_workload_groups WHERE name = N'pm_10539_b') DROP WORKLOAD GROUP pm_10539_b; "
                 + "ALTER RESOURCE GOVERNOR RECONFIGURE;",
                 CancellationToken.None);
+            if (wasEnabled == false)
+            {
+                await ExecuteAsync(adminCs, "ALTER RESOURCE GOVERNOR DISABLE;", CancellationToken.None);
+            }
         }
     }
 
@@ -190,6 +210,9 @@ public sealed class ResourceGovernorStatsLiveSqlTests
             await ExecuteAsync(cs, $"GRANT VIEW SERVER STATE TO [{login}];", ct);
             var granted = await RunAsync(limited.ConnectionString, new CollectorDeltaCalculator(), DateTime.UtcNow, ct);
             Assert.Contains(granted, r => (string?)r[GroupName] == "default");
+
+            /* Without VIEW ANY DEFINITION the catalog view hides its row, so the OUTER APPLY keeps every group with the flag NULL. */
+            Assert.All(granted, r => Assert.Null(r[ResourceGovernorEnabled]));
         }
         finally
         {
