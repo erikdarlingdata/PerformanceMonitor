@@ -581,6 +581,72 @@ public sealed class PerfCastTenantGrowthEngineTests
         Assert.Equal("app", result.Storage!.HostDatabase);
     }
 
+    /// <summary>#10942: the five schemas in app and two more in App, a second database on a case-sensitive instance.</summary>
+    private static List<TenantDatabaseInput> FiveSchemasAndTwoInAnotherCase() =>
+        FiveSchemas().Append(Schema("App", "zeta", 1, size: 100 * Mb, growth: Mb)).Append(Schema("App", "eta", 1, size: 100 * Mb, growth: Mb)).ToList();
+
+    [Fact]
+    public void Schema_DatabaseNameMatchingOneCollectedNameExactly_TakesThatDatabaseOnly()
+    {
+        var exact = RunSchemas(FiveSchemasAndTwoInAnotherCase(), 1, 20, host: "App");
+
+        Assert.Null(exact.RefusalReason);
+        Assert.Equal("App", exact.Storage!.HostDatabase);
+        Assert.Equal(1, exact.Storage.TenantDatabases);
+        // Only App's two schemas are tenants: taking app's five as well would make the median tenant app.delta.
+        Assert.StartsWith("App.", exact.Tenant!.DatabaseName, StringComparison.Ordinal);
+
+        var other = RunSchemas(FiveSchemasAndTwoInAnotherCase(), 1, 20, host: "app");
+        Assert.Equal("app", other.Storage!.HostDatabase);
+    }
+
+    [Fact]
+    public void Schema_TenantSchemasInAppAndApp_CountTwoDatabases()
+    {
+        // #10942: with no database_name the tenant schemas live in app and App, two databases on a case-sensitive instance.
+        var result = RunSchemas(FiveSchemasAndTwoInAnotherCase(), 1, 20);
+
+        Assert.Null(result.RefusalReason);
+        Assert.Equal(2, result.Storage!.TenantDatabases);
+    }
+
+    [Fact]
+    public void Schema_DatabaseNameMatchingTwoCollectedNamesOnlyWithoutCase_IsRefusedOnDatabaseName_NamingBoth()
+    {
+        var result = RunSchemas(FiveSchemasAndTwoInAnotherCase(), 1, 20, host: "APP");
+
+        Assert.True(result.ListMismatch);
+        Assert.Equal(TenantGrowthEngine.DatabaseNameParameter, result.ListMismatchParameter);
+        Assert.Contains("(App, app)", result.RefusalReason);
+    }
+
+    [Fact]
+    public void Schema_FileSplitAssumption_IsStatedOnlyWhenAHostFileTookTheAddedSchemas()
+    {
+        var result = RunSchemas(FiveSchemas(), 1, 20);
+
+        var taken = PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.SchemaAssumptions(result, false, 1);
+        Assert.Contains(taken, a => a.Key == "tenants_schema_file_split");
+
+        // #10942: no host file took them (no limit, or no projected data file), so storage says they were not projected.
+        var none = PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.SchemaAssumptions(result, false, 0);
+        Assert.DoesNotContain(none, a => a.Key == "tenants_schema_file_split");
+        Assert.Contains(none, a => a.Key == "tenants_schema_host_database");
+    }
+
+    [Fact]
+    public void Schema_CollectorSentence_OverALegacyHourlyHour_NamesTheCpuTiedToSchemas()
+    {
+        var facts = new PerformanceMonitor.Darling.Storage.FinOps.PerfCastTenantCollectorFacts(0, 0, [], 0, 0, 1, null, 0, 0, 0, 0, [AsOf.AddHours(-2)]);
+
+        var schema = PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.CollectorSentence(facts, 5, TenantUnitKind.Schema);
+        Assert.Contains("the CPU tied to schemas in it may run high", schema);
+        Assert.DoesNotContain("databases", schema);
+
+        var database = PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.CollectorSentence(facts, 5, TenantUnitKind.Database);
+        Assert.Contains("the CPU tied to databases in it may run high", database);
+    }
+
     [Theory]
     [InlineData("abc", "abc", true)]
     [InlineData("ABC", "abc", true)]
