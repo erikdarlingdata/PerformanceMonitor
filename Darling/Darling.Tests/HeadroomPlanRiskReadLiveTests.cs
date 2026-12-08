@@ -1301,14 +1301,18 @@ VALUES (4, $4, $2, $3, 0, 2, 900), (1, $1, $2, $3, 0, 2, 200), (2, $1, $2, $3, 1
 
     /// <summary>One resource_governor_stats group row collected at <paramref name="at"/> with <paramref name="cap"/> as its
     /// request_max_memory_grant_percent (#11042).</summary>
-    private static Task GroupCapAsync(NpgsqlConnection c, CancellationToken ct, DateTime at, int groupId, int poolId, double? cap) =>
-        DarlingMcpTestData.ExecAsync(c, ct,
+    private static async Task GroupCapAsync(NpgsqlConnection c, CancellationToken ct, DateTime at, int groupId, int poolId, double? cap)
+    {
+        /* Part A's V349 adds this column. Until a store carries it, this adds it (a no-op once it does), so the test seeds either way. */
+        await DarlingMcpTestData.ExecAsync(c, ct, "ALTER TABLE collect.resource_governor_stats ADD COLUMN IF NOT EXISTS request_max_memory_grant_percent double precision");
+        await DarlingMcpTestData.ExecAsync(c, ct,
             @"INSERT INTO collect.resource_governor_stats
     (collection_id, collection_time, server_id, server_name, group_id, group_name, pool_id, statistics_start_time, total_cpu_usage_ms,
      total_request_count, delta_cpu_usage_ms, delta_request_count, delta_pool_cpu_usage_ms, sample_interval_seconds, request_max_memory_grant_percent)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, 0, 0, 0, 0, 300, $9)",
             (long)Interlocked.Increment(ref _rgId), DarlingMcpTestData.Naive(at), BoxId, BoxServer, groupId, groupId == 2 ? "default" : "g" + groupId,
             poolId, DarlingMcpTestData.Naive(Matched.AddDays(-30)), (object?)cap ?? DBNull.Value);
+    }
 
     private static Task SemaphoreAsync(NpgsqlConnection c, CancellationToken ct) => DarlingMcpTestData.ExecAsync(c, ct,
         @"INSERT INTO collect.memory_grant_stats (collection_id, collection_time, server_id, server_name, resource_semaphore_id, pool_id, target_memory_mb)
