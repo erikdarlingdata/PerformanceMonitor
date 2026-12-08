@@ -1005,7 +1005,7 @@ public sealed class CollectorRunTimeStartupSeedTests : IDisposable
         {
             await LogAsync(duckDb, server, "index_object_stats", Now.AddHours(-3), "ERROR");
             await LogAsync(duckDb, server, "trace_flags", Now.AddHours(-2), "PERMISSIONS");
-            await LogAsync(duckDb, server, "server_config", Now.AddHours(-1), "CANCELLED");
+            await LogAsync(duckDb, server, "database_config", Now.AddHours(-1), "CANCELLED");
 
             var manager = new ScheduleManager(_dir);
             await new RemoteCollectorService(duckDb, servers, manager).EnsureRunTimeReadyAsync(server);
@@ -1013,7 +1013,7 @@ public sealed class CollectorRunTimeStartupSeedTests : IDisposable
             var due = Due(manager, server);
             Assert.DoesNotContain("index_object_stats", due);
             Assert.DoesNotContain("trace_flags", due);
-            Assert.DoesNotContain("server_config", due);
+            Assert.DoesNotContain("database_config", due);
         }
         finally
         {

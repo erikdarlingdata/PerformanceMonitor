@@ -79,9 +79,13 @@ public static class TenantGrowthEngine
                 {
                     request = request with { HostDatabaseName = collected[0] };
                 }
-                else if (observed.Count > 0)
+                else if (observed.Count > 0 && !SystemDatabaseNames.Contains(request.HostDatabaseName, StringComparer.OrdinalIgnoreCase))
                 {
-                    // #10942: a database_name no read row carries is named as not collected, not as a database without tenant schemas.
+                    /* #10942: a database_name no read row carries is named as not collected, not as a database without tenant schemas.
+                       #10998: a system database name no read row carries in any case is the exception. It has no tenant schema whether or
+                       not a row carries it, so it goes on to the system-database reason. A collected database equal to it without case
+                       is matched above first, so a user database named like a system database keeps its own match, and two such names
+                       keep the refusal. */
                     return RefusedResult(string.Create(
                         CultureInfo.InvariantCulture,
                         $"database_name {request.HostDatabaseName} is not a database collected on this server: no module CPU or index size in the window carries it, in any case. The collected databases are: {NamesOf(observed)}.")) with { ListMismatch = true, ListMismatchParameter = DatabaseNameParameter };
