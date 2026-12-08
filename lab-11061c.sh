@@ -42,5 +42,5 @@ phase cost
 cp $OUTF "C:/runner/lab11061-$LABEL.txt"
 echo "classes: P-lines $(grep -c '^P ' $OUTF) purge ok $(grep -c 'purge 0x0' $OUTF)"
 grep -E "^P " $OUTF | head -1 | sed 's/^/classes: /' | cut -c1-230
-grep -E "^(tick|fillers|rows:|seed done)" $OUTF | sed 's/^/classes: /' | cut -c1-230
+grep -E "^(tick|fillers|rows:|seed done|timescale)" $OUTF | sed 's/^/classes: /' | cut -c1-230
 grep -E "^R " $OUTF | sed 's/^R /classes: /' | cut -c1-232

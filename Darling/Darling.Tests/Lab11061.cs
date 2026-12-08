@@ -26,7 +26,7 @@ public sealed class Lab11061
     private static readonly DateTime Today0 = End.Date;
     private static readonly DateTime TickNow = End;
     private const int Servers = 42;
-    private const int Retention = 12;
+    private const int Retention = 13;
 
     private static string Out => Environment.GetEnvironmentVariable("LAB_OUT") ?? "C:/runner/lab11061-out.txt";
 
@@ -144,16 +144,18 @@ public sealed class Lab11061
             if (root.Length == 0 && line.StartsWith("Buffers:", StringComparison.Ordinal)) { root = line; }
             if (line.Contains("grid_daily", StringComparison.Ordinal) && line.Contains("Scan", StringComparison.Ordinal))
             {
-                var node = System.Text.RegularExpressions.Regex.Replace(line, @"\(cost=[^)]*\)\s*", string.Empty);
-                node = node.Replace("collect.", string.Empty);
+                var type = System.Text.RegularExpressions.Regex.Match(line, @"(Parallel )?(Index Only Scan|Bitmap Heap Scan|Bitmap Index Scan|Index Scan|Seq Scan)").Value.Replace("Parallel ", "P ");
+                var rowsM = System.Text.RegularExpressions.Regex.Match(line, @"actual rows=([0-9.]+) loops=([0-9]+)");
                 var extra = new List<string>();
                 for (var j = i + 1; j < Math.Min(plan.Count, i + 6); j++)
                 {
                     var t = plan[j].Trim();
-                    if (t.StartsWith("Heap Fetches:", StringComparison.Ordinal) || t.StartsWith("Heap Blocks:", StringComparison.Ordinal) || t.StartsWith("Buffers:", StringComparison.Ordinal)) { extra.Add(t); }
+                    if (t.StartsWith("Heap Fetches:", StringComparison.Ordinal)) { extra.Add("hf=" + t.Substring(13).Trim()); }
+                    else if (t.StartsWith("Heap Blocks:", StringComparison.Ordinal)) { extra.Add(t.Replace("Heap Blocks: ", "hb ")); }
+                    else if (t.StartsWith("Buffers:", StringComparison.Ordinal)) { extra.Add(t.Replace("Buffers: shared ", "buf ")); break; }
                 }
 
-                nodes.Add(node + " " + string.Join(" ", extra));
+                nodes.Add($"{type} rows={rowsM.Groups[1].Value}x{rowsM.Groups[2].Value} {string.Join(" ", extra)}");
             }
         }
 
@@ -253,7 +255,7 @@ public sealed class Lab11061
         var n =(await TextRowsAsync(conn, "SELECT count(*) FROM lab_stage", ct))[0];
         var a = new List<long>();
         var b = new List<long>();
-        for (var rep = 0; rep < 3; rep++)
+        for (var rep = 0; rep < 5; rep++)
         {
             foreach (var t in new[] { "a", "b" })
             {
@@ -333,6 +335,11 @@ ORDER BY q / 40, sv", ct, ("s", ServerId), ("day", day), ("dn", d + Retention), 
         await conn.OpenAsync(ct);
         await PgMigrations.MigrateAsync(conn, ct);
         Say($"migrated {sw.ElapsedMilliseconds} ms");
+        /* The field's raw table is a hypertable with a chunk floor: a 30 day window is served from the tables only when raw's oldest chunk sits
+           above the interval table's floor (QueryStoreIntervalWide.UseTable), so the lab converts raw and gives it one row a day back. */
+        Say("timescale " + await TimescaleSupport.TryEnableAsync(conn, null, ct));
+        await TimescaleSupport.ConvertToHypertablesAsync(conn, null, ct);
+        await ExecAsync(conn, "INSERT INTO collect.query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc, first_execution_time, module_name, query_hash, execution_count, avg_duration_us, avg_cpu_time_us, max_duration_us, max_cpu_time_us, replica_role, runtime_stats_interval_id, interval_start_time_utc) VALUES (1, @t, @s, 'lab', 'db1', 1, 1, 'Regular', @t, NULL, '0xH1', 1, 1, 1, 1, 1, NULL, 1, @t)", ct, ("t", End.AddDays(-1)), ("s", ServerId));
         await ExecAsync(conn, "CREATE EXTENSION IF NOT EXISTS pg_stat_statements", ct);
         var ver = await TextRowsAsync(conn, "SELECT version(), (SELECT extversion FROM pg_extension WHERE extname='timescaledb')", ct);
         Say("versions: " + string.Join(" ; ", ver));
