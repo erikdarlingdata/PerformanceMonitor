@@ -122,10 +122,12 @@ FROM generate_series($5::int, $5::int + $6::int - 1) AS g",
 
     /* #11073: the same load at 1.333x queries. The reply gives the multiplier applied to the hundredth the sentences show, 1.33, and
        the worker threads used as the sentence shows them: 20 of 960 at 1.333x is 26.66, shown as 27. A positive multiplier under
-       0.005 keeps two significant digits in the reply and the sentence, so 0.004x never reads as 0. */
+       0.005 keeps two significant digits in the reply and the sentence, so 0.004x never reads as 0, and neither does the smallest the
+       tool takes (any above 0): 1e-16 is written out in full, with no exponent. */
     [Theory]
     [InlineData(1.333, 1.33, "At 1.33x queries, the peak of 20 worker threads becomes 27 of the 960 max worker threads (untested).")]
     [InlineData(0.004, 0.004, "At 0.004x queries, the peak of 20 worker threads becomes ")]
+    [InlineData(1e-16, 1e-16, "At 0.0000000000000001x queries, the peak of 20 worker threads becomes ")]
     public async Task AFractionalMultiplierReadsInTheReplyAsTheSentencesShowIt(double requested, double applied, string workersSentence)
     {
         var from = AsOf.AddDays(-21);

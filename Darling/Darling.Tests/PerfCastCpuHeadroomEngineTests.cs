@@ -32,9 +32,63 @@ public sealed class PerfCastCpuHeadroomEngineTests
     [InlineData(0.004, 0.004)]
     [InlineData(0.00449, 0.0045)]
     [InlineData(0.0000123, 0.000012)]
+    [InlineData(1.23e-16, 1.2e-16)]
     [InlineData(0.0, 0.0)]
     public void A_shown_multiplier_never_reads_as_zero_for_a_positive_one(double multiplier, double shown) =>
         Assert.Equal(shown, CpuHeadroomEngine.ShownMultiplier(multiplier));
+
+    /// <summary>#11073: the sentences' multiplier text keeps two significant digits for any positive multiplier the tool accepts (above 0),
+    /// with no exponent, and reads as the number the reply shows (ShownMultiplier). At or over 0.005 it keeps each sentence's own decimals.</summary>
+    [Theory]
+    [InlineData(0.004, 0, "0.004")]
+    [InlineData(0.004, 1, "0.004")]
+    [InlineData(0.004, 2, "0.004")]
+    [InlineData(0.00449, 1, "0.0045")]
+    [InlineData(1e-16, 0, "0.0000000000000001")]
+    [InlineData(1.23e-16, 1, "0.00000000000000012")]
+    [InlineData(2.0, 0, "2")]
+    [InlineData(2.0, 1, "2.0")]
+    [InlineData(2.0, 2, "2.00")]
+    [InlineData(1.333, 1, "1.33")]
+    public void The_multiplier_text_keeps_two_significant_digits_and_matches_the_shown_number(double multiplier, int minDecimals, string text)
+    {
+        Assert.Equal(text, CpuHeadroomEngine.ShownMultiplierText(multiplier, minDecimals));
+        Assert.Equal(CpuHeadroomEngine.ShownMultiplier(multiplier), double.Parse(text, System.Globalization.CultureInfo.InvariantCulture));
+    }
+
+    /// <summary>#11073: at a 0.004 request the headroom sentence and the ceilings' nothing sentence name 0.004x, as
+    /// queries_multiplier_applied does, not 0.0x.</summary>
+    [Fact]
+    public void A_small_multiplier_reads_in_the_headroom_and_ceilings_sentences_as_the_reply_shows_it()
+    {
+        var cpu = Cpu((h, i) => 5.0 + 0.4 * LoadWithSpike(h) + Noise(i));
+
+        var result = Project(cpu, load: LoadHours(), multiplier: 0.004);
+
+        Assert.True(result.Multiplier!.Passed, result.Multiplier.Sentence);
+        Assert.Equal(0.004, CpuHeadroomEngine.ShownMultiplier(result.QueriesMultiplierApplied));
+        Assert.Contains("at 0.004x queries", result.Summary!.Headroom.Sentence, StringComparison.Ordinal);
+        Assert.DoesNotContain("0.0x", result.Summary.Headroom.Sentence, StringComparison.Ordinal);
+
+        var ceilings = CeilingsEngine.Compute(new CeilingsRequest(
+            result.HeadroomHours, result.Summary.Limit.Value, [], [], 0.004, 28, result.HourOfWeek));
+        Assert.True(ceilings.NothingToRecommend);
+        Assert.Equal("No change needed for 0.004x queries within 4 weeks: the limit is not reached.", ceilings.Sentence);
+    }
+
+    /// <summary>#11073: a 0.004 request on a server that offers no multiplier names 0.004x in its not-applied sentence, not 0x.</summary>
+    [Fact]
+    public void A_small_multiplier_not_offered_names_itself_in_the_ignored_sentence()
+    {
+        var cpu = Cpu((h, i) => 5.0 + 0.4 * Load(h) + 1.2 * Math.Max(0, Load(h) - 95.0) + Noise(i));
+        var load = LookbackHours().Select(h => new LoadHourSample(h.Hour, Load(h.Hour))).ToList();
+
+        var result = Project(cpu, load: load, multiplier: 0.004);
+
+        Assert.False(result.Multiplier!.Passed);
+        Assert.Contains(result.Summary!.Assumptions, a => a.Key == "queries_multiplier_ignored"
+            && a.Sentence == "The queries multiplier 0.004x was not applied, because the multiplier is not offered for this server.");
+    }
 
     /// <summary>Weekday business hours 60%, weekday nights 20%, weekends 10%.</summary>
     private static double Pattern(DateTime hour) =>

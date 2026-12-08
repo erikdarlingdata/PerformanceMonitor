@@ -53,7 +53,7 @@ public sealed class DarlingMcpHeadroomTools
     /// <summary>#11073: <see cref="CpuHeadroomEngine.ShownMultiplier"/> as the tenants sentences write it, with at least two decimals
     /// (1.50, 0.004).</summary>
     internal static string ShownMultiplierText(double multiplier) =>
-        CpuHeadroomEngine.ShownMultiplier(multiplier).ToString("0.00###############", CultureInfo.InvariantCulture);
+        CpuHeadroomEngine.ShownMultiplierText(multiplier, 2);
 
     /// <summary>A headroom state as the answers spell it, e.g. reached_at_today.</summary>
     internal static string StateWord(PerfCastHeadroomState state) => Snake(state.ToString());
