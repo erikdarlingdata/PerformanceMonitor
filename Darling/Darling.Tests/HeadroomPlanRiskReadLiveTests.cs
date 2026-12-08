@@ -347,10 +347,10 @@ VALUES ($3, $4, $1, $2, 'db', $5, $5 || '_SQL', $10, 0, 400, $6, $6, 10, $11, 36
         (object?)planHandle ?? DBNull.Value, spills, (object?)digest ?? DBNull.Value);
 
     /// <summary>A captured oversized backlog copy of <paramref name="hash"/>'s row under <paramref name="planHandle"/>.</summary>
-    private static Task BacklogAsync(NpgsqlConnection c, CancellationToken ct, string hash, string planHandle, DateTime capturedAt) => DarlingMcpTestData.ExecAsync(c, ct,
+    private static Task BacklogAsync(NpgsqlConnection c, CancellationToken ct, string hash, string planHandle, DateTime capturedAt, string planXml = CrossingPlanXml) => DarlingMcpTestData.ExecAsync(c, ct,
         @"INSERT INTO collect.oversized_plan_backlog (server_id, collector_name, plan_handle, sql_handle, statement_start_offset, statement_end_offset, database_name, query_hash, observed_bytes, first_seen_at, last_seen_at, plan_xml, captured_at, attempt_count)
 VALUES ($1, 'query_stats', $2, $3 || '_SQL', 0, 400, 'db', $3, 600000, $4, $4, $5, $4, 0)",
-        BoxId, planHandle, hash, DarlingMcpTestData.Naive(capturedAt), CrossingPlanXml);
+        BoxId, planHandle, hash, DarlingMcpTestData.Naive(capturedAt), planXml);
 
     private static Func<NpgsqlDataSource, CancellationToken, ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)>> Rollups(RollupAvailability availability) =>
         (_, _) => ValueTask.FromResult((availability, new RollupCoverage(new Dictionary<string, DateTime>(StringComparer.Ordinal), new Dictionary<string, DateTime>(StringComparer.Ordinal))));
@@ -581,6 +581,28 @@ VALUES ($1, 'query_stats', $2, $3 || '_SQL', 0, 400, 'db', $3, 600000, $4, $4, $
             var query = Assert.Single(node.GetProperty("queries").EnumerateArray());
             Assert.Equal("0xB01", query.GetProperty("query_hash").GetString());
             Assert.Equal(1.3m, query.GetProperty("crossing_multiplier").GetDecimal());
+        });
+    }
+
+    [Fact]
+    public async Task ANewerEmptyBacklogCopyDoesNotHideAnOlderReadableCopy()
+    {
+        /* #10992: two too-large rows under different plan handles. The newer captured backlog copy is an empty string, so the older captured
+           copy, a crossing plan, is read. */
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
+        {
+            await CpuHourAsync(c, ct, Matched);
+            await FullRowAsync(c, ct, 1, Matched.AddMinutes(10), "0xU01", 50_000_000, planBytes: 600_000, planHandle: "0xPH11");
+            await FullRowAsync(c, ct, 2, Matched.AddMinutes(30), "0xU01", 50_000_000, planBytes: 600_000, planHandle: "0xPH12");
+            await BacklogAsync(c, ct, "0xU01", "0xPH11", Matched.AddHours(1));
+            await BacklogAsync(c, ct, "0xU01", "0xPH12", Matched.AddMinutes(90), "");
+        }, async (postgres, ct) =>
+        {
+            var node = await SectionAsync(postgres, ct);
+            Assert.Equal("plan_risk", node.GetProperty("state").GetString());
+            Assert.Equal(1, node.GetProperty("plans_parsed").GetInt32());
+            Assert.Equal(0, node.GetProperty("plans_missing").GetInt32());
+            Assert.Equal(1.3m, Assert.Single(node.GetProperty("queries").EnumerateArray()).GetProperty("crossing_multiplier").GetDecimal());
         });
     }
 

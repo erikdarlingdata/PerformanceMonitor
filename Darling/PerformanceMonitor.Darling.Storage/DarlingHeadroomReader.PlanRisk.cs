@@ -60,8 +60,8 @@ public static partial class DarlingHeadroomReader
     /// whitespace. It sits in the select list and the probe's filter, so the LIMIT read on the index is unchanged. Its content is the plan
     /// dimension's row by digest, one primary key probe per digest row, or, for an inline row, one exact lookup of that row.</item>
     /// <item>too_large: the rows among them whose plan was over the capture cap. For a hash with no picked row, the distinct backlog keys of
-    /// those rows are probed on oversized_plan_backlog's primary key, captured in ($5, $3], and the newest captured copy wins. The backlog is
-    /// never scanned by query_hash.</item>
+    /// those rows are probed on oversized_plan_backlog's primary key, captured in ($5, $3], and the newest captured copy that holds content
+    /// wins (an empty or whitespace copy is passed over, #10992). The backlog is never scanned by query_hash.</item>
     /// <item>largest_grant_kb: the highest max_grant_kb over every candidate's recent rows, context only.</item>
     /// </list>
     /// </summary>
@@ -145,7 +145,7 @@ backlog AS (
       AND o.statement_start_offset = t.statement_start_offset
       AND o.statement_end_offset = t.statement_end_offset
     WHERE NOT EXISTS (SELECT 1 FROM picked AS p WHERE p.query_hash = t.query_hash)
-    AND   o.plan_xml IS NOT NULL
+    AND   (substr(o.plan_xml, 1, 64) ~ '\S' OR o.plan_xml ~ '\S')
     AND   o.captured_at <= $3
     AND   o.captured_at > $5
     ORDER BY t.query_hash, o.captured_at DESC
