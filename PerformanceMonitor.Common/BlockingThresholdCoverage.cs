@@ -14,7 +14,7 @@ namespace PerformanceMonitor.Common;
 /// Where the Blocking charts' blocked-process-report data starts once the server's <c>blocked process threshold (s)</c> is
 /// taken into account (#5098). The report collector can run, and log runs, for days before the threshold is switched on; the
 /// XE session then captures nothing, so zeros drawn for that stretch are not coverage. The threshold's history comes from the
-/// <c>server_config</c> snapshots (hourly since #10999), so the answer has about an hour of resolution: it names the first snapshot that read on.
+/// daily <c>server_config</c> snapshots, so the answer has about a day of resolution: it names the first snapshot that read on.
 /// One pure rule shared by Lite and the desktop viewer so the two cannot drift.
 /// </summary>
 public static class BlockingThresholdCoverage

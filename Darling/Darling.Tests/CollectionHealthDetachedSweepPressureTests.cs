@@ -87,7 +87,7 @@ public sealed class CollectionHealthDetachedSweepPressureTests
     [InlineData("column_stats")]
     [InlineData("index_object_stats")]
     [InlineData("pg_index_bloat")]
-    [InlineData("database_config")]
+    [InlineData("server_config")]
     public void ACollectorThatRunsDetached_IsLeftOutOfTheRollUp(string name)
     {
         Assert.True(CollectorScheduleDefaults.All.ContainsKey(name), $"'{name}' is not in the catalog");

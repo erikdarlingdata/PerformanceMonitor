@@ -2018,12 +2018,13 @@ namespace PerformanceMonitor.Common
         /// set now serves the callers still asking "did this run on connect rather than on a cadence" for a
         /// reason OTHER than staleness — <see cref="ProducedThenStopped"/>'s "three tab opens are not three
         /// consecutive cycles" exclusion is the current one. Centralized here so those callers cannot
-        /// disagree on the set. These are exactly the <c>FrequencyMinutes == 0</c> entries (server_config left them for an hourly run in #10999) in
+        /// disagree on the set. These are exactly the <c>FrequencyMinutes == 0</c> entries in
         /// <c>CollectorScheduleDefaults</c>, kept as an explicit name set so this classifier stays free of a
         /// dependency on the collector catalog.
         /// </summary>
         private static readonly HashSet<string> OnLoadCollectorNames = new(StringComparer.OrdinalIgnoreCase)
         {
+            "server_config",
             "database_config",
             "database_scoped_config",
             "trace_flags",

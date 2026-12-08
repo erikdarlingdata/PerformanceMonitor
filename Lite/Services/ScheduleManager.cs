@@ -794,12 +794,14 @@ public class ScheduleManager
                 _serverRunState[serverId] = runState;
             }
 
+            var shipped = GetDefaultSchedules().ToDictionary(d => d.Name, d => d.FrequencyMinutes, StringComparer.OrdinalIgnoreCase);
             var made = 0;
             foreach (var name in s_instanceSnapshotCollectors)
             {
                 var schedule = schedules.FirstOrDefault(s => s.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
-                /* #10999: server_config ships hourly, so a collector at 0 or at its shipped frequency is on an unset schedule. */
-                if (schedule is null || !schedule.Enabled || (schedule.FrequencyMinutes != 0 && schedule.FrequencyMinutes != CollectorScheduleDefaults.All[name].FrequencyMinutes))
+                /* #10999: server_config ships hourly in Lite's own default row (Darling's shared catalog entry stays at 0), so a
+                   collector at 0 or at Lite's shipped frequency is on an unset schedule. */
+                if (schedule is null || !schedule.Enabled || (schedule.FrequencyMinutes != 0 && schedule.FrequencyMinutes != shipped[name]))
                 {
                     continue;
                 }
@@ -1466,6 +1468,7 @@ public class ScheduleManager
             new() { Name = "tempdb_stats", Enabled = true, FrequencyMinutes = 1, RetentionDays = 30, Description = "tempdb space usage from sys.dm_db_file_space_usage" },
             new() { Name = "perfmon_stats", Enabled = true, FrequencyMinutes = 1, RetentionDays = 30, Description = "Key performance counters from sys.dm_os_performance_counters" },
             new() { Name = "deadlocks", Enabled = true, FrequencyMinutes = 5, RetentionDays = 30, Description = "Deadlocks from a dedicated PerformanceMonitor_Deadlock XE session (xml_deadlock_report)" },
+            /* #10999: hourly in Lite only. Darling follows the shared catalog entry, which stays on-load. */
             new() { Name = "server_config", Enabled = true, FrequencyMinutes = 60, RetentionDays = 30, Description = "Server configuration (at connect and hourly)" },
             new() { Name = "database_config", Enabled = true, FrequencyMinutes = 0, RetentionDays = 30, Description = "Database configuration (on-load only)" },
             new() { Name = "database_states", Enabled = true, FrequencyMinutes = 1, RetentionDays = 30, Description = "Per-database state (sys.databases.state_desc) time series; feeds the baseline-deviation database-state alert (not collected on Azure SQL DB)" },

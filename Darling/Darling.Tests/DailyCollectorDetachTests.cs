@@ -617,7 +617,7 @@ public sealed class DailyCollectorDetachTests
        each one's scheduled run is detached (its recapture is daily). A fault and a reconnect in the middle of that
        scheduled run brought the loop to the same collector, and a second run started beside the first. */
 
-    private const string OnLoad = "database_config";
+    private const string OnLoad = "server_config";
 
     private static EffectiveSchedule OnLoadSchedule(int serverId) => StoreConfigProvider.ResolveSchedule(OnLoad, serverId, []);
 
@@ -846,7 +846,7 @@ public sealed class DailyCollectorDetachTests
             new[]
             {
                 "database_config", "database_scoped_config", "index_object_stats", "object_dependencies", "object_inventory", "pg_column_stats", "pg_extension_availability",
-                "pg_index_bloat", "pg_index_usage_stats", "server_properties", "trace_flags",
+                "pg_index_bloat", "pg_index_usage_stats", "server_config", "server_properties", "trace_flags",
             },
             daily);
     }

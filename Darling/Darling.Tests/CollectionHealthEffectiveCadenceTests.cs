@@ -143,7 +143,7 @@ public sealed class CollectionHealthEffectiveCadenceTests
         Assert.Equal(5, known.FrequencyMinutes);
 
         /* An on-load collector's catalog 0 is its daily recapture, the substitution the dispatch makes. */
-        var onLoad = Row("database_config");
+        var onLoad = Row("server_config");
         Apply(onLoad);
         Assert.Equal(CollectorScheduleDefaults.OnLoadRecaptureMinutes, onLoad.FrequencyMinutes);
 
