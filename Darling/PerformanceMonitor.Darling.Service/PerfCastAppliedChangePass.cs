@@ -220,7 +220,7 @@ internal static class PerfCastAppliedChangePass
 
     /// <summary>Chooses the control set of one recorded row from data before its applied time and writes the start.</summary>
     private static async Task<StartOutcome> StartAsync(
-        NpgsqlDataSource postgres, PerfCastAppliedChange row, PerfCastAppliedServer server, IReadOnlyDictionary<int, PerfCastAppliedServer> servers,
+        NpgsqlDataSource postgres, PerfCastAppliedChange row, PerfCastAppliedServer server, Dictionary<int, PerfCastAppliedServer> servers,
         AppliedChangeWindow window, DateTime now, PerfCastAppliedChangeReads reads, CancellationToken token)
     {
         var appliedTimes = await PerfCastAppliedChangeStore.ReadAppliedTimesAsync(postgres, row.AppliedChangeId, window.BeforeStartUtc, window.AfterEndUtc, StatementSeconds, token);
@@ -282,7 +282,7 @@ internal static class PerfCastAppliedChangePass
 
     /// <summary>Measures one measuring row against the set it chose at start and writes the answer. Returns the state written.</summary>
     private static async Task<string> MeasureAsync(
-        NpgsqlDataSource postgres, PerfCastAppliedChange row, PerfCastAppliedServer server, IReadOnlyDictionary<int, PerfCastAppliedServer> servers,
+        NpgsqlDataSource postgres, PerfCastAppliedChange row, PerfCastAppliedServer server, Dictionary<int, PerfCastAppliedServer> servers,
         AppliedChangeWindow window, DateTime now, PerfCastAppliedChangeReads reads, CancellationToken token)
     {
         var appliedTimes = await PerfCastAppliedChangeStore.ReadAppliedTimesAsync(postgres, row.AppliedChangeId, window.BeforeStartUtc, window.AfterEndUtc, StatementSeconds, token);

@@ -89,6 +89,8 @@ public sealed class DarlingMcpChangeWatchTools
         "A too_few_controls entry adds same_engine_servers (the store's servers of this engine, this one included), servers_needed (10), control_count and controls_needed (9). " +
         "applied_classes counts, per change class over the whole store, the changes recorded (applied) and measured. applied_note restates the rules: the projection is not changed by this effect. " +
         "A read over the monitoring store; no monitored server is touched.")]
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1068:CancellationToken parameters must come last",
+        Justification = "#10536: applied_offset follows the token so the callers that pass the token by position keep binding. The MCP binder names every argument.")]
     public static Task<string> GetChangeWatches(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -104,6 +106,8 @@ public sealed class DarlingMcpChangeWatchTools
     /// <see cref="FitToBudget"/>). The web route names no budget and keeps the whole answer, as the other web reads do: the viewer must not be
     /// shrunk by the MCP cut.
     /// </summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1068:CancellationToken parameters must come last",
+        Justification = "#10536: appliedOffset follows the token so the callers that pass the token by position keep binding.")]
     internal static async Task<string> GetChangeWatches(
         NpgsqlDataSource postgres, string? server_name, string? state, int limit, string? watch_id, int? responseByteBudget,
         CancellationToken cancellationToken = default, int appliedOffset = 0)
