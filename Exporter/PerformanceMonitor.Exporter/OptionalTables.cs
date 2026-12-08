@@ -365,7 +365,7 @@ public static class OptionalTables
             MinDarlingSchemaVersion = 278,
         },
         new("resource_governor_stats", Collect, CollectionTime, OptionalTableKind.Window, [], Group7a, OptionalTableStatus.Candidate,
-            "One row per workload group per collection; the pool columns repeat on each group row of the pool. Numbers plus group and pool names; every column is exported. Index (server_id, collection_time) serves the window read.")
+            "One row per workload group per collection; the pool columns repeat on each group row of the pool. Numbers plus group and pool names; every column is exported. Index idx_resource_governor_stats_time (server_id, collection_time) serves the window read.")
         {
             MinDarlingSchemaVersion = 344,
         },
