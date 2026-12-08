@@ -82,6 +82,12 @@ public partial class PerfCastTab : UserControl
     /// <summary>Raised with a short status message on load outcomes so the shell can show it.</summary>
     public event Action<string>? StatusChanged;
 
+    /// <summary>Where a slow load's line goes (#11075); null is the Viewer log's "SlowLoad" source. A test swaps it to read the line.</summary>
+    internal Action<string>? SlowLoadSink { get; set; }
+
+    /// <summary>The slow-load threshold of a projection load (#11075). A test lowers it to read a line without a slow read.</summary>
+    internal int SlowThresholdMs { get; set; } = ViewerLoadTimer.SlowLoadThresholdMs;
+
     public PerfCastTab()
     {
         InitializeComponent();
@@ -217,19 +223,32 @@ public partial class PerfCastTab : UserControl
 
         var cts = new CancellationTokenSource();
         _inFlight = cts;
-        var timer = new ViewerLoadTimer();
+        /* #11075: the load's clock goes with the query, so each store read is booked by name, and a load that reaches the slow-load
+           threshold writes one SlowLoad line naming the server and the slow read. */
+        var timer = new ViewerLoadTimer(SlowThresholdMs) { Surface = $"PerfCast > {query.Server.DisplayName}" };
         try
         {
-            var read = await ViewerServerTab.Timed(timer, "perfcast projection read", _read(query, cts.Token));
-            if (_loads.Superseded(nameof(LoadProjectionAsync), gen)) return;
+            var read = await ViewerServerTab.Timed(timer, "perfcast projection read", _read(query with { Timer = timer }, cts.Token));
+            if (_loads.Superseded(nameof(LoadProjectionAsync), gen))
+            {
+                /* A newer pick took over while this read returned normally: a slow one still leaves its line, its reads still out marked
+                   stopped by a newer pick (#11075). */
+                timer.MarkSuperseded();
+                timer.FinishAndLog("PerfCast", SlowLoadSink);
+                return;
+            }
 
-            Show(read);
+            timer.Step("show projection", () => Show(read));
             LastRefreshedIndicator.Text = "Last refreshed " + ViewerTimeHelper.RefreshedStamp();
             StatusChanged?.Invoke($"perfcast: refreshed {ViewerTimeHelper.RefreshedStamp()}");
+            timer.FinishAndLog("PerfCast", SlowLoadSink);
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested)
         {
-            /* A picker changed while this read ran: the newer load shows its own answer. */
+            /* A picker changed while this read ran: the newer load shows its own answer. A slow one still leaves its line, its reads marked
+               stopped by a newer pick (#11075). */
+            timer.MarkSuperseded();
+            timer.FinishAndLog("PerfCast", SlowLoadSink);
         }
         catch (Exception ex)
         {
