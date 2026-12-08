@@ -150,6 +150,22 @@ FROM (SELECT DISTINCT collection_time AS at FROM collect.query_stats WHERE serve
             });
     }
 
+    /// <summary>#11026: an as_of one tick (100 ns) past the hour is on the hour to the SQL, which keeps microseconds, and the hour axis
+    /// takes the same cut ends, so it reads the same six hours as at the hour and adds no empty as_of hour the SQL cannot read.</summary>
+    [Fact]
+    public async Task AnAsOfOneTickPastTheHour_ReadsTheSameHoursAsOnTheHour()
+    {
+        await WithStoreAsync(
+            (c, ct) => QueriesAsync(c, ct, Hour(5), 4),
+            async (postgres, ct) =>
+            {
+                var onHour = await ReadAsync(postgres, ct);
+                var past = await DarlingPerfCastResizeReader.ReadAsync(postgres, ServerId, AsOf.AddTicks(1), Lookback, Deadline, ct);
+                Assert.Equal(new[] { None(Hour(6)), Full(Hour(5)), Full(Hour(4)), Full(Hour(3)), Full(Hour(2)), None(Hour(1)) }, past.QueryHours);
+                Assert.Equal(onHour.QueryHours, past.QueryHours);
+            });
+    }
+
     [Fact]
     public async Task NoRows_GiveEveryHourOfTheLookback_AsNull()
     {

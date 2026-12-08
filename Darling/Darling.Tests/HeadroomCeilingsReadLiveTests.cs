@@ -120,9 +120,9 @@ WHERE extract(dow FROM t) = 3 AND extract(hour FROM t) = 14",
 
     private static JsonElement Parse(string json) => JsonDocument.Parse(json).RootElement;
 
-    internal static async Task<JsonElement> ProjectAsync(NpgsqlDataSource postgres, string server, CancellationToken ct)
+    internal static async Task<JsonElement> ProjectAsync(NpgsqlDataSource postgres, string server, CancellationToken ct, string? asOf = null)
     {
-        var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, server, lookback_days: 21, as_of: AsOfText, cancellationToken: ct));
+        var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, server, lookback_days: 21, as_of: asOf ?? AsOfText, cancellationToken: ct));
         Assert.False(root.TryGetProperty("status", out _), root.ToString());
         return root;
     }
@@ -477,6 +477,33 @@ FROM (VALUES (1, '_a', 30000000::bigint), (2, '_b', 70000000::bigint)) AS p(n, s
                     "11-29 10 query 0x09 1000",
                 },
                 listed);
+        });
+    }
+
+    /// <summary>#11026: with the coverage not measured and every raw row gone, only the io hourly holds the window's first hour. A start
+    /// one tick (100 ns) past that hour is on the hour to the SQL, and the fallback cuts it the same way, so its whole hours start at that
+    /// hour and its 0x09 query is listed from the hourly.</summary>
+    [Fact]
+    public async Task AnUnmeasuredCoverageWithAStartOneTickPastTheHourReadsThatHourFromTheIoHourly()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await CpuAsync(c, ct, BoxId, BoxServer, 95);
+            await ConsumersAsync(c, ct, 1);
+            await DarlingMcpTestData.ExecAsync(c, ct, MaterializedRollup(TimescaleSupport.CreateQueryStatsIoHourlySql));
+            await DarlingMcpTestData.ExecAsync(c, ct, MaterializedRollup(TimescaleSupport.CreateProcedureStatsIoHourlySql));
+            await DarlingMcpTestData.ExecAsync(c, ct, "DELETE FROM collect.query_stats");
+            await DarlingMcpTestData.ExecAsync(c, ct, "DELETE FROM collect.procedure_stats");
+        }, async (postgres, ct) =>
+        {
+            var unmeasured = new RollupCoverage(
+                new System.Collections.Generic.Dictionary<string, DateTime>(StringComparer.Ordinal),
+                new System.Collections.Generic.Dictionary<string, DateTime>(StringComparer.Ordinal));
+            var read = await DarlingHeadroomReader.ReadCeilingsAsync(
+                postgres, BoxId, From.AddTicks(1), AsOf, [From], DarlingHeadroomReader.CeilingsConsumersPerKind, 30, (_, _) => ValueTask.FromResult(unmeasured), ct);
+            var listed = read.Consumers.Where(x => !x.Rest)
+                .Select(x => FormattableString.Invariant($"{x.HourUtc:MM-dd HH} {x.Kind} {x.Key} {x.CpuMs}"));
+            Assert.Equal(new[] { "11-09 00 query 0x09 1000" }, listed);
         });
     }
 
