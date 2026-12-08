@@ -112,6 +112,17 @@ public static class CollectionHealthRollupSupport
             await command.ExecuteNonQueryAsync(cancellationToken);
         }
 
+        /// <summary>#11062: turns plain index scans off for the scope's transaction (<paramref name="allowed"/> false) or back to the
+        /// session's own value (true). The Top Procedures ranking pass reads the zero-interval rows of a day by index, which fetches
+        /// their heap pages one at a time and waits on each, and reads the rollup relation by index off a row estimate of 2 against
+        /// the hundred thousand it holds. Bitmap scans of the same rows read the pages in block order with prefetch.</summary>
+        public async Task AllowIndexScansAsync(bool allowed, int commandTimeoutSeconds, CancellationToken cancellationToken)
+        {
+            await using var command = CreateCommand(allowed ? "RESET enable_indexscan" : "SET LOCAL enable_indexscan = off");
+            command.CommandTimeout = commandTimeoutSeconds;
+            await command.ExecuteNonQueryAsync(cancellationToken);
+        }
+
         /// <inheritdoc />
         public async ValueTask DisposeAsync()
         {
