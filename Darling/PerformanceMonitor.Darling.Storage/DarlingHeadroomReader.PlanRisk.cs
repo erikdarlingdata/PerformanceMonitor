@@ -49,10 +49,13 @@ public static partial class DarlingHeadroomReader
     /// bytes, $5 the lookback start, $6 <see cref="PlanRiskRecentRows"/>.
     /// <list type="bullet">
     /// <item>recent: each hash's newest $6 query_stats rows at or before as_of, one LIMIT read per hash on idx_query_stats_server_hash_time,
-    /// carrying small columns only (no plan text leaves the table here).</item>
-    /// <item>picked: the newest of those rows that carries a plan (a digest or inline xml), ties at one collection_time going to the larger
-    /// max_grant_kb, then the larger digest, then the larger collection_id. Its content is the plan dimension's row by digest (a digest whose
-    /// dimension row is gone reads no plan) or, for an inline row, one exact lookup of that row.</item>
+    /// carrying small columns only (no plan text leaves the table here). Rows at one collection_time keep picked's tie order (#10978): one
+    /// hash can hold more than $6 rows at its newest time (one per cached plan of an unparameterized query), and the cut keeps the larger
+    /// grants. The index gives collection_time order, so the other keys sort only the rows within one collection_time.</item>
+    /// <item>picked: the newest of those rows whose plan is still stored (inline xml, or a digest whose plan dimension row holds content), ties
+    /// at one collection_time going to the larger max_grant_kb, then the larger digest, then the larger collection_id (#10978). A digest whose
+    /// dimension row is gone after a retention gap is passed over, so an older readable sample among the $6 is read instead. Its content is
+    /// the plan dimension's row by digest, one primary key probe per digest row, or, for an inline row, one exact lookup of that row.</item>
     /// <item>too_large: the rows among them whose plan was over the capture cap. For a hash with no picked row, the distinct backlog keys of
     /// those rows are probed on oversized_plan_backlog's primary key, captured in ($5, $3], and the newest captured copy wins. The backlog is
     /// never scanned by query_hash.</item>
@@ -92,7 +95,7 @@ WITH recent AS MATERIALIZED (
         WHERE s.server_id = $1
         AND   s.query_hash = h.query_hash
         AND   s.collection_time <= $3
-        ORDER BY s.collection_time DESC
+        ORDER BY s.collection_time DESC, s.max_grant_kb DESC NULLS LAST, s.query_plan_digest DESC NULLS LAST, s.collection_id DESC
         LIMIT $6
     ) AS r
 ),
@@ -106,7 +109,13 @@ picked AS (
         r.database_name
     FROM recent AS r
     WHERE r.has_inline
-    OR    r.query_plan_digest IS NOT NULL
+    OR    EXISTS
+          (
+              SELECT 1
+              FROM collect.query_plan_dim AS c
+              WHERE c.digest = r.query_plan_digest
+              AND   (c.query_plan_xml IS NOT NULL OR c.query_plan_gz IS NOT NULL)
+          )
     ORDER BY r.query_hash, r.collection_time DESC, r.max_grant_kb DESC NULLS LAST, r.query_plan_digest DESC NULLS LAST, r.collection_id DESC
 ),
 too_large AS (

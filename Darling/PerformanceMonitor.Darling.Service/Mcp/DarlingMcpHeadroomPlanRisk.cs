@@ -160,7 +160,8 @@ internal static class DarlingMcpHeadroomPlanRisk
                     spill?.Executions ?? 0, spill?.LastSpillUtc, spill?.Spills ?? 0));
             }
 
-            var result = PlanRiskEngine.Compute(new PlanRiskRequest(candidates, storeLine, read.LargestGrantGivenKb, SpillReachNote(spillFloor, start, end), storeLineSnapshot));
+            var result = PlanRiskEngine.Compute(new PlanRiskRequest(candidates, storeLine, read.LargestGrantGivenKb, SpillReachNote(spillFloor, start, end), storeLineSnapshot,
+                StoreSnapshotRead: semaphores.Count > 0));
             return new(Fitted(result, SectionBytes), result);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
@@ -351,11 +352,15 @@ internal static class PlanRiskFacts
     private static bool IsTopNSort(string logicalOp) =>
         string.Equals(logicalOp, "Top N Sort", StringComparison.Ordinal) || string.Equals(logicalOp, "TopN Sort", StringComparison.Ordinal);
 
-    /// <summary>A Top or Top N operator, or a node whose estimate carries a row goal.</summary>
+    /// <summary>A Top or Top N operator with a fixed row count, or a node whose estimate carries a row goal. A TOP PERCENT returns a share
+    /// of its input and a TOP WITH TIES returns every row tied with the last, so their rows grow with the data and neither bounds the walk
+    /// (#10978).</summary>
     private static bool BoundsRows(PlanNode node) =>
-        string.Equals(node.PhysicalOp, "Top", StringComparison.Ordinal)
-        || string.Equals(node.LogicalOp, "Top", StringComparison.Ordinal)
-        || IsTopNSort(node.LogicalOp)
+        ((string.Equals(node.PhysicalOp, "Top", StringComparison.Ordinal)
+          || string.Equals(node.LogicalOp, "Top", StringComparison.Ordinal)
+          || IsTopNSort(node.LogicalOp))
+         && !node.IsPercent
+         && !node.WithTies)
         || node.EstimateRowsWithoutRowGoal > 0;
 
     private static void Collect(PlanNode node, List<PlanNode> consumers)
@@ -377,8 +382,8 @@ internal static class PlanRiskFacts
         }
     }
 
-    /// <summary>Does the consumer's input hold a growing base object access? The walk stops at a Top or Top N operator and at a node
-    /// carrying a row goal (EstimateRowsWithoutRowGoal): the rows above it are bounded by the TOP or the goal, not by the table, so a scan
+    /// <summary>Does the consumer's input hold a growing base object access? The walk stops at a Top or Top N operator with a fixed row count
+    /// (not PERCENT, not WITH TIES) and at a node carrying a row goal (EstimateRowsWithoutRowGoal): the rows above it are bounded by the TOP or the goal, not by the table, so a scan
     /// below it does not make the consumer's input grow.</summary>
     internal static bool InputGrows(PlanNode consumer)
     {

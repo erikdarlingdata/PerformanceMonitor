@@ -954,37 +954,43 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
     });
 
     [Fact]
-    public Task FilesThatNameAnotherObjective_SayTheDatabaseWasScaled_OnlyWithACreateDateBeforeBothReadsFromARowCollectedAfterBoth() => WithStoreAsync(async (ds, ct) =>
+    public Task FilesThatNameAnotherObjective_SayTheDatabaseWasScaled_WithTheSameGuidOnBothReads_WhateverTheCreateDate() => WithStoreAsync(async (ds, ct) =>
     {
-        /* #10928: AppDb's objective row reads GP_Gen5_40 3 h before as_of and its newest files, 1 h before, name GP_Gen5_4 (900 GB of
-           GP_Gen5_4's 1 TB). A create date at or before both reads (4 h, or 3 h at the read itself), from a protection row collected at
-           or after both (30 min, or 1 h at the files' own time), says the database is the one the objective was read for, so it was
-           scaled. A protection row collected between the reads (2 h) holds the create date of whatever database had the name then, so
-           with no row after the files the sentences say it was scaled or another database now has that name. A newer row with no create
-           date is skipped and changes nothing. With no create date read the sentences say the same. A create date between the reads
-           (2 h) or after the files (45 min) sets the predates flags as before. Each row is (collected, created) in minutes before as_of. */
-        var shapes = new (string Server, (int CollectedAgo, int? CreatedAgo)[] Rows, bool SameDatabase, bool FilesPredate, bool ObjectivePredates)[]
+        /* #10935: AppDb's objective row reads GP_Gen5_40 3 h before as_of and its newest files, 1 h before, name GP_Gen5_4 (900 GB of
+           GP_Gen5_4's 1 TB). The release's Azure check saw a cross-tier scale move create_date and keep logical_database_guid, so the same
+           guid on both reads says it was scaled with a create date before both reads, at the objective read, between them, after both
+           (the scale the Azure check made), from a protection row collected before the files, or with no create date at all, and sets
+           neither predates flag. With no guid on either read the create date decides nothing about the scale: the sentences give the
+           hedge, and a create date between the reads (2 h) or after the files (45 min) sets the predates flags as before, which only take
+           claims away. Two different guids never say scaled, and the predates flags follow the create date there too. Each protection row
+           is (collected, created) in minutes before as_of. */
+        var shapes = new (string Server, (int CollectedAgo, int? CreatedAgo)[] Rows, Guid? Objective, Guid? Files, bool Scaled, bool FilesPredate, bool ObjectivePredates)[]
         {
-            ("sqllimits-scaled-created-before", new (int, int?)[] { (30, 240) }, true, false, false),
-            ("sqllimits-scaled-created-at-read", new (int, int?)[] { (30, 180) }, true, false, false),
-            ("sqllimits-scaled-row-at-files", new (int, int?)[] { (60, 240) }, true, false, false),
-            ("sqllimits-scaled-row-again-after-files", new (int, int?)[] { (120, 240), (30, 240) }, true, false, false),
-            ("sqllimits-scaled-row-before-files", new (int, int?)[] { (120, 240) }, false, false, false),
-            ("sqllimits-scaled-row-after-files-no-date", new (int, int?)[] { (120, 240), (30, null) }, false, false, false),
-            ("sqllimits-scaled-no-create-date", Array.Empty<(int, int?)>(), false, false, false),
-            ("sqllimits-scaled-created-between", new (int, int?)[] { (30, 120) }, false, false, true),
-            ("sqllimits-scaled-created-after-files", new (int, int?)[] { (30, 45) }, false, true, true),
+            ("sqllimits-scaled-created-before", new (int, int?)[] { (30, 240) }, AppDbGuid, AppDbGuid, true, false, false),
+            ("sqllimits-scaled-created-at-read", new (int, int?)[] { (30, 180) }, AppDbGuid, AppDbGuid, true, false, false),
+            ("sqllimits-scaled-row-before-files", new (int, int?)[] { (120, 240) }, AppDbGuid, AppDbGuid, true, false, false),
+            ("sqllimits-scaled-row-after-files-no-date", new (int, int?)[] { (120, 240), (30, null) }, AppDbGuid, AppDbGuid, true, false, false),
+            ("sqllimits-scaled-no-create-date", Array.Empty<(int, int?)>(), AppDbGuid, AppDbGuid, true, false, false),
+            ("sqllimits-scaled-created-between", new (int, int?)[] { (30, 120) }, AppDbGuid, AppDbGuid, true, false, false),
+            ("sqllimits-scaled-created-after-both", new (int, int?)[] { (30, 45) }, AppDbGuid, AppDbGuid, true, false, false),
+            ("sqllimits-noguid-created-before", new (int, int?)[] { (30, 240) }, null, null, false, false, false),
+            ("sqllimits-noguid-row-again-after-files", new (int, int?)[] { (120, 240), (30, 240) }, null, null, false, false, false),
+            ("sqllimits-noguid-no-create-date", Array.Empty<(int, int?)>(), null, null, false, false, false),
+            ("sqllimits-noguid-created-between", new (int, int?)[] { (30, 120) }, null, null, false, false, true),
+            ("sqllimits-noguid-created-after-files", new (int, int?)[] { (30, 45) }, null, null, false, true, true),
+            ("sqllimits-objective-noguid-created-before", new (int, int?)[] { (30, 240) }, null, AppDbGuid, false, false, false),
+            ("sqllimits-otherguid-created-before", new (int, int?)[] { (30, 240) }, AppDbGuid, OtherDbGuid, false, false, false),
+            ("sqllimits-otherguid-created-after-files", new (int, int?)[] { (30, 45) }, OtherDbGuid, AppDbGuid, false, true, true),
         };
         await using (var c = await ds.OpenConnectionAsync(ct))
         {
-            foreach (var (server, rows, _, _, _) in shapes)
+            foreach (var (server, rows, objectiveGuid, filesGuid, _, _, _) in shapes)
             {
                 await DarlingMcpTestData.RegisterServerAsync(c, IdOf(server), server, ct);
-                await DarlingMcpTestData.ExecAsync(c, ct,
-                    "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, service_objective, engine_edition, cpu_count, vcore_count, database_name) VALUES ($1, $2, $3, $4, 'Azure SQL Database (General Purpose)', 'GP_Gen5_40', 5, 40, 40, 'AppDb')",
-                    CollectionIdGenerator.Next(), At(TimeSpan.FromHours(3)), IdOf(server), server);
-                await DarlingMcpTestData.ExecAsync(c, ct, StampedFileInsert,
-                    CollectionIdGenerator.Next(), At(TimeSpan.FromHours(1)), IdOf(server), server, "AppDb", 1, "ROWS", "AppDb_data", 900d * 1024d, -1d, "GP_Gen5_4");
+                await DarlingMcpTestData.ExecAsync(c, ct, GuidPropertiesInsert,
+                    CollectionIdGenerator.Next(), At(TimeSpan.FromHours(3)), IdOf(server), server, (object?)objectiveGuid ?? DBNull.Value);
+                await DarlingMcpTestData.ExecAsync(c, ct, GuidFileInsert,
+                    CollectionIdGenerator.Next(), At(TimeSpan.FromHours(1)), IdOf(server), server, "AppDb", 1, "ROWS", "AppDb_data", 900d * 1024d, -1d, "GP_Gen5_4", (object?)filesGuid ?? DBNull.Value, DBNull.Value);
                 foreach (var (collectedAgo, createdAgo) in rows)
                 {
                     if (createdAgo is { } minutes)
@@ -1003,14 +1009,14 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
             }
         }
 
-        foreach (var (server, _, sameDatabase, filesPredate, objectivePredates) in shapes)
+        foreach (var (server, _, _, _, isScaled, filesPredate, objectivePredates) in shapes)
         {
             var facts = await DarlingSqlLimitsReader.ReadAsync(ds, IdOf(server), server, AsOf, HoursBack, cancellationToken: ct);
             Assert.True(facts.Edition?.ObjectiveOlderThanFiles, server);
             Assert.Equal("GP_Gen5_4", facts.Edition?.FilesObjective);
-            Assert.True(sameDatabase == facts.Edition?.CreateDateBeforeReads, server);
-            Assert.True(filesPredate == facts.Edition?.FilesPredateDatabase, server);
-            Assert.True(objectivePredates == facts.Edition?.ObjectivePredatesDatabase, server);
+            Assert.True(isScaled == facts.Edition?.SameDatabaseGuidOnBothReads, $"{server} scaled");
+            Assert.True(filesPredate == facts.Edition?.FilesPredateDatabase, $"{server} files predate");
+            Assert.True(objectivePredates == facts.Edition?.ObjectivePredatesDatabase, $"{server} objective predates");
         }
 
         async Task<(string Size, string ScaleUp)> SentencesAsync(string server)
@@ -1027,21 +1033,155 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
         const string dropped = " The service objective GP_Gen5_40 was read before the database now under that name was created, so it may be a dropped database's.";
         var scaled = (Size: size + "was scaled since.",
             ScaleUp: scaleUp + " the database had when it was read. The database's files were sized after that read, so it was scaled since.");
-        var hedged = (Size: size + "was scaled since, or another database now has that name.",
-            ScaleUp: scaleUp + " the database had when it was read. The database's files were sized after that read and name another service objective, so it was scaled since, or another database now has that name.");
-        foreach (var (server, _, sameDatabase, _, _) in shapes)
+        var hedged = (Size: size + "was scaled since, or the reads may describe different databases under that name.",
+            ScaleUp: scaleUp + " the database had when it was read. The database's files were sized after that read and name another service objective, so it was scaled since, or the reads may describe different databases under that name.");
+        foreach (var (server, _, _, _, isScaled, filesPredate, objectivePredates) in shapes)
         {
-            var expected = server switch
+            var expected = (filesPredate, objectivePredates) switch
             {
-                "sqllimits-scaled-created-between" => (Size: "The data files of AppDb total 921,600 MB, and 4,194,304 MB is the most this tier, Azure SQL Database General Purpose standard-series (Gen5), allows on scale-up.",
+                (false, true) => (Size: "The data files of AppDb total 921,600 MB, and 4,194,304 MB is the most this tier, Azure SQL Database General Purpose standard-series (Gen5), allows on scale-up.",
                     ScaleUp: scaleUp + ", and the data size limit is the most it allows, which the service objective GP_Gen5_40 allowed too." + dropped),
-                "sqllimits-scaled-created-after-files" => (Size: "The data files of AppDb were collected before the database now under that name was created, so its size is not known.",
+                (true, _) => (Size: "The data files of AppDb were collected before the database now under that name was created, so its size is not known.",
                     ScaleUp: scaleUp + "." + dropped),
-                _ => sameDatabase ? scaled : hedged,
+                _ => isScaled ? scaled : hedged,
             };
             var actual = await SentencesAsync(server);
             Assert.True(expected.Size == actual.Size, $"{server} size: {actual.Size}");
             Assert.True(expected.ScaleUp == actual.ScaleUp, $"{server} scale-up: {actual.ScaleUp}");
+        }
+    });
+
+    private static readonly Guid AppDbGuid = new("0f5c8a52-4b7e-4c1d-9a3e-2d6b1f0c7e11");
+    private static readonly Guid OtherDbGuid = new("7a1e3b90-c2d4-4f68-8e5a-91b0d3c6f222");
+
+    private const string GuidPropertiesInsert = "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, service_objective, engine_edition, cpu_count, vcore_count, database_name, database_guid) VALUES ($1, $2, $3, $4, 'Azure SQL Database (General Purpose)', 'GP_Gen5_40', 5, 40, 40, 'AppDb', $5)";
+
+    private const string GuidFileInsert = "INSERT INTO database_size_stats (collection_id, collection_time, server_id, server_name, database_name, file_id, file_type_desc, file_name, total_size_mb, max_size_mb, service_objective, database_guid, max_size_bytes) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)";
+
+    [Fact]
+    public void SameDatabase_IsTrueOnlyForTwoEqualGuids_WhateverTheCreateDate_AndSingleGuidNeedsOneGuidOnEveryRow()
+    {
+        /* #10935: every combination of the two reads' guids against every place a create date can fall: none, before both reads, at the
+           objective read, between the objective read (3 h before as_of) and the files (1 h), at the files, and after both (the cross-tier
+           scale of the release's Azure check moved create_date there). Equal guids say scaled at every create date and set no predates
+           flag. Different guids and a guid missing on either read never say scaled, and the create date alone sets the predates flags. */
+        var objectiveAt = AsOf.AddHours(-3);
+        var filesAt = AsOf.AddHours(-1);
+        var createDates = new (string Where, DateTime? At, bool FilesPredate, bool ObjectivePredates)[]
+        {
+            ("none", null, false, false),
+            ("before both", AsOf.AddHours(-4), false, false),
+            ("at the objective read", objectiveAt, false, false),
+            ("between", AsOf.AddHours(-2), false, true),
+            ("at the files", filesAt, false, true),
+            ("after both", AsOf.AddMinutes(-45), true, true),
+        };
+        foreach (var (objective, files, same) in new (Guid?, Guid?, bool)[]
+        {
+            (AppDbGuid, AppDbGuid, true),
+            (AppDbGuid, OtherDbGuid, false),
+            (OtherDbGuid, AppDbGuid, false),
+            (null, AppDbGuid, false),
+            (AppDbGuid, null, false),
+            (null, null, false),
+        })
+        {
+            Assert.True(same == DarlingSqlLimitsReader.SameDatabase(objective, files), $"{objective} {files}");
+            foreach (var (where, createdAt, filesPredate, objectivePredates) in createDates)
+            {
+                var label = $"{objective} {files}, created {where}";
+                var read = DarlingSqlLimitsReader.ReadsAgainstDatabase(objective, files, createdAt, filesAt, objectiveAt);
+                Assert.True(same == read.SameDatabase, $"{label}: scaled");
+                Assert.True((!same && filesPredate) == read.FilesPredate, $"{label}: files predate");
+                Assert.True((!same && objectivePredates) == read.ObjectivePredates, $"{label}: objective predates");
+            }
+
+            // With no file rows in reach (no files read time) only the objective is compared, and no guid on the files means no match.
+            var noFiles = DarlingSqlLimitsReader.ReadsAgainstDatabase(objective, null, AsOf.AddHours(-2), null, objectiveAt);
+            Assert.Equal((false, false, true), noFiles);
+        }
+
+        Assert.Equal(AppDbGuid, DarlingSqlLimitsReader.SingleGuid(new Guid?[] { AppDbGuid, AppDbGuid }));
+        Assert.Null(DarlingSqlLimitsReader.SingleGuid(new Guid?[] { AppDbGuid, OtherDbGuid }));
+        Assert.Null(DarlingSqlLimitsReader.SingleGuid(new Guid?[] { AppDbGuid, null }));
+        Assert.Null(DarlingSqlLimitsReader.SingleGuid(new Guid?[] { null, AppDbGuid }));
+        Assert.Null(DarlingSqlLimitsReader.SingleGuid(Array.Empty<Guid?>()));
+    }
+
+    [Fact]
+    public Task FilesThatNameAnotherObjective_SayTheDatabaseWasScaled_OnlyWhenBothReadsCarryTheSameDatabaseGuid() => WithStoreAsync(async (ds, ct) =>
+    {
+        /* #10935: AppDb's objective row reads GP_Gen5_40 3 h before as_of and its newest files, 1 h before, name GP_Gen5_4 (900 GB of GP_Gen5_4's
+           1 TB, in two files of 450 GB). Every server has a create date 4 h before as_of from a protection row collected 30 min before, before
+           both reads, so no predates flag is set and only the guids differ. The same guid on both reads says the database was scaled. A database renamed into the
+           name (the files carry its guid), the run-start case (a properties run that started first read a replacement while the files read the
+           old database), a guid missing on either read or on both, and files whose rows carry two guids all give the hedge, in both sentences.
+           Every shape runs twice: with no max size on the files (the size is judged against GP_Gen5_4's row) and with a positive one, the
+           database's own MaxSizeInBytes and objective pair, the usual Azure collection since V343. The scale-up sentence is the same on both. */
+        var guidShapes = new (string Server, Guid? Objective, Guid? FirstFile, Guid? SecondFile, bool Scaled)[]
+        {
+            ("sqllimits-guid-same", AppDbGuid, AppDbGuid, AppDbGuid, true),
+            ("sqllimits-guid-renamed-into-name", AppDbGuid, OtherDbGuid, OtherDbGuid, false),
+            ("sqllimits-guid-run-start", OtherDbGuid, AppDbGuid, AppDbGuid, false),
+            ("sqllimits-guid-objective-null", null, AppDbGuid, AppDbGuid, false),
+            ("sqllimits-guid-files-null", AppDbGuid, null, null, false),
+            ("sqllimits-guid-both-null", null, null, null, false),
+            ("sqllimits-guid-files-mixed", AppDbGuid, AppDbGuid, OtherDbGuid, false),
+            ("sqllimits-guid-one-file-null", AppDbGuid, AppDbGuid, null, false),
+        };
+        var shapes = guidShapes.Select(g => (g.Server, g.Objective, g.FirstFile, g.SecondFile, g.Scaled, OwnPair: false))
+            .Concat(guidShapes.Select(g => (Server: g.Server + "-own", g.Objective, g.FirstFile, g.SecondFile, g.Scaled, OwnPair: true)))
+            .ToArray();
+        await using (var c = await ds.OpenConnectionAsync(ct))
+        {
+            foreach (var (server, objective, firstFile, secondFile, _, ownPair) in shapes)
+            {
+                object maxBytes = ownPair ? 1024L * 1024L * 1024L * 1024L : DBNull.Value;
+                await DarlingMcpTestData.RegisterServerAsync(c, IdOf(server), server, ct);
+                await DarlingMcpTestData.ExecAsync(c, ct, GuidPropertiesInsert,
+                    CollectionIdGenerator.Next(), At(TimeSpan.FromHours(3)), IdOf(server), server, (object?)objective ?? DBNull.Value);
+                await DarlingMcpTestData.ExecAsync(c, ct, GuidFileInsert,
+                    CollectionIdGenerator.Next(), At(TimeSpan.FromHours(1)), IdOf(server), server, "AppDb", 1, "ROWS", "AppDb_data", 450d * 1024d, -1d, "GP_Gen5_4", (object?)firstFile ?? DBNull.Value, maxBytes);
+                await DarlingMcpTestData.ExecAsync(c, ct, GuidFileInsert,
+                    CollectionIdGenerator.Next(), At(TimeSpan.FromHours(1)), IdOf(server), server, "AppDb", 3, "ROWS", "AppDb_data2", 450d * 1024d, -1d, "GP_Gen5_4", (object?)secondFile ?? DBNull.Value, maxBytes);
+                await DarlingMcpTestData.ExecAsync(c, ct,
+                    "INSERT INTO database_protection (collection_id, collection_time, server_id, server_name, database_name, create_date) VALUES ($1, $2, $3, $4, 'AppDb', $5)",
+                    CollectionIdGenerator.Next(), At(TimeSpan.FromMinutes(30)), IdOf(server), server, At(TimeSpan.FromHours(4)));
+            }
+        }
+
+        const string size = "The data files of AppDb total 921,600 MB of the 1,048,576 MB the service objective GP_Gen5_4 allows, the objective the files name: the service objective GP_Gen5_40 was read before they were sized, so the database ";
+        const string scaleUp = "The vCore limit is the most Azure SQL Database General Purpose standard-series (Gen5) allows on scale-up, not the vCores of the service objective GP_Gen5_40";
+        var scaled = (Size: size + "was scaled since.",
+            ScaleUp: scaleUp + " the database had when it was read. The database's files were sized after that read, so it was scaled since.");
+        var hedged = (Size: size + "was scaled since, or the reads may describe different databases under that name.",
+            ScaleUp: scaleUp + " the database had when it was read. The database's files were sized after that read and name another service objective, so it was scaled since, or the reads may describe different databases under that name.");
+        const string ownSize = "The data files of AppDb total 921,600 MB of its MaxSizeInBytes of 1,048,576 MB, the same as the service objective GP_Gen5_4 allows.";
+        foreach (var (server, objective, _, _, isScaled, ownPair) in shapes)
+        {
+            var facts = await DarlingSqlLimitsReader.ReadAsync(ds, IdOf(server), server, AsOf, HoursBack, cancellationToken: ct);
+            Assert.True(facts.Edition?.ObjectiveOlderThanFiles, server);
+            Assert.False(facts.Edition?.FilesPredateDatabase, server);
+            Assert.False(facts.Edition?.ObjectivePredatesDatabase, server);
+            Assert.Equal(objective, facts.Edition?.ObjectiveDatabaseGuid);
+            Assert.True(isScaled == facts.Edition?.SameDatabaseGuidOnBothReads, server);
+
+            var result = SqlLimitsEngine.Evaluate(facts.ToRequest(1, true, null)!);
+            var actual = (Size: Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize).Sentence,
+                ScaleUp: Assert.Single(result.Assumptions, a => a.Key == "azure_tier_scale_up").Sentence);
+            var expected = isScaled ? scaled : hedged;
+            if (ownPair)
+            {
+                expected.Size = ownSize;
+            }
+
+            Assert.True(expected.Size == actual.Size, $"{server} size: {actual.Size}");
+            Assert.True(expected.ScaleUp == actual.ScaleUp, $"{server} scale-up: {actual.ScaleUp}");
+            if (!isScaled)
+            {
+                Assert.DoesNotContain("was scaled since.", actual.Size, StringComparison.Ordinal);
+                Assert.DoesNotContain("so it was scaled since.", actual.ScaleUp, StringComparison.Ordinal);
+            }
         }
     });
 

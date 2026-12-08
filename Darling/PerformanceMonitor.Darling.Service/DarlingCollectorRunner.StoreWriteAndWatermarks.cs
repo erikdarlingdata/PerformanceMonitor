@@ -926,6 +926,11 @@ public sealed partial class DarlingCollectorRunner
                     await ServerPropertiesHostFacts.StampAsync(
                         pgConnection, transaction, server.ServerId, storedCollectionTime,
                         rows.OfType<ServerPropertiesCollector.Row>(), ServiceCommandDeadlines.CollectionSweepSeconds, _logger, cancellationToken);
+
+                    /* #10935: the database guid, behind its own savepoint, so a fault there leaves only the guid NULL. */
+                    await DatabaseGuidFacts.StampPropertiesAsync(
+                        pgConnection, transaction, server.ServerId, storedCollectionTime,
+                        rows.OfType<ServerPropertiesCollector.Row>(), ServiceCommandDeadlines.CollectionSweepSeconds, _logger, cancellationToken);
                 }
 
                 /* #10597: each database's service objective and max size, onto the file rows just copied, on this transaction behind its own
@@ -933,6 +938,11 @@ public sealed partial class DarlingCollectorRunner
                 if (sizeObjectiveBatch)
                 {
                     await DatabaseSizeStatsObjective.StampAsync(
+                        pgConnection, transaction, server.ServerId, storedCollectionTime,
+                        rows.OfType<DatabaseSizeStatsCollector.Row>(), ServiceCommandDeadlines.CollectionSweepSeconds, _logger, cancellationToken);
+
+                    /* #10935: each database's guid, behind its own savepoint, so a fault there leaves only the guid NULL. */
+                    await DatabaseGuidFacts.StampSizesAsync(
                         pgConnection, transaction, server.ServerId, storedCollectionTime,
                         rows.OfType<DatabaseSizeStatsCollector.Row>(), ServiceCommandDeadlines.CollectionSweepSeconds, _logger, cancellationToken);
                 }

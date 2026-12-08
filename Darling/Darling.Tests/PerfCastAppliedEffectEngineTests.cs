@@ -514,6 +514,29 @@ public sealed class PerfCastAppliedEffectEngineTests
         Assert.True(effect.WithinNoise, $"band {effect.BandLowCores} to {effect.BandHighCores}");
     }
 
+    // The band holds 0 within ZeroTolerance of the before mean, 4e-9 cores at 4 cores, on both sides: a band at 2e-9 above or below 0
+    // is within noise, and one at 8e-9 above or below it is not. The controls' ratios are all 1, so the band is the effect itself.
+    [Theory]
+    [InlineData(2e-9, true)]
+    [InlineData(-2e-9, true)]
+    [InlineData(8e-9, false)]
+    [InlineData(-8e-9, false)]
+    public void ABandWithinTheZeroToleranceOfZeroIsWithinNoise(double offset, bool withinNoise)
+    {
+        var w = AppliedChangeEffectEngine.Window(Applied);
+        var controls = Enumerable.Range(0, 9).Select(i => Server(2 + i, 1.0 + i, flat: true)).ToList();
+        var changed = EditHours(Server(1, 4.0, flat: true), (h, v) => w.InAfter(h) ? 4.0 + offset : v);
+
+        var (_, effect) = Run(changed, controls);
+
+        Assert.Equal(AppliedChangeRules.StateMeasured, effect.State);
+        Assert.Equal(4.0, Value(effect.BeforeMeanCores));
+        Assert.Equal(1.0, Value(effect.MedianRatio));
+        Assert.InRange(Value(effect.BandLowCores), offset - 1e-12, offset + 1e-12);
+        Assert.InRange(Value(effect.BandHighCores), offset - 1e-12, offset + 1e-12);
+        Assert.Equal(withinNoise, effect.WithinNoise);
+    }
+
     // Reason 5: another applied change on the changed server inside [before start, after end).
     [Fact]
     public void ChangedServerWithAnotherChangeInsideItsWindowIsUnmeasured()

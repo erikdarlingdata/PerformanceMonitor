@@ -173,15 +173,22 @@ public sealed class ResourceGovernorStatsLiveSqlTests
         }
         finally
         {
-            await ExecuteAsync(
-                adminCs,
-                "IF EXISTS (SELECT 1 FROM sys.resource_governor_workload_groups WHERE name = N'pm_10539_a') DROP WORKLOAD GROUP pm_10539_a; "
-                + "IF EXISTS (SELECT 1 FROM sys.resource_governor_workload_groups WHERE name = N'pm_10539_b') DROP WORKLOAD GROUP pm_10539_b; "
-                + "ALTER RESOURCE GOVERNOR RECONFIGURE;",
-                CancellationToken.None);
-            if (wasEnabled == false)
+            /* The DISABLE runs even when the drop and reconfigure batch throws, so a failed cleanup never leaves Resource Governor on. */
+            try
             {
-                await ExecuteAsync(adminCs, "ALTER RESOURCE GOVERNOR DISABLE;", CancellationToken.None);
+                await ExecuteAsync(
+                    adminCs,
+                    "IF EXISTS (SELECT 1 FROM sys.resource_governor_workload_groups WHERE name = N'pm_10539_a') DROP WORKLOAD GROUP pm_10539_a; "
+                    + "IF EXISTS (SELECT 1 FROM sys.resource_governor_workload_groups WHERE name = N'pm_10539_b') DROP WORKLOAD GROUP pm_10539_b; "
+                    + "ALTER RESOURCE GOVERNOR RECONFIGURE;",
+                    CancellationToken.None);
+            }
+            finally
+            {
+                if (wasEnabled == false)
+                {
+                    await ExecuteAsync(adminCs, "ALTER RESOURCE GOVERNOR DISABLE;", CancellationToken.None);
+                }
             }
         }
     }
@@ -213,6 +220,14 @@ public sealed class ResourceGovernorStatsLiveSqlTests
 
             /* Without VIEW ANY DEFINITION the catalog view hides its row, so the OUTER APPLY keeps every group with the flag NULL. */
             Assert.All(granted, r => Assert.Null(r[ResourceGovernorEnabled]));
+
+            /* With VIEW ANY DEFINITION the row is visible, and every group carries the instance's is_enabled as the admin reads it. */
+            await ExecuteAsync(cs, $"GRANT VIEW ANY DEFINITION TO [{login}];", ct);
+            var enabled = await ResourceGovernorEnabledAsync(cs, ct);
+            Assert.NotNull(enabled);
+            var defined = await RunAsync(limited.ConnectionString, new CollectorDeltaCalculator(), DateTime.UtcNow, ct);
+            Assert.Contains(defined, r => (string?)r[GroupName] == "default");
+            Assert.All(defined, r => Assert.Equal((object?)enabled, r[ResourceGovernorEnabled]));
         }
         finally
         {

@@ -206,7 +206,8 @@ public class AzureDatabaseSizeSiblingTests
     /// columns after the payload columns, <c>service_objective</c> and <c>max_size_bytes</c>. They are not
     /// payload columns on purpose: <c>PayloadColumns</c> is shared with Lite's DuckDB schema and positional
     /// appender, <c>WritePayload</c> leaves them out, the reader takes them by ordinals 20 and 21 only when
-    /// <c>FieldCount</c> allows, and Darling stamps them onto the stored rows after its COPY.
+    /// <c>FieldCount</c> allows, and Darling stamps them onto the stored rows after its COPY. #10935 appends
+    /// <c>database_guid</c> after them the same way, read by ordinal 22.
     /// </summary>
     [Fact]
     public void TheFinalProjectionLeadsWithThePayloadColumnsInOrder()
@@ -218,7 +219,7 @@ public class AzureDatabaseSizeSiblingTests
         var projected = Regex.Matches(select, @"ds\.(\w+)").Select(m => m.Groups[1].Value).ToArray();
         var declared = DatabaseSizeStatsCollector.Instance.PayloadColumns.Select(c => c.Name).ToArray();
 
-        string[] trailing = ["service_objective", "max_size_bytes"];
+        string[] trailing = ["service_objective", "max_size_bytes", "database_guid"];
 
         Assert.Equal(declared, projected.Take(declared.Length).ToArray());
         Assert.Equal(trailing, projected.Skip(declared.Length).ToArray());
