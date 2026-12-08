@@ -17,8 +17,9 @@ namespace Darling.Tests;
 /// A capturing <see cref="ILogger"/> for gated live tests. Born from #1564: the purge E2Es passed
 /// <c>logger: null</c>, so when a per-table statement failed against the shared store the failure was
 /// isolated AND silenced — the test then failed downstream on a surviving row with zero evidence of why.
-/// Passing this logger and folding <see cref="Joined"/> into assertion messages turns the next such
+/// Passing this logger and folding <see cref="JoinedWithExceptions"/> into failure messages turns the next such
 /// failure into a self-diagnosing artifact (the CI log carries the actual per-table warning text).
+/// Assertions on log content use <see cref="Joined"/>.
 /// </summary>
 internal sealed class CapturingTestLogger : ILogger
 {
@@ -37,7 +38,8 @@ internal sealed class CapturingTestLogger : ILogger
         }
     }
 
-    /// <summary>The same join as <see cref="Joined"/>, with each line's exception appended as <c> [Type: message]</c>.
+    /// <summary>The same join as <see cref="Joined"/>, with each line's exception appended as <c> [Type: message]</c>,
+    /// followed by its whole InnerException chain, outer first, as <c>[Outer: msg &lt;- Inner: msg &lt;- ...]</c> (#10982).
     /// It is for failure messages only, because a structured formatter does not print the exception (#10961).
     /// Assertions on log content use <see cref="Joined"/>, so an exception message cannot match them.</summary>
     public string JoinedWithExceptions
@@ -49,9 +51,19 @@ internal sealed class CapturingTestLogger : ILogger
                 return _lines.Count == 0
                     ? "(no log lines captured)"
                     : string.Join(" | ", _lines.Select((line, i) =>
-                        _exceptions[i] is { } e ? $"{line} [{e.GetType().Name}: {e.Message}]" : line));
+                        _exceptions[i] is { } e ? $"{line} [{ExceptionChain(e)}]" : line));
             }
         }
+    }
+
+    private static string ExceptionChain(Exception e)
+    {
+        var parts = new List<string>();
+        for (Exception? cur = e; cur != null; cur = cur.InnerException)
+        {
+            parts.Add($"{cur.GetType().Name}: {cur.Message}");
+        }
+        return string.Join(" <- ", parts);
     }
 
     /// <summary>How many lines were logged at exactly this level — #4276's tests count Warning/Error lines
