@@ -131,11 +131,48 @@ public static class TenantGrowthEngine
                without case. Two or more equal only without case name no one unit, and the template is refused naming them. The pick is
                made over every unit, so an include or exclude list does not decide which of two names the caller meant. */
             var named = FindTemplate(all, request, out var tiedOnCase);
-            if (tiedOnCase.Count > 1)
+            /* #10983: a database the size read left out is the template exactly when its name equals the template by Ordinal. Two collected
+               databases equal only without case do not tie then: the exact one is on the server and was left out, and the left-out message
+               below names it. The tie refusal stays first for every other case. */
+            bool leftOutExactly = request.Unit == TenantUnitKind.Database
+                && request.SizeInventory?.DatabasesLeftOut.Contains(request.TemplateDatabaseName, StringComparer.Ordinal) == true;
+            if (tiedOnCase.Count > 1 && !leftOutExactly)
             {
                 return RefusedResult(string.Create(
                     CultureInfo.InvariantCulture,
                     $"tenant_template {request.TemplateDatabaseName} matches {tiedOnCase.Count} {w.Noun}s on this server only without case ({string.Join(", ", tiedOnCase)}), and none exactly, so it names no one {w.Noun}. Name one as collected.")) with { ListMismatch = true, ListMismatchParameter = TemplateParameter };
+            }
+
+            /* #10983: the exact rule above reads only the units left after the host filter. When no unit there is the template exactly,
+               a unit equal to it without case must not stand for it if the exact name is on the server outside that set. A database the
+               size read left out is the template exactly, so the case twin is dropped and the left-out message below names it. A schema
+               template that names a schema in another database is refused: the caller named database X in the template and Y in database_name. */
+            if (named is null || !IsTemplate(named, request, StringComparison.Ordinal))
+            {
+                if (request.Unit != TenantUnitKind.Schema)
+                {
+                    if (named is not null && request.SizeInventory?.DatabasesLeftOut.Contains(request.TemplateDatabaseName, StringComparer.Ordinal) == true)
+                    {
+                        named = null;
+                    }
+                }
+                else if (!string.IsNullOrEmpty(request.HostDatabaseName))
+                {
+                    var otherHosts = request.Databases
+                        .Where(d => !NeverTenant(d, request.Unit) && !string.IsNullOrEmpty(d.DatabaseName)
+                            && string.Equals(d.DatabaseName, request.TemplateDatabaseName, StringComparison.Ordinal)
+                            && !string.Equals(d.HostDatabaseName, request.HostDatabaseName, StringComparison.Ordinal))
+                        .Select(d => d.HostDatabaseName ?? string.Empty)
+                        .Distinct(StringComparer.Ordinal)
+                        .OrderBy(n => n, StringComparer.Ordinal)
+                        .ToList();
+                    if (otherHosts.Count > 0)
+                    {
+                        return RefusedResult(string.Create(
+                            CultureInfo.InvariantCulture,
+                            $"The template schema {request.TemplateDatabaseName} names a schema in database {string.Join(", ", otherHosts)}, while database_name is {request.HostDatabaseName}. A template schema is database.schema, or the schema alone with database_name, and it must be in the database database_name names.")) with { TemplateMismatch = true };
+                    }
+                }
             }
 
             template = named is not null && candidates.Contains(named) ? named : null;
@@ -168,8 +205,26 @@ public static class TenantGrowthEngine
             if (template is null)
             {
                 // A database whose every file the size read left out, with no statement CPU, is on the server but cannot stand for the tenants.
-                var leftOut = request.SizeInventory?.DatabasesLeftOut.FirstOrDefault(n => string.Equals(n, request.TemplateDatabaseName, StringComparison.OrdinalIgnoreCase));
+                // #10983: the left-out name equal exactly, else the one equal without case. Two or more equal only without case name no
+                // one database, and the template is named as typed.
+                var leftOutNames = request.SizeInventory?.DatabasesLeftOut ?? [];
+                var leftOutNoCase = leftOutNames.Where(n => string.Equals(n, request.TemplateDatabaseName, StringComparison.OrdinalIgnoreCase)).ToList();
+                var leftOut = leftOutNoCase.Contains(request.TemplateDatabaseName, StringComparer.Ordinal)
+                    ? request.TemplateDatabaseName
+                    : leftOutNoCase.Count == 1 ? leftOutNoCase[0]
+                    : leftOutNoCase.Count > 1 ? request.TemplateDatabaseName
+                    : null;
                 string names = NamesOf(candidates.Select(d => d.DatabaseName).ToList());
+                bool leftOutTied = leftOutNoCase.Count > 1 && !leftOutNoCase.Contains(request.TemplateDatabaseName, StringComparer.Ordinal);
+                if (leftOutTied)
+                {
+                    // No database has the spelling typed, so the sentence names every spelling that matches it without case.
+                    string spellings = string.Join(", ", leftOutNoCase.Take(leftOutNoCase.Count - 1)) + " and " + leftOutNoCase[^1];
+                    return RefusedResult(string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"The template database {request.TemplateDatabaseName} matches {spellings} on this server without case, and none exactly. All {leftOutNoCase.Count} have no statement CPU and no file size in the window (every file of each was left out of the size read: no recent sample, no used or allocated size, or not in its database's latest size collection), so none can stand for the tenants. The tenant databases are: {names}.")) with { TemplateMismatch = true };
+                }
+
                 return RefusedResult(leftOut is not null
                     ? string.Create(
                         CultureInfo.InvariantCulture,
