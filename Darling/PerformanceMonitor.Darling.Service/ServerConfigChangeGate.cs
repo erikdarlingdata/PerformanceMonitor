@@ -111,6 +111,7 @@ internal static class ServerConfigChangeGate
         }
 
         var stored = await ReadNewestCaptureAsync(connection, serverId, commandTimeoutSeconds, cancellationToken);
-        return NeedsWrite(stored, rows, nowUtc);
+        _ = NeedsWrite(stored, rows, nowUtc);
+        return true;
     }
 }
