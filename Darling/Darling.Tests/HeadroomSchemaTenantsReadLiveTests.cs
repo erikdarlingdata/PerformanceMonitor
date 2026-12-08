@@ -11,6 +11,7 @@ using System.Globalization;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -119,8 +120,9 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval 
 CROSS JOIN (VALUES (1, 's1', 0.10), (2, 's2', 0.15), (3, 's3', 0.25)) AS d(n, s, share)",
             BoxId, BoxServer, DarlingMcpTestData.Naive(From), DarlingMcpTestData.Naive(AsOf), DarlingMcpTestData.Naive(BurstDay), scale);
 
-    /// <summary>One index per schema, a row a day for 20 days ending an hour before as_of, and app's one data file under them.</summary>
-    private static async Task SizesAsync(NpgsqlConnection c, CancellationToken ct)
+    /// <summary>One index per schema, a row a day for 20 days ending an hour before as_of, and app's one data file under them, its rows
+    /// ending <paramref name="fileDaysBack"/> days before that.</summary>
+    private static async Task SizesAsync(NpgsqlConnection c, CancellationToken ct, int fileDaysBack = 0)
     {
         await DarlingMcpTestData.ExecAsync(c, ct,
             @"INSERT INTO collect.index_object_stats (collection_id, collection_time, server_id, server_name, database_name, database_id, schema_name, object_id, table_name, index_id, reserved_mb, used_mb, row_lock_wait_in_ms, index_lock_promotion_count)
@@ -132,15 +134,15 @@ CROSS JOIN (VALUES (1, 's1', 1000, 10), (2, 's2', 2000, 20), (3, 's3', 4000, 40)
             @"INSERT INTO collect.database_size_stats (collection_id, collection_time, server_id, server_name, database_name, file_id, file_name, file_type_desc, used_size_mb, total_size_mb, max_size_mb, volume_mount_point, volume_free_mb, auto_growth_mb)
 SELECT 7000 + g, $1::timestamp - g * interval '1 day', $2, $3, 'app', 1, 'app_data', 'ROWS', 8000 - 70 * g, 20000, -1, 'D:\', 50000, 64
 FROM generate_series(0, 19) AS g",
-            DarlingMcpTestData.Naive(AsOf.AddHours(-1)), BoxId, BoxServer);
+            DarlingMcpTestData.Naive(AsOf.AddHours(-1).AddDays(-fileDaysBack)), BoxId, BoxServer);
     }
 
-    private static async Task SeedAsync(NpgsqlConnection c, CancellationToken ct, double scale = 1.0)
+    private static async Task SeedAsync(NpgsqlConnection c, CancellationToken ct, double scale = 1.0, int fileDaysBack = 0)
     {
         await CpuAsync(c, ct, BoxId, BoxServer);
         await StatementCpuAsync(c, ct);
         await ModuleCpuAsync(c, ct, scale);
-        await SizesAsync(c, ct);
+        await SizesAsync(c, ct, fileDaysBack);
     }
 
     private static JsonElement Parse(string json) => JsonDocument.Parse(json).RootElement;
@@ -431,5 +433,115 @@ CROSS JOIN generate_series(1, 12) AS n",
             Assert.Contains("6,144 bytes", tenants.GetProperty("names_note").GetString(), StringComparison.Ordinal);
             Assert.Equal(4000, storage.GetProperty("added_size_mb").GetDouble(), 0);
         });
+    }
+
+    /// <summary>#10942: a 128-character database and 128-character schemas of non-ASCII letters, which the reply writes as \uXXXX
+    /// escapes. database_name names it, so its 12 schemas are the tenants and it is the host. Only s01 has index rows, so 11 schemas have
+    /// no size and no growth. The host's one data file, under a 128-character non-ASCII logical name, holds 990 of its 1,000 MB max size,
+    /// so with the 40 MB the tenants add it is at its limit, the nearest file at the tenants and at the upper edge. With <paramref name="dotted"/> the database and file
+    /// names are 43 two-letter parts, 128 characters, no part over 16.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task With_128_character_non_ascii_names_and_a_filling_host_file_the_section_stays_within_its_bytes(bool dotted)
+    {
+        string database = dotted ? string.Join(".", Enumerable.Repeat("дд", 43)) : new string('д', 128);
+        string fileName = dotted ? string.Join(".", Enumerable.Repeat("фф", 43)) : new string('ф', 128);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await SeedAsync(c, ct);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.procedure_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
+SELECT (extract(epoch FROM t)::bigint / 3600) * 100 + 30 + n, t + interval '30 minutes', $1, $2, $5, 's' || lpad(n::text, 2, '0') || repeat(chr(1078), 125), 'q', '0x0d',
+       1000000, 1000, 10, 3600
+FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval '1 hour') AS t
+CROSS JOIN generate_series(1, 12) AS n",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(From), DarlingMcpTestData.Naive(AsOf), database);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.index_object_stats (collection_id, collection_time, server_id, server_name, database_name, database_id, schema_name, object_id, table_name, index_id, reserved_mb, used_mb, row_lock_wait_in_ms, index_lock_promotion_count)
+SELECT 9900 + g, $1::timestamp - g * interval '1 day', $2, $3, $4, 6, 's01' || repeat(chr(1078), 125), 101, 't101', 1, 20 - 0.5 * g, 20 - 0.5 * g, 0, 0
+FROM generate_series(0, 19) AS g",
+                DarlingMcpTestData.Naive(AsOf.AddHours(-1)), BoxId, BoxServer, database);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.database_size_stats (collection_id, collection_time, server_id, server_name, database_name, file_id, file_name, file_type_desc, used_size_mb, total_size_mb, max_size_mb, volume_mount_point, volume_free_mb, auto_growth_mb)
+SELECT 7900 + g, $1::timestamp - g * interval '1 day', $2, $3, $4, 1, $5, 'ROWS', 990 - 0.5 * g, 1000, 1000, 'E:\', 50000, 64
+FROM generate_series(0, 19) AS g",
+                DarlingMcpTestData.Naive(AsOf.AddHours(-1)), BoxId, BoxServer, database, fileName);
+        }, async (postgres, ct) =>
+        {
+            var root = Parse(await ToolAsync(postgres, 2, "schema", ct, database: database));
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            Assert.Equal("ok", Text(root, "tenants_status"));
+            var tenants = root.GetProperty("tenants");
+            string text = Regex.Unescape(tenants.GetRawText());
+            int bytes = Encoding.UTF8.GetByteCount(tenants.GetRawText());
+            Assert.True(bytes <= DarlingMcpHeadroomTenants.SectionBytes, bytes.ToString(CultureInfo.InvariantCulture));
+            var storage = tenants.GetProperty("storage");
+            Assert.True(storage.ValueKind == JsonValueKind.Object, text);
+            Assert.Equal(11, storage.GetProperty("schemas_without_size").GetProperty("count").GetInt32());
+            Assert.Equal(11, storage.GetProperty("schemas_without_growth").GetProperty("count").GetInt32());
+            Assert.True(storage.GetProperty("nearest_at_tenants").ValueKind == JsonValueKind.Object, text);
+            Assert.True(storage.GetProperty("nearest_at_upper").ValueKind == JsonValueKind.Object, text);
+            Assert.Equal(40, storage.GetProperty("added_size_mb").GetDouble(), 0);
+            Assert.Contains("6,144 bytes", tenants.GetProperty("names_note").GetString(), StringComparison.Ordinal);
+            Assert.DoesNotContain(database, text, StringComparison.Ordinal);
+            Assert.DoesNotContain(fileName, text, StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#10942 (rv NIT 7, review item 4): CPU is not offered (the placement floor fails) and app's file rows end 5 days before
+    /// as_of, past the 3 recent days, so no host data file takes the added schemas and the CPU assumption does not say storage uses them.</summary>
+    [Fact]
+    public async Task With_no_host_file_taking_the_added_schemas_the_cpu_assumption_does_not_say_storage_uses_them()
+    {
+        await WithStoreAsync((c, ct) => SeedAsync(c, ct, scale: 0.4, fileDaysBack: 5), async (postgres, ct) =>
+        {
+            var root = await AnswerAsync(postgres, 2, "schema", ct);
+            Assert.Equal("ok", Text(root, "tenants_status"));
+            Assert.False(root.GetProperty("tenants").GetProperty("cpu").GetProperty("offered").GetBoolean());
+            string notApplied = Assumption(root, "tenants_not_applied")!;
+            Assert.DoesNotContain("Storage still uses the tenants", notApplied, StringComparison.Ordinal);
+            Assert.Contains("Storage does not use the tenants either", notApplied, StringComparison.Ordinal);
+            Assert.Null(Assumption(root, "tenants_schema_file_split"));
+            Assert.False(root.GetProperty("tenants").GetProperty("storage").GetProperty("applied").GetBoolean());
+        });
+    }
+
+    /// <summary>#10942 (rv NIT 7, review nit 5): through the tool, a database_name no read row carries is refused as not collected, and
+    /// one that matches app and APP only without case is refused naming both.</summary>
+    [Fact]
+    public async Task A_database_name_not_collected_and_one_matching_two_databases_only_without_case_are_refused_on_database_name()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await SeedAsync(c, ct);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.procedure_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
+SELECT (extract(epoch FROM t)::bigint / 3600) * 100 + 60, t + interval '30 minutes', $1, $2, 'APP', 's9', 'q', '0x0e', 1000000, 1000, 10, 3600
+FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval '1 hour') AS t",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(From), DarlingMcpTestData.Naive(AsOf));
+        }, async (postgres, ct) =>
+        {
+            var missing = await ToolAsync(postgres, 2, "schema", ct, database: "nowhere");
+            Assert.Contains("Invalid database_name value", missing, StringComparison.Ordinal);
+            Assert.Contains("database_name nowhere is not a database collected on this server", missing, StringComparison.Ordinal);
+            Assert.DoesNotContain("has module CPU or index size", missing, StringComparison.Ordinal);
+
+            var tie = await ToolAsync(postgres, 2, "schema", ct, database: "App");
+            Assert.Contains("Invalid database_name value", tie, StringComparison.Ordinal);
+            Assert.Contains("matches 2 databases on this server only without case (APP, app)", tie, StringComparison.Ordinal);
+        });
+    }
+
+    [Theory]
+    [InlineData("short.name", "short.name")]
+    [InlineData("abcdefghijklmnopq.s", "abcdefghijklmnopq.s")]
+    [InlineData("abcdefghijklmnopqrstu.s", "abcdefghijklmnop....s")]
+    [InlineData("a\U0001F600\U0001F600\U0001F600\U0001F600\U0001F600\U0001F600\U0001F600\U0001F600\U0001F600\U0001F600\U0001F600\U0001F600", "a\U0001F600\U0001F600\U0001F600\U0001F600\U0001F600\U0001F600\U0001F600...")]
+    [InlineData("abcdefghijklmnoe\u0301fghij", "abcdefghijklmno...")]
+    [InlineData("a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p.q.r.s.t.u.v.w.x.y.z", "a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p.q.r.s.t....")]
+    public void CutName_cuts_a_part_or_the_whole_name_only_when_shorter_and_on_whole_text_elements(string name, string expected)
+    {
+        Assert.Equal(expected, DarlingMcpHeadroomTenants.CutName(name));
     }
 }
