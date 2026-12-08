@@ -6,6 +6,8 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
+
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
@@ -18,6 +20,11 @@ namespace PerformanceMonitor.Darling.Storage;
 /// </summary>
 internal static class PerfCastRawCpu
 {
+    /// <summary>The instant <paramref name="value"/> cut to the microsecond, the precision PostgreSQL keeps and Npgsql sends a timestamp
+    /// at. Each window end is cut on its own: the start is as_of minus the lookback, cut, never the lookback taken from a cut as_of.</summary>
+    internal static DateTime ToMicrosecond(DateTime value) =>
+        new(value.Ticks - (value.Ticks % TimeSpan.TicksPerMicrosecond), value.Kind);
+
     /// <summary>
     /// Where the counted part of a row's interval starts, in an edge hour only (the row's hour is <paramref name="hour"/>, by default
     /// <see cref="HourFloor"/>): an hour the window covers in part. In a first hour that the

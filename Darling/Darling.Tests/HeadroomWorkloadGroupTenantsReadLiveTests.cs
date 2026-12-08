@@ -527,7 +527,8 @@ VALUES (7600, $3::timestamp + interval '30 minutes', $1, $2, 257, 'g2', 2, $3::t
     /// 3 hours and 3 ticks, as_of minus the lookback is 2 ticks past 02:00, which cuts to 02:00:00 exactly: the window is (02:00, 05:00],
     /// the same as a whole 3 hours back from 05:00. Cutting as_of first and then taking the lookback from it gives 3 ticks before 02:00,
     /// which cuts to 01:59:59.999999 and lets in the row stamped at 02:00 (and its hour 01). The 03:30 row over the half hour from 03:00
-    /// (1000 ms, 60 requests) is inside both windows: 1000 ms and 60 requests in hour 03, 60 an hour.</summary>
+    /// (1000 ms, 60 requests) is inside both windows: 1000 ms and 60 requests in hour 03, 60 an hour. The same rows then guard the end
+    /// cut (as_of 10 and 15 ticks past 05:00 give one request rate) and the empty window a lookback under 1 us can cut to.</summary>
     [Fact]
     public async Task A_lookback_with_sub_microsecond_ticks_starts_the_window_at_as_of_minus_the_lookback_cut()
     {
@@ -538,7 +539,9 @@ VALUES (7600, $3::timestamp + interval '30 minutes', $1, $2, 257, 'g2', 2, $3::t
     (collection_id, collection_time, server_id, server_name, group_id, group_name, pool_id, statistics_start_time, total_cpu_usage_ms,
      total_request_count, delta_cpu_usage_ms, delta_request_count, delta_pool_cpu_usage_ms, sample_interval_seconds)
 VALUES (7700, $3::timestamp - interval '3 hours', $1, $2, 257, 'g2', 2, $3::timestamp - interval '1 day', 0, 0, 1000, 60, 0, 3600),
-       (7701, $3::timestamp - interval '90 minutes', $1, $2, 257, 'g2', 2, $3::timestamp - interval '1 day', 0, 0, 1000, 60, 0, 1800)",
+       (7701, $3::timestamp - interval '90 minutes', $1, $2, 257, 'g2', 2, $3::timestamp - interval '1 day', 0, 0, 1000, 60, 0, 1800),
+       (7702, $3::timestamp + interval '1 microsecond', $1, $2, 258, 'g3', 2, $3::timestamp - interval '1 day', 0, 0, 60, 60, 0, 60),
+       (7703, $3::timestamp - interval '4 hours', $1, $2, 257, 'g2', 2, $3::timestamp - interval '1 day', 0, 0, 1000, 60, 0, 3600)",
                 BoxId, BoxServer, DarlingMcpTestData.Naive(five)),
             async (postgres, ct) =>
             {
@@ -553,6 +556,25 @@ VALUES (7700, $3::timestamp - interval '3 hours', $1, $2, 257, 'g2', 2, $3::time
                 var g2Whole = Assert.Single(whole.Groups);
                 Assert.Equal(g2Whole.CpuMs, g2.CpuMs);
                 Assert.Equal(g2Whole.Requests, g2.Requests);
+
+                /* The end cut: g3's row at 05:00:00.000001 over the minute before it (60 ms, 60 requests) is in hour 05, which as_of cuts, so
+                   only its 1 us after 05:00 counts: 1/60,000,000 of it, 1e-6 requests, over a covered 1 us, 3600 an hour. as_of 10 ticks past
+                   05:00 is that microsecond exactly, and 15 ticks past cuts to it, so both read 3600. With as_of uncut, the 15-tick read
+                   divides by 1.5 us: 2400. */
+                var atMicrosecond = await DarlingPerfCastWorkloadGroupReader.ReadAsync(postgres, BoxId, TimeSpan.FromHours(3), five.AddTicks(10), TimeSpan.FromSeconds(30), ct);
+                var pastMicrosecond = await DarlingPerfCastWorkloadGroupReader.ReadAsync(postgres, BoxId, TimeSpan.FromHours(3), five.AddTicks(15), TimeSpan.FromSeconds(30), ct);
+                var g3 = atMicrosecond.Groups.Single(g => g.GroupName == "g3");
+                var g3Past = pastMicrosecond.Groups.Single(g => g.GroupName == "g3");
+                Assert.Equal(1e-6, g3.Requests[3]!.Value, 12);
+                Assert.Equal(3600, g3.MeanRequestsPerHour!.Value, 3);
+                Assert.Equal(3600, g3Past.MeanRequestsPerHour!.Value, 3);
+                Assert.Equal(g3.MeanRequestsPerHour, g3Past.MeanRequestsPerHour);
+
+                /* The empty window: as_of 5 ticks past 01:00 and a 3-tick lookback cut to (01:00, 01:00], which holds no instant, so g2's row
+                   stamped at 01:00 is not read. Taking the lookback from the cut as_of would start at 00:59:59.999999 and read it. */
+                var empty = await DarlingPerfCastWorkloadGroupReader.ReadAsync(postgres, BoxId, TimeSpan.FromTicks(3), five.AddHours(-4).AddTicks(5), TimeSpan.FromSeconds(30), ct);
+                Assert.Equal(new[] { five.AddHours(-4) }, empty.HoursUtc);
+                Assert.Empty(empty.Groups);
             });
     }
 
