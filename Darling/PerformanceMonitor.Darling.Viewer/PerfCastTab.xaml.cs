@@ -460,7 +460,7 @@ public partial class PerfCastTab : UserControl
                 : string.Create(CultureInfo.InvariantCulture, $"{result.QueriesLeftOff} more flagged queries are left off the list.")
             : null;
 
-    /// <summary>The plan risk section's sentence when its state is not plan_risk (nothing flagged, unavailable, not collected or failed)
+    /// <summary>The plan risk section's sentence when its state is not plan_risk (nothing flagged, spills not read, unavailable, not collected or failed)
     /// or its spills were not read (#11039, the sentence then says so), null when it lists its risks with its spills read or there is no
     /// read. The state is given in words (<see cref="PlanRiskWords"/>), and a section that lists its risks gives none, as the heading
     /// above already says plan risk.</summary>

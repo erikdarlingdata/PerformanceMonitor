@@ -83,7 +83,9 @@ internal static class DarlingMcpHeadroomMaintenance
         {
             /* #10750: a registry read that fails throws to the catch below and answers failed, as any other read in the section does. With
                no claim the section would go down the SQL Server path and tell an engine with no SQL Agent to tag an Agent job. */
-            var reasons = await DarlingEngineCapability.NotCollectedReasonsOrThrowAsync(postgres, [(serverId, serverName)], "job_history", section.Token);
+            /* #11067: every store read here is waited for only until the section's deadline, even on an open the store has not answered. */
+            var reasons = await StoreReadDeadline.WithinAsync(
+                t => DarlingEngineCapability.NotCollectedReasonsOrThrowAsync(postgres, [(serverId, serverName)], "job_history", t), section.Token);
             if (reasons.TryGetValue(serverId, out var reason))
             {
                 return new HeadroomMaintenanceSection(StatusNotCollected, null,
@@ -91,9 +93,9 @@ internal static class DarlingMcpHeadroomMaintenance
             }
 
             var asOf = DateTime.SpecifyKind(windowEnd, DateTimeKind.Utc);
-            var (tags, result) = await DarlingPerfCastMaintenanceReader.ProjectTaggedAsync(
-                postgres, serverId, asOf, lookbackDays, 1m, SectionSeconds, section.Token,
-                jobHistoryEngineCapable: static _ => Task.FromResult(true));
+            var (tags, result) = await StoreReadDeadline.WithinAsync(t => DarlingPerfCastMaintenanceReader.ProjectTaggedAsync(
+                postgres, serverId, asOf, lookbackDays, 1m, SectionSeconds, t,
+                jobHistoryEngineCapable: static _ => Task.FromResult(true)), section.Token);
             return Build(tags.Count, result);
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)

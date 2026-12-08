@@ -72,7 +72,7 @@ VALUES ($3, $4, $1, $2, 'db', $5, $5, $6, $6, 10, 3600, $7, $8, $9)",
         BoxId, BoxServer, (long)id, DarlingMcpTestData.Naive(at), hash, cpuMicroseconds,
         (object?)planXml ?? DBNull.Value, planBytes is { } b ? (object)b : DBNull.Value, maxGrantKb);
 
-    private static async Task<JsonElement> SectionAsync(NpgsqlDataSource postgres, CancellationToken ct, int seconds = 30, int serverId = 0, string? server = null) =>
+    internal static async Task<JsonElement> SectionAsync(NpgsqlDataSource postgres, CancellationToken ct, int seconds = 30, int serverId = 0, string? server = null) =>
         Element((await DarlingMcpHeadroomPlanRisk.ReadSectionAsync(
             postgres, serverId == 0 ? BoxId : serverId, server ?? BoxServer, "get_headroom_projection", AsOf, 21, seconds, null, ct)).Node);
 
@@ -171,8 +171,11 @@ VALUES ($3, $4, $1, $2, 'db', $5, $5, $6, $6, 10, 3600, $7, $8, $9)",
             Assert.Equal(1, node.GetProperty("plans_missing").GetInt32());
             Assert.Equal(0, node.GetProperty("queries").GetArrayLength());
             var sentence = node.GetProperty("sentence").GetString();
-            Assert.Contains("None of the 1 queries with the most CPU has a stored plan", sentence, StringComparison.Ordinal);
-            Assert.Contains("plan_content_retention_days", sentence, StringComparison.Ordinal);
+            Assert.Contains("The 1 query with the most CPU has no stored plan the section could read", sentence, StringComparison.Ordinal);
+            /* #11073: the retention in words, never the setting's key. */
+            Assert.EndsWith("The store keeps a plan only for the plan content retention period after it was last seen, so an older plan may have been purged.",
+                sentence, StringComparison.Ordinal);
+            Assert.DoesNotContain("plan_content_retention_days", sentence, StringComparison.Ordinal);
         });
     }
 
@@ -307,6 +310,26 @@ VALUES ($3, $4, $1, $2, 'db', $5, $5, $6, $6, 10, 3600, $7, $8, $9)",
     }
 
     [Fact]
+    public void TheQueriesNoteReadsInTheSingularAtOneAndThePluralAboveIt()
+    {
+        /* #11072: each count in the note takes its own number. */
+        static PlanRiskEntry Entry(int i) => new(
+            "0xF0" + i.ToString(CultureInfo.InvariantCulture), "Sales", 1000.0 * i, i, PlanRiskEngine.SignalGrant,
+            PlanRiskEngine.EntryCrossesWithGrowth, 1.5m, PlanRiskEngine.LinePerQueryGrantCap, 52428, PlanRiskEngine.LineSourcePlan, 40960, 60000,
+            null, null, "estimated", ["Sort"], "sentence");
+        static string? Note(int listed, int shown)
+        {
+            var result = new PlanRiskResult(PlanRiskEngine.StatePlanRisk, "sentence", 10, 10, 0, 0,
+                Enumerable.Range(1, listed).Select(Entry).ToList(), 0, [PlanRiskEngine.SeekTippingPointLeftOut], [], null, null);
+            return Element(DarlingMcpHeadroomPlanRisk.Node(result, shown)).GetProperty("queries_note").GetString();
+        }
+
+        Assert.Equal("The reply budget listed 1 of the 2 queries the section shows, so queries_left_off counts 1 flagged query left off the list.", Note(2, 1));
+        Assert.Equal("The reply budget listed 0 of the 2 queries the section shows, so queries_left_off counts 2 flagged queries left off the list.", Note(2, 0));
+        Assert.Equal("The reply budget listed 0 of the 1 query the section shows, so queries_left_off counts 1 flagged query left off the list.", Note(1, 0));
+    }
+
+    [Fact]
     public async Task TheWholeReplyWithPlanRiskFitsTheBudget()
     {
         await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
@@ -352,7 +375,7 @@ VALUES ($3, $4, $1, $2, 'db', $5, $5 || '_SQL', $10, 0, 400, $6, $6, 10, $11, 36
 VALUES ($1, 'query_stats', $2, $3 || '_SQL', 0, 400, 'db', $3, 600000, $4, $4, $5, $4, 0)",
         BoxId, planHandle, hash, DarlingMcpTestData.Naive(capturedAt), planXml);
 
-    private static Func<NpgsqlDataSource, CancellationToken, ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)>> Rollups(RollupAvailability availability) =>
+    internal static Func<NpgsqlDataSource, CancellationToken, ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)>> Rollups(RollupAvailability availability) =>
         (_, _) => ValueTask.FromResult((availability, new RollupCoverage(new Dictionary<string, DateTime>(StringComparer.Ordinal), new Dictionary<string, DateTime>(StringComparer.Ordinal))));
 
     [Fact]
@@ -985,7 +1008,7 @@ VALUES ($1, 'query_stats', $2, $3 || '_SQL', 0, 400, 'db', $3, 600000, $4, $4, $
     }
 
     /// <summary>#11039: a crossing plan and a spilling query, so both signals have a query to list.</summary>
-    private static async Task GrantAndSpillAsync(NpgsqlConnection c, CancellationToken ct)
+    internal static async Task GrantAndSpillAsync(NpgsqlConnection c, CancellationToken ct)
     {
         await CpuHourAsync(c, ct, Matched);
         await FullRowAsync(c, ct, 1, Matched.AddMinutes(30), "0xE01", 50_000_000, CrossingPlanXml, maxGrantKb: 2048);
@@ -999,7 +1022,7 @@ VALUES ($1, 'query_stats', $2, $3 || '_SQL', 0, 400, 'db', $3, 600000, $4, $4, $
         await new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task.WaitAsync(token);
     };
 
-    private static void ClearSpillSeams()
+    internal static void ClearSpillSeams()
     {
         DarlingMcpHeadroomPlanRisk.TestOnlyBeforePlansRead.Value = null;
         DarlingMcpHeadroomPlanRisk.TestOnlyBeforeSpillsRead.Value = null;
@@ -1261,6 +1284,39 @@ VALUES ($1, 'query_stats', $2, $3 || '_SQL', 0, 400, 'db', $3, 600000, $4, $4, $
                 Assert.StartsWith("Spills are read from raw query_stats only, back to ", note, StringComparison.Ordinal);
                 Assert.Contains("the later of the oldest raw row this store keeps (else its raw retention back from now) and the raw window get_query_trend serves", note, StringComparison.Ordinal);
                 Assert.Contains("That is at or after as_of, so no spill row is in reach at this as_of, and no spill in the section's 504 hours is judged.", note, StringComparison.Ordinal);
+            }
+            finally
+            {
+                DarlingMcpHeadroomCeilings.TestOnlyRollupsOf.Value = null;
+            }
+        });
+    }
+
+    [Fact]
+    public async Task ASpillFloorPastTheWindowEndSaysTheSpillsWereNotReadNotNothingFlagged()
+    {
+        /* #11082: a judged plan that crosses no line and a spill the floor leaves out of reach. With the floor past as_of no spill row is
+           in reach, so the answer is spills_not_read with spills_read false, never nothing_flagged, and it names the floor, not a deadline. */
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
+        {
+            await CpuHourAsync(c, ct, Matched);
+            await FullRowAsync(c, ct, 1, Matched.AddMinutes(30), "0xR01", 50_000_000, FixedPlanXml, spills: 4);
+        }, async (postgres, ct) =>
+        {
+            /* A tiered store with no measured raw floor reaches its raw retention back from now, past this as_of. */
+            DarlingMcpHeadroomCeilings.TestOnlyRollupsOf.Value = Rollups(RollupAvailability.All);
+            try
+            {
+                var node = await SectionAsync(postgres, ct);
+                Assert.Equal("spills_not_read", node.GetProperty("state").GetString());
+                Assert.False(node.GetProperty("spills_read").GetBoolean());
+                Assert.Equal(1, node.GetProperty("plans_parsed").GetInt32());
+                Assert.Equal(0, node.GetProperty("queries").GetArrayLength());
+                Assert.EndsWith("That is at or after as_of, so no spill row is in reach at this as_of, and no spill in the section's 504 hours is judged.", node.GetProperty("spill_reach_note").GetString()!, StringComparison.Ordinal);
+                const string OutOfReach = "No spill row is in reach: the spill floor is at or after the window end, as spill_reach_note says, so no query's spills are shown and no query is judged on its spills.";
+                var assumption = Assert.Single(node.GetProperty("assumptions").EnumerateArray(), a => a.GetProperty("key").GetString() == "spills_not_read");
+                Assert.Equal(OutOfReach, assumption.GetProperty("sentence").GetString());
+                Assert.EndsWith(OutOfReach, node.GetProperty("sentence").GetString(), StringComparison.Ordinal);
             }
             finally
             {

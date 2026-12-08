@@ -95,9 +95,10 @@ internal static class DarlingMcpHeadroomCeilings
         var token = deadline.Token;
         try
         {
+            /* #11067: every store read here is waited for only until the section's deadline, even on an open the store has not answered. */
             var engineKind = knownEngineKind is { } known
                 ? known.Kind
-                : await DarlingSqlLimitsReader.ReadEngineKindAsync(postgres, serverId, commandTimeoutSeconds, token);
+                : await StoreReadDeadline.WithinAsync(t => DarlingSqlLimitsReader.ReadEngineKindAsync(postgres, serverId, commandTimeoutSeconds, t), token);
 
             if (MonitoredEngineKind.IsPostgres(engineKind))
             {
@@ -133,8 +134,8 @@ internal static class DarlingMcpHeadroomCeilings
                     .Select(i => CpuHeadroomEngine.HourOf(start).AddHours(i))
                     .Where(h => h < end && weekHours.Contains(projection.HourOfWeek(h)) && (fit is null || fit.Contains(h)))
                     .ToList();
-                var read = await DarlingHeadroomReader.ReadCeilingsAsync(
-                    postgres, serverId, start, end, lookbackHours, DarlingHeadroomReader.CeilingsConsumersPerKind, commandTimeoutSeconds, token);
+                var read = await StoreReadDeadline.WithinAsync(t => DarlingHeadroomReader.ReadCeilingsAsync(
+                    postgres, serverId, start, end, lookbackHours, DarlingHeadroomReader.CeilingsConsumersPerKind, commandTimeoutSeconds, t), token);
                 request = request with { Split = read.Split, Consumers = read.Consumers };
             }
 
@@ -206,8 +207,11 @@ internal static class DarlingMcpHeadroomCeilings
                 await seam(token);
             }
 
-            var read = await DarlingHeadroomReader.ReadCeilingsLinksAsync(postgres, serverId, start, end, hashes, commandTimeoutSeconds, token);
-            var spillFloor = await DarlingHeadroomReader.ReadSpillReachFloorAsync(postgres, start, DateTime.UtcNow, TestOnlyRollupsOf.Value, token);
+            var rollupsOf = TestOnlyRollupsOf.Value;
+            var read = await StoreReadDeadline.WithinAsync(
+                t => DarlingHeadroomReader.ReadCeilingsLinksAsync(postgres, serverId, start, end, hashes, commandTimeoutSeconds, t), token);
+            var spillFloor = await StoreReadDeadline.WithinAsync(
+                t => DarlingHeadroomReader.ReadSpillReachFloorAsync(postgres, start, DateTime.UtcNow, rollupsOf, t), token);
             /* A spill older than the spill reach links to an answer that does not hold it, so it is not linked, and the note says so. */
             var links = spillFloor is not { } floor
                 ? read

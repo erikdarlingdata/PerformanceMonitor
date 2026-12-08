@@ -163,13 +163,16 @@ internal static class DarlingPlanRiskRead
         }
         catch
         {
-            /* The spills read is stopped and awaited, so no command of this read outlives it. Its own outcome is not the one thrown. */
+            /* The spills read is stopped and awaited, so no command of this read outlives it. An open the store has not answered is left
+               to its connection Timeout, which closes it (#11067). Its own outcome is not the one thrown. */
             await spillsCancel.CancelAsync();
             await ((Task)spillsTask).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             throw;
         }
 
         var (spillsRead, spillFloor, spills) = await spillsTask;
+        /* #11082: spills not read with a floor are out of reach (the floor is at or after the window end), not past their deadline. */
+        bool spillsOutOfReach = !spillsRead && spillFloor is not null;
         var plans = read.Plans;
         /* #11042: a stored 0 cap is no 25% line and no line at all. The engine gets it apart from the percent. */
         bool zeroCap = grantCap is { Percent: 0 };
@@ -217,10 +220,11 @@ internal static class DarlingPlanRiskRead
         }
 
         return PlanRiskEngine.Compute(new PlanRiskRequest(candidates, storeLine, read.LargestGrantGivenKb,
-            spillsRead ? SpillReachNote(spillFloor, start, end) : null, storeLineSnapshot,
+            spillsRead || spillsOutOfReach ? SpillReachNote(spillFloor, start, end) : null, storeLineSnapshot,
             StoreSnapshotRead: semaphores.Count > 0, SpillsRead: spillsRead, SpillsReadSeconds: NamedSeconds(spillsReadDeadline),
             GrantCapPercent: zeroCap ? null : grantCap?.Percent, GrantCapSnapshotUtc: zeroCap ? null : grantCap?.CollectionTime,
-            GrantCapZeroSnapshotUtc: zeroCap ? grantCap?.CollectionTime : null));
+            GrantCapZeroSnapshotUtc: zeroCap ? grantCap?.CollectionTime : null,
+            SpillsOutOfReach: spillsOutOfReach));
     }
 
     /// <summary>The spills read's own deadline in seconds, from its start, when the caller passes none (#11039). get_headroom_projection's
@@ -237,7 +241,8 @@ internal static class DarlingPlanRiskRead
 
     /// <summary>The spill floor and the spills of <paramref name="hashes"/> under <paramref name="cancel"/>, which is linked to
     /// <paramref name="sectionToken"/> and cancelled after <paramref name="deadline"/>. When that deadline trips and
-    /// <paramref name="sectionToken"/> has not, the cancellation it causes means the spills are not read (Read false). Any other failure,
+    /// <paramref name="sectionToken"/> has not, the cancellation it causes means the spills are not read (Read false, Floor null). A floor
+    /// at or after <paramref name="end"/> means no spill row is in reach, so the spills are not read either (Read false, Floor kept, #11082). Any other failure,
     /// a non-cancellation exception after that deadline included, throws.</summary>
     private static async Task<(bool Read, DateTime? Floor, IReadOnlyDictionary<string, PlanRiskSpill>? Spills)> ReadSpillsAsync(
         NpgsqlDataSource postgres, int serverId, IReadOnlyList<string> hashes, DateTime start, DateTime end, int commandTimeoutSeconds,
@@ -255,9 +260,21 @@ internal static class DarlingPlanRiskRead
                 await beforeSpillsRead(ct);
             }
 
-            var spillFloor = await DarlingHeadroomReader.ReadSpillReachFloorAsync(postgres, start, DateTime.UtcNow, rollupsOf, ct);
+            /* #11067: each store read stops waiting at the spills deadline, even on an open the store has not answered, which Npgsql
+               holds to its connection Timeout whatever the token. The hook is outside the wait, so a held hook is still awaited and an
+               error it throws after the deadline still fails the section. */
+            var spillFloor = await StoreReadDeadline.WithinAsync(
+                t => DarlingHeadroomReader.ReadSpillReachFloorAsync(postgres, start, DateTime.UtcNow, rollupsOf, t), ct);
+            /* #11082: a floor at or after the window end leaves (floor, end] empty, so no spill row is in reach and the spills are not
+               read. The floor is kept, so the answer says why. */
+            if (spillFloor is { } past && past >= end)
+            {
+                return (false, spillFloor, null);
+            }
+
             var spillFrom = spillFloor is { } floor && floor > start ? floor : start;
-            var spills = await DarlingHeadroomReader.ReadPlanRiskSpillsAsync(postgres, serverId, hashes, spillFrom, end, commandTimeoutSeconds, ct);
+            var spills = await StoreReadDeadline.WithinAsync(
+                t => DarlingHeadroomReader.ReadPlanRiskSpillsAsync(postgres, serverId, hashes, spillFrom, end, commandTimeoutSeconds, t), ct);
             return (true, spillFloor, spills);
         }
         catch (Exception ex) when (IsCancellation(ex) && cancel.IsCancellationRequested && !sectionToken.IsCancellationRequested)

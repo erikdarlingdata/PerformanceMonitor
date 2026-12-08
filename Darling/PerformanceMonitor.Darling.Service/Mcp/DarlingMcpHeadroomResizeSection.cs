@@ -75,14 +75,15 @@ internal static class DarlingMcpHeadroomResizeSection
         var token = deadline.Token;
         try
         {
-            string? engineKind;
-            await using (var command = postgres.CreateCommand(DarlingSqlLimitsReader.EngineKindSql))
+            /* #11067: every store read here is waited for only until the section's deadline, even on an open the store has not answered. */
+            var engineKind = await StoreReadDeadline.WithinAsync<string?>(async t =>
             {
+                await using var command = postgres.CreateCommand(DarlingSqlLimitsReader.EngineKindSql);
                 command.CommandTimeout = commandTimeoutSeconds;
                 command.Parameters.AddWithValue(serverId);
-                var value = await command.ExecuteScalarAsync(token);
-                engineKind = value is null or DBNull ? null : (string)value;
-            }
+                var value = await command.ExecuteScalarAsync(t);
+                return value is null or DBNull ? null : (string)value;
+            }, token);
 
             if (MonitoredEngineKind.IsPostgres(engineKind))
             {
@@ -92,8 +93,8 @@ internal static class DarlingMcpHeadroomResizeSection
 
             /* The query hours only: the adapter places each hour on the projection request's CPU count readings, so the section runs no
                count read of its own, and no slow count read can fail it. */
-            var read = await DarlingPerfCastResizeReader.ReadQueryHoursAsync(
-                postgres, serverId, DateTime.SpecifyKind(windowEnd, DateTimeKind.Utc), TimeSpan.FromDays(lookbackDays), TimeSpan.FromSeconds(commandTimeoutSeconds), token);
+            var read = await StoreReadDeadline.WithinAsync(t => DarlingPerfCastResizeReader.ReadQueryHoursAsync(
+                postgres, serverId, DateTime.SpecifyKind(windowEnd, DateTimeKind.Utc), TimeSpan.FromDays(lookbackDays), TimeSpan.FromSeconds(commandTimeoutSeconds), t), token);
             return Build(projectionRequest, projection, read, guardrailTripped: guardrailTripped);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)

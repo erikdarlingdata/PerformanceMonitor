@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Analysis.PerfCast;
 
@@ -26,9 +27,12 @@ public static class PlanRiskEngine
     /// <summary>At least one query is listed.</summary>
     public const string StatePlanRisk = "plan_risk";
 
-    /// <summary>Every checked query crosses its line at no multiplier in range and none spills (or the spills were not read, which the
-    /// sentence says).</summary>
+    /// <summary>Every checked query crosses its line at no multiplier in range and none spills in reach. Only with the spills read.</summary>
     public const string StateNothingFlagged = "nothing_flagged";
+
+    /// <summary>#11072: no query's grant is listed and the spills were not read (the read passed its own deadline, or the spill floor is at
+    /// or after the window end, #11082), so a query that spills today is not known to be absent. The sentence says the spills were not read.</summary>
+    public const string StateSpillsNotRead = "spills_not_read";
 
     /// <summary>No stored plan for any candidate and no spill, or no candidate at all: nothing is judged.</summary>
     public const string StateUnavailable = "unavailable";
@@ -72,6 +76,11 @@ public static class PlanRiskEngine
 
     /// <summary>The most queries listed. queries_left_off counts the rest.</summary>
     public const int QueriesShown = 5;
+
+    /// <summary>Why a top query can have no stored plan (#11073), in words rather than the setting's key. The request carries no
+    /// retention, so the sentence names the period and not its days.</summary>
+    public const string NoPlanKeptSentence =
+        "The store keeps a plan only for the plan content retention period after it was last seen, so an older plan may have been purged.";
 
     /// <summary>Every listed sentence ends with this clause.</summary>
     public const string NotAForecastClause = "A risk to tune for before growth, not a forecast of the plan SQL Server will choose.";
@@ -163,7 +172,7 @@ public static class PlanRiskEngine
         {
             state = StatePlanRisk;
             sentence = string.Create(Inv,
-                $"Of the {candidates.Count} queries with the most CPU in the lookback, {ordered.Count} carry a plan risk: a memory grant that passes the most one query can be granted by 10x data, or a spill today. Risks to tune for before growth, not a forecast of the plans SQL Server picks.");
+                $"Of the {Queries(candidates.Count)} with the most CPU in the lookback, {ordered.Count} {(ordered.Count == 1 ? "carries" : "carry")} a plan risk: a memory grant that passes the most one query can be granted by 10x data, or a spill today. Risks to tune for before growth, not a forecast of the plans SQL Server picks.");
         }
         else if (parsed == 0 && withoutLine > 0)
         {
@@ -172,34 +181,63 @@ public static class PlanRiskEngine
                 ? string.Create(Inv, $", {missing + tooLarge} had no stored plan the section could read ({tooLarge} too large to read, see get_oversized_plan_backlog)")
                 : "";
             sentence = string.Create(Inv,
-                $"No plan of the {candidates.Count} queries with the most CPU could be judged: {withoutLine} parsed with no line to judge against ({(zeroCap ? NoStoreLine(request) : NoStoreLine(request) + " and no EstimatedAvailableMemoryGrant in the plan")}){unread}, and {(request.SpillsRead ? "none spills in reach" : "their spills were not read")}, so no plan risk is judged.");
+                $"No plan of the {Queries(candidates.Count)} with the most CPU could be judged: {withoutLine} parsed with no line to judge against ({(zeroCap ? NoStoreLine(request) : NoStoreLine(request) + " and no EstimatedAvailableMemoryGrant in the plan")}){unread}, and {(request.SpillsRead ? (candidates.Count == 1 ? "it has no spill in reach" : "none spills in reach") : (candidates.Count == 1 ? "its spills were not read" : "their spills were not read"))}, so no plan risk is judged.");
         }
         else if (parsed == 0)
         {
             state = StateUnavailable;
+            string noneHas = candidates.Count == 1
+                ? "The 1 query with the most CPU has no stored plan"
+                : string.Create(Inv, $"None of the {candidates.Count} queries with the most CPU has a stored plan");
             sentence = tooLarge > 0
-                ? string.Create(Inv, $"None of the {candidates.Count} queries with the most CPU has a stored plan the section could read in its newest {RecentSamples} samples at or before as_of ({tooLarge} too large to read, see get_oversized_plan_backlog), so no plan risk is judged.")
-                : string.Create(Inv, $"None of the {candidates.Count} queries with the most CPU has a stored plan the section could read in its newest {RecentSamples} samples at or before as_of, so no plan risk is judged. Plan content is kept for plan_content_retention_days.");
+                ? string.Create(Inv, $"{noneHas} the section could read in its newest {RecentSamples} samples at or before as_of ({tooLarge} too large to read, see get_oversized_plan_backlog), so no plan risk is judged.")
+                : string.Create(Inv, $"{noneHas} the section could read in its newest {RecentSamples} samples at or before as_of, so no plan risk is judged. {NoPlanKeptSentence}");
         }
         else
         {
-            state = StateNothingFlagged;
-            sentence = request.SpillsRead
-                ? string.Create(Inv,
-                    $"None of the {parsed} queries whose plan was judged against a line passes the most one query can be granted by 10x data, and none of the {candidates.Count} queries with the most CPU spills in reach. Not a forecast of the plans SQL Server picks.")
-                : string.Create(Inv,
-                    $"None of the {parsed} queries whose plan was judged against a line passes the most one query can be granted by 10x data. Not a forecast of the plans SQL Server picks.");
+            /* #11072: with the spills unread, a spilling query goes unlisted, so the state does not say nothing is flagged. */
+            state = request.SpillsRead ? StateNothingFlagged : StateSpillsNotRead;
+            /* A fixed grant, and a plan that asks for no grant (serial desired 0 KB, as a plan with no MemoryGrantInfo parses), has a line
+               but Judge never compares it (it does not scale with rows), so the sentence counts only the plans it compared and names the
+               others apart. */
+            int noGrant = candidates.Count(c => c.Plan is { } p && HasLine(p, request.StoreLineKb) && p.SerialDesiredKb == 0);
+            int fixedGrants = candidates.Count(c => c.Plan is { } p && HasLine(p, request.StoreLineKb) && p.SerialDesiredKb > 0 && !Scales(p));
+            int compared = parsed - fixedGrants - noGrant;
+            string nonePasses = compared switch
+            {
+                0 => "No query's grant was judged against a line",
+                1 => "The 1 query whose plan was judged against a line does not pass the most one query can be granted by 10x data",
+                _ => string.Create(Inv, $"None of the {compared} queries whose plan was judged against a line passes the most one query can be granted by 10x data"),
+            };
+            string noneSpills = candidates.Count == 1
+                ? ", and the 1 query with the most CPU has no spill in reach"
+                : string.Create(Inv, $", and none of the {candidates.Count} queries with the most CPU spills in reach");
+            sentence = nonePasses + (request.SpillsRead ? noneSpills : "") + ". Not a forecast of the plans SQL Server picks.";
+            if (fixedGrants > 0)
+            {
+                sentence += fixedGrants == 1
+                    ? $" {OfRanked(candidates.Count, 1)} has a fixed grant that does not scale with rows, so it is not judged on its grant."
+                    : $" {OfRanked(candidates.Count, fixedGrants)} have a fixed grant that does not scale with rows, so they are not judged on their grants.";
+            }
+
+            if (noGrant > 0)
+            {
+                sentence += noGrant == 1
+                    ? $" {OfRanked(candidates.Count, 1)} asks for no memory grant, so it is not judged on a grant."
+                    : $" {OfRanked(candidates.Count, noGrant)} ask for no memory grant, so they are not judged on a grant.";
+            }
         }
 
-        string onlySpills = request.SpillsRead ? "so only their spills are judged" : "and their spills were not read, so they are not judged";
         if (state != StateUnavailable && missing + tooLarge > 0)
         {
-            sentence += string.Create(Inv, $" {missing + tooLarge} of them had no stored plan the section could read ({tooLarge} too large to read, see get_oversized_plan_backlog), {onlySpills}.");
+            int unreadPlans = missing + tooLarge;
+            sentence += string.Create(Inv, $" {OfThem(candidates.Count, unreadPlans)} had no stored plan the section could read ({tooLarge} too large to read, see get_oversized_plan_backlog), {OnlySpills(request.SpillsRead, unreadPlans)}.");
         }
 
         if (state != StateUnavailable && withoutLine > 0)
         {
-            sentence += string.Create(Inv, $" {withoutLine} parsed with no line to judge against, {onlySpills}.");
+            string who = candidates.Count == 1 ? "It" : string.Create(Inv, $"{withoutLine}");
+            sentence += string.Create(Inv, $" {who} parsed with no line to judge against, {OnlySpills(request.SpillsRead, withoutLine)}.");
         }
 
         if (candidates.Count > 0 && !request.SpillsRead)
@@ -211,9 +249,34 @@ public static class PlanRiskEngine
             request.LargestGrantGivenKb, request.SpillReachNote, withoutLine, request.SpillsRead);
     }
 
-    /// <summary>The spills_not_read assumption's sentence (#11039), also the one the section's sentence ends with.</summary>
-    private static string SpillsNotReadSentence(PlanRiskRequest request) => string.Create(Inv,
-        $"The spill read did not finish within its {request.SpillsReadSeconds} s, so no query's spills are shown and no query is judged on its spills.");
+    /// <summary>A count of queries with its noun, "1 query" or "3 queries" (#11072).</summary>
+    private static string Queries(int count) => CountText.Plural(count, "query", "queries");
+
+    /// <summary>The subject of a clause about <paramref name="count"/> of the <paramref name="candidates"/> ranked queries: "It" when only one
+    /// query is ranked, else "N of them" (#11072).</summary>
+    private static string OfThem(int candidates, int count) =>
+        candidates == 1 ? "It" : string.Create(Inv, $"{count} of them");
+
+    /// <summary>The subject of a clause about <paramref name="count"/> plans not compared with their line: "It" when only one query is
+    /// ranked, else "N of the ranked queries" (#11072).</summary>
+    private static string OfRanked(int candidates, int count) =>
+        candidates == 1 ? "It" : string.Create(Inv, $"{count} of the ranked queries");
+
+    /// <summary>The clause that says how <paramref name="count"/> unjudged plans are judged, in the singular at 1 (#11072).</summary>
+    private static string OnlySpills(bool spillsRead, int count) => (spillsRead, count == 1) switch
+    {
+        (true, true) => "so only its spills are judged",
+        (true, false) => "so only their spills are judged",
+        (false, true) => "and its spills were not read, so it is not judged",
+        (false, false) => "and their spills were not read, so they are not judged",
+    };
+
+    /// <summary>The spills_not_read assumption's sentence (#11039), also the one the section's sentence ends with. It names why: the spill
+    /// floor at or after the window end (#11082), else the read's own deadline.</summary>
+    private static string SpillsNotReadSentence(PlanRiskRequest request) => request.SpillsOutOfReach
+        ? "No spill row is in reach: the spill floor is at or after the window end, as spill_reach_note says, so no query's spills are shown and no query is judged on its spills."
+        : string.Create(Inv,
+            $"The spill read did not finish within its {request.SpillsReadSeconds} s, so no query's spills are shown and no query is judged on its spills.");
 
     /// <summary>How many of a query's newest samples the plan read looks at, as the sentences name it (the store reader's
     /// PlanRiskRecentRows).</summary>
@@ -320,7 +383,7 @@ public static class PlanRiskEngine
 
         if (candidates.Count > 0)
         {
-            list.Add(new("top_queries_only", string.Create(Inv, $"Only the {candidates.Count} queries with the most CPU in the lookback are checked.")));
+            list.Add(new("top_queries_only", $"Only the {Queries(candidates.Count)} with the most CPU in the lookback {(candidates.Count == 1 ? "is" : "are")} checked."));
         }
 
         return list;
