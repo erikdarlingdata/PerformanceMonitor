@@ -164,7 +164,7 @@ WITH rels AS (
       WHERE a.view_name IN ('procedure_stats_io_hourly','procedure_stats_interval_hourly'))
     OR c.oid IN (SELECT format('%I.%I', a.materialization_hypertable_schema, a.materialization_hypertable_name)::regclass
       FROM timescaledb_information.continuous_aggregates a WHERE a.view_name IN ('procedure_stats_io_hourly','procedure_stats_interval_hourly'))
-    OR c.oid IN (SELECT inhrelid FROM pg_inherits WHERE inhparent = 'collect.procedure_stats'::regclass))
+    OR c.oid IN (SELECT inhrelid FROM pg_inherits WHERE inhparent = 'collect.procedure_stats'::regclass)
 )
 SELECT c.relname, c.relkind::text, c.relpages, c.reltuples::bigint, c.relallvisible, t.n_live_tup, t.n_mod_since_analyze, t.last_autovacuum::text, t.last_autoanalyze::text, t.last_analyze::text, t.seq_scan, t.seq_tup_read, t.idx_scan, t.idx_tup_fetch,
        (SELECT string_agg(si.indexrelname || ':scan=' || si.idx_scan || ',read=' || si.idx_tup_read || ',fetch=' || si.idx_tup_fetch, '; ') FROM pg_stat_all_indexes si WHERE si.relid = c.oid)
