@@ -391,6 +391,9 @@ public partial class PerfCastTab : UserControl
     /// crossing.</summary>
     internal const string NotCheckedState = "not checked";
 
+    /// <summary>The limit column of a finding whose limit is withheld with its use (<see cref="SqlLimitFinding.LimitUnknown"/>, #11008).</summary>
+    internal const string LimitNotKnown = "not known";
+
     /// <summary>The unit of a virtual machine's edition core limit, the logical CPUs the cores needed are counted in.</summary>
     private const string LogicalCpusUnit = "logical CPUs";
 
@@ -401,7 +404,8 @@ public partial class PerfCastTab : UserControl
     /// A finding whose use is not known shows "not measured" and "no data", never 0 or a verdict, except the cores needed in logical CPUs
     /// over a cap in cores they do not convert to, which shows <see cref="CoresUseNotInUnit"/>, and those with no verdict against a virtual
     /// machine whose socket size is not known, which show <see cref="CoresUseSocketSizeUnknown"/>. A finding measured against a limit that
-    /// may not be its own (<see cref="SqlLimitFinding.Unverified"/>) shows its use and <see cref="NotCheckedState"/>. A read with no findings to give (not
+    /// may not be its own (<see cref="SqlLimitFinding.Unverified"/>) shows its use and <see cref="NotCheckedState"/>. A file whose limit is
+    /// withheld with its use (<see cref="SqlLimitFinding.LimitUnknown"/>) shows <see cref="LimitNotKnown"/> as its limit. A read with no findings to give (not
     /// collected, unavailable or failed) is one row whose state is the read's word and whose headroom column is the read's own sentence,
     /// and an ok read with no findings is one row saying no limit was found near. None with no read. A limit the queries multiplier scales
     /// is judged at the multiplier applied, so with growth applied its use reads as the use at that load ("600 threads at 2x queries"),
@@ -438,6 +442,12 @@ public partial class PerfCastTab : UserControl
             if (s.Untested)
             {
                 row = row with { State = row.State + ", untested" };
+            }
+
+            // A file withheld as another database's shows no limit amount: its limit is withheld with its size (#11008).
+            if (s.Finding.LimitUnknown)
+            {
+                row = row with { Limit = LimitNotKnown };
             }
 
             // The cores needed were measured, in logical CPUs. Against a limit in cores they do not convert to it (#10651). Against a

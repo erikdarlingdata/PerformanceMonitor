@@ -277,6 +277,39 @@ public sealed class PerfCastTabRenderTests
     }
 
     [Fact]
+    public void AFileWithheldAsAnotherDatabases_ShowsNoLimitAmount_AndAFileOfUnknownUseKeepsItsSize()
+    {
+        StaTestThread.Run(() =>
+        {
+            /* #11008: an Azure SQL Database whose files of app carry another guid than a server properties row with a later collection
+               time: app's capped file and its file that cannot grow are withheld, so their limit is not known, while another database's
+               file that cannot grow, with no used space collected, keeps its own size as its limit. */
+            var azure = new SqlServerEditionInfo(PerfCastPlatform.AzureSqlDatabase, null, "Business Critical", 5, "BC_DC_16", "app") with { FilesOfAnotherDatabase = true };
+            var files = new[]
+            {
+                new DatabaseFileSize("app", "app_capped", IsLog: false, SizeMb: 20_480, MaxSizeMb: 20_480),
+                new DatabaseFileSize("app", "app_full", IsLog: false, SizeMb: 8_000, MaxSizeMb: -1, UsedSizeMb: 8_000, GrowthDisabled: true),
+                new DatabaseFileSize("other", "other_frozen", IsLog: false, SizeMb: 6_000, MaxSizeMb: -1, GrowthDisabled: true),
+            };
+            var summaries = SqlLimitsSummaries.Map(SqlLimitsEngine.Evaluate(LimitsRequest(files) with { Edition = azure }), 1, 1, growthHolds: false);
+            var rows = ShowLimits(summaries);
+
+            foreach (var subject in new[] { "app app_capped", "app app_full" })
+            {
+                var withheld = rows[RowOf(rows, summaries, subject)];
+                Assert.Equal("not known", withheld.Limit);
+                Assert.Equal("not known, because the file may be another database's", withheld.Basis);
+                Assert.Equal("not measured", withheld.TodayUse);
+                Assert.Equal("no data", withheld.State);
+            }
+
+            var frozen = rows[RowOf(rows, summaries, "other other_frozen")];
+            Assert.Equal("6,000 MB", frozen.Limit);
+            Assert.Equal("not measured", frozen.TodayUse);
+        });
+    }
+
+    [Fact]
     public void CoresNeededInLogicalCpusOverACapInCores_AreNotInTheLimitsUnit_AndAFileOfUnknownUseIsNotMeasured()
     {
         StaTestThread.Run(() =>

@@ -178,7 +178,8 @@ internal static class DarlingMcpHeadroomLimits
                 subject = s.Finding.Subject,
                 subject_kind = s.Summary.Subject.Kind,
                 used = s.Summary.TodayUse,
-                limit = new { resource = s.Finding.Limit.Resource, value = s.Finding.Limit.Value, unit = s.Finding.Limit.Unit, basis = s.Finding.Limit.Basis },
+                // A file withheld as another database's gives no limit value: its limit is withheld with its size (#11008).
+                limit = new { resource = s.Finding.Limit.Resource, value = s.Finding.LimitUnknown ? (double?)null : s.Finding.Limit.Value, unit = s.Finding.Limit.Unit, basis = s.Finding.Limit.Basis },
                 crossed = s.Finding.Crossed,
                 untested = s.Untested,
                 state = Snake(s.Summary.Headroom.State.ToString()),
