@@ -828,6 +828,54 @@ public sealed class FindQueriesByTextOneServerProbeLiveTests
         AssertSameRows(probe, plain);
     }
 
+    /// <summary>#10937: the tie across the probe's two arms. One query_hash and database sighted with two matching texts at the same time: the
+    /// higher digest (tie-b) is stored before the search, so the match read finds it and the first arm reads its sample, and the lower one (tie-a)
+    /// is stored once the match read is back, so only the statement's own pattern match finds it and the second arm reads its sample. The reply
+    /// lists the lower digest's text, as the index-off read does.</summary>
+    [Fact]
+    public async Task TwoTextsTiedOnTheirNewestSighting_TheLowerDigestStoredAfterTheMatchRead_IsListed()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await FindQueriesByTextIndexScopeLiveTests.OpenScratchAsync(ct);
+        await using var data = NpgsqlDataSource.Create(scratch.ConnectionString);
+        const string pattern = "tie_break_marker";
+        Assert.True(
+            System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes("tie-b")).AsSpan()
+                .SequenceCompareTo(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes("tie-a"))) > 0,
+            "the text the match read finds has the higher digest");
+        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        var at = new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, now.Second, DateTimeKind.Unspecified) - TimeSpan.FromMinutes(10);
+
+        async Task StoreAsync(string key, string table)
+        {
+            await using var c = await data.OpenConnectionAsync(ct);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.query_text_dim (digest, query_text, last_seen)
+                  VALUES (sha256($1::text::bytea), 'SELECT tie_break_marker FROM dbo.' || $2, timezone('UTC', now()))",
+                key, table);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, query_text_digest)
+                  VALUES ($1,$2,1,'ix-a','Sales','0xD001',sha256($3::text::bytea))",
+                CollectionIdGenerator.Next(), at, key);
+        }
+
+        await StoreAsync("tie-b", "Tie_Second");
+        var tracker = await FindQueriesByTextIndexScopeLiveTests.BuildIndexAsync(data, ct);
+        var bound = new List<NpgsqlDbType>();
+        var budget = Recording(bound, BackBeforeTheFirstSpan(() => StoreAsync("tie-a", "Tie_First")));
+
+        var probe = await PlanCacheAsync(data, pattern, "ix-a", null, 20, tracker, ct, budget).WaitAsync(TimeSpan.FromSeconds(60), ct);
+        var plain = await PlanCacheAsync(data, pattern, "ix-a", null, 20, new QueryTextTrigramIndexTracker(), ct);
+
+        Assert.Equal(DarlingMcpFindQueriesByTextTools.SampleReadProbe, probe.GetProperty("sample_read").GetString());
+        Assert.Equal(1, probe.GetProperty("matched_texts").GetInt32());
+        Assert.NotEmpty(bound);
+        Assert.All(bound, type => Assert.Equal(Digests, type));
+        Assert.Equal(["0xD001@Sales"], Keys(probe));
+        Assert.Contains("dbo.Tie_First", probe.GetProperty("rows")[0].GetProperty("excerpt").GetString());
+        AssertSameRows(probe, plain);
+    }
+
     /// <summary>bytea order: byte by byte, unsigned.</summary>
     private sealed class ByteOrder : IComparer<byte[]>
     {
