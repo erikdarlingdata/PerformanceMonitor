@@ -45,11 +45,14 @@ public sealed record PerfCastSchemaRead(
     string CpuSource,
     string StatementCpuSource)
 {
-    /// <summary>The newest index_object_stats run in the size window, or null with none. The collector runs daily, so it can be a day old.</summary>
+    /// <summary>The newest index_object_stats run at or before as_of: the size window's newest, else (#10942) the newest row before the
+    /// window, or null when the server has none. The collector runs daily, so it can be a day old.</summary>
     public DateTime? NewestIndexRunUtc { get; init; }
 
-    /// <summary>Schemas (database.schema) with no index row in the <see cref="StorageHeadroomProjection.RecentSampleDays"/> days before
-    /// as_of, left out of the sizes.</summary>
+    /// <summary>Schemas (database.schema) whose newest index row is in the size window (<see cref="DarlingPerfCastSchemaReader.SizeWindowDays"/>
+    /// days) but not in the <see cref="StorageHeadroomProjection.RecentSampleDays"/> days before as_of, so 3 to 15 days old, left out of
+    /// the sizes. A schema whose index rows all predate the window is not read: with CPU it is listed under the engine's schemas without
+    /// size and without growth, and with no CPU it is named nowhere.</summary>
     public IReadOnlyList<string> SchemasWithoutRecentSample { get; init; } = [];
 
     /// <summary>The engine's inputs: one unit per schema seen in either read, named database.schema, with its CPU hours, size and growth,
@@ -226,11 +229,12 @@ ORDER BY database_name, schema_name, day_utc";
             // Four reads, each on its own pooled connection: module CPU, statement CPU, schema sizes and the collector's runs.
             var procedureRead = ReadProcedureCpuAsync(postgres, serverId, start, end, timeoutSeconds, coverageOf, ct);
             var statementRead = DarlingPerfCastTenantReader.ReadCpuAsync(postgres, serverId, start, end, timeoutSeconds, coverageOf, ct);
-            var sizeRead = ReadSizeRowsAsync(postgres, serverId, end, timeoutSeconds, ct);
+            var sizeRead = ReadSizesAsync(postgres, serverId, end, timeoutSeconds, ct);
             // The procedure stats collector reads at most its own MaxCandidateRows a run, not the query stats collector's.
             var runsRead = DarlingPerfCastTenantReader.ReadRunsAsync(postgres, CollectorFactsSql, CandidateCap, serverId, start, end, timeoutSeconds, ct);
             await Task.WhenAll(procedureRead, statementRead, sizeRead, runsRead);
-            return Assemble(start, end, await procedureRead, await statementRead, await sizeRead, await runsRead);
+            var (sizeRows, newestRun) = await sizeRead;
+            return Assemble(start, end, await procedureRead, await statementRead, sizeRows, await runsRead) with { NewestIndexRunUtc = newestRun };
         }
         catch (OperationCanceledException) when (deadlineSource.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
@@ -330,6 +334,34 @@ ORDER BY database_name, schema_name, day_utc";
         }
 
         return rows;
+    }
+
+    /// <summary>$1 server_id, $2 as_of: the newest index_object_stats row at or before as_of, on V142's (server_id, collection_time DESC)
+    /// index. Read only when the size window holds no row (#10942).</summary>
+    public const string NewestIndexRunSql = @"
+SELECT s.collection_time
+FROM collect.index_object_stats AS s
+WHERE s.server_id = $1
+AND   s.collection_time <= $2
+ORDER BY s.collection_time DESC
+LIMIT 1";
+
+    /// <summary>The size rows (<see cref="ReadSizeRowsAsync"/>) and the newest index run at or before <paramref name="end"/>: the window's
+    /// newest, else (#10942) the newest row before the window, so a collector that stopped more than <see cref="SizeWindowDays"/> days
+    /// before as_of still shows when it last ran. Null when the server has no index row at or before as_of.</summary>
+    internal static async Task<(List<SizeRow> Rows, DateTime? NewestRunUtc)> ReadSizesAsync(NpgsqlDataSource postgres, int serverId, DateTime end, int timeoutSeconds, CancellationToken ct)
+    {
+        var rows = await ReadSizeRowsAsync(postgres, serverId, end, timeoutSeconds, ct);
+        if (rows.Select(r => r.NewestRunUtc).FirstOrDefault(r => r.HasValue) is { } inWindow)
+        {
+            return (rows, inWindow);
+        }
+
+        await using var command = postgres.CreateCommand(NewestIndexRunSql);
+        command.CommandTimeout = timeoutSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(end);
+        return (rows, await command.ExecuteScalarAsync(ct) is DateTime newest ? (DateTime?)DateTime.SpecifyKind(newest, DateTimeKind.Utc) : null);
     }
 
     /// <summary>The size rows over (<paramref name="end"/> minus <see cref="SizeWindowDays"/> days, <paramref name="end"/>].</summary>

@@ -293,9 +293,16 @@ internal static class DarlingMcpHeadroomTenants
         string noun = Noun(answer.Unit);
         if (applied is null)
         {
-            list.Add(new("tenants_not_applied", !AddsStorage(answer.Result.Storage)
-                ? $"{notOffered} CPU is projected at today's queries. Storage does not use the tenants either: no tenant {noun} has a size or growth measured."
-                : $"{notOffered} CPU is projected at today's queries. Storage still uses the tenants."));
+            /* #10942: "still uses" only when the storage projection placed the addition: it was made, and for added schemas a host data
+               file took a part of them. */
+            string storage = !AddsStorage(answer.Result.Storage)
+                ? $"Storage does not use the tenants either: no tenant {noun} has a size or growth measured."
+                : storageAtTenants is null
+                    ? "Storage does not use the tenants either: the storage projection was not made, as storage_note says."
+                    : answer.Unit == TenantUnitKind.Schema && storageAtTenants.FilesTakingDatabaseAddition == 0
+                        ? "Storage does not use the tenants either: no data file of the host database took the added schemas, as storage's added_to_database says."
+                        : "Storage still uses the tenants.";
+            list.Add(new("tenants_not_applied", $"{notOffered} CPU is projected at today's queries. {storage}"));
         }
         else
         {
@@ -346,13 +353,26 @@ internal static class DarlingMcpHeadroomTenants
         return list;
     }
 
-    /// <summary>#10942: in the section's last step, each dot-separated part of a long name is cut to this many characters.</summary>
+    /// <summary>#10942: in the section's cut step, each dot-separated part of a long name is cut to this many characters.</summary>
     internal const int NamePartChars = 16;
+
+    /// <summary>#10942: in the section's cut step, a whole name, its parts cut, is cut to this many characters.</summary>
+    internal const int NameChars = 40;
+
+    /// <summary>The section's steps past its bytes, after the lists name none and the storage sentence is out (#10942).</summary>
+    private enum NameStep
+    {
+        Whole,
+        Cut,
+        NearestDropped,
+        AllDropped,
+    }
 
     /// <summary>The tenants section, bounded: every list names at most <see cref="NamesShown"/> units and counts the rest, and the section
     /// takes at most <see cref="SectionBytes"/> (#10539): past it each list names one fewer, down to none, then the storage sentence is
-    /// left out, then (#10942) every unit, template and host name the section repeats is cut to <see cref="NamePartChars"/> characters a
-    /// part wherever it appears, every count kept, and names_note says so.</summary>
+    /// left out, then (#10942) every name the section carries is cut (<see cref="CutName"/>), then the nearest files' database and file
+    /// names are left out, then every name and every sentence that carries one. Every count and number is kept, and names_note says
+    /// what was cut. When the numbers alone still pass the bytes, the section is a short node of its state and counts.</summary>
     internal static object? Node(
         TenantAnswer? answer, int tenantsToAdd, string? template, TenantCpuApplied? applied, string? notOffered,
         StorageHeadroomResult? storageAtTenants, StorageHeadroomResult? storageAtUpper)
@@ -365,39 +385,77 @@ internal static class DarlingMcpHeadroomTenants
             node = Node(answer, tenantsToAdd, template, applied, notOffered, storageAtTenants, storageAtUpper, shown, true);
         if (SectionSize(node) > SectionBytes)
             node = Node(answer, tenantsToAdd, template, applied, notOffered, storageAtTenants, storageAtUpper, 0, false);
-        if (SectionSize(node) > SectionBytes)
-            node = Node(answer, tenantsToAdd, template, applied, notOffered, storageAtTenants, storageAtUpper, 0, false, cutNames: true);
-        return node;
+        foreach (var step in new[] { NameStep.Cut, NameStep.NearestDropped, NameStep.AllDropped })
+        {
+            if (SectionSize(node) <= SectionBytes)
+                return node;
+            node = Node(answer, tenantsToAdd, template, applied, notOffered, storageAtTenants, storageAtUpper, 0, false, step);
+        }
+        return SectionSize(node) <= SectionBytes ? node : ShortNode(answer, tenantsToAdd, applied, storageAtTenants);
     }
 
-    /// <summary>#10942: <paramref name="name"/> with each dot-separated part longer than <see cref="NamePartChars"/> cut to that many
-    /// characters (one fewer where the cut would split a surrogate pair) and "..." after it.</summary>
-    internal static string CutName(string name) => string.Join(".", name.Split('.').Select(part =>
+    /// <summary>#10942: the section when even its numbers pass <see cref="SectionBytes"/>: the unit, whether CPU and storage take the
+    /// tenants, the multipliers, the additions and the counts, and no name or sentence.</summary>
+    private static object ShortNode(TenantAnswer answer, int tenantsToAdd, TenantCpuApplied? applied, StorageHeadroomResult? storageAtTenants)
     {
-        if (part.Length <= NamePartChars)
-            return part;
-        int keep = char.IsHighSurrogate(part[NamePartChars - 1]) ? NamePartChars - 1 : NamePartChars;
-        return part[..keep] + "...";
-    }));
+        var r = answer.Result!;
+        bool schema = answer.Unit == TenantUnitKind.Schema;
+        return new
+        {
+            unit = schema ? "schema" : "database",
+            tenants_to_add = tenantsToAdd,
+            names_note = string.Create(Inv, $"The tenants section was cut to its {SectionBytes:N0}-byte cap: it keeps its state, multipliers, additions and counts, and names no unit, database or file and carries no sentence."),
+            cpu = new
+            {
+                offered = applied is not null,
+                multiplier = applied is null ? (double?)null : Math.Round(r.Cpu!.Multiplier, 4),
+                upper_multiplier = applied is null ? (double?)null : Math.Round(r.Cpu!.UpperMultiplier, 4),
+                multiplier_applied = applied?.Projection.QueriesMultiplierApplied,
+                upper_multiplier_applied = applied?.Upper.QueriesMultiplierApplied,
+            },
+            storage = r.Storage is not { } st ? null : new
+            {
+                added_size_mb = Mb(st.AddedSizeBytes),
+                upper_added_size_mb = Mb(st.UpperAddedSizeBytes),
+                added_growth_mb_per_day = Mb(st.AddedGrowthBytesPerDay),
+                upper_added_growth_mb_per_day = Mb(st.UpperAddedGrowthBytesPerDay),
+                applied = storageAtTenants is { FilesMovedByAddition: > 0 },
+                without_size_count = st.DatabasesWithoutSize.Count,
+                without_growth_count = st.DatabasesWithoutGrowth.Count,
+            },
+        };
+    }
+
+    /// <summary>#10942: <paramref name="name"/> with each dot-separated part cut to <see cref="NamePartChars"/> characters and "...", then
+    /// the whole to <see cref="NameChars"/> and "...". A cut lands on a whole text element (<see cref="McpHelpers.TextElementCutLength"/>),
+    /// so a letter keeps its accent and a surrogate pair stays whole, and a part or name is cut only when the cut leaves it shorter.</summary>
+    internal static string CutName(string name) =>
+        CutText(string.Join(".", name.Split('.').Select(part => CutText(part, NamePartChars))), NameChars);
+
+    private static string CutText(string text, int keep) =>
+        text.Length <= keep + 3 ? text : text[..McpHelpers.TextElementCutLength(text, keep)] + "...";
 
     /// <summary>The section's size in bytes, as the reply serializes it.</summary>
     internal static int SectionSize(object? node) => node is null ? 0 : JsonSerializer.SerializeToUtf8Bytes(node, McpHelpers.JsonOptions).Length;
 
     private static object? Node(
         TenantAnswer answer, int tenantsToAdd, string? template, TenantCpuApplied? applied, string? notOffered,
-        StorageHeadroomResult? storageAtTenants, StorageHeadroomResult? storageAtUpper, int shown, bool storageSentence, bool cutNames = false)
+        StorageHeadroomResult? storageAtTenants, StorageHeadroomResult? storageAtUpper, int shown, bool storageSentence, NameStep step = NameStep.Whole)
     {
         var r = answer.Result!;
         bool schema = answer.Unit == TenantUnitKind.Schema;
+        bool cutNames = step >= NameStep.Cut;
 
         /* #10942: the names the section repeats, longest first so a unit name is cut before the host name it starts with. With
-           cutNames, T cuts each of them wherever a value or sentence carries it. */
+           cutNames, T cuts each of them wherever a value or sentence carries it. At AllDropped, T leaves out every name and sentence. */
         var longNames = cutNames
             ? new[] { template, r.Tenant?.DatabaseName, r.UpperTenant?.DatabaseName, r.Placed?.LargestUnitName, r.Storage?.HostDatabase }
                 .OfType<string>().Where(n => CutName(n) != n).Distinct(StringComparer.Ordinal).OrderByDescending(n => n.Length).ToList()
             : [];
         string? T(string? s)
         {
+            if (step == NameStep.AllDropped)
+                return null;
             if (s is null || longNames.Count == 0)
                 return s;
             foreach (var n in longNames)
@@ -429,9 +487,13 @@ internal static class DarlingMcpHeadroomTenants
             ? null
             : storageSentence
                 ? string.Create(Inv, $"Each name list names {(shown == 0 ? "no unit" : shown == 1 ? "1 unit" : $"{shown} units")}, not {NamesShown}, because the tenants section would pass its {SectionBytes:N0} bytes. Every count is kept.")
-                : longNames.Count == 0
-                    ? string.Create(Inv, $"Each name list names no unit, not {NamesShown}, and storage.sentence is left out, because the tenants section with them would pass its {SectionBytes:N0} bytes. Every count and number is kept.")
-                    : string.Create(Inv, $"Each name list names no unit, not {NamesShown}, storage.sentence is left out, and each part of a long unit, template or host name is cut to its first {NamePartChars} characters and \"...\" wherever the section names it, because the tenants section would pass its {SectionBytes:N0} bytes. Every count and number is kept.");
+                : step switch
+                {
+                    NameStep.Whole => string.Create(Inv, $"Each name list names no unit, not {NamesShown}, and storage.sentence is left out, because the tenants section with them would pass its {SectionBytes:N0} bytes. Every count and number is kept."),
+                    NameStep.Cut => string.Create(Inv, $"Each name list names no unit, not {NamesShown}, storage.sentence is left out, and each part of a long name is cut to its first {NamePartChars} characters and \"...\", and the whole name to {NameChars}, wherever the section names it, because the tenants section would pass its {SectionBytes:N0} bytes. Every count and number is kept."),
+                    NameStep.NearestDropped => string.Create(Inv, $"Each name list names no unit, not {NamesShown}, storage.sentence is left out, each part of a long name is cut to its first {NamePartChars} characters and \"...\", and the whole name to {NameChars}, and nearest_at_tenants and nearest_at_upper name no database or file, because the tenants section would pass its {SectionBytes:N0} bytes. Every count and number is kept."),
+                    _ => string.Create(Inv, $"Each name list names no unit, not {NamesShown}, and every unit, template, host, database and file name and every sentence is left out, because the tenants section would pass its {SectionBytes:N0} bytes with its names cut. Every count and number is kept."),
+                };
 
         object? Nearest(StorageHeadroomResult? result)
         {
@@ -441,10 +503,11 @@ internal static class DarlingMcpHeadroomTenants
                 .ThenBy(x => x.DatabaseName, StringComparer.Ordinal)
                 .ThenBy(x => x.FileId)
                 .FirstOrDefault();
+            // #10942: the database and file names go through the same cut as every other name, and are left out past it.
             return f is null ? null : new
             {
-                database = f.DatabaseName,
-                file_name = f.FileName,
+                database = step >= NameStep.NearestDropped ? null : cutNames ? CutName(f.DatabaseName) : f.DatabaseName,
+                file_name = step >= NameStep.NearestDropped ? null : cutNames ? CutName(f.FileName) : f.FileName,
                 state = Snake(f.Headroom.State.ToString()),
                 reached_at_utc = Format(f.Headroom.ReachedAtUtc),
             };

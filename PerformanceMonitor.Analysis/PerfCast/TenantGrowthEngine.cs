@@ -78,6 +78,13 @@ public static class TenantGrowthEngine
                 {
                     request = request with { HostDatabaseName = collected[0] };
                 }
+                else if (request.Databases.Count > 0)
+                {
+                    // #10942: a database_name no read row carries is named as not collected, not as a database without tenant schemas.
+                    return RefusedResult(string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"database_name {request.HostDatabaseName} is not a database collected on this server: no module CPU or index size in the window carries it, in any case. The collected databases are: {NamesOf(request.Databases.Select(d => d.HostDatabaseName).OfType<string>().Distinct(StringComparer.Ordinal).OrderBy(n => n, StringComparer.Ordinal).ToList())}.")) with { ListMismatch = true, ListMismatchParameter = DatabaseNameParameter };
+                }
             }
         }
 
@@ -618,7 +625,7 @@ public static class TenantGrowthEngine
             UpperSizeIncludesLog = upperSizeLog,
             HostDatabase = host,
             TenantDatabases = request.Unit == TenantUnitKind.Schema
-                ? candidates.Select(d => d.HostDatabaseName ?? "").Distinct(StringComparer.OrdinalIgnoreCase).Count()
+                ? candidates.Select(d => d.HostDatabaseName ?? "").Distinct(StringComparer.Ordinal).Count()
                 : 0,
         };
     }

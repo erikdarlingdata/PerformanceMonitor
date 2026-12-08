@@ -359,4 +359,53 @@ VALUES (1, $1, $2, 'procedure_stats', $3, 5, 'SUCCESS', $4, $4)",
             Assert.Equal(only.GrowthBytesPerDay!.Value, inWindowSlope!.Value, 6);
         });
     }
+
+    /// <summary>#10942: database legacy's index collection last ran 20 days before as_of, past the 15-day size window. Its schema old has
+    /// CPU, its schema gone has none.</summary>
+    [Fact]
+    public async Task A_database_whose_index_rows_all_predate_the_size_window_is_not_read_and_its_last_run_still_shows()
+    {
+        var legacyRun = Day.AddDays(-20).AddHours(1);
+        async Task LegacyAsync(NpgsqlConnection c, CancellationToken ct)
+        {
+            for (var d = 20; d < 30; d++)
+            {
+                await IndexAsync(c, ct, "legacy", "old", 31, 1, Day.AddDays(-d).AddHours(1), 600, 500);
+                await IndexAsync(c, ct, "legacy", "gone", 32, 1, Day.AddDays(-d).AddHours(1), 300, 200);
+            }
+
+            await ProcedureAsync(c, ct, "legacy", "old", Day.AddHours(3), 100_000);
+        }
+
+        await WithStoreAsync(async (c, ct) =>
+        {
+            for (var d = 0; d < 15; d++)
+            {
+                await IndexAsync(c, ct, "app", "daily", 23, 1, Day.AddDays(-d).AddHours(1), BentUsedMb(d) + 100, BentUsedMb(d));
+            }
+
+            await LegacyAsync(c, ct);
+        }, async (postgres, _, ct) =>
+        {
+            var read = await ReadAsync(postgres, ct);
+            // Neither legacy schema is in the size window, so neither is a schema without a recent sample.
+            Assert.DoesNotContain(read.SchemasWithoutRecentSample, n => n.StartsWith("legacy.", StringComparison.Ordinal));
+            Assert.DoesNotContain(read.SchemaSizes, s => s.DatabaseName == "legacy");
+            var (units, _) = read.ToEngineInputs();
+            // With CPU, old has no size and no growth. With neither, gone is not read.
+            var old = units.Single(u => u.DatabaseName == "legacy.old");
+            Assert.Null(old.SizeBytesNow);
+            Assert.Null(old.GrowthBytesPerDay);
+            Assert.DoesNotContain(units, u => u.DatabaseName == "legacy.gone");
+            Assert.Equal(DateTime.SpecifyKind(Day.AddHours(1), DateTimeKind.Utc), read.NewestIndexRunUtc);
+        });
+
+        // With only legacy's rows, the window holds none, and the newest row before it shows when the collector last ran.
+        await WithStoreAsync(LegacyAsync, async (postgres, _, ct) =>
+        {
+            var read = await ReadAsync(postgres, ct);
+            Assert.Empty(read.SchemaSizes);
+            Assert.Equal(DateTime.SpecifyKind(legacyRun, DateTimeKind.Utc), read.NewestIndexRunUtc);
+        });
+    }
 }

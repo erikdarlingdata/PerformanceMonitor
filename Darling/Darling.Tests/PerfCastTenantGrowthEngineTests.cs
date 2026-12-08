@@ -601,6 +601,16 @@ public sealed class PerfCastTenantGrowthEngineTests
     }
 
     [Fact]
+    public void Schema_TenantSchemasInAppAndApp_CountTwoDatabases()
+    {
+        // #10942: with no database_name the tenant schemas live in app and App, two databases on a case-sensitive instance.
+        var result = RunSchemas(FiveSchemasAndTwoInAnotherCase(), 1, 20);
+
+        Assert.Null(result.RefusalReason);
+        Assert.Equal(2, result.Storage!.TenantDatabases);
+    }
+
+    [Fact]
     public void Schema_DatabaseNameMatchingTwoCollectedNamesOnlyWithoutCase_IsRefusedOnDatabaseName_NamingBoth()
     {
         var result = RunSchemas(FiveSchemasAndTwoInAnotherCase(), 1, 20, host: "APP");
