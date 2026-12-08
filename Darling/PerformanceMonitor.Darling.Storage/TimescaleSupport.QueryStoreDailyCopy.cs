@@ -2551,34 +2551,51 @@ ORDER BY d.day";
     /// #10953: takes the copy's advisory lock on the session a reopen just opened. The copy's broken session may still hold it:
     /// Npgsql breaks the connection when the server's answer to the cancel request is slow, which is when the old backend has not yet
     /// stopped the statement and exited, and the lock goes only with that backend. The try-lock is tried again every 100 ms for up to
-    /// <see cref="QueryStoreDailyCopyOldSessionLockWait"/>, the probes included (a slow probe ends with the wait). Returns false after
-    /// one Warning (none with a null <paramref name="logger"/>) when the lock was not had in that time or the probe failed. A cancel
-    /// of <paramref name="pass"/> propagates.
+    /// <see cref="QueryStoreDailyCopyOldSessionLockWait"/>. The wait's deadline is checked between the probes and ends only the delay
+    /// between them, never a probe under way: a statement the wait cancels while the server is slow to answer breaks the reopened
+    /// connection again (Npgsql's Cancellation Timeout), and the caller would then reopen it a second time, wait another full wait and
+    /// log a second Warning for one event (#10953). Each probe has the short timeout (<see cref="QueryStoreDailyCopyAfterCutTimeout"/>)
+    /// linked to <paramref name="pass"/> instead, and a probe that reaches it logs the probe-failed Warning. Returns false after one
+    /// Warning (none with a null <paramref name="logger"/>) when the lock was not had in the wait or the probe failed. A cancel of
+    /// <paramref name="pass"/> propagates.
     /// </summary>
     private static async Task<bool> RetakeCopyLockAfterReopenAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken pass)
     {
         var clock = Stopwatch.StartNew();
-        using var wait = CancellationTokenSource.CreateLinkedTokenSource(pass);
-        wait.CancelAfter(QueryStoreDailyCopyOldSessionLockWait);
         try
         {
             while (true)
             {
-                if (await ScalarAsync(connection, "SELECT pg_try_advisory_lock($1)", wait.Token, QueryStoreDailyCopyLockKey) is true)
+                using (var probeWait = AfterCutTimeout(pass))
                 {
-                    logger?.LogDebug("The Query Store corrected daily copy's new session holds the copy's lock again after {Milliseconds} ms (#10953).", clock.ElapsedMilliseconds);
-                    return true;
+                    try
+                    {
+                        if (await ScalarAsync(connection, "SELECT pg_try_advisory_lock($1)", probeWait.Token, QueryStoreDailyCopyLockKey) is true)
+                        {
+                            logger?.LogDebug("The Query Store corrected daily copy's new session holds the copy's lock again after {Milliseconds} ms (#10953).", clock.ElapsedMilliseconds);
+                            return true;
+                        }
+                    }
+                    catch (OperationCanceledException) when (probeWait.IsCancellationRequested && !pass.IsCancellationRequested)
+                    {
+                        logger?.LogWarning(
+                            "The Query Store corrected daily copy could not take its lock on the reopened session within {Seconds:F0} s, so the writes after the cancel (the batch step-down and the failed-pass record) are lost this pass (#10953).",
+                            QueryStoreDailyCopyAfterCutTimeout.TotalSeconds);
+                        return false;
+                    }
                 }
 
-                await Task.Delay(TimeSpan.FromMilliseconds(100), wait.Token);
+                var remaining = QueryStoreDailyCopyOldSessionLockWait - clock.Elapsed;
+                if (remaining <= TimeSpan.Zero)
+                {
+                    logger?.LogWarning(
+                        "The Query Store corrected daily copy's broken session still held the copy's lock {Seconds:F0} s after its budget cancelled the statement under way, so the writes after the cancel (the batch step-down and the failed-pass record) are lost this pass (#10953).",
+                        QueryStoreDailyCopyOldSessionLockWait.TotalSeconds);
+                    return false;
+                }
+
+                await Task.Delay(remaining < TimeSpan.FromMilliseconds(100) ? remaining : TimeSpan.FromMilliseconds(100), pass);
             }
-        }
-        catch (OperationCanceledException) when (wait.IsCancellationRequested && !pass.IsCancellationRequested)
-        {
-            logger?.LogWarning(
-                "The Query Store corrected daily copy's broken session still held the copy's lock {Seconds:F0} s after its budget cancelled the statement under way, so the writes after the cancel (the batch step-down and the failed-pass record) are lost this pass (#10953).",
-                QueryStoreDailyCopyOldSessionLockWait.TotalSeconds);
-            return false;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
