@@ -25,14 +25,18 @@ internal sealed class CapturingTestLogger : ILogger
     private readonly List<string> _lines = new();
     private readonly List<Exception?> _exceptions = new();
 
-    /// <summary>Every line logged so far, joined for embedding in an assertion message.</summary>
+    /// <summary>Every line logged so far, joined for embedding in an assertion message. It also carries each line's
+    /// exception as a bracketed type and message, because the formatted line does not print it (#10961).</summary>
     public string Joined
     {
         get
         {
             lock (_lines)
             {
-                return _lines.Count == 0 ? "(no log lines captured)" : string.Join(" | ", _lines);
+                return _lines.Count == 0
+                    ? "(no log lines captured)"
+                    : string.Join(" | ", _lines.Select((line, i) =>
+                        _exceptions[i] is { } e ? $"{line} [{e.GetType().Name}: {e.Message}]" : line));
             }
         }
     }
