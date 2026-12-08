@@ -146,6 +146,13 @@ s = Stub(jobs=[job(9, "CI verdict")], logs={})
 check("only the CI verdict job failed: no re-run", s.decide().rerun, False)
 check("only the CI verdict job failed: no log read", s.read_logs(), [])
 
+# ---- #11000: a verdict job that succeeded forgave the failed legs, so a re-run would repeat a passing result ----
+s = Stub(jobs=[job(1, "Test leg 11/16"), job(9, "CI verdict", "success")], logs={1: FAULT_LOG_46923247353})
+d = s.decide()
+check("a faulted leg beside a succeeded CI verdict job: no re-run", d.rerun, False)
+check("a faulted leg beside a succeeded CI verdict job: the reason names the verdict job", "CI verdict" in d.reason, True)
+check("a faulted leg beside a succeeded CI verdict job: no log read", s.read_logs(), [])
+
 # ---- two failed jobs: every one must be a fault ----
 s = Stub(jobs=[job(1, "Test leg 11/16"), job(2, "Test leg 2/12")], logs={1: FAULT_LOG_46923247353, 2: FAULT_LOG_47211334069})
 check("two faulted legs: re-runs", s.decide().rerun, True)

@@ -7,12 +7,20 @@
 # `failure`, and counts the matrix as passed only when it exits 0.
 #
 # Reads the jobs of this run attempt from the API (GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GH_TOKEN).
-# Exit 0: at least one test leg is not a success, and every such leg has its test step succeeded and only cleanup steps
-# failed. Each forgiven leg is named in a ::notice::. Exit 1 on anything else: another failed step, a test step that failed,
+# `--jobs-file <path>` reads a saved jobs answer (the JSON of that API call) with jq instead, for the committed test
+# (.github/scripts/tests/ci-forgive-cleanup-legs-test.py), and needs none of those variables. The filter is the same.
+# Exit 0: at least one test leg is not a success, and every such leg concluded `failure` (#11000: a cancelled or timed-out leg
+# stands, whatever its steps say), has its test step succeeded and only cleanup steps failed. Each forgiven leg is named in a
+# ::notice::. Exit 1 on anything else: a leg that did not conclude `failure`, another failed step, a test step that failed,
 # was cancelled or skipped, a leg with no steps listed, no non-success leg found, or an API error.
 set -uo pipefail
 
-: "${GITHUB_REPOSITORY:?}" "${GITHUB_RUN_ID:?}" "${GITHUB_RUN_ATTEMPT:?}"
+jobs_file=""
+if [ "${1:-}" = "--jobs-file" ]; then
+  jobs_file="${2:?--jobs-file needs a path}"
+else
+  : "${GITHUB_REPOSITORY:?}" "${GITHUB_RUN_ID:?}" "${GITHUB_RUN_ATTEMPT:?}"
+fi
 
 # One line per test leg that is not a success: VERDICT<TAB>job name<TAB>detail. The test step is `Run test leg <n>` and the leg
 # job is `Test leg <n>/<count>` (pr.yml `test` job). The cleanup steps are the exact names below, plus any `Post ` step.
@@ -29,7 +37,8 @@ read -r -d '' filter <<'JQ'
             or ((.name | startswith("Post ")) and .conclusion == "failure") | not)
    | "\(.name) (\(.conclusion))"] as $other
 | [$steps[] | select(.conclusion == "failure") | .name] as $failed
-| if ($test | length) != 1 then "BAD\t\(.name)\tno single test step found in the job's steps"
+| if .conclusion != "failure" then "BAD\t\(.name)\tjob is \(.conclusion), and only a failed leg is forgiven"
+  elif ($test | length) != 1 then "BAD\t\(.name)\tno single test step found in the job's steps"
   elif $test[0] != "success" then "BAD\t\(.name)\ttest step \($test[0])"
   elif ($other | length) > 0 then "BAD\t\(.name)\tother steps did not pass: \($other | join(", "))"
   elif ($failed | length) == 0 then "BAD\t\(.name)\tjob is \(.conclusion) with no failed step"
@@ -37,7 +46,9 @@ read -r -d '' filter <<'JQ'
   end
 JQ
 
-if ! out=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs?per_page=100" --paginate --jq "${filter}"); then
+if [ -n "${jobs_file}" ]; then
+  out=$(jq -r "${filter}" "${jobs_file}") || { echo "The jobs file could not be read, so every failed test leg stands."; exit 1; }
+elif ! out=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs?per_page=100" --paginate --jq "${filter}"); then
   echo "::warning title=Test legs not forgiven::The jobs API read failed, so every failed test leg stands."
   exit 1
 fi
