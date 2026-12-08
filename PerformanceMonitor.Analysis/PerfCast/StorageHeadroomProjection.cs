@@ -303,9 +303,10 @@ public static class StorageHeadroomProjection
         var leftOut = new List<(StorageLeftOutKind Kind, string Reason, StorageFileSeries File)>();
         var recentFrom = asOfUtc.AddDays(-RecentSampleDays);
 
-        /* #10539: the host database's data files that pass the left-out rules, by latest used size, so the added schemas are spread on
-           the files that are projected. */
+        /* #10539: the host database's data files that pass the left-out rules and have a limit, by latest used size, so the added schemas
+           are spread on the files that are projected. A file with no limit is left out of the projection, so it takes no part. */
         var hostUsed = new Dictionary<StorageFileSeries, decimal>(ReferenceEqualityComparer.Instance);
+        int hostWithoutLimit = 0;
         if (addedToDatabase is not null)
         {
             foreach (var file in files)
@@ -320,6 +321,11 @@ public static class StorageHeadroomProjection
                 if (measured.Count == 0 || measured[^1].CollectionTimeUtc < recentFrom
                     || (file.DatabaseLatestUtc is DateTime dl && (file.LastSeenUtc ?? measured[^1].CollectionTimeUtc) < dl))
                 {
+                    continue;
+                }
+                if (Limits(Settings(measured[^1], file, asOfUtc), boxedSqlServer, volumeTaken).Count == 0)
+                {
+                    hostWithoutLimit++;
                     continue;
                 }
                 hostUsed[file] = Math.Max(0m, measured[^1].UsedSizeMb!.Value);
@@ -437,7 +443,9 @@ public static class StorageHeadroomProjection
             var growth = (double.IsFinite(addedToDatabase.GrowthMbPerDay) ? Math.Max(0, addedToDatabase.GrowthMbPerDay) : 0).ToString("0.#", CultureInfo.InvariantCulture);
             assumptions.Add(new("added_to_database", taking > 0
                 ? $"The added schemas live in {addedToDatabase.DatabaseName}, so their {Mb(Math.Max(0m, addedToDatabase.SizeMb))} now and {growth} MB a day are spread on its {taking} projected data file{(taking == 1 ? "" : "s")} in proportion to each file's used size, on its used size now and on its slope, and every file limit applies to the sum. SQL Server's proportional fill goes by free space, not used size."
-                : $"The added schemas live in {addedToDatabase.DatabaseName}, which has no projected data file, so no file takes their {Mb(Math.Max(0m, addedToDatabase.SizeMb))} now and {growth} MB a day."));
+                : hostWithoutLimit > 0
+                    ? $"The added schemas live in {addedToDatabase.DatabaseName}, whose data files have no limit (they can grow, have no max size and no volume free space was collected), so their {Mb(Math.Max(0m, addedToDatabase.SizeMb))} now and {growth} MB a day were not projected."
+                    : $"The added schemas live in {addedToDatabase.DatabaseName}, which has no projected data file, so their {Mb(Math.Max(0m, addedToDatabase.SizeMb))} now and {growth} MB a day were not projected."));
         }
 
         var grouped = leftOut

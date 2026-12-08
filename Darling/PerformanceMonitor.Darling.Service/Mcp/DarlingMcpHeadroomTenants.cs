@@ -160,7 +160,7 @@ internal static class DarlingMcpHeadroomTenants
                    out every unit or the template. A server with no tenant unit is empty, template or lists or not. */
                 if (result.ListMismatch)
                 {
-                    string param = ask.Include is { Count: > 0 } ? "tenant_include" : "tenant_exclude";
+                    string param = result.ListMismatchParameter ?? TenantGrowthEngine.IncludeParameter;
                     return new(StateInvalid, null, read, null, McpHelpers.Refusal(param, $"Invalid {param} value. {reason}")) { Unit = unit, SchemaRead = schemaRead };
                 }
                 return result.TemplateMismatch && templateName is not null
@@ -244,6 +244,13 @@ internal static class DarlingMcpHeadroomTenants
             ? null
             : new StorageDatabaseAddition(host, (decimal)((storage.UpperAddedSizeBytes ?? 0) / BytesPerMb), (storage.UpperAddedGrowthBytesPerDay ?? 0) / BytesPerMb);
 
+    /// <summary>#10539: the database the storage section reads: the added schemas' host as collected when database_name names it in
+    /// another case (the tenant read matches database_name without case, the storage read by the collected name), else database_name.</summary>
+    internal static string? StorageDatabaseName(string? databaseName, TenantStorageGrowth? storage) =>
+        storage?.HostDatabase is { } host && databaseName is not null && string.Equals(host, databaseName.Trim(), StringComparison.OrdinalIgnoreCase)
+            ? host
+            : databaseName;
+
     /// <summary>True when the tenants add a size or growth to storage, on a volume or on a host database's files.</summary>
     internal static bool AddsStorage(TenantStorageGrowth? storage) => Addition(storage) is not null || DatabaseAddition(storage) is not null;
 
@@ -258,7 +265,7 @@ internal static class DarlingMcpHeadroomTenants
         if (result.Cpu is not { } cpu)
             return (null, $"The tenants are not offered for CPU, because the tenant check did not pass: {result.CpuNotOfferedReason}");
 
-        var request = today with { LoadHours = cpu.LoadHours, QueriesMultiplier = cpu.Multiplier, LoadLabel = CpuLoadLabel.DatabaseCpu };
+        var request = today with { LoadHours = cpu.LoadHours, QueriesMultiplier = cpu.Multiplier, LoadLabel = unit == TenantUnitKind.Schema ? CpuLoadLabel.SchemaCpu : CpuLoadLabel.DatabaseCpu };
         var projection = CpuHeadroomEngine.Project(request);
         if (projection.Multiplier is not { Passed: true })
             return (null, $"The tenants are not offered for CPU, because the CPU engine's own check on the CPU tied to {Noun(unit)}s did not pass: {projection.Multiplier?.Sentence ?? "it has no load hours."}");
@@ -405,25 +412,99 @@ internal static class DarlingMcpHeadroomTenants
             };
         }
 
-        // The schema unit's collector facts are the procedure stats collector's, the database unit's the query stats collector's.
-        var collector = schema ? answer.SchemaRead?.Collector : answer.Read?.Collector;
-        string? cpuSource = schema ? answer.SchemaRead?.CpuSource : answer.Read?.CpuSource;
         var upperHeadroom = applied?.Upper.Summary.Headroom;
-        return new
+        object? attributedShare = r.Share is not { } s ? null : new
         {
-            unit = schema ? "schema" : "database",
+            share_percent = s.SharePercent,
+            counted_hours = s.CountedHours,
+            server_cpu_not_counted_hours = s.ServerCpuNotCountedHours,
+            database_cpu_not_collected_hours = s.DatabaseCpuNotCollectedHours,
+            sentence = s.Sentence,
+        };
+        object? check = r.Check is not { } c ? null : new
+        {
+            passed = c.Passed,
+            hours = c.Hours,
+            slope = Math.Round(c.Slope, 4),
+            in_sample_fit_error_points = Math.Round(c.InSampleError, 2),
+            busy_hour_fit_error_points = Math.Round(c.BusyHourError, 2),
+            sentence = c.Sentence,
+        };
+        object cpuNode = applied is null
+            ? (object)new { offered = false, reason = notOffered }
+            : new
+            {
+                offered = true,
+                multiplier = Math.Round(r.Cpu!.Multiplier, 4),
+                upper_multiplier = Math.Round(r.Cpu.UpperMultiplier, 4),
+                multiplier_applied = applied.Projection.QueriesMultiplierApplied,
+                upper_multiplier_applied = applied.Upper.QueriesMultiplierApplied,
+                clamped = applied.Clamped,
+                upper_clamped = applied.UpperClamped,
+                upper_state = upperHeadroom is null ? null : Snake(upperHeadroom.State.ToString()),
+                upper_reached_at_utc = Format(upperHeadroom?.ReachedAtUtc),
+                upper_projected_weekly_peak_percent = applied.Upper.ProjectedWeeklyPeak,
+                sentence = r.Cpu.Sentence,
+            };
+
+        if (!schema)
+        {
+            /* The database unit's section carries #10528's keys and values. Only past SectionBytes does it gain names_note, saying how
+               many names each list keeps. */
+            var dbCollector = answer.Read?.Collector;
+            var dbNode = new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["tenants_to_add"] = tenantsToAdd,
+                ["template"] = template,
+                ["tenant"] = Profile(r.Tenant),
+                ["upper_tenant"] = Profile(r.UpperTenant),
+                ["attributed_share"] = attributedShare,
+                ["collector"] = dbCollector is null ? null : new
+                {
+                    cpu_source = answer.Read!.CpuSource,
+                    runs_cut = dbCollector.RunsCut,
+                    rows_cut = dbCollector.RowsCut,
+                    runs_at_candidate_cap = dbCollector.RunsAtCandidateCap,
+                    runs_without_drain_count = dbCollector.RunsWithoutDrainCount,
+                    baseline_rows = dbCollector.BaselineRows,
+                    gap_hours = dbCollector.GapHoursUtc.Count,
+                    excluded_databases = Names(dbCollector.ExcludedDatabases ?? []),
+                    legacy_hourly_hours = dbCollector.LegacyHourlyHoursUtc.Count,
+                    sentence = CollectorSentence(dbCollector, shown),
+                },
+            };
+            if (namesNote is not null)
+                dbNode["names_note"] = namesNote;
+            dbNode["check"] = check;
+            dbNode["cpu"] = cpuNode;
+            dbNode["storage"] = r.Storage is not { } dst ? null : new
+            {
+                added_size_mb = Mb(dst.AddedSizeBytes),
+                upper_added_size_mb = Mb(dst.UpperAddedSizeBytes),
+                added_growth_mb_per_day = Mb(dst.AddedGrowthBytesPerDay),
+                upper_added_growth_mb_per_day = Mb(dst.UpperAddedGrowthBytesPerDay),
+                // True only when the tenants moved a file: its first limit with them is not its first limit without them.
+                applied = storageAtTenants is { FilesMovedByAddition: > 0 },
+                nearest_at_tenants = Nearest(storageAtTenants),
+                nearest_at_upper = Nearest(storageAtUpper),
+                databases_without_size = Names(dst.DatabasesWithoutSize),
+                databases_without_growth = Names(dst.DatabasesWithoutGrowth),
+                sentence = storageSentence ? dst.Sentence : null,
+            };
+            dbNode["io"] = IoSentence;
+            return dbNode;
+        }
+
+        // The schema unit's collector facts are the procedure stats collector's.
+        var collector = answer.SchemaRead?.Collector;
+        object schemaNode = new
+        {
+            unit = "schema",
             tenants_to_add = tenantsToAdd,
             template = template,
             tenant = Profile(r.Tenant),
             upper_tenant = Profile(r.UpperTenant),
-            attributed_share = r.Share is not { } s ? null : new
-            {
-                share_percent = s.SharePercent,
-                counted_hours = s.CountedHours,
-                server_cpu_not_counted_hours = s.ServerCpuNotCountedHours,
-                database_cpu_not_collected_hours = s.DatabaseCpuNotCollectedHours,
-                sentence = s.Sentence,
-            },
+            attributed_share = attributedShare,
             placed_share = r.Placed is not { } pl ? null : new
             {
                 placed_share_percent = pl.PlacedSharePercent,
@@ -438,9 +519,9 @@ internal static class DarlingMcpHeadroomTenants
             unplaced_statement_percent = r.Placed?.UnplacedStatementPercent,
             collector = collector is null ? null : new
             {
-                collector_name = schema ? "procedure_stats" : "query_stats",
-                cpu_source = cpuSource,
-                statement_cpu_source = schema ? answer.SchemaRead?.StatementCpuSource : null,
+                collector_name = "procedure_stats",
+                cpu_source = answer.SchemaRead?.CpuSource,
+                statement_cpu_source = answer.SchemaRead?.StatementCpuSource,
                 runs_cut = collector.RunsCut,
                 rows_cut = collector.RowsCut,
                 runs_at_candidate_cap = collector.RunsAtCandidateCap,
@@ -452,34 +533,11 @@ internal static class DarlingMcpHeadroomTenants
                 sentence = CollectorSentence(collector, shown),
             },
             host_database = r.Storage?.HostDatabase,
-            newest_index_run_utc = schema ? Format(answer.SchemaRead?.NewestIndexRunUtc) : null,
-            schemas_without_recent_sample = schema && answer.SchemaRead is { } sr ? Names(sr.SchemasWithoutRecentSample) : null,
+            newest_index_run_utc = Format(answer.SchemaRead?.NewestIndexRunUtc),
+            schemas_without_recent_sample = answer.SchemaRead is { } sr ? Names(sr.SchemasWithoutRecentSample) : null,
             names_note = namesNote,
-            check = r.Check is not { } c ? null : new
-            {
-                passed = c.Passed,
-                hours = c.Hours,
-                slope = Math.Round(c.Slope, 4),
-                in_sample_fit_error_points = Math.Round(c.InSampleError, 2),
-                busy_hour_fit_error_points = Math.Round(c.BusyHourError, 2),
-                sentence = c.Sentence,
-            },
-            cpu = applied is null
-                ? (object)new { offered = false, reason = notOffered }
-                : new
-                {
-                    offered = true,
-                    multiplier = Math.Round(r.Cpu!.Multiplier, 4),
-                    upper_multiplier = Math.Round(r.Cpu.UpperMultiplier, 4),
-                    multiplier_applied = applied.Projection.QueriesMultiplierApplied,
-                    upper_multiplier_applied = applied.Upper.QueriesMultiplierApplied,
-                    clamped = applied.Clamped,
-                    upper_clamped = applied.UpperClamped,
-                    upper_state = upperHeadroom is null ? null : Snake(upperHeadroom.State.ToString()),
-                    upper_reached_at_utc = Format(upperHeadroom?.ReachedAtUtc),
-                    upper_projected_weekly_peak_percent = applied.Upper.ProjectedWeeklyPeak,
-                    sentence = r.Cpu.Sentence,
-                },
+            check = check,
+            cpu = cpuNode,
             storage = r.Storage is not { } st ? null : new
             {
                 added_size_mb = Mb(st.AddedSizeBytes),
@@ -490,12 +548,13 @@ internal static class DarlingMcpHeadroomTenants
                 applied = storageAtTenants is { FilesMovedByAddition: > 0 },
                 nearest_at_tenants = Nearest(storageAtTenants),
                 nearest_at_upper = Nearest(storageAtUpper),
-                databases_without_size = Names(st.DatabasesWithoutSize),
-                databases_without_growth = Names(st.DatabasesWithoutGrowth),
+                schemas_without_size = Names(st.DatabasesWithoutSize),
+                schemas_without_growth = Names(st.DatabasesWithoutGrowth),
                 sentence = storageSentence ? st.Sentence : null,
             },
             io = IoSentence,
         };
+        return schemaNode;
     }
 
     /// <summary>What the attributed share cannot see, or null when the collector excludes no database and no hour came from the legacy

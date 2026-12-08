@@ -13,6 +13,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Analysis.PerfCast;
+using PerformanceMonitor.Collectors;
 
 namespace PerformanceMonitor.Darling.Storage.FinOps;
 
@@ -93,6 +94,9 @@ public static class DarlingPerfCastSchemaReader
 {
     /// <summary>Days of index_object_stats read for the size and growth, #10525's reach.</summary>
     public const int SizeWindowDays = StorageHeadroomProjection.LongLineDays;
+
+    /// <summary>The most candidate rows the procedure stats collector reads a run. A run whose drain read this many is at its cap.</summary>
+    public const int CandidateCap = ProcedureStatsCollector.MaxCandidateRows;
 
     /// <summary>A growth needs this many daily samples in the 14-day line, #10525's minimum for a date.</summary>
     public const int MinGrowthSamples = StorageHeadroomProjection.MinShortSamplesForDate;
@@ -221,7 +225,8 @@ ORDER BY database_name, schema_name, day_utc";
             var procedureRead = ReadProcedureCpuAsync(postgres, serverId, start, end, timeoutSeconds, coverageOf, ct);
             var statementRead = DarlingPerfCastTenantReader.ReadCpuAsync(postgres, serverId, start, end, timeoutSeconds, coverageOf, ct);
             var sizeRead = ReadSizeRowsAsync(postgres, serverId, end, timeoutSeconds, ct);
-            var runsRead = DarlingPerfCastTenantReader.ReadRunsAsync(postgres, CollectorFactsSql, serverId, start, end, timeoutSeconds, ct);
+            // The procedure stats collector reads at most its own MaxCandidateRows a run, not the query stats collector's.
+            var runsRead = DarlingPerfCastTenantReader.ReadRunsAsync(postgres, CollectorFactsSql, CandidateCap, serverId, start, end, timeoutSeconds, ct);
             await Task.WhenAll(procedureRead, statementRead, sizeRead, runsRead);
             return Assemble(start, end, await procedureRead, await statementRead, await sizeRead, await runsRead);
         }
@@ -371,7 +376,8 @@ ORDER BY database_name, schema_name, day_utc";
                 continue;
             }
 
-            var line = days.Where(d => d.DayUtc >= lineFrom.Date).ToList();
+            // The days the 14 days before as_of touch, the newest 14 of them: a mid-day as_of touches 15 UTC days.
+            var line = days.Where(d => d.DayUtc >= lineFrom.Date).TakeLast(StorageHeadroomProjection.ShortLineDays).ToList();
             double? slope = line.Count >= MinGrowthSamples ? Slope(line.Select(d => ((d.DayUtc - asOf).TotalDays, d.UsedMb)).ToList()) : null;
             sizes.Add(new PerfCastSchemaSize(
                 g.Key.DatabaseName, g.Key.SchemaName, latest.ReservedMb * BytesPerMb, latest.UsedMb * BytesPerMb,

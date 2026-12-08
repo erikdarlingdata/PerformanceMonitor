@@ -218,6 +218,10 @@ public sealed record TenantGrowthResult(
     /// template the lists leave out.</summary>
     public bool ListMismatch { get; init; }
 
+    /// <summary>#10539: with <see cref="ListMismatch"/>, the list that left out the template or every unit: <c>tenant_include</c> or
+    /// <c>tenant_exclude</c>.</summary>
+    public string? ListMismatchParameter { get; init; }
+
     /// <summary>#10539, the schema unit: the placement floor, null for the database unit or with no counted hour.</summary>
     public TenantPlacedShare? Placed { get; init; }
 }

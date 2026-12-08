@@ -555,6 +555,74 @@ public sealed class PerfCastTenantGrowthEngineTests
     }
 
     [Fact]
+    public void Schema_TheRefusal_NamesTheListThatLeftTheTemplateOrEveryUnitOut()
+    {
+        // The include holds the template, the exclude leaves it out: the exclude is the list at fault.
+        var byExclude = RunSchemas(FiveSchemas(), 1, 20, template: "app.alpha", include: ["app.%"], exclude: ["%alpha"]);
+        Assert.True(byExclude.ListMismatch);
+        Assert.Equal(TenantGrowthEngine.ExcludeParameter, byExclude.ListMismatchParameter);
+
+        var byInclude = RunSchemas(FiveSchemas(), 1, 20, template: "app.alpha", include: ["app.b%"], exclude: ["%echo"]);
+        Assert.Equal(TenantGrowthEngine.IncludeParameter, byInclude.ListMismatchParameter);
+
+        var everyUnit = RunSchemas(FiveSchemas(), 1, 20, include: ["app.%"], exclude: ["%"]);
+        Assert.Equal(TenantGrowthEngine.ExcludeParameter, everyUnit.ListMismatchParameter);
+
+        var noMatch = RunSchemas(FiveSchemas(), 1, 20, include: ["other.%"], exclude: ["%"]);
+        Assert.Equal(TenantGrowthEngine.IncludeParameter, noMatch.ListMismatchParameter);
+    }
+
+    [Fact]
+    public void Schema_DatabaseNameInAnotherCase_NamesTheHostAsCollected()
+    {
+        var result = RunSchemas(FiveSchemas(), 1, 20, host: "APP");
+
+        Assert.Null(result.RefusalReason);
+        Assert.Equal("app", result.Storage!.HostDatabase);
+    }
+
+    [Theory]
+    [InlineData("abc", "abc", true)]
+    [InlineData("ABC", "abc", true)]
+    [InlineData("abc\n", "abc", false)]
+    [InlineData("abc", "abc\n", false)]
+    [InlineData("abc", "a_c", true)]
+    [InlineData("ac", "a_c", false)]
+    [InlineData("abbc", "a_c", false)]
+    [InlineData("a.c", "a.c", true)]
+    [InlineData("abc", "a.c", false)]
+    [InlineData("a*c", "a*c", true)]
+    [InlineData("aac", "a*c", false)]
+    [InlineData("a(b", "a(b", true)]
+    [InlineData("a[b]", "a[b]", true)]
+    [InlineData("ab", "a[b]", false)]
+    [InlineData("", "%", true)]
+    [InlineData("anything", "%", true)]
+    [InlineData("app.tenant_1", "app.%_1", true)]
+    [InlineData("app.tenant_1", "%.tenant%", true)]
+    [InlineData("app.tenant_1", "%x%", false)]
+    [InlineData("abc", "%%c", true)]
+    [InlineData("abc", "abc%", true)]
+    [InlineData("abc", "abcd%", false)]
+    public void MatchesPattern_IsLike_WholeName_PercentAnyRun_UnderscoreOneCharacter_EverythingElseLiteral(string name, string pattern, bool expected)
+    {
+        Assert.Equal(expected, TenantGrowthEngine.MatchesPattern(name, pattern));
+    }
+
+    [Fact]
+    public void MatchesPattern_APatternOfManyPercents_AgainstALongNameThatFails_ReturnsFalseFast()
+    {
+        // A backtracking matcher takes exponential time here. The ceiling is loose: a linear match takes well under a millisecond.
+        string name = new string('a', 257);
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        bool matched = TenantGrowthEngine.MatchesPattern(name, "%a%a%a%a%a%a%a%a%a%a%a%a%b");
+        watch.Stop();
+
+        Assert.False(matched);
+        Assert.True(watch.ElapsedMilliseconds < 50, watch.ElapsedMilliseconds.ToString(System.Globalization.CultureInfo.InvariantCulture));
+    }
+
+    [Fact]
     public void Database_WithTheListsUnset_AnswersExactlyAsBefore()
     {
         var dbs = FiveWithTempdb();

@@ -146,8 +146,8 @@ FROM generate_series(0, 19) AS g",
     private static JsonElement Parse(string json) => JsonDocument.Parse(json).RootElement;
 
     private static Task<string> ToolAsync(NpgsqlDataSource postgres, int? tenants, string? unit, CancellationToken ct,
-        TimeSpan? deadline = null, string server = BoxServer, string? template = null, string? include = null, string? exclude = null) =>
-        DarlingMcpHeadroomTools.ProjectAsync(postgres, server, null, LookbackDays, LookaheadDays, 1.0, null, false, AsOfText, 0,
+        TimeSpan? deadline = null, string server = BoxServer, string? template = null, string? include = null, string? exclude = null, string? database = null) =>
+        DarlingMcpHeadroomTools.ProjectAsync(postgres, server, database, LookbackDays, LookaheadDays, 1.0, null, false, AsOfText, 0,
             tenants, template, unit, include, exclude, deadline ?? TimeSpan.FromSeconds(DarlingMcpHeadroomTenants.ReadSeconds), null, null, ct);
 
     private static async Task<JsonElement> AnswerAsync(NpgsqlDataSource postgres, int? tenants, string? unit, CancellationToken ct, TimeSpan? deadline = null, string server = BoxServer)
@@ -205,6 +205,12 @@ FROM generate_series(0, 19) AS g",
             Assert.Contains("app", Assumption(root, "tenants_schema_file_split"), StringComparison.Ordinal);
             Assert.Contains("app", Assumption(root, "tenants_schema_host_database"), StringComparison.Ordinal);
             Assert.Null(Assumption(root, "tenants_not_applied"));
+
+            // The CPU section names the load the schema unit passes it: the CPU tied to schemas, not to databases.
+            string checkSentence = root.GetProperty("cpu").GetProperty("multiplier_check").GetProperty("sentence").GetString()!;
+            Assert.Contains("tied to schemas", checkSentence, StringComparison.Ordinal);
+            Assert.DoesNotContain("tied to databases", checkSentence, StringComparison.Ordinal);
+            Assert.Contains("percent of today's CPUs tied to schemas", Assumption(root, "measured_load_only"), StringComparison.Ordinal);
 
             // Storage: two of s2's 2,000 MB now and 20 MB a day go on app's one data file, not on the volume alone.
             var storage = tenants.GetProperty("storage");
@@ -281,7 +287,8 @@ FROM generate_series(0, 19) AS g",
     }
 
     /// <summary>A second connection holds an ACCESS EXCLUSIVE lock on collect.procedure_stats, so the schema read's module CPU statement
-    /// waits on it until the 1 s deadline ends the read. No other section reads procedure_stats. The lock is released in finally.</summary>
+    /// waits on it until the 1 s deadline ends the read. The ceilings section also reads procedure_stats, but only when the projected CPU
+    /// reaches its limit, and this seed's CPU never does, so the lock holds back only the tenant read. The lock is released in finally.</summary>
     [Fact]
     public async Task A_schema_read_past_its_deadline_leaves_every_section_at_today()
     {
@@ -326,6 +333,76 @@ FROM generate_series(0, 19) AS g",
         });
     }
 
+    [Fact]
+    public async Task The_database_unit_s_tenants_section_carries_the_10528_keys_and_no_schema_key()
+    {
+        await WithStoreAsync((c, ct) => SeedAsync(c, ct), async (postgres, ct) =>
+        {
+            foreach (var unit in new[] { null, "database" })
+            {
+                var root = await AnswerAsync(postgres, 2, unit, ct);
+                Assert.Equal("ok", Text(root, "tenants_status"));
+                var tenants = root.GetProperty("tenants");
+                // The keys and their order as #10528 writes them, the database unit's whole section with no list cut.
+                Assert.Equal(
+                    new[] { "tenants_to_add", "template", "tenant", "upper_tenant", "attributed_share", "collector", "check", "cpu", "storage", "io" },
+                    tenants.EnumerateObject().Select(p => p.Name).ToArray());
+                Assert.Equal(
+                    new[] { "cpu_source", "runs_cut", "rows_cut", "runs_at_candidate_cap", "runs_without_drain_count", "baseline_rows", "gap_hours", "excluded_databases", "legacy_hourly_hours", "sentence" },
+                    tenants.GetProperty("collector").EnumerateObject().Select(p => p.Name).ToArray());
+                Assert.Equal(
+                    new[] { "added_size_mb", "upper_added_size_mb", "added_growth_mb_per_day", "upper_added_growth_mb_per_day", "applied", "nearest_at_tenants", "nearest_at_upper", "databases_without_size", "databases_without_growth", "sentence" },
+                    tenants.GetProperty("storage").EnumerateObject().Select(p => p.Name).ToArray());
+                Assert.Equal(2, tenants.GetProperty("tenants_to_add").GetInt32());
+                Assert.Equal(JsonValueKind.Null, tenants.GetProperty("template").ValueKind);
+                Assert.Equal("app", tenants.GetProperty("tenant").GetProperty("database").GetString());
+                Assert.StartsWith("query_stats", tenants.GetProperty("collector").GetProperty("cpu_source").GetString(), StringComparison.Ordinal);
+                Assert.Equal(0, tenants.GetProperty("collector").GetProperty("runs_cut").GetInt64());
+                Assert.Equal(DarlingMcpHeadroomTenants.IoSentence, tenants.GetProperty("io").GetString());
+            }
+        });
+    }
+
+    [Fact]
+    public async Task An_exclude_that_leaves_out_the_template_is_refused_on_tenant_exclude_with_an_include_given()
+    {
+        await WithStoreAsync((c, ct) => SeedAsync(c, ct), async (postgres, ct) =>
+        {
+            var reply = await ToolAsync(postgres, 2, "schema", ct, template: "app.s2", include: "app.%", exclude: "%s2");
+            Assert.Contains("Invalid tenant_exclude value", reply, StringComparison.Ordinal);
+            Assert.DoesNotContain("Invalid tenant_include value", reply, StringComparison.Ordinal);
+            Assert.Contains("tenant_exclude entry %s2 matches it", reply, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public async Task A_database_name_in_another_case_still_answers_storage_on_the_collected_database()
+    {
+        await WithStoreAsync((c, ct) => SeedAsync(c, ct), async (postgres, ct) =>
+        {
+            var today = await AnswerAsync(postgres, null, null, ct);
+            var root = Parse(await ToolAsync(postgres, 2, "schema", ct, database: "APP"));
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            Assert.Equal("ok", Text(root, "tenants_status"));
+            Assert.Equal("app", root.GetProperty("tenants").GetProperty("host_database").GetString());
+            Assert.Equal(4000, FileValue(root, "app", "used_mb") - FileValue(today, "app", "used_mb"), 0);
+        });
+    }
+
+    [Fact]
+    public async Task A_template_over_257_characters_is_refused_and_a_padded_one_is_echoed_trimmed()
+    {
+        await WithStoreAsync((c, ct) => SeedAsync(c, ct), async (postgres, ct) =>
+        {
+            var tooLong = await ToolAsync(postgres, 2, "schema", ct, template: "app." + new string('s', 254));
+            Assert.Contains("Invalid tenant_template value: it has 258 characters, and the most it takes is 257", tooLong, StringComparison.Ordinal);
+
+            var root = Parse(await ToolAsync(postgres, 2, "schema", ct, template: "   app.s2   "));
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            Assert.Equal("app.s2", root.GetProperty("tenants").GetProperty("template").GetString());
+        });
+    }
+
     /// <summary>Twelve more schemas in a database with a 128-character name, each schema name 128 characters, so each unit name is 257
     /// characters. They have module CPU and no index row, so both storage lists and both storage sentences name them.</summary>
     [Fact]
@@ -348,9 +425,9 @@ CROSS JOIN generate_series(1, 12) AS n",
             var tenants = root.GetProperty("tenants");
             Assert.True(Encoding.UTF8.GetByteCount(tenants.GetRawText()) <= DarlingMcpHeadroomTenants.SectionBytes, tenants.GetRawText().Length.ToString(CultureInfo.InvariantCulture));
             var storage = tenants.GetProperty("storage");
-            Assert.Equal(12, storage.GetProperty("databases_without_size").GetProperty("count").GetInt32());
-            Assert.Equal(12, storage.GetProperty("databases_without_growth").GetProperty("count").GetInt32());
-            Assert.True(storage.GetProperty("databases_without_size").GetProperty("first").GetArrayLength() < DarlingMcpHeadroomTenants.NamesShown);
+            Assert.Equal(12, storage.GetProperty("schemas_without_size").GetProperty("count").GetInt32());
+            Assert.Equal(12, storage.GetProperty("schemas_without_growth").GetProperty("count").GetInt32());
+            Assert.True(storage.GetProperty("schemas_without_size").GetProperty("first").GetArrayLength() < DarlingMcpHeadroomTenants.NamesShown);
             Assert.Contains("6,144 bytes", tenants.GetProperty("names_note").GetString(), StringComparison.Ordinal);
             Assert.Equal(4000, storage.GetProperty("added_size_mb").GetDouble(), 0);
         });

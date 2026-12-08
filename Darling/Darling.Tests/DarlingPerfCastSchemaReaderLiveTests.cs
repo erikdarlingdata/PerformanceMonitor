@@ -12,6 +12,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Analysis.PerfCast;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Storage.FinOps;
@@ -112,6 +113,26 @@ VALUES ($1, $2, $3, $4, $5, 5, $6, $7, 't', $8, $9, $10, 0, 0)",
 
     private static IReadOnlyList<double?> CpuOf(PerfCastSchemaRead read, string database, string schema) =>
         read.SchemaCpu.Single(s => s.DatabaseName == database && s.SchemaName == schema).ProcedureCpuMs;
+
+    /// <summary>One procedure stats run inside the window that read <paramref name="drainRows"/> rows and stored all of them.</summary>
+    private static Task ProcedureRunAsync(NpgsqlConnection c, CancellationToken ct, long drainRows) =>
+        DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected, drain_rows_read)
+VALUES (1, $1, $2, 'procedure_stats', $3, 5, 'SUCCESS', $4, $4)",
+            ServerId, Server, DarlingMcpTestData.Naive(Day.AddHours(2)), drainRows);
+
+    [Theory]
+    [InlineData(3000L, 0L)]
+    [InlineData(5000L, 1L)]
+    public async Task A_procedure_stats_run_is_at_its_candidate_cap_only_at_that_collector_s_own_cap(long drainRows, long atCap)
+    {
+        // The procedure stats collector reads at most 5,000 candidates a run, the query stats collector 2,000: 3,000 is under the cap.
+        await WithStoreAsync((c, ct) => ProcedureRunAsync(c, ct, drainRows), async (postgres, _, ct) =>
+        {
+            var read = await ReadAsync(postgres, ct);
+            Assert.Equal(atCap, read.Collector.RunsAtCandidateCap);
+        });
+    }
 
     [Fact]
     public async Task Raw_only_reads_each_schema_per_hour_with_nulls_where_no_row_counts_and_leaves_out_the_baseline_rows()
@@ -264,6 +285,24 @@ VALUES ($1, $2, $3, $4, $5, 5, $6, $7, 't', $8, $9, $10, 0, 0)",
             Assert.Null(six.GrowthBytesPerDay);
             Assert.Equal(7, seven.Samples);
             Assert.Equal(5 * 1048576.0, seven.GrowthBytesPerDay!.Value, 3);
+        });
+    }
+
+    [Fact]
+    public async Task With_an_as_of_inside_a_day_the_growth_line_holds_at_most_14_daily_samples()
+    {
+        // as_of is 05:30, so the 14 days before it touch 15 UTC days (11-16 to 11-30). The line takes the newest 14.
+        await WithStoreAsync(async (c, ct) =>
+        {
+            for (var d = 0; d < 20; d++)
+            {
+                await IndexAsync(c, ct, "app", "long", 22, 1, Day.AddDays(-d).AddHours(1), 1000 + 5 * (20 - d), 900 + 5 * (20 - d));
+            }
+        }, async (postgres, _, ct) =>
+        {
+            var size = (await ReadAsync(postgres, ct)).SchemaSizes.Single(s => s.SchemaName == "long");
+            Assert.Equal(StorageHeadroomProjection.ShortLineDays, size.Samples);
+            Assert.Equal(5 * 1048576.0, size.GrowthBytesPerDay!.Value, 3);
         });
     }
 }

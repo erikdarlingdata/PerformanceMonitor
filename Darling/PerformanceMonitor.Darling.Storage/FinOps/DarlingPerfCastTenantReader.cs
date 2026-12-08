@@ -429,18 +429,19 @@ ORDER BY 1, 2";
     internal sealed record RunFacts(IReadOnlyList<string>? ExcludedDatabases, long RunsCut, long RowsCut, long RunsAtCap, long RunsWithoutDrain);
 
     private static Task<RunFacts> ReadRunsAsync(NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, int timeoutSeconds, CancellationToken ct) =>
-        ReadRunsAsync(postgres, CollectorFactsSql, serverId, start, end, timeoutSeconds, ct);
+        ReadRunsAsync(postgres, CollectorFactsSql, CandidateCap, serverId, start, end, timeoutSeconds, ct);
 
-    /// <summary>The collector run facts <paramref name="sql"/> reads, <see cref="CollectorFactsSql"/> or its procedure stats twin (#10539).</summary>
+    /// <summary>The collector run facts <paramref name="sql"/> reads, <see cref="CollectorFactsSql"/> or its procedure stats twin (#10539),
+    /// with <paramref name="candidateCap"/> the most candidate rows that collector reads a run: a run that read that many is at its cap.</summary>
     internal static async Task<RunFacts> ReadRunsAsync(
-        NpgsqlDataSource postgres, string sql, int serverId, DateTime start, DateTime end, int timeoutSeconds, CancellationToken ct)
+        NpgsqlDataSource postgres, string sql, int candidateCap, int serverId, DateTime start, DateTime end, int timeoutSeconds, CancellationToken ct)
     {
         await using var command = postgres.CreateCommand(sql);
         command.CommandTimeout = timeoutSeconds;
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(start);
         command.Parameters.AddWithValue(end);
-        command.Parameters.AddWithValue((long)CandidateCap);
+        command.Parameters.AddWithValue((long)candidateCap);
         await using var reader = await command.ExecuteReaderAsync(ct);
         await reader.ReadAsync(ct);
         return new RunFacts(

@@ -126,6 +126,10 @@ public sealed class DarlingMcpHeadroomTools
             return McpHelpers.Refusal("tenants_to_add", string.Create(CultureInfo.InvariantCulture, $"tenants_to_add and queries_multiplier ({queries_multiplier:0.##}) cannot be asked together: the tenants set the CPU growth. Ask tenants_to_add with queries_multiplier 1, or queries_multiplier alone."));
         if (!string.IsNullOrWhiteSpace(tenant_template) && tenants_to_add is null)
             return McpHelpers.Refusal("tenant_template", "tenant_template needs tenants_to_add: it names the database the added tenants look like.");
+        // #10539: a template is one unit name, as long as a list entry at most (database.schema), and is echoed trimmed.
+        tenant_template = string.IsNullOrWhiteSpace(tenant_template) ? null : tenant_template.Trim();
+        if (tenant_template is { Length: > TenantGrowthEngine.MaxListEntryLength })
+            return McpHelpers.Refusal("tenant_template", string.Create(CultureInfo.InvariantCulture, $"Invalid tenant_template value: it has {tenant_template.Length} characters, and the most it takes is {TenantGrowthEngine.MaxListEntryLength} (database.schema)."));
 
         // #10539: the tenant unit and the include and exclude lists, each refused without tenants_to_add.
         var unit = TenantUnitKind.Database;
@@ -231,7 +235,7 @@ public sealed class DarlingMcpHeadroomTools
             /* #10525: the storage section, read after the CPU projection so a storage failure never costs the CPU answer. */
             var boxed = BoxedSqlServer(read);
             var tenantStorage = tenants?.Result?.Storage;
-            var (storageResult, storageNote, storageUpper) = await StorageProjectAsync(postgres, resolved.ServerId, database_name, windowEnd, lookahead_days, boxed, cpuAnswered: true, logger, cancellationToken,
+            var (storageResult, storageNote, storageUpper) = await StorageProjectAsync(postgres, resolved.ServerId, DarlingMcpHeadroomTenants.StorageDatabaseName(database_name, tenantStorage), windowEnd, lookahead_days, boxed, cpuAnswered: true, logger, cancellationToken,
                 DarlingMcpHeadroomTenants.Addition(tenantStorage), DarlingMcpHeadroomTenants.UpperAddition(tenantStorage),
                 DarlingMcpHeadroomTenants.DatabaseAddition(tenantStorage), DarlingMcpHeadroomTenants.UpperDatabaseAddition(tenantStorage));
             var orderedFiles = storageResult is null ? [] : OrderedFiles(storageResult);
@@ -885,7 +889,7 @@ public sealed class DarlingMcpHeadroomTools
 
         var tenantStorage = tenants?.Result?.Storage;
         var (storageResult, storageNote, storageUpper) = await StorageProjectAsync(
-            postgres, noCpu.Server.ServerId, databaseName, noCpu.WindowEnd, lookaheadDays, BoxedSqlServer(noCpu.Read), cpuAnswered: false, logger, cancellationToken,
+            postgres, noCpu.Server.ServerId, DarlingMcpHeadroomTenants.StorageDatabaseName(databaseName, tenantStorage), noCpu.WindowEnd, lookaheadDays, BoxedSqlServer(noCpu.Read), cpuAnswered: false, logger, cancellationToken,
             DarlingMcpHeadroomTenants.Addition(tenantStorage), DarlingMcpHeadroomTenants.UpperAddition(tenantStorage),
             DarlingMcpHeadroomTenants.DatabaseAddition(tenantStorage), DarlingMcpHeadroomTenants.UpperDatabaseAddition(tenantStorage));
         var tenantsNode = DarlingMcpHeadroomTenants.Node(tenants, tenantsToAdd ?? 0, tenantTemplate, null, NoCpuHourTenantsReason,

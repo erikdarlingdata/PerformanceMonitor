@@ -514,6 +514,43 @@ public sealed class StorageHeadroomProjectionTests
         Assert.Contains(inDatabase.Assumptions, a => a.Key == "added_to_database");
     }
 
+    /// <summary>A data file of SalesDb that can grow, has no max size and no volume free space collected: no limit applies to it off
+    /// boxed SQL Server, so it is left out of the projection.</summary>
+    private static StorageFileSeries NoLimitFile(int fileId, decimal usedMb) =>
+        new("SalesDb", fileId, $"file{fileId}", "ROWS", "D:\\", Enumerable.Range(0, 60)
+            .Select(i => new StorageFileSample(AsOf.AddDays(i - 59), usedMb, usedMb, -1m, null, 64m, null))
+            .ToList());
+
+    [Fact]
+    public void AddedSchemas_SkipAHostFileWithNoLimit_AndSpreadOnlyOnTheFilesWithOne()
+    {
+        /* #10539: 1,000 MB used with a limit, and 3,000 MB used with none. The file with no limit is not projected, so all 400 MB go on the
+           file with a limit, which is the one file taking the addition. */
+        var limited = Series("ROWS", 1, 60, _ => 1_000m, -1m, 100_000m);
+        var unlimited = NoLimitFile(2, 3_000m);
+
+        var result = StorageHeadroomProjection.Project(new[] { limited, unlimited }, AsOf, 30, 1m, boxedSqlServer: false, addedToDatabase: new StorageDatabaseAddition("SalesDb", 400m, 0));
+
+        var a = Assert.Single(result.Files);
+        Assert.Equal(1, a.FileId);
+        Assert.Equal(1_400m, a.CurrentUsedMb);
+        Assert.Equal(1, result.FilesTakingDatabaseAddition);
+        Assert.Contains("on its 1 projected data file", result.Assumptions.Single(x => x.Key == "added_to_database").Sentence, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AddedSchemas_WhenNoHostFileHasALimit_SayTheAdditionWasNotProjected()
+    {
+        var result = StorageHeadroomProjection.Project(new[] { NoLimitFile(1, 1_000m), NoLimitFile(2, 3_000m) }, AsOf, 30, 1m, boxedSqlServer: false,
+            addedToDatabase: new StorageDatabaseAddition("SalesDb", 400m, 0));
+
+        Assert.Empty(result.Files);
+        Assert.Equal(0, result.FilesTakingDatabaseAddition);
+        var sentence = result.Assumptions.Single(x => x.Key == "added_to_database").Sentence;
+        Assert.Contains("were not projected", sentence, StringComparison.Ordinal);
+        Assert.DoesNotContain("projected data file", sentence, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void AddedSchemas_SpreadOnTheirDatabasesFiles_InProportionToUsedSize()
     {

@@ -72,15 +72,16 @@ public static class TenantGrowthEngine
         {
             return RefusedResult(string.Create(
                 CultureInfo.InvariantCulture,
-                $"tenant_include ({string.Join(", ", include)}) matches no tenant {w.Noun} on this server. The tenant {w.Noun}s are: {NamesOf(all.Select(d => d.DatabaseName).ToList())}.")) with { ListMismatch = true };
+                $"tenant_include ({string.Join(", ", include)}) matches no tenant {w.Noun} on this server. The tenant {w.Noun}s are: {NamesOf(all.Select(d => d.DatabaseName).ToList())}.")) with { ListMismatch = true, ListMismatchParameter = IncludeParameter };
         }
 
         var candidates = all.Where(d => Listed(d.DatabaseName, include, exclude)).ToList();
         if (candidates.Count == 0)
         {
+            // The include matches a unit (checked above), so the exclude is what leaves every unit out.
             return RefusedResult(string.Create(
                 CultureInfo.InvariantCulture,
-                $"tenant_include and tenant_exclude leave out every tenant {w.Noun} on this server ({NamesOf(all.Select(d => d.DatabaseName).ToList())}), so there is no tenant to add more of.")) with { ListMismatch = true };
+                $"tenant_include and tenant_exclude leave out every tenant {w.Noun} on this server ({NamesOf(all.Select(d => d.DatabaseName).ToList())}), so there is no tenant to add more of.")) with { ListMismatch = true, ListMismatchParameter = ExcludeParameter };
         }
 
         TenantDatabaseInput? template = null;
@@ -90,12 +91,13 @@ public static class TenantGrowthEngine
             var listedOut = template is null ? all.FirstOrDefault(d => IsTemplate(d, request)) : null;
             if (listedOut is not null)
             {
-                string why = include.Count > 0 && !include.Any(p => MatchesPattern(listedOut.DatabaseName, p))
+                bool byInclude = include.Count > 0 && !include.Any(p => MatchesPattern(listedOut.DatabaseName, p));
+                string why = byInclude
                     ? string.Create(CultureInfo.InvariantCulture, $"it matches no tenant_include entry ({string.Join(", ", include)})")
                     : string.Create(CultureInfo.InvariantCulture, $"tenant_exclude entry {exclude.First(p => MatchesPattern(listedOut.DatabaseName, p))} matches it");
                 return RefusedResult(string.Create(
                     CultureInfo.InvariantCulture,
-                    $"The template {w.Noun} {listedOut.DatabaseName} is left out of the tenants: {why}. A template must be a tenant {w.Noun}.")) with { ListMismatch = true };
+                    $"The template {w.Noun} {listedOut.DatabaseName} is left out of the tenants: {why}. A template must be a tenant {w.Noun}.")) with { ListMismatch = true, ListMismatchParameter = byInclude ? IncludeParameter : ExcludeParameter };
             }
 
             if (template is null && request.Unit == TenantUnitKind.Schema)
@@ -263,19 +265,47 @@ public static class TenantGrowthEngine
                 || NeverTenantSchemas.Contains(unit.SchemaName ?? "", StringComparer.OrdinalIgnoreCase));
     }
 
-    /// <summary>True when <paramref name="name"/> matches the LIKE <paramref name="pattern"/>: <c>%</c> is any run of characters,
-    /// <c>_</c> any one character, case-insensitive. No escape character.</summary>
+    /// <summary>The include list's parameter name, as a <see cref="TenantGrowthResult.ListMismatchParameter"/>.</summary>
+    public const string IncludeParameter = "tenant_include";
+
+    /// <summary>The exclude list's parameter name, as a <see cref="TenantGrowthResult.ListMismatchParameter"/>.</summary>
+    public const string ExcludeParameter = "tenant_exclude";
+
+    /// <summary>True when the whole of <paramref name="name"/> matches the LIKE <paramref name="pattern"/>: <c>%</c> is any run of
+    /// characters, <c>_</c> exactly one character, every other character itself, compared by <see cref="char.ToUpperInvariant"/>. No
+    /// escape character. A greedy two-pointer match that backs up only to the last <c>%</c>, so its time is at most the product of the
+    /// two lengths, with no timeout.</summary>
     public static bool MatchesPattern(string name, string pattern)
     {
         ArgumentNullException.ThrowIfNull(name);
         ArgumentNullException.ThrowIfNull(pattern);
-        var regex = "^" + string.Concat(pattern.Select(c => c switch
+        int n = 0, p = 0, star = -1, resume = 0;
+        while (n < name.Length)
         {
-            '%' => ".*",
-            '_' => ".",
-            _ => System.Text.RegularExpressions.Regex.Escape(c.ToString()),
-        })) + "$";
-        return System.Text.RegularExpressions.Regex.IsMatch(name, regex, System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Singleline | System.Text.RegularExpressions.RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+            if (p < pattern.Length && pattern[p] == '%')
+            {
+                star = p++;
+                resume = n;
+            }
+            else if (p < pattern.Length && (pattern[p] == '_' || char.ToUpperInvariant(pattern[p]) == char.ToUpperInvariant(name[n])))
+            {
+                p++;
+                n++;
+            }
+            else if (star >= 0)
+            {
+                p = star + 1;
+                n = ++resume;
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        while (p < pattern.Length && pattern[p] == '%')
+            p++;
+        return p == pattern.Length;
     }
 
     private static List<string> Patterns(IReadOnlyList<string>? list) => list is null
@@ -539,12 +569,15 @@ public static class TenantGrowthEngine
         }
 
         /* #10539: added schemas live in an existing database, so their storage grows that database's files: the template's database,
-           else database_name, else the database of the median schema by size. */
+           else database_name, else the database of the median schema by size. database_name is matched without case, so the host is
+           named as collected, the name the database's files carry. */
         string? host = null;
         if (request.Unit == TenantUnitKind.Schema)
         {
             host = template?.HostDatabaseName
-                ?? (string.IsNullOrEmpty(request.HostDatabaseName) ? null : request.HostDatabaseName)
+                ?? (string.IsNullOrEmpty(request.HostDatabaseName)
+                    ? null
+                    : candidates.Select(d => d.HostDatabaseName).FirstOrDefault(n => string.Equals(n, request.HostDatabaseName, StringComparison.OrdinalIgnoreCase)) ?? request.HostDatabaseName)
                 ?? candidates.FirstOrDefault(d => d.DatabaseName == sizeName)?.HostDatabaseName
                 ?? candidates.Select(d => d.HostDatabaseName).FirstOrDefault(n => !string.IsNullOrEmpty(n));
         }
