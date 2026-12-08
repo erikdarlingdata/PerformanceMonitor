@@ -588,7 +588,13 @@ public sealed class LegacyQueryStoreHourlyFreezeTests
         var ct = TestContext.Current.CancellationToken;
 
         await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
-        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        /* #10944: a test that cancels a statement on this connection and then reads through it again (the Query Store daily copy tests
+           cancel the copy's budget while its cut waits on a held lock) needs the connection to survive the cancel. Npgsql breaks the
+           connection when the server does not answer the cancel request within its Cancellation Timeout (2000 ms by default), and the
+           next command then throws "Connection is not open". 0 sends the cancel request and sets no client-side deadline, so the
+           connection waits for the server's answer however long a busy test machine takes to give it. */
+        var testConnectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { CancellationTimeout = 0 }.ConnectionString;
+        await using var connection = new NpgsqlConnection(testConnectionString);
         await connection.OpenAsync(ct);
         var bodySucceeded = false;
         try
