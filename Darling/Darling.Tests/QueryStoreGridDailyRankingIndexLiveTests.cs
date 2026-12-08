@@ -31,7 +31,7 @@ public sealed class QueryStoreGridDailyRankingIndexLiveTests
     private static readonly (string Label, DateTime Start, string[]? Databases)[] Windows =
     [
         ("past 30 days", QueryStoreClosedDayRollupLiveTests.DataEnd.AddDays(-30), null),
-        ("past 30 days, one database", QueryStoreClosedDayRollupLiveTests.DataEnd.AddDays(-30), ["rollA"]),
+        ("past 30 days, one database", QueryStoreClosedDayRollupLiveTests.DataEnd.AddDays(-30), new[] { "rollA" }),
         ("past week", QueryStoreClosedDayRollupLiveTests.DataEnd.AddDays(-7), null),
     ];
 
@@ -70,8 +70,8 @@ VALUES
     private static async Task<string> KeysPlanAsync(QueryStoreClosedDayRollupLiveTests.Store store, CancellationToken ct)
     {
         var start = QueryStoreClosedDayRollupLiveTests.DataEnd.AddDays(-30);
-        var served = await QueryStoreClosedDayRollup.ResolveServedDaysAsync(store.Connection, null, ServerId, start, QueryStoreClosedDayRollupLiveTests.DataEnd, 30, ct);
-        Assert.NotNull(served);
+        var served = await QueryStoreClosedDayRollup.ResolveServedDaysAsync(store.Connection, null, ServerId, start, QueryStoreClosedDayRollupLiveTests.DataEnd, 30, ct)
+            ?? throw new InvalidOperationException("the built days of the window were not served from the rollup");
         var (keysSql, _) = ViewerDataService.QueryStoreTopRollupStatements(splitBuilt: false, TimeSpan.FromHours(24));
 
         await using var transaction = await store.Connection.BeginTransactionAsync(ct);
@@ -83,7 +83,7 @@ VALUES
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = 50 });
         command.Parameters.Add(ViewerDataService.DatabaseFilterParameter(null));
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = 250 });
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp, Value = served!.Start });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp, Value = served.Start });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp, Value = served.End });
         var lines = new List<string>();
         await using (var reader = await command.ExecuteReaderAsync(ct))
