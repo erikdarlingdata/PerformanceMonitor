@@ -44,12 +44,12 @@ public sealed class DeltaFamilyIntervalColumnTests
     /// </summary>
     private static readonly HashSet<string> StillNaked = new(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>Every delta family: the two that were never naked, the four V127 / v60 dressed, and the four
-    /// V128 / v61 dressed. Stated as a literal so the PR that adds a family has to say so here too.</summary>
+    /// <summary>Every delta family: the two that were never naked, the four V127 / v60 dressed, the four
+    /// V128 / v61 dressed, and the Darling-only resource_governor_stats (V345, #10539), which ships with the column. Stated as a literal so the PR that adds a family has to say so here too.</summary>
     private static readonly string[] Dressed =
     {
         "wait_stats", "file_io_stats", "latch_stats", "spinlock_stats", "perfmon_stats", "query_stats",
-        "procedure_stats", "memory_grant_stats", "pg_wait_stats", "pg_statement_stats",
+        "procedure_stats", "memory_grant_stats", "pg_wait_stats", "pg_statement_stats", "resource_governor_stats",
     };
 
     /// <summary>
@@ -65,7 +65,7 @@ public sealed class DeltaFamilyIntervalColumnTests
     {
         var families = CollectorDeltaCalculator.DeltaFamilyCollectors.OrderBy(f => f, StringComparer.Ordinal).ToList();
         Assert.NotEmpty(families);
-        Assert.Equal(10, families.Count); /* the floor that makes "every family" mean something */
+        Assert.Equal(11, families.Count); /* the floor that makes "every family" mean something */
 
         /* Rule 4 is complete: nothing is exempt. A family added to the list has to be a deliberate diff. */
         Assert.Empty(StillNaked);

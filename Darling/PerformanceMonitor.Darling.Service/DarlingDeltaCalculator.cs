@@ -144,6 +144,17 @@ AND   (server_id, collection_time) IN (
        handle is null; the SQL builds the SAME string (a null part formats as empty, as C# string
        interpolation does) so DISTINCT ON partitions by the key the collector will present. Latest row
        per key, because a TOP (150) drops and readmits plans between passes. */
+    /* #10539: ResourceGovernorStatsCollector keys groups and pools on (id, name, statistics_start_time) and writes every group every
+       pass, so it takes the latest-collection shape. The pool counter rides on each of its groups' rows. */
+    public const string ResourceGovernorStatsSeedSql = @"
+SELECT server_id, group_id, group_name, statistics_start_time, total_cpu_usage_ms, total_request_count,
+       pool_id, pool_name, pool_statistics_start_time, pool_total_cpu_usage_ms, collection_time
+FROM resource_governor_stats
+WHERE collection_time >= $1
+AND   (server_id, collection_time) IN (
+    SELECT server_id, MAX(collection_time) FROM resource_governor_stats WHERE collection_time >= $1 GROUP BY server_id
+)";
+
     public const string ProcedureStatsSeedSql = @"
 SELECT DISTINCT ON (server_id, delta_key)
        server_id, delta_key,
@@ -223,6 +234,7 @@ ORDER BY server_id, queryid, database_id, user_id, toplevel, collection_time DES
         "query_stats_exec", "query_stats_worker", "query_stats_elapsed", "query_stats_reads",
         "query_stats_writes", "query_stats_phys_reads", "query_stats_rows", "query_stats_spills",
     };
+    internal static readonly string[] ResourceGovernorStatsGroups = { "rg_group_cpu", "rg_group_requests", "rg_pool_cpu" };
     internal static readonly string[] PgWaitStatsGroups = { "pg_wait_stats_waits", "pg_wait_stats_time" };
     internal static readonly string[] PgStatementStatsGroups = { "pg_statement_stats_calls", "pg_statement_stats_time", "pg_statement_stats_rows" };
 
@@ -257,6 +269,7 @@ ORDER BY server_id, queryid, database_id, user_id, toplevel, collection_time DES
             await SeedFamilyAsync("spinlock_stats", () => SeedSpinlockStatsAsync(connection, cutoff, logger, cancellationToken), logger);
             await SeedFamilyAsync("procedure_stats", () => SeedProcedureStatsAsync(connection, cutoff, logger, cancellationToken), logger);
             await SeedFamilyAsync("query_stats", () => SeedQueryStatsAsync(connection, QueryStatsSeedCutoff(), logger, cancellationToken), logger);
+            await SeedFamilyAsync("resource_governor_stats", () => SeedResourceGovernorStatsAsync(connection, cutoff, logger, cancellationToken), logger);
             await SeedFamilyAsync("pg_wait_stats", () => SeedPgWaitStatsAsync(connection, GapPolicySeedCutoff(), logger, cancellationToken), logger);
             await SeedFamilyAsync("pg_statement_stats", () => SeedPgStatementStatsAsync(connection, GapPolicySeedCutoff(), logger, cancellationToken), logger);
 
@@ -403,6 +416,32 @@ ORDER BY server_id, queryid, database_id, user_id, toplevel, collection_time DES
         }
         SeedPasses(passes, LatchStatsGroups);
         if (count > 0) logger?.LogDebug("Seeded {Count} latch_stats baseline rows", count);
+    }
+
+    private async Task SeedResourceGovernorStatsAsync(NpgsqlConnection connection, DateTime cutoff, ILogger? logger, CancellationToken cancellationToken)
+    {
+        using var cmd = new NpgsqlCommand(ResourceGovernorStatsSeedSql, connection) { CommandTimeout = ServiceCommandDeadlines.BootstrapSeconds };
+        cmd.Parameters.AddWithValue(cutoff);
+        using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        var count = 0;
+        var passes = new SeedPassTracker();
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var serverId = reader.GetInt32(0);
+            /* The collector's own key function, so the seed and the collector cannot drift. */
+            var groupKey = ResourceGovernorStatsCollector.SeriesKey(
+                reader.IsDBNull(1) ? 0 : reader.GetInt32(1), reader.IsDBNull(2) ? null : reader.GetString(2), reader.IsDBNull(3) ? null : reader.GetDateTime(3));
+            var poolKey = ResourceGovernorStatsCollector.SeriesKey(
+                reader.IsDBNull(6) ? 0 : reader.GetInt32(6), reader.IsDBNull(7) ? null : reader.GetString(7), reader.IsDBNull(8) ? null : reader.GetDateTime(8));
+            var ts = reader.IsDBNull(10) ? (DateTime?)null : reader.GetDateTime(10);
+            Seed(serverId, "rg_group_cpu", groupKey, reader.IsDBNull(4) ? 0 : reader.GetInt64(4), ts);
+            Seed(serverId, "rg_group_requests", groupKey, reader.IsDBNull(5) ? 0 : reader.GetInt64(5), ts);
+            Seed(serverId, "rg_pool_cpu", poolKey, reader.IsDBNull(9) ? 0 : reader.GetInt64(9), ts);
+            passes.Observe(serverId, ts);
+            count++;
+        }
+        SeedPasses(passes, ResourceGovernorStatsGroups);
+        if (count > 0) logger?.LogDebug("Seeded {Count} resource_governor_stats baseline rows", count);
     }
 
     private async Task SeedSpinlockStatsAsync(NpgsqlConnection connection, DateTime cutoff, ILogger? logger, CancellationToken cancellationToken)
