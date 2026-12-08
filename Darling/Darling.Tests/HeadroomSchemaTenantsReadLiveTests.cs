@@ -365,7 +365,8 @@ FROM generate_series(0, 9) AS g",
     /// <summary>#10967: stale's index rows end 5 days before as_of, inside the size window but past the 3 recent days, so none of its
     /// schemas has a size, and it has no module CPU. database_name stale names a collected database with no tenant schema: the answer is
     /// empty, not refused as a database that is not collected. stale.old also has one baseline procedure stats row (a sample interval of
-    /// 0), which counts no CPU, so it gives stale no unit with neither measured CPU nor size.</summary>
+    /// 0), which counts no CPU, so it gives stale no unit with neither measured CPU nor size. onlybase has only such a baseline row and
+    /// no index row, and is collected too.</summary>
     [Fact]
     public async Task A_database_name_whose_index_rows_are_all_older_than_the_recent_days_answers_empty_not_invalid()
     {
@@ -381,14 +382,22 @@ FROM generate_series(0, 4) AS g",
                 @"INSERT INTO collect.procedure_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
 VALUES (9799, $1, $2, $3, 'stale', 'old', 'p_old', '0x0f', 5000000, 1000, 10, 0)",
                 DarlingMcpTestData.Naive(AsOf.AddHours(-2)), BoxId, BoxServer);
+            // #10967: onlybase has one baseline procedure stats row and no index row at all.
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.procedure_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
+VALUES (9798, $1, $2, $3, 'onlybase', 'dbo', 'p_base', '0x0e', 5000000, 1000, 10, 0)",
+                DarlingMcpTestData.Naive(AsOf.AddHours(-2)), BoxId, BoxServer);
         }, async (postgres, ct) =>
         {
-            var reply = await ToolAsync(postgres, 2, "schema", ct, database: "stale");
-            Assert.DoesNotContain("Invalid database_name value", reply, StringComparison.Ordinal);
-            var root = Parse(reply);
-            Assert.False(root.TryGetProperty("status", out _), reply);
-            Assert.Equal("empty", Text(root, "tenants_status"));
-            Assert.Contains("stale is collected on this server, but no schema in it has module CPU in the window or an index size in the 3 days before as_of", Text(root, "tenants_note"), StringComparison.Ordinal);
+            foreach (var database in new[] { "stale", "onlybase" })
+            {
+                var reply = await ToolAsync(postgres, 2, "schema", ct, database: database);
+                Assert.DoesNotContain("Invalid database_name value", reply, StringComparison.Ordinal);
+                var root = Parse(reply);
+                Assert.False(root.TryGetProperty("status", out _), reply);
+                Assert.Equal("empty", Text(root, "tenants_status"));
+                Assert.Contains($"{database} is collected on this server, but no schema in it has module CPU in the window or an index size in the 3 days before as_of", Text(root, "tenants_note"), StringComparison.Ordinal);
+            }
         });
     }
 

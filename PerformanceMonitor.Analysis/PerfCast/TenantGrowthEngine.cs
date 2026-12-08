@@ -58,7 +58,7 @@ public static class TenantGrowthEngine
            database_name names no one database and is refused naming them. */
         if (request.Unit == TenantUnitKind.Schema && !string.IsNullOrEmpty(request.HostDatabaseName))
         {
-            // #10967: a database whose index rows are all too old for a size has no unit, and is still collected.
+            // #10967: a database whose index rows are all too old for a size, or whose procedure rows count no CPU, has no unit, and is still collected.
             var observed = ObservedHosts(request);
             var collected = observed
                 .Where(n => string.Equals(n, request.HostDatabaseName, StringComparison.OrdinalIgnoreCase))
@@ -429,8 +429,9 @@ public static class TenantGrowthEngine
             && ObservedHosts(request).Contains(request.HostDatabaseName, StringComparer.Ordinal)
             && !request.Databases.Any(d => string.Equals(d.HostDatabaseName, request.HostDatabaseName, StringComparison.Ordinal)))
         {
-            // #10967: the database is collected, but its index rows are all older than the recent days and none of its schemas has module CPU.
-            return string.Create(CultureInfo.InvariantCulture, $"{request.HostDatabaseName} is collected on this server, but no schema in it has module CPU in the window or an index size in the {StorageHeadroomProjection.RecentSampleDays} days before as_of, so there is no tenant schema to add more of. Its index rows are older than that.");
+            /* #10967: the database is collected, but none of its schemas has module CPU or a recent size: the reads hold only index rows
+               older than the recent days, procedure_stats rows that count no CPU, or both, and the request does not say which. */
+            return string.Create(CultureInfo.InvariantCulture, $"{request.HostDatabaseName} is collected on this server, but no schema in it has module CPU in the window or an index size in the {StorageHeadroomProjection.RecentSampleDays} days before as_of, so there is no tenant schema to add more of. Its rows are index rows older than that, procedure_stats rows that count no CPU (baseline rows, with a sample interval of 0, or negative deltas), or both.");
         }
 
         if (request.Databases.Count == 0)

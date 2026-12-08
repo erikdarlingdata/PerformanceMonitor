@@ -198,7 +198,7 @@ internal static class DarlingMcpHeadroomTenants
                     Unit = TenantUnitKind.Schema,
                     StatementCpuHours = statement,
                     HostDatabaseName = string.IsNullOrWhiteSpace(ask.DatabaseName) ? null : ask.DatabaseName.Trim(),
-                    ObservedHostDatabaseNames = schemaRead.IndexDatabases,
+                    ObservedHostDatabaseNames = schemaRead.ObservedDatabases,
                     NewestIndexRunUtc = schemaRead.NewestIndexRunUtc,
                     Include = ask.Include,
                     Exclude = ask.Exclude,

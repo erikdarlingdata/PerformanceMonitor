@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Linq;
 using PerformanceMonitor.Analysis.PerfCast;
 using Xunit;
+using SchemaReader = PerformanceMonitor.Darling.Storage.FinOps.DarlingPerfCastSchemaReader;
 
 namespace Darling.Tests;
 
@@ -711,6 +712,55 @@ public sealed class PerfCastTenantGrowthEngineTests
         Assert.Equal(TenantGrowthEngine.DatabaseNameParameter, missing.ListMismatchParameter);
         Assert.Contains("database_name nowhere is not a database collected on this server", missing.RefusalReason);
         Assert.Contains("The collected databases are: app, stale.", missing.RefusalReason);
+    }
+
+    /// <summary>#10967: the schema read of the five schemas in app (module CPU every hour, no size), base with only a baseline procedure
+    /// stats row (a sample interval of 0) and neg with only a negative delta, neither with an index row, fed to the engine as the
+    /// headroom tool feeds it.</summary>
+    private static TenantGrowthResult RunAssembledWithCpuLessDatabases(string host)
+    {
+        var start = DateTime.SpecifyKind(AsOf.AddDays(-28), DateTimeKind.Unspecified);
+        var end = DateTime.SpecifyKind(AsOf, DateTimeKind.Unspecified);
+        var rows = Five.SelectMany(d => Hours().Select(h =>
+                new SchemaReader.SchemaCpuRow("app", d.Name, h, Ms(d.Weight * 0.5 * Factor(h)), 0, 0, 300)))
+            .Append(new SchemaReader.SchemaCpuRow("base", "dbo", AsOf.AddHours(-2), null, 1, 0, null))
+            .Append(new SchemaReader.SchemaCpuRow("neg", "dbo", AsOf.AddHours(-2), null, 0, 1, null))
+            .ToList();
+        var read = SchemaReader.Assemble(
+            start, end,
+            new SchemaReader.ProcedureCpuRead(rows, "procedure_stats", 28 * 24 + 1, 0, []),
+            new PerformanceMonitor.Darling.Storage.FinOps.DarlingPerfCastTenantReader.CpuRead([], "query_stats", 28 * 24 + 1, 0, []),
+            [],
+            new PerformanceMonitor.Darling.Storage.FinOps.DarlingPerfCastTenantReader.RunFacts(null, 0, 0, 0, 0));
+        var (units, _) = read.ToEngineInputs();
+        return TenantGrowthEngine.Project(new TenantGrowthRequest(units, Server(units), Counts(), AsOf, 1)
+        {
+            Unit = TenantUnitKind.Schema,
+            StatementCpuHours = Hours().Select(h => new TenantDatabaseCpuHour(h, Ms(20 * 0.5 * Factor(h)))).ToList(),
+            HostDatabaseName = host,
+            ObservedHostDatabaseNames = read.ObservedDatabases,
+            NewestIndexRunUtc = read.NewestIndexRunUtc,
+        });
+    }
+
+    [Fact]
+    public void Schema_DatabaseNameOfADatabaseWithOnlyBaselineProcedureRows_IsEmpty_NotRefusedAsNotCollected()
+    {
+        foreach (var host in new[] { "base", "neg" })
+        {
+            var result = RunAssembledWithCpuLessDatabases(host);
+            Assert.False(result.ListMismatch, result.RefusalReason);
+            Assert.Null(result.ListMismatchParameter);
+            Assert.DoesNotContain("is not a database collected", result.RefusalReason);
+            Assert.Contains($"{host} is collected on this server, but no schema in it has module CPU in the window or an index size in the 3 days before as_of", result.RefusalReason);
+            // The reason does not claim index rows the database does not have.
+            Assert.DoesNotContain("Its index rows are older", result.RefusalReason);
+        }
+
+        // A name no read saw is still refused, and the collected databases it lists include base and neg.
+        var missing = RunAssembledWithCpuLessDatabases("nowhere");
+        Assert.True(missing.ListMismatch);
+        Assert.Contains("The collected databases are: app, base, neg.", missing.RefusalReason);
     }
 
     [Fact]

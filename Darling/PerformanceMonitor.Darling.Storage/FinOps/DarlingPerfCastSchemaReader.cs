@@ -55,9 +55,11 @@ public sealed record PerfCastSchemaRead(
     /// size and without growth, and with no CPU it is named nowhere.</summary>
     public IReadOnlyList<string> SchemasWithoutRecentSample { get; init; } = [];
 
-    /// <summary>#10967: every database with an index row in the size window, by ordinal name, including those whose rows are too old for
-    /// a size, so database_name naming one is a collected database (the engine's <see cref="TenantGrowthRequest.ObservedHostDatabaseNames"/>).</summary>
-    public IReadOnlyList<string> IndexDatabases { get; init; } = [];
+    /// <summary>#10967: every database the reads saw, by ordinal name: each database with an index row in the size window, including
+    /// those whose rows are too old for a size, and each named database with a procedure_stats row in the window, including those whose
+    /// rows are only baseline rows or negative deltas. database_name naming one is a collected database (the engine's
+    /// <see cref="TenantGrowthRequest.ObservedHostDatabaseNames"/>), with or without a unit.</summary>
+    public IReadOnlyList<string> ObservedDatabases { get; init; } = [];
 
     /// <summary>The engine's inputs: one unit per schema with a counted CPU hour or a size, named database.schema, with its CPU hours,
     /// size and growth, and the statement CPU hours.</summary>
@@ -508,7 +510,12 @@ LIMIT 1";
         {
             NewestIndexRunUtc = sizeRows.Select(r => r.NewestRunUtc).FirstOrDefault(r => r.HasValue),
             SchemasWithoutRecentSample = leftOut,
-            IndexDatabases = sizeRows.Select(r => r.DatabaseName).Distinct(StringComparer.Ordinal).OrderBy(n => n, StringComparer.Ordinal).ToList(),
+            // A procedure row that counts no CPU makes no unit, and still shows its database is collected.
+            ObservedDatabases = sizeRows.Select(r => r.DatabaseName)
+                .Concat(procedure.Rows.Select(r => r.DatabaseName).Where(n => n.Length > 0))
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(n => n, StringComparer.Ordinal)
+                .ToList(),
         };
     }
 }

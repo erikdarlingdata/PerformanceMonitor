@@ -115,8 +115,8 @@ public sealed record TenantGrowthRequest(
     /// (<c>database_name</c>), or null.</summary>
     public string? HostDatabaseName { get; init; }
 
-    /// <summary>#10967, the schema unit: the databases the reads saw index rows for, including those whose rows are too old to give
-    /// any schema a size, so <see cref="HostDatabaseName"/> naming one is a collected database with no tenant schema, not one that is
+    /// <summary>#10967, the schema unit: the databases the reads saw index or procedure_stats rows for, including those whose index rows
+    /// are too old to give any schema a size and those whose procedure rows count no CPU, so <see cref="HostDatabaseName"/> naming one is a collected database with no tenant schema, not one that is
     /// not collected. Null or empty when only <see cref="Databases"/> names them.</summary>
     public IReadOnlyList<string>? ObservedHostDatabaseNames { get; init; }
 

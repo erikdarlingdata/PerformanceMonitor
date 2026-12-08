@@ -375,6 +375,9 @@ VALUES (1, $1, $2, 'procedure_stats', $3, 5, 'SUCCESS', $4, $4)",
             }
 
             await ProcedureAsync(c, ct, "legacy", "old", Day.AddHours(3), 100_000);
+            // #10967: base has only a baseline procedure row and neg only a negative delta, and neither has an index row.
+            await ProcedureAsync(c, ct, "base", "dbo", Day.AddHours(3), 100_000, intervalSeconds: 0);
+            await ProcedureAsync(c, ct, "neg", "dbo", Day.AddHours(3), -100_000);
         }
 
         await WithStoreAsync(async (c, ct) =>
@@ -398,8 +401,10 @@ VALUES (1, $1, $2, 'procedure_stats', $3, 5, 'SUCCESS', $4, $4)",
             Assert.Null(old.GrowthBytesPerDay);
             Assert.DoesNotContain(units, u => u.DatabaseName == "legacy.gone");
             Assert.Equal(DateTime.SpecifyKind(Day.AddHours(1), DateTimeKind.Utc), read.NewestIndexRunUtc);
-            // #10967: only app has an index row in the size window.
-            Assert.Equal(new[] { "app" }, read.IndexDatabases);
+            /* #10967: only app has an index row in the size window, and legacy, base and neg have procedure rows in the window. base and
+               neg count no CPU, so they are no unit, and they are still observed. */
+            Assert.Equal(new[] { "app", "base", "legacy", "neg" }, read.ObservedDatabases);
+            Assert.DoesNotContain(units, u => u.HostDatabaseName is "base" or "neg");
         });
 
         // With only legacy's rows, the window holds none, and the newest row before it shows when the collector last ran.
