@@ -965,6 +965,43 @@ public sealed class FindQueriesByTextOneServerProbeLiveTests
         Assert.All(bound.Skip(1), type => Assert.Equal(NpgsqlDbType.Text, type));
     }
 
+    /// <summary>#10940: the same setup, and the budget is spent as the newest span's digest read runs (the clock is moved past it once that statement
+    /// is bound), so the span read that would take the span again never starts. The over span listed no row and searched no part, so the reply says
+    /// stopped with nothing searched: the message ends "not an answer: nothing was searched", not "the matches in the part searched", and
+    /// searched has no part to name.</summary>
+    [Fact]
+    public async Task IndexReady_LateOverTheCapThenTheBudgetOutOnTheRedo_SaysNothingWasSearched()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await FindQueriesByTextIndexScopeLiveTests.OpenScratchAsync(ct);
+        await using var data = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var tracker = await FindQueriesByTextIndexScopeLiveTests.BuildIndexAsync(data, ct);
+        var collected = await BeforeTheSearchAsync(data, ct);
+        var inFlight = ABatchInFlight(data, collected, "over-1", "SELECT * FROM dbo.Orders_77 WHERE Over1 = @p", "0xE201", ct);
+        var older2 = ALateText(data, "over-2", "SELECT * FROM dbo.Orders_77 WHERE Over2 = @p", "0xE202", ct);
+        var older3 = ALateText(data, "over-3", "SELECT * FROM dbo.Orders_77 WHERE Over3 = @p", "0xE203", ct);
+        var clock = TimeSpan.Zero;
+        var bound = new List<NpgsqlDbType>();
+        var budget = Recording(bound, BackBeforeTheFirstSpan(async () =>
+        {
+            await inFlight();
+            await older2();
+            await older3();
+            clock = TimeSpan.FromMilliseconds(Roomy.Milliseconds + 1);
+        }) with { DigestCap = 2, ElapsedClock = () => clock });
+
+        var planCache = await PlanCacheAsync(data, RarePattern, "ix-a", null, 20, tracker, ct, budget).WaitAsync(TimeSpan.FromSeconds(60), ct);
+
+        var message = planCache.GetProperty("message").GetString();
+        Assert.Equal("stopped", planCache.GetProperty("status").GetString());
+        Assert.Contains("not an answer: nothing was searched", message);
+        Assert.DoesNotContain("the matches in the part searched", message);
+        Assert.Contains("rows below (none)", message);
+        Assert.Equal(0, planCache.GetProperty("returned").GetInt32());
+        Assert.Equal(Digests, Assert.Single(bound));
+        Assert.False(planCache.GetProperty("searched").GetProperty("complete").GetBoolean());
+    }
+
     [Fact]
     public async Task IndexReady_NothingMatches_IsEmptyAndRunsNoSampleStatement()
     {

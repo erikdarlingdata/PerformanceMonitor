@@ -1063,9 +1063,9 @@ ORDER BY kind, last_collected DESC, query_hash, database_name";
                         PlanCacheSql, p => BindPlanCacheSpan(p, serverId, database, escaped, wanted, span, collected, judgedDigests, judgedVerdicts));
                 },
                 StoppedAdvice(database),
-                completedSteps => completedSteps - redone == 0
+                completedSteps => completedSteps == 0
                     ? $"before the newest span of the {RawTierDays} raw tier had been searched"
-                    : $"after the newest {DescribeSearched(completedSteps - redone, floor, now)} of the {RawTierDays} raw tier had been searched, newest first, and the rest had not",
+                    : $"after the newest {DescribeSearched(completedSteps, floor, now)} of the {RawTierDays} raw tier had been searched, newest first, and the rest had not",
                 r => new PlanCacheHit(r.IsDBNull(1) ? null : r.GetString(1), r.IsDBNull(2) ? null : r.GetString(2), r.GetDateTime(3), r.IsDBNull(4) ? null : r.GetString(4)),
                 r =>
                 {
@@ -1097,7 +1097,7 @@ ORDER BY kind, last_collected DESC, query_hash, database_name";
                         text_length = textLength,
                         excerpt,
                     };
-                }, cancellationToken);
+                }, cancellationToken, () => redone);
 
             if (!settled)
             {
@@ -1118,7 +1118,7 @@ ORDER BY kind, last_collected DESC, query_hash, database_name";
                     /* #8570: how the samples were found with the index ready. matched_texts is the count under the cap, null when the span read served it. */
                     matched_texts = matchedTexts,
                     sample_read = sampleRead,
-                    searched = SearchedWindow(new[] { serverName }, 1, planCacheOutcome.Status, planCacheOutcome.CompletedSteps - redone, floor, now),
+                    searched = SearchedWindow(new[] { serverName }, 1, planCacheOutcome.Status, planCacheOutcome.CompletedSteps, floor, now),
                     returned = planCacheOutcome.Returned,
                     truncated = planCacheOutcome.Truncated,
                     rows = planCacheOutcome.Rows,
@@ -1128,7 +1128,7 @@ ORDER BY kind, last_collected DESC, query_hash, database_name";
                     status = planCacheOutcome.Status,
                     message = planCacheOutcome.Message,
                     horizon = PlanCacheHorizon,
-                    searched = SearchedWindow(new[] { serverName }, 1, planCacheOutcome.Status, planCacheOutcome.CompletedSteps - redone, floor, now),
+                    searched = SearchedWindow(new[] { serverName }, 1, planCacheOutcome.Status, planCacheOutcome.CompletedSteps, floor, now),
                     returned = planCacheOutcome.Returned,
                     truncated = planCacheOutcome.Truncated,
                     rows = planCacheOutcome.Rows,
@@ -1603,10 +1603,14 @@ ORDER BY kind, last_collected DESC, query_hash, database_name";
         NpgsqlDataSource postgres, SourceBudget budget, int limit,
         Func<NpgsqlConnection, NpgsqlTransaction, int, IReadOnlyList<TRaw>, Func<TimeSpan>, CancellationToken, Task<SourceStatement?>> next,
         string stoppedAdvice, Func<int, string?>? searched, Func<NpgsqlDataReader, TRaw> read, Func<NpgsqlDataReader, bool>? aside, Func<TRaw, TRow> shape,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, Func<int>? redone = null)
     {
         var rows = new List<TRaw>();
         var completed = 0;
+        /* #10940: completed counts the statements that ran to the end, and redone the ones among them that searched no span (a probe span whose
+           late found more texts than the cap, which the span read takes again). Everything the caller is told, the stopped message's tail, the
+           searched callback and the outcome's CompletedSteps, takes the count of spans searched, so they agree. */
+        int Searched() => completed - (redone?.Invoke() ?? 0);
         var stopwatch = new System.Diagnostics.Stopwatch();
         TimeSpan Elapsed() => budget.ElapsedClock?.Invoke() ?? stopwatch.Elapsed;
         string? stoppedMessage = null;
@@ -1614,11 +1618,11 @@ ORDER BY kind, last_collected DESC, query_hash, database_name";
         {
             var count = rows.Count == 0 ? "none" : Math.Min(rows.Count, limit).ToString(CultureInfo.InvariantCulture);
             var head = $"Stopped after {Elapsed().TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture)} s: the {budget.Milliseconds / 1000.0:0.#} s budget for this source ran out ";
-            var said = searched?.Invoke(completed);
+            var said = searched?.Invoke(Searched());
             stoppedMessage = said is null
                 ? head + "before the search finished, so the rows below (" + count + ") are not a complete answer. " + stoppedAdvice
                 : head + said + ", so the rows below (" + count + ") are "
-                    + (completed == 0 ? "not an answer: nothing was searched. " : "the matches in the part searched and not a complete answer. ")
+                    + (Searched() == 0 ? "not an answer: nothing was searched. " : "the matches in the part searched and not a complete answer. ")
                     + stoppedAdvice;
         }
 
@@ -1699,7 +1703,7 @@ ORDER BY kind, last_collected DESC, query_hash, database_name";
         var shaped = rows.ConvertAll(r => shape(r));
         if (stoppedMessage is not null)
         {
-            return new SourceOutcome<TRow>("stopped", stoppedMessage, shaped.Count, truncated, shaped, completed);
+            return new SourceOutcome<TRow>("stopped", stoppedMessage, shaped.Count, truncated, shaped, Searched());
         }
 
         return new SourceOutcome<TRow>(
@@ -1708,7 +1712,7 @@ ORDER BY kind, last_collected DESC, query_hash, database_name";
             shaped.Count,
             truncated,
             shaped,
-            completed);
+            Searched());
     }
 
     /// <summary>#9219: the time a lookup span ends at when it is cut by a row count: the collection time of the sample <paramref name="rows"/> rows
