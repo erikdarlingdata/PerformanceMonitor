@@ -52,6 +52,12 @@ public sealed class ProcedureStatsRankingBitmapLiveTests
         await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
+        if (Environment.GetEnvironmentVariable("PM11070_NAPTIME") == "1")
+        {
+            await Run(connection, "ALTER SYSTEM SET autovacuum_naptime = '1s'", ct);
+            await Run(connection, "SELECT pg_reload_conf()", ct);
+        }
+
         await PgMigrations.MigrateAsync(connection, ct);
         var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
         Assert.SkipWhen(!timescaleEnabled, "The live Top Procedures ranking scan test needs TimescaleDB.");
@@ -67,6 +73,11 @@ public sealed class ProcedureStatsRankingBitmapLiveTests
         var bodySucceeded = false;
         try
         {
+            if (Environment.GetEnvironmentVariable("PM11070_FIX") == "1")
+            {
+                await KeepRollupUnanalyzedAsync(connection, ct);
+            }
+
             await SeedAsync(connection, ct);
             await Run(connection, "ANALYZE collect.procedure_stats", ct);
             if (Environment.GetEnvironmentVariable("PM11070_ANALYZE_FIRST") == "1")
@@ -159,6 +170,16 @@ public sealed class ProcedureStatsRankingBitmapLiveTests
     }
 
 
+    private static async Task KeepRollupUnanalyzedAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await using var find = new NpgsqlCommand(
+            @"SELECT format('%I.%I', materialization_hypertable_schema, materialization_hypertable_name)
+              FROM timescaledb_information.continuous_aggregates WHERE view_name = @view", connection);
+        find.Parameters.AddWithValue("view", TimescaleSupport.ProcedureStatsIoHourlyView);
+        var hypertable = (string)(await find.ExecuteScalarAsync(ct))!;
+        await Run(connection, "ALTER TABLE " + hypertable + " SET (autovacuum_enabled = false)", ct);
+    }
+
     private static async Task<string> RollupId(NpgsqlConnection connection, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand(
@@ -201,7 +222,7 @@ WITH rels AS (
       FROM timescaledb_information.continuous_aggregates a WHERE a.view_name IN ('procedure_stats_io_hourly','procedure_stats_interval_hourly'))
     OR c.oid IN (SELECT inhrelid FROM pg_inherits WHERE inhparent = 'collect.procedure_stats'::regclass)
 )
-SELECT c.relname, c.relkind::text, c.relpages, c.reltuples::bigint, c.relallvisible, t.n_live_tup, t.n_mod_since_analyze, t.last_autovacuum::text, t.last_autoanalyze::text, t.last_analyze::text, t.seq_scan, t.seq_tup_read, t.idx_scan, t.idx_tup_fetch,
+SELECT c.relname, coalesce(c.reloptions::text, 'noopts'), c.relpages, c.reltuples::bigint, c.relallvisible, t.n_live_tup, t.n_mod_since_analyze, t.last_autovacuum::text, t.last_autoanalyze::text, t.last_analyze::text, t.seq_scan, t.seq_tup_read, t.idx_scan, t.idx_tup_fetch,
        (SELECT string_agg(si.indexrelname || ':scan=' || si.idx_scan || ',read=' || si.idx_tup_read || ',fetch=' || si.idx_tup_fetch, '; ') FROM pg_stat_all_indexes si WHERE si.relid = c.oid)
 FROM rels r JOIN pg_class c ON c.oid = r.relid LEFT JOIN pg_stat_all_tables t ON t.relid = c.oid ORDER BY c.relname", connection))
         await using (var reader = await command.ExecuteReaderAsync(ct))
