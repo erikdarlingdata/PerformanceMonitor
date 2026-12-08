@@ -144,8 +144,10 @@ GROUP BY 1";
             throw new ArgumentOutOfRangeException(nameof(lookback), "The lookback must be longer than zero.");
         }
 
-        var end = DateTime.SpecifyKind(asOfUtc, DateTimeKind.Unspecified);
-        var start = end - lookback;
+        /* #11004: PostgreSQL reads $2 and $3 at microsecond precision, so as_of and the start are cut to the microsecond here, before the
+           hours and each hour's covered part are worked out from them: an as_of under 1 us past an hour is on the hour to both. */
+        var end = ToMicrosecond(DateTime.SpecifyKind(asOfUtc, DateTimeKind.Unspecified));
+        var start = ToMicrosecond(end - lookback);
         var timeoutSeconds = Math.Max(1, (int)Math.Ceiling(deadline.TotalSeconds));
         using var deadlineSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadlineSource.CancelAfter(deadline);
@@ -174,6 +176,10 @@ GROUP BY 1";
             throw new TimeoutException($"The PerfCast workload group read ran past its {deadline.TotalSeconds:0.#} s deadline.", ex);
         }
     }
+
+    /// <summary>The instant <paramref name="value"/> cut to the microsecond, the precision PostgreSQL keeps.</summary>
+    private static DateTime ToMicrosecond(DateTime value) =>
+        new(value.Ticks - (value.Ticks % TimeSpan.TicksPerMicrosecond), value.Kind);
 
     /// <summary>The status a run denied its grant logs.</summary>
     public const string PermissionsStatus = "PERMISSIONS";
