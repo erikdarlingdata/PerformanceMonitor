@@ -26,9 +26,10 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <para><b>Rolling back.</b> Additive: an older build never reads the index, and no GRANT is needed for an index, so a rollback needs no step
 /// and no README line. <c>DROP INDEX IF EXISTS collect.idx_query_stats_spills</c> removes it, and on its own it leaves the store half at V348:
 /// the 348 row in <c>darling_schema_version</c> stays, so the ladder never builds the index again, and a V348 Viewer's store schema probe, which
-/// looks for this index, reads the store as V347 and refuses to connect. So a drop is followed by one of two steps: build the index again by hand
-/// with <see cref="CreateSql"/> before a V348 Viewer connects, or delete the row too (<c>DELETE FROM darling_schema_version WHERE version &gt;= 348</c>)
-/// so the next V348 service start runs the rung again.</para>
+/// looks for this index, reads the store as V347 and refuses to connect. So a drop is followed by a step that depends on the store's version. On a
+/// store at V348, delete that row (<c>DELETE FROM darling_schema_version WHERE version = 348</c>) so the next V348 service start runs the rung
+/// again. On a store at V349 or later, the ladder starts above the highest row and never runs this rung again, so build the index again by hand
+/// with <see cref="CreateSql"/> before a V348 or later Viewer connects.</para>
 /// </summary>
 public static class QueryStatsSpillsIndex
 {
