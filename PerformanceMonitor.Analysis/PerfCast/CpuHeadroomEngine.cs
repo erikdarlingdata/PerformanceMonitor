@@ -798,7 +798,7 @@ public static class CpuHeadroomEngine
         return (last ?? counts[0]).CpuCount;
     }
 
-    private static List<CpuCountChange> CountChanges(List<CpuCountSample> counts, DateTime from, DateTime to)
+    internal static List<CpuCountChange> CountChanges(List<CpuCountSample> counts, DateTime from, DateTime to)
     {
         var changes = new List<CpuCountChange>();
         for (int i = 1; i < counts.Count; i++)
