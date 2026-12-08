@@ -1197,7 +1197,7 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
     });
 
     [Fact]
-    public Task ANewerPropertiesReadWithAnotherGuid_TakesTheSizeVerdictFromTheOlderFiles() => WithStoreAsync(async (ds, ct) =>
+    public Task ANewerPropertiesReadWithAnotherGuid_WithholdsTheOlderFilesSizeVerdict() => WithStoreAsync(async (ds, ct) =>
     {
         /* #10991: AppDb's objective row reads GP_Gen5_40 with AppDb's guid 3 h before as_of, and its newest files, 2 h before, carry the same
            guid and total 6,000 GB, over every GP_Gen5_40 cap. Then another database takes the name (renamed into it, so its create date, 4 h
