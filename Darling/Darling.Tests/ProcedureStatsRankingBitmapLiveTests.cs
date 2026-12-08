@@ -73,14 +73,19 @@ public sealed class ProcedureStatsRankingBitmapLiveTests
             var expected = await RawGridAsync(connection, Window.Start, Window.End, ct);
             Assert.Equal(50, expected.Count);
 
-            await using var viewer = new ViewerDataService(scratch.ConnectionString);
+            /* The measured reads run on connections that are not pooled (#11070): closing one ends its backend, and a backend's exit flush of its
+               statistics is forced, so every counter of the phase lands in one flush. A pooled connection stays alive and idle, and the idle-time
+               flush takes each entry's lock conditionally, skips the ones the counters reader holds, and retries the rest about 10 seconds later,
+               which can land a phase's rollup fetches in the next phase. */
+            var measured = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Pooling = false }.ConnectionString;
+            await using var viewer = new ViewerDataService(measured);
             var (_, coverage, _) = await viewer.ResolveProcedureStatsTierAsync(DateTime.UtcNow, Window.Start, ct);
             var whole = ViewerDataService.ProcSlicerWholeHours(Window.Start, Window.End, coverage.HourlyEndCeiling(TimescaleSupport.ProcedureStatsIoHourlyView, Window.Start))!.Value;
             var fromClause = coverage.StitchedRelationSql(TimescaleSupport.ProcedureStatsIoHourlyView, "f", Window.Start, RollupCoverage.StitchTier.Hourly);
 
             /* The control: the ranking statement with the planner's own settings fetches the zero-interval rows, and the rollup's rows, by plain index scans. */
             var start = await CountersAsync(connection, ct, -1);
-            var afterControl = await RunControlAsync(connection, scratch.ConnectionString, fromClause, whole, start.Read, ct);
+            var afterControl = await RunControlAsync(connection, measured, fromClause, whole, start.Read, ct);
             Assert.True(afterControl.Fetched > start.Fetched,
                 "The seed no longer makes the planner fetch the zero-interval rows by plain index scans, so this test cannot tell the two plans apart.");
             Assert.True(afterControl.RollupFetched > start.RollupFetched,
@@ -94,7 +99,7 @@ public sealed class ProcedureStatsRankingBitmapLiveTests
 
             /* A store with bitmap scans off (a server, database or role setting): turning plain index scans off too would leave only sequential
                scans, so the grid's read keeps the planner's plan, like the control with the same setting, and returns the same rows. */
-            var bitmapOffBuilder = new NpgsqlConnectionStringBuilder(scratch.ConnectionString);
+            var bitmapOffBuilder = new NpgsqlConnectionStringBuilder(measured);
             /* Append to any Options the scratch connection string already carries, so its other settings survive (#11070). */
             bitmapOffBuilder.Options = string.IsNullOrWhiteSpace(bitmapOffBuilder.Options)
                 ? "-c enable_bitmapscan=off"
@@ -150,9 +155,12 @@ public sealed class ProcedureStatsRankingBitmapLiveTests
 
     /// <summary>The plain index scan counters so far: the table rows the zero-interval index fetched, the entries it read, and the table rows
     /// fetched through the indexes of the rollup's chunks. Read once the zero-interval index's read counter moved past
-    /// <paramref name="readAbove"/> (a backend reports its counters when it goes idle, so a read right after a statement can lag), and then
-    /// stayed the same across two reads in a row: a backend can report its index counters in more than one flush, so the read counter
-    /// rising does not mean the fetch counters of the same phase have landed, and one that lands late would count in the next phase (#11070).</summary>
+    /// <paramref name="readAbove"/> (a backend reports its counters when it exits or goes idle, so a read right after a statement can lag), and
+    /// then stayed the same across two reads in a row. The settle loop only covers the gap between a measured connection's close and its
+    /// backend's exit: two equal samples alone do not prove the phase's counters landed, because the idle-time flush takes each entry's lock
+    /// conditionally (this reader holds shared locks while it polls) and retries what it skipped about 10 seconds later. The measured
+    /// connections are therefore not pooled, so each ends its backend and the exit flush, which waits for the locks, lands the phase in one
+    /// flush (#11070).</summary>
     private static async Task<Counters> CountersAsync(NpgsqlConnection connection, CancellationToken ct, long readAbove)
     {
         var result = new Counters(0, 0, 0);
