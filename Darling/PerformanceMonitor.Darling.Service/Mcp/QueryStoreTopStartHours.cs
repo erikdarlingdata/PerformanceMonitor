@@ -249,8 +249,8 @@ internal static class QueryStoreTopStartHours
     /// <para>The tail reads <c>parts</c> twice (<c>top_keys</c> picks the limit's keys, <c>ranked</c> reads their rows), and <c>parts</c> is
     /// <c>NOT MATERIALIZED</c>, so each arm in it runs twice. The summary arm and the wide runs read their tables by index and stay inline. An
     /// edge is a wide-table read of one partial hour's rows by interval start, and most of what it reads the filters drop: on a 48-server store
-    /// the second pass of the two edges was two thirds of the statement's cold page reads (#10941). The edges are one <c>MATERIALIZED</c> CTE,
-    /// run once, and their kept rows are few, so <c>parts</c> reads them back from it.</para>
+    /// the second run of the two edges was 12.9 thousand of the statement's 18.8 thousand buffer hits (#10941). The edges are one
+    /// <c>MATERIALIZED</c> CTE, run once, and their kept rows are few, so <c>parts</c> reads them back from it.</para>
     /// </summary>
     internal static string BuildSql(Plan plan)
     {

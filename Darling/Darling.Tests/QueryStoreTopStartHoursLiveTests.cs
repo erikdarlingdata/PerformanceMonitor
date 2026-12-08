@@ -401,8 +401,8 @@ AND   NOT EXISTS (SELECT 1 FROM collect.query_store_compose_stamp_built AS b WHE
     /// #10941: the tail of the statement reads <c>parts</c> twice, once to pick the limit's keys and once to read their rows, and an arm of a
     /// <c>NOT MATERIALIZED</c> CTE runs once per read. The summary arm and the wide runs read their tables by index, but a partial edge is a
     /// wide-table read that drops most of what it reads, so its two arms (rows with an interval start, rows without) run once for the whole
-    /// statement. With both edges (four arms) and the wide runs (one arm each) the plan holds at most one scan of the wide table per arm. Run
-    /// twice they were two per arm. The rows of the same read are checked against the split statement above.
+    /// statement. With both edges (four arms) and the wide runs (inline, so two scans each) the plan holds at most 4 + 2 per run scans of the
+    /// wide table. With the edge arms inline too it held two per edge arm. The rows of the same read are checked against the split statement above.
     /// </summary>
     [Fact]
     public async Task TheEdgeArmsOfAPartialEdgeWindow_AreScannedOnceInThePlan_NotOncePerStepOfTheRank()
@@ -464,8 +464,9 @@ AND   NOT EXISTS (SELECT 1 FROM collect.query_store_compose_stamp_built AS b WHE
                         || (n.TryGetProperty("Alias", out var alias) && alias.GetString()!.Contains("query_store_interval_wide", StringComparison.Ordinal))));
 
             Assert.True(scans >= 1, "the plan scans the wide table for the edges");
-            var arms = 4 + plan.WideRuns.Count;
-            Assert.True(scans <= arms, $"the plan holds {scans} scans of the wide table for {arms} arms: an edge arm runs once per step of the rank");
+            /* The four edge arms once, and each wide run twice (it stays inline in parts, one read per step of the rank). */
+            var allowed = 4 + (2 * plan.WideRuns.Count);
+            Assert.True(scans <= allowed, $"the plan holds {scans} scans of the wide table for {allowed} allowed: an edge arm runs once per step of the rank");
         });
     }
 }
