@@ -522,6 +522,24 @@ public sealed class PerfCastTenantGrowthEngineTests
     }
 
     [Fact]
+    public void Schema_TemplateWithNoCaseTwinInTheNamedDatabase_ExactSchemaOnlyInAnotherDatabase_IsRefused_NamingBothDatabases()
+    {
+        // #10983 round 2: other.member matches no unit in database sample, and exists only in database other.
+        // It gets the same refusal as a case twin, not the "matches no tenant schema" list.
+        var schemas = new List<TenantDatabaseInput>
+        {
+            Schema("sample", "member", 2, size: 100 * Mb, growth: Mb),
+            Schema("sample", "other", 3, size: 100 * Mb, growth: Mb),
+            Schema("other", "member", 2, size: 100 * Mb, growth: Mb),
+        };
+        var result = RunSchemas(schemas, 1, 20, template: "other.member", host: "sample");
+
+        Assert.Null(result.Tenant);
+        Assert.True(result.TemplateMismatch);
+        Assert.Contains("names a schema in database other, while database_name is sample", result.RefusalReason);
+    }
+
+    [Fact]
     public void Schema_TemplateAndDatabaseNameInAnotherCase_StillProjectFromTheOnlyDatabaseCollected()
     {
         // #10983: only sample is collected, so SAMPLE.member names no schema in another database.
