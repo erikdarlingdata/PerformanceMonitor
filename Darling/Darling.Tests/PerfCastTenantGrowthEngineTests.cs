@@ -423,6 +423,34 @@ public sealed class PerfCastTenantGrowthEngineTests
     }
 
     [Fact]
+    public void Storage_AChosenUnitWhoseGrowthShowsAsZeroAddsZero_EvenForManyTenants()
+    {
+        // #11073: 0.001, 0.004 and 0 MB a day all show as 0 and tie, so the name picks bravo (0.004) as the median. 100 tenants of
+        // bravo's raw slope would add 0.4 MB a day: the forecast takes the growth the ranking used, so it adds 0.
+        var tie = new List<TenantDatabaseInput>
+        {
+            Db("alpha", 3, size: 100 * Mb, growth: 0.001 * Mb),
+            Db("bravo", 1, size: 100 * Mb, growth: 0.004 * Mb),
+            Db("charlie", 5, size: 100 * Mb, growth: 0),
+        };
+        var storage = Run(tie, 100).Storage!;
+        Assert.Equal(0d, storage.AddedGrowthBytesPerDay);
+        Assert.Contains("They add no growth, since bravo, the median database by growth, is not growing, at 0 MB a day (charlie, the database at the 90th percentile by growth, is not growing either).", storage.Sentence, StringComparison.Ordinal);
+
+        // The 90th percentile unit the same way: charlie (0.004) is chosen there and adds 0, not 0.4 MB a day.
+        var upper = new List<TenantDatabaseInput>
+        {
+            Db("alpha", 3, size: 100 * Mb, growth: 0),
+            Db("bravo", 1, size: 100 * Mb, growth: 0.001 * Mb),
+            Db("charlie", 5, size: 100 * Mb, growth: 0.004 * Mb),
+        };
+        var upperStorage = Run(upper, 100).Storage!;
+        Assert.Equal(0d, upperStorage.AddedGrowthBytesPerDay);
+        Assert.Equal(0d, upperStorage.UpperAddedGrowthBytesPerDay);
+        Assert.Contains("They add no growth, since bravo, the median database by growth, is not growing, at 0 MB a day (charlie, the database at the 90th percentile by growth, is not growing either).", upperStorage.Sentence, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void TenantMean_RunsOverEveryCountedHour_SoAnHourOfCpuInTenIsATenth()
     {
         // alpha has CPU in every hour, so every hour of the window is counted. bravo has 10% in one hour and no rows in the rest.

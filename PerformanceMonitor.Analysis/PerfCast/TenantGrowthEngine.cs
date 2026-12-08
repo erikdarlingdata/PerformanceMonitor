@@ -772,8 +772,9 @@ public static class TenantGrowthEngine
             upperSize = sizeUpper?.SizeBytesNow;
             sizeLog = sizeTenant?.SizeIncludesLog ?? true;
             upperSizeLog = sizeUpper?.SizeIncludesLog ?? true;
-            growth = growthTenant?.GrowthBytesPerDay;
-            upperGrowth = growthUpper?.GrowthBytesPerDay;
+            // #11073: the growth the forecast takes is the one the ranking used, so a chosen unit whose growth shows as 0 adds 0.
+            growth = growthTenant?.GrowthBytesPerDay is double tenantGrowth ? GrowthRank(tenantGrowth) : null;
+            upperGrowth = growthUpper?.GrowthBytesPerDay is double upperTenantGrowth ? GrowthRank(upperTenantGrowth) : null;
             sizeName = sizeTenant?.DatabaseName ?? "";
             upperSizeName = sizeUpper?.DatabaseName ?? "";
             growthName = growthTenant?.DatabaseName ?? "";
