@@ -22,8 +22,10 @@ namespace Darling.Tests;
 /// <summary>
 /// #11062: the Top Procedures grid's ranking pass reads the day's zero-interval rows (and the rollup) as bitmap scans, not as plain index
 /// scans that fetch each heap page one at a time. The test counts, in the statistics views, the table rows the zero-interval index fetched
-/// by plain index scans: the planner's own plan for the ranking statement fetches them that way on this seed (the control, which proves the
-/// seed can tell the two apart), and the grid's read fetches none, while it still returns the raw statement's rows.
+/// by plain index scans, and the table rows the indexes of the rollup's chunks fetched: the planner's own plan for the ranking statement fetches
+/// them that way on this seed (the control, which proves the seed can tell the two apart), and the grid's read fetches none, while it still
+/// returns the raw statement's rows. With bitmap scans off in the session, the grid's read keeps the planner's plan, which fetches by plain
+/// index scans, because turning those off too would leave only sequential scans.
 ///
 /// <para><b>#1776 own-store</b>: the test mints a scratch database, so the class is deliberately NOT in the <c>live-postgres</c> collection.</para>
 /// </summary>
@@ -76,27 +78,32 @@ public sealed class ProcedureStatsRankingBitmapLiveTests
             var whole = ViewerDataService.ProcSlicerWholeHours(Window.Start, Window.End, coverage.HourlyEndCeiling(TimescaleSupport.ProcedureStatsIoHourlyView, Window.Start))!.Value;
             var fromClause = coverage.StitchedRelationSql(TimescaleSupport.ProcedureStatsIoHourlyView, "f", Window.Start, RollupCoverage.StitchTier.Hourly);
 
-            /* The control: the ranking statement with the planner's own settings fetches the zero-interval rows by plain index scans. */
-            var before = await FetchedAsync(connection, ct, -1);
-            await using (var control = new NpgsqlConnection(scratch.ConnectionString))
-            {
-                await control.OpenAsync(ct);
-                await using var winners = new NpgsqlCommand(ViewerDataService.BuildRankedWinnersSql(fromClause), control);
-                AddRankingParameters(winners, Window.Start, Window.End, whole);
-                await using var reader = await winners.ExecuteReaderAsync(ct);
-                while (await reader.ReadAsync(ct))
-                {
-                }
-            }
-
-            var afterControl = await FetchedAsync(connection, ct, before.Read);
-            Assert.True(afterControl.Fetched > before.Fetched,
+            /* The control: the ranking statement with the planner's own settings fetches the zero-interval rows, and the rollup's rows, by plain index scans. */
+            var start = await CountersAsync(connection, ct, -1);
+            var afterControl = await RunControlAsync(connection, scratch.ConnectionString, fromClause, whole, start.Read, ct);
+            Assert.True(afterControl.Fetched > start.Fetched,
                 "The seed no longer makes the planner fetch the zero-interval rows by plain index scans, so this test cannot tell the two plans apart.");
+            Assert.True(afterControl.RollupFetched > start.RollupFetched,
+                "The seed no longer makes the planner fetch the rollup rows by plain index scans, so this test cannot tell the two plans apart.");
 
             var read = await viewer.GetTopProceduresByCpuRoutedAsync(ServerId, Window.Start, Window.End, cancellationToken: ct);
-            var afterGrid = await FetchedAsync(connection, ct, afterControl.Read);
+            var afterGrid = await CountersAsync(connection, ct, afterControl.Read);
             Assert.Equal(afterControl.Fetched, afterGrid.Fetched);
+            Assert.Equal(afterControl.RollupFetched, afterGrid.RollupFetched);
             Assert.Equal(expected, read.Rows.Select(Line).ToList());
+
+            /* A store with bitmap scans off (a server, database or role setting): turning plain index scans off too would leave only sequential
+               scans, so the grid's read keeps the planner's plan, like the control with the same setting, and returns the same rows. */
+            var bitmapOff = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Options = "-c enable_bitmapscan=off" }.ConnectionString;
+            var afterOffControl = await RunControlAsync(connection, bitmapOff, fromClause, whole, afterGrid.Read, ct);
+            Assert.True(afterOffControl.Fetched > afterGrid.Fetched,
+                "With bitmap scans off the planner no longer fetches the zero-interval rows by plain index scans, so this test cannot tell the two plans apart.");
+            await using var bitmapOffViewer = new ViewerDataService(bitmapOff);
+            var bitmapOffRead = await bitmapOffViewer.GetTopProceduresByCpuRoutedAsync(ServerId, Window.Start, Window.End, cancellationToken: ct);
+            var afterOffGrid = await CountersAsync(connection, ct, afterOffControl.Read);
+            Assert.True(afterOffGrid.Fetched > afterOffControl.Fetched,
+                "The grid's read turned plain index scans off with bitmap scans off, which leaves only sequential scans.");
+            Assert.Equal(expected, bitmapOffRead.Rows.Select(Line).ToList());
             bodySucceeded = true;
         }
         finally
@@ -117,23 +124,52 @@ public sealed class ProcedureStatsRankingBitmapLiveTests
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(whole.End, DateTimeKind.Unspecified) });
     }
 
-    /// <summary>The table rows the zero-interval index fetched by plain index scans so far, read once its counters moved past
-    /// <paramref name="readAbove"/> (a backend reports its counters when it goes idle, so a read right after a statement can lag).</summary>
-    private static async Task<(long Fetched, long Read)> FetchedAsync(NpgsqlConnection connection, CancellationToken ct, long readAbove)
+    /// <summary>Runs the ranking statement with the planner's own plan on a connection with <paramref name="connectionString"/>'s settings, then
+    /// reads the counters once they moved past <paramref name="readAbove"/>.</summary>
+    private static async Task<Counters> RunControlAsync(NpgsqlConnection connection, string connectionString, string fromClause,
+        (DateTime Start, DateTime End) whole, long readAbove, CancellationToken ct)
     {
-        (long Fetched, long Read) result = (0, 0);
+        await using (var control = new NpgsqlConnection(connectionString))
+        {
+            await control.OpenAsync(ct);
+            await using var winners = new NpgsqlCommand(ViewerDataService.BuildRankedWinnersSql(fromClause), control);
+            AddRankingParameters(winners, Window.Start, Window.End, whole);
+            await using var reader = await winners.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+            }
+        }
+
+        return await CountersAsync(connection, ct, readAbove);
+    }
+
+    /// <summary>The plain index scan counters so far: the table rows the zero-interval index fetched, the entries it read, and the table rows
+    /// fetched through the indexes of the rollup's chunks. Read once the zero-interval index's read counter moved past
+    /// <paramref name="readAbove"/> (a backend reports its counters when it goes idle, so a read right after a statement can lag).</summary>
+    private static async Task<Counters> CountersAsync(NpgsqlConnection connection, CancellationToken ct, long readAbove)
+    {
+        var result = new Counters(0, 0, 0);
         await TestWait.UntilAsync(async () =>
         {
             await Run(connection, "SELECT pg_stat_clear_snapshot()", ct);
             await using var command = new NpgsqlCommand(
-                "SELECT COALESCE(SUM(idx_tup_fetch), 0)::bigint, COALESCE(SUM(idx_tup_read), 0)::bigint FROM pg_stat_all_indexes WHERE indexrelname LIKE '%idx_procedure_stats_server_restart_rows_time'", connection);
+                @"SELECT COALESCE(SUM(idx_tup_fetch), 0)::bigint, COALESCE(SUM(idx_tup_read), 0)::bigint,
+       (SELECT COALESCE(SUM(s.idx_tup_fetch), 0)::bigint
+        FROM timescaledb_information.continuous_aggregates c
+        JOIN pg_inherits i ON i.inhparent = format('%I.%I', c.materialization_hypertable_schema, c.materialization_hypertable_name)::regclass
+        JOIN pg_stat_all_indexes s ON s.relid = i.inhrelid
+        WHERE c.view_name = @view)
+FROM pg_stat_all_indexes WHERE indexrelname LIKE '%idx_procedure_stats_server_restart_rows_time'", connection);
+            command.Parameters.AddWithValue("view", TimescaleSupport.ProcedureStatsIoHourlyView);
             await using var reader = await command.ExecuteReaderAsync(ct);
             await reader.ReadAsync(ct);
-            result = (reader.GetInt64(0), reader.GetInt64(1));
+            result = new Counters(reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2));
             return result.Read > readAbove;
         }, "the zero-interval index's counters to move after the ranking read", TimeSpan.FromSeconds(30), ct);
         return result;
     }
+
+    private readonly record struct Counters(long Fetched, long Read, long RollupFetched);
 
     private static async Task<List<string>> RawGridAsync(NpgsqlConnection connection, DateTime start, DateTime end, CancellationToken ct)
     {

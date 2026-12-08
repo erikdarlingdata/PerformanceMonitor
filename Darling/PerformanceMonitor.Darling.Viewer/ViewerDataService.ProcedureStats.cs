@@ -590,7 +590,7 @@ public sealed partial class ViewerDataService
         var noIndexScans = tags is not { Active: true };
         if (noIndexScans)
         {
-            await scope.AllowIndexScansAsync(false, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+            await scope.AllowIndexScansAsync(false, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
         }
 
         await using (var winners = scope.CreateCommand(QueryTagReadJoin.Apply(BuildRankedWinnersSql(fromClause), serverId, tags)))
@@ -614,7 +614,7 @@ public sealed partial class ViewerDataService
         if (noIndexScans)
         {
             /* The detail pass seeks the winners by name through the name index, and the raw fallback below is the planner's own plan. */
-            await scope.AllowIndexScansAsync(true, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+            await scope.AllowIndexScansAsync(true, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
         }
 
         if (databaseKeys.Count == 0 || databaseKeys.Contains(null) || objectKeys.Contains(null))
