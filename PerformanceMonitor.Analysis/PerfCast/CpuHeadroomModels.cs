@@ -104,6 +104,10 @@ public sealed record CpuLoadLabel(string Load, string Unit, string PerUnit)
 
     /// <summary>#10539: the hourly CPU tied to schemas, in percent of today's CPUs: the load the schema tenant unit passes.</summary>
     public static CpuLoadLabel SchemaCpu { get; } = new("the CPU tied to schemas", "percent of today's CPUs tied to schemas", "point of CPU tied to schemas");
+
+    /// <summary>#10539: the hourly CPU tied to Resource Governor workload groups, in percent of today's CPUs: the load the workload group
+    /// tenant unit passes.</summary>
+    public static CpuLoadLabel WorkloadGroupCpu { get; } = new("the CPU tied to workload groups", "percent of today's CPUs tied to workload groups", "point of CPU tied to workload groups");
 }
 
 /// <summary>
