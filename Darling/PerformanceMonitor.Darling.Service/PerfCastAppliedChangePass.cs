@@ -29,8 +29,15 @@ namespace PerformanceMonitor.Darling.Service;
 /// <param name="Deferred">Rows the pass did not reach before its deadline.</param>
 /// <param name="Failed">Rows whose read or write threw.</param>
 /// <param name="DeadlineReached">True when the deadline stopped the pass with rows left.</param>
+/// <param name="StartedElsewhere">Recorded rows another service started first: this pass's start wrote nothing and it measured nothing, so
+/// the next pass measures each from the stored set.</param>
+/// <param name="ResumeAfterId">The row the deadline stopped the pass on, or 0 when none was. The next pass reads the open rows after it
+/// first and this one last, so one slow row never holds back the rows behind it.</param>
+/// <param name="Reopened">Measured rows sent back to measuring at the pass's start, because a record made after their measurement falls
+/// inside their windows on their server or on one of their controls.</param>
 internal sealed record PerfCastAppliedChangePassResult(
-    int Started, int Measured, int Unmeasured, int StillMeasuring, int Waiting, int Deferred, int Failed, bool DeadlineReached);
+    int Started, int Measured, int Unmeasured, int StillMeasuring, int Waiting, int Deferred, int Failed, bool DeadlineReached,
+    int StartedElsewhere = 0, long ResumeAfterId = 0, int Reopened = 0);
 
 /// <summary>A server as the applied-change pass reads the registry: its engine word and whether it is enabled.</summary>
 internal sealed record PerfCastAppliedServer(int ServerId, string EngineKind, bool Enabled);
@@ -109,10 +116,12 @@ internal static class PerfCastAppliedChangePass
 
     /// <summary>Runs one pass as of <paramref name="nowUtc"/>, bounded by <paramref name="budget"/> on <paramref name="clock"/>.</summary>
     /// <param name="reads">The pass's reads. Null in the service, which reads the store (<see cref="PerfCastAppliedChangeReads.Store"/>).</param>
+    /// <param name="resumeAfterId">The last pass's <see cref="PerfCastAppliedChangePassResult.ResumeAfterId"/>: the open rows after it are
+    /// read first and it and the rows before it last. 0 reads every open row in id order.</param>
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "A failure on one row is logged and counted, never thrown.")]
     public static async Task<PerfCastAppliedChangePassResult> RunPassAsync(
         NpgsqlDataSource postgres, DateTime nowUtc, TimeSpan budget, TimeProvider clock, ILogger logger, CancellationToken cancellationToken,
-        PerfCastAppliedChangeReads? reads = null)
+        PerfCastAppliedChangeReads? reads = null, long resumeAfterId = 0)
     {
         ArgumentNullException.ThrowIfNull(postgres);
         ArgumentNullException.ThrowIfNull(clock);
@@ -123,13 +132,16 @@ internal static class PerfCastAppliedChangePass
         var token = linked.Token;
         var now = PerfCastAppliedChangeStore.Utc(nowUtc);
         reads ??= PerfCastAppliedChangeReads.Store(postgres, StatementSeconds);
-        int begun = 0, measured = 0, unmeasured = 0, stillMeasuring = 0, waiting = 0, failed = 0, done = 0;
+        int begun = 0, measured = 0, unmeasured = 0, stillMeasuring = 0, waiting = 0, failed = 0, done = 0, elsewhere = 0, reopened = 0;
+        long stoppedOn = 0;
         IReadOnlyList<PerfCastAppliedChange> open = [];
         bool PastDeadline() => clock.GetElapsedTime(started) >= budget || deadline.IsCancellationRequested;
 
         try
         {
-            open = await PerfCastAppliedChangeStore.ReadOpenAsync(postgres, MaxRowsRead, StatementSeconds, token);
+            // A record made after a measurement inside its windows sends that change back to measuring, so this pass measures it again.
+            reopened = await PerfCastAppliedChangeStore.ReopenAsync(postgres, StatementSeconds, token);
+            open = await PerfCastAppliedChangeStore.ReadOpenAsync(postgres, MaxRowsRead, resumeAfterId, StatementSeconds, token);
             var servers = open.Count == 0 ? new Dictionary<int, PerfCastAppliedServer>() : await ReadServersAsync(postgres, token);
             foreach (var row in open)
             {
@@ -138,6 +150,8 @@ internal static class PerfCastAppliedChangePass
                     break;
                 }
 
+                // The last row this pass reached, done or cut by the deadline: the next pass starts after it.
+                stoppedOn = row.AppliedChangeId;
                 try
                 {
                     var window = AppliedChangeEffectEngine.Window(row.AppliedAt);
@@ -159,6 +173,14 @@ internal static class PerfCastAppliedChangePass
                         }
 
                         var start = await StartAsync(postgres, row, server, servers, window, now, reads, token);
+                        if (!start.Written)
+                        {
+                            // Another service started the row first. Its stored set stands, and the next pass measures from it.
+                            elsewhere++;
+                            done++;
+                            continue;
+                        }
+
                         if (start.State != AppliedChangeRules.StateMeasuring)
                         {
                             state = start.State;
@@ -213,10 +235,12 @@ internal static class PerfCastAppliedChangePass
             logger.LogInformation("PerfCast applied changes: the {Budget} s deadline left {Deferred} changes for the next pass.", budget.TotalSeconds, deferred);
         }
 
-        return new PerfCastAppliedChangePassResult(begun, measured, unmeasured, stillMeasuring, waiting, deferred, failed, deadlineReached);
+        return new PerfCastAppliedChangePassResult(
+            begun, measured, unmeasured, stillMeasuring, waiting, deferred, failed, deadlineReached, elsewhere, deadlineReached ? stoppedOn : 0, reopened);
     }
 
-    private sealed record StartOutcome(string State, IReadOnlyList<int>? Controls, string ResultJson);
+    /// <summary>What a start chose and wrote. <paramref name="Written"/> is false when the row was no longer recorded with no set, so nothing was written.</summary>
+    private sealed record StartOutcome(string State, IReadOnlyList<int>? Controls, string ResultJson, bool Written);
 
     /// <summary>Chooses the control set of one recorded row from data before its applied time and writes the start.</summary>
     private static async Task<StartOutcome> StartAsync(
@@ -227,7 +251,7 @@ internal static class PerfCastAppliedChangePass
         var windows = await PerfCastAppliedChangeStore.ReadNamedChangeWindowsAsync(postgres, window.BeforeStartUtc, window.AfterEndUtc, StatementSeconds, token);
 
         // Only data from before the applied time: the before window's hours and the count samples up to the applied time.
-        var changed = await BuildAsync(server, server, window.BeforeStartUtc, window.BeforeEndUtc, window.AppliedAtUtc, appliedTimes, windows, reads, token);
+        var changed = await BuildAsync(server, server, window.BeforeStartUtc, window.BeforeEndUtc, window.AppliedAtUtc, appliedTimes, windows, reads, atStart: true, token);
         var candidates = new List<AppliedChangeServer>();
         foreach (var candidate in servers.Values.OrderBy(static s => s.ServerId))
         {
@@ -236,7 +260,7 @@ internal static class PerfCastAppliedChangePass
                 continue;
             }
 
-            candidates.Add(await BuildAsync(candidate, server, window.BeforeStartUtc, window.BeforeEndUtc, window.AppliedAtUtc, appliedTimes, windows, reads, token));
+            candidates.Add(await BuildAsync(candidate, server, window.BeforeStartUtc, window.BeforeEndUtc, window.AppliedAtUtc, appliedTimes, windows, reads, atStart: true, token));
         }
 
         var set = AppliedChangeEffectEngine.SelectControls(changed, candidates, row.AppliedAt);
@@ -275,9 +299,9 @@ internal static class PerfCastAppliedChangePass
             ["counted_after_hours"] = 0,
         };
         var json = Json(result);
-        await PerfCastAppliedChangeStore.WriteStartAsync(
+        bool written = await PerfCastAppliedChangeStore.WriteStartAsync(
             postgres, row.AppliedChangeId, state, controls, now, ceiling, state == AppliedChangeRules.StateUnmeasured ? now : null, json, StatementSeconds, token);
-        return new StartOutcome(state, controls, json);
+        return new StartOutcome(state, controls, json, written);
     }
 
     /// <summary>Measures one measuring row against the set it chose at start and writes the answer. Returns the state written.</summary>
@@ -287,7 +311,7 @@ internal static class PerfCastAppliedChangePass
     {
         var appliedTimes = await PerfCastAppliedChangeStore.ReadAppliedTimesAsync(postgres, row.AppliedChangeId, window.BeforeStartUtc, window.AfterEndUtc, StatementSeconds, token);
         var windows = await PerfCastAppliedChangeStore.ReadNamedChangeWindowsAsync(postgres, window.BeforeStartUtc, window.AfterEndUtc, StatementSeconds, token);
-        var changed = await BuildAsync(server, server, window.BeforeStartUtc, window.AfterEndUtc, window.AfterEndUtc, appliedTimes, windows, reads, token);
+        var changed = await BuildAsync(server, server, window.BeforeStartUtc, window.AfterEndUtc, window.AfterEndUtc, appliedTimes, windows, reads, atStart: false, token);
         var chosen = row.ControlServerIds ?? [];
         var controls = new List<AppliedChangeServer>();
         if (now >= window.SettledAtUtc)
@@ -297,7 +321,7 @@ internal static class PerfCastAppliedChangePass
             {
                 if (servers.TryGetValue(id, out var member))
                 {
-                    controls.Add(await BuildAsync(member, server, window.BeforeStartUtc, window.AfterEndUtc, window.AfterEndUtc, appliedTimes, windows, reads, token));
+                    controls.Add(await BuildAsync(member, server, window.BeforeStartUtc, window.AfterEndUtc, window.AfterEndUtc, appliedTimes, windows, reads, atStart: false, token));
                 }
             }
         }
@@ -383,12 +407,15 @@ internal static class PerfCastAppliedChangePass
 
     /// <summary>
     /// One server's engine inputs. Hours are read in <c>[hoursFrom, hoursTo)</c> and count samples in <c>[hoursFrom, countsTo)</c>, only for a
-    /// server of the changed server's engine word: any other is left out by the engine rule, so nothing of it is read.
+    /// server of the changed server's engine word: any other is left out by the engine rule, so nothing of it is read. At start a disabled
+    /// server's hours are not read, because the engine leaves a disabled candidate out. At measurement a member's stored hours are read
+    /// whatever its enabled flag now: a member disabled after its windows closed keeps its hours, and one disabled inside them is dropped
+    /// by the coverage rule.
     /// </summary>
     private static async Task<AppliedChangeServer> BuildAsync(
         PerfCastAppliedServer server, PerfCastAppliedServer changed, DateTime hoursFrom, DateTime hoursTo, DateTime countsTo,
         IReadOnlyList<(int ServerId, DateTime AppliedAt)> appliedTimes, IReadOnlyList<PerfCastNamedChangeWindow> windows,
-        PerfCastAppliedChangeReads reads, CancellationToken token)
+        PerfCastAppliedChangeReads reads, bool atStart, CancellationToken token)
     {
         IReadOnlyList<AppliedChangeHour> hours = [];
         IReadOnlyList<CpuCountSample> counts = [];
@@ -397,7 +424,7 @@ internal static class PerfCastAppliedChangePass
         if (sqlServer && string.Equals(server.EngineKind, changed.EngineKind, StringComparison.OrdinalIgnoreCase))
         {
             (counts, edition) = await reads.Counts(server.ServerId, hoursFrom, countsTo, token);
-            if (server.Enabled)
+            if (server.Enabled || !atStart)
             {
                 hours = await reads.Hours(server.ServerId, hoursFrom, hoursTo, token);
             }

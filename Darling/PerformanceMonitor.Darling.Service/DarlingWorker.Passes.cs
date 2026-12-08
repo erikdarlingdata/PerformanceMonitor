@@ -1544,11 +1544,16 @@ public sealed partial class DarlingWorker
         }
     }
 
+    /// <summary>#10536: the row the last applied-change pass's deadline stopped on (<see cref="PerfCastAppliedChangePassResult.ResumeAfterId"/>),
+    /// 0 when the last pass reached every row. Held in the process: a restart reads every open row in id order again.</summary>
+    private long _perfCastAppliedResumeAfterId;
+
     /// <summary>
     /// #10536: the hourly PerfCast applied-change pass (<see cref="PerfCastAppliedChangePass.RunPassAsync"/>), its own pass with its own
     /// deadline (<see cref="PerfCastAppliedChangePass.Budget"/>), recorded as a step of the PerfCast checks pass. It chooses each recorded
     /// change's control set once and measures each measuring one. Its own catch-all: a failure is logged and never fails the tick or another pass.
     /// </summary>
+
     private async Task MeasurePerfCastAppliedChangesAsync(CancellationToken stoppingToken)
     {
         try
@@ -1556,10 +1561,12 @@ public sealed partial class DarlingWorker
             await PassSteps.StepAsync(StorePassSteps.PerfCastChecksPass, "perfcast_applied_changes", async () =>
             {
                 var pass = await PerfCastAppliedChangePass.RunPassAsync(
-                    _postgres!, DateTime.UtcNow, PerfCastAppliedChangePass.Budget, TimeProvider.System, _logger, stoppingToken);
+                    _postgres!, DateTime.UtcNow, PerfCastAppliedChangePass.Budget, TimeProvider.System, _logger, stoppingToken,
+                    resumeAfterId: _perfCastAppliedResumeAfterId);
+                _perfCastAppliedResumeAfterId = pass.ResumeAfterId;
                 return new StorePassSteps.StepCounts(
                     Built: pass.Started + pass.Measured + pass.Unmeasured, Failed: pass.Failed,
-                    Detail: $"{pass.Started} started, {pass.Measured} measured, {pass.Unmeasured} unmeasured, {pass.StillMeasuring} still measuring{(pass.Deferred > 0 ? $", {pass.Deferred} left for the next pass" : "")}");
+                    Detail: $"{pass.Started} started, {pass.Measured} measured, {pass.Unmeasured} unmeasured, {pass.StillMeasuring} still measuring{(pass.StartedElsewhere > 0 ? $", {pass.StartedElsewhere} started by another service" : "")}{(pass.Reopened > 0 ? $", {pass.Reopened} reopened by a later record" : "")}{(pass.Deferred > 0 ? $", {pass.Deferred} left for the next pass" : "")}");
             });
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

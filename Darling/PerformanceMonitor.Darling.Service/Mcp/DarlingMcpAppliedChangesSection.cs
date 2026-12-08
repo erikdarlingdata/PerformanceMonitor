@@ -42,15 +42,33 @@ internal static class DarlingMcpAppliedChangesSection
         "A measuring entry shows only its counted after-window hours: no effect number is shown until the after window is complete and 6 hours have passed. " +
         "An unmeasured entry carries one reason and no number. A measured entry's effect is negative when cores were saved. The projection is not changed by this effect.";
 
-    /// <summary>What the section read: one page of the server's rows, the server's row count and the store's class counts.</summary>
-    internal sealed record Read(IReadOnlyList<PerfCastAppliedChange> Rows, int Total, IReadOnlyList<PerfCastAppliedClassCount> Classes);
+    /// <summary>What the section read: one page of the server's rows, the server's row count and the store's class counts. A section the
+    /// store could not read carries <paramref name="UnavailableReason"/> and nothing else.</summary>
+    internal sealed record Read(IReadOnlyList<PerfCastAppliedChange> Rows, int Total, IReadOnlyList<PerfCastAppliedClassCount> Classes, string? UnavailableReason = null);
 
-    /// <summary>Reads one page of the server's rows from <paramref name="offset"/> and the store's class counts.</summary>
+    /// <summary>
+    /// Reads one page of the server's rows from <paramref name="offset"/> and the store's class counts, which are read whether or not this
+    /// server has a row. A store with no applied-change table (below V346) or a login with no SELECT on it answers a section that names the
+    /// reason, so the watches still answer.
+    /// </summary>
     internal static async Task<Read> ReadAsync(NpgsqlDataSource postgres, int serverId, int offset, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
-        var (rows, total) = await PerfCastAppliedChangeStore.ReadServerPageAsync(postgres, serverId, offset, PageSize, commandTimeoutSeconds, cancellationToken);
-        var classes = total == 0 ? [] : await PerfCastAppliedChangeStore.ReadClassCountsAsync(postgres, commandTimeoutSeconds, cancellationToken);
-        return new Read(rows, total, classes);
+        try
+        {
+            var (rows, total) = await PerfCastAppliedChangeStore.ReadServerPageAsync(postgres, serverId, offset, PageSize, commandTimeoutSeconds, cancellationToken);
+            var classes = await PerfCastAppliedChangeStore.ReadClassCountsAsync(postgres, commandTimeoutSeconds, cancellationToken);
+            return new Read(rows, total, classes);
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)
+        {
+            return new Read([], 0, [], string.Create(CultureInfo.InvariantCulture,
+                $"{PerfCastAppliedChangeStore.Table} does not exist: the store is below V{PerfCastAppliedChangeStore.Version}, so no applied change can be read."));
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.InsufficientPrivilege)
+        {
+            return new Read([], 0, [],
+                $"The store login has no SELECT on {PerfCastAppliedChangeStore.Table}: re-run provision-roles.sql after the migration, then the applied changes can be read.");
+        }
     }
 
     /// <summary>
@@ -71,6 +89,15 @@ internal static class DarlingMcpAppliedChangesSection
     internal static JsonObject Build(Read read, int offset)
     {
         ArgumentNullException.ThrowIfNull(read);
+        if (read.UnavailableReason is not null)
+        {
+            return new JsonObject
+            {
+                ["applied_status"] = "unavailable",
+                ["applied_unavailable_reason"] = read.UnavailableReason,
+            };
+        }
+
         var entries = read.Rows.Select(Entry).ToList();
         var classes = new JsonArray(read.Classes.Select(c => (JsonNode)new JsonObject
         {

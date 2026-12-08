@@ -45,7 +45,8 @@ public sealed class DarlingMcpPerfCastAppliedTools
         "consumer_kind is query, procedure or none, and consumer_key is the key get_headroom_projection's ceilings section shows (a query hash, or database.schema.name for a procedure): " +
         "required unless the kind is none, and refused when it is none. applied_at is ISO-8601 UTC, not after now and at most 7 days before now, so the week after it is still open. " +
         "A note is one line of at most 500 characters with no control characters. " +
-        "Recording the same change again (same server, class, consumer and applied_at) writes no second row and answers the first record's id and state, so a retry after a timeout is safe. " +
+        "Recording the same change again (same server, class, consumer and applied_at) writes no second row and answers the first record's id, state and note (a different note is not stored, and the message says so), so a retry after a timeout is safe. " +
+        "A new record falling inside a measured change's windows, on its server or on one of its controls, is counted: the next hourly pass returns that change to measuring and measures it again. " +
         "The service's hourly pass then chooses the control set once, from data before applied_at, and never changes it except to drop a member. get_change_watches lists the record under applied_changes " +
         "with its state: recorded (no control set yet), measuring (the after week is not complete, and no effect number is shown), measured (the effect in cores, its percent and an 80% band) " +
         "or unmeasured (with one reason, never a number). The effect never changes get_headroom_projection. " +
@@ -154,7 +155,8 @@ public sealed class DarlingMcpPerfCastAppliedTools
                 },
                 message = inserted
                     ? "Recorded. The hourly pass chooses its control set and measures it once the week after applied_at is complete. get_change_watches lists it under applied_changes."
-                    : "This change was already recorded: the first record is answered as it stands, and no second row was written.",
+                    : "This change was already recorded: the first record is answered as it stands, and no second row was written." +
+                      (string.Equals(text, row.Note, StringComparison.Ordinal) ? "" : " The note given here was not stored: the first record's note is kept."),
             }, McpHelpers.JsonOptions);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

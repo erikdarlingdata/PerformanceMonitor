@@ -125,8 +125,30 @@ WHERE server_id = $1
 SELECT " + Columns + @"
 FROM config.perfcast_applied_changes
 WHERE state IN ('recorded', 'measuring')
-ORDER BY applied_change_id
+ORDER BY (applied_change_id > $2) DESC, applied_change_id
 LIMIT $1";
+
+    /* A record made after a change was measured that falls inside its windows, on its server or on one of its controls, reopens it, so
+       the pass measures it again and the engine makes it unmeasured (its own server) or drops that control. A record made before the
+       measurement was read by it. The windows are [before start, after end) of AppliedChangeEffectEngine.Window: the applied hour less a
+       week, to the hour after the applied time (the applied hour itself when it is a whole hour) plus a week. */
+    private const string ReopenSql = @"
+UPDATE config.perfcast_applied_changes AS c
+SET state = 'measuring',
+    measured_at = NULL
+WHERE c.state = 'measured'
+  AND EXISTS
+  (
+      SELECT 1
+      FROM config.perfcast_applied_changes AS r
+      WHERE r.applied_change_id <> c.applied_change_id
+        AND r.recorded_at > c.measured_at
+        AND (r.server_id = c.server_id OR r.server_id = ANY (c.control_server_ids))
+        AND r.applied_at AT TIME ZONE 'UTC' >= date_trunc('hour', c.applied_at AT TIME ZONE 'UTC') - make_interval(hours => $1)
+        AND r.applied_at AT TIME ZONE 'UTC' < date_trunc('hour', c.applied_at AT TIME ZONE 'UTC')
+            + CASE WHEN c.applied_at = date_trunc('hour', c.applied_at AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' THEN interval '0 hours' ELSE interval '1 hour' END
+            + make_interval(hours => $1)
+  )";
 
     private const string ServerPageSql = @"
 SELECT " + Columns + @", count(*) OVER ()::integer
@@ -222,14 +244,27 @@ WHERE applied_change_id = $1
         throw new InvalidOperationException("The applied change was neither written nor found: its row was removed between the insert and the read.");
     }
 
-    /// <summary>The recorded and measuring rows, oldest record first, at most <paramref name="limit"/>.</summary>
+    /// <summary>Returns to measuring every measured row that a record made after its measurement falls inside the windows of, on the row's
+    /// server or on one of its controls, and answers how many. The control set is kept, and the pass measures each again.</summary>
+    public static async Task<int> ReopenAsync(NpgsqlDataSource postgres, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        await using var command = postgres.CreateCommand(ReopenSql);
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = PerformanceMonitor.Analysis.PerfCast.AppliedChangeRules.WindowHours });
+        return await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    /// <summary>The recorded and measuring rows, at most <paramref name="limit"/>: the rows after <paramref name="resumeAfterId"/> in id
+    /// order, then it and the rows before it in id order. 0 reads every row in id order.</summary>
     public static async Task<IReadOnlyList<PerfCastAppliedChange>> ReadOpenAsync(
-        NpgsqlDataSource postgres, int limit, int commandTimeoutSeconds, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, int limit, long resumeAfterId, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(postgres);
         await using var command = postgres.CreateCommand(OpenSql);
         command.CommandTimeout = commandTimeoutSeconds;
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = limit });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = resumeAfterId });
         var rows = new List<PerfCastAppliedChange>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
