@@ -1,0 +1,177 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Analysis.PerfCast;
+using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Darling.Viewer;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #10977: the Viewer's PerfCast read carries the plan risks <c>get_headroom_projection</c>'s plan_risk section lists, for the same server
+/// at the same as-of over one scratch store, and it parses the plans off the caller's synchronization context (the dispatcher, in the
+/// Viewer).
+/// </summary>
+[Collection("live-postgres")]
+public sealed class PerfCastTabPlanRiskLiveTests
+{
+    private static int BoxId => HeadroomCeilingsReadLiveTests.BoxId;
+    private const string BoxServer = HeadroomCeilingsReadLiveTests.BoxServer;
+    private static DateTime AsOf => HeadroomCeilingsReadLiveTests.AsOf;
+    private const int LookbackDays = 21;
+
+    /// <summary>A Wednesday inside the 21-day lookback, where the candidate rows are collected.</summary>
+    private static readonly DateTime Matched = new(2026, 11, 25, 14, 0, 0, DateTimeKind.Utc);
+
+    private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+
+    /// <summary>The store: migrated, the server registered, the whole lookback's CPU, and two queries whose stored plan crosses at 1.3x.</summary>
+    private static async Task SeedAsync(ScratchPostgres scratch, CancellationToken ct)
+    {
+        await using var c = new NpgsqlConnection(scratch.ConnectionString);
+        await c.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(c, ct);
+        await using (var probe = new NpgsqlCommand("SELECT to_regclass('collect." + TimescaleSupport.PerfmonIntervalBaselineView + "') IS NULL", c))
+        {
+            if (await probe.ExecuteScalarAsync(ct) is true)
+            {
+                await DarlingMcpTestData.ExecAsync(c, ct, TimescaleSupport.CreateBaselineFallbackViewSql(TimescaleSupport.PerfmonIntervalBaselineView, TimescaleSupport.CreatePerfmonIntervalBaselineSql));
+            }
+        }
+
+        await DarlingMcpTestData.RegisterServerAsync(c, BoxId, BoxServer, ct);
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            "INSERT INTO config.config_monitored_servers (server_id, name, host) VALUES ($1, $2, 'h1')", BoxId, BoxServer);
+        await HeadroomCeilingsReadLiveTests.CpuAsync(c, ct, BoxId, BoxServer, 60);
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds, query_plan_xml, max_grant_kb)
+VALUES (1, $3, $1, $2, 'db', '0xE01', '0xE01', 50000000, 50000000, 10, 3600, $4, 2048),
+       (2, $3, $1, $2, 'db', '0xE02', '0xE02', 40000000, 40000000, 10, 3600, $4, 2048)",
+            BoxId, BoxServer, DarlingMcpTestData.Naive(Matched.AddMinutes(30)), HeadroomPlanRiskReadLiveTests.CrossingPlanXml);
+    }
+
+    private static ViewerPerfCastQuery Query() =>
+        new(new DarlingServer(BoxId, BoxServer, BoxServer, true, null), AsOf, LookbackDays, 28, 1.0, LevelShiftChoice.Unresolved);
+
+    private static async Task WithStoreAsync(Func<NpgsqlDataSource, ViewerDataService, CancellationToken, Task> body)
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the PerfCast plan risk live tests (they mint their own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await SeedAsync(scratch, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+            await using var viewer = new ViewerDataService(scratch.ConnectionString);
+            await body(postgres, viewer, ct);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    [Fact]
+    public async Task TheTabsRead_ListsTheQueriesTheToolsPlanRiskSectionLists()
+    {
+        await WithStoreAsync(async (postgres, viewer, ct) =>
+        {
+            var tool = JsonDocument.Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(
+                    postgres, BoxServer, lookback_days: LookbackDays, as_of: HeadroomCeilingsReadLiveTests.AsOfText, cancellationToken: ct))
+                .RootElement.GetProperty("plan_risk");
+            Assert.Equal(PlanRiskEngine.StatePlanRisk, tool.GetProperty("state").GetString());
+            var toolHashes = tool.GetProperty("queries").EnumerateArray().Select(q => q.GetProperty("query_hash").GetString()).ToList();
+            Assert.Equal(["0xE01", "0xE02"], toolHashes);
+
+            var read = await viewer.ReadPerfCastCpuAsync(Query(), ct);
+            Assert.Equal(ViewerPerfCastRead.Data, read.Status);
+            Assert.NotNull(read.PlanRisk);
+            Assert.Equal(PlanRiskEngine.StatePlanRisk, read.PlanRisk.State);
+            var result = Assert.IsType<PlanRiskResult>(read.PlanRisk.Result);
+            Assert.Equal(toolHashes, result.Queries.Select(q => q.QueryHash).ToList());
+            Assert.Equal(tool.GetProperty("queries").EnumerateArray().Select(q => q.GetProperty("crossing_multiplier").GetDecimal()).ToList(),
+                result.Queries.Select(q => q.CrossingMultiplier).ToList());
+        });
+    }
+
+    [Fact]
+    public async Task TheTabsRead_ParsesThePlansOffTheCallersSynchronizationContext()
+    {
+        await WithStoreAsync(async (_, viewer, ct) =>
+        {
+            /* The caller's context stands in for the dispatcher: every continuation posted to it runs with it current. A parse that ran
+               inline after an await on it would see it current at the seam just before the plans are parsed. */
+            var callers = new MarkedContext();
+            bool? onCallersContext = null;
+            viewer.PlanRiskBeforePlanParseOverride = _ =>
+            {
+                onCallersContext = SynchronizationContext.Current is MarkedContext;
+                return Task.CompletedTask;
+            };
+
+            var previous = SynchronizationContext.Current;
+            Task<ViewerPerfCastRead> pending;
+            SynchronizationContext.SetSynchronizationContext(callers);
+            try
+            {
+                pending = viewer.ReadPerfCastCpuAsync(Query(), ct);
+            }
+            finally
+            {
+                SynchronizationContext.SetSynchronizationContext(previous);
+            }
+
+            var read = await pending;
+            Assert.Equal(PlanRiskEngine.StatePlanRisk, read.PlanRisk?.State);
+            Assert.True(callers.Posts > 0, "the read posted no continuation to the caller's context, so the test shows nothing");
+            Assert.False(onCallersContext ?? true, "the plan risk read parsed its plans on the caller's synchronization context");
+        });
+    }
+
+    /// <summary>A synchronization context that runs each posted callback on the thread pool with itself current, as a dispatcher runs its
+    /// queue with its own context current.</summary>
+    private sealed class MarkedContext : SynchronizationContext
+    {
+        private int _posts;
+
+        public int Posts => Volatile.Read(ref _posts);
+
+        public override void Post(SendOrPostCallback d, object? state)
+        {
+            Interlocked.Increment(ref _posts);
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                var prior = Current;
+                SetSynchronizationContext(this);
+                try
+                {
+                    d(state);
+                }
+                finally
+                {
+                    SetSynchronizationContext(prior);
+                }
+            });
+        }
+
+        public override void Send(SendOrPostCallback d, object? state) => d(state);
+
+        public override SynchronizationContext CreateCopy() => this;
+    }
+}

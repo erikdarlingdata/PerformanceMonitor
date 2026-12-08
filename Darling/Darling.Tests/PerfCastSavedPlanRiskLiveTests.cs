@@ -49,9 +49,9 @@ VALUES (1, $3, $1, $2, 'db', '0xE01', '0xE01', 50000000, 50000000, 10, 3600, $4,
     private static JsonElement Parse(string json) => JsonDocument.Parse(json).RootElement;
 
     /// <summary>A save at 1x as of <see cref="AsOf"/>, asserted saved with the whole reply as the failure text.</summary>
-    private static async Task<JsonElement> SaveAsync(NpgsqlDataSource postgres, CancellationToken ct)
+    private static async Task<JsonElement> SaveAsync(NpgsqlDataSource postgres, CancellationToken ct, CapturingTestLogger? logger = null)
     {
-        var json = await DarlingMcpPerfCastSaveTools.SavePerfCastProjectionAsync(postgres, BoxServer, null, 21, 28, 1.0, null, AsOf, null, ct);
+        var json = await DarlingMcpPerfCastSaveTools.SavePerfCastProjectionAsync(postgres, BoxServer, null, 21, 28, 1.0, null, AsOf, logger, ct);
         var root = Parse(json);
         Assert.True(root.TryGetProperty("status", out var status) && status.GetString() == "saved", json);
         return root;
@@ -123,15 +123,20 @@ VALUES (1, $3, $1, $2, 'db', '0xE01', '0xE01', 50000000, 50000000, 10, 3600, $4,
         await HeadroomCeilingsReadLiveTests.WithStoreAsync(SeedAsync, async (postgres, ct) =>
         {
             JsonElement saved;
+            var logger = new CapturingTestLogger();
             DarlingMcpHeadroomPlanRisk.TestOnlyBeforePlanParse.Value = _ => Task.FromException(new InvalidOperationException("seam"));
             try
             {
-                saved = await SaveAsync(postgres, ct);
+                saved = await SaveAsync(postgres, ct, logger);
             }
             finally
             {
                 DarlingMcpHeadroomPlanRisk.TestOnlyBeforePlanParse.Value = null;
             }
+
+            /* The failure's warning line names the tool that read the section, the save, not get_headroom_projection. */
+            var warning = Assert.Single(logger.Lines, l => l.Contains("the plan risk read", StringComparison.Ordinal));
+            Assert.StartsWith("Warning: save_perfcast_projection: the plan risk read for server ", warning, StringComparison.Ordinal);
 
             const string note = "Saved with no plan_risk, because its read failed or ran past its time: The plan risk read failed (InvalidOperationException), so no plan risks are given. The CPU answer is complete.";
             Assert.Equal("saved", saved.GetProperty("status").GetString());

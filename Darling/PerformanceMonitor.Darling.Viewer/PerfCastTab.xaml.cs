@@ -26,8 +26,11 @@ namespace PerformanceMonitor.Darling.Viewer;
 public sealed record PerfCastLimitRow(string Subject, string TodayUse, string Limit, string Basis, string State, string Headroom, bool IsCurrentProblem);
 
 /// <summary>One row of the PerfCast plan risk table (#10977), built from one listed <see cref="PlanRiskEntry"/>: the query hash, the data
-/// multiplier its grant crosses the line at, the entry's state word, today's grant and the line with its source.</summary>
-public sealed record PerfCastPlanRiskRow(string QueryHash, string Multiplier, string State, string Grant, string Line, string Sentence);
+/// multiplier its grant crosses the line at, the entry's state word, today's grant and the line with its source. The grid sorts the
+/// multiplier and grant columns on <paramref name="MultiplierSort"/> (1.0 for a query capped or spilling today, so "today" sorts first) and
+/// <paramref name="GrantSortKb"/> (null when today's grant is not known), not on their display text.</summary>
+public sealed record PerfCastPlanRiskRow(
+    string QueryHash, string Multiplier, string State, string Grant, string Line, string Sentence, decimal MultiplierSort, long? GrantSortKb);
 
 /// <summary>
 /// PerfCast (#10529): one server's CPU headroom projection, read only, over <see cref="ViewerDataService.ReadPerfCastCpuAsync"/>, the
@@ -307,17 +310,21 @@ public partial class PerfCastTab : UserControl
     internal static IReadOnlyList<PerfCastPlanRiskRow> PlanRiskRows(PlanRiskResult? result) =>
         result is null
             ? Array.Empty<PerfCastPlanRiskRow>()
-            : result.Queries.Select(q => new PerfCastPlanRiskRow(
-                q.QueryHash,
-                string.Equals(q.State, PlanRiskEngine.EntryCrossesWithGrowth, StringComparison.Ordinal)
-                    ? q.CrossingMultiplier.ToString("0.0#", CultureInfo.InvariantCulture) + "x"
-                    : "today",
-                q.State,
-                q.TodayKb is { } kb ? kb.ToString("N0", CultureInfo.InvariantCulture) + " KB" : "not known",
-                q.LineKb is { } line
-                    ? string.Create(CultureInfo.InvariantCulture, $"{q.LineKind} {line:N0} KB ({q.LineSource})")
-                    : q.LineKind,
-                q.Sentence)).ToList();
+            : result.Queries.Select(q =>
+            {
+                bool crosses = string.Equals(q.State, PlanRiskEngine.EntryCrossesWithGrowth, StringComparison.Ordinal);
+                return new PerfCastPlanRiskRow(
+                    q.QueryHash,
+                    crosses ? q.CrossingMultiplier.ToString("0.0#", CultureInfo.InvariantCulture) + "x" : "today",
+                    q.State,
+                    q.TodayKb is { } kb ? kb.ToString("N0", CultureInfo.InvariantCulture) + " KB" : "not known",
+                    q.LineKb is { } line
+                        ? string.Create(CultureInfo.InvariantCulture, $"{q.LineKind} {line:N0} KB ({q.LineSource})")
+                        : q.LineKind,
+                    q.Sentence,
+                    crosses ? q.CrossingMultiplier : 1.0m,
+                    q.TodayKb);
+            }).ToList();
 
     /// <summary>The line under the plan risk table that counts the flagged queries left off its list, null when none are.</summary>
     internal static string? PlanRiskLeftOffText(PlanRiskResult? result) =>

@@ -65,10 +65,11 @@ internal static class DarlingMcpHeadroomPlanRisk
     /// The section for one projection over [<paramref name="windowEnd"/> - <paramref name="lookbackDays"/>, <paramref name="windowEnd"/>].
     /// A PostgreSQL target answers <see cref="StateNotCollected"/>, a read that throws or runs past <paramref name="commandTimeoutSeconds"/>
     /// answers <see cref="StateFailed"/>, and only the caller's own cancellation propagates. <paramref name="knownEngineKind"/> is the
-    /// engine kind the limits read found, null reads it here.
+    /// engine kind the limits read found, null reads it here. <paramref name="toolName"/> is the calling tool, which a failure's warning
+    /// line names.
     /// </summary>
     internal static async Task<PlanRiskSection> ReadSectionAsync(
-        NpgsqlDataSource postgres, int serverId, string serverName, DateTime windowEnd, int lookbackDays, int commandTimeoutSeconds,
+        NpgsqlDataSource postgres, int serverId, string serverName, string toolName, DateTime windowEnd, int lookbackDays, int commandTimeoutSeconds,
         ILogger? logger, CancellationToken cancellationToken, EngineKindRead? knownEngineKind = null)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -93,7 +94,7 @@ internal static class DarlingMcpHeadroomPlanRisk
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            logger?.LogWarning(ex, "get_headroom_projection: the plan risk read for server {ServerId} failed; the answer goes without its plan risks.", serverId);
+            logger?.LogWarning(ex, "{Tool}: the plan risk read for server {ServerId} failed; the answer goes without its plan risks.", toolName, serverId);
             var timedOut = ex is TimeoutException || ex.InnerException is TimeoutException || ex is OperationCanceledException;
             return new(Status(StateFailed, timedOut
                 ? string.Create(Inv, $"The plan risk read timed out after {commandTimeoutSeconds} s, so no plan risks are given. The CPU answer is complete.")

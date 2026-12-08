@@ -119,9 +119,9 @@
                       GridLinesVisibility="Horizontal" HeadersVisibility="Column" ColumnHeaderHeight="30" MaxHeight="180">
                 <DataGrid.Columns>
                     <DataGridTextColumn Header="Query hash" Binding="{Binding QueryHash}" Width="170"/>
-                    <DataGridTextColumn Header="Crosses at" Binding="{Binding Multiplier}" Width="90"/>
+                    <DataGridTextColumn Header="Crosses at" Binding="{Binding Multiplier}" SortMemberPath="MultiplierSort" Width="90"/>
                     <DataGridTextColumn Header="State" Binding="{Binding State}" Width="150"/>
-                    <DataGridTextColumn Header="Grant today" Binding="{Binding Grant}" Width="120"/>
+                    <DataGridTextColumn Header="Grant today" Binding="{Binding Grant}" SortMemberPath="GrantSortKb" Width="120"/>
                     <DataGridTextColumn Header="Line" Binding="{Binding Line}" Width="*">
                         <DataGridTextColumn.ElementStyle>
                             <Style TargetType="TextBlock">

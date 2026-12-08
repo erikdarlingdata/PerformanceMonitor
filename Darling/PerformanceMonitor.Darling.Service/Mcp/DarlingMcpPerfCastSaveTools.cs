@@ -115,7 +115,8 @@ public sealed class DarlingMcpPerfCastSaveTools
             /* #10977: the plan_risk section as get_headroom_projection answers it at the save's as_of, under its own deadline. A read that fails
                or runs past it answers the failed state, which is saved as plan_risk_note, and the save goes on. */
             var planRiskTask = DarlingMcpHeadroomPlanRisk.ReadSectionAsync(
-                postgres, server.ServerId, server.DisplayName, windowEnd, lookback_days, DarlingMcpHeadroomPlanRisk.ReadSeconds, logger, cancellationToken);
+                postgres, server.ServerId, server.DisplayName, "save_perfcast_projection", windowEnd, lookback_days, DarlingMcpHeadroomPlanRisk.ReadSeconds, logger,
+                cancellationToken);
             var memoryMb = await PerfCastConsumerReader.ReadMemoryMbAsync(postgres, server.ServerId, windowEnd, McpCommandDeadlines.ReadSeconds, cancellationToken);
             var (consumers, failedKinds) = await consumersTask;
             var (planRisk, planRiskNote) = PlanRiskOf((await planRiskTask).Node);

@@ -85,6 +85,43 @@ public sealed class PerfCastTabPlanRiskRenderTests
         });
     }
 
+    private static PlanRiskEntry Entry(string hash, int rank, string state, decimal multiplier, long todayKb) =>
+        new(hash, "db", 50000 - rank, rank, PlanRiskEngine.SignalGrant, state, multiplier, PlanRiskEngine.LinePerQueryGrantCap, 52428,
+            PlanRiskEngine.LineSourcePlan, todayKb, todayKb, null, null, "estimated", ["Sort"], "Sentence.");
+
+    /// <summary>The order of the grid's rows after a sort on the column headed <paramref name="header"/>, the sort a header click asks of
+    /// the grid's view through the column's own SortMemberPath.</summary>
+    private static List<string> SortedOn(PerfCastTab tab, string header)
+    {
+        var grid = (DataGrid)tab.FindName("PlanRiskDataGrid");
+        var column = Assert.Single(grid.Columns, c => string.Equals(c.Header as string, header, StringComparison.Ordinal));
+        var view = System.Windows.Data.CollectionViewSource.GetDefaultView(grid.ItemsSource);
+        view.SortDescriptions.Clear();
+        view.SortDescriptions.Add(new System.ComponentModel.SortDescription(column.SortMemberPath, System.ComponentModel.ListSortDirection.Ascending));
+        return view.Cast<PerfCastPlanRiskRow>().Select(r => r.QueryHash).ToList();
+    }
+
+    [Fact]
+    public void TheMultiplierAndGrantColumns_SortOnTheirNumbers_NotTheirText()
+    {
+        StaTestThread.Run(() =>
+        {
+            /* As text, "10,000 KB" sorts before "9,000 KB", and "today" after "2.0x". */
+            var result = new PlanRiskResult(
+                PlanRiskEngine.StatePlanRisk, "Three queries.", 3, 3, 0, 0,
+                [
+                    Entry("0xA", 1, PlanRiskEngine.EntryCrossesWithGrowth, 2.0m, 10_000),
+                    Entry("0xB", 2, PlanRiskEngine.EntryCappedToday, 1.0m, 100_000),
+                    Entry("0xC", 3, PlanRiskEngine.EntryCrossesWithGrowth, 10.0m, 9_000),
+                ],
+                0, [PlanRiskEngine.SeekTippingPointLeftOut], [], 100_000, null);
+            var tab = Shown(new ViewerPerfCastPlanRisk(result.State, result.Sentence, result));
+
+            Assert.Equal(["0xC", "0xA", "0xB"], SortedOn(tab, "Grant today"));
+            Assert.Equal(["0xB", "0xA", "0xC"], SortedOn(tab, "Crosses at"));
+        });
+    }
+
     [Fact]
     public void ASectionThatFailed_ShowsItsSentence_AndNoRows()
     {

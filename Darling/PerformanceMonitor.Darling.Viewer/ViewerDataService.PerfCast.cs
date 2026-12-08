@@ -135,7 +135,12 @@ public sealed partial class ViewerDataService
         var clock = Stopwatch.StartNew();
         try
         {
-            var result = await DarlingPlanRiskRead.ComputeAsync(_dataSource, server.ServerId, end, lookbackDays, timeoutSeconds, null, null, deadline.Token);
+            /* The read parses up to 10 stored plans (ShowPlanParser), CPU work that would hold the dispatcher, so it runs off the UI thread
+               as the CPU engine does. */
+            var beforePlanParse = PlanRiskBeforePlanParseOverride;
+            var result = await Task.Run(
+                () => DarlingPlanRiskRead.ComputeAsync(_dataSource, server.ServerId, end, lookbackDays, timeoutSeconds, null, beforePlanParse, deadline.Token),
+                deadline.Token);
             return new ViewerPerfCastPlanRisk(result.State, result.Sentence, result);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
@@ -226,6 +231,10 @@ public sealed partial class ViewerDataService
 
     /// <summary>The saved projection guardrail read in place of the store's (the tests' seam): server id, as-of and the token.</summary>
     internal Func<int, DateTime, CancellationToken, Task<PerfCastGuardrailResult>>? GuardrailReadOverride { get; set; }
+
+    /// <summary>Runs just before the plan risk read parses its plans, with the read's token (the tests' seam, #10977). Null in the
+    /// product.</summary>
+    internal Func<CancellationToken, Task>? PlanRiskBeforePlanParseOverride { get; set; }
 
     /// <summary>The key of the assumption a projection carries when its guardrail could not be read (#10653).</summary>
     internal const string GuardrailUnavailableKey = "guardrail_unavailable";
