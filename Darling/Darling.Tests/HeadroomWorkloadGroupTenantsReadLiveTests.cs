@@ -352,6 +352,34 @@ WHERE $6 OR d.n < 256",
         });
     }
 
+    /// <summary>#11073: a failed edition read leaves the empty group note without an edition claim, and the section still answers empty,
+    /// not failed. The server has an edition row, so only the fault keeps the edition out of the note.</summary>
+    [Fact]
+    public async Task A_failed_edition_read_leaves_the_section_empty_with_no_edition_claim()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await SeedAsync(c, ct, userGroups: false);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO collect.server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, engine_edition, cpu_count, socket_count, cores_per_socket) VALUES ($1, $2, $3, $4, $5, $6, $7, 8, 1, 8)",
+                PerformanceMonitor.Collectors.CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddDays(-1)), BoxId, BoxServer, "Standard Edition (64-bit)", "16.0.4135.4", 2);
+        }, async (postgres, ct) =>
+        {
+            DarlingMcpHeadroomTenants.EditionReadFaultForTests.Value = new InvalidOperationException("edition read fault for the test");
+            try
+            {
+                var root = await AnswerAsync(postgres, 2, ct);
+                Assert.Equal("empty", Text(root, "tenants_status"));
+                Assert.Contains("so there is no tenant workload group to add more of. The store holds no edition for this server, and no user workload group was read. The default group", Text(root, "tenants_note"), StringComparison.Ordinal);
+                Assert.Equal(1.0, root.GetProperty("cpu").GetProperty("queries_multiplier_applied").GetDouble());
+            }
+            finally
+            {
+                DarlingMcpHeadroomTenants.EditionReadFaultForTests.Value = null;
+            }
+        });
+    }
+
     /// <summary>#11054: the note's subject follows tenants_to_add, "The tenant was" for 1.</summary>
     [Theory]
     [InlineData(1, "The tenant was")]

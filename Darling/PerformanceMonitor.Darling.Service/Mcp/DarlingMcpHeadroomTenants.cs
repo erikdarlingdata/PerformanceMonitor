@@ -184,8 +184,6 @@ internal static class DarlingMcpHeadroomTenants
                 }
 
                 bool defaultIsTenant = ask.Include?.Any(n => string.Equals(n.Trim(), DarlingPerfCastWorkloadGroupReader.DefaultGroup, StringComparison.OrdinalIgnoreCase)) == true;
-                // #11073: the edition names why a server holds only internal and default.
-                var (engineEdition, sqlMajorVersion) = await DarlingSqlLimitsReader.ReadEditionAsync(postgres, serverId, asOf, seconds, linked.Token);
                 request = new TenantGrowthRequest(groupRead.ToEngineInputs(defaultIsTenant), cpuRead.CpuHours, cpuRead.CpuCounts, asOf, tenantsToAdd, templateName, null,
                     WindowStartUtc: cutStart, WindowEndUtc: cutEnd)
                 {
@@ -193,8 +191,6 @@ internal static class DarlingMcpHeadroomTenants
                     Include = ask.Include,
                     Exclude = ask.Exclude,
                     CollectorRunsInWindow = groupRead.RunsInWindow,
-                    EngineEdition = engineEdition,
-                    SqlMajorVersion = sqlMajorVersion,
                 };
             }
             else if (unit == TenantUnitKind.Schema)
@@ -230,6 +226,14 @@ internal static class DarlingMcpHeadroomTenants
             }
 
             var result = TenantGrowthEngine.Project(request);
+            if (unit == TenantUnitKind.WorkloadGroup && result.RefusalReason is not null && !result.ListMismatch && !result.TemplateMismatch)
+            {
+                /* #11073: the edition only words the note of a server with no tenant workload group, so it is read only for that answer,
+                   and the engine, which reads nothing, runs again with it. */
+                var (engineEdition, sqlMajorVersion) = await ReadEditionOrNoneAsync(postgres, serverId, asOf, seconds, logger, linked.Token, cancellationToken);
+                result = TenantGrowthEngine.Project(request with { EngineEdition = engineEdition, SqlMajorVersion = sqlMajorVersion });
+            }
+
             if (result.RefusalReason is { } reason)
             {
                 /* #11073: the template refusal's reason names the template, so the opening does not name it again. */
@@ -252,6 +256,28 @@ internal static class DarlingMcpHeadroomTenants
             logger?.LogWarning(ex, "get_headroom_projection: the tenant read for server {ServerId} failed; the answer goes at today's queries.", serverId);
             var timedOut = ex is TimeoutException || ex.InnerException is TimeoutException || ex is OperationCanceledException;
             return new(StateFailed, null, null, ReadFailedNote(tenantsToAdd, timedOut, seconds, ex.GetType().Name), null) { Unit = unit };
+        }
+    }
+
+    /// <summary>#11073: a fault the edition read throws in place of reading the store, for a test. Null outside a test.</summary>
+    internal static readonly AsyncLocal<Exception?> EditionReadFaultForTests = new();
+
+    /// <summary>#11073: the server's engine edition and major version as of <paramref name="asOf"/>, or (null, null) when the read fails
+    /// or passes its deadline. The edition only words one sentence of an empty answer, so its failure gives the sentence with no edition
+    /// claim and the section stands. A caller's cancel propagates.</summary>
+    private static async Task<(int? EngineEdition, int? MajorVersion)> ReadEditionOrNoneAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime asOf, int seconds, ILogger? logger, CancellationToken token, CancellationToken caller)
+    {
+        try
+        {
+            if (EditionReadFaultForTests.Value is { } fault)
+                throw fault;
+            return await StoreReadDeadline.WithinAsync(t => DarlingSqlLimitsReader.ReadEditionAsync(postgres, serverId, asOf, seconds, t), token);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !caller.IsCancellationRequested)
+        {
+            logger?.LogWarning(ex, "get_headroom_projection: the edition read for server {ServerId} failed; the empty group note makes no edition claim.", serverId);
+            return (null, null);
         }
     }
 
