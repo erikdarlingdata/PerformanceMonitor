@@ -637,6 +637,37 @@ VALUES (7100, $1, $2, $3, 'db_log', 2, 'db_log_log', 'LOG', 20, 200, -1, 'L:\', 
         });
     }
 
+    /// <summary>#11026: with the coverage not measured the io hourly alone answers, and a start one tick past 01:00 is 01:00 to the SQL, so
+    /// it reads the 01:00 bucket. The served count takes the same cut start: over (01:00, 06:00] the rollup serves 01:00 to 05:00 at an
+    /// as_of on the hour and one tick past it, 5 hours both times.</summary>
+    [Fact]
+    public async Task An_unmeasured_rollup_read_counts_the_first_bucket_it_reads_at_a_start_one_tick_past_the_hour()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await StatementAsync(c, ct, "db_a", Day.AddHours(1).AddMinutes(10), 1_000_000);
+            await StatementAsync(c, ct, "db_a", Day.AddHours(3).AddMinutes(20), 2_000_000);
+        }, async (postgres, connectionString, ct) =>
+        {
+            await using (var owner = new NpgsqlConnection(connectionString))
+            {
+                await owner.OpenAsync(ct);
+                await DarlingMcpTestData.ExecAsync(owner, ct, MaterializedIoHourly());
+                await DarlingMcpTestData.ExecAsync(owner, ct, "DELETE FROM collect.query_stats");
+            }
+
+            var asOf = DateTime.SpecifyKind(Day.AddHours(6), DateTimeKind.Utc);
+            var onHour = await ReadAsync(postgres, ct, Unmeasured, asOf, TimeSpan.FromHours(5));
+            var past = await ReadAsync(postgres, ct, Unmeasured, asOf.AddTicks(1), TimeSpan.FromHours(5));
+            Assert.Equal(TimescaleSupport.QueryStatsIoHourlyView, past.CpuSource);
+            Assert.Equal(new double?[] { 1000, null, 2000, null, null, null }, CpuOf(past, "db_a"));
+            Assert.Equal(CpuOf(onHour, "db_a"), CpuOf(past, "db_a"));
+            Assert.Equal(5, onHour.Collector.RollupHours);
+            Assert.Equal(5, past.Collector.RollupHours);
+            Assert.Equal(0, past.Collector.RawHours);
+        });
+    }
+
     /// <summary>A store whose rollup is the legacy hourly alone (no interval or io hourly): its floor and ceiling as given.</summary>
     private static Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> LegacyOnly(DateTime floor, DateTime ceiling)
     {

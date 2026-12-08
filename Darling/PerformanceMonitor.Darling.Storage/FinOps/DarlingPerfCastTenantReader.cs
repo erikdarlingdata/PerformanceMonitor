@@ -300,7 +300,10 @@ ORDER BY 1, 2";
                 var bucketEnd = new DateTime(end.Year, end.Month, end.Day, end.Hour, 0, 0, DateTimeKind.Unspecified);
                 var rows = await ReadRowsAsync(
                     postgres, RollupCpuSql.Replace(RollupPlaceholder, $"collect.{rollup} AS f", StringComparison.Ordinal), serverId, start, bucketEnd, timeoutSeconds, ct);
-                var served = HoursOf(start, end).Count(h => h >= start && h < bucketEnd);
+                /* #11026: the served buckets are counted from the start cut to the microsecond, the $2 the SQL reads, so a start under
+                   1 us past an hour counts that hour's bucket, which the SQL reads. */
+                var cutStart = PerfCastRawCpu.ToMicrosecond(start);
+                var served = HoursOf(start, end).Count(h => h >= cutStart && h < bucketEnd);
                 return new CpuRead(rows, rollup, 0, served, []);
             }
         }

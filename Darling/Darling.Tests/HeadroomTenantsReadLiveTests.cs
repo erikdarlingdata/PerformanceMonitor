@@ -251,6 +251,31 @@ CROSS JOIN (VALUES (1, 'alpha', 0.10), (2, 'bravo', 0.15), (3, 'charlie', 0.25))
         });
     }
 
+    /// <summary>#11026: the engine divides each edge hour's database CPU by its part inside the window, cut to the microsecond as the reads
+    /// cut it. At an as_of one tick (100 ns) past the hour the reads take the same rows as on the hour, so the unrounded tenant means are
+    /// the same to the last bit. Divided by an uncut window, the first hour (counted, its 60 minutes sampled) would cover one tick less and
+    /// bravo's mean would move by about 8e-14, below what the tool prints.</summary>
+    [Fact]
+    public async Task An_as_of_one_tick_past_the_hour_gives_the_same_unrounded_tenant_means_as_on_the_hour()
+    {
+        await WithStoreAsync((c, ct) => SeedAsync(c, ct), async (postgres, ct) =>
+        {
+            var cpuRead = await DarlingHeadroomReader.ReadAsync(postgres, BoxId, From, AsOf, 30, ct);
+            var deadline = TimeSpan.FromSeconds(DarlingMcpHeadroomTenants.ReadSeconds);
+            var onHour = await DarlingMcpHeadroomTenants.ReadAsync(postgres, BoxId, BoxServer, cpuRead, AsOf, LookbackDays, 2, null,
+                DarlingMcpHeadroomTenants.TenantAsk.Databases, deadline, null, ct);
+            var past = await DarlingMcpHeadroomTenants.ReadAsync(postgres, BoxId, BoxServer, cpuRead, AsOf.AddTicks(1), LookbackDays, 2, null,
+                DarlingMcpHeadroomTenants.TenantAsk.Databases, deadline, null, ct);
+            Assert.Equal("ok", onHour.Status);
+            Assert.Equal("ok", past.Status);
+            var tenant = onHour.Result!.Tenant!;
+            Assert.Equal("bravo", tenant.DatabaseName);
+            Assert.Equal(tenant.CountedHours, past.Result!.Tenant!.CountedHours);
+            Assert.Equal(tenant.MeanCpuPercent, past.Result.Tenant.MeanCpuPercent);
+            Assert.Equal(onHour.Result.UpperTenant!.MeanCpuPercent, past.Result.UpperTenant!.MeanCpuPercent);
+        });
+    }
+
     [Fact]
     public async Task A_template_sets_the_tenant_and_the_upper_edge()
     {

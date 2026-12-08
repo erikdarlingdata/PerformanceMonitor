@@ -312,7 +312,10 @@ ORDER BY database_name, schema_name, day_utc";
                 var rows = await ReadRowsAsync(
                     postgres, RollupCpuSql.Replace(RollupPlaceholder, $"collect.{rollup} AS f", StringComparison.Ordinal)
                         .Replace(MeasuredPlaceholder, MeasuredRowsOf(false, null), StringComparison.Ordinal), serverId, start, bucketEnd, timeoutSeconds, ct);
-                var served = DarlingPerfCastTenantReader.HoursOf(start, end).Count(h => h >= start && h < bucketEnd);
+                /* #11026: the served buckets are counted from the start cut to the microsecond, the $2 the SQL reads, so a start under
+                   1 us past an hour counts that hour's bucket, which the SQL reads. */
+                var cutStart = PerfCastRawCpu.ToMicrosecond(start);
+                var served = DarlingPerfCastTenantReader.HoursOf(start, end).Count(h => h >= cutStart && h < bucketEnd);
                 return new ProcedureCpuRead(rows, rollup, 0, served, []);
             }
         }

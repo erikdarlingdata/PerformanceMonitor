@@ -240,6 +240,36 @@ VALUES (1, $1, $2, 'procedure_stats', $3, 5, 'SUCCESS', $4, $4)",
         });
     }
 
+    /// <summary>#11026: with the coverage not measured the procedure io hourly alone answers, and a start one tick past 01:00 is 01:00 to
+    /// the SQL, so it reads the 01:00 bucket. The served count takes the same cut start: over (01:00, 06:00] the rollup serves 01:00 to
+    /// 05:00 at an as_of on the hour and one tick past it, 5 hours both times.</summary>
+    [Fact]
+    public async Task An_unmeasured_rollup_read_counts_the_first_bucket_it_reads_at_a_start_one_tick_past_the_hour()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await ProcedureAsync(c, ct, "app", "t1", Day.AddHours(1).AddMinutes(10), 1_000_000);
+            await ProcedureAsync(c, ct, "app", "t1", Day.AddHours(3).AddMinutes(20), 2_000_000);
+        }, async (postgres, connectionString, ct) =>
+        {
+            await using (var owner = new NpgsqlConnection(connectionString))
+            {
+                await owner.OpenAsync(ct);
+                await DarlingMcpTestData.ExecAsync(owner, ct, MaterializedProcedureIoHourly());
+                await DarlingMcpTestData.ExecAsync(owner, ct, "DELETE FROM collect.procedure_stats");
+            }
+
+            var asOf = DateTime.SpecifyKind(Day.AddHours(6), DateTimeKind.Utc);
+            var onHour = await DarlingPerfCastSchemaReader.ReadAsync(postgres, ServerId, TimeSpan.FromHours(5), asOf, Deadline, Unmeasured, ct);
+            var past = await DarlingPerfCastSchemaReader.ReadAsync(postgres, ServerId, TimeSpan.FromHours(5), asOf.AddTicks(1), Deadline, Unmeasured, ct);
+            Assert.Equal(TimescaleSupport.ProcedureStatsIoHourlyView, past.CpuSource);
+            Assert.Equal(new double?[] { 1000, null, 2000, null, null, null }, CpuOf(past, "app", "t1"));
+            Assert.Equal(CpuOf(onHour, "app", "t1"), CpuOf(past, "app", "t1"));
+            Assert.Equal(5, onHour.Collector.RollupHours);
+            Assert.Equal(5, past.Collector.RollupHours);
+        });
+    }
+
     [Fact]
     public async Task A_rollup_bucket_of_only_negative_deltas_counts_no_cpu_hour_and_makes_no_unit()
     {
