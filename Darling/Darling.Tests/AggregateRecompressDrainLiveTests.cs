@@ -509,7 +509,31 @@ public sealed class AggregateRecompressDrainLiveTests
 
             /* The third start, with the lock gone. */
             await ExecAsync(holder, "ROLLBACK", ct);
-            var third = await drain.RunAggregatesDetailedAsync(ct);
+            /* TEMPORARY PROOF SEAM (#10963): a session holds the chunk the way a background analyze would, and lets go after one second. */
+            var seamTaken = false;
+            var startAfter = NewHoldingDrain(
+                scratch.ConnectionString, logger, holder, chunk => chunk == held, decompressed, ct,
+                readAggregateCandidates: async (candidateConnection, candidateLogger, reach, token) =>
+                {
+                    var read = await TimescaleSupport.ReadAggregateRecompressCandidatesAsync(candidateConnection, candidateLogger, reach, token);
+                    if (!seamTaken)
+                    {
+                        seamTaken = true;
+                        var blocker = new NpgsqlConnection(scratch.ConnectionString);
+                        await blocker.OpenAsync(token);
+                        await ExecAsync(blocker, "BEGIN", token);
+                        await ExecAsync(blocker, $"LOCK TABLE {held} IN SHARE UPDATE EXCLUSIVE MODE", token);
+                        _ = Task.Run(async () =>
+                        {
+                            await Task.Delay(1000, CancellationToken.None);
+                            await ExecAsync(blocker, "ROLLBACK", CancellationToken.None);
+                            await blocker.DisposeAsync();
+                        }, CancellationToken.None);
+                    }
+
+                    return read;
+                });
+            var third = await startAfter.RunAggregatesDetailedAsync(ct);
             Assert.Equal(0, third.Done);
             Assert.Equal(PerfmonRegroupRunEnd.NothingLeft, third.End);
             Assert.True(await IsCompressedAsync(connection, held, ct));
