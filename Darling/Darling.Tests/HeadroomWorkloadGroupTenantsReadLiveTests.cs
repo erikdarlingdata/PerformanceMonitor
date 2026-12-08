@@ -185,7 +185,8 @@ WHERE $6 OR d.n < 256",
     }
 
     /// <summary>#11052: with group CPU in only 10 hours the group check has fewer than the 24 hours it needs, so CPU is not offered, and
-    /// the storage note and the not-applied assumption say only that storage is unchanged, never that the tenants move CPU.</summary>
+    /// the storage note and the not-applied assumption say only that storage is unchanged, and the io sentence only why IO is not
+    /// projected, never that the tenants move CPU (#11064).</summary>
     [Fact]
     public async Task With_the_group_check_failing_the_storage_note_says_nothing_about_cpu()
     {
@@ -211,14 +212,19 @@ WHERE $6 OR d.n < 256",
             string notApplied = Assumption(root, "tenants_not_applied")!;
             Assert.EndsWith("CPU is projected at today's queries. Workload groups hold no storage, so storage is unchanged.", notApplied, StringComparison.Ordinal);
             Assert.DoesNotContain("move only CPU", notApplied, StringComparison.Ordinal);
+
+            // #11064: the io sentence says only why IO is not projected, never that the tenants move CPU.
+            string io = tenants.GetProperty("io").GetString()!;
+            Assert.Equal("IO is not projected per tenant: no IO is collected per workload group.", io);
+            Assert.DoesNotContain("CPU", io, StringComparison.Ordinal);
         });
     }
 
-    /// <summary>#11054: the section's io sentence names the added workload group in the singular for 1 tenant.</summary>
+    /// <summary>#11064: with CPU offered, at 1 tenant and at 2, the section's io sentence says only why IO is not projected.</summary>
     [Theory]
-    [InlineData(1, "IO is not projected per tenant: no IO is collected per workload group, so the added workload group moves only CPU.")]
-    [InlineData(2, "IO is not projected per tenant: no IO is collected per workload group, so the added workload groups move only CPU.")]
-    public async Task The_io_sentence_follows_the_tenant_count(int tenantsToAdd, string io)
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task The_io_sentence_says_only_why_io_is_not_projected(int tenantsToAdd)
     {
         await WithStoreAsync((c, ct) => SeedAsync(c, ct), async (postgres, ct) =>
         {
@@ -226,7 +232,8 @@ WHERE $6 OR d.n < 256",
             Assert.Equal("ok", Text(root, "tenants_status"));
             var tenants = root.GetProperty("tenants");
             Assert.Equal(tenantsToAdd, tenants.GetProperty("tenants_to_add").GetInt32());
-            Assert.Equal(io, tenants.GetProperty("io").GetString());
+            Assert.True(tenants.GetProperty("cpu").GetProperty("offered").GetBoolean());
+            Assert.Equal("IO is not projected per tenant: no IO is collected per workload group.", tenants.GetProperty("io").GetString());
         });
     }
 
