@@ -278,6 +278,39 @@ public sealed class HeadroomLimitsSectionTests
         Assert.Equal("no row yet", section.Note);
     }
 
+    /* #11008: a file withheld as another database's (its database's files carry another guid than a server properties row with a later
+       collection time) shows no limit value, only the basis saying it is not known, while another database's file that cannot grow and
+       whose used space was not collected keeps its own size as its limit. */
+    [Fact]
+    public void AFileWithheldAsAnotherDatabasesShowsNoLimitValue()
+    {
+        var azure = new SqlServerEditionInfo(PerfCastPlatform.AzureSqlDatabase, null, "Business Critical", 5, "BC_DC_16", "app") with { FilesOfAnotherDatabase = true };
+        var files = new[]
+        {
+            new DatabaseFileSize("app", "app_capped", false, 20_480, 20_480),
+            new DatabaseFileSize("app", "app_full", false, 8_000, -1, UsedSizeMb: 8_000, GrowthDisabled: true),
+            new DatabaseFileSize("other", "other_frozen", false, 6_000, -1, GrowthDisabled: true),
+        };
+        var facts = new SqlLimitsStoreFacts(DarlingSqlLimitsReader.StatusOk, null, azure, 16, 16, null, 2, [], files, [], null, null,
+            AsOf.AddDays(-1), null, AsOf.AddDays(-1));
+        var rows = Findings(Section(DarlingMcpHeadroomLimits.Build(facts, CpuRequest, Projection(), null)), "file_size");
+
+        foreach (var subject in new[] { "app app_capped", "app app_full" })
+        {
+            var row = Assert.Single(rows, r => r.GetProperty("subject").GetString() == subject);
+            var limit = row.GetProperty("limit");
+            Assert.Equal(JsonValueKind.Null, limit.GetProperty("value").ValueKind);
+            Assert.Equal("not known, because the file may be another database's", limit.GetProperty("basis").GetString());
+            Assert.Equal(JsonValueKind.Null, row.GetProperty("used").ValueKind);
+            Assert.Equal("no_data", row.GetProperty("state").GetString());
+        }
+
+        var frozen = Assert.Single(rows, r => r.GetProperty("subject").GetString() == "other other_frozen");
+        Assert.Equal(6_000d, frozen.GetProperty("limit").GetProperty("value").GetDouble());
+        Assert.Equal("the file's current size, because its growth is disabled", frozen.GetProperty("limit").GetProperty("basis").GetString());
+        Assert.Equal(JsonValueKind.Null, frozen.GetProperty("used").ValueKind);
+    }
+
     /* #10905: a General Purpose Managed Instance at the classic 100 user databases and under Next-gen's 500 keeps its row in the section:
        no date, with its count as used, no crossing, and counted in findings_total, beside the between-caps assumption. */
     [Fact]

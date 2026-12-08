@@ -290,6 +290,15 @@ public sealed record SqlLimitFinding(
     public bool UseUnknown { get; init; }
 
     /// <summary>
+    /// True when the limit is withheld with the use (#11008): an Azure SQL Database file collected before the database now under its name
+    /// was created, or carrying another database guid than a server properties row with a later collection time, whose limit (its own size
+    /// with growth disabled, its own max size, or the engine's cap) says nothing about the database now under that name. Set beside
+    /// <see cref="UseUnknown"/>: <see cref="Limit"/> keeps its resource and unit, its value is 0 and is not a limit, its basis says the
+    /// limit is not known, and every surface shows no limit amount for it.
+    /// </summary>
+    public bool LimitUnknown { get; init; }
+
+    /// <summary>
     /// True when the finding gives no verdict, because the limit it would be judged against is not known to be this database's or
     /// server's (#10888): an Azure SQL Database size against a service objective read before the database now under that name was
     /// created, or read before the files were sized and not confirmed by them when the files name no objective of their own that the
