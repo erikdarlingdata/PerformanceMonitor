@@ -312,6 +312,11 @@ CROSS JOIN (VALUES (4, 'Master'), (5, 'master')) AS d(n, db)",
             var json = await ToolAsync(postgres, BoxServer, 2, "zulu", ct);
             Assert.Contains("Master, alpha, bravo, charlie", json, StringComparison.Ordinal);
             Assert.DoesNotContain("charlie, master", json, StringComparison.Ordinal);
+
+            // master names the system database, so Master's CPU and size never stand for it: it is refused under its own name.
+            var system = await ToolAsync(postgres, BoxServer, 2, "master", ct);
+            Assert.Contains("The template database master is a system database, and master, model, msdb and tempdb are never tenants", system, StringComparison.Ordinal);
+            Assert.DoesNotContain("\"cpu\"", system, StringComparison.Ordinal);
         });
     }
 

@@ -139,6 +139,24 @@ public static class TenantGrowthEngine
                without case. Two or more equal only without case name no one unit, and the template is refused naming them. The pick is
                made over every unit, so an include or exclude list does not decide which of two names the caller meant. */
             var named = FindTemplate(all, request, out var tiedOnCase);
+
+            /* #11019: a template naming a system database by its own lower-case name (master, model, msdb, tempdb), or for the schema
+               unit a database.schema template whose database is one, names that system database, which is never a tenant. With no unit
+               equal to it exactly, it is refused under its own name before any case twin can stand for it: a user database Master on a
+               case-sensitive instance is not master, and neither is a database the size read left out under another case. */
+            if ((named is null || !IsTemplate(named, request, StringComparison.Ordinal))
+                && SystemTemplateDatabase(request) is { } systemTemplate)
+            {
+                string templateTenants = NamesOf(candidates.Select(d => d.DatabaseName).ToList());
+                return RefusedResult(request.Unit == TenantUnitKind.Schema
+                    ? string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"The template schema {request.TemplateDatabaseName} is in the system database {systemTemplate}, and no schema in master, model, msdb or tempdb is a tenant, so it cannot stand for the tenants. The tenant schemas are: {templateTenants}.")
+                    : string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"The template database {systemTemplate} is a system database, and master, model, msdb and tempdb are never tenants, so it cannot stand for the tenants. The tenant databases are: {templateTenants}.")) with { TemplateMismatch = true };
+            }
+
             /* #10983: a database the size read left out is the template exactly when its name equals the template by Ordinal. Two collected
                databases equal only without case do not tie then: the exact one is on the server and was left out, and the left-out message
                below names it. The tie refusal stays first for every other case. */
@@ -471,6 +489,16 @@ public static class TenantGrowthEngine
         return equalWithoutCase.FirstOrDefault();
     }
 
+    /// <summary>#11019: the system database a template names by its exact lower-case name, or null. For the database unit that is the
+    /// template itself. For the schema unit it is the database part of a <c>database.schema</c> template. A workload group named like a
+    /// system database is an ordinary group, so that unit has none.</summary>
+    private static string? SystemTemplateDatabase(TenantGrowthRequest request) => request.Unit switch
+    {
+        TenantUnitKind.Database => SystemDatabase.IsName(request.TemplateDatabaseName) ? request.TemplateDatabaseName : null,
+        TenantUnitKind.Schema => SystemDatabase.Names.FirstOrDefault(n => request.TemplateDatabaseName?.StartsWith(n + ".", StringComparison.Ordinal) == true),
+        _ => null,
+    };
+
     private static bool IsTemplate(TenantDatabaseInput unit, TenantGrowthRequest request, StringComparison comparison) =>
         string.Equals(unit.DatabaseName, request.TemplateDatabaseName, comparison)
         || (request.Unit == TenantUnitKind.Schema
@@ -494,7 +522,7 @@ public static class TenantGrowthEngine
             && SystemDatabase.Names.FirstOrDefault(n => string.Equals(n, request.HostDatabaseName, StringComparison.OrdinalIgnoreCase)) is { } systemName
             && !ObservedHosts(request).Contains(request.HostDatabaseName, StringComparer.Ordinal))
         {
-            return string.Create(CultureInfo.InvariantCulture, $"{request.HostDatabaseName} is the system database name {systemName} in another case, and no row was read under {request.HostDatabaseName}, so there is no tenant schema to add more of: no schema in master, model, msdb or tempdb is a tenant.");
+            return string.Create(CultureInfo.InvariantCulture, $"{request.HostDatabaseName} is the system database name {systemName} in another case, and no row was read under {request.HostDatabaseName}, so there is no tenant schema to add more of.");
         }
 
         if (!string.IsNullOrEmpty(request.HostDatabaseName)
