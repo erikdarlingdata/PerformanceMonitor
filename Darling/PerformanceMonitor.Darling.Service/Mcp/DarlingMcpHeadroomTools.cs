@@ -67,7 +67,7 @@ public sealed class DarlingMcpHeadroomTools
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_headroom_projection"), Description(
         "CPU, storage, SQL Server limit and maintenance window headroom over the coming weeks: the hourly CPU projection with its band, the CPU limit, and the queries multiplier at which the projected weekly peak reaches it, each data file's projected used size against its first limit, nearest first, the SQL Server and edition limits (worker threads, file and database sizes, cores, memory, identity columns), and the data growth at which each tagged maintenance job stops finishing inside its window. <<GUIDE>> " +
-        "A projection, not a forecast of plan changes: it assumes the workload keeps its weekly shape and scales only by the queries multiplier asked. " +
+        "A projection, not a forecast of plan changes: it assumes the workload keeps its weekly shape and scales only by the queries multiplier asked, and plan_risk names risks, never the plan that will be chosen. " +
         "Reads cpu_utilization_stats minute samples, cpu_scheduler_stats CPU counts and perfmon_stats hourly Batch Requests/sec over lookback_days (default and most 28) ending at as_of, never a monitored server. " +
         "An hour counts at 30 or more distinct sampled minutes, each placed by its sample time (sample_time_utc, else collection time on rows predating it), so a ring-buffer catch-up lands in the hours it sampled and Azure SQL Database 15 second rows count once per minute. Only rows collected before as_of are read (load from collections inside the window too), so an as_of replay reads no row collected later. A window not starting on the hour has a partial first and last hour of only its own minutes, counted by the same rule. Each hour's CPU percent becomes cores used at that hour's CPU count (the last sampled before it ends, else the first), shown as a percent of today's CPU count (the last sampled before as_of), so a count change after the last counted hour still sets it, listed in cpu.cpu_count_changes. Count changes are applied and stated in cpu.cpu_count_sentence, never read as workload changes. " +
         "The CPU count is the stored cpu_count, one per collection, except on an Azure SQL Database, where it is its service objective's vcore_count (the stored cpu_count is the schedulers it sees, overstating the box), a DTU-model objective or an elastic pool has no count, so CPU percent is used as sampled, and the server_properties captures are the count samples: a vCore scale is a count change whenever captured, and a newest capture naming no vCores (a switch to DTU or an elastic pool) applies none. Elsewhere, with no cpu_scheduler_stats row in the window (that collector off or failing), the server_properties cpu_count captures are the samples. cpu.cpu_count_source says which: cpu_count, vcore_count, server_properties, or null. " +
@@ -84,6 +84,7 @@ public sealed class DarlingMcpHeadroomTools
         "storage and limits are the same in every page and together take at most 20,480 bytes, less while a page of one day beside the other sections would pass the reply budget: over their share, the larger drops its file, database or identity column farthest from its limit, one at a time, and once storage lists no file, storage.left_out names one fewer file per reason, down to none, storage.files_note and limits.findings_note saying so and counting the rest. A storage section cut to no file keeps its state and low_confidence, its sentence naming the byte budget. Only when both list nothing and the page still passes the reply budget does ceilings list fewer consumers, down to none, which consumers_note says. " +
         "ceilings says which work is behind a CPU crossing and the most removing it could buy, on the hours cpu.headroom judged (ceilings.crossing_utc is cpu.headroom.reached_at_utc): query_stats CPU by query hash and procedure_stats CPU by database.schema.name in the lookback's UTC hours at the crossing hours of the week (the projection's clock) holding a cpu_utilization_stats sample, the 25 of each kind with the most CPU there by name, the rest of each kind counted. A consumer's share is of its own kind's CPU, as query CPU already holds the statements inside procedures. A listed consumer's crossing_utc is the first hour still at or over the limit with its share of each crossing hour removed, a proportional scenario, not a bound, null when it clears (clears true). At most 10 are listed (clearing first, then latest crossing, then most CPU), consumers_left_off counting the rest. ceilings.split is SQL Server's and other processes' mean percent of the box over those hours, context only (split.cpu_scope box, or database_quota on an Azure SQL Database: percent of the database's CPU quota, no other-process CPU shown), and the sentence says the box is busier than the projection shows when other processes hold 25% or more. ceilings.state is ceilings, nothing_to_recommend (no hour reaches the limit, the store is not read), consumers_not_collected (no consumer CPU in an hour with a CPU sample at the crossing hours of the week), consumers_measured_zero (collected and all zero), projection_unavailable, not_collected or failed (the read threw or ran past its own 15 s deadline, the rest of the answer complete), every state with the same fields. The section takes at most 6,144 bytes, listing fewer consumers past that, consumers_note then counting every one left off and the sentence giving no count of its own. attribution_unknown_hours_of_week counts the crossing hours of the week no consumer CPU above zero explains, which no ceiling lowers. Each listed consumer's links names the findings the store holds for its query hash in the lookback (forced_plan and plan_correction through its Query Store statement, each forced_plan and plan_correction link naming its query_id, spill as QUERY_SPILLS counts one, its link naming the query_hash), as source, tool and args to call it with, at most 3, each source with a link keeping its newest, listed newest first, links_left_off counting the rest: empty when none is in reach (always for a procedure, and links_note names a spill reach shorter than the lookback), null with links_note when that read fails or passes the deadline. " +
         "resize: the newest CPU count change's before and after, else gap in cores at its queries_multiplier (a best case), or only today_gap at 1x on cannot_be_sized. Never a cost. " +
+        "plan_risk names risks under data growth, never the plan SQL Server will choose: the 10 query hashes with the most query_stats CPU over the whole lookback, read on every answer, each judged on its newest stored plan collected at or before as_of (the get_plan_xml plan, else its oversized backlog copy captured by then). A grant scales with rows when its serial desired memory less its serial required is at least 1,024 KB and a Sort or Hash Match (not a TopN Sort) reads a scan or seek of 1,000 or more estimated rows with a table cardinality; its projected grant at data multiplier m is required + (desired - required) x m, every predicate keeping its selectivity. The line is the per-query grant cap, 25% (the Resource Governor default, workload groups are not collected) of target_memory_mb on the default pool's regular semaphore in the newest get_resource_semaphore snapshot in the window, else the plan's own EstimatedAvailableMemoryGrant, which line.source names. A query is listed at the smallest data multiplier from 1.1 to 10.0 in 0.1 steps at which its projected grant is strictly over the line (crosses_with_growth), at 1.0 when it already is (capped_today), and at 1.0 as spills_today when its query_stats rows ran and spilled (delta_spills above 0) in reach, whether or not its grant scales, spill_reach_note naming a raw reach shorter than the lookback. A fixed grant is never listed. At most 5 are listed (today first, then by crossing_multiplier, then most CPU), queries_left_off counting the rest, plans_missing and plans_too_large counting the candidates with no plan read, largest_grant_given_kb (the highest max_grant_kb in the window) context only. The seek tipping point is left out, left_out saying why. plan_risk.state is plan_risk, nothing_flagged, unavailable (no plan and no spill to judge), not_collected (a PostgreSQL target) or failed (a throw or its own 10 s deadline, the rest of the answer complete). It takes at most 4,096 bytes and is cut last, queries_note counting the queries the cut left off. " +
         "A problem is a limit crossed or projected to be crossed inside the lookahead at today's queries. CPU raises cpu:crossed on reached_at_today, and each listed data file at or projected to reach its limit raises storage:database:file (its database and logical file name, escaped as mark_perfcast_problem_resolved takes them), unless either name was collected empty. The key holds no date or number, so a problem keeps its key on every read. cpu.problem_key and each file's problem_key name it (null where nothing is raised), and highlighted is false while its mark of resolved is hidden or dismissed_again, true when it came back or has no mark, null with no problem. mark carries mark_id, state (as of as_of, now by default), text (for came_back, marked resolved on MM-DD, still in the data since MM-DD), marked_at, marked_by and the reason's first 80 characters (whole in get_saved_perfcast_projections). With as_of each mark is taken as it stood then, with or without a counted CPU hour: a mark made after as_of is no mark (the problem is highlighted), a sighting or second dismissal after it does not count, and a mark removed since is not shown. When every reason would make the reply list fewer files, left_out names, limits findings, ceilings consumers or older CPU count changes in resize, or pass its budget, the reasons are left out and marks_note says so. A mark never changes a figure. When the marks read fails or times out every problem is highlighted, mark is null and marks_note says why. The SQL Server limits raise no problem yet. " +
         "tenants_to_add (a whole number, 1 to 10,000) adds that many databases like the server's, and tenant_template (which needs tenants_to_add) names the one they look like, else the median database by the CPU tied to it, the busiest tenth's as the band's upper edge. tenants_to_add with a queries_multiplier other than 1 is refused naming both, as is a template matching no tenant database, naming up to 10 of them. CPU takes the tenants only when the tenant check and the CPU engine's own multiplier check both pass, else it stays at today's queries and the tenants_not_applied assumption says why, while storage takes them either way. IO is not projected per tenant. tenants_status is null when tenants_to_add is not asked, else ok, not_collected, empty (no tenant database) or failed (the tenant read threw or passed its 15 s deadline), every section at today's queries on the last three. docs/mcp-server.md describes the tenants section in full. " +
         "Sections stand alone: storage is null with storage_note saying why when there are no file size rows, every database with rows was dropped, or its read fails, limits, maintenance and, when asked, tenants are null with their limits_note, maintenance_note or tenants_note saying why on every status but ok, and the rest still returns. " +
@@ -161,6 +162,11 @@ public sealed class DarlingMcpHeadroomTools
             var resizeSection = await DarlingMcpHeadroomResizeSection.ReadSectionAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, computed.Request, projection, DarlingMcpHeadroomResizeSection.ReadSeconds, logger, cancellationToken,
                 guardrailTripped: computed.Guardrail?.Tripped == true);
             var resizeNode = resizeSection.Node;
+            /* #10535: the plan risks of the top queries by CPU under data growth, read on every answer (quiet servers included) under the
+               section's own deadline, with the engine kind the limits read found. */
+            var planRiskSection = await DarlingMcpHeadroomPlanRisk.ReadSectionAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days,
+                DarlingMcpHeadroomPlanRisk.ReadSeconds, logger, cancellationToken, limits.EngineKind);
+            var planRiskNode = planRiskSection.Node;
 
             /* #10531: the guardrail over the server's saved projection checks, read as of the window's end before the projection. Tripped, the
                answer is low confidence, never quiet, and shows its hours with the 95% band only, or with no band when the band was not
@@ -326,6 +332,7 @@ public sealed class DarlingMcpHeadroomTools
                     tenants = tenantsNode,
                     tenants_note = tenants?.Note,
                     resize = resizeNode,
+                    plan_risk = planRiskNode,
                     offset = first,
                     truncated = cut,
                     next_offset = cut ? end : (int?)null,
@@ -334,7 +341,7 @@ public sealed class DarlingMcpHeadroomTools
                             string.Create(CultureInfo.InvariantCulture,
                                 $"Call get_headroom_projection with the same arguments, as_of {Format(windowEnd)} and offset {end} to read the rest."))
                         : null,
-                    note = "A projection, not a forecast of plan changes. Times are UTC. CPU figures are percent of today's CPU count. days[] lists each projected day's peak hour in date order, and days[].day is the server's local date, cut at its local midnight (the UTC date when no offset was captured). include_hours true adds every hour. Band fields are null when band_measured is false.",
+                    note = "A projection, not a forecast of plan changes: plan_risk names risks, never the plan that will be chosen. Times are UTC. CPU figures are percent of today's CPU count. days[] lists each projected day's peak hour in date order, and days[].day is the server's local date, cut at its local midnight (the UTC date when no offset was captured). include_hours true adds every hour. Band fields are null when band_measured is false.",
                 }, McpHelpers.JsonOptions);
             }
 
@@ -352,6 +359,7 @@ public sealed class DarlingMcpHeadroomTools
                 sectionsBytes = SectionsBytes;
                 ceilingsNode = ceilingsSection.Node;
                 resizeNode = resizeSection.Node;
+                planRiskNode = planRiskSection.Node;
                 (storageNode, limitsNode, storageShown) = FitSections(storage, limits, sectionsBytes);
                 for (int over = Encoding.UTF8.GetByteCount(Reply(shortest)) - replyBytes; over > 0;
                      over = Encoding.UTF8.GetByteCount(Reply(shortest)) - replyBytes)
@@ -375,13 +383,24 @@ public sealed class DarlingMcpHeadroomTools
                     }
 
                     int resizeBefore = Bytes(resizeNode);
-                    if (resizeSection.Result is not { } resizeResult)
+                    if (resizeSection.Result is { } resizeResult)
+                    {
+                        resizeNode = DarlingMcpHeadroomResizeSection.Fitted(resizeResult, resizeSection.GapAskedAt, resizeBefore - over);
+                        if (Bytes(resizeNode) < resizeBefore)
+                        {
+                            continue;
+                        }
+                    }
+
+                    /* #10535: plan_risk is cut last, one listed query at a time, down to none. */
+                    int planRiskBefore = Bytes(planRiskNode);
+                    if (planRiskSection.Result is not { } planRiskResult)
                     {
                         break;
                     }
 
-                    resizeNode = DarlingMcpHeadroomResizeSection.Fitted(resizeResult, resizeSection.GapAskedAt, resizeBefore - over);
-                    if (Bytes(resizeNode) >= resizeBefore)
+                    planRiskNode = DarlingMcpHeadroomPlanRisk.Fitted(planRiskResult, planRiskBefore - over);
+                    if (Bytes(planRiskNode) >= planRiskBefore)
                     {
                         break;
                     }
@@ -391,7 +410,7 @@ public sealed class DarlingMcpHeadroomTools
             /* What the fitted reply lists: the storage cut's step (its files, then its left_out names) and the limits, ceilings and resize
                nodes, which carry no reason, so the same text is the same findings, consumers and older CPU count changes. */
             string Listed() => string.Create(CultureInfo.InvariantCulture,
-                $"{storageShown}|{JsonSerializer.Serialize(limitsNode, McpHelpers.JsonOptions)}|{JsonSerializer.Serialize(ceilingsNode, McpHelpers.JsonOptions)}|{JsonSerializer.Serialize(resizeNode, McpHelpers.JsonOptions)}");
+                $"{storageShown}|{JsonSerializer.Serialize(limitsNode, McpHelpers.JsonOptions)}|{JsonSerializer.Serialize(ceilingsNode, McpHelpers.JsonOptions)}|{JsonSerializer.Serialize(resizeNode, McpHelpers.JsonOptions)}|{JsonSerializer.Serialize(planRiskNode, McpHelpers.JsonOptions)}");
 
             /* #10531: a reason shows up to MarkReasonShown characters, and a non-ASCII one serializes at up to 6 bytes a character. The reply
                is fitted with every mark's reason and again without them, and the reasons stay only when both fits list the same files,
@@ -450,11 +469,12 @@ public sealed class DarlingMcpHeadroomTools
     /// The most the storage and limits sections take together, in bytes. Both are the same in every page, and so are the maintenance
     /// section, which takes at most <see cref="DarlingMcpHeadroomMaintenance.SectionBytes"/>, the ceilings section, which takes at most
     /// <see cref="DarlingMcpHeadroomCeilings.SectionBytes"/>, the resize section, which takes at most
-    /// <see cref="DarlingMcpHeadroomResizeSection.SectionBytes"/>, and the CPU node without its days. The three at their caps take 15,360
-    /// bytes, so beside them this share (20,480 + 15,360 = 35,840) passes the 32,768-byte reply budget (less the room a reply with a mark
+    /// <see cref="DarlingMcpHeadroomResizeSection.SectionBytes"/>, the plan_risk section, which takes at most
+    /// <see cref="DarlingMcpHeadroomPlanRisk.SectionBytes"/>, and the CPU node without its days. The four at their caps take 19,456
+    /// bytes, so beside them this share (20,480 + 19,456 = 39,936) passes the 32,768-byte reply budget (less the room a reply with a mark
     /// keeps for the marks_note that says reasons are left out, #10836), and get_headroom_projection cuts
     /// storage and limits further, by what the page of one day or hour passes it, down to no entry, until that page fits: the fixed caps
-    /// leave 17,408 bytes for the CPU node, the tenants section, storage and limits at their floor and one day. The CPU days and hours page in what is left.
+    /// leave 13,312 bytes for the CPU node, the tenants section, storage and limits at their floor and one day. The CPU days and hours page in what is left.
     /// </summary>
     internal const int SectionsBytes = McpResponseBudget.DefaultBytes - (12 * 1024);
 

@@ -1,0 +1,236 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+
+namespace PerformanceMonitor.Analysis.PerfCast;
+
+/// <summary>
+/// #10535: the plan risk section's pure engine. Each of the server's top queries by CPU is judged on two signals, fixed before any data is
+/// read. A memory grant scales with rows when its row-dependent part (serial desired less serial required) is at least
+/// <see cref="ScalingPartMinimumKb"/> and a sort or hash in its plan reads a base object access that grows with data. Its projected grant at
+/// data multiplier m is required + (desired - required) x m, and it is listed at the smallest m from 1.1x to 10.0x, in 0.1x steps, at
+/// which that is strictly over its line, the per-query grant cap. A query that spills today is listed at 1.0x whether or not its grant
+/// scales. Every figure is integer tenths, so a boundary is exact. Every sentence names a risk, never the plan SQL Server picks.
+/// </summary>
+public static class PlanRiskEngine
+{
+    /// <summary>At least one query is listed.</summary>
+    public const string StatePlanRisk = "plan_risk";
+
+    /// <summary>Every checked query crosses its line at no multiplier in range and none spills.</summary>
+    public const string StateNothingFlagged = "nothing_flagged";
+
+    /// <summary>No stored plan for any candidate and no spill, or no candidate at all: nothing is judged.</summary>
+    public const string StateUnavailable = "unavailable";
+
+    public const string SignalGrant = "grant_scales_with_rows";
+    public const string SignalSpills = "spills_today";
+
+    public const string EntryCrossesWithGrowth = "crosses_with_growth";
+    public const string EntryCappedToday = "capped_today";
+    public const string EntrySpillsToday = "spills_today";
+
+    public const string LinePerQueryGrantCap = "per_query_grant_cap";
+    public const string LineItsOwnGrant = "its_own_grant";
+
+    /// <summary>The store line's source: 25% of the default pool's regular resource semaphore target.</summary>
+    public const string LineSourceSemaphore = "resource_semaphore_target_memory";
+
+    /// <summary>The fallback line's source: the plan's own EstimatedAvailableMemoryGrant.</summary>
+    public const string LineSourcePlan = "plan_estimated_available_memory_grant";
+
+    /// <summary>The smallest row-dependent grant part, in KB, that counts as scaling with rows.</summary>
+    public const long ScalingPartMinimumKb = 1024;
+
+    /// <summary>The range in tenths: 1.1x to 10.0x.</summary>
+    public const int FromTenths = 11;
+    public const int ToTenths = 100;
+
+    /// <summary>The most queries listed. queries_left_off counts the rest.</summary>
+    public const int QueriesShown = 5;
+
+    /// <summary>Every listed sentence ends with this clause.</summary>
+    public const string NotAForecastClause = "A risk to tune for before growth, not a forecast of the plan SQL Server will choose.";
+
+    private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+
+    /// <summary>The seek tipping point signal is not judged, always said.</summary>
+    public static readonly PlanRiskLeftOut SeekTippingPointLeftOut = new(
+        "seek_tipping_point",
+        "A data multiplier scales a table and the rows a predicate matches alike, so a seek's share of its table stays the same at every multiplier, and nothing stored says which predicates match rows faster than their table grows. The plan also holds rows, not pages. Flagging it would be a forecast, so it is left out.");
+
+    private static readonly IReadOnlyList<PlanRiskLeftOut> LeftOut = [SeekTippingPointLeftOut];
+
+    /// <summary>
+    /// The smallest multiplier in tenths from <see cref="FromTenths"/> to <see cref="ToTenths"/> at which
+    /// required x 10 + (desired - required) x k is strictly over line x 10, or null when none is.
+    /// </summary>
+    public static int? CrossingTenths(long requiredKb, long desiredKb, long lineKb)
+    {
+        long part = desiredKb - requiredKb;
+        for (int k = FromTenths; k <= ToTenths; k++)
+        {
+            if (requiredKb * 10 + part * k > lineKb * 10)
+            {
+                return k;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>The projected grant at <paramref name="tenths"/>, rounded up to the KB.</summary>
+    public static long ProjectedKb(long requiredKb, long desiredKb, int tenths)
+    {
+        long t = requiredKb * 10 + (desiredKb - requiredKb) * tenths;
+        return (t + 9) / 10;
+    }
+
+    /// <summary>Does the grant scale with rows (the rule in the class summary)?</summary>
+    public static bool Scales(PlanRiskPlanFacts plan)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        return plan.SerialDesiredKb - plan.SerialRequiredKb >= ScalingPartMinimumKb && plan.ConsumerInputGrows;
+    }
+
+    private static string Mb(long kb) => (kb / 1024.0).ToString("0.0", Inv);
+
+    public static PlanRiskResult Compute(PlanRiskRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var candidates = request.Candidates;
+        int parsed = candidates.Count(c => c.Plan is not null);
+        int tooLarge = candidates.Count(c => c.Plan is null && c.PlanTooLarge);
+        int missing = candidates.Count(c => c.Plan is null && !c.PlanTooLarge);
+        var assumptions = Assumptions(request, candidates);
+
+        var flagged = new List<PlanRiskEntry>();
+        foreach (var c in candidates)
+        {
+            if (Judge(c, request.StoreLineKb) is { } entry)
+            {
+                flagged.Add(entry);
+            }
+        }
+
+        var ordered = flagged
+            .OrderBy(e => e.State == EntryCrossesWithGrowth ? 1 : 0)
+            .ThenBy(e => e.CrossingMultiplier)
+            .ThenByDescending(e => e.CpuMs)
+            .ThenBy(e => e.QueryHash, StringComparer.Ordinal)
+            .ToList();
+        var shown = ordered.Take(QueriesShown).ToList();
+        int leftOff = ordered.Count - shown.Count;
+
+        string state;
+        string sentence;
+        if (candidates.Count == 0)
+        {
+            state = StateUnavailable;
+            sentence = "No query CPU was collected in the lookback, so no plan risk is judged.";
+        }
+        else if (shown.Count > 0)
+        {
+            state = StatePlanRisk;
+            sentence = string.Create(Inv,
+                $"Of the {candidates.Count} queries with the most CPU in the lookback, {ordered.Count} carry a plan risk: a memory grant that passes the most one query can be granted by 10x data, or a spill today. Risks to tune for before growth, not a forecast of the plans SQL Server picks.");
+        }
+        else if (parsed == 0)
+        {
+            state = StateUnavailable;
+            sentence = tooLarge > 0
+                ? string.Create(Inv, $"None of the {candidates.Count} queries with the most CPU has a stored plan the section could read at or before as_of ({tooLarge} too large to store, see get_oversized_plan_backlog), so no plan risk is judged.")
+                : string.Create(Inv, $"None of the {candidates.Count} queries with the most CPU has a stored plan at or before as_of, so no plan risk is judged. Plan content is kept for plan_content_retention_days (21 by default).");
+        }
+        else
+        {
+            state = StateNothingFlagged;
+            sentence = string.Create(Inv,
+                $"None of the {candidates.Count} queries with the most CPU passes the most one query can be granted by 10x data, and none spills in reach. Not a forecast of the plans SQL Server picks.");
+        }
+
+        if (state != StateUnavailable && missing + tooLarge > 0)
+        {
+            sentence += string.Create(Inv, $" {missing + tooLarge} of them had no stored plan to read ({tooLarge} too large to store, see get_oversized_plan_backlog), so only their spills are judged.");
+        }
+
+        return new PlanRiskResult(state, sentence, candidates.Count, parsed, missing, tooLarge, shown, leftOff, LeftOut, assumptions,
+            request.LargestGrantGivenKb, request.SpillReachNote);
+    }
+
+    /// <summary>One candidate's entry, or null when neither signal lists it.</summary>
+    private static PlanRiskEntry? Judge(PlanRiskCandidate c, long? storeLineKb)
+    {
+        var plan = c.Plan;
+        string planKind = plan?.Actual == true ? "actual" : "estimated";
+        var operators = plan?.MemoryOperators ?? [];
+        if (c.SpillExecutions > 0)
+        {
+            string text = operators.Count > 0
+                ? "A sort or hash in this query spills to tempdb today: it already wants more memory than it gets, and more rows make that worse. "
+                : "This query spills to tempdb today, and no sort or hash was found in its stored plan, so the spill may be an exchange's. More rows make it worse. ";
+            return new PlanRiskEntry(c.QueryHash, c.DatabaseName, c.CpuMs, c.Rank, SignalSpills, EntrySpillsToday, 1.0m,
+                LineItsOwnGrant, null, null, null, null, c.SpillExecutions, c.LastSpillUtc, planKind, operators, text + NotAForecastClause);
+        }
+
+        if (plan is null || !Scales(plan))
+        {
+            return null;
+        }
+
+        var (lineKb, source) = storeLineKb is { } store ? (store, LineSourceSemaphore)
+            : plan.EstimatedAvailableKb is { } available and > 0 ? (available, LineSourcePlan)
+            : (0L, (string?)null);
+        if (source is null)
+        {
+            return null;
+        }
+
+        if (plan.SerialDesiredKb > lineKb)
+        {
+            return new PlanRiskEntry(c.QueryHash, c.DatabaseName, c.CpuMs, c.Rank, SignalGrant, EntryCappedToday, 1.0m,
+                LinePerQueryGrantCap, lineKb, source, plan.SerialDesiredKb, plan.SerialDesiredKb, null, null, planKind, operators,
+                string.Create(Inv, $"This query's estimated memory grant ({Mb(plan.SerialDesiredKb)} MB today) already passes the {Mb(lineKb)} MB one query can be granted here, and more rows raise it. ") + NotAForecastClause);
+        }
+
+        if (CrossingTenths(plan.SerialRequiredKb, plan.SerialDesiredKb, lineKb) is not { } k)
+        {
+            return null;
+        }
+
+        decimal m = k / 10m;
+        return new PlanRiskEntry(c.QueryHash, c.DatabaseName, c.CpuMs, c.Rank, SignalGrant, EntryCrossesWithGrowth, m,
+            LinePerQueryGrantCap, lineKb, source, plan.SerialDesiredKb, ProjectedKb(plan.SerialRequiredKb, plan.SerialDesiredKb, k), null, null,
+            planKind, operators,
+            string.Create(Inv, $"At {m:0.0}x data, this query's estimated memory grant ({Mb(plan.SerialDesiredKb)} MB today) would pass the {Mb(lineKb)} MB one query can be granted here. ") + NotAForecastClause);
+    }
+
+    private static List<PlanRiskAssumption> Assumptions(PlanRiskRequest request, IReadOnlyList<PlanRiskCandidate> candidates)
+    {
+        var list = new List<PlanRiskAssumption>
+        {
+            new("selectivity_holds", "Every predicate keeps its selectivity as data grows, so a sort or hash reads rows in proportion to the data."),
+            new("serial_grant_lower_bound", "The serial grant is projected for every plan: a parallel plan wants at least that at its DOP, so a crossing multiplier is the latest the risk can start."),
+            new("estimated_plans", "Stored plans are estimated plans: the optimizer's row estimates, not what ran. Spills come from query_stats, never from plan XML."),
+            new("newest_plan", "Each query's newest stored plan at or before as_of is judged, which may not be the plan that used the most CPU in the lookback."),
+        };
+        list.Add(request.StoreLineKb is not null
+            ? new("grant_cap_default_percent", "The line is 25% of the default pool's regular resource semaphore target, the Resource Governor default request_max_memory_grant_percent. Workload groups are not collected, so a server that lowered it crosses sooner.")
+            : new("grant_cap_from_plan", "No resource semaphore snapshot was read in the window, so each plan's own EstimatedAvailableMemoryGrant is its line."));
+        if (candidates.Count > 0)
+        {
+            list.Add(new("top_queries_only", string.Create(Inv, $"Only the {candidates.Count} queries with the most CPU in the lookback are checked.")));
+        }
+
+        return list;
+    }
+}
