@@ -437,8 +437,8 @@ CROSS JOIN generate_series(1, 12) AS n",
 
     /// <summary>#10942: a 128-character database and 128-character schemas of non-ASCII letters, which the reply writes as \uXXXX
     /// escapes. database_name names it, so its 12 schemas are the tenants and it is the host. Only s01 has index rows, so 11 schemas have
-    /// no size and no growth. The host's one data file, under a 128-character non-ASCII logical name, fills its 1,000 MB max size inside
-    /// the lookahead, so it is the nearest file at the tenants and at the upper edge. With <paramref name="dotted"/> the database and file
+    /// no size and no growth. The host's one data file, under a 128-character non-ASCII logical name, holds 990 of its 1,000 MB max size,
+    /// so with the 40 MB the tenants add it is at its limit, the nearest file at the tenants and at the upper edge. With <paramref name="dotted"/> the database and file
     /// names are 43 two-letter parts, 128 characters, no part over 16.</summary>
     [Theory]
     [InlineData(false)]
@@ -464,7 +464,7 @@ FROM generate_series(0, 19) AS g",
                 DarlingMcpTestData.Naive(AsOf.AddHours(-1)), BoxId, BoxServer, database);
             await DarlingMcpTestData.ExecAsync(c, ct,
                 @"INSERT INTO collect.database_size_stats (collection_id, collection_time, server_id, server_name, database_name, file_id, file_name, file_type_desc, used_size_mb, total_size_mb, max_size_mb, volume_mount_point, volume_free_mb, auto_growth_mb)
-SELECT 7900 + g, $1::timestamp - g * interval '1 day', $2, $3, $4, 1, $5, 'ROWS', 900 - 5 * g, 1000, 1000, 'E:\', 50000, 64
+SELECT 7900 + g, $1::timestamp - g * interval '1 day', $2, $3, $4, 1, $5, 'ROWS', 990 - 0.5 * g, 1000, 1000, 'E:\', 50000, 64
 FROM generate_series(0, 19) AS g",
                 DarlingMcpTestData.Naive(AsOf.AddHours(-1)), BoxId, BoxServer, database, fileName);
         }, async (postgres, ct) =>
