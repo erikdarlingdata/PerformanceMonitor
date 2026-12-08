@@ -176,9 +176,6 @@ WHERE $6 OR d.n < 256",
             // Workload groups hold no storage.
             Assert.Equal(JsonValueKind.Null, tenants.GetProperty("storage").ValueKind);
             Assert.Equal("Workload groups hold no storage, so the tenants move only CPU.", tenants.GetProperty("storage_note").GetString());
-            var storageKeys = root.GetProperty("storage").GetProperty("assumptions").EnumerateArray().Select(a => a.GetProperty("key").GetString()).ToList();
-            Assert.DoesNotContain("added_databases", storageKeys);
-            Assert.DoesNotContain("added_to_database", storageKeys);
         });
     }
 

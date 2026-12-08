@@ -102,7 +102,7 @@ public sealed class DarlingMcpHeadroomTools
         [Description("Databases to add, like the ones the server has (a whole number, 1 or more). Omit for none. Refused with a queries_multiplier other than 1.")] int? tenants_to_add = null,
         [Description("The database every added tenant looks like. Needs tenants_to_add. Omit for the median database, with the busiest tenth as the band's upper edge. For tenant_unit schema, database.schema, or the schema alone with database_name.")] string? tenant_template = null,
         [Description("What a tenant is: database (default), schema or workload_group (a Resource Governor workload group, CPU only). Needs tenants_to_add.")] string? tenant_unit = null,
-        [Description("Comma-separated names or LIKE patterns (% and _, case-insensitive) a tenant or template must match: database names, database.schema for tenant_unit schema, or group names for workload_group. At most 50 entries of 257 characters. Needs tenants_to_add.")] string? tenant_include = null,
+        [Description("Comma-separated names or LIKE patterns (% and _, case-insensitive) a tenant or template must match: database, database.schema or workload group names, by tenant_unit. At most 50 entries of 257 characters. Needs tenants_to_add.")] string? tenant_include = null,
         [Description("Comma-separated names or LIKE patterns no tenant or template may match, as tenant_include takes them. At most 50 entries of 257 characters. Needs tenants_to_add.")] string? tenant_exclude = null,
         PerfCastGuardrailSetting? guardrailSetting = null,
         ILogger? logger = null,
