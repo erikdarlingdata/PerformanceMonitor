@@ -873,7 +873,7 @@ WHERE status = 'in_progress'
 
         /* #11043: the purge reads only the fleet-wide retention, so a retention set for one server would be stored and never used. The
            MCP tool and the CLI verb refuse it with this text, and a queued command takes the same refusal. Clearing one stays allowed. */
-        if (false && !frequency && !clear && serverId is not null)
+        if (!frequency && !clear && serverId is not null)
         {
             return Fail(DarlingCliCommands.PerServerRetentionRefusalText);
         }
