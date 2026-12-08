@@ -1156,6 +1156,8 @@ jobs:
 
       - name: Stop PostgreSQL
         if: always() && (needs.plan.outputs.darling_scope != 'none' || needs.plan.outputs.areas == 'lite')
+        # #10970: the leg's result is decided before this cleanup runs, on a throwaway runner that can fail to start pwsh.
+        continue-on-error: true
         shell: pwsh
         run: ./.github/scripts/start-test-pg.ps1 -Mode Stop
 
@@ -1430,6 +1432,8 @@ jobs:
 
       - name: Stop PostgreSQL
         if: always()
+        # #10970: the leg's result is decided before this cleanup runs, on a throwaway runner that can fail to start pwsh.
+        continue-on-error: true
         shell: pwsh
         run: ./.github/scripts/start-test-pg.ps1 -Mode Stop
 
@@ -1562,6 +1566,8 @@ jobs:
 
       - name: Stop PostgreSQL
         if: always()
+        # #10970: the leg's result is decided before this cleanup runs, on a throwaway runner that can fail to start pwsh.
+        continue-on-error: true
         shell: pwsh
         run: ./.github/scripts/start-test-pg.ps1 -Mode Stop
 

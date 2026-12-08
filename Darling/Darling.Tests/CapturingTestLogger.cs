@@ -37,6 +37,23 @@ internal sealed class CapturingTestLogger : ILogger
         }
     }
 
+    /// <summary>The same join as <see cref="Joined"/>, with each line's exception appended as <c> [Type: message]</c>.
+    /// It is for failure messages only, because a structured formatter does not print the exception (#10961).
+    /// Assertions on log content use <see cref="Joined"/>, so an exception message cannot match them.</summary>
+    public string JoinedWithExceptions
+    {
+        get
+        {
+            lock (_lines)
+            {
+                return _lines.Count == 0
+                    ? "(no log lines captured)"
+                    : string.Join(" | ", _lines.Select((line, i) =>
+                        _exceptions[i] is { } e ? $"{line} [{e.GetType().Name}: {e.Message}]" : line));
+            }
+        }
+    }
+
     /// <summary>How many lines were logged at exactly this level — #4276's tests count Warning/Error lines
     /// rather than parsing <see cref="Joined"/>.</summary>
     public int CountAtLevel(LogLevel level)

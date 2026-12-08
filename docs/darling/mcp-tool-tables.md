@@ -200,7 +200,7 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `find_tools` | None. It searches the tools the connection can call. |
 | `get_agent_changes` | `config.investigation_journal`<br>`config.config_alert_log`<br>`config.investigation_requests`<br>`config.investigation_evidence`<br>`config.config_service`<br>`collect.servers` |
 | `get_alert_settings` | `config.config_alert_settings`<br>`config.config_notification`<br>`config.config_threshold_overrides` |
-| `get_change_watches` | `config.change_watches`<br>`config.change_watch_changes` |
+| `get_change_watches` | `config.change_watches`<br>`config.change_watch_changes`<br>`config.perfcast_applied_changes` (the applied keys, when no `watch_id` is given) |
 | `get_change_windows` | `config.investigation_change_windows`<br>`config.investigation_requests`<br>`collect.servers` |
 | `get_collection_health` | `collect.collection_log_hourly`<br>`collect.collection_log`<br>`collect.database_size_stats`<br>`config.config_collector_schedules`<br>`config.config_collector_run_times`<br>`collect.analysis_collection_caveats`<br>`collect.v_collection_log`<br>`collect.v_database_size_stats` |
 | `get_collection_log` | `collect.collection_log`<br>`collect.servers`<br>`collect.v_collection_log` |
@@ -311,6 +311,7 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `purge_now` | `config.config_command`<br>`config.config_collector_schedules` (retention overrides read for the preview)<br>`config.request_mcp_command` |
 | `recompile_module` | No collected data. It acts on the monitored server and records the change in the agent change list. |
 | `record_investigation_feedback` | `config.investigation_feedback` (insert)<br>`config.investigation_reports` (exists check)<br>`config.investigation_requests` |
+| `record_perfcast_applied_change` | `config.perfcast_applied_changes` (insert, or read for an identical record) |
 | `reject_investigation_note` | `config.investigation_notes` (update)<br>`config.investigation_journal` (insert) |
 | `reload_config` | `config.config_service` |
 | `remove_alert_source` | `config.external_alert_source` (delete, as the store owner)<br>`config.external_alert_pending` (delete, as the store owner) |

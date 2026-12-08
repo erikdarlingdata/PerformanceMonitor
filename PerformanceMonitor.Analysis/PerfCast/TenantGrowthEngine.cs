@@ -97,7 +97,12 @@ public static class TenantGrowthEngine
             .ToList();
         if (all.Count == 0)
         {
-            return RefusedResult(request.Unit == TenantUnitKind.Schema ? NoSchemaReason(request) : NoTenantReason(request));
+            return RefusedResult(request.Unit switch
+            {
+                TenantUnitKind.Schema => NoSchemaReason(request),
+                TenantUnitKind.WorkloadGroup => NoGroupReason(request),
+                _ => NoTenantReason(request),
+            });
         }
 
         // #10539: a unit the include or exclude list leaves out still counts toward the CPU tied to units, but is never a tenant or a template.
@@ -122,8 +127,19 @@ public static class TenantGrowthEngine
         TenantDatabaseInput? template = null;
         if (!string.IsNullOrEmpty(request.TemplateDatabaseName))
         {
-            template = candidates.FirstOrDefault(d => IsTemplate(d, request));
-            var listedOut = template is null ? all.FirstOrDefault(d => IsTemplate(d, request)) : null;
+            /* #10962: tenant_template follows the rule database_name has (#10942). The unit named exactly wins, else the one unit equal
+               without case. Two or more equal only without case name no one unit, and the template is refused naming them. The pick is
+               made over every unit, so an include or exclude list does not decide which of two names the caller meant. */
+            var named = FindTemplate(all, request, out var tiedOnCase);
+            if (tiedOnCase.Count > 1)
+            {
+                return RefusedResult(string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"tenant_template {request.TemplateDatabaseName} matches {tiedOnCase.Count} {w.Noun}s on this server only without case ({string.Join(", ", tiedOnCase)}), and none exactly, so it names no one {w.Noun}. Name one as collected.")) with { ListMismatch = true, ListMismatchParameter = TemplateParameter };
+            }
+
+            template = named is not null && candidates.Contains(named) ? named : null;
+            var listedOut = template is null ? named : null;
             if (listedOut is not null)
             {
                 bool byInclude = include.Count > 0 && !include.Any(p => MatchesPattern(listedOut.DatabaseName, p));
@@ -142,6 +158,13 @@ public static class TenantGrowthEngine
                     $"The template schema {request.TemplateDatabaseName} matches no tenant schema on this server. A template schema is database.schema, or the schema alone with database_name. The tenant schemas are: {NamesOf(candidates.Select(d => d.DatabaseName).ToList())}.")) with { TemplateMismatch = true };
             }
 
+            if (template is null && request.Unit == TenantUnitKind.WorkloadGroup)
+            {
+                return RefusedResult(string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"The template workload group {request.TemplateDatabaseName} matches no tenant workload group on this server. internal is never a tenant, and default is one only when a tenant_include entry is exactly default. The tenant workload groups are: {NamesOf(candidates.Select(d => d.DatabaseName).ToList())}.")) with { TemplateMismatch = true };
+            }
+
             if (template is null)
             {
                 // A database whose every file the size read left out, with no statement CPU, is on the server but cannot stand for the tenants.
@@ -157,7 +180,8 @@ public static class TenantGrowthEngine
             }
         }
 
-        var storage = StorageGrowth(candidates, template, tenants, w, request);
+        // #10539: workload groups hold no storage, so the group unit moves only CPU.
+        TenantStorageGrowth? storage = request.Unit == TenantUnitKind.WorkloadGroup ? null : StorageGrowth(candidates, template, tenants, w, request);
 
         // CPU counts as the CPU engine reads them: positive counts, UTC, oldest first. Today's count is the count at the as-of time.
         var counts = request.CpuCounts
@@ -283,7 +307,12 @@ public static class TenantGrowthEngine
     /// <summary>The words a unit's sentences take.</summary>
     private sealed record Words(string Noun, string Tied);
 
-    private static Words WordsFor(TenantUnitKind unit) => unit == TenantUnitKind.Schema ? new("schema", "schemas") : new("database", "databases");
+    private static Words WordsFor(TenantUnitKind unit) => unit switch
+    {
+        TenantUnitKind.Schema => new("schema", "schemas"),
+        TenantUnitKind.WorkloadGroup => new("workload group", "workload groups"),
+        _ => new("database", "databases"),
+    };
 
     /// <summary>A unit that is never a tenant: a system database, and for the schema unit any schema in a system database, and the
     /// sys, INFORMATION_SCHEMA and guest schemas. dbo is a tenant unless the request excludes it.</summary>
@@ -309,6 +338,10 @@ public static class TenantGrowthEngine
     /// <summary>#10942: database_name, as a <see cref="TenantGrowthResult.ListMismatchParameter"/> when it matches two collected
     /// databases only without case.</summary>
     public const string DatabaseNameParameter = "database_name";
+
+    /// <summary>#10962: tenant_template, as a <see cref="TenantGrowthResult.ListMismatchParameter"/> when it matches two units only
+    /// without case.</summary>
+    public const string TemplateParameter = "tenant_template";
 
     /// <summary>True when the whole of <paramref name="name"/> matches the LIKE <paramref name="pattern"/>: <c>%</c> is any run of
     /// characters, <c>_</c> exactly one character, every other character itself, compared by <see cref="char.ToUpperInvariant"/>. No
@@ -354,12 +387,33 @@ public static class TenantGrowthEngine
     private static bool Listed(string name, List<string> include, List<string> exclude) =>
         (include.Count == 0 || include.Any(p => MatchesPattern(name, p))) && !exclude.Any(p => MatchesPattern(name, p));
 
-    /// <summary>A schema template is <c>database.schema</c>, or the schema alone when the request names its database.</summary>
-    private static bool IsTemplate(TenantDatabaseInput unit, TenantGrowthRequest request) =>
-        string.Equals(unit.DatabaseName, request.TemplateDatabaseName, StringComparison.OrdinalIgnoreCase)
+    /// <summary>The unit <c>tenant_template</c> names (#10962): the unit equal to it exactly, else the one equal without case. When no
+    /// unit is equal exactly and two or more are equal without case, none is returned and <paramref name="tiedOnCase"/> lists their
+    /// names. A schema template is <c>database.schema</c>, or the schema alone when the request names its database.</summary>
+    private static TenantDatabaseInput? FindTemplate(List<TenantDatabaseInput> units, TenantGrowthRequest request, out List<string> tiedOnCase)
+    {
+        tiedOnCase = [];
+        var exact = units.FirstOrDefault(d => IsTemplate(d, request, StringComparison.Ordinal));
+        if (exact is not null)
+        {
+            return exact;
+        }
+
+        var equalWithoutCase = units.Where(d => IsTemplate(d, request, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (equalWithoutCase.Count > 1)
+        {
+            tiedOnCase = equalWithoutCase.Select(d => d.DatabaseName).ToList();
+            return null;
+        }
+
+        return equalWithoutCase.FirstOrDefault();
+    }
+
+    private static bool IsTemplate(TenantDatabaseInput unit, TenantGrowthRequest request, StringComparison comparison) =>
+        string.Equals(unit.DatabaseName, request.TemplateDatabaseName, comparison)
         || (request.Unit == TenantUnitKind.Schema
             && !string.IsNullOrEmpty(request.HostDatabaseName)
-            && string.Equals(unit.SchemaName, request.TemplateDatabaseName, StringComparison.OrdinalIgnoreCase));
+            && string.Equals(unit.SchemaName, request.TemplateDatabaseName, comparison));
 
     /// <summary>Why there is no tenant schema.</summary>
     private static string NoSchemaReason(TenantGrowthRequest request)
@@ -424,6 +478,12 @@ public static class TenantGrowthEngine
     private static string NamesOf(IReadOnlyList<string> names) => names.Count <= SentenceNamesShown
         ? string.Join(", ", names)
         : string.Create(CultureInfo.InvariantCulture, $"{string.Join(", ", names.Take(SentenceNamesShown))} and {names.Count - SentenceNamesShown} more");
+
+    /// <summary>#10539: why a server has no tenant workload group: no group CPU read, or only internal and default, which Standard, Web
+    /// and Express before SQL Server 2025 hold alone. A window whose runs all failed on permissions is answered before the engine runs.</summary>
+    private static string NoGroupReason(TenantGrowthRequest request) => request.Databases.Count == 0
+        ? "No workload group CPU was read for this server in the window, so there is no tenant to add more of. The resource_governor_stats collector has not run in it."
+        : "This server has only the internal and default workload groups, so there is no tenant workload group to add more of. Standard, Web and Express editions before SQL Server 2025 hold only those two. default is a tenant only when a tenant_include entry is exactly default.";
 
     /// <summary>Why there is no tenant database. "Only the system databases" is said only when the size read held files and every database
     /// it and the CPU read name is a system database. Collectors that read nothing, and databases whose every file was left out, say so.</summary>
