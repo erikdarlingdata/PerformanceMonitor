@@ -200,8 +200,8 @@ public static class PlanRiskEngine
             /* A fixed grant, and a plan that asks for no grant (serial desired 0 KB, as a plan with no MemoryGrantInfo parses), has a line
                but Judge never compares it (it does not scale with rows), so the sentence counts only the plans it compared and names the
                others apart. */
-            int noGrant = candidates.Count(c => c.Plan is { } p && HasLine(p, request.StoreLineKb) && p.SerialDesiredKb == 0);
-            int fixedGrants = candidates.Count(c => c.Plan is { } p && HasLine(p, request.StoreLineKb) && p.SerialDesiredKb > 0 && !Scales(p));
+            int noGrant = candidates.Count(c => c.Plan is { } p && HasLine(p, storeLineKb, zeroCap) && p.SerialDesiredKb == 0);
+            int fixedGrants = candidates.Count(c => c.Plan is { } p && HasLine(p, storeLineKb, zeroCap) && p.SerialDesiredKb > 0 && !Scales(p));
             int compared = parsed - fixedGrants - noGrant;
             string nonePasses = compared switch
             {
