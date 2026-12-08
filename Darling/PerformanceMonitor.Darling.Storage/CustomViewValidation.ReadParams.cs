@@ -57,7 +57,7 @@ public static partial class CustomViewValidation
             ["get_server_config_changes"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("as_of", false) },
             ["get_trace_flag_changes"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("as_of", false) },
             ["get_known_patterns"] = new ReadPanelParam[] { new("server", false), new("metric_name", false) },
-            ["get_change_watches"] = new ReadPanelParam[] { new("server", false), new("state", false), new("limit", false), new("watch_id", false) },
+            ["get_change_watches"] = new ReadPanelParam[] { new("server", false), new("state", false), new("limit", false), new("watch_id", false), new("applied_offset", false) },
             ["get_collection_health"] = new ReadPanelParam[] { new("server", false), new("collector_name", false) },
             ["get_collection_log"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("as_of", false), new("collector_name", false), new("min_duration_ms", false), new("status", false) },
             ["get_current_waits_trend"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("database_name", false), new("as_of", false), new("bucket_minutes", false) },
