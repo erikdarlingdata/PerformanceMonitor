@@ -84,13 +84,20 @@ internal sealed class CapturingTestLogger : ILogger
 
     public bool IsEnabled(LogLevel logLevel) => true;
 
+    /// <summary>Called with every line, as it is logged and outside the line lock, for a test that must look at the world at the instant
+    /// the code under test logs (#10953: a second session probing a lock right after a reopen).</summary>
+    public Action<string>? OnLine { get; set; }
+
     public void Log<TState>(
         LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
     {
+        var line = $"{logLevel}: {formatter(state, exception)}";
         lock (_lines)
         {
-            _lines.Add($"{logLevel}: {formatter(state, exception)}");
+            _lines.Add(line);
             _exceptions.Add(exception);
         }
+
+        OnLine?.Invoke(line);
     }
 }

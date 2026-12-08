@@ -1008,12 +1008,7 @@ public sealed class LegacyQueryStoreFreezeHealTests
                 copyBudget.Cancel();
                 if (terminateAtCancel)
                 {
-                    /* #10953: on a connection that breaks at once the cancel request is never sent, so the cut's backend keeps waiting for
-                       the held lock. It is ended here, as the server ends it when a cancel it received is answered late, so the session
-                       lets go of the copy's advisory lock and the statement under way rolls back. */
-                    await using var end = new NpgsqlCommand("SELECT pg_terminate_backend($1)", holder);
-                    end.Parameters.AddWithValue(pid);
-                    Assert.True((bool)(await end.ExecuteScalarAsync(ct))!);
+                    await EndTheCopysOldBackendAsync(holder, pid, run, ct);
                 }
 
                 Assert.Equal(QueryStoreDailyCopyOutcome.Copying, await run);
@@ -1036,25 +1031,202 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// connection has Cancellation Timeout -1, which breaks it at once when the cancel reaches the cut waiting on a held lock (the
     /// stand-in for a server whose answer to the cancel arrives after the Cancellation Timeout), and the cut's backend is then
     /// terminated from a second session so the old session lets go of the copy's advisory lock the way a backend that finally
-    /// answers the cancel does. The reopened session takes that lock, the marker's batch halves from 30 to 15 days, the failed pass is
-    /// counted once and logged with the cause "budget", and the caller's connection object is open on a new session.
+    /// answers the cancel does, but only once the reopened session has tried the copy's lock and been refused (so the reopen's lock
+    /// wait runs for certain, not only when it wins a race against the old backend's exit). The reopened session takes that lock,
+    /// right after the reopen a second session cannot take it, the marker's batch halves from 30 to 15 days, the failed pass is
+    /// counted once and logged with the cause "budget", the caller's connection object is open on a new session and the lock is free
+    /// again when the step returns (its holds and unlocks balance).
     /// </summary>
     [Fact]
     public Task ABudgetCancelThatBreaksTheConnection_StillStepsTheBatchDown_AndRecordsTheFailedPass()
         => RunLiveAsync("budget cancel breaks the connection", async (connection, connectionString, ct) =>
         {
             var sessionBefore = connection.ProcessID;
-            var log = new CapturingTestLogger();
-            var (_, owing) = await OweIntactDay15Async(connection, connectionString, ct, log, terminateAtCancel: true);
+            var probe = new LockProbeLogger(connectionString);
+            var (_, owing) = await OweIntactDay15Async(connection, connectionString, ct, probe.Log, terminateAtCancel: true);
 
             Assert.Equal(System.Data.ConnectionState.Open, connection.State);
             Assert.NotEqual(sessionBefore, connection.ProcessID);
+            Assert.False(probe.SecondSessionGotTheLock, "a second session took the copy's lock right after the reopen (null: the reopen never logged)");
+            Assert.True(await LockIsFreeAsync(connectionString, ct), "the copy's lock is still held after the step returned");
             Assert.Equal(TimescaleSupport.QueryStoreDailyCopyBatchDays / 2, owing.BatchDays);
             Assert.Equal(1, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
-            Assert.Contains("could not run this pass: budget:", log.Joined, StringComparison.Ordinal);
-            Assert.DoesNotContain("Could not make the Query Store corrected daily copy's batch smaller", log.Joined, StringComparison.Ordinal);
-            Assert.DoesNotContain("Could not record the Query Store corrected daily copy's pass", log.Joined, StringComparison.Ordinal);
+            Assert.Contains("could not run this pass: budget:", probe.Log.Joined, StringComparison.Ordinal);
+            Assert.DoesNotContain("Could not make the Query Store corrected daily copy's batch smaller", probe.Log.Joined, StringComparison.Ordinal);
+            Assert.DoesNotContain("Could not record the Query Store corrected daily copy's pass", probe.Log.Joined, StringComparison.Ordinal);
         }, cancellationTimeout: -1);
+
+    /// <summary>
+    /// #10953: a one-day batch of a several-server day that outruns the budget on a connection the cancel breaks (the deferral path of
+    /// #10580) still has its slices doubled. Day 10 (6 servers) is gone from a whole copy whose marker cuts a day in 2 slices, and the
+    /// copy's first slice waits on a lock a second session holds. The budget cancel breaks the connection, and the old backend is ended
+    /// only after the reopened session has tried the copy's lock and been refused, so the deferral's reopen has to wait for it. Without
+    /// that wait the step-down saw an open connection, tried the lock once, found it held, and left the slices at 2 with no warning.
+    /// The marker's slice count is 4 with the day under way at slice 0, the failed pass is counted once, right after the reopen a
+    /// second session cannot take the lock, and the lock is free when the step returns.
+    /// </summary>
+    [Fact]
+    public Task ASlicedOneDayBatchCutByTheBudget_DoublesItsSlices_WhenTheBrokenSessionLetsGoOfTheLockLate()
+        => RunLiveAsync("sliced deferral reopen waits for the lock", async (connection, connectionString, ct) =>
+        {
+            await SeedServersBelowFloorAsync(connection, ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
+            var day = D0.AddDays(10);
+            await DropCorrectedDayAsync(connection, day, ct);
+            await WriteMarkerAsync(connection, (await MarkerAsync(connection, ct))! with { BatchDays = 1, Slices = 2 }, ct);
+
+            var sessionBefore = connection.ProcessID;
+            var probe = new LockProbeLogger(connectionString);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Copying, await CutTheStepOnAHeldLockAsync(connection, connectionString, ct, probe.Log));
+
+            Assert.Equal(System.Data.ConnectionState.Open, connection.State);
+            Assert.NotEqual(sessionBefore, connection.ProcessID);
+            Assert.False(probe.SecondSessionGotTheLock, "a second session took the copy's lock right after the reopen (null: the reopen never logged)");
+            Assert.True(await LockIsFreeAsync(connectionString, ct), "the copy's lock is still held after the step returned");
+            var stepped = (await MarkerAsync(connection, ct))!;
+            Assert.Equal(4, stepped.Slices);
+            Assert.Equal(day, stepped.SliceDay);
+            Assert.Equal(0, stepped.SliceNext);
+            Assert.Equal(1, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
+            Assert.Equal(0, probe.Log.CountAtLevel(LogLevel.Warning));
+        }, cancellationTimeout: -1);
+
+    /// <summary>
+    /// #10953: the deferral's marker write runs under the copy's lock. Day 8 (one server) is gone from a whole copy at a 1-day batch,
+    /// and its batch waits on a lock a second session holds until the budget cancel breaks the connection. The deferral reopens, takes
+    /// the copy's lock on the new session (a second session cannot take it right after), and writes the day into the marker as the
+    /// long day for the long-batch step. The lock is free when the step returns.
+    /// </summary>
+    [Fact]
+    public Task AOneServerDayCutByTheBudget_IsMarkedLong_UnderTheCopysLock_AfterTheConnectionBroke()
+        => RunLiveAsync("one-server deferral writes under the lock", async (connection, connectionString, ct) =>
+        {
+            await SeedServersBelowFloorAsync(connection, ct);
+            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
+            var day = D0.AddDays(8);
+            await DropCorrectedDayAsync(connection, day, ct);
+            await WriteMarkerAsync(connection, (await MarkerAsync(connection, ct))! with { BatchDays = 1, Slices = 1 }, ct);
+
+            var sessionBefore = connection.ProcessID;
+            var probe = new LockProbeLogger(connectionString);
+            await CutTheStepOnAHeldLockAsync(connection, connectionString, ct, probe.Log);
+
+            Assert.Equal(System.Data.ConnectionState.Open, connection.State);
+            Assert.NotEqual(sessionBefore, connection.ProcessID);
+            Assert.False(probe.SecondSessionGotTheLock, "a second session took the copy's lock right after the reopen (null: the reopen never logged)");
+            Assert.True(await LockIsFreeAsync(connectionString, ct), "the copy's lock is still held after the step returned");
+            Assert.Equal(day, (await MarkerAsync(connection, ct))!.LongDay);
+            Assert.Equal(0, probe.Log.CountAtLevel(LogLevel.Warning));
+        }, cancellationTimeout: -1);
+
+    /// <summary>
+    /// #10953: a step whose copy waits on a lock a second session holds on the corrected daily's materialization, cancelled by its
+    /// budget while it waits. The connection (Cancellation Timeout -1) breaks at once, the cut's backend is ended only after the
+    /// reopened session has tried the copy's lock and been refused, and the step's outcome is returned.
+    /// </summary>
+    private static async Task<QueryStoreDailyCopyOutcome> CutTheStepOnAHeldLockAsync(
+        NpgsqlConnection connection, string connectionString, CancellationToken ct, ILogger logger)
+    {
+        await using var holder = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(connectionString) { Pooling = false }.ConnectionString);
+        await holder.OpenAsync(ct);
+        await using var hold = await holder.BeginTransactionAsync(ct);
+        await using (var lockMat = new NpgsqlCommand($"LOCK TABLE {await MaterializationAsync(connection, CorrectedDaily, ct)} IN SHARE MODE", holder, hold))
+        {
+            await lockMat.ExecuteNonQueryAsync(ct);
+        }
+
+        var pid = connection.ProcessID;
+        QueryStoreDailyCopyOutcome outcome;
+        using (var copyBudget = CancellationTokenSource.CreateLinkedTokenSource(ct))
+        {
+            var run = TimescaleSupport.RunQueryStoreDailyCopyStepAsync(connection, logger, Reached.AddDays(1), copyBudget, TimeSpan.FromHours(1), ct);
+            Assert.True(await WaitUntilWaitsForALockAsync(connectionString, pid, run, ct), "the copy's batch never waited for the held lock");
+            copyBudget.Cancel();
+            await EndTheCopysOldBackendAsync(holder, pid, run, ct);
+            outcome = await run;
+        }
+
+        await hold.RollbackAsync(ct);
+        return outcome;
+    }
+
+    /// <summary>
+    /// #10953: ends the copy's old backend (<paramref name="pid"/>) from <paramref name="holder"/>, as the server ends it when a cancel it
+    /// received is answered late, so the old session lets go of the copy's advisory lock and the statement under way rolls back. On a
+    /// connection that breaks at once the cancel request is never sent, so the backend keeps waiting for the held lock until this runs.
+    /// It first waits until the reopened session has tried the copy's lock (the old backend still holds it, so that try fails and the
+    /// reopen's lock wait is certain to run), or until the step has returned (a step that never tried fails its own asserts).
+    /// </summary>
+    private static async Task EndTheCopysOldBackendAsync(NpgsqlConnection holder, int pid, Task run, CancellationToken ct)
+    {
+        await TestWait.UntilAsync(
+            async () =>
+            {
+                if (run.IsCompleted)
+                {
+                    return true;
+                }
+
+                await using var seen = new NpgsqlCommand(
+                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND pid NOT IN ($1, pg_backend_pid()) "
+                    + "AND query LIKE 'SELECT pg_try_advisory_lock%')",
+                    holder);
+                seen.Parameters.AddWithValue(pid);
+                return await seen.ExecuteScalarAsync(ct) is true;
+            },
+            "the copy's reopened session never tried the copy's lock",
+            TimeSpan.FromSeconds(60), ct);
+
+        if (run.IsCompleted)
+        {
+            return;
+        }
+
+        await using var end = new NpgsqlCommand("SELECT pg_terminate_backend($1)", holder);
+        end.Parameters.AddWithValue(pid);
+        Assert.True((bool)(await end.ExecuteScalarAsync(ct))!);
+    }
+
+    /// <summary>True when a fresh session takes the copy's advisory lock at once (it releases it again).</summary>
+    private static async Task<bool> LockIsFreeAsync(string connectionString, CancellationToken ct)
+    {
+        await using var second = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(connectionString) { Pooling = false }.ConnectionString);
+        await second.OpenAsync(ct);
+        await using var probe = new NpgsqlCommand("SELECT pg_try_advisory_lock($1)", second);
+        probe.Parameters.AddWithValue(TimescaleSupport.QueryStoreDailyCopyLockKey);
+        return await probe.ExecuteScalarAsync(ct) is true;
+    }
+
+    /// <summary>
+    /// #10953: a logger that, when the copy logs that its reopened session holds the copy's lock, tries the same lock from a second
+    /// session at that instant, in the logging call (the copy waits for it). <see cref="SecondSessionGotTheLock"/> is null until then.
+    /// </summary>
+    private sealed class LockProbeLogger
+    {
+        public LockProbeLogger(string connectionString)
+        {
+            Log = new CapturingTestLogger
+            {
+                OnLine = line =>
+                {
+                    if (!line.Contains("holds the copy's lock again", StringComparison.Ordinal))
+                    {
+                        return;
+                    }
+
+                    using var second = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(connectionString) { Pooling = false }.ConnectionString);
+                    second.Open();
+                    using var probe = new NpgsqlCommand("SELECT pg_try_advisory_lock($1)", second);
+                    probe.Parameters.AddWithValue(TimescaleSupport.QueryStoreDailyCopyLockKey);
+                    SecondSessionGotTheLock = probe.ExecuteScalar() is true;
+                },
+            };
+        }
+
+        public CapturingTestLogger Log { get; }
+
+        public bool? SecondSessionGotTheLock { get; private set; }
+    }
 
     /// <summary>
     /// #10560: an intact boundary day a cancelled heal cut left owed keeps its corrected totals when the next pass cuts. Day 15 is owed
