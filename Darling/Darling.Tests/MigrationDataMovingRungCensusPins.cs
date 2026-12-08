@@ -610,8 +610,8 @@ public sealed class MigrationDataMovingRungCensusPins
             "#11050: CREATE INDEX (partial, WHERE delta_spills > 0 AND delta_execution_count > 0) over collect.query_stats (created V1). On a "
             + "hypertable the build reads only the uncompressed chunks, and a compressed chunk's index is an empty shell. On a store without "
             + "TimescaleDB the table is one plain heap, the largest raw table of a store that collects query stats, and the build reads all of it "
-            + "in one statement, so it sets the floor as V293's build does. It runs under V348CommandTimeoutSeconds, equal to V293's, so the "
-            + "lock-wait budget is unchanged."),
+            + "in one statement, so it sets the floor as V293's build does, and the lock-wait budget gains one default bound (2,700 s). It runs under "
+            + "V348CommandTimeoutSeconds, equal to V293's, so the longest declared bound does not move."),
     ];
 
     /// <summary>
