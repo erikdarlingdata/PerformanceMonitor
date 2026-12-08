@@ -112,6 +112,26 @@
                     </DataGridTextColumn>
                 </DataGrid.Columns>
             </DataGrid>
+            <!-- #10977: get_headroom_projection's plan_risk section: one row per listed query, the count left off, and the sentence when it lists none. -->
+            <TextBlock Text="Plan risk (a risk, not a forecast of the plan chosen)" Margin="0,8,0,2" FontWeight="Bold" Foreground="{DynamicResource ForegroundBrush}"/>
+            <TextBlock x:Name="PlanRiskNoteLine" Visibility="Collapsed" TextWrapping="Wrap" Margin="0,0,0,2" Foreground="{DynamicResource ForegroundMutedBrush}"/>
+            <DataGrid x:Name="PlanRiskDataGrid" AutoGenerateColumns="False" IsReadOnly="True" CanUserSortColumns="True"
+                      GridLinesVisibility="Horizontal" HeadersVisibility="Column" ColumnHeaderHeight="30" MaxHeight="180">
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="Query hash" Binding="{Binding QueryHash}" Width="170"/>
+                    <DataGridTextColumn Header="Crosses at" Binding="{Binding Multiplier}" SortMemberPath="MultiplierSort" Width="90"/>
+                    <DataGridTextColumn Header="State" Binding="{Binding State}" Width="150"/>
+                    <DataGridTextColumn Header="Grant today" Binding="{Binding Grant}" SortMemberPath="GrantSortKb" Width="120"/>
+                    <DataGridTextColumn Header="Line" Binding="{Binding Line}" Width="*">
+                        <DataGridTextColumn.ElementStyle>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="TextWrapping" Value="Wrap"/>
+                            </Style>
+                        </DataGridTextColumn.ElementStyle>
+                    </DataGridTextColumn>
+                </DataGrid.Columns>
+            </DataGrid>
+            <TextBlock x:Name="PlanRiskLeftOffLine" Visibility="Collapsed" Margin="0,2,0,0" Foreground="{DynamicResource ForegroundMutedBrush}"/>
         </StackPanel>
     </Grid>
 </UserControl>

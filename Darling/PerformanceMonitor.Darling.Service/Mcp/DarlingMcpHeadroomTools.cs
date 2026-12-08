@@ -199,7 +199,7 @@ public sealed class DarlingMcpHeadroomTools
             var resizeNode = resizeSection.Node;
             /* #10535: the plan risks of the top queries by CPU under data growth, read on every answer (quiet servers included) under the
                section's own deadline, with the engine kind the limits read found. */
-            var planRiskSection = await DarlingMcpHeadroomPlanRisk.ReadSectionAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days,
+            var planRiskSection = await DarlingMcpHeadroomPlanRisk.ReadSectionAsync(postgres, resolved.ServerId, resolved.DisplayName, "get_headroom_projection", windowEnd, lookback_days,
                 DarlingMcpHeadroomPlanRisk.ReadSeconds, logger, cancellationToken, limits.EngineKind);
             var planRiskNode = planRiskSection.Node;
 
