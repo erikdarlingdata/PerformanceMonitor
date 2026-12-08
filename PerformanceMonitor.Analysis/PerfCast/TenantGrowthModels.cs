@@ -130,6 +130,14 @@ public sealed record TenantGrowthRequest(
     /// <summary>#10975, the workload group unit: the resource_governor_stats runs logged in the window, any status. Above 0 with no
     /// group read, the collector ran but no group row for the window is stored. 0 for the other units.</summary>
     public long CollectorRunsInWindow { get; init; }
+
+    /// <summary>#11073, the workload group unit: the server's <c>SERVERPROPERTY('EngineEdition')</c> from the newest server properties row
+    /// at or before as_of (2 Standard and Web, 3 Enterprise and Developer, 4 Express, 8 Managed Instance), null when the store has none.
+    /// It picks the empty group note's edition sentence.</summary>
+    public int? EngineEdition { get; init; }
+
+    /// <summary>#11073, the workload group unit: the SQL Server major version from the same row (17 is SQL Server 2025), null when unknown.</summary>
+    public int? SqlMajorVersion { get; init; }
 }
 
 /// <summary>A database the tenant unit takes as a tenant (#10528): its mean CPU over the counted hours it was collected in, in percent

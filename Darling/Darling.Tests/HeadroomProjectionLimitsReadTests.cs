@@ -120,6 +120,48 @@ FROM generate_series($5::int, $5::int + $6::int - 1) AS g",
 
     private static List<JsonElement> Findings(JsonElement limits) => limits.GetProperty("findings").EnumerateArray().ToList();
 
+    /* #11073: the same load at 1.333x queries. The reply gives the multiplier applied to the hundredth the sentences show, 1.33, and
+       the worker threads used as the sentence shows them: 20 of 960 at 1.333x is 26.66, shown as 27. */
+    [Fact]
+    public async Task AFractionalMultiplierReadsInTheReplyAsTheSentencesShowIt()
+    {
+        var from = AsOf.AddDays(-21);
+        var spike = from.AddDays(8).AddHours(3);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization)
+SELECT (extract(epoch FROM t)::bigint / 60) * 1000 + ($1::bigint % 1000 + 1000) % 1000, t, $1, $2, t,
+       CASE WHEN t >= $5 AND t < $5 + interval '1 hour' THEN 100 ELSE 20 + 2 * extract(hour FROM t)::int END, 0
+FROM generate_series($3::timestamp, $4::timestamp - interval '1 minute', interval '1 minute') AS t",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(from), DarlingMcpTestData.Naive(AsOf), DarlingMcpTestData.Naive(spike));
+            await CountsAsync(c, ct, BoxId, BoxServer, from, AsOf, 24);
+            for (DateTime hour = from; hour < AsOf; hour = hour.AddHours(1))
+            {
+                long load = hour == spike ? 2500 : 100 + 50 * hour.Hour;
+                await DarlingMcpTestData.ExecAsync(c, ct,
+                    @"INSERT INTO collect.perfmon_stats
+    (collection_id, collection_time, server_id, server_name, object_name, counter_name, instance_name, cntr_value, delta_cntr_value, sample_interval_seconds)
+VALUES ($1, $2, $3, $4, 'SQLServer:SQL Statistics', 'Batch Requests/sec', '', $5, $5, 60)",
+                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(hour.AddMinutes(10)), BoxId, BoxServer, load * 60);
+            }
+
+            await StandardPropertiesAsync(c, ct, 24, 1, 24);
+        }, async (postgres, ct) =>
+        {
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 21, queries_multiplier: 1.333, as_of: AsOfText, cancellationToken: ct));
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            var cpu = root.GetProperty("cpu");
+            Assert.True(cpu.GetProperty("multiplier_check").GetProperty("passed").GetBoolean(), cpu.GetProperty("multiplier_check").ToString());
+            Assert.Equal(1.33, cpu.GetProperty("queries_multiplier_applied").GetDouble());
+            Assert.Equal(1.333, cpu.GetProperty("queries_multiplier_requested").GetDouble());
+
+            var workers = Assert.Single(Findings(root.GetProperty("limits")), f => f.GetProperty("kind").GetString() == "worker_threads");
+            Assert.Equal("At 1.33x queries, the peak of 20 worker threads becomes 27 of the 960 max worker threads (untested).", workers.GetProperty("sentence").GetString());
+            Assert.Equal(27.0, workers.GetProperty("used").GetDouble());
+        });
+    }
+
     /* Load runs 100 + 50h batch requests/sec in hour h of the day and CPU 20 + 2h% (0.04 points a batch request/sec, 66% at 23:00),
        on 24 CPUs of 1 socket of 24 cores. One hour carries 2,500 batch requests/sec at 100% CPU, under the line, so the server is
        offered up to 2x. At 2x the projected weekly peak is 66 + 0.04 x 1,250 = 116% of 24 CPUs, 28 cores, over the 24 SQL Server 2022

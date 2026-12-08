@@ -422,7 +422,7 @@ public static class SqlLimitsEngine
             sentence,
             null,
             null,
-            null));
+            null) { UsedShown = applied == 1d ? peak : shown });
     }
 
     /// <summary>#10651: true for the database an Azure SQL Database's service objective describes when it was created after its newest file

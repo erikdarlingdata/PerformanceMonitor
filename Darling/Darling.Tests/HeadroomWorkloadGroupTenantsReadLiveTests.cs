@@ -168,7 +168,8 @@ WHERE $6 OR d.n < 256",
             Assert.True(cpu.GetProperty("offered").GetBoolean());
             Assert.Equal(1 + 30.0 / 70, cpu.GetProperty("multiplier").GetDouble(), 3);
             Assert.Equal(1 + 50.0 / 70, cpu.GetProperty("upper_multiplier").GetDouble(), 3);
-            Assert.Equal(1 + 30.0 / 70, root.GetProperty("cpu").GetProperty("queries_multiplier_applied").GetDouble(), 3);
+            // 1 + 30 / 70 is 1.4286x, which the reply gives to the hundredth (#11073).
+            Assert.Equal(1.43, root.GetProperty("cpu").GetProperty("queries_multiplier_applied").GetDouble());
             Assert.Contains("workload group", Assumption(root, "tenants"), StringComparison.Ordinal);
             Assert.Null(Assumption(root, "tenants_not_applied"));
 
@@ -320,7 +321,31 @@ WHERE $6 OR d.n < 256",
             Assert.StartsWith("The tenants were not applied, so every section answers at today's queries. This server has only", Text(root, "tenants_note"), StringComparison.Ordinal);
             Assert.Contains("The default group is a tenant only when the tenant include list names default exactly.", Text(root, "tenants_note"), StringComparison.Ordinal);
             Assert.DoesNotContain("tenant_include", Text(root, "tenants_note"), StringComparison.Ordinal);
+            // #11073: with no server properties row the note makes no edition claim.
+            Assert.Contains("so there is no tenant workload group to add more of. The store holds no edition for this server, and no user workload group was read. The default group", Text(root, "tenants_note"), StringComparison.Ordinal);
             Assert.Equal(1.0, root.GetProperty("cpu").GetProperty("queries_multiplier_applied").GetDouble());
+        });
+    }
+
+    /// <summary>#11073: the empty group note gives the edition sentence of the server's own edition, from its newest server properties
+    /// row: Standard before SQL Server 2025 holds only internal and default, SQL Server 2025 Standard and Enterprise can define user groups.</summary>
+    [Theory]
+    [InlineData(2, "16.0.4135.4", "Standard Edition (64-bit)", "It runs a Standard, Web or Express edition before SQL Server 2025, which holds only those two.")]
+    [InlineData(2, "17.0.1000.7", "Standard Edition (64-bit)", "Its edition can define user workload groups from SQL Server 2025, and none is defined.")]
+    [InlineData(3, "16.0.4135.4", "Enterprise Edition (64-bit)", "Its edition can define user workload groups, and none is defined.")]
+    public async Task The_empty_group_note_names_the_servers_own_edition(int engineEdition, string productVersion, string edition, string sentence)
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await SeedAsync(c, ct, userGroups: false);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO collect.server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, engine_edition, cpu_count, socket_count, cores_per_socket) VALUES ($1, $2, $3, $4, $5, $6, $7, 8, 1, 8)",
+                PerformanceMonitor.Collectors.CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(AsOf.AddDays(-1)), BoxId, BoxServer, edition, productVersion, engineEdition);
+        }, async (postgres, ct) =>
+        {
+            var root = await AnswerAsync(postgres, 2, ct);
+            Assert.Equal("empty", Text(root, "tenants_status"));
+            Assert.Contains("so there is no tenant workload group to add more of. " + sentence + " The default group is a tenant only", Text(root, "tenants_note"), StringComparison.Ordinal);
         });
     }
 

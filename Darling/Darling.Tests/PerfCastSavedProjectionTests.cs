@@ -390,6 +390,30 @@ public sealed class PerfCastSavedProjectionLiveTests
         });
     }
 
+    /// <summary>#11073: an empty list on a PostgreSQL target says PerfCast saves no projection there and names the read that answers its
+    /// CPU, where a SQL Server target is told a projection appears once save_perfcast_projection saves one.</summary>
+    [Fact]
+    public async Task AnEmptyListOnAPostgreSqlTarget_SaysNoProjectionIsSavedThere()
+    {
+        await WithStoreAsync(async (postgres, ct) =>
+        {
+            await using (var connection = await postgres.OpenConnectionAsync(ct))
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = 'postgres' WHERE server_id = $1", OtherServerId);
+            }
+
+            var pg = Parse(await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, OtherServer, null, T0, ct));
+            Assert.Equal("empty", pg.GetProperty("status").GetString());
+            Assert.Equal(
+                $"Server '{OtherServer}' has no saved PerfCast projection and no mark of resolved. It runs PostgreSQL, and PerfCast projects only from the SQL Server CPU collection, which this engine does not collect, so save_perfcast_projection saves no projection for it and the list stays empty. get_pg_cpu_utilization reads its CPU on Amazon Aurora.",
+                pg.GetProperty("message").GetString());
+
+            var sql = Parse(await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, Server, null, T0, ct));
+            Assert.Equal("empty", sql.GetProperty("status").GetString());
+            Assert.EndsWith("A projection appears only once save_perfcast_projection saves one, so the list is empty until then.", sql.GetProperty("message").GetString(), StringComparison.Ordinal);
+        });
+    }
+
     /// <summary>#10690: a sighting on day 7 that the rule pass recorded after the dismiss call took its time (a minute before day 7) is judged
     /// with the mark, so the mark came back by then, the dismissal is written, and the answer's status, message and mark agree.</summary>
     [Fact]

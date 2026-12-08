@@ -183,6 +183,8 @@ internal static class DarlingMcpHeadroomTenants
                 }
 
                 bool defaultIsTenant = ask.Include?.Any(n => string.Equals(n.Trim(), DarlingPerfCastWorkloadGroupReader.DefaultGroup, StringComparison.OrdinalIgnoreCase)) == true;
+                // #11073: the edition names why a server holds only internal and default.
+                var (engineEdition, sqlMajorVersion) = await DarlingSqlLimitsReader.ReadEditionAsync(postgres, serverId, asOf, seconds, linked.Token);
                 request = new TenantGrowthRequest(groupRead.ToEngineInputs(defaultIsTenant), cpuRead.CpuHours, cpuRead.CpuCounts, asOf, tenantsToAdd, templateName, null,
                     WindowStartUtc: cutStart, WindowEndUtc: cutEnd)
                 {
@@ -190,6 +192,8 @@ internal static class DarlingMcpHeadroomTenants
                     Include = ask.Include,
                     Exclude = ask.Exclude,
                     CollectorRunsInWindow = groupRead.RunsInWindow,
+                    EngineEdition = engineEdition,
+                    SqlMajorVersion = sqlMajorVersion,
                 };
             }
             else if (unit == TenantUnitKind.Schema)

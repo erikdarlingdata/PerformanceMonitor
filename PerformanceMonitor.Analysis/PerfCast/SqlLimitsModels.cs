@@ -289,6 +289,12 @@ public sealed record SqlLimitFinding(
     /// </summary>
     public bool UseUnknown { get; init; }
 
+    /// <summary>The use as the sentence shows it, for a finding whose <see cref="Used"/> is a projected fraction of a count: worker
+    /// threads, the whole count at or above <see cref="Used"/>, held under the max when the projection does not reach it (#11073). The
+    /// reply gives this in place of the unrounded <see cref="Used"/>, which the summaries and saved projections keep. Null on every other
+    /// finding.</summary>
+    public double? UsedShown { get; init; }
+
     /// <summary>
     /// True when the limit is withheld with the use (#11008): an Azure SQL Database file collected before the database now under its name
     /// was created, or carrying another database guid than a server properties row with a later collection time, whose limit (its own size
