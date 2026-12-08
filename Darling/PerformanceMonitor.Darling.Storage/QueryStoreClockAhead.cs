@@ -53,7 +53,8 @@ public static class QueryStoreClockAhead
     /// the edge margin (every stored row has <c>first_execution_time &gt; collection_time - margin</c>, so the newest hour's rows are in it) and not
     /// above, so the existing <c>first_execution_time</c> index drives the read and a fast clock's rows are kept. The newest collection time is
     /// taken from those rows, and the newest interval start is read over the collections within an hour of it. Returns one row (newest collection,
-    /// newest interval start), or none when the server has no row in range.
+    /// newest interval start), or none when the server has no row in range. The read costs the rows in the margin, so a caller passes the narrowest
+    /// margin it can trust (<see cref="ReadAsync"/>): the 26 hour <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> reads a busy server's whole day.
     /// </summary>
     public static string ProbeSql(TimeSpan edgeMargin) => $"""
         WITH recent AS
@@ -80,12 +81,40 @@ public static class QueryStoreClockAhead
         GROUP BY n.collection_time
         """;
 
-    /// <summary>Runs <see cref="ProbeSql"/> in the caller's snapshot: the server's skew, or null when it does not run ahead by more than
-    /// <see cref="Slack"/> or has no row in range.</summary>
-    public static async Task<TimeSpan?> ReadAsync(
-        NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, TimeSpan edgeMargin, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    /// <summary>
+    /// The edge margin for a probe the caller has no resolved margin for (#10959, round 3): the server's trusted edge margin
+    /// (<see cref="QueryStoreIntervalWide.ResolveEdgeMarginAsync"/>) at the coverage watermark, where the probe's rows sit, or null when the server
+    /// has no coverage row (the probe reads nothing). The margin is the 26 hour <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> only where no
+    /// interval length can be trusted, so a server on 60 minute intervals pays about three hours of rows instead of a day. No store index serves
+    /// <c>collection_time</c> by server (a btree there would end the writer's heap-only updates, <c>QueryStoreIntervalWideBrinIndex</c>), so the
+    /// narrower margin is what bounds the read.
+    /// </summary>
+    private static async Task<TimeSpan?> ResolveEdgeMarginAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
-        await using var command = new NpgsqlCommand(ProbeSql(edgeMargin), connection) { Transaction = transaction, CommandTimeout = commandTimeoutSeconds };
+        await using var applied = new NpgsqlCommand(QueryStoreIntervalWide.AppliedThroughSql, connection) { Transaction = transaction, CommandTimeout = commandTimeoutSeconds };
+        applied.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+        if (await applied.ExecuteScalarAsync(cancellationToken) is not DateTime through)
+        {
+            return null;
+        }
+
+        return await QueryStoreIntervalWide.ResolveEdgeMarginAsync(connection, serverId, through, through, commandTimeoutSeconds, cancellationToken);
+    }
+
+    /// <summary>Runs <see cref="ProbeSql"/> in the caller's snapshot: the server's skew, or null when it does not run ahead by more than
+    /// <see cref="Slack"/> or has no row in range. <paramref name="trustedEdgeMargin"/> is a margin the caller already resolved for the
+    /// server (the summary route's); null resolves one here (<see cref="ResolveEdgeMarginAsync"/>).</summary>
+    public static async Task<TimeSpan?> ReadAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, TimeSpan? trustedEdgeMargin, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        var edgeMargin = trustedEdgeMargin ?? await ResolveEdgeMarginAsync(connection, transaction, serverId, commandTimeoutSeconds, cancellationToken);
+        if (edgeMargin is not { } margin)
+        {
+            return null;
+        }
+
+        await using var command = new NpgsqlCommand(ProbeSql(margin), connection) { Transaction = transaction, CommandTimeout = commandTimeoutSeconds };
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
@@ -104,9 +133,9 @@ public static class QueryStoreClockAhead
     /// as it always was. Returns the skew, for the answer's note.
     /// </summary>
     public static async Task<TimeSpan?> ApplyAsync(
-        NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, TimeSpan edgeMargin, int commandTimeoutSeconds, CancellationToken cancellationToken)
+        NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
-        var ahead = await ReadAsync(connection, transaction, serverId, edgeMargin, commandTimeoutSeconds, cancellationToken);
+        var ahead = await ReadAsync(connection, transaction, serverId, null, commandTimeoutSeconds, cancellationToken);
         if (ahead is not { } skew)
         {
             return null;

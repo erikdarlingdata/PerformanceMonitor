@@ -1038,7 +1038,7 @@ public sealed partial class ViewerDataService
                under this read's collection-time floor. The floor moves down by the measured skew in this transaction. A server with no skew pays
                the one probe and reads the statement as it was. */
             await QueryStoreClockAhead.ApplyAsync(
-                connection, transaction, serverId, QueryStoreIntervalWide.PurgeEdgeMargin, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+                connection, transaction, serverId, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
 
             var rawSql = await WithSelfKeysBeforeCandidateLimitAsync(connection, transaction, QueryTagReadJoin.Apply(QueryStoreTopSql, serverId, tags), cancellationToken);
             await using var command = new Npgsql.NpgsqlCommand(rawSql, connection, transaction);

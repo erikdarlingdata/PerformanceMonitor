@@ -4092,7 +4092,7 @@ internal static partial class DarlingDataReader
                under this read's collection-time floor. The floor moves down by the measured skew, in this transaction, and the answer says so.
                A server with no skew pays the one probe and reads the statement as it was. */
             rawClockAhead = await QueryStoreClockAhead.ApplyAsync(
-                connection, transaction, serverId, QueryStoreIntervalWide.PurgeEdgeMargin, McpCommandDeadlines.ReadSeconds, cancellationToken);
+                connection, transaction, serverId, McpCommandDeadlines.ReadSeconds, cancellationToken);
 
             var rawSql = await WithSelfKeysBeforeCandidateLimitAsync(connection, transaction, QueryTagReadJoin.Apply(QueryStoreTopSql, serverId, tags), cancellationToken);
             await using var command = new NpgsqlCommand(rawSql, connection) { Transaction = transaction, CommandTimeout = McpCommandDeadlines.ReadSeconds };
@@ -4615,7 +4615,7 @@ internal static partial class DarlingDataReader
 
         /* #10959: the existence probe reads the rows the raw top read ranks, so it moves the same floor by the same skew. */
         await QueryStoreClockAhead.ApplyAsync(
-            connection, transaction, serverId, QueryStoreIntervalWide.PurgeEdgeMargin, McpCommandDeadlines.ReadSeconds, cancellationToken);
+            connection, transaction, serverId, McpCommandDeadlines.ReadSeconds, cancellationToken);
 
         var selfKeysReady = await QueryStoreSelfKeys.ReadyAsync(connection, transaction, McpCommandDeadlines.ReadSeconds, cancellationToken);
         var probeSql = QueryStoreWindowProbeSql(QueryStoreWindowProbeRawRowsSql, selfKeysReady);
