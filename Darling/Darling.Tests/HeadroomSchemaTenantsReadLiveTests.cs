@@ -436,9 +436,10 @@ CROSS JOIN generate_series(1, 12) AS n",
     }
 
     /// <summary>#10942: a 128-character database and 128-character schemas of non-ASCII letters, which the reply writes as \uXXXX
-    /// escapes. The template s01 has index rows, so the database is the host, and the host's one data file, under a 128-character
-    /// non-ASCII logical name, fills its 1,000 MB max size inside the lookahead, so it is the nearest file at the tenants and at the upper
-    /// edge. With <paramref name="dotted"/> the database and file names are 43 two-letter parts, 128 characters, no part over 16.</summary>
+    /// escapes. database_name names it, so its 12 schemas are the tenants and it is the host. Only s01 has index rows, so 11 schemas have
+    /// no size and no growth. The host's one data file, under a 128-character non-ASCII logical name, fills its 1,000 MB max size inside
+    /// the lookahead, so it is the nearest file at the tenants and at the upper edge. With <paramref name="dotted"/> the database and file
+    /// names are 43 two-letter parts, 128 characters, no part over 16.</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -446,7 +447,6 @@ CROSS JOIN generate_series(1, 12) AS n",
     {
         string database = dotted ? string.Join(".", Enumerable.Repeat("дд", 43)) : new string('д', 128);
         string fileName = dotted ? string.Join(".", Enumerable.Repeat("фф", 43)) : new string('ф', 128);
-        string template = database + ".s01" + new string('ж', 125);
         await WithStoreAsync(async (c, ct) =>
         {
             await SeedAsync(c, ct);
@@ -469,20 +469,21 @@ FROM generate_series(0, 19) AS g",
                 DarlingMcpTestData.Naive(AsOf.AddHours(-1)), BoxId, BoxServer, database, fileName);
         }, async (postgres, ct) =>
         {
-            var root = Parse(await ToolAsync(postgres, 2, "schema", ct, template: template));
+            var root = Parse(await ToolAsync(postgres, 2, "schema", ct, database: database));
             Assert.False(root.TryGetProperty("status", out _), root.ToString());
             Assert.Equal("ok", Text(root, "tenants_status"));
             var tenants = root.GetProperty("tenants");
+            string text = Regex.Unescape(tenants.GetRawText());
             int bytes = Encoding.UTF8.GetByteCount(tenants.GetRawText());
             Assert.True(bytes <= DarlingMcpHeadroomTenants.SectionBytes, bytes.ToString(CultureInfo.InvariantCulture));
             var storage = tenants.GetProperty("storage");
+            Assert.True(storage.ValueKind == JsonValueKind.Object, text);
             Assert.Equal(11, storage.GetProperty("schemas_without_size").GetProperty("count").GetInt32());
             Assert.Equal(11, storage.GetProperty("schemas_without_growth").GetProperty("count").GetInt32());
+            Assert.True(storage.GetProperty("nearest_at_tenants").ValueKind == JsonValueKind.Object, text);
+            Assert.True(storage.GetProperty("nearest_at_upper").ValueKind == JsonValueKind.Object, text);
             Assert.Equal(40, storage.GetProperty("added_size_mb").GetDouble(), 0);
-            Assert.Equal(JsonValueKind.Object, storage.GetProperty("nearest_at_tenants").ValueKind);
-            Assert.Equal(JsonValueKind.Object, storage.GetProperty("nearest_at_upper").ValueKind);
             Assert.Contains("6,144 bytes", tenants.GetProperty("names_note").GetString(), StringComparison.Ordinal);
-            string text = Regex.Unescape(tenants.GetRawText());
             Assert.DoesNotContain(database, text, StringComparison.Ordinal);
             Assert.DoesNotContain(fileName, text, StringComparison.Ordinal);
         });
