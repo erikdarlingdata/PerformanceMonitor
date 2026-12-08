@@ -74,7 +74,7 @@ VALUES ($3, $4, $1, $2, 'db', $5, $5, $6, $6, 10, 3600, $7, $8, $9)",
 
     private static async Task<JsonElement> SectionAsync(NpgsqlDataSource postgres, CancellationToken ct, int seconds = 30, int serverId = 0, string? server = null) =>
         Element((await DarlingMcpHeadroomPlanRisk.ReadSectionAsync(
-            postgres, serverId == 0 ? BoxId : serverId, server ?? BoxServer, AsOf, 21, seconds, null, ct)).Node);
+            postgres, serverId == 0 ? BoxId : serverId, server ?? BoxServer, "get_headroom_projection", AsOf, 21, seconds, null, ct)).Node);
 
     [Fact]
     public async Task AStoredPlanWhoseGrantCrossesIsListedAtItsCrossingMultiplierWithTheLinesSource()
