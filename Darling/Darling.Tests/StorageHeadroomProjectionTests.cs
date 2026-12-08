@@ -732,6 +732,110 @@ public sealed class StorageHeadroomProjectionTests
         Assert.Equal(expected, result.Assumptions.Single(a => a.Key == "added_to_database").Sentence);
     }
 
+    private const double BytesPerMb = 1048576.0;
+
+    /// <summary>#11051: the tenant storage growth for 1 tenant with the size and growth given in MB, null for not measured, the same at
+    /// the band's upper edge, so each builder reads its own pair alike. <paramref name="host"/> set makes it the schema unit.</summary>
+    private static PerformanceMonitor.Analysis.PerfCast.TenantStorageGrowth TenantStorage(double? sizeMb, double? growthMbPerDay, string? host = null)
+    {
+        long? size = sizeMb is double s ? (long)(s * BytesPerMb) : null;
+        double? growth = growthMbPerDay is double g ? g * BytesPerMb : null;
+        return new(size, size, growth, growth, [], [], "") { TenantsAdded = 1, HostDatabase = host };
+    }
+
+    private static StorageVolumeAddition VolumeAddition(PerformanceMonitor.Analysis.PerfCast.TenantStorageGrowth storage, bool upper) =>
+        (upper
+            ? PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.UpperAddition(storage)
+            : PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.Addition(storage))!;
+
+    private static StorageDatabaseAddition SchemaAddition(PerformanceMonitor.Analysis.PerfCast.TenantStorageGrowth storage, bool upper) =>
+        (upper
+            ? PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.UpperDatabaseAddition(storage)
+            : PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.DatabaseAddition(storage))!;
+
+    /// <summary>#11051: 10 MB a day and 500 MB free on the volume, over a 90-day lookahead, with the tenant's volume addition.</summary>
+    private static string AddedDatabasesSentence(StorageVolumeAddition added)
+    {
+        var file = Series("ROWS", 1, 60, d => 1000m + 10m * d + (d % 2 == 0 ? 1m : -1m), -1m, 500m);
+        var result = StorageHeadroomProjection.Project(new[] { file }, AsOf, 90, 1m, addedOnVolume: added);
+        Assert.Equal(1, result.FilesMovedByAddition);
+        return result.Assumptions.Single(a => a.Key == "added_databases").Sentence;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AddedDatabase_WithAKnownSizeAndGrowth_NamesBoth(bool upper)
+    {
+        var added = VolumeAddition(TenantStorage(100, 2.5), upper);
+
+        Assert.True(added.SizeKnown);
+        Assert.True(added.GrowthKnown);
+        Assert.Equal(
+            "The added database grows no existing file, so it lowers each volume's free space by the 325 MB it holds by the lookahead's end (100 MB now, allocated with its log files, and 2.5 MB a day), taken at as_of and as if it landed on each file's volume, so a date against volume free space comes no later than one with its growth spread over the days. A file whose volume has less free than that is at its limit now, and its limit names the shortfall.",
+            AddedDatabasesSentence(added));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AddedDatabase_WithNoGrowthMeasured_SaysTheGrowthIsNotKnown_NotZeroMbADay(bool upper)
+    {
+        // #11051: the tenant has a size but no growth slope, so the growth is taken as 0 and named as not known.
+        var added = VolumeAddition(TenantStorage(100, null), upper);
+
+        Assert.False(added.GrowthKnown);
+        Assert.Equal(
+            "The added database grows no existing file, so it lowers each volume's free space by the 100 MB it holds by the lookahead's end (100 MB now, allocated with its log files, and growth not known, taken as 0 MB a day), taken at as_of and as if it landed on each file's volume, so a date against volume free space comes no later than one with its growth spread over the days. A file whose volume has less free than that is at its limit now, and its limit names the shortfall.",
+            AddedDatabasesSentence(added));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AddedDatabase_WithNoSizeMeasured_SaysTheSizeIsNotKnown_NotZeroMbNow(bool upper)
+    {
+        var added = VolumeAddition(TenantStorage(null, 2.5), upper);
+
+        Assert.False(added.SizeKnown);
+        Assert.Equal(
+            "The added database grows no existing file, so it lowers each volume's free space by the 225 MB it holds by the lookahead's end (size not known, taken as 0 MB now, and 2.5 MB a day), taken at as_of and as if it landed on each file's volume, so a date against volume free space comes no later than one with its growth spread over the days. A file whose volume has less free than that is at its limit now, and its limit names the shortfall.",
+            AddedDatabasesSentence(added));
+    }
+
+    [Theory]
+    [InlineData(false, 400.0, 2.5, "The added schema lives in SalesDb, so its 400 MB now and 2.5 MB a day are spread on the database's 1 projected data file in proportion to each file's used size, on its used size now and on its slope, and every file limit applies to the sum. SQL Server's proportional fill goes by free space, not used size.")]
+    [InlineData(true, 400.0, 2.5, "The added schema lives in SalesDb, so its 400 MB now and 2.5 MB a day are spread on the database's 1 projected data file in proportion to each file's used size, on its used size now and on its slope, and every file limit applies to the sum. SQL Server's proportional fill goes by free space, not used size.")]
+    [InlineData(false, 400.0, null, "The added schema lives in SalesDb, so its 400 MB now and its growth, not known and taken as 0 MB a day, are spread on the database's 1 projected data file in proportion to each file's used size, on its used size now and on its slope, and every file limit applies to the sum. SQL Server's proportional fill goes by free space, not used size.")]
+    [InlineData(true, 400.0, null, "The added schema lives in SalesDb, so its 400 MB now and its growth, not known and taken as 0 MB a day, are spread on the database's 1 projected data file in proportion to each file's used size, on its used size now and on its slope, and every file limit applies to the sum. SQL Server's proportional fill goes by free space, not used size.")]
+    [InlineData(false, null, 2.5, "The added schema lives in SalesDb, so its size, not known and taken as 0 MB now, and 2.5 MB a day are spread on the database's 1 projected data file in proportion to each file's used size, on its used size now and on its slope, and every file limit applies to the sum. SQL Server's proportional fill goes by free space, not used size.")]
+    [InlineData(true, null, 2.5, "The added schema lives in SalesDb, so its size, not known and taken as 0 MB now, and 2.5 MB a day are spread on the database's 1 projected data file in proportion to each file's used size, on its used size now and on its slope, and every file limit applies to the sum. SQL Server's proportional fill goes by free space, not used size.")]
+    [InlineData(false, 0.0, null, "The added schema lives in SalesDb and adds no size and no known growth, so no data file takes it.")]
+    [InlineData(true, 0.0, null, "The added schema lives in SalesDb and adds no size and no known growth, so no data file takes it.")]
+    public void AddedSchema_NamesASizeOrGrowthNotMeasured_AsNotKnown(bool upper, double? sizeMb, double? growthMbPerDay, string expected)
+    {
+        // #11051: a size or growth the tenant schema has no measure of is taken as 0 and named as not known, never as 0 MB measured.
+        var host = Series("ROWS", 1, 60, _ => 1_000m, -1m, 100_000m);
+        var added = SchemaAddition(TenantStorage(sizeMb, growthMbPerDay, "SalesDb"), upper);
+
+        Assert.Equal(sizeMb is not null, added.SizeKnown);
+        Assert.Equal(growthMbPerDay is not null, added.GrowthKnown);
+        var result = StorageHeadroomProjection.Project(new[] { host }, AsOf, 30, 1m, addedToDatabase: added);
+        Assert.Equal(expected, result.Assumptions.Single(a => a.Key == "added_to_database").Sentence);
+    }
+
+    [Fact]
+    public void AddedSchema_WithNoGrowthMeasured_OnHostFilesWithNoLimit_SaysTheGrowthIsNotKnown()
+    {
+        var added = SchemaAddition(TenantStorage(400, null, "SalesDb"), upper: false);
+
+        var result = StorageHeadroomProjection.Project(new[] { NoLimitFile(1, 1_000m) }, AsOf, 30, 1m, boxedSqlServer: false, addedToDatabase: added);
+
+        Assert.Equal(
+            "The added schema lives in SalesDb, whose data files have no limit (they can grow, have no max size and no volume free space was collected), so its 400 MB now and its growth, not known and taken as 0 MB a day, were not projected.",
+            result.Assumptions.Single(a => a.Key == "added_to_database").Sentence);
+    }
+
     [Fact]
     public void LogFile_IsNotProjected_AndIsNamedAsLeftOut()
     {
