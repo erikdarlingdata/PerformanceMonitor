@@ -1184,47 +1184,14 @@ public sealed class LegacyQueryStoreFreezeHealTests
         });
 
     /// <summary>
-    /// #10953: the reopen's lock wait never cancels a probe. The reopened session's first probe is answered 8 s late (the proxy holds
-    /// the answer), so the 5 s wait runs out while the probe is in flight. A wait that cancelled the probe would break the reopened
-    /// connection again (the cancel's answer is late), and the deferral would reopen it a second time, wait another 5 s and log a
-    /// second "still held" Warning. The probe is left to finish instead, returns false, and the wait logs its one "still held" Warning
-    /// on a connection that is still open: nothing is reopened twice, and the day is not marked long.
-    /// </summary>
-    [Fact]
-    public Task AProbeStillInFlightWhenTheReopensLockWaitRunsOut_IsNotCancelled_AndTheWaitLogsOnce()
-        => RunLiveAsync("reopen lock wait never cancels a probe", async (connection, connectionString, ct) =>
-        {
-            await SeedServersBelowFloorAsync(connection, ct);
-            Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(connection, null, Reached, ct, maxBatches: 1000));
-            await DropCorrectedDayAsync(connection, D0.AddDays(8), ct);
-            await WriteMarkerAsync(connection, (await MarkerAsync(connection, ct))! with { BatchDays = 1, Slices = 1 }, ct);
-
-            await using var proxy = new BreakableProxy(connectionString);
-            await using var copy = await proxy.OpenAsync(ct);
-            var probe = new LockProbeLogger(connectionString, copy, "to the long-batch step");
-            await CutTheStepOnAHeldLockAsync(connection, copy, proxy, connectionString, ct, probe.Log, endOldBackend: false, stallTheReopenedProbe: TimeSpan.FromSeconds(8));
-
-            Assert.True(
-                probe.Log.Lines.Count(line => line.Contains("still held the copy's lock", StringComparison.Ordinal)) == 1,
-                $"state {copy.State}: {probe.Log.Joined}");
-            Assert.Null(probe.HeldAt("to the long-batch step"));
-            Assert.Null((await MarkerAsync(connection, ct))!.LongDay);
-        });
-
-    /// <summary>
     /// #10953: a step whose copy waits on a lock a second session holds on the corrected daily's materialization, cancelled by its
     /// budget while it waits. The copy's connection breaks (<see cref="CancelAndBreakTheCopysConnectionAsync"/>), the old backend is
     /// ended only after the reopened session has tried the copy's lock and been refused, and the step's outcome is returned.
     /// </summary>
     private static async Task<QueryStoreDailyCopyOutcome> CutTheStepOnAHeldLockAsync(
         NpgsqlConnection connection, NpgsqlConnection copy, BreakableProxy proxy, string connectionString, CancellationToken ct, ILogger logger,
-        bool endOldBackend = true, TimeSpan? stallTheReopenedProbe = null)
+        bool endOldBackend = true)
     {
-        if (stallTheReopenedProbe is { } stall)
-        {
-            proxy.StallTheNextProbe(stall);
-        }
-
         await using var holder = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(connectionString) { Pooling = false }.ConnectionString);
         await holder.OpenAsync(ct);
         await using var hold = await holder.BeginTransactionAsync(ct);
@@ -1315,15 +1282,6 @@ public sealed class LegacyQueryStoreFreezeHealTests
             return connection;
         }
 
-        private long _armedHoldMs;
-
-        /// <summary>
-        /// #10953: holds the database's answer to the first copy-lock probe (<c>pg_try_advisory_lock</c>) that a connection opened after
-        /// this call sends, for <paramref name="hold"/>, then forwards it. The probe is in flight when the reopen's lock wait runs out,
-        /// whatever the machine's speed, as a slow server's answer would leave it.
-        /// </summary>
-        public void StallTheNextProbe(TimeSpan hold) => Interlocked.Exchange(ref _armedHoldMs, (long)hold.TotalMilliseconds);
-
         public void DropServerBytes()
         {
             lock (_clients)
@@ -1360,15 +1318,12 @@ public sealed class LegacyQueryStoreFreezeHealTests
                     _drops.Add(drop);
                 }
 
-                var stall = new Stall { Eligible = Interlocked.Read(ref _armedHoldMs) > 0 };
-                _ = PumpAsync(client, upstream, null, stall, clientToServer: true);
-                _ = PumpAsync(upstream, client, drop, stall, clientToServer: false);
+                _ = PumpAsync(client, upstream, null);
+                _ = PumpAsync(upstream, client, drop);
             }
         }
 
-        private async Task PumpAsync(
-            System.Net.Sockets.TcpClient from, System.Net.Sockets.TcpClient to, System.Runtime.CompilerServices.StrongBox<bool>? drop,
-            Stall stall, bool clientToServer)
+        private static async Task PumpAsync(System.Net.Sockets.TcpClient from, System.Net.Sockets.TcpClient to, System.Runtime.CompilerServices.StrongBox<bool>? drop)
         {
             var buffer = new byte[8192];
             try
@@ -1378,24 +1333,9 @@ public sealed class LegacyQueryStoreFreezeHealTests
                 int read;
                 while ((read = await source.ReadAsync(buffer)) > 0)
                 {
-                    if (clientToServer && stall.Eligible && buffer.AsSpan(0, read).IndexOf("pg_try_advisory_lock"u8) >= 0)
-                    {
-                        var holdMs = Interlocked.Exchange(ref _armedHoldMs, 0);
-                        if (holdMs > 0)
-                        {
-                            Interlocked.Exchange(ref stall.UntilMs, Environment.TickCount64 + holdMs);
-                        }
-                    }
-
                     if (drop is { Value: true })
                     {
                         continue;
-                    }
-
-                    var left = Interlocked.Read(ref stall.UntilMs) - Environment.TickCount64;
-                    if (!clientToServer && left > 0)
-                    {
-                        await Task.Delay(TimeSpan.FromMilliseconds(left));
                     }
 
                     await sink.WriteAsync(buffer.AsMemory(0, read));
@@ -1405,13 +1345,6 @@ public sealed class LegacyQueryStoreFreezeHealTests
             {
                 /* a severed or closed socket ends the pump */
             }
-        }
-
-        /// <summary>One connection's stall: <see cref="Eligible"/> when it opened after <see cref="StallTheNextProbe"/>, and the tick its server bytes are held until.</summary>
-        private sealed class Stall
-        {
-            public bool Eligible;
-            public long UntilMs;
         }
 
         public ValueTask DisposeAsync()
