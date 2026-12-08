@@ -19,6 +19,8 @@ public sealed class ProcedureStatsDayReadLab
 {
     private const int ServerId = -110621;
     private const int Procedures = 6000;
+    private static string PurgeResult = "";
+    private static readonly string RestartPct = Environment.GetEnvironmentVariable("DARLING_LAB_RESTART_PCT") ?? "0.03";
 
     [Fact]
     public async Task Lab()
@@ -61,7 +63,7 @@ SELECT {ServerId}::bigint * 10000000 + row_number() OVER (), t, {ServerId}, 'lab
        1 + (random() * 20)::int, (100 + random() * 4000 * power(p::float8 / {Procedures}, -0.6))::bigint,
        (200 + random() * 9000 * power(p::float8 / {Procedures}, -0.6))::bigint, (random() * 100000)::bigint, (random() * 10)::bigint, (random() * 50)::bigint,
        1, 90 + p, 2, 900 + p, t - interval '1 day', t - interval '10 seconds',
-       CASE WHEN random() < 0.03 THEN 0 ELSE 300 END,
+       CASE WHEN random() < {RestartPct} THEN 0 ELSE 300 END,
        CASE WHEN p % 3 = 0 THEN decode(md5(p::text), 'hex') ELSE NULL END
 FROM generate_series($1::timestamp, $2::timestamp, interval '5 minutes') AS t, generate_series(1, {Procedures}) AS p
 WHERE random() < 0.93", connection))
@@ -87,12 +89,14 @@ WHERE random() < 0.93", connection))
         var count = await Scalar(connection, "SELECT count(*) FROM collect.procedure_stats", ct);
         var chunks = await Scalar(connection, "SELECT count(*) FROM show_chunks('collect.procedure_stats')", ct);
         var ver = await Scalar(connection, "SELECT version() || ' / timescaledb ' || (SELECT extversion FROM pg_extension WHERE extname='timescaledb')", ct);
-        Say($"seed {sw.Elapsed.TotalSeconds:F0}s rows={count} chunks={chunks} {ver}");
+        Say($"restartPct={RestartPct} seed {sw.Elapsed.TotalSeconds:F0}s rows={count} chunks={chunks} {ver}");
         var dataDir = (string)(await Scalar(connection, "SHOW data_directory", ct))!;
 
         var start = new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0, DateTimeKind.Utc).AddHours(-24).AddSeconds(-7);
         var end = DateTime.UtcNow;
         Say($"window {start:o} .. {end:o}");
+        await RestartAsync(dataDir, connection.ConnectionString, ct);
+        Say("purge " + PurgeResult);
 
         var mode = Environment.GetEnvironmentVariable("DARLING_LAB_MODE") ?? "time";
         var runs = 3;
@@ -223,17 +227,39 @@ WHERE random() < 0.93", connection))
         return (p1, p2);
     }
 
+    [System.Runtime.InteropServices.DllImport("ntdll.dll")] private static extern int NtSetSystemInformation(int cls, IntPtr info, int len);
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)] private static extern bool OpenProcessToken(IntPtr p, uint acc, out IntPtr tok);
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Unicode)] private static extern bool LookupPrivilegeValue(string? sys, string name, out long luid);
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)] private static extern bool AdjustTokenPrivileges(IntPtr tok, bool dis, ref Tp tp, int len, IntPtr prev, IntPtr ret);
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, Pack = 1)] private struct Tp { public int Count; public long Luid; public int Attr; }
+
+    private static string PurgeOsCache()
+    {
+        OpenProcessToken(Process.GetCurrentProcess().Handle, 0x28, out var tok);
+        LookupPrivilegeValue(null, "SeProfileSingleProcessPrivilege", out var luid);
+        var tp = new Tp { Count = 1, Luid = luid, Attr = 2 };
+        AdjustTokenPrivileges(tok, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero);
+        var m = System.Runtime.InteropServices.Marshal.AllocHGlobal(4);
+        System.Runtime.InteropServices.Marshal.WriteInt32(m, 3);
+        var flush = NtSetSystemInformation(80, m, 4);
+        System.Runtime.InteropServices.Marshal.WriteInt32(m, 4);
+        var purge = NtSetSystemInformation(80, m, 4);
+        return $"flush=0x{flush:X} purge=0x{purge:X}";
+    }
+
     private static async Task RestartAsync(string dataDir, string cs, CancellationToken ct)
     {
         NpgsqlConnection.ClearAllPools();
-        var bin = Path.Combine(Path.GetDirectoryName(dataDir.TrimEnd('/', '\\'))!, "pgsql", "bin", "pg_ctl.exe");
-        var psi = new ProcessStartInfo(bin, $"restart -D \"{dataDir}\" -w -s -t 120 -l \"{Path.Combine(Path.GetDirectoryName(dataDir.TrimEnd('/', '\\'))!, "pg-restart.log")}\"")
+        var root = Path.GetDirectoryName(dataDir.TrimEnd('/', (char)92))!;
+        var bin = Path.Combine(root, "pgsql", "bin", "pg_ctl.exe");
+        foreach (var verb in new[] { $"stop -D \"{dataDir}\" -w -s -t 120", $"start -D \"{dataDir}\" -w -s -t 120 -l \"{Path.Combine(root, "pg-restart.log")}\"" })
         {
-            UseShellExecute = true,
-            WindowStyle = ProcessWindowStyle.Hidden,
-        };
-        using var p = Process.Start(psi)!;
-        Assert.True(p.WaitForExit(150000), "pg_ctl restart did not return");
+            if (verb.StartsWith("start", StringComparison.Ordinal) && Environment.GetEnvironmentVariable("DARLING_LAB_NOPURGE") != "1") { PurgeResult = PurgeOsCache(); }
+            var psi = new ProcessStartInfo(bin, verb) { UseShellExecute = true, WindowStyle = ProcessWindowStyle.Hidden };
+            using var p = Process.Start(psi)!;
+            Assert.True(p.WaitForExit(150000), "pg_ctl did not return");
+        }
+
         for (var i = 0; i < 100; i++)
         {
             try
