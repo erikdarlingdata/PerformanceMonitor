@@ -133,38 +133,6 @@ public static class TenantGrowthEngine
                     $"tenant_template {request.TemplateDatabaseName} matches {tiedOnCase.Count} {w.Noun}s on this server only without case ({string.Join(", ", tiedOnCase)}), and none exactly, so it names no one {w.Noun}. Name one as collected.")) with { ListMismatch = true, ListMismatchParameter = TemplateParameter };
             }
 
-            /* #10983: the exact rule above reads only the units left after the host filter. When no unit there is the template exactly,
-               a unit equal to it without case must not stand for it if the exact name is on the server outside that set. A database the
-               size read left out is the template exactly, so the case twin is dropped and the left-out message below names it. A schema
-               template that names a schema in another database is refused: the caller named database X in the template and Y in database_name. */
-            if (named is null || !IsTemplate(named, request, StringComparison.Ordinal))
-            {
-                if (request.Unit != TenantUnitKind.Schema)
-                {
-                    if (named is not null && request.SizeInventory?.DatabasesLeftOut.Contains(request.TemplateDatabaseName, StringComparer.Ordinal) == true)
-                    {
-                        named = null;
-                    }
-                }
-                else if (!string.IsNullOrEmpty(request.HostDatabaseName))
-                {
-                    var otherHosts = request.Databases
-                        .Where(d => !NeverTenant(d, request.Unit) && !string.IsNullOrEmpty(d.DatabaseName)
-                            && string.Equals(d.DatabaseName, request.TemplateDatabaseName, StringComparison.Ordinal)
-                            && !string.Equals(d.HostDatabaseName, request.HostDatabaseName, StringComparison.Ordinal))
-                        .Select(d => d.HostDatabaseName ?? string.Empty)
-                        .Distinct(StringComparer.Ordinal)
-                        .OrderBy(n => n, StringComparer.Ordinal)
-                        .ToList();
-                    if (otherHosts.Count > 0)
-                    {
-                        return RefusedResult(string.Create(
-                            CultureInfo.InvariantCulture,
-                            $"The template schema {request.TemplateDatabaseName} names a schema in database {string.Join(", ", otherHosts)}, while database_name is {request.HostDatabaseName}. A template schema is database.schema, or the schema alone with database_name, and it must be in the database database_name names.")) with { TemplateMismatch = true };
-                    }
-                }
-            }
-
             template = named is not null && candidates.Contains(named) ? named : null;
             var listedOut = template is null ? named : null;
             if (listedOut is not null)
@@ -188,15 +156,7 @@ public static class TenantGrowthEngine
             if (template is null)
             {
                 // A database whose every file the size read left out, with no statement CPU, is on the server but cannot stand for the tenants.
-                // #10983: the left-out name equal exactly, else the one equal without case. Two or more equal only without case name no
-                // one database, and the template is named as typed.
-                var leftOutNames = request.SizeInventory?.DatabasesLeftOut ?? [];
-                var leftOutNoCase = leftOutNames.Where(n => string.Equals(n, request.TemplateDatabaseName, StringComparison.OrdinalIgnoreCase)).ToList();
-                var leftOut = leftOutNoCase.Contains(request.TemplateDatabaseName, StringComparer.Ordinal)
-                    ? request.TemplateDatabaseName
-                    : leftOutNoCase.Count == 1 ? leftOutNoCase[0]
-                    : leftOutNoCase.Count > 1 ? request.TemplateDatabaseName
-                    : null;
+                var leftOut = request.SizeInventory?.DatabasesLeftOut.FirstOrDefault(n => string.Equals(n, request.TemplateDatabaseName, StringComparison.OrdinalIgnoreCase));
                 string names = NamesOf(candidates.Select(d => d.DatabaseName).ToList());
                 return RefusedResult(leftOut is not null
                     ? string.Create(
