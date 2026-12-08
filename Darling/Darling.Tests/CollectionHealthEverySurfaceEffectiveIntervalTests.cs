@@ -153,7 +153,7 @@ public sealed class CollectionHealthEverySurfaceEffectiveIntervalTests
     {
         Assert.Equal(0, CollectorScheduleDefaults.All["database_config"].FrequencyMinutes);
         Assert.Equal(CollectorScheduleDefaults.OnLoadRecaptureMinutes, Resolve("database_config"));
-        Assert.Equal(60, Resolve("database_config", Override(null, "server_config", 60)));
+        Assert.Equal(60, Resolve("database_config", Override(null, "database_config", 60)));
 
         Assert.Null(Resolve("not_a_collector", Override(null, "not_a_collector", 60)));
     }

@@ -185,10 +185,11 @@ public sealed class StoreConfigProviderTests
             }
         }
 
-        /* The five named in #3929/#3930: server_config, database_config, database_scoped_config, trace_flags,
-           server_properties. A floor, not an exact count pinned by name, so a future sixth on-load collector
-           does not need this test edited - it would just also get the substitution. */
-        Assert.True(onLoadCount >= 5, $"expected at least 5 on-load (frequency 0) collectors, found {onLoadCount}");
+        /* The five named in #3929/#3930 were server_config, database_config, database_scoped_config, trace_flags,
+           server_properties. #11009 moved server_config to an hourly default, so four remain on load. A floor, not an
+           exact count pinned by name, so a future on-load collector does not need this test edited - it would just also
+           get the substitution. */
+        Assert.True(onLoadCount >= 4, $"expected at least 4 on-load (frequency 0) collectors, found {onLoadCount}");
     }
 
     /// <summary>

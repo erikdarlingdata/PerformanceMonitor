@@ -3826,17 +3826,19 @@ namespace PerformanceMonitor.Common
             /* #5644 W13: a source that is empty unless something is enabled or running (ZeroIsNormalCollectorNames). Same
                preconditions as the event sentence above (no denial, no fault, no note), so the reading rests on the same
                facts; what differs is the reason a zero is fine - there is nothing set up to report - and it does not
-               claim the collector waits for an event. */
+               claim the collector waits for an event. The sentence names no cause that fits only some of the set: #11009
+               put server_config here, where an hourly check that found no change stores nothing, so trace flags and
+               running jobs alone no longer explain every member. */
             if (isZeroNormal)
             {
                 return string.Format(
                     CultureInfo.InvariantCulture,
                     "Stored 0 rows across {0:N0} runs with no current denial (denied_since_last_success is "
                     + "false), so this collector read and found nothing rather than being unable to read. "
-                    + "Its source is empty unless something is enabled or running - a trace flag turned on, a "
-                    + "job in progress, a tuning recommendation, a replication slot - so zero is a normal answer "
-                    + "and needs no action. No run recorded a note or a fault, which is what that reading rests "
-                    + "on. "
+                    + "It stores a row only when there is something to store - a trace flag turned on, a "
+                    + "job in progress, a tuning recommendation, a replication slot, a setting that changed "
+                    + "since the last capture - so zero is a normal answer and needs no action. No run "
+                    + "recorded a note or a fault, which is what that reading rests on. "
                     + ZeroOutputCaveat,
                     totalRuns);
             }

@@ -656,7 +656,7 @@ VALUES ($1, $2, $3, $4, $5, $6)";
         Assert.Equal(first.AddMinutes(2), fresh.ServerLastCollectedUtc);
         Assert.Equal(DateTimeKind.Utc, fresh.ServerFirstCollectedUtc!.Value.Kind);
 
-        foreach (var collector in new[] { "server_config", "trace_flags", "memory_pressure_events", "database_states" })
+        foreach (var collector in new[] { "database_config", "trace_flags", "memory_pressure_events", "database_states" })
         {
             Assert.Equal(
                 CollectorRuntimePrecondition.NotYetRunMessage(ServerName, collector, first.AddMinutes(2), first),
@@ -667,7 +667,7 @@ VALUES ($1, $2, $3, $4, $5, $6)";
         await LogAtAsync(ServerId, "wait_stats", first.AddMinutes(30));
         var later = await dataService.GetCollectorRunHistoryAsync(ServerId);
 
-        foreach (var collector in new[] { "server_config", "trace_flags", "memory_pressure_events", "database_states" })
+        foreach (var collector in new[] { "database_config", "trace_flags", "memory_pressure_events", "database_states" })
         {
             Assert.Equal(ServerTab.NeverCollectedNote(ServerName, collector), ServerTab.NoRunNote(ServerName, collector, skipped: null, later));
         }
