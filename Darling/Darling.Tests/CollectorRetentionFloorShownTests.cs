@@ -188,6 +188,34 @@ public sealed class CollectorRetentionFloorShownTests
         Assert.DoesNotContain(outside, l => l.Contains("raw rows", StringComparison.Ordinal));
     }
 
+    /// <summary>A catalog read that fails gives no raw figure and a note, never the figure a TimescaleDB store would get. The probe runs
+    /// against a store nothing listens at, so the failure is the real one, and the sweep's own probe still answers all three relations
+    /// for it (it keeps rows). A confirmed TimescaleDB set gives the raw span.</summary>
+    [Fact]
+    public async Task AFailedCatalogRead_ShowsNoRawFigureAndSaysSo_WhileAConfirmedTimescaleSetShowsTheRawSpan()
+    {
+        await using var unreachable = Npgsql.NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Username=x;Database=x;Timeout=2;Pooling=false");
+        var fleetRow = new DarlingCliCommands.CollectorScheduleReadbackRow(null, "query_stats", null, 90, true, null, null);
+
+        var (relations, unreadable) = await DarlingRetention.ReadGatedRawForDisplayAsync(unreachable, TestContext.Current.CancellationToken);
+        var lines = DarlingCliCommands.FormatCollectorScheduleRows("query_stats", new[] { fleetRow }, null, relations, unreadable);
+        var sweepView = await DarlingRetention.ProbeGatedRawRelationsAsync(unreachable, null, TestContext.Current.CancellationToken);
+
+        Assert.True(unreadable);
+        Assert.Null(DarlingRetention.RawKeptDays("query_stats", relations));
+        Assert.DoesNotContain(lines, l => l.Contains(" days on this TimescaleDB store", StringComparison.Ordinal));
+        Assert.Contains(lines, l => l.Contains(DarlingRetention.GatedRawUnreadableNote, StringComparison.Ordinal));
+        Assert.Equal(TimescaleSupport.RawRelations.Count, sweepView.Count);
+
+        var confirmed = new HashSet<string>(TimescaleSupport.RawRelations, StringComparer.Ordinal);
+        var rawDays = (int)TimescaleSupport.RawRetentionSpan.TotalDays;
+        var confirmedLines = DarlingCliCommands.FormatCollectorScheduleRows("query_stats", new[] { fleetRow }, null, confirmed, false);
+
+        Assert.Equal(rawDays, DarlingRetention.RawKeptDays("query_stats", confirmed));
+        Assert.Contains(confirmedLines, l => l.Contains("raw rows: " + rawDays.ToString(CultureInfo.InvariantCulture) + " days", StringComparison.Ordinal));
+        Assert.DoesNotContain(confirmedLines, l => l.Contains(DarlingRetention.GatedRawUnreadableNote, StringComparison.Ordinal));
+    }
+
     /// <summary>A queued command with a target server cannot store a retention the purge never reads: it takes the refusal the MCP tool and
     /// the CLI verb give. A fleet-wide retention, a clear on a server and a per-server frequency still plan a write.</summary>
     [Fact]
@@ -211,5 +239,21 @@ public sealed class CollectorRetentionFloorShownTests
         Assert.Equal(CommandKind.StoreWrite, fleet.Kind);
         Assert.Equal(CommandKind.StoreWrite, clearOnServer.Kind);
         Assert.Equal(CommandKind.StoreWrite, frequencyOnServer.Kind);
+    }
+
+    /// <summary>A retention of 7 for one server on a collector with a baseline floor gets the per-server refusal, not the floor error: no
+    /// per-server retention is ever used, so the floor would send the caller to a value that is refused anyway.</summary>
+    [Fact]
+    public void AQueuedRetentionUnderTheFloor_ForOneServer_GetsThePerServerRefusal_AndForTheFleetTheFloorError()
+    {
+        var args = "{\"collector_name\":\"" + Baseline + "\",\"retention_days\":" + Lower.ToString(CultureInfo.InvariantCulture) + "}";
+
+        var oneServer = DarlingCommandExecutor.ResolvePlan(new ClaimedCommand(0, "set_collector_retention", 7, args, "test"));
+        var fleet = DarlingCommandExecutor.ResolvePlan(new ClaimedCommand(0, "set_collector_retention", null, args, "test"));
+
+        Assert.Equal(CommandKind.Fail, oneServer.Kind);
+        Assert.Equal(DarlingCliCommands.PerServerRetentionRefusalText, oneServer.FailReason);
+        Assert.Equal(CommandKind.Fail, fleet.Kind);
+        Assert.Equal(CollectorScheduleBounds.RetentionError(Baseline, Lower), fleet.FailReason);
     }
 }
