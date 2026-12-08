@@ -96,7 +96,7 @@ VALUES (1, $3, $1, $2, 'db', '0xE01', '0xE01', 50000000, 50000000, 10, 3600, $4,
                     postgres, BoxServer, lookback_days: LookbackDays, as_of: HeadroomCeilingsReadLiveTests.AsOfText, cancellationToken: ct))
                 .RootElement.GetProperty("plan_risk");
             Assert.Equal(PlanRiskEngine.StatePlanRisk, tool.GetProperty("state").GetString());
-            var toolHashes = tool.GetProperty("queries").EnumerateArray().Select(q => q.GetProperty("query_hash").GetString()).ToList();
+            var toolHashes = tool.GetProperty("queries").EnumerateArray().Select(q => q.GetProperty("query_hash").GetString()!).ToList();
             Assert.Equal(["0xE01", "0xE02"], toolHashes);
 
             var read = await viewer.ReadPerfCastCpuAsync(Query(), ct);
