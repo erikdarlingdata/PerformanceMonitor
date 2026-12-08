@@ -309,7 +309,7 @@ internal static class QueryStoreTopStartHours
 
     /// <summary>The reason the read scope carries for this statement.</summary>
     internal static string Reason(Plan plan) =>
-        string.Create(CultureInfo.InvariantCulture, $"{plan.SummaryHours.Count} summary hours, {plan.WideHours} wide hours");
+        FormattableString.Invariant( $"{plan.SummaryHours.Count} summary hours, {plan.WideHours} wide hours");
 
     /// <summary>
     /// #10959: how far the server's clock runs ahead of the store's, or null when it does not by more than <see cref="ClockAheadSlack"/>. Both arms
@@ -360,10 +360,12 @@ internal static class QueryStoreTopStartHours
         """;
 
     /// <summary>The note the answer carries when <see cref="ClockAhead"/> sent a server's part of the window to the split statement (#10959).</summary>
-    internal static string ClockAheadNote(string serverName, TimeSpan ahead) =>
-        string.Create(CultureInfo.InvariantCulture,
-            $"The clock of {serverName} runs about {Math.Round(ahead.TotalHours, 1)} hours ahead of the store's: its newest Query Store interval starts that long after it was collected. "
-            + "Its part of this window took the slower route, the split statement over the interval table, which keeps those rows. The hourly summary route would have dropped them.");
+    internal static string ClockAheadNote(string serverName, TimeSpan ahead)
+    {
+        var hours = Math.Round(ahead.TotalHours, 1).ToString(CultureInfo.InvariantCulture);
+        return $"The clock of {serverName} runs about {hours} hours ahead of the store's: its newest Query Store interval starts that long after it was collected. "
+            + "Its part of this window took the slower route, the split statement over the interval table, which keeps those rows. The hourly summary route would have dropped them.";
+    }
 
     /// <summary>
     /// The needed collection hours <c>[$2, $3)</c> whose top rows the ledger says hold <c>start_hour</c> exactly for server $1: an hour the builder
