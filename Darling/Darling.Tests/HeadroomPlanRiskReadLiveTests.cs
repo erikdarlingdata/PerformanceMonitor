@@ -868,25 +868,32 @@ VALUES ($1, 'query_stats', $2, $3 || '_SQL', 0, 400, 'db', $3, 600000, $4, $4, $
     [Fact]
     public async Task APlanAtTheParseCapAfterALeadingByteOrderMarkIsParsedAsTextAndAsGzip()
     {
-        /* #11025: the parse cap measures the text after its leading BOMs are dropped. An XML comment pads the crossing plan to exactly the
-           cap's UTF-8 bytes, and a BOM goes before it: stored inline (0xT01) and as gzip (0xT02, whose read drops the BOM) it is parsed in
-           both forms. 0xT03 is the same with one more byte of padding, over the cap, so it counts in plans_too_large. */
-        int pad = (int)DarlingPlanRiskRead.PlanRiskMaxParseBytes - Encoding.UTF8.GetByteCount(CrossingPlanXml) - "<!---->".Length;
-        string atCap = CrossingPlanXml.Replace("<BatchSequence>", "<!--" + new string('x', pad) + "--><BatchSequence>", StringComparison.Ordinal);
-        string overCap = CrossingPlanXml.Replace("<BatchSequence>", "<!--" + new string('x', pad + 1) + "--><BatchSequence>", StringComparison.Ordinal);
+        /* #11025: the parse cap measures the UTF-8 bytes of the text after its leading BOMs are dropped. An XML comment of U+00E9 (2 bytes
+           in UTF-8, 1 character), and one ASCII x when the byte count left is odd, pads the crossing plan to exactly the cap's bytes, and a
+           BOM goes before it: stored inline (0xT01) and as gzip (0xT02, whose read drops the BOM) it is parsed in both forms. 0xT03 (inline)
+           and 0xT04 (gzip) are the same with one more x, one byte over the cap, so both count in plans_too_large. The padded plan holds about
+           half as many characters as bytes, so a cap that counted characters would parse 0xT03 and 0xT04. */
+        int left = (int)DarlingPlanRiskRead.PlanRiskMaxParseBytes - Encoding.UTF8.GetByteCount(CrossingPlanXml) - "<!---->".Length;
+        string padding = new string('\u00E9', left / 2) + new string('x', left % 2);
+        string atCap = CrossingPlanXml.Replace("<BatchSequence>", "<!--" + padding + "--><BatchSequence>", StringComparison.Ordinal);
+        string overCap = CrossingPlanXml.Replace("<BatchSequence>", "<!--" + padding + "x--><BatchSequence>", StringComparison.Ordinal);
         Assert.Equal(DarlingPlanRiskRead.PlanRiskMaxParseBytes, Encoding.UTF8.GetByteCount(atCap));
+        Assert.Equal(DarlingPlanRiskRead.PlanRiskMaxParseBytes + 1, Encoding.UTF8.GetByteCount(overCap));
+        Assert.True(overCap.Length < DarlingPlanRiskRead.PlanRiskMaxParseBytes, "the over-cap plan is not under the cap in characters");
         await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
         {
             await CpuHourAsync(c, ct, Matched);
             await DimRowAsync(c, ct, [0x75, 0x02], null, PayloadDimensions.CompressContent(Bom + atCap));
+            await DimRowAsync(c, ct, [0x75, 0x04], null, PayloadDimensions.CompressContent(Bom + overCap));
             await FullRowAsync(c, ct, 1, Matched.AddMinutes(30), "0xT01", 50_000_000, Bom + atCap);
             await FullRowAsync(c, ct, 2, Matched.AddMinutes(30), "0xT02", 40_000_000, digest: [0x75, 0x02]);
             await FullRowAsync(c, ct, 3, Matched.AddMinutes(30), "0xT03", 30_000_000, Bom + overCap);
+            await FullRowAsync(c, ct, 4, Matched.AddMinutes(30), "0xT04", 20_000_000, digest: [0x75, 0x04]);
         }, async (postgres, ct) =>
         {
             var node = await SectionAsync(postgres, ct);
             Assert.Equal("plan_risk", node.GetProperty("state").GetString());
-            Assert.Equal(1, node.GetProperty("plans_too_large").GetInt32());
+            Assert.Equal(2, node.GetProperty("plans_too_large").GetInt32());
             Assert.Equal(2, node.GetProperty("plans_parsed").GetInt32());
             Assert.Equal(0, node.GetProperty("plans_missing").GetInt32());
         });

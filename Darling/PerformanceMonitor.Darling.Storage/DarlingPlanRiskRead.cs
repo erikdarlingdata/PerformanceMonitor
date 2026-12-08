@@ -101,9 +101,9 @@ internal static class DarlingPlanRiskRead
             if (stored?.Xml is { } xml)
             {
                 /* The cap is measured on the text the parse reads, after its leading BOMs are dropped, so a plan meets the same cap as
-                   text and as gzip (whose read drops a leading BOM before this) (#11025). */
-                var text = WithoutLeadingBom(xml);
-                if (Encoding.UTF8.GetByteCount(text) > PlanRiskMaxParseBytes)
+                   text and as gzip (whose read drops a leading BOM before this) (#11025). It counts the bytes without copying the text, so
+                   an over-cap plan is never copied. */
+                if (ParseBytes(xml) > PlanRiskMaxParseBytes)
                 {
                     tooLarge = true;
                 }
@@ -111,7 +111,7 @@ internal static class DarlingPlanRiskRead
                 {
                     /* The parser never throws on a bad plan: it sets ParseError. One that errs, or that it reads no statement from,
                        is not judged and counts in plans_missing. */
-                    var parsed = ShowPlanParser.Parse(text, token);
+                    var parsed = ShowPlanParser.Parse(WithoutLeadingBom(xml), token);
                     facts = parsed.ParseError is not null || !parsed.Batches.Any(b => b.Statements.Count > 0) ? null : PlanRiskFacts.From(parsed);
                 }
             }
@@ -132,8 +132,21 @@ internal static class DarlingPlanRiskRead
     internal static string WithoutLeadingBom(string xml)
     {
         ArgumentNullException.ThrowIfNull(xml);
-        return xml.TrimStart('\uFEFF');
+        var kept = LeadingBomsDropped(xml);
+        return kept.Length == xml.Length ? xml : kept.ToString();
     }
+
+    /// <summary>The UTF-8 bytes of the text the plan parse reads (<see cref="WithoutLeadingBom"/>), counted on a span of
+    /// <paramref name="xml"/> without making that text (#11025).</summary>
+    internal static long ParseBytes(string xml)
+    {
+        ArgumentNullException.ThrowIfNull(xml);
+        return Encoding.UTF8.GetByteCount(LeadingBomsDropped(xml));
+    }
+
+    /// <summary><paramref name="xml"/> less every leading U+FEFF, as a span over it: the one strip <see cref="WithoutLeadingBom"/> and
+    /// <see cref="ParseBytes"/> share.</summary>
+    private static ReadOnlySpan<char> LeadingBomsDropped(string xml) => xml.AsSpan().TrimStart('\uFEFF');
 
     /// <summary>The candidates in rank order: the store's picks with a hash, most CPU first, ties to the smaller hash by ordinal, at most
     /// <see cref="DarlingHeadroomReader.PlanRiskCandidates"/>.</summary>
