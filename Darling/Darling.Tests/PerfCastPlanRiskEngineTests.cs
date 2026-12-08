@@ -215,15 +215,41 @@ public sealed class PerfCastPlanRiskEngineTests
         Assert.Equal(0, noLine.PlansParsed);
         Assert.Equal(1, noLine.PlansWithoutLine);
         Assert.Equal(PlanRiskEngine.StateUnavailable, noLine.State);
-        Assert.StartsWith("No plan of the 1 queries with the most CPU could be judged: 1 parsed with no line to judge against", noLine.Sentence, StringComparison.Ordinal);
+        Assert.Contains("1 parsed with no line to judge against", noLine.Sentence, StringComparison.Ordinal);
+        Assert.Contains("no resource semaphore snapshot in the window", noLine.Sentence, StringComparison.Ordinal);
 
         /* Beside a judged plan, nothing_flagged names only the judged plans and says the other went unjudged. */
         var mixed = Compute(null, Candidate("0xA", Grant(1000, 1100, availableKb: 20000)), Candidate("0xB", Grant(1000, 11000)));
         Assert.Equal(PlanRiskEngine.StateNothingFlagged, mixed.State);
         Assert.Equal(1, mixed.PlansParsed);
         Assert.Equal(1, mixed.PlansWithoutLine);
-        Assert.StartsWith("None of the 1 queries whose plan was judged against a line passes", mixed.Sentence, StringComparison.Ordinal);
-        Assert.Contains("1 parsed with no line to judge against, so only their spills are judged.", mixed.Sentence, StringComparison.Ordinal);
+        Assert.Contains("None of the 1 queries whose plan was judged", mixed.Sentence, StringComparison.Ordinal);
+        Assert.Contains("1 parsed with no line to judge against", mixed.Sentence, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void NoLineSentence_SaysWhichCaseItIs_AndNamesThePlansThatCouldNotBeRead()
+    {
+        /* #10978: a snapshot was read but held no usable default pool row. The sentence and the assumption say so, not that no snapshot was
+           in the window. */
+        var snapshot = PlanRiskEngine.Compute(new PlanRiskRequest([Candidate("0xA", Grant(1000, 11000))], null, StoreSnapshotRead: true));
+        Assert.Equal(PlanRiskEngine.StateUnavailable, snapshot.State);
+        Assert.Contains("no default pool regular semaphore with a target above 0 in the newest resource semaphore snapshot", snapshot.Sentence, StringComparison.Ordinal);
+        Assert.DoesNotContain("no resource semaphore snapshot in the window", snapshot.Sentence, StringComparison.Ordinal);
+        Assert.Contains("no default pool regular semaphore", Assert.Single(snapshot.Assumptions, a => a.Key == "grant_cap_from_plan").Sentence, StringComparison.Ordinal);
+
+        var none = PlanRiskEngine.Compute(new PlanRiskRequest([Candidate("0xA", Grant(1000, 11000))], null));
+        Assert.Contains("no resource semaphore snapshot", Assert.Single(none.Assumptions, a => a.Key == "grant_cap_from_plan").Sentence, StringComparison.Ordinal);
+
+        /* Mixed: one plan parsed with no line, one with no stored plan, one too large. All three are named. */
+        var mixed = PlanRiskEngine.Compute(new PlanRiskRequest([
+            Candidate("0xA", Grant(1000, 11000)),
+            Candidate("0xB", null, rank: 2),
+            new PlanRiskCandidate("0xC", "db", 1000, 3, null, true, 0, null),
+        ], null));
+        Assert.Equal(PlanRiskEngine.StateUnavailable, mixed.State);
+        Assert.Contains("1 parsed with no line to judge against", mixed.Sentence, StringComparison.Ordinal);
+        Assert.Contains("2 had no stored plan the section could read (1 too large to read", mixed.Sentence, StringComparison.Ordinal);
     }
 
     [Fact]

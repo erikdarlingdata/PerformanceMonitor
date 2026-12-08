@@ -153,8 +153,7 @@ VALUES ($3, $4, $1, $2, 'db', $5, $5, $6, $6, 10, 3600, $7, $8, $9)",
             Assert.Equal(1, node.GetProperty("plans_missing").GetInt32());
             Assert.Equal(0, node.GetProperty("plans_too_large").GetInt32());
             Assert.Equal("0xE01", Assert.Single(node.GetProperty("queries").EnumerateArray()).GetProperty("query_hash").GetString());
-            Assert.EndsWith(" 1 of them had no stored plan the section could read (0 too large to read, see get_oversized_plan_backlog), so only their spills are judged.",
-                node.GetProperty("sentence").GetString(), StringComparison.Ordinal);
+            Assert.Contains("1 of them had no stored plan the section could read (0 too large to read", node.GetProperty("sentence").GetString(), StringComparison.Ordinal);
         });
     }
 
@@ -171,8 +170,9 @@ VALUES ($3, $4, $1, $2, 'db', $5, $5, $6, $6, 10, 3600, $7, $8, $9)",
             Assert.Equal("unavailable", node.GetProperty("state").GetString());
             Assert.Equal(1, node.GetProperty("plans_missing").GetInt32());
             Assert.Equal(0, node.GetProperty("queries").GetArrayLength());
-            Assert.Equal("None of the 1 queries with the most CPU has a stored plan the section could read in its newest 100 samples at or before as_of, so no plan risk is judged. Plan content is kept for plan_content_retention_days.",
-                node.GetProperty("sentence").GetString());
+            var sentence = node.GetProperty("sentence").GetString();
+            Assert.Contains("None of the 1 queries with the most CPU has a stored plan", sentence, StringComparison.Ordinal);
+            Assert.Contains("plan_content_retention_days", sentence, StringComparison.Ordinal);
         });
     }
 
@@ -411,6 +411,53 @@ VALUES ($1, 'query_stats', $2, $3 || '_SQL', 0, 400, 'db', $3, 600000, $4, $4, $
     }
 
     [Fact]
+    public async Task MoreThanAHundredRowsAtTheNewestTimeKeepTheLargerGrantsPlan()
+    {
+        /* #10978: 101 rows of one hash at its newest collection_time. The larger grant's row is stored first and the cut to the newest 100
+           keeps it, so its plan is the one read. */
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
+        {
+            await CpuHourAsync(c, ct, Matched);
+            await FullRowAsync(c, ct, 1, Matched.AddMinutes(30), "0xL01", 50_000_000, CrossingPlanXml, maxGrantKb: 4096);
+            for (int i = 0; i < DarlingHeadroomReader.PlanRiskRecentRows; i++)
+            {
+                await FullRowAsync(c, ct, 100 + i, Matched.AddMinutes(30), "0xL01", 1_000, FixedPlanXml, maxGrantKb: 1024);
+            }
+        }, async (postgres, ct) =>
+        {
+            var node = await SectionAsync(postgres, ct);
+            Assert.Equal(1, node.GetProperty("plans_parsed").GetInt32());
+            Assert.Equal("0xL01", Assert.Single(node.GetProperty("queries").EnumerateArray()).GetProperty("query_hash").GetString());
+        });
+    }
+
+    [Fact]
+    public async Task ANewerDigestWithNoDimensionRowDoesNotHideAnOlderReadablePlan()
+    {
+        /* #10978: after a retention gap the newest sample's digest has no content row. The older samples, one inline and one by a digest
+           whose dimension row is kept, are among the newest 100, so the newest of them with stored content is read. */
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
+        {
+            await CpuHourAsync(c, ct, Matched);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO collect.query_plan_dim (digest, query_plan_xml, last_seen) VALUES ($1, $2, now())", new byte[] { 0x0a, 0x0b }, CrossingPlanXml);
+            await FullRowAsync(c, ct, 1, Matched.AddMinutes(10), "0xG01", 50_000_000, CrossingPlanXml);
+            await FullRowAsync(c, ct, 2, Matched.AddMinutes(30), "0xG01", 50_000_000, digest: [0xde, 0xad, 0xbe, 0xef]);
+            await FullRowAsync(c, ct, 3, Matched.AddMinutes(10), "0xG02", 40_000_000, FixedPlanXml);
+            await FullRowAsync(c, ct, 4, Matched.AddMinutes(20), "0xG02", 40_000_000, digest: [0x0a, 0x0b]);
+            await FullRowAsync(c, ct, 5, Matched.AddMinutes(30), "0xG02", 40_000_000, digest: [0xfe, 0xed]);
+        }, async (postgres, ct) =>
+        {
+            var node = await SectionAsync(postgres, ct);
+            Assert.Equal("plan_risk", node.GetProperty("state").GetString());
+            Assert.Equal(2, node.GetProperty("plans_parsed").GetInt32());
+            Assert.Equal(0, node.GetProperty("plans_missing").GetInt32());
+            var listed = node.GetProperty("queries").EnumerateArray().Select(q => q.GetProperty("query_hash").GetString()).OrderBy(h => h, StringComparer.Ordinal).ToList();
+            Assert.Equal(["0xG01", "0xG02"], listed);
+        });
+    }
+
+    [Fact]
     public async Task TheBacklogCopyUnderATooLargeRowsKeyIsReadOnlyWhenCapturedInsideTheLookbackByAsOf()
     {
         await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
@@ -538,6 +585,30 @@ VALUES (4, $4, $2, $3, 0, 2, 900), (1, $1, $2, $3, 0, 2, 200), (2, $1, $2, $3, 1
             Assert.Equal(1.3m, query.GetProperty("crossing_multiplier").GetDecimal());
             /* The line names the newest snapshot, the one its kb was read from. */
             Assert.Equal("2026-11-25T14:00:00.0000000Z", line.GetProperty("snapshot_utc").GetString());
+        });
+    }
+
+    [Fact]
+    public async Task ASnapshotWithNoDefaultPoolRowIsNamedAsSuchWhenNoPlanHasALine()
+    {
+        /* #10978: the window holds a snapshot, but only the internal pool's row, and the plan carries no EstimatedAvailableMemoryGrant. */
+        var noAvailable = PlanRiskPlanXml.Plan(PlanRiskPlanXml.Statement(1024, 40960, PlanRiskPlanXml.Sort(PlanRiskPlanXml.Scan(100000, 100000)), availableKb: null));
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
+        {
+            await CpuHourAsync(c, ct, Matched);
+            await FullRowAsync(c, ct, 1, Matched.AddMinutes(30), "0xS01", 50_000_000, noAvailable);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.memory_grant_stats (collection_id, collection_time, server_id, server_name, resource_semaphore_id, pool_id, target_memory_mb)
+VALUES (1, $1, $2, $3, 0, 1, 900)",
+                DarlingMcpTestData.Naive(Matched), BoxId, BoxServer);
+        }, async (postgres, ct) =>
+        {
+            var node = await SectionAsync(postgres, ct);
+            Assert.Equal("unavailable", node.GetProperty("state").GetString());
+            Assert.Equal(1, node.GetProperty("plans_without_line").GetInt32());
+            var sentence = node.GetProperty("sentence").GetString();
+            Assert.Contains("no default pool regular semaphore with a target above 0", sentence, StringComparison.Ordinal);
+            Assert.DoesNotContain("no resource semaphore snapshot", sentence, StringComparison.Ordinal);
         });
     }
 

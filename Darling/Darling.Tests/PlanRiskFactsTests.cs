@@ -54,8 +54,8 @@ internal static class PlanRiskPlanXml
     public static string Hash(string build, string probe) =>
         RelOp("Hash Match", "Inner Join", 100000, $"<Hash><DefinedValues /><HashKeysBuild /><HashKeysProbe />{build}{probe}</Hash>");
 
-    public static string Top(double rows, string child) =>
-        RelOp("Top", "Top", rows, $"<Top RowCount=\"0\" IsPercent=\"0\" WithTies=\"0\">{child}</Top>");
+    public static string Top(double rows, string child, bool percent = false, bool withTies = false) =>
+        RelOp("Top", "Top", rows, $"<Top RowCount=\"0\" IsPercent=\"{(percent ? 1 : 0)}\" WithTies=\"{(withTies ? 1 : 0)}\">{child}</Top>");
 
     public static string NestedLoops(string outer, string inner) =>
         RelOp("Nested Loops", "Inner Join", 30000, $"<NestedLoops Optimized=\"0\">{outer}{inner}</NestedLoops>");
@@ -131,6 +131,35 @@ public sealed class PlanRiskFactsTests
         var overScan = PlanRiskPlanXml.Facts(PlanRiskPlanXml.Plan(PlanRiskPlanXml.Statement(1024, 40960,
             PlanRiskPlanXml.Sort(PlanRiskPlanXml.Scan(1_000_000, 1_000_000)))));
         Assert.True(overScan.ConsumerInputGrows);
+    }
+
+    [Fact]
+    public void SortOverTopPercentOrWithTies_Grows_APlainTopStillStopsTheWalk()
+    {
+        /* #10978: TOP (10) PERCENT returns a share of its input and TOP (5000) WITH TIES every row tied with the last, so the rows the sort
+           reads grow with the table below them. A plain TOP (5000) over the same scan still bounds them. */
+        var percent = PlanRiskPlanXml.Facts(PlanRiskPlanXml.Plan(PlanRiskPlanXml.Statement(1024, 40960,
+            PlanRiskPlanXml.Sort(PlanRiskPlanXml.Top(100_000, PlanRiskPlanXml.Scan(1_000_000, 1_000_000), percent: true)))));
+        Assert.True(percent.ConsumerInputGrows);
+        Assert.True(PlanRiskEngine.Scales(percent));
+
+        var ties = PlanRiskPlanXml.Facts(PlanRiskPlanXml.Plan(PlanRiskPlanXml.Statement(1024, 40960,
+            PlanRiskPlanXml.Sort(PlanRiskPlanXml.Top(5000, PlanRiskPlanXml.Scan(1_000_000, 1_000_000), withTies: true)))));
+        Assert.True(ties.ConsumerInputGrows);
+        Assert.True(PlanRiskEngine.Scales(ties));
+
+        var plain = PlanRiskPlanXml.Facts(PlanRiskPlanXml.Plan(PlanRiskPlanXml.Statement(1024, 40960,
+            PlanRiskPlanXml.Sort(PlanRiskPlanXml.Top(5000, PlanRiskPlanXml.Scan(1_000_000, 1_000_000))))));
+        Assert.False(plain.ConsumerInputGrows);
+
+        /* Listed: each grows past a 4 MB line inside the range, the plain Top is not judged to scale. */
+        var request = new PlanRiskRequest([
+            new PlanRiskCandidate("0xA", "db", 30, 1, percent, false, 0, null),
+            new PlanRiskCandidate("0xB", "db", 20, 2, ties, false, 0, null),
+            new PlanRiskCandidate("0xC", "db", 10, 3, plain, false, 0, null),
+        ], StoreLineKb: 50000);
+        var listed = PlanRiskEngine.Compute(request).Queries.Select(q => q.QueryHash).OrderBy(h => h, System.StringComparer.Ordinal).ToList();
+        Assert.Equal(["0xA", "0xB"], listed);
     }
 
     [Fact]
