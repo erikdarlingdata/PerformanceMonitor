@@ -584,8 +584,9 @@ public sealed partial class ViewerDataService
         var schemaKeys = new List<string?>();
         var objectKeys = new List<string?>();
         /* #11062: the ranking pass runs with plain index scans off, so its zero-interval rows and its rollup rows are bitmap scans (block order,
-           prefetched), as read from an index each costs a synchronous page wait on a cold first read. Same keys, 2.2 s down to 1.1 to 1.4 s cold
-           and 0.64 s down to 0.15 s warm on a lab day. A tag filter joins more tables this was not measured with, so it keeps the planner's choice. */
+           prefetched), as read from an index each costs a synchronous page wait on a cold first read. The keys are the same, and the lab day's ranking
+           passes took 2.6 s down to 1.2 s cold and 0.66 s down to 0.16 s warm. A tag filter joins more tables this was not measured with, so it
+           keeps the planner's choice. */
         var noIndexScans = tags is not { Active: true };
         if (noIndexScans)
         {
