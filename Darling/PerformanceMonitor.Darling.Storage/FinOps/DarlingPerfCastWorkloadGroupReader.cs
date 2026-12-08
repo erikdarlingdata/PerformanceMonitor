@@ -21,8 +21,9 @@ namespace PerformanceMonitor.Darling.Storage.FinOps;
 /// counted row for the group, never 0. <paramref name="Requests"/> is the counted <c>delta_request_count</c> per hour, context only:
 /// requests are not the load. <paramref name="MeanRequestsPerHour"/> is the requests summed over the hours that hold counted requests,
 /// divided by the part of those hours inside the window in hours, the span the CPU side divides by (#10893): an edge hour's trimmed
-/// requests are over its covered part, not a whole hour, and the requests stamped at an as_of on the hour (#10975), in an hour with no
-/// time inside the window, are over the hour before, which counts once. Null with no counted requests. A group dropped and re-created
+/// requests are over its covered part, not a whole hour. A row stamped exactly on an hour is in the hour before (#11004,
+/// <see cref="PerfCastRawCpu.IntervalHour"/>), so the requests stamped at an as_of on the hour are over the hour before (#10975) and an
+/// hour with no time inside the window holds none. Null with no counted requests. A group dropped and re-created
 /// under a new id is the same unit by name.</summary>
 public sealed record PerfCastWorkloadGroupCpu(string GroupName, IReadOnlyList<double?> CpuMs, IReadOnlyList<double?> Requests, double? MeanRequestsPerHour);
 
@@ -93,15 +94,19 @@ public static class DarlingPerfCastWorkloadGroupReader
     /// <summary>The resource_governor_stats collector reads every group a run and has no candidate cap, so no run is at one.</summary>
     public const int CandidateCap = int.MaxValue;
 
+    /// <summary>#11004: the hour a row lands in. The table has no rollup tier, so a row stamped exactly on an hour is in the hour before,
+    /// where its interval lies, at every as_of, and the edge trim takes that hour.</summary>
+    private static readonly string Hour = PerfCastRawCpu.IntervalHour("");
+
     private static readonly string Counted =
-        $"sample_interval_seconds > 0 AND delta_cpu_usage_ms >= 0 AND {PerfCastRawCpu.Counts("")}";
+        $"sample_interval_seconds > 0 AND delta_cpu_usage_ms >= 0 AND {PerfCastRawCpu.Counts("", Hour)}";
 
     /// <summary>$1 server_id, $2/$3 the window: per (group name, hour), the counted CPU in ms and requests, edge hours trimmed, and the
     /// baseline rows, negative delta rows and the longest counted interval.</summary>
     public static readonly string CpuSql = $@"
-SELECT coalesce(group_name, '') AS group_name, date_trunc('hour', collection_time) AS hour_utc,
-       sum(delta_cpu_usage_ms * {PerfCastRawCpu.Part("")}) FILTER (WHERE {Counted})::double precision AS cpu_ms,
-       sum(delta_request_count * {PerfCastRawCpu.Part("")}) FILTER (WHERE {Counted} AND delta_request_count >= 0)::double precision AS requests,
+SELECT coalesce(group_name, '') AS group_name, {Hour} AS hour_utc,
+       sum(delta_cpu_usage_ms * {PerfCastRawCpu.Part("", Hour)}) FILTER (WHERE {Counted})::double precision AS cpu_ms,
+       sum(delta_request_count * {PerfCastRawCpu.Part("", Hour)}) FILTER (WHERE {Counted} AND delta_request_count >= 0)::double precision AS requests,
        count(*) FILTER (WHERE sample_interval_seconds = 0) AS baseline_rows,
        count(*) FILTER (WHERE sample_interval_seconds > 0 AND delta_cpu_usage_ms < 0) AS negative_rows,
        max(sample_interval_seconds) FILTER (WHERE {Counted}) AS max_interval_seconds
@@ -139,8 +144,10 @@ GROUP BY 1";
             throw new ArgumentOutOfRangeException(nameof(lookback), "The lookback must be longer than zero.");
         }
 
-        var end = DateTime.SpecifyKind(asOfUtc, DateTimeKind.Unspecified);
-        var start = end - lookback;
+        /* #11004: PostgreSQL reads $2 and $3 at microsecond precision, so as_of and the start are cut to the microsecond here, before the
+           hours and each hour's covered part are worked out from them: an as_of under 1 us past an hour is on the hour to both. */
+        var end = ToMicrosecond(DateTime.SpecifyKind(asOfUtc, DateTimeKind.Unspecified));
+        var start = ToMicrosecond(end - lookback);
         var timeoutSeconds = Math.Max(1, (int)Math.Ceiling(deadline.TotalSeconds));
         using var deadlineSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadlineSource.CancelAfter(deadline);
@@ -169,6 +176,10 @@ GROUP BY 1";
             throw new TimeoutException($"The PerfCast workload group read ran past its {deadline.TotalSeconds:0.#} s deadline.", ex);
         }
     }
+
+    /// <summary>The instant <paramref name="value"/> cut to the microsecond, the precision PostgreSQL keeps.</summary>
+    private static DateTime ToMicrosecond(DateTime value) =>
+        new(value.Ticks - (value.Ticks % TimeSpan.TicksPerMicrosecond), value.Kind);
 
     /// <summary>The status a run denied its grant logs.</summary>
     public const string PermissionsStatus = "PERMISSIONS";
@@ -266,10 +277,8 @@ GROUP BY 1";
             runs.RunsWithoutDrain,
             []);
 
-        /* The part of each hour inside (start, end], in hours. #10975: an hour with no time inside the window is as_of's own hour with
-           as_of on the hour, which holds only the rows stamped exactly at as_of. Those rows' intervals end at as_of and are an hour or
-           less (a longer gap is a baseline), so they lie in the hour before. TenantGrowthEngine's CoveredMs keeps a whole hour there for
-           CPU, where the hour is never counted. */
+        /* The part of each hour inside (start, end], in hours. An hour with no time inside the window is as_of's own hour with as_of on
+           the hour, and it holds no row: the rows stamped exactly at as_of are in the hour before (#11004, Hour). */
         var covered = hours.Select(h =>
         {
             var from = start > h ? start : h;
@@ -278,8 +287,7 @@ GROUP BY 1";
             return part > 0 ? part : 0.0;
         }).ToList();
 
-        /* #10975: each hour's requests are over that hour's covered part, and the requests in an hour with no covered part are over the
-           hour before, so that hour's part counts once when either of the two holds requests. */
+        /* Each hour's requests are over that hour's covered part (#10893), the part the edge trim kept them to. */
         double? MeanRequests(double?[] perHour)
         {
             double sum = 0, span = 0;
@@ -288,12 +296,6 @@ GROUP BY 1";
                 if (perHour[i] is double n)
                 {
                     sum += n;
-                }
-
-                bool holdsOwn = perHour[i] is not null && covered[i] > 0;
-                bool holdsNext = i + 1 < perHour.Length && perHour[i + 1] is not null && covered[i + 1] == 0;
-                if (holdsOwn || holdsNext)
-                {
                     span += covered[i];
                 }
             }

@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Analysis.PerfCast;
 
@@ -571,7 +572,7 @@ public static class TenantGrowthEngine
     /// written, so the collector is not said to have not run.</summary>
     private static string NoGroupReason(TenantGrowthRequest request) => request.Databases.Count == 0
         ? request.CollectorRunsInWindow > 0
-            ? string.Create(CultureInfo.InvariantCulture, $"No workload group CPU was read for this server in the window, so there is no tenant to add more of. The resource_governor_stats collector logged {request.CollectorRunsInWindow} runs in it, but the store holds no workload group row for the window: the rows aged out of the store's retention or were never written.")
+            ? string.Create(CultureInfo.InvariantCulture, $"No workload group CPU was read for this server in the window, so there is no tenant to add more of. The resource_governor_stats collector logged {CountText.Plural(request.CollectorRunsInWindow, "run")} in it, but the store holds no workload group row for the window: the rows aged out of the store's retention or were never written.")
             : "No workload group CPU was read for this server in the window, so there is no tenant to add more of. The resource_governor_stats collector has not run in it."
         : "This server has only the internal and default workload groups, so there is no tenant workload group to add more of. Standard, Web and Express editions before SQL Server 2025 hold only those two. default is a tenant only when a tenant_include entry is exactly default.";
 
