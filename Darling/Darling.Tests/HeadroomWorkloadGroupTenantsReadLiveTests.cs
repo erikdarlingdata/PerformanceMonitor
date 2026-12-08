@@ -379,9 +379,10 @@ FROM (VALUES (1, interval '1 hour', 60, 1800), (2, interval '90 minutes', 60, 18
     }
 
     /// <summary>#10975: runs logged in the window with no group row (the rows aged out, or were never written) answer empty saying so,
-    /// not that the collector has not run. SUCCESS runs alone, and SUCCESS or SKIPPED mixed with a failure, are not all failed.</summary>
+    /// not that the collector has not run. SUCCESS or SKIPPED runs alone, or mixed with a failure, are not all failed.</summary>
     [Theory]
     [InlineData("SUCCESS,SUCCESS")]
+    [InlineData("SKIPPED,SKIPPED")]
     [InlineData("SUCCESS,ERROR")]
     [InlineData("SKIPPED,ERROR")]
     public async Task Runs_logged_with_no_group_row_say_the_rows_are_not_stored_not_that_the_collector_has_not_run(string statuses)
