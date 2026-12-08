@@ -185,7 +185,7 @@ CROSS JOIN (VALUES (1, 'alpha', 1000, 10), (2, 'bravo', 2000, 20), (3, 'charlie'
             Assert.True(storage.GetProperty("applied").GetBoolean());
             Assert.Equal(16000 + 40 * LookaheadDays, VolumeLimit(today, "alpha") - VolumeLimit(root, "alpha"), 0);
             Assert.Contains(root.GetProperty("storage").GetProperty("assumptions").EnumerateArray(), a => a.GetProperty("key").GetString() == "added_databases");
-            Assert.Equal("IO is not projected per tenant: the file IO collected per database file is not tied to a growth line yet, so the added databases move only CPU and storage.", tenants.GetProperty("io").GetString());
+            Assert.Equal("IO is not projected per tenant: the file IO collected per database file is not tied to a growth line yet.", tenants.GetProperty("io").GetString());
         });
     }
 
@@ -383,6 +383,23 @@ CROSS JOIN (VALUES (4, 'Master'), (5, 'master')) AS d(n, db)",
             Assert.Contains("Storage still uses the tenants", Assumption(root, "tenants_not_applied"), StringComparison.Ordinal);
             Assert.True(tenants.GetProperty("storage").GetProperty("applied").GetBoolean());
             Assert.Equal(16000 + 40 * LookaheadDays, VolumeLimit(today, "alpha") - VolumeLimit(root, "alpha"), 0);
+        });
+    }
+
+    /// <summary>#11064: with the check failing CPU is not offered, and the io sentence says only why IO is not projected, never that
+    /// the tenants move CPU.</summary>
+    [Fact]
+    public async Task With_the_check_failing_the_io_sentence_says_nothing_about_cpu()
+    {
+        await WithStoreAsync((c, ct) => SeedAsync(c, ct, against: true), async (postgres, ct) =>
+        {
+            var root = await AnswerAsync(postgres, 2, null, ct);
+            Assert.Equal("ok", Text(root, "tenants_status"));
+            var tenants = root.GetProperty("tenants");
+            Assert.False(tenants.GetProperty("cpu").GetProperty("offered").GetBoolean());
+            string io = tenants.GetProperty("io").GetString()!;
+            Assert.Equal("IO is not projected per tenant: the file IO collected per database file is not tied to a growth line yet.", io);
+            Assert.DoesNotContain("CPU", io, StringComparison.Ordinal);
         });
     }
 

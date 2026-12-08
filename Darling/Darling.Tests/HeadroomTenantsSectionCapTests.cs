@@ -126,7 +126,7 @@ public sealed class HeadroomTenantsSectionCapTests
             Assert.Equal("reached_at_today", nearest.GetProperty("state").GetString());
             Assert.Equal("2026-11-30T00:00:00.0000000Z", nearest.GetProperty("reached_at_utc").GetString());
         }
-        Assert.Equal("IO is not projected per tenant: the file IO collected per database file is not tied to a growth line yet, so the added schemas move only CPU and storage.", s.GetProperty("io").GetString());
+        Assert.Equal("IO is not projected per tenant: the file IO collected per database file is not tied to a growth line yet.", s.GetProperty("io").GetString());
     }
 
     /// <summary>At 138 words a sentence the section with its names cut is about 6,450 bytes, of which the four cut nearest names take

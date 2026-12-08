@@ -8918,7 +8918,8 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
     /// layout pins without a store (the <see cref="FormatProbeLine"/> split).
     /// </summary>
     internal static IReadOnlyList<string> FormatCollectorScheduleRows(
-        string collectorName, IReadOnlyList<CollectorScheduleReadbackRow> rows, IReadOnlyList<CollectorRunTimeReadbackRow>? runTimes = null)
+        string collectorName, IReadOnlyList<CollectorScheduleReadbackRow> rows, IReadOnlyList<CollectorRunTimeReadbackRow>? runTimes = null,
+        IReadOnlySet<string>? gatedRawRelations = null, bool gatedRawUnreadable = false)
     {
         var lines = new List<string>();
         var entry = CollectorScheduleDefaults.All.TryGetValue(collectorName, out var e) ? e : null;
@@ -8939,11 +8940,33 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
             return lines;
         }
 
+        var rawFigureUnreadable = false;
         foreach (var row in rows)
         {
             var scope = DescribeReadbackScope(row.ServerId, row.ServerLabel);
             var frequency = row.FrequencyMinutes is int f ? DescribeFrequency(f) : "(default)";
             var retention = row.RetentionDays is int r ? string.Format(CultureInfo.InvariantCulture, "{0} days", r) : "(default)";
+            /* #11043: a stored fleet retention under the baseline window is what the purge raises, so the line says the days the store keeps.
+               A row above the ten-year cap (the store's cap constraint is NOT VALID, so one stored before it can still exist) is what the
+               purge lowers, so the reason is the cap, not the baselines. */
+            if (row.ServerId is null && row.RetentionDays is int stored
+                && DarlingRetention.EffectivePurgeRetentionDays(row.CollectorName, stored) is var kept && kept != stored)
+            {
+                retention += CollectorScheduleBounds.RetentionFloorDays(row.CollectorName) > stored
+                    ? string.Format(CultureInfo.InvariantCulture, " (the purge keeps {0} days: the anomaly baselines read that many)", kept)
+                    : string.Format(CultureInfo.InvariantCulture, " (the purge keeps {0} days, the most it keeps)", kept);
+            }
+
+            /* #11043: on a TimescaleDB store the gated raw purge, not the schedule, ages out the raw rows of a collector that writes a raw
+               relation, so a fleet row says the raw days apart from the retention. Their rollups follow the store's own rollup policy, not
+               the retention, so the line says nothing about the rollups. */
+            if (row.ServerId is null && gatedRawRelations is not null && DarlingRetention.RawKeptDays(row.CollectorName, gatedRawRelations) is int rawKept)
+            {
+                retention += string.Format(CultureInfo.InvariantCulture, " (raw rows: {0} days on this TimescaleDB store, whatever the retention says)", rawKept);
+            }
+
+            rawFigureUnreadable |= row.ServerId is null && gatedRawUnreadable && DarlingRetention.TargetsRawRelation(row.CollectorName);
+
             var line = string.Format(
                 CultureInfo.InvariantCulture,
                 "  {0}: enabled={1}  frequency={2}  retention={3}",
@@ -8961,6 +8984,12 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
         if (rows.Any(r => r.ServerId is not null) && rows.Any(r => r.ServerId is null))
         {
             lines.Add("  (a server's own row wins over the fleet-wide row for that server, column by column)");
+        }
+
+        /* #11043: a catalog read that failed shows no raw figure, and says so, rather than print a figure for a store it could not identify. */
+        if (rawFigureUnreadable)
+        {
+            lines.Add("  (raw rows: " + DarlingRetention.GatedRawUnreadableNote + ")");
         }
 
         AppendRunTimeLines(lines, collectorName, runTimes);
@@ -9291,7 +9320,15 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
             return CollectorToggleExitCode.StoreUnavailable;
         }
 
-        foreach (var line in FormatCollectorScheduleRows(collectorName, rows, runTimes))
+        /* #11043: the store is asked which raw relations the gated raw purge owns only for a collector that writes one. */
+        IReadOnlySet<string>? gatedRawRelations = null;
+        var gatedRawUnreadable = false;
+        if (DarlingRetention.TargetsRawRelation(collectorName))
+        {
+            (gatedRawRelations, gatedRawUnreadable) = await DarlingRetention.ReadGatedRawForDisplayAsync(dataSource, cancellationToken);
+        }
+
+        foreach (var line in FormatCollectorScheduleRows(collectorName, rows, runTimes, gatedRawRelations, gatedRawUnreadable))
         {
             output.WriteLine(line);
         }

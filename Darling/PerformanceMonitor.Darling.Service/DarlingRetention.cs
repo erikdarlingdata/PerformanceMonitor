@@ -105,6 +105,31 @@ public static class DarlingRetention
     }
 
     /// <summary>
+    /// True when the collector's target table is one of the three raw relations, so a store that runs TimescaleDB may keep its raw rows
+    /// under the gated raw purge instead of the schedule (#11043). A caller that only needs the answer for a store asks the probe
+    /// (<see cref="ProbeGatedRawRelationsAsync"/>) only when this is true.
+    /// </summary>
+    internal static bool TargetsRawRelation(string collectorName) =>
+        CollectorCatalog.All.Any(c => string.Equals(c.Name, collectorName, StringComparison.Ordinal)
+            && TimescaleSupport.RawRelations.Contains(c.TargetTable));
+
+    /// <summary>
+    /// The days the store keeps this collector's RAW rows when that is not what the schedule says (#11043), or null when the schedule's
+    /// days (<see cref="EffectivePurgeRetentionDays"/>) are the raw rows' too. A raw relation the sweep leaves to the gated raw purge
+    /// (<paramref name="gatedRawRelations"/>, the set <see cref="ProbeGatedRawRelationsAsync"/> reads) loses its rows at
+    /// <see cref="TimescaleSupport.RawRetentionSpan"/> whatever the schedule holds, and its rollups follow the store's own rollup policy
+    /// (the hourly rollups drop at <see cref="TimescaleSupport.HourlyRetentionInterval"/>, the daily ones are kept), not the schedule. A
+    /// plain store lists none, so every collector answers null there.
+    /// </summary>
+    internal static int? RawKeptDays(string collectorName, IReadOnlySet<string> gatedRawRelations)
+    {
+        var definition = CollectorCatalog.All.FirstOrDefault(c => string.Equals(c.Name, collectorName, StringComparison.Ordinal));
+        return definition is not null && gatedRawRelations.Contains(definition.TargetTable)
+            ? (int)TimescaleSupport.RawRetentionSpan.TotalDays
+            : null;
+    }
+
+    /// <summary>
     /// The days the purge keeps <c>query_store_stats</c>' raw rows for (#9221): the retention of the collector whose target table it is,
     /// through <see cref="EffectivePurgeRetentionDays"/>, which is the argument <see cref="PurgeAsync"/> builds for that catalog entry. The
     /// collector is named <c>query_store</c> and its table <c>query_store_stats</c>, and the schedule rows and defaults are keyed by the
@@ -3629,6 +3654,31 @@ $do$";
     /// </summary>
     internal static async Task<IReadOnlySet<string>> ProbeGatedRawRelationsAsync(NpgsqlDataSource postgres, ILogger? logger, CancellationToken cancellationToken)
     {
+        var read = await TryProbeGatedRawRelationsAsync(postgres, logger, cancellationToken);
+        return read ?? new HashSet<string>(TimescaleSupport.RawRelations, StringComparer.Ordinal);
+    }
+
+    /// <summary>The note the MCP tool and the CLI read-back give when <see cref="ReadGatedRawForDisplayAsync"/> could not read the catalog (#11043).</summary>
+    internal const string GatedRawUnreadableNote = "could not read which raw tables the gated purge owns, so no raw figure is shown";
+
+    /// <summary>
+    /// The set a display of the raw days reads (#11043): the confirmed gated raw relations, or <c>Unreadable</c> true with an empty set when
+    /// the catalog read failed, so a plain store whose read failed prints no raw figure instead of the TimescaleDB store's.
+    /// </summary>
+    internal static async Task<(IReadOnlySet<string> Relations, bool Unreadable)> ReadGatedRawForDisplayAsync(
+        NpgsqlDataSource postgres, CancellationToken cancellationToken)
+    {
+        var read = await TryProbeGatedRawRelationsAsync(postgres, null, cancellationToken);
+        return read is null ? (new HashSet<string>(StringComparer.Ordinal), true) : (read, false);
+    }
+
+    /// <summary>
+    /// The read <see cref="ProbeGatedRawRelationsAsync"/> makes, with a failed read left as null instead of turned into all three
+    /// relations (#11043). The sweep needs the all-three answer to fail toward keeping rows. A display of the raw days needs to tell a
+    /// catalog it could not read from a confirmed set, or a plain store whose read failed would print the TimescaleDB store's raw span.
+    /// </summary>
+    internal static async Task<IReadOnlySet<string>?> TryProbeGatedRawRelationsAsync(NpgsqlDataSource postgres, ILogger? logger, CancellationToken cancellationToken)
+    {
         try
         {
             await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.RetentionPurge, cancellationToken);
@@ -3639,7 +3689,7 @@ $do$";
             logger?.LogWarning(
                 "Could not read this store's TimescaleDB state ({Message}) — keeping the three raw tables out of this sweep's drop path rather than deleting on a guess.",
                 ex.Message);
-            return new HashSet<string>(TimescaleSupport.RawRelations, StringComparer.Ordinal);
+            return null;
         }
     }
 

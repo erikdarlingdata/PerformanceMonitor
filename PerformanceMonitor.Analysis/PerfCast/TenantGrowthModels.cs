@@ -48,7 +48,7 @@ public enum TenantUnitKind
     Schema,
 
     /// <summary>A Resource Governor workload group, its CPU the group's own CPU counter. Workload groups hold no storage, so the unit
-    /// moves only CPU and its result's storage is null.</summary>
+    /// leaves storage unchanged and its result's storage is null.</summary>
     WorkloadGroup,
 }
 

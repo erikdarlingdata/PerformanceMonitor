@@ -28,9 +28,8 @@ namespace PerformanceMonitorLite.Tests;
 
 /// <summary>
 /// #4231: Lite's twin of Darling's #2364. <c>query_stats</c>, <c>procedure_stats</c> and
-/// <c>query_store_stats</c> are raw-only (no rollup fallback), and Lite's default 30-day
-/// <c>retention_days</c> is per-collector and user-settable — lower it, or run a young install, and a
-/// "Last 7 days" ask can be served from far less. Pins the shared floor helper
+/// <c>query_store_stats</c> are raw-only (no rollup fallback), so a young install, or a window older than the archive keeps,
+/// can serve a "Last 7 days" ask from far less. Pins the shared floor helper
 /// (<see cref="LocalDataService.GetQueryWindowFloorAsync"/>) and the three MCP tools' disclosure.
 /// Own <see cref="DuckDbInitializer"/> per test (not <c>SharedDuckDbFixture</c>) because the archive
 /// tests need control of the database's archive directory, to COPY hot rows out to parquet exactly like
