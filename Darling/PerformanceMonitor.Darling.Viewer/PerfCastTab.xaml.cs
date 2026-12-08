@@ -241,7 +241,27 @@ public partial class PerfCastTab : UserControl
 
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in the status bar, never the driver's text. */
             StatusChanged?.Invoke(ViewerRefreshFailure.Report("PerfCast", timer, ex));
+            MarkPreviousAnswer(PreviousAnswerFailedText);
         }
+    }
+
+    /// <summary>Whether a read's answer is on screen: set by <see cref="Show"/>, false after Show(null) (no server, or a cleared view).</summary>
+    private bool _answerShown;
+
+    /// <summary>#11087: the line over the answer while a picker change's read runs.</summary>
+    internal const string PreviousAnswerRunningText = "Showing the previous read's answer while the read for these picks runs.";
+
+    /// <summary>#11087: the line over the answer after its next read failed (the status bar gives the failure).</summary>
+    internal const string PreviousAnswerFailedText = "Showing the previous read's answer: the read for these picks failed.";
+
+    /// <summary>#11087: marks the answer on screen as the previous read's, until <see cref="Show"/> shows the next one. With no answer on
+    /// screen (a server change clears the view first) there is nothing to mark, so the line stays hidden.</summary>
+    private void MarkPreviousAnswer(string text)
+    {
+        if (!_answerShown) return;
+
+        PreviousAnswerLine.Text = text;
+        PreviousAnswerLine.Visibility = Visibility.Visible;
     }
 
     /// <summary>Shows a read: the state line, the low-confidence line, the chart or the sentence in its place, the assumptions and the
@@ -253,6 +273,8 @@ public partial class PerfCastTab : UserControl
         var projection = read?.Projection;
         var guardrail = projection is null ? null : read?.Guardrail;
         _guardrailTripped = guardrail?.Tripped == true;
+        _answerShown = read is not null;
+        PreviousAnswerLine.Visibility = Visibility.Collapsed;
         _chartClock = read?.Clock;
         if (read is null || projection is null)
         {
@@ -803,6 +825,7 @@ public partial class PerfCastTab : UserControl
         _levelShift = sender == SinceStepChoice ? LevelShiftChoice.SinceStep
             : sender == ExcludeChoice ? LevelShiftChoice.Exclude
             : LevelShiftChoice.KeepBoth;
+        MarkPreviousAnswer(PreviousAnswerRunningText);
         await LoadProjectionAsync();
     }
 
@@ -826,8 +849,10 @@ public partial class PerfCastTab : UserControl
         }
 
         /* The applied multiplier belongs to the last read's projection, so any picker change hides it until the new read shows, and a
-           read that fails or does not return never leaves it beside a picker it no longer matches (#11074). */
+           read that fails or does not return never leaves it beside a picker it no longer matches (#11074). The answer still on screen is
+           marked as the previous read's until the new read shows (#11087). */
         ShowAppliedMultiplier(projection: null);
+        MarkPreviousAnswer(text: PreviousAnswerRunningText);
         await LoadProjectionAsync();
     }
 

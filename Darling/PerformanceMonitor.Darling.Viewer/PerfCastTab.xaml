@@ -35,6 +35,9 @@
         </WrapPanel>
 
         <StackPanel Grid.Row="1" Margin="10,0,10,6">
+            <!-- #11087: the answer below is the previous read's while a picker change's read runs, or after a read fails. -->
+            <TextBlock x:Name="PreviousAnswerLine" Visibility="Collapsed" TextWrapping="Wrap" Margin="0,0,0,2"
+                       Foreground="{DynamicResource WarningBrush}"/>
             <TextBlock x:Name="StateLine" FontWeight="SemiBold" TextWrapping="Wrap" Foreground="{DynamicResource ForegroundBrush}"/>
             <TextBlock x:Name="LowConfidenceLine" Visibility="Collapsed" TextWrapping="Wrap" Margin="0,2,0,0"
                        Foreground="{DynamicResource WarningBrush}"/>
@@ -140,12 +143,19 @@
                         </DataGridTextColumn.ElementStyle>
                     </DataGridTextColumn>
                     <!-- #11074: the entry's sentence says what the row means, so it wraps in its column as the limits table's headroom does.
-                         The fixed columns before it take about 900 DIPs, so it keeps a MinWidth, and its cell's tooltip gives the whole sentence. -->
+                         The fixed columns before it take about 900 DIPs, so it keeps a MinWidth, and its cell's tooltip gives the whole sentence,
+                         wrapped at 480 DIPs as the FinOps tab's tooltips are (#11087), since a tooltip holding a plain string does not wrap. -->
                     <DataGridTextColumn Header="Risk" Binding="{Binding Sentence}" Width="*" MinWidth="260">
                         <DataGridTextColumn.ElementStyle>
                             <Style TargetType="TextBlock">
                                 <Setter Property="TextWrapping" Value="Wrap"/>
-                                <Setter Property="ToolTip" Value="{Binding Sentence}"/>
+                                <Setter Property="ToolTip">
+                                    <Setter.Value>
+                                        <ToolTip MaxWidth="480" Content="{Binding Sentence}">
+                                            <ToolTip.ContentTemplate><DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap"/></DataTemplate></ToolTip.ContentTemplate>
+                                        </ToolTip>
+                                    </Setter.Value>
+                                </Setter>
                             </Style>
                         </DataGridTextColumn.ElementStyle>
                     </DataGridTextColumn>

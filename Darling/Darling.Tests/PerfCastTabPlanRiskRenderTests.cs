@@ -377,6 +377,55 @@ public sealed class PerfCastTabPlanRiskRenderTests
     }
 
     [Fact]
+    public void APickerChange_MarksTheAnswerOnScreenAsThePreviousReads_UntilTheNewReadShows()
+    {
+        StaTestThread.Run(async () =>
+        {
+            /* #11087: the chart and tables stay while a picker change's read runs and after it fails, so a line over them says they are the
+               previous read's answer. A read that lands hides it, and a server change, which clears the view, has nothing to mark. */
+            string answer = "data";
+            var never = new TaskCompletionSource<ViewerPerfCastRead>();
+            var tab = new PerfCastTab();
+            tab.InitializeWith(
+                [new DarlingServer(5, "srv-a", "srv-a", true, null), new DarlingServer(6, "srv-b", "srv-b", true, null)],
+                (_, _) => answer switch
+                {
+                    "data" => Task.FromResult(new ViewerPerfCastRead(ViewerPerfCastRead.Data, null, Seed())),
+                    "fail" => Task.FromException<ViewerPerfCastRead>(new InvalidOperationException("seam")),
+                    _ => never.Task,
+                });
+            var lookback = (ComboBox)tab.FindName("LookbackComboBox");
+            var server = (ComboBox)tab.FindName("ServerComboBox");
+            var previous = Line(tab, "PreviousAnswerLine");
+
+            await tab.LoadProjectionAsync();
+            Assert.Equal(Visibility.Collapsed, previous.Visibility);
+
+            answer = "never";
+            lookback.SelectedIndex = 0;
+            Assert.Equal(Visibility.Visible, previous.Visibility);
+            Assert.Equal(PerfCastTab.PreviousAnswerRunningText, previous.Text);
+
+            answer = "data";
+            await tab.LoadProjectionAsync();
+            Assert.Equal(Visibility.Collapsed, previous.Visibility);
+
+            answer = "fail";
+            await tab.LoadProjectionAsync();
+            Assert.Equal(Visibility.Visible, previous.Visibility);
+            Assert.Equal(PerfCastTab.PreviousAnswerFailedText, previous.Text);
+
+            answer = "data";
+            await tab.LoadProjectionAsync();
+            Assert.Equal(Visibility.Collapsed, previous.Visibility);
+
+            answer = "never";
+            server.SelectedIndex = 1;
+            Assert.Equal(Visibility.Collapsed, previous.Visibility);
+        });
+    }
+
+    [Fact]
     public void NoClamp_AndNoProjection_ShowNoAppliedMultiplier()
     {
         StaTestThread.Run(() =>
