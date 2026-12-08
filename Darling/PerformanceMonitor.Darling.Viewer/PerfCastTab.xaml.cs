@@ -26,11 +26,15 @@ namespace PerformanceMonitor.Darling.Viewer;
 public sealed record PerfCastLimitRow(string Subject, string TodayUse, string Limit, string Basis, string State, string Headroom, bool IsCurrentProblem);
 
 /// <summary>One row of the PerfCast plan risk table (#10977), built from one listed <see cref="PlanRiskEntry"/>: the query hash, the data
-/// multiplier its grant crosses the line at, the entry's state word, today's grant and the line with its source. The grid sorts the
-/// multiplier and grant columns on <paramref name="MultiplierSort"/> (1.0 for a query capped or spilling today, so "today" sorts first) and
-/// <paramref name="GrantSortKb"/> (null when today's grant is not known), not on their display text.</summary>
+/// multiplier its grant crosses the line at, the entry's state in words, today's grant, the line with its source in words, the pages
+/// spilled, the executions of the spilling intervals and the last spilling interval's time of a query that spills (empty for one that does
+/// not), and the entry's sentence (#11074). The grid sorts the multiplier, grant and spills columns on <paramref name="MultiplierSort"/>
+/// (1.0 for a query capped or spilling today, so "today" sorts first), <paramref name="GrantSortKb"/> (null when today's grant is not
+/// known) and <paramref name="SpillSort"/> (the pages spilled, else the executions, null for a query that does not spill), not on their
+/// display text.</summary>
 public sealed record PerfCastPlanRiskRow(
-    string QueryHash, string Multiplier, string State, string Grant, string Line, string Sentence, decimal MultiplierSort, long? GrantSortKb);
+    string QueryHash, string Multiplier, string State, string Grant, string Line, string Spills, string Sentence, decimal MultiplierSort,
+    long? GrantSortKb, long? SpillSort);
 
 /// <summary>
 /// PerfCast (#10529): one server's CPU headroom projection, read only, over <see cref="ViewerDataService.ReadPerfCastCpuAsync"/>, the
@@ -113,7 +117,7 @@ public partial class PerfCastTab : UserControl
             LookbackComboBox.SelectedIndex = LookbackDays.Length - 1;
             LookaheadComboBox.ItemsSource = LookaheadDays.Select(d => new PickerChoice<int>(d, $"{d} days")).ToList();
             LookaheadComboBox.SelectedIndex = LookaheadDays.Length - 1;
-            MultiplierComboBox.ItemsSource = Multipliers.Select(m => new PickerChoice<double>(m, string.Create(CultureInfo.InvariantCulture, $"{m:0.##}x"))).ToList();
+            MultiplierComboBox.ItemsSource = MultiplierChoices(Multipliers);
             MultiplierComboBox.SelectedIndex = 0;
         }
         finally
@@ -256,7 +260,27 @@ public partial class PerfCastTab : UserControl
 
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in the status bar, never the driver's text. */
             StatusChanged?.Invoke(ViewerRefreshFailure.Report("PerfCast", timer, ex));
+            MarkPreviousAnswer(PreviousAnswerFailedText);
         }
+    }
+
+    /// <summary>Whether a read's answer is on screen: set by <see cref="Show"/>, false after Show(null) (no server, or a cleared view).</summary>
+    private bool _answerShown;
+
+    /// <summary>#11087: the line over the answer while a picker change's read runs.</summary>
+    internal const string PreviousAnswerRunningText = "Showing the previous read's answer while the read for these picks runs.";
+
+    /// <summary>#11087: the line over the answer after its next read failed (the status bar gives the failure).</summary>
+    internal const string PreviousAnswerFailedText = "Showing the previous read's answer: the read for these picks failed.";
+
+    /// <summary>#11087: marks the answer on screen as the previous read's, until <see cref="Show"/> shows the next one. With no answer on
+    /// screen (a server change clears the view first) there is nothing to mark, so the line stays hidden.</summary>
+    private void MarkPreviousAnswer(string text)
+    {
+        if (!_answerShown) return;
+
+        PreviousAnswerLine.Text = text;
+        PreviousAnswerLine.Visibility = Visibility.Visible;
     }
 
     /// <summary>Shows a read: the state line, the low-confidence line, the chart or the sentence in its place, the assumptions and the
@@ -268,6 +292,8 @@ public partial class PerfCastTab : UserControl
         var projection = read?.Projection;
         var guardrail = projection is null ? null : read?.Guardrail;
         _guardrailTripped = guardrail?.Tripped == true;
+        _answerShown = read is not null;
+        PreviousAnswerLine.Visibility = Visibility.Collapsed;
         _chartClock = read?.Clock;
         if (read is null || projection is null)
         {
@@ -278,6 +304,7 @@ public partial class PerfCastTab : UserControl
             AssumptionsList.ItemsSource = Array.Empty<PerfCastAssumption>();
             LimitsDataGrid.ItemsSource = Array.Empty<PerfCastLimitRow>();
             ShowPlanRisk(null);
+            ShowAppliedMultiplier(null);
             ShowChart(null, read?.Message ?? "Pick a server to see its projection.");
             return;
         }
@@ -300,6 +327,7 @@ public partial class PerfCastTab : UserControl
             .ToList();
         LimitsDataGrid.ItemsSource = LimitRows(new[] { summary }).Concat(SqlLimitRows(read.Limits, projection.QueriesMultiplierApplied)).ToList();
         ShowPlanRisk(read.PlanRisk);
+        ShowAppliedMultiplier(projection);
         ShowLevelStep(projection.LevelStep);
 
         string? noChart = headroom.State switch
@@ -309,6 +337,33 @@ public partial class PerfCastTab : UserControl
             _ => null,
         };
         ShowChart(noChart is null ? projection : null, noChart is null || noChart == shown ? null : noChart);
+    }
+
+    /// <summary>The queries multiplier picker's choices, each labeled in the 0.0# form the engine's sentences use (#11074), so the picker
+    /// and the sentence give a multiplier the same way.</summary>
+    internal static List<PickerChoice<double>> MultiplierChoices(IEnumerable<double> multipliers) =>
+        multipliers.Select(m => new PickerChoice<double>(m, MultiplierText(m))).ToList();
+
+    /// <summary>A queries multiplier as the picker and the engine's sentences give it: 1.0x, 1.25x, 3.0x.</summary>
+    internal static string MultiplierText(double multiplier) => string.Create(CultureInfo.InvariantCulture, $"{multiplier:0.0#}x");
+
+    /// <summary>#11074: the line beside the picker that gives the multiplier the projection applied when it is under the one asked (a
+    /// lookback with less history offers less, or the server offers none), null when the asked multiplier applies in full or the
+    /// projection applied none (no projection: <see cref="CpuProjection.NoProjectionReason"/> is set). The picker keeps the asked value,
+    /// so the next read asks for it again, and the assumptions say why it was pulled back.</summary>
+    internal static string? AppliedMultiplierText(double asked, CpuProjection projection) =>
+        projection.NoProjectionReason is null && double.IsFinite(projection.QueriesMultiplierApplied)
+        && asked - projection.QueriesMultiplierApplied > 1e-9
+            ? "applied " + MultiplierText(projection.QueriesMultiplierApplied)
+            : null;
+
+    /// <summary>Shows or hides <see cref="AppliedMultiplierText"/> beside the picker for the shown projection, null for none.</summary>
+    private void ShowAppliedMultiplier(CpuProjection? projection)
+    {
+        double asked = (MultiplierComboBox.SelectedItem as PickerChoice<double>)?.Value ?? 1.0;
+        string? text = projection is null ? null : AppliedMultiplierText(asked, projection);
+        MultiplierAppliedLine.Text = text ?? "";
+        MultiplierAppliedLine.Visibility = text is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
     /// <summary>#10977: the plan risk area: one row per listed query (<see cref="PlanRiskRows"/>), the count left off the list
@@ -325,40 +380,99 @@ public partial class PerfCastTab : UserControl
     }
 
     /// <summary>One plan risk row per listed query, in the engine's order. The multiplier is the data multiplier the grant crosses the line
-    /// at (none for a query capped or spilling today), the grant is today's in KB, and the line is its kind, KB and source.</summary>
+    /// at (none for a query capped or spilling today), the state is in words, the grant is today's in KB, the line is its kind, KB and
+    /// source in words, and the spills are the pages spilled, the executions and the last time of a query's spilling intervals (#11074).</summary>
     internal static IReadOnlyList<PerfCastPlanRiskRow> PlanRiskRows(PlanRiskResult? result) =>
         result is null
             ? Array.Empty<PerfCastPlanRiskRow>()
             : result.Queries.Select(q =>
             {
                 bool crosses = string.Equals(q.State, PlanRiskEngine.EntryCrossesWithGrowth, StringComparison.Ordinal);
+                string lineWords = PlanRiskWords(q.LineKind);
                 return new PerfCastPlanRiskRow(
                     q.QueryHash,
                     crosses ? q.CrossingMultiplier.ToString("0.0#", CultureInfo.InvariantCulture) + "x" : "today",
-                    q.State,
+                    PlanRiskWords(q.State),
                     q.TodayKb is { } kb ? kb.ToString("N0", CultureInfo.InvariantCulture) + " KB" : "not known",
                     q.LineKb is { } line
-                        ? string.Create(CultureInfo.InvariantCulture, $"{q.LineKind} {line:N0} KB ({q.LineSource})")
-                        : q.LineKind,
+                        ? string.Create(CultureInfo.InvariantCulture, $"{lineWords} {line:N0} KB ({PlanRiskWords(q.LineSource)})")
+                        : lineWords,
+                    SpillsText(q),
                     q.Sentence,
                     crosses ? q.CrossingMultiplier : 1.0m,
-                    q.TodayKb);
+                    q.TodayKb,
+                    SpillSort(q));
             }).ToList();
+
+    /// <summary>A listed query's spills as the store measures them: <see cref="PlanRiskEntry.Spills"/> sums delta_spills, the 8 KB pages
+    /// written to tempdb, over the query_stats intervals that ran and spilled; <see cref="PlanRiskEntry.SpillExecutions"/> sums every
+    /// execution in those intervals, spilling or not; and <see cref="PlanRiskEntry.LastSpillUtc"/> is the end of the last of them, in UTC.
+    /// For example "12 pages spilled, in intervals with 4 executions, last seen 2026-12-08 14:00 UTC", or with no page count "spilled in
+    /// intervals with 4 executions, ...". Empty for a query with no spilling interval.</summary>
+    internal static string SpillsText(PlanRiskEntry entry)
+    {
+        if (entry.SpillExecutions is not > 0) return "";
+
+        static string Count(long n, string one, string many) =>
+            string.Create(CultureInfo.InvariantCulture, $"{n:N0} {(n == 1 ? one : many)}");
+
+        string executions = "in intervals with " + Count(entry.SpillExecutions.Value, "execution", "executions");
+        string text = entry.Spills is > 0
+            ? Count(entry.Spills.Value, "page", "pages") + " spilled, " + executions
+            : "spilled " + executions;
+        return entry.LastSpillUtc is { } last
+            ? text + string.Create(CultureInfo.InvariantCulture, $", last seen {last:yyyy-MM-dd HH:mm} UTC")
+            : text;
+    }
+
+    /// <summary>The Spills column's sort key: the pages spilled when the store has them, else the executions of the spilling intervals,
+    /// null for a query with no spilling interval (<see cref="SpillsText"/> is empty for it).</summary>
+    internal static long? SpillSort(PlanRiskEntry entry) =>
+        entry.SpillExecutions is not > 0 ? null
+        : entry.Spills is > 0 ? entry.Spills.Value
+        : entry.SpillExecutions.Value;
+
+    /// <summary>#11074: a plan risk label from the engine (a section state, entry state, line kind or line source) in words. A label with
+    /// no words here reads as itself with its underscores as spaces, so a state the engine adds never shows blank.</summary>
+    internal static string PlanRiskWords(string? label) => label switch
+    {
+        null => "",
+        PlanRiskEngine.StatePlanRisk => "plan risk",
+        PlanRiskEngine.StateNothingFlagged => "nothing flagged",
+        PlanRiskEngine.StateUnavailable => "unavailable",
+        "spills_not_read" => "spills not read",
+        "not_collected" => "not collected",
+        PlanRiskEngine.EntryCrossesWithGrowth => "crosses with growth",
+        PlanRiskEngine.EntryCappedToday => "capped today",
+        PlanRiskEngine.EntrySpillsToday => "spills today",
+        PlanRiskEngine.LinePerQueryGrantCap => "per-query grant cap",
+        PlanRiskEngine.LineItsOwnGrant => "its own grant",
+        PlanRiskEngine.LineSourceSemaphore => "resource semaphore target memory",
+        PlanRiskEngine.LineSourcePlan => "the plan's estimated available memory grant",
+        _ => label.Replace('_', ' '),
+    };
 
     /// <summary>The line under the plan risk table that counts the flagged queries left off its list, null when none are.</summary>
     internal static string? PlanRiskLeftOffText(PlanRiskResult? result) =>
         result is { QueriesLeftOff: > 0 }
-            ? string.Create(CultureInfo.InvariantCulture, $"{result.QueriesLeftOff} more flagged queries are left off the list.")
+            ? result.QueriesLeftOff == 1
+                ? "1 more flagged query is left off the list."
+                : string.Create(CultureInfo.InvariantCulture, $"{result.QueriesLeftOff} more flagged queries are left off the list.")
             : null;
 
     /// <summary>The plan risk section's sentence when its state is not plan_risk (nothing flagged, unavailable, not collected or failed)
     /// or its spills were not read (#11039, the sentence then says so), null when it lists its risks with its spills read or there is no
-    /// read.</summary>
-    internal static string? PlanRiskNote(ViewerPerfCastPlanRisk? planRisk) =>
-        planRisk is null
-        || (string.Equals(planRisk.State, PlanRiskEngine.StatePlanRisk, StringComparison.Ordinal) && planRisk.Result is not { SpillsRead: false })
-            ? null
-            : "Plan risk (" + planRisk.State + "): " + planRisk.Sentence;
+    /// read. The state is given in words (<see cref="PlanRiskWords"/>), and a section that lists its risks gives none, as the heading
+    /// above already says plan risk.</summary>
+    internal static string? PlanRiskNote(ViewerPerfCastPlanRisk? planRisk)
+    {
+        if (planRisk is null) return null;
+
+        bool lists = string.Equals(planRisk.State, PlanRiskEngine.StatePlanRisk, StringComparison.Ordinal);
+        if (lists && planRisk.Result is not { SpillsRead: false }) return null;
+
+        return lists ? "Plan risk: " + planRisk.Sentence : "Plan risk (" + PlanRiskWords(planRisk.State) + "): " + planRisk.Sentence;
+    }
 
     /// <summary>The sentence the state line shows: the quiet sentence on a quiet answer that has one, else the headroom sentence. A tripped
     /// guardrail never shows the quiet sentence, as get_headroom_projection's reply gives no quiet_sentence then.</summary>
@@ -585,12 +699,13 @@ public partial class PerfCastTab : UserControl
     internal TimeZoneInfo ChartZone() =>
         ViewerTimeHelper.DisplayZoneFor(ViewerTimeHelper.CurrentDisplayMode, _chartClock ?? ViewerTimeHelper.MachineClock());
 
-    /// <summary>The share of the drawn Y range the chart leaves under its lowest value (#10653), so the legend, drawn along the chart's
-    /// bottom, sits under a low CPU band and not over it.</summary>
-    internal const double LegendBottomMargin = 0.3;
-
     /// <summary>The share of the drawn Y range the chart leaves over its highest value.</summary>
     private const double TopMargin = 0.1;
+
+    /// <summary>The chart's legend, a panel outside the plot's data area (#11074), under it or beside it as <see cref="WrappedLegendLayout"/>
+    /// places it, so the Y axis starts at 0 and the legend still never covers a low CPU band. Each draw replaces it, as the plot's Clear
+    /// leaves its panels.</summary>
+    private ScottPlot.IPanel? _legendPanel;
 
     /// <summary>The lowest and highest values a chart of <paramref name="projection"/> draws: its outer band when the band is measured,
     /// else its projected line, and its limit line. A value that is not finite draws nothing, so it is left out.</summary>
@@ -690,16 +805,28 @@ public partial class PerfCastTab : UserControl
 
         plot.Title("CPU projection, percent of today's CPUs");
         plot.Axes.DateTimeTicksBottomUtc(() => ViewerTimeHelper.DisplayZoneFor(ViewerTimeHelper.CurrentDisplayMode, _chartClock ?? ViewerTimeHelper.MachineClock()));
-        plot.ShowLegend();
+        if (_legendPanel is not null)
+        {
+            plot.Axes.Remove(_legendPanel);
+        }
+
+        var legendPanel = plot.ShowLegend(ScottPlot.Edge.Bottom);
+        _legendPanel = legendPanel;
+        plot.Layout.LayoutEngine = new WrappedLegendLayout(legendPanel);
         ChartStyle.ApplyThemeToChart(ProjectionChart);
 
+        /* The legend sits on the figure's own background outside the plot, as the other tabs' legends under a chart do. */
+        plot.Legend.BackgroundColor = ScottPlot.Colors.Transparent;
+        plot.Legend.OutlineColor = ScottPlot.Colors.Transparent;
+        plot.Legend.ShadowColor = ScottPlot.Colors.Transparent;
+
         /* Every draw scales to its own plottables, so a step axis from an earlier draw never stays on a draw without a step. The Y axis
-           holds the drawn values (the outer band when measured, else the projected line, and the limit line) with LegendBottomMargin of
-           their range under the lowest, so the legend along the bottom never covers a low band (#10653). */
+           starts at 0, as a share of CPUs does, and holds the highest drawn value (the outer band when measured, else the projected line,
+           and the limit line) with TopMargin of its range over it. The legend is outside the data area, so it covers no band (#11074). */
         plot.Axes.AutoScale();
-        var (low, high) = DrawnYRange(projection);
-        double rangeY = high > low ? high - low : 1d;
-        plot.Axes.SetLimitsY(low - rangeY * LegendBottomMargin, high + rangeY * TopMargin);
+        var (_, high) = DrawnYRange(projection);
+        double rangeY = high > 0 ? high : 1d;
+        plot.Axes.SetLimitsY(0, rangeY + rangeY * TopMargin);
         if (axis is { } x)
         {
             plot.Axes.SetLimitsX(x.Start.ToOADate(), x.End.ToOADate());
@@ -717,6 +844,7 @@ public partial class PerfCastTab : UserControl
         _levelShift = sender == SinceStepChoice ? LevelShiftChoice.SinceStep
             : sender == ExcludeChoice ? LevelShiftChoice.Exclude
             : LevelShiftChoice.KeepBoth;
+        MarkPreviousAnswer(PreviousAnswerRunningText);
         await LoadProjectionAsync();
     }
 
@@ -739,6 +867,11 @@ public partial class PerfCastTab : UserControl
             ShowLevelStep(null);
         }
 
+        /* The applied multiplier belongs to the last read's projection, so any picker change hides it until the new read shows, and a
+           read that fails or does not return never leaves it beside a picker it no longer matches (#11074). The answer still on screen is
+           marked as the previous read's until the new read shows (#11087). */
+        ShowAppliedMultiplier(projection: null);
+        MarkPreviousAnswer(text: PreviousAnswerRunningText);
         await LoadProjectionAsync();
     }
 
