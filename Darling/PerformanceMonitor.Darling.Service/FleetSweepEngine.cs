@@ -16,6 +16,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 
@@ -1045,12 +1046,14 @@ public static class FleetSweepEngine
             /* Shutdown mid-sweep: nothing persisted (the store's transaction is all-or-nothing past
                its connection open), so the previous sweep stands as the newest complete one. */
         }
-        catch (Exception ex) when (cancellationToken.IsCancellationRequested)
+        catch (Exception ex) when (AnalysisShutdown.IsExpectedAbandon(ex, cancellationToken))
         {
-            /* #10981: a stop cancels the token, and the store's data source can be gone by the time the sweep touches it
-               (an ObjectDisposedException, or a driver fault wrapping one). An exception that arrives after the token is
-               cancelled is the shutdown, not a lost sweep, so it is a Debug line and never an Error. The store's write is
-               all-or-nothing, so the previous sweep stands as the newest complete one. */
+            /* #10981, #10996: a stop cancels the token, and the store's data source can be gone by the time the sweep touches it
+               (an ObjectDisposedException, or a driver fault wrapping one). The shape of what a stop leaves behind is the
+               service's one rule (#9392): AnalysisShutdown.IsExpectedAbandon accepts a cancellation, a disposed object and the
+               server going away (57P01, 57P02, 57P03). Only that residue is a Debug line. Any other exception that lands after
+               the stop is a real fault and falls through to the Error below. The store's write is all-or-nothing, so the
+               previous sweep stands as the newest complete one. */
             logger.LogDebug(ex, "Fleet sweep ended by a service stop: {Message}", ex.Message);
         }
         catch (Exception ex)

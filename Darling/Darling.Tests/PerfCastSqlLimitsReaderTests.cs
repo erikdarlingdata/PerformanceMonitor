@@ -1234,7 +1234,7 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
             }
         }
 
-        const string otherGuid = "carry another database guid than the newer server properties read of that name, so they may be another database's";
+        const string otherGuid = "carry another database guid than a server properties row of that name with a later collection time, so they may be another database's";
         foreach (var (server, newerGuid, replaced, ownPair) in shapes)
         {
             var facts = await DarlingSqlLimitsReader.ReadAsync(ds, IdOf(server), server, AsOf, HoursBack, cancellationToken: ct);
