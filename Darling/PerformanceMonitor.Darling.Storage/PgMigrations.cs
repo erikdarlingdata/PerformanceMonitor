@@ -4247,7 +4247,10 @@ END $$;";
         /* V343 (#10597): collect.database_size_stats.service_objective and max_size_bytes, an Azure SQL Database's own objective and max size on
            its file rows. Nullable, no DEFAULT, no backfill. An older build writes NULL there and reads nothing different, so no rollback line. */
         new Migration(DatabaseSizeStatsObjective.Version, "database-size-stats-objective", DatabaseSizeStatsObjective.MigrationSql),
-        /* V344 (#10929): collect.query_store_top_hourly.start_hour and collect.query_store_compose_stamp_built.top_start_built_seq, the interval-start
+        /* V344 (#10539): collect.resource_governor_stats, the Resource Governor workload group and pool counters. A new raw table, so no row
+           moves. An older build never reads or writes it, so no rollback line. */
+        new Migration(ResourceGovernorStatsTable.Version, "resource-governor-stats", ResourceGovernorStatsTable.MigrationSql),
+        /* V345 (#10929): collect.query_store_top_hourly.start_hour and collect.query_store_compose_stamp_built.top_start_built_seq, the interval-start
            hour as a finer grain of the hourly summary and the sequence that says which hours hold it. Nullable, no DEFAULT, no backfill in the rung:
            every pair reads stale for the new sequence and the ordinary tick rebuilds it, newest first. An older build reads the summary as before and
            leaves the new sequence as it was, which trails for every pair it rewrites (see TopStartHourSql), so rolling forward again rebuilds those hours. */

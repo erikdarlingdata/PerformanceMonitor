@@ -24,7 +24,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #10929: <c>get_query_store_top</c> over a window with no whole built UTC day reads its whole interval-start hours from the hourly summary
-/// (<c>start_hour</c>, V344) for each collection hour the ledger says holds them exactly, and the rest from the wide table. The summary and the
+/// (<c>start_hour</c>, V345) for each collection hour the ledger says holds them exactly, and the rest from the wide table. The summary and the
 /// ledger here are built by the compose tick itself, so these tests cover the build, the ledger and the read together. Every answer is checked
 /// against the split statement (<see cref="DarlingDataReader.QueryStoreTopTableSplitSql"/>) run on the same store with the same parameters.
 /// </summary>
@@ -509,7 +509,7 @@ VALUES (TIMESTAMP '2026-01-14 15:20:00', 1, 'db1', 900, 900, 'Regular', TIMESTAM
     }
 
     /// <summary>
-    /// #10941: a build that does not know <c>top_start_built_seq</c> (the build before V344, after a rollback) rewrites a pair's top rows with a NULL
+    /// #10941: a build that does not know <c>top_start_built_seq</c> (the build before V345, after a rollback) rewrites a pair's top rows with a NULL
     /// <c>start_hour</c> and leaves the column as it was. It rebuilds a pair only when <c>built_seq</c> or another sequence it knows trails <c>late_seq</c>.
     /// The state under test is the one the top-only pass can leave: a late write between its plan and its read of <c>late_seq</c>, so the pair has
     /// <c>built_seq</c> behind and the pass marks <c>top_built_seq</c> at the new value. The pass must not mark <c>top_start_built_seq</c> then, or the
@@ -531,7 +531,7 @@ WHERE hour = TIMESTAMP '2026-01-13 12:00:00' AND server_id = 1", ct);
 SELECT count(*) FROM collect.query_store_compose_stamp_built
 WHERE hour = TIMESTAMP '2026-01-13 12:00:00' AND server_id = 1 AND top_built_seq = 5 AND top_start_built_seq IS NULL", ct));
 
-            /* The older build's rebuild of that pair: the top rows rewritten with no start_hour, and the effect of its upsert (the build before V344,
+            /* The older build's rebuild of that pair: the top rows rewritten with no start_hour, and the effect of its upsert (the build before V345,
                QueryStoreComposeStamp.UpsertBuiltSql as of the #10597 merge): its ON CONFLICT list names the four sequences it knows, set to the
                late_seq it read, and never top_start_built_seq. */
             await ExecAsync(connection, @"

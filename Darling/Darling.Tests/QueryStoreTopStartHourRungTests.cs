@@ -18,7 +18,7 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// Darling rung V344 (#10929): <c>start_hour</c> on <c>collect.query_store_top_hourly</c> and <c>top_start_built_seq</c> on
+/// Darling rung V345 (#10929): <c>start_hour</c> on <c>collect.query_store_top_hourly</c> and <c>top_start_built_seq</c> on
 /// <c>collect.query_store_compose_stamp_built</c>, both nullable with no DEFAULT, under V296's lock timeout. Both tables are plain on every store.
 /// </summary>
 [Collection("live-postgres")]
@@ -35,7 +35,7 @@ public sealed class QueryStoreTopStartHourRungTests
     private static async Task<(NpgsqlConnection Connection, ScratchPostgres Scratch)> OpenAsync(CancellationToken ct)
     {
         var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
-        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the live V344 test.");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the live V345 test.");
         var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
         var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
@@ -72,7 +72,7 @@ public sealed class QueryStoreTopStartHourRungTests
         await using (var seed = new NpgsqlCommand(@"
 ALTER TABLE collect.query_store_top_hourly DROP COLUMN start_hour;
 ALTER TABLE collect.query_store_compose_stamp_built DROP COLUMN top_start_built_seq;
-DELETE FROM darling_schema_version WHERE version >= 344;
+DELETE FROM darling_schema_version WHERE version >= 345;
 INSERT INTO collect.query_store_top_hourly (hour, server_id, database_name, query_id, plan_id, query_hash, execution_type_desc, wide_rows, execution_count_sum)
 VALUES (TIMESTAMP '2026-01-13 10:00:00', 1, 'db', 1, 1, 'h', 'Regular', 1, 1);", c))
         {

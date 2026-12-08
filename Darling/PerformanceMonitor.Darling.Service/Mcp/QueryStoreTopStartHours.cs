@@ -313,7 +313,7 @@ internal static class QueryStoreTopStartHours
 
     /// <summary>
     /// The needed collection hours <c>[$2, $3)</c> whose top rows the ledger says hold <c>start_hour</c> exactly for server $1: an hour the builder
-    /// has done with no pair of the server whose <c>top_start_built_seq</c> trails <c>late_seq</c>. NULL (every pair built before V344) trails, so an hour whose rows carry no <c>start_hour</c> is never read from the summary.
+    /// has done with no pair of the server whose <c>top_start_built_seq</c> trails <c>late_seq</c>. NULL (every pair built before V345) trails, so an hour whose rows carry no <c>start_hour</c> is never read from the summary.
     /// A pair that does not exist is valid with no rows: any later write would have created it, stale. Read in the read's own snapshot.
     /// </summary>
     internal const string ValidHoursSql = """

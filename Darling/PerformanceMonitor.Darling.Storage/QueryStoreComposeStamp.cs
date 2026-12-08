@@ -753,7 +753,7 @@ ALTER TABLE collect.query_store_compose_stamp_built
 """;
 
     /// <summary>The store schema version that has <c>start_hour</c> on <see cref="TopHourlyTable"/> and <c>top_start_built_seq</c> on the ledger (#10929).</summary>
-    public const int TopStartHourRungVersion = 344;
+    public const int TopStartHourRungVersion = 345;
 
     /// <summary>
     /// The rung of <see cref="TopStartHourRungVersion"/> (#10929): <c>start_hour</c> on <c>collect.query_store_top_hourly</c>, the hour of the row's
