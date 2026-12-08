@@ -678,7 +678,7 @@ SELECT EXISTS
         }
         catch (Exception) when (!cancellationToken.IsCancellationRequested)
         {
-            await DropInvalidLeftoverOfFailedBuildAsync(connection, spec.IndexName, spec.PlainDropSql, logger).ConfigureAwait(false);
+            await DropInvalidLeftoverOfFailedBuildAsync(connection, spec.IndexName, spec.PlainDropSql, logger, cancellationToken).ConfigureAwait(false);
             throw;
         }
 
@@ -693,25 +693,31 @@ SELECT EXISTS
     /// #11061: a <c>CREATE INDEX CONCURRENTLY</c> that fails part way (a statement timeout, a deadlock, a full disk) leaves its index
     /// INVALID. Inserts keep maintaining it and no read uses it, so a leftover costs write time for nothing until the next start's
     /// state check drops it. The build's own failure path drops it now, on a fresh command under a deadline of its own, since the
-    /// caller's token may be the thing that ended the build. The drop is skipped when the index turned out valid (the failure came
-    /// after the build committed). A drop that fails is a Warning and the original failure still propagates: the next start's check
-    /// covers the leftover as before. The caller does not call this when its own token is cancelled, because the service is stopping
-    /// then and <c>DROP INDEX CONCURRENTLY</c> waits on other transactions, which would hold the stop up.
+    /// caller's token may be the thing that ended the build. The deadline is linked to <paramref name="cancellationToken"/>, so a
+    /// stop that arrives while <c>DROP INDEX CONCURRENTLY</c> waits on other transactions ends the wait at once instead of holding the
+    /// stop up for the deadline. The drop is skipped when the index turned out valid (the failure came after the build committed)
+    /// and when no catalog row exists at all, which logs nothing. A drop that fails or is cancelled is a Warning and the original
+    /// failure still propagates: the next start's check covers the leftover as before. The caller does not call this when its own
+    /// token is already cancelled.
     /// </summary>
     private static async Task DropInvalidLeftoverOfFailedBuildAsync(
-        NpgsqlConnection connection, string indexName, string dropSql, ILogger logger)
+        NpgsqlConnection connection, string indexName, string dropSql, ILogger logger, CancellationToken cancellationToken)
     {
         try
         {
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(FailedBuildDropTimeoutSeconds));
-            bool valid;
-            await using (var probe = new NpgsqlCommand(BuiltSql, connection) { CommandTimeout = FailedBuildDropTimeoutSeconds })
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(TimeSpan.FromSeconds(FailedBuildDropTimeoutSeconds));
+            /* NULL is no catalog row, true is a valid index, false is the INVALID leftover. BuiltSql folds a missing row into false,
+               so it cannot tell "absent" from "INVALID" and is not used here. */
+            bool? valid;
+            await using (var probe = new NpgsqlCommand(
+                "SELECT i.indisvalid FROM pg_index AS i WHERE i.indexrelid = to_regclass($1);", connection) { CommandTimeout = FailedBuildDropTimeoutSeconds })
             {
                 probe.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = indexName });
-                valid = await probe.ExecuteScalarAsync(deadline.Token).ConfigureAwait(false) is true;
+                valid = await probe.ExecuteScalarAsync(deadline.Token).ConfigureAwait(false) as bool?;
             }
 
-            if (valid)
+            if (valid != false)
             {
                 return;
             }
@@ -863,7 +869,7 @@ ORDER BY c.relname;";
                     {
                         /* #11061: the leaf's failed build leaves its child INVALID and unattached; drop it now, as the plain path does. */
                         await DropInvalidLeftoverOfFailedBuildAsync(
-                            connection, childQualified, $"DROP INDEX CONCURRENTLY IF EXISTS {childQualified};", logger).ConfigureAwait(false);
+                            connection, childQualified, $"DROP INDEX CONCURRENTLY IF EXISTS {childQualified};", logger, cancellationToken).ConfigureAwait(false);
                         throw;
                     }
                 }

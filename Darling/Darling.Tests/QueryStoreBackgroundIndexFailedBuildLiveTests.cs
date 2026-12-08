@@ -54,9 +54,18 @@ public sealed class QueryStoreBackgroundIndexFailedBuildLiveTests
     private static async Task<NpgsqlConnection> OpenHolderAsync(ScratchPostgres scratch, CancellationToken ct)
     {
         var holder = new NpgsqlConnection(scratch.ConnectionString);
-        await holder.OpenAsync(ct);
-        await ExecAsync(holder, "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT txid_current()", ct);
-        return holder;
+        try
+        {
+            await holder.OpenAsync(ct);
+            await ExecAsync(holder, "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT txid_current()", ct);
+            return holder;
+        }
+        catch
+        {
+            /* The caller never receives the connection when BEGIN throws, so nothing else would dispose it. */
+            await holder.DisposeAsync();
+            throw;
+        }
     }
 
     private static string ShortName(QueryStoreBackgroundIndexes.IndexSpec spec) => spec.IndexName[(spec.IndexName.IndexOf('.', StringComparison.Ordinal) + 1)..];
@@ -101,13 +110,32 @@ public sealed class QueryStoreBackgroundIndexFailedBuildLiveTests
         await connection.OpenAsync(ct);
         await using var holder = await OpenHolderAsync(scratch, ct);
 
-        await ExecAsync(connection, "SET statement_timeout = '2s'", ct);
-        /* A throw here means a leaf's build was attempted and failed, so the check below is not about a table with no leaf. */
-        await Assert.ThrowsAnyAsync<PostgresException>(() =>
+        /* The parent's ON ONLY index is INVALID by design until every leaf attaches, and its name has no suffix, so the pattern is the leaves'. */
+        var leafPattern = ShortName(spec).Replace("_", "\\_", StringComparison.Ordinal) + "\\_%";
+
+        await using var reader = new NpgsqlConnection(scratch.ConnectionString);
+        await reader.OpenAsync(ct);
+
+        /* The statement timeout is long enough for the reader below to see the parked build's INVALID child before the timeout ends it. */
+        await ExecAsync(connection, "SET statement_timeout = '6s'", ct);
+        var ensure = Assert.ThrowsAnyAsync<PostgresException>(() =>
             QueryStoreBackgroundIndexes.EnsureAsync(connection, spec, NullLogger.Instance, ct));
 
-        /* The parent's ON ONLY index is INVALID by design until every leaf attaches, and its name has no suffix, so the pattern is the leaves'. */
-        Assert.Equal(0, await InvalidCountAsync(connection, ShortName(spec).Replace("_", "\\_", StringComparison.Ordinal) + "\\_%", ct));
+        /* A leaf's build is parked with its INVALID child in the catalog. Without this, a failure before any child exists would pass the check below for nothing. */
+        await TestWait.UntilAsync(
+            async () => await InvalidCountAsync(reader, leafPattern, ct) == 1,
+            "the parked leaf build's INVALID child to appear in the catalog", TimeSpan.FromSeconds(5), ct);
+
+        var failure = await ensure;
+        Assert.Equal(PostgresErrorCodes.QueryCanceled, failure.SqlState);
+
+        Assert.Equal(0, await InvalidCountAsync(reader, leafPattern, ct));
+
+        /* The next ensure, with the holder gone, builds every leaf valid: the cleanup did not cost the retry anything. */
+        await ExecAsync(holder, "ROLLBACK", ct);
+        await ExecAsync(connection, "RESET statement_timeout", ct);
+        await QueryStoreBackgroundIndexes.EnsureAsync(connection, spec, NullLogger.Instance, ct);
+        Assert.True(await QueryStoreBackgroundIndexes.IsBuiltAsync(connection, null, spec, 30, ct), spec.IndexName);
     }
 
     [Fact]
