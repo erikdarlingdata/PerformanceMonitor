@@ -730,6 +730,21 @@ WHERE server_id = 3;";
         }, SkewedServerSql);
     }
 
+    /// <summary>
+    /// #10959: the raw probe's statement is an aggregate over one bound, so a server with no raw row gets one row of NULLs and not no row. That is no
+    /// skew, and a server with rows still gets its skew from the same statement.
+    /// </summary>
+    [Fact]
+    public async Task TheRawProbe_OfAServerWithNoRawRow_IsNoSkew_AndOfASkewedServerIsItsSkew()
+    {
+        await RunLiveAsync(async (connection, source, ct) =>
+        {
+            Assert.Null(await QueryStoreClockAhead.ReadRawAsync(connection, null!, 3, 30, ct));
+            await ExecAsync(connection, SkewedServerRawSql, ct);
+            Assert.Equal(TimeSpan.FromHours(2), await QueryStoreClockAhead.ReadRawAsync(connection, null!, 3, 30, ct));
+        }, SkewedServerSql);
+    }
+
     /// <summary>#10959: the Viewer's grid read of the same window takes the raw table too, and moves its floor by the same skew.</summary>
     [Fact]
     public async Task TheViewersRawRead_OfAServerWhoseClockRunsTwoHoursAhead_KeepsItsRow()

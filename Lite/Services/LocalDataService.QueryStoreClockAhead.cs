@@ -75,24 +75,22 @@ public sealed partial class LocalDataService
     }
 
     /// <summary>One server's newest collection time, and the newest interval start among the rows collected within an hour of it. The hour is the
-    /// read's own cycle: a collection pass stamps its rows within it, so no row of the newest pass is missed.</summary>
+    /// read's own cycle: a collection pass stamps its rows within it, so no row of the newest pass is missed. The hour's lower bound is a scalar
+    /// subquery, the same shape as the Darling raw probe (#10959). A server with no row gets one row of NULLs, which reads as no row found.</summary>
     private static async Task<(DateTime? Collection, DateTime? IntervalStart)> ReadNewestCollectedAsync(
         LockedConnection connection, int serverId, string relation)
     {
         using var command = connection.CreateCommand();
         command.CommandText = SwapArchiveView(@"
-WITH newest AS
-(
-    SELECT MAX(collection_time) AS collection_time
-    FROM v_query_store_stats
-    WHERE server_id = $1
-)
-SELECT n.collection_time, MAX(s.interval_start_time_utc)
-FROM newest AS n
-JOIN v_query_store_stats AS s
-  ON  s.server_id = $1
-  AND s.collection_time >= n.collection_time - INTERVAL '1 hour'
-GROUP BY n.collection_time", "query_store_stats", relation);
+SELECT MAX(s.collection_time), MAX(s.interval_start_time_utc)
+FROM v_query_store_stats AS s
+WHERE s.server_id = $1
+AND   s.collection_time >=
+      (
+          SELECT MAX(n.collection_time)
+          FROM v_query_store_stats AS n
+          WHERE n.server_id = $1
+      ) - INTERVAL '1 hour'", "query_store_stats", relation);
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
 
         using var reader = await command.ExecuteProfiledReaderAsync("query-store-top-clock-ahead");

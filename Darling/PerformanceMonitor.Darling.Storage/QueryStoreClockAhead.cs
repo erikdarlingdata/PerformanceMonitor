@@ -94,24 +94,24 @@ public static class QueryStoreClockAhead
     /// refused or faulted table read falls back to). The server's newest <c>collection_time</c> comes first, from the table's
     /// <c>(server_id, collection_time)</c> index read backward for one row, and the newest interval start is read over the collections within an
     /// hour of it, by the same index. Neither step reads a margin's worth of rows, so the cost does not grow with the interval length or with a
-    /// server that stopped collecting. Returns one row (newest collection, newest interval start), or none when the server has no raw row.
+    /// server that stopped collecting. The hour's lower bound is a scalar subquery (an InitPlan), not a join condition on the newest-row CTE
+    /// (#10959): a join condition on a CTE row is no index bound and no chunk exclusion, so the hypertable's Append read every chunk of the server
+    /// (3.2 million rows to keep 20,689), while a scalar bound lets ChunkAppend exclude chunks at run time. The newest collection is
+    /// <c>max(r.collection_time)</c> and the upper bound is implied. Returns one row (newest collection, newest interval start), both NULL
+    /// when the server has no raw row.
     /// </summary>
     public static readonly string RawProbeSql = $"""
-        WITH newest AS
-        (
-            SELECT s.collection_time
-            FROM collect.query_store_stats AS s
-            WHERE s.server_id = $1
-            ORDER BY s.collection_time DESC
-            LIMIT 1
-        )
-        SELECT n.collection_time, max(r.interval_start_time_utc)
-        FROM newest AS n
-        JOIN collect.query_store_stats AS r
-          ON  r.server_id = $1
-          AND r.collection_time > n.collection_time - {QueryStoreIntervalWide.CollectionFloorSlackSql}
-          AND r.collection_time <= n.collection_time
-        GROUP BY n.collection_time
+        SELECT max(r.collection_time), max(r.interval_start_time_utc)
+        FROM collect.query_store_stats AS r
+        WHERE r.server_id = $1
+        AND   r.collection_time >
+              (
+                  SELECT s.collection_time
+                  FROM collect.query_store_stats AS s
+                  WHERE s.server_id = $1
+                  ORDER BY s.collection_time DESC
+                  LIMIT 1
+              ) - {QueryStoreIntervalWide.CollectionFloorSlackSql}
         """;
 
     /// <summary>Runs <see cref="RawProbeSql"/> in the caller's snapshot: the server's skew, or null when it does not run ahead by more than
@@ -130,6 +130,8 @@ public static class QueryStoreClockAhead
         {
             return null;
         }
+
+        // The raw probe returns one row of NULLs for a server with no raw row (#10959): Measure reads a NULL as no skew.
 
         return Measure(
             reader.IsDBNull(0) ? null : reader.GetDateTime(0),
