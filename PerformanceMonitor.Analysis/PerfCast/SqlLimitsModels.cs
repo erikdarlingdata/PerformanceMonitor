@@ -88,11 +88,11 @@ public enum SqlLimitKind
 /// that name another objective than the one read then say the database was scaled since. logical_database_guid stays the same across
 /// every scale, and a copy, a point-in-time restore and a rename swap each read as another guid (the release's Azure check). The create
 /// date plays no part: a database renamed into the name keeps its own create date, and the Azure check saw a cross-tier scale move
-/// create_date. False when either guid is missing (a row collected before V346, a refused read) or the two differ: the sentences then
+/// create_date. False when either guid is missing (a row collected before V347, a refused read) or the two differ: the sentences then
 /// say it was scaled since, or the reads may describe different databases under that name.
 /// </param>
 /// <param name="ObjectiveDatabaseGuid">
-/// On Azure SQL Database, the service objective read's <c>logical_database_guid</c> (#10935). Null on a row collected before V346, on
+/// On Azure SQL Database, the service objective read's <c>logical_database_guid</c> (#10935). Null on a row collected before V347, on
 /// every other engine, and where the read was refused.
 /// </param>
 /// <param name="FilesDatabaseGuid">

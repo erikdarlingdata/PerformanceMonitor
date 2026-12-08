@@ -24,14 +24,14 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// Darling rung V346 (#10935): <c>collect.server_properties.database_guid</c> and <c>collect.database_size_stats.database_guid</c>, two nullable
+/// Darling rung V347 (#10935): <c>collect.server_properties.database_guid</c> and <c>collect.database_size_stats.database_guid</c>, two nullable
 /// columns with no DEFAULT, the collectors' reads of them, and the stamps that write them onto the rows the COPY stores. A refused read
 /// leaves the guid NULL and the run still stores its rows.
 /// </summary>
 [Collection("live-postgres")]
 public sealed class DatabaseGuidFactsRungTests
 {
-    private const int RungVersion = 346;
+    private const int RungVersion = 347;
     private static readonly DateTime AsOf = new(2026, 12, 7, 12, 0, 0, DateTimeKind.Utc);
     private static readonly Guid AppGuid = new("3c9d2e71-5a84-4b0f-a6c2-8e1f47b9d033");
 
@@ -46,7 +46,7 @@ public sealed class DatabaseGuidFactsRungTests
     private static async Task WithStoreAsync(Func<NpgsqlConnection, string, CancellationToken, Task> body)
     {
         var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
-        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the live V346 test.");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the live V347 test.");
         var ct = TestContext.Current.CancellationToken;
         await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
@@ -80,7 +80,7 @@ public sealed class DatabaseGuidFactsRungTests
         await DarlingMcpTestData.ExecAsync(c, ct, "ALTER TABLE collect.database_size_stats DROP COLUMN IF EXISTS database_guid");
         await DarlingMcpTestData.ExecAsync(c, ct, "ALTER TABLE collect.server_properties DROP COLUMN IF EXISTS database_guid");
         await DarlingMcpTestData.ExecAsync(c, ct, "CREATE OR REPLACE VIEW collect.v_database_size_stats AS SELECT * FROM collect.database_size_stats");
-        await DarlingMcpTestData.ExecAsync(c, ct, "DELETE FROM darling_schema_version WHERE version >= 346");
+        await DarlingMcpTestData.ExecAsync(c, ct, "DELETE FROM darling_schema_version WHERE version >= 347");
 
         const string name = "database-guid-pre-rung";
         var id = ServerIdHelper.GetDeterministicHashCode(name);

@@ -4256,7 +4256,10 @@ END $$;";
            leaves the new sequence as it was, which trails for every pair it rewrites (see TopStartHourSql), so rolling forward again rebuilds those hours. */
         new Migration(QueryStoreComposeStamp.TopStartHourRungVersion, "query-store-top-start-hour",
             "SET LOCAL lock_timeout = '" + (MigrationCommandTimeoutSeconds - 20) + "s';\n" + QueryStoreComposeStamp.TopStartHourSql),
-        /* V346 (#10935): collect.server_properties.database_guid and collect.database_size_stats.database_guid, an Azure SQL Database's
+        /* V346 (#10536): config.perfcast_applied_changes, one row per applied change a user records, measured by the hourly applied-change pass.
+           A new table an older build never reads, so rolling back past it loses only the records and needs no rollback line. */
+        new Migration(PerfCastAppliedChangeStore.Version, "perfcast-applied-changes", PerfCastAppliedChangeStore.MigrationSql),
+        /* V347 (#10935): collect.server_properties.database_guid and collect.database_size_stats.database_guid, an Azure SQL Database's
            logical_database_guid on the objective read and on its file rows. Nullable, no DEFAULT, no backfill. An older build writes NULL there
            and reads nothing different, so no rollback line. */
         new Migration(DatabaseGuidFacts.Version, "database-guid-facts", DatabaseGuidFacts.MigrationSql),

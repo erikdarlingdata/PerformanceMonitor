@@ -303,7 +303,7 @@ LIMIT 1";
     /// NULL growth column is not read as growth disabled.
     /// service_objective and max_size_bytes (V343, #10597) are the database's own, stamped on the file rows of the same collection run, so
     /// they come off the very rows of that latest run and are never taken from an older run: a run whose rows carry NULL (a build before V343,
-    /// or a stamp that failed) reads as unknown, not as the older run's objective. database_guid (V346, #10935) is the database's
+    /// or a stamp that failed) reads as unknown, not as the older run's objective. database_guid (V347, #10935) is the database's
     /// logical_database_guid from the same run, read the same way.
     /// </summary>
     public const string FilesSql = @"
@@ -353,7 +353,7 @@ LIMIT 1";
 
     /// <summary>
     /// #10935: true only when both reads carry a <c>logical_database_guid</c> and the two are equal. A missing guid on either read (a row
-    /// collected before V346, another engine, or a refused read) is never the same database. Equal guids are, whatever the create date
+    /// collected before V347, another engine, or a refused read) is never the same database. Equal guids are, whatever the create date
     /// says: a cross-tier scale moves create_date and keeps the guid.
     /// </summary>
     public static bool SameDatabase(Guid? objectiveGuid, Guid? filesGuid) =>
@@ -562,7 +562,7 @@ LIMIT 1";
                 // V341 (#10573): both NULL on a row collected before the rung.
                 virtualMachineType = reader.IsDBNull(9) ? null : reader.GetString(9);
                 databaseName = reader.IsDBNull(10) ? null : reader.GetString(10);
-                // V346 (#10935): NULL on a row collected before the rung, on every other engine, and where the read was refused.
+                // V347 (#10935): NULL on a row collected before the rung, on every other engine, and where the read was refused.
                 propertiesGuid = reader.IsDBNull(11) ? null : reader.GetGuid(11);
             }
         }
@@ -650,7 +650,7 @@ LIMIT 1";
                     reader.IsDBNull(10) ? null : reader.GetString(10),
                     reader.IsDBNull(11) ? null : reader.GetInt64(11)),
                     reader.GetDateTime(5)));
-                // V346 (#10935): NULL on a row collected before the rung, on every other engine, and where the read was refused.
+                // V347 (#10935): NULL on a row collected before the rung, on every other engine, and where the read was refused.
                 fileGuids.Add((reader.GetString(0), reader.GetDateTime(5), reader.IsDBNull(12) ? null : reader.GetGuid(12)));
             }
         }

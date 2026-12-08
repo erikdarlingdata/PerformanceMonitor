@@ -3173,6 +3173,23 @@ BEGIN
    GRANT INSERT ON config.perfcast_projection_headroom TO mcp;
 END $do$;
 
+-- 3e8. PerfCast applied changes (#10536): the MCP record_perfcast_applied_change tool inserts one config.perfcast_applied_changes row,
+--      and get_change_watches reads the table, so mcp gets INSERT and mcp and the read roles get SELECT (step 2's SELECT on all of
+--      config reaches it too once the table exists). INSERT only: a record is never changed or removed over MCP, and the hourly
+--      applied-change pass that writes the state and the result runs as the owner. The id is GENERATED ALWAYS AS IDENTITY, so no
+--      sequence grant. The table is created by V346: on a store below it the block warns and skips, so the rest of the script still
+--      runs. Re-run the script once the service has migrated the store. Until then the record answers a permission error.
+DO $do$
+BEGIN
+   IF pg_catalog.to_regclass('config.perfcast_applied_changes') IS NULL THEN
+      RAISE WARNING 'The PerfCast applied changes table was not found, so its grant was skipped. Run this script again after the service has upgraded the store.';
+      RETURN;
+   END IF;
+
+   GRANT INSERT ON config.perfcast_applied_changes TO mcp;
+   GRANT SELECT ON config.perfcast_applied_changes TO mcp, admin, viewer, web;
+END $do$;
+
 -- 3f. The rest of the MCP tools' writes, mirroring managed provisioning's grants exactly:
 --     analyze_server persists its findings and mute_analysis_finding records a mute (INSERT, and DELETE for
 --     unmute_analysis_finding, #6383); update_alert_settings writes the singleton alert-settings row and the ONE non-secret

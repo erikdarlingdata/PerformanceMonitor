@@ -1,0 +1,271 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Analysis.PerfCast;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Storage;
+
+namespace PerformanceMonitor.Darling.Service.Mcp;
+
+/// <summary>
+/// #10536: the applied-change keys of <c>get_change_watches</c>: <c>applied_changes</c> (a server's recorded applied changes, newest applied
+/// time first, at most <see cref="PageSize"/>), <c>applied_classes</c> (per change class over the whole store, recorded and measured) and
+/// <c>applied_note</c>. Nothing is computed here: each entry shows what the hourly applied-change pass wrote. The keys take at most
+/// <see cref="CapBytes"/> of the reply, cut first, and control servers are counted, never named.
+/// </summary>
+internal static class DarlingMcpAppliedChangesSection
+{
+    /// <summary>The most applied changes one reply lists.</summary>
+    internal const int PageSize = 20;
+
+    /// <summary>The most bytes the applied keys take of the reply. The watches keep the rest of the response budget.</summary>
+    internal const int CapBytes = 8 * 1024;
+
+    /// <summary>The note every applied section carries: what measuring and unmeasured show, and v1's rule.</summary>
+    internal const string Note =
+        "An applied change is measured in mean cores used, the week after it against the week before, beside a control set of the store's other servers of the same engine and Azure SQL Database flag chosen once from data before it. " +
+        "A measuring entry shows only its counted after-window hours: no effect number is shown until the after window is complete and 6 hours have passed. " +
+        "An unmeasured entry carries one reason and no number. A measured entry's effect is negative when cores were saved. The projection is not changed by this effect.";
+
+    /// <summary>What the section read: one page of the server's rows, the server's row count and the store's class counts. A section the
+    /// store could not read carries <paramref name="UnavailableReason"/> and nothing else.</summary>
+    internal sealed record Read(IReadOnlyList<PerfCastAppliedChange> Rows, int Total, IReadOnlyList<PerfCastAppliedClassCount> Classes, string? UnavailableReason = null);
+
+    /// <summary>
+    /// Reads one page of the server's rows from <paramref name="offset"/> and the store's class counts, which are read whether or not this
+    /// server has a row. A store with no applied-change table (below V346) or a login with no SELECT on it answers a section that names the
+    /// reason, so the watches still answer.
+    /// </summary>
+    internal static async Task<Read> ReadAsync(NpgsqlDataSource postgres, int serverId, int offset, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var (rows, total) = await PerfCastAppliedChangeStore.ReadServerPageAsync(postgres, serverId, offset, PageSize, commandTimeoutSeconds, cancellationToken);
+            var classes = await PerfCastAppliedChangeStore.ReadClassCountsAsync(postgres, commandTimeoutSeconds, cancellationToken);
+            return new Read(rows, total, classes);
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)
+        {
+            return new Read([], 0, [], string.Create(CultureInfo.InvariantCulture,
+                $"{PerfCastAppliedChangeStore.Table} does not exist: the store is below V{PerfCastAppliedChangeStore.Version}, so no applied change can be read."));
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.InsufficientPrivilege)
+        {
+            return new Read([], 0, [],
+                $"The store login has no SELECT on {PerfCastAppliedChangeStore.Table}: re-run provision-roles.sql after the migration, then the applied changes can be read.");
+        }
+    }
+
+    /// <summary>
+    /// Adds the applied keys to <paramref name="payload"/>, cut to <see cref="CapBytes"/>: whole entries are kept newest first and the rest
+    /// are left out, with <c>applied_changes_left_out</c>, <c>applied_next_offset</c> and <c>applied_budget_note</c> saying how to read them.
+    /// </summary>
+    internal static void AddTo(JsonObject payload, Read read, int offset)
+    {
+        ArgumentNullException.ThrowIfNull(payload);
+        ArgumentNullException.ThrowIfNull(read);
+        foreach (var (key, value) in Build(read, offset))
+        {
+            payload[key] = value;
+        }
+    }
+
+    /// <summary>The applied keys, at most <see cref="CapBytes"/> when serialized.</summary>
+    internal static JsonObject Build(Read read, int offset)
+    {
+        ArgumentNullException.ThrowIfNull(read);
+        if (read.UnavailableReason is not null)
+        {
+            return new JsonObject
+            {
+                ["applied_status"] = "unavailable",
+                ["applied_unavailable_reason"] = read.UnavailableReason,
+            };
+        }
+
+        var entries = read.Rows.Select(Entry).ToList();
+        var classes = new JsonArray(read.Classes.Select(c => (JsonNode)new JsonObject
+        {
+            ["class"] = c.ChangeClass,
+            ["applied"] = c.Applied,
+            ["measured"] = c.Measured,
+        }).ToArray());
+        int keep = entries.Count;
+        while (true)
+        {
+            var node = Section(entries.Take(keep).ToList(), classes, read.Total, offset, keep);
+            if (keep == 0 || Encoding.UTF8.GetByteCount(node.ToJsonString(McpHelpers.JsonOptions)) <= CapBytes)
+            {
+                return node;
+            }
+
+            keep--;
+        }
+    }
+
+    private static JsonObject Section(IReadOnlyList<JsonObject> kept, JsonArray classes, int total, int offset, int keep)
+    {
+        int leftOut = Math.Max(0, total - offset - keep);
+        var node = new JsonObject
+        {
+            ["applied_changes"] = new JsonArray(kept.Select(e => (JsonNode)e.DeepClone()).ToArray()),
+            ["applied_changes_total"] = total,
+            ["applied_offset"] = offset,
+            ["applied_classes"] = classes.DeepClone(),
+            ["applied_note"] = Note,
+        };
+        if (leftOut > 0)
+        {
+            node["applied_changes_left_out"] = leftOut;
+            node["applied_next_offset"] = offset + keep;
+            node["applied_budget_note"] = string.Create(CultureInfo.InvariantCulture,
+                $"applied_changes holds {keep:#,0} of the {total - offset:#,0} applied changes from applied_offset {offset:#,0} (at most {PageSize} per call, newest applied_at first, held to {CapBytes:#,0} bytes), so {leftOut:#,0} were left out. Call get_change_watches with applied_offset {offset + keep} to read the next ones.");
+        }
+
+        return node;
+    }
+
+    /// <summary>One entry, from the row and the pass's stored answer.</summary>
+    internal static JsonObject Entry(PerfCastAppliedChange row)
+    {
+        ArgumentNullException.ThrowIfNull(row);
+        var window = AppliedChangeEffectEngine.Window(row.AppliedAt);
+        JsonObject? result = null;
+        if (!string.IsNullOrWhiteSpace(row.ResultJson))
+        {
+            result = JsonNode.Parse(row.ResultJson) as JsonObject;
+        }
+
+        bool isMeasured = row.State == AppliedChangeRules.StateMeasured;
+        string? reason = Str(result, "not_measured_reason");
+        int controlCount = Int(result, "control_count") ?? 0;
+        int sameEngine = Int(result, "same_engine_servers") ?? 0;
+        double? effectCores = isMeasured ? Num(result, "effect_cores") : null;
+        double? effectFraction = isMeasured ? Num(result, "effect_percent") : null;
+        double? ofBox = isMeasured ? Num(result, "effect_percent_of_box") : null;
+        double? low = isMeasured ? Num(result, "band_low_cores") : null;
+        double? high = isMeasured ? Num(result, "band_high_cores") : null;
+        var entry = new JsonObject
+        {
+            ["applied_change_id"] = row.AppliedChangeId,
+            ["change_class"] = row.ChangeClass,
+            ["consumer_kind"] = row.ConsumerKind,
+            ["consumer_key"] = row.ConsumerKey,
+            ["applied_at"] = row.AppliedAt.ToString("o", CultureInfo.InvariantCulture),
+            ["recorded_by"] = row.RecordedBy,
+            ["state"] = row.State,
+            ["not_measured_reason"] = row.State == AppliedChangeRules.StateUnmeasured ? reason : null,
+            ["before_window"] = Span(window.BeforeStartUtc, window.BeforeEndUtc),
+            ["after_window"] = Span(window.AfterStartUtc, window.AfterEndUtc),
+            ["control_count"] = row.State == AppliedChangeRules.StateRecorded ? null : controlCount,
+            ["controls_dropped"] = row.State == AppliedChangeRules.StateRecorded ? null : Int(result, "controls_dropped") ?? 0,
+            ["paired_hours"] = isMeasured || reason is not null ? Int(result, "paired_hours") : null,
+            ["counted_after_hours"] = row.State == AppliedChangeRules.StateMeasuring ? Int(result, "counted_after_hours") ?? 0 : null,
+            ["effect_cores"] = Round(effectCores, 3),
+            ["effect_percent"] = Round(effectFraction * 100, 1),
+            ["effect_percent_of_box"] = Round(ofBox, 1),
+            ["band_low_cores"] = Round(low, 3),
+            ["band_high_cores"] = Round(high, 3),
+            ["ceiling_cores"] = Round(PerfCastAppliedChangePass.Finite(row.CeilingCores), 3),
+        };
+        if (reason == AppliedChangeRules.ReasonTooFewControls)
+        {
+            entry["same_engine_servers"] = sameEngine;
+            entry["servers_needed"] = Int(result, "servers_needed") ?? AppliedChangeRules.ServersNeeded;
+            entry["controls_needed"] = Int(result, "controls_needed") ?? AppliedChangeRules.MinimumControls;
+        }
+
+        entry["sentence"] = Sentence(row.State, reason, window, Int(result, "counted_after_hours") ?? 0, controlCount, sameEngine,
+            effectCores, effectFraction, ofBox, low, high, result?["within_noise"]?.GetValueKind() == JsonValueKind.True);
+        return entry;
+    }
+
+    /// <summary>The entry's one sentence: what its state means, in the reply's own numbers.</summary>
+    internal static string Sentence(
+        string state, string? reason, AppliedChangeWindow window, int countedAfter, int controlCount, int sameEngine,
+        double? effectCores, double? effectFraction, double? ofBox, double? low, double? high, bool withinNoise)
+    {
+        var ci = CultureInfo.InvariantCulture;
+        if (state == AppliedChangeRules.StateRecorded)
+        {
+            return string.Create(ci,
+                $"Recorded. The hourly pass chooses the control set once the before window has settled, from {window.BeforeEndUtc.AddHours(AppliedChangeRules.SettleHours):yyyy-MM-dd HH:mm} UTC.");
+        }
+
+        if (state == AppliedChangeRules.StateMeasuring)
+        {
+            return string.Create(ci,
+                $"Measuring: {countedAfter} of {AppliedChangeRules.WindowHours} after-window hours counted. No effect is shown until the after window ends at {window.AfterEndUtc:yyyy-MM-dd HH:mm} UTC and {AppliedChangeRules.SettleHours} hours have passed.");
+        }
+
+        if (state == AppliedChangeRules.StateMeasured && effectCores is double e)
+        {
+            // A percent is null when what the controls predict is 0 cores, and a share of the box is null with no CPU count.
+            var parts = new List<string>(2);
+            if (effectFraction is double f)
+            {
+                parts.Add(string.Create(ci, $"{f * 100:+0.0;-0.0;0.0}% against what the controls predict"));
+            }
+
+            if (ofBox is double b)
+            {
+                parts.Add(string.Create(ci, $"{b:+0.0;-0.0;0.0}% of the box"));
+            }
+
+            string shares = parts.Count == 0 ? "" : " (" + string.Join(", ", parts) + ")";
+            string band = low is double l && high is double h ? string.Create(ci, $", 80% band {l:+0.000;-0.000;0.000} to {h:+0.000;-0.000;0.000} cores") : "";
+            return string.Create(ci, $"Measured: mean cores used changed by {e:+0.000;-0.000;0.000} cores{shares}, against {controlCount} controls{band}.") +
+                (withinNoise ? " The band holds 0, so this is within noise." : "");
+        }
+
+        if (state == AppliedChangeRules.StateMeasured)
+        {
+            return string.Create(ci, $"Measured against {controlCount} controls, but the effect is not a finite number, so none is shown.");
+        }
+
+        return reason switch
+        {
+            AppliedChangeRules.ReasonEngineNotMeasured => "Unmeasured: only a SQL Server's CPU converts to cores used, so this engine is not measured.",
+            AppliedChangeRules.ReasonChangedServerBoxChanged => "Unmeasured: this server's CPU count changed inside the before or after window.",
+            AppliedChangeRules.ReasonChangedServerTooFewHours => string.Create(ci, $"Unmeasured: this server has fewer than {AppliedChangeRules.CoverageHours} of {AppliedChangeRules.WindowHours} hours with CPU in both windows."),
+            AppliedChangeRules.ReasonChangedServerTooIdle => string.Create(ci, $"Unmeasured: this server used under {AppliedChangeRules.CoreFloor:0.0} cores on average in the before window."),
+            AppliedChangeRules.ReasonOverlappingChange => "Unmeasured: another applied change on this server falls inside the windows.",
+            AppliedChangeRules.ReasonTooFewControls => string.Create(ci,
+                $"Unmeasured: {controlCount} controls qualify and {AppliedChangeRules.MinimumControls} are needed. The store has {sameEngine} servers of this engine and Azure SQL Database flag and a measurement needs {AppliedChangeRules.ServersNeeded}, this one included."),
+            _ => "Unmeasured.",
+        };
+    }
+
+    private static JsonObject Span(DateTime start, DateTime end) => new()
+    {
+        ["start"] = start.ToString("o", CultureInfo.InvariantCulture),
+        ["end"] = end.ToString("o", CultureInfo.InvariantCulture),
+    };
+
+    private static double? Round(double? value, int digits) =>
+        value is double v && double.IsFinite(v) ? Math.Round(v, digits, MidpointRounding.AwayFromZero) : null;
+
+    private static string? Str(JsonObject? node, string key) =>
+        node?[key] is JsonValue v && v.GetValueKind() == JsonValueKind.String ? v.GetValue<string>() : null;
+
+    private static int? Int(JsonObject? node, string key) =>
+        node?[key] is JsonValue v && v.GetValueKind() == JsonValueKind.Number ? v.GetValue<int>() : null;
+
+    private static double? Num(JsonObject? node, string key) =>
+        node?[key] is JsonValue v && v.GetValueKind() == JsonValueKind.Number ? v.GetValue<double>() : null;
+}

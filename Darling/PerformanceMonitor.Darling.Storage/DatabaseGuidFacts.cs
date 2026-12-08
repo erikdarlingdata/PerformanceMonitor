@@ -19,7 +19,7 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V346 (#10935): <c>collect.server_properties.database_guid</c> and <c>collect.database_size_stats.database_guid</c>. On Azure SQL Database
+/// V347 (#10935): <c>collect.server_properties.database_guid</c> and <c>collect.database_size_stats.database_guid</c>. On Azure SQL Database
 /// both hold <c>sys.dm_user_db_resource_governance.logical_database_guid</c> of the database the row was read in, which Microsoft documents as
 /// the same for the life of a user database, a rename or a service objective change included. The PerfCast limits compare the objective
 /// read's guid with the file rows' guid to tell a scale from another database under the same name. NULL on every other engine, on a row
@@ -35,7 +35,7 @@ namespace PerformanceMonitor.Darling.Storage;
 public static class DatabaseGuidFacts
 {
     /// <summary>The rung that adds the two columns.</summary>
-    public const int Version = 346;
+    public const int Version = 347;
 
     /// <summary>
     /// Nullable with no DEFAULT, so each ADD COLUMN is catalog-only on a compressed hypertable. Appended last on both tables, so a fresh store

@@ -1,0 +1,678 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
+using PerformanceMonitor.Analysis.PerfCast;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #10536 PR B: the applied-change record (V346, <c>record_perfcast_applied_change</c>), the hourly pass that chooses each record's control
+/// set once and measures it (<see cref="PerfCastAppliedChangePass"/>), and the applied keys of <c>get_change_watches</c>. The pass's CPU
+/// hours come from a test read, so each test states the cores every server used; the record, the control set, the drops and the reply
+/// run on the store. #1776 own-store: each test mints its own scratch database through <see cref="ScratchPostgres"/>.
+/// </summary>
+public sealed class PerfCastAppliedChangesLiveTests
+{
+    private const int Changed = 1000;
+    private const string ChangedName = "applied-changed";
+
+    /// <summary>A whole hour, so a change applied at it starts its after window there.</summary>
+    private static readonly DateTime Now = new(DateTime.UtcNow.Year, DateTime.UtcNow.Month, DateTime.UtcNow.Day, DateTime.UtcNow.Hour, 0, 0, DateTimeKind.Utc);
+
+    private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+
+    private static JsonElement Parse(string json) => JsonDocument.Parse(json).RootElement;
+
+    private static async Task WithStoreAsync(IReadOnlyList<int> serverIds, Func<NpgsqlDataSource, NpgsqlConnection, CancellationToken, Task> body)
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the PerfCast applied changes live tests (they mint their own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        foreach (int id in serverIds)
+        {
+            await AddServerAsync(connection, id, ct);
+        }
+
+        var bodySucceeded = false;
+        try
+        {
+            await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+            await body(postgres, connection, ct);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    private static string NameOf(int id) => id == Changed ? ChangedName : "applied-control-" + id.ToString(CultureInfo.InvariantCulture);
+
+    private static async Task AddServerAsync(NpgsqlConnection connection, int id, CancellationToken ct)
+    {
+        await ExecAsync(connection, ct,
+            "INSERT INTO servers (server_id, server_name, display_name, is_enabled, created_date, modified_date) VALUES ($1, $2, $2, TRUE, $3, $3)",
+            id, NameOf(id), DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified));
+        await ExecAsync(connection, ct, "INSERT INTO config.config_monitored_servers (server_id, name, host) VALUES ($1, $2, 'h1')", id, NameOf(id));
+    }
+
+    private static async Task ExecAsync(NpgsqlConnection connection, CancellationToken ct, string sql, params object[] args)
+    {
+        await using var command = new NpgsqlCommand(sql, connection);
+        foreach (var arg in args)
+        {
+            command.Parameters.Add(new NpgsqlParameter { Value = arg });
+        }
+
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
+    private static async Task<T> ScalarAsync<T>(NpgsqlConnection connection, CancellationToken ct, string sql, params object[] args)
+    {
+        await using var command = new NpgsqlCommand(sql, connection);
+        foreach (var arg in args)
+        {
+            command.Parameters.Add(new NpgsqlParameter { Value = arg });
+        }
+
+        return (T)(await command.ExecuteScalarAsync(ct))!;
+    }
+
+    private static Task<long> RowCountAsync(NpgsqlConnection connection, CancellationToken ct) =>
+        ScalarAsync<long>(connection, ct, "SELECT count(*) FROM config.perfcast_applied_changes");
+
+    private static async Task<(string State, int[]? Controls, DateTime? ChosenAt, string? Result)> RowAsync(NpgsqlConnection connection, long id, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(
+            "SELECT state, control_server_ids, controls_chosen_at, result::text FROM config.perfcast_applied_changes WHERE applied_change_id = $1", connection);
+        command.Parameters.Add(new NpgsqlParameter { Value = id });
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        Assert.True(await reader.ReadAsync(ct));
+        return (reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetFieldValue<int[]>(1), reader.IsDBNull(2) ? null : reader.GetDateTime(2),
+            reader.IsDBNull(3) ? null : reader.GetString(3));
+    }
+
+    /// <summary>The pass's reads with every server's cores from <paramref name="cores"/> (server, hour), at 8 CPUs, and no CPU count samples.</summary>
+    private static PerfCastAppliedChangeReads Reads(Func<int, DateTime, double?> cores) => new()
+    {
+        Hours = (serverId, from, to, _) =>
+        {
+            var hours = new List<AppliedChangeHour>();
+            for (var h = from; h < to; h = h.AddHours(1))
+            {
+                hours.Add(new AppliedChangeHour(h, cores(serverId, h), 8));
+            }
+
+            return Task.FromResult<IReadOnlyList<AppliedChangeHour>>(hours);
+        },
+        Counts = (_, _, _, _) => Task.FromResult<(IReadOnlyList<CpuCountSample>, int?)>(([], null)),
+        CeilingCores = (_, _, _, _, _, _) => Task.FromResult<double?>(null),
+    };
+
+    private static Task<PerfCastAppliedChangePassResult> PassAsync(NpgsqlDataSource postgres, DateTime now, PerfCastAppliedChangeReads reads, CancellationToken ct) =>
+        PerfCastAppliedChangePass.RunPassAsync(postgres, now, TimeSpan.FromSeconds(60), TimeProvider.System, NullLogger.Instance, ct, reads);
+
+    /// <summary>A row written straight to the store, for an applied time the record tool's 7-day limit would refuse as of the wall clock.</summary>
+    private static async Task<long> StoreRecordAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime appliedAt, CancellationToken ct, string kind = "none", string? key = null, DateTime? recordedAt = null)
+    {
+        var (row, inserted) = await PerfCastAppliedChangeStore.RecordAsync(
+            postgres, serverId, "index", kind, key, appliedAt, recordedAt ?? appliedAt, "mcp:test", null, 30, ct);
+        Assert.True(inserted);
+        return row.AppliedChangeId;
+    }
+
+    private static Task<string> RecordAsync(NpgsqlDataSource postgres, CancellationToken ct, string changeClass = "index", string kind = "query",
+        string? key = "0x1234ABCD", string? appliedAt = null, string? note = null) =>
+        DarlingMcpPerfCastAppliedTools.RecordAsync(
+            postgres, ChangedName, changeClass, kind, key, appliedAt ?? Now.AddHours(-3).ToString("o", CultureInfo.InvariantCulture), note, Now, NullLogger.Instance, ct);
+
+    private static IReadOnlyList<int> Servers(int controls) => [Changed, .. Enumerable.Range(1, controls).Select(i => Changed + i)];
+
+    /// <summary>25 procedure records on the changed server, an hour apart going back from an hour ago, each key over 300 characters, so
+    /// the applied page is cut at 8 KB. The ids come back newest applied time first.</summary>
+    private static async Task<List<long>> RecordLongKeyRowsAsync(NpgsqlDataSource postgres, CancellationToken ct, int rows = 25)
+    {
+        var ids = new List<long>();
+        for (int i = 0; i < rows; i++)
+        {
+            ids.Add(await StoreRecordAsync(postgres, Changed, Now.AddHours(-(i + 1)), ct, "procedure", "db.dbo." + new string('p', 300) + i.ToString(CultureInfo.InvariantCulture)));
+        }
+
+        return ids;
+    }
+
+    /// <summary>One closed watch on the changed server of <paramref name="count"/> plan changes, one a minute from <paramref name="first"/>.</summary>
+    private static async Task<Guid> RecordWatchAsync(NpgsqlConnection connection, NpgsqlDataSource postgres, DateTime first, int count, string tag, CancellationToken ct)
+    {
+        var store = new ChangeWatchStore(postgres, 30, () => first.AddMinutes(count));
+        var changes = Enumerable.Range(0, count).Select(i => new ChangeWatchChange(
+            $"plan_force:{tag}:{i:D3}", "plan_force", first.AddMinutes(i),
+            $"Query Store plan forced: query {1000 + i} in database SalesDb now uses plan {5000 + i} ({tag}, change {i:D3}), forced by the plan forcing policy after a regression.",
+            "SalesDb", 1000 + i, 5000 + i)).ToList();
+        var watchId = await store.RecordChangesAsync(Changed, ChangedName, changes, ct);
+        Assert.NotNull(watchId);
+        await ExecAsync(connection, ct, "UPDATE config.change_watches SET state = 'closed', closed_at = window_ends_at, result = 'flat' WHERE watch_id = $1", watchId!.Value);
+        return watchId.Value;
+    }
+
+    private static List<long> AppliedIds(JsonElement root) =>
+        root.GetProperty("applied_changes").EnumerateArray().Select(e => e.GetProperty("applied_change_id").GetInt64()).ToList();
+
+    [Fact]
+    public async Task TheLadderTakesTheRung_AndARecordRefusedForEachRuleWritesNothing()
+    {
+        await WithStoreAsync(Servers(0), async (postgres, connection, ct) =>
+        {
+            Assert.Equal("perfcast-applied-changes", PgMigrations.Scripts.Single(m => m.Version == PerfCastAppliedChangeStore.Version).Name);
+            Assert.True(await ScalarAsync<bool>(connection, ct, "SELECT to_regclass('config.perfcast_applied_changes') IS NOT NULL"));
+
+            var refusals = new[]
+            {
+                await RecordAsync(postgres, ct, changeClass: "indexes"),
+                await RecordAsync(postgres, ct, kind: "statement"),
+                await RecordAsync(postgres, ct, kind: "none", key: "0x1234ABCD"),
+                await RecordAsync(postgres, ct, kind: "procedure", key: null),
+                await RecordAsync(postgres, ct, key: new string('k', PerfCastAppliedChangeStore.MaxConsumerKeyLength + 1)),
+                await RecordAsync(postgres, ct, key: "0x12\n34"),
+                await RecordAsync(postgres, ct, appliedAt: Now.AddMinutes(1).ToString("o", CultureInfo.InvariantCulture)),
+                await RecordAsync(postgres, ct, appliedAt: Now.AddDays(-7).AddMinutes(-1).ToString("o", CultureInfo.InvariantCulture)),
+                await RecordAsync(postgres, ct, appliedAt: "yesterday"),
+                await RecordAsync(postgres, ct, note: "two\nlines"),
+                await RecordAsync(postgres, ct, note: new string('n', PerfCastAppliedChangeStore.MaxNoteLength + 1)),
+            };
+            foreach (var answer in refusals)
+            {
+                Assert.Equal("invalid", Parse(answer).GetProperty("status").GetString());
+            }
+
+            Assert.Equal(0, await RowCountAsync(connection, ct));
+        });
+    }
+
+    [Fact]
+    public async Task ARecordAnswersTheRowItWrote()
+    {
+        await WithStoreAsync(Servers(0), async (postgres, connection, ct) =>
+        {
+            var applied = Now.AddHours(-3).AddMinutes(-20);
+            var root = Parse(await RecordAsync(postgres, ct, appliedAt: applied.ToString("o", CultureInfo.InvariantCulture), note: "added the covering index"));
+            Assert.Equal("recorded", root.GetProperty("status").GetString());
+            var change = root.GetProperty("applied_change");
+            long id = change.GetProperty("applied_change_id").GetInt64();
+            Assert.Equal(id, await ScalarAsync<long>(connection, ct, "SELECT applied_change_id FROM config.perfcast_applied_changes"));
+            Assert.Equal("recorded", change.GetProperty("state").GetString());
+            Assert.Equal("query", change.GetProperty("consumer_kind").GetString());
+            Assert.Equal("0x1234ABCD", change.GetProperty("consumer_key").GetString());
+            Assert.Equal(applied, DateTime.Parse(change.GetProperty("applied_at").GetString()!, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal));
+            Assert.StartsWith("mcp:", change.GetProperty("recorded_by").GetString(), StringComparison.Ordinal);
+            Assert.Equal("added the covering index", change.GetProperty("note").GetString());
+        });
+    }
+
+    [Fact]
+    public async Task ASecondIdenticalRecordWritesNoSecondRow_AndAnswersTheFirstRowsIdAndState()
+    {
+        await WithStoreAsync(Servers(0), async (postgres, connection, ct) =>
+        {
+            /* Once with a key and once with kind none, whose NULL key the constraint treats as a value. */
+            foreach (var (kind, key) in new[] { ("query", (string?)"0x1234ABCD"), ("none", (string?)null) })
+            {
+                var first = Parse(await RecordAsync(postgres, ct, kind: kind, key: key)).GetProperty("applied_change");
+                var second = Parse(await RecordAsync(postgres, ct, kind: kind, key: key));
+                Assert.Equal("unchanged", second.GetProperty("status").GetString());
+                Assert.Equal(first.GetProperty("applied_change_id").GetInt64(), second.GetProperty("applied_change").GetProperty("applied_change_id").GetInt64());
+                Assert.Equal(first.GetProperty("state").GetString(), second.GetProperty("applied_change").GetProperty("state").GetString());
+            }
+
+            Assert.Equal(2, await RowCountAsync(connection, ct));
+        });
+    }
+
+    [Fact]
+    public async Task ThePassChoosesTheControlsOnce_AndASecondRunDoesNotChangeThem()
+    {
+        await WithStoreAsync(Servers(11), async (postgres, connection, ct) =>
+        {
+            var applied = Now.AddDays(-8);
+            long id = await StoreRecordAsync(postgres, Changed, applied, ct);
+            var reads = Reads((_, _) => 0.5);
+
+            var first = await PassAsync(postgres, applied.AddDays(1), reads, ct);
+            Assert.Equal(1, first.Started);
+            var chosen = await RowAsync(connection, id, ct);
+            Assert.Equal(AppliedChangeRules.StateMeasuring, chosen.State);
+            Assert.Equal(Enumerable.Range(1, 11).Select(i => Changed + i).ToArray(), chosen.Controls);
+            Assert.NotNull(chosen.ChosenAt);
+
+            /* A new qualifying server with the lowest id: a second choice would take it first. */
+            await AddServerAsync(connection, 900, ct);
+            var second = await PassAsync(postgres, applied.AddDays(2), reads, ct);
+            Assert.Equal(0, second.Started);
+            var after = await RowAsync(connection, id, ct);
+            Assert.Equal(AppliedChangeRules.StateMeasuring, after.State);
+            Assert.Equal(chosen.Controls, after.Controls);
+            Assert.Equal(chosen.ChosenAt, after.ChosenAt);
+        });
+    }
+
+    [Fact]
+    public async Task AControlWithItsOwnAppliedRecordInsideTheWindowIsDropped_AndTheEffectIsMeasured()
+    {
+        await WithStoreAsync(Servers(11), async (postgres, connection, ct) =>
+        {
+            var applied = Now.AddDays(-8);
+            long id = await StoreRecordAsync(postgres, Changed, applied, ct);
+            /* Every control flat at its own size; the changed server 20% lower after the change. */
+            var reads = Reads((server, hour) => server == Changed ? (hour >= applied ? 0.4 : 0.5) : 0.2 + (server - Changed) * 0.1);
+            await PassAsync(postgres, applied.AddDays(1), reads, ct);
+
+            await StoreRecordAsync(postgres, Changed + 3, applied.AddDays(2), ct);
+            var pass = await PassAsync(postgres, Now, reads, ct);
+            Assert.Equal(1, pass.Measured);
+            var row = await RowAsync(connection, id, ct);
+            Assert.Equal(AppliedChangeRules.StateMeasured, row.State);
+            Assert.Equal(11, row.Controls!.Length);
+
+            var entry = Parse(await DarlingMcpChangeWatchTools.GetChangeWatches(postgres, ChangedName, cancellationToken: ct))
+                .GetProperty("applied_changes").EnumerateArray().Single(e => e.GetProperty("applied_change_id").GetInt64() == id);
+            Assert.Equal("measured", entry.GetProperty("state").GetString());
+            Assert.Equal(10, entry.GetProperty("control_count").GetInt32());
+            Assert.Equal(1, entry.GetProperty("controls_dropped").GetInt32());
+            Assert.Equal(-20.0, entry.GetProperty("effect_percent").GetDouble(), 6);
+            Assert.Equal(-0.1, entry.GetProperty("effect_cores").GetDouble(), 6);
+            Assert.False(entry.TryGetProperty("same_engine_servers", out _));
+        });
+    }
+
+    [Fact]
+    public async Task AChangeWindowNamingAControlDropsIt_AndAnAllServersWindowDoesNot()
+    {
+        await WithStoreAsync(Servers(11), async (postgres, connection, ct) =>
+        {
+            var applied = Now.AddDays(-8);
+            long id = await StoreRecordAsync(postgres, Changed, applied, ct);
+            var reads = Reads((_, _) => 0.5);
+            await PassAsync(postgres, applied.AddDays(1), reads, ct);
+
+            await ExecAsync(connection, ct,
+                "INSERT INTO config.investigation_change_windows (server_ids, starts_at, ends_at, reason, declared_by) VALUES ($1, $2, $3, 'patching', 'test')",
+                new[] { Changed + 5 }, applied.AddDays(2), applied.AddDays(2).AddHours(2));
+            await ExecAsync(connection, ct,
+                "INSERT INTO config.investigation_change_windows (server_ids, starts_at, ends_at, reason, declared_by) VALUES (NULL, $1, $2, 'fleet patching', 'test')",
+                applied.AddDays(3), applied.AddDays(3).AddHours(2));
+            await PassAsync(postgres, Now, reads, ct);
+
+            var result = Parse((await RowAsync(connection, id, ct)).Result!);
+            Assert.Equal("measured", result.GetProperty("state").GetString());
+            Assert.Equal(10, result.GetProperty("control_count").GetInt32());
+            Assert.Equal(1, result.GetProperty("controls_dropped").GetInt32());
+            Assert.Equal(1, result.GetProperty("dropped_by_reason").GetProperty(AppliedChangeRules.ExcludedChangeWindow).GetInt32());
+        });
+    }
+
+    [Fact]
+    public async Task TooFewControls_StatesTheServersTheStoreHasAndNeeds()
+    {
+        /* 10 servers of one engine, one of them too idle: 8 controls qualify and 9 are needed. */
+        await WithStoreAsync(Servers(9), async (postgres, connection, ct) =>
+        {
+            var applied = Now.AddDays(-8);
+            long id = await StoreRecordAsync(postgres, Changed, applied, ct);
+            var pass = await PassAsync(postgres, applied.AddDays(1), Reads((server, _) => server == Changed + 9 ? 0.05 : 0.5), ct);
+            Assert.Equal(1, pass.Unmeasured);
+
+            var row = await RowAsync(connection, id, ct);
+            Assert.Equal(AppliedChangeRules.StateUnmeasured, row.State);
+            Assert.Equal(8, row.Controls!.Length);
+
+            var entry = Parse(await DarlingMcpChangeWatchTools.GetChangeWatches(postgres, ChangedName, cancellationToken: ct)).GetProperty("applied_changes")[0];
+            Assert.Equal(AppliedChangeRules.ReasonTooFewControls, entry.GetProperty("not_measured_reason").GetString());
+            Assert.Equal(10, entry.GetProperty("same_engine_servers").GetInt32());
+            Assert.Equal(10, entry.GetProperty("servers_needed").GetInt32());
+            Assert.Equal(8, entry.GetProperty("control_count").GetInt32());
+            Assert.Equal(9, entry.GetProperty("controls_needed").GetInt32());
+            Assert.Equal(JsonValueKind.Null, entry.GetProperty("effect_cores").ValueKind);
+            Assert.Contains("10 servers of this engine and Azure SQL Database flag", entry.GetProperty("sentence").GetString(), StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public async Task GetChangeWatches_ListsAppliedChangesAndClasses_CutAt8KbWithLeftOutAndAnAppliedOffsetPage()
+    {
+        await WithStoreAsync(Servers(0), async (postgres, connection, ct) =>
+        {
+            const int rows = 25;
+            var ids = await RecordLongKeyRowsAsync(postgres, ct, rows);
+
+            var json = await DarlingMcpChangeWatchTools.GetChangeWatches(postgres, ChangedName, cancellationToken: ct);
+            Assert.True(Encoding.UTF8.GetByteCount(json) <= McpResponseBudget.DefaultBytes);
+            var root = Parse(json);
+            Assert.Equal(0, root.GetProperty("watch_count").GetInt32());
+            var page = root.GetProperty("applied_changes").EnumerateArray().Select(e => e.GetProperty("applied_change_id").GetInt64()).ToList();
+            Assert.InRange(page.Count, 1, DarlingMcpAppliedChangesSection.PageSize - 1);
+            /* Newest applied_at first: the rows were recorded an hour apart going back. */
+            Assert.Equal(ids.Take(page.Count), page);
+            Assert.Equal(rows - page.Count, root.GetProperty("applied_changes_left_out").GetInt32());
+            Assert.Equal(page.Count, root.GetProperty("applied_next_offset").GetInt32());
+            Assert.Contains("applied_offset", root.GetProperty("applied_budget_note").GetString(), StringComparison.Ordinal);
+            Assert.Contains("not changed by this effect", root.GetProperty("applied_note").GetString(), StringComparison.Ordinal);
+            var classes = root.GetProperty("applied_classes").EnumerateArray().Single();
+            Assert.Equal("index", classes.GetProperty("class").GetString());
+            Assert.Equal(rows, classes.GetProperty("applied").GetInt32());
+            Assert.Equal(0, classes.GetProperty("measured").GetInt32());
+
+            int appliedBytes = 0;
+            foreach (var key in new[] { "applied_changes", "applied_changes_total", "applied_offset", "applied_classes", "applied_note", "applied_changes_left_out", "applied_next_offset", "applied_budget_note" })
+            {
+                appliedBytes += Encoding.UTF8.GetByteCount(root.GetProperty(key).GetRawText()) + key.Length + 4;
+            }
+
+            Assert.True(appliedBytes <= DarlingMcpAppliedChangesSection.CapBytes, $"the applied keys took {appliedBytes} bytes");
+
+            var next = Parse(await DarlingMcpChangeWatchTools.GetChangeWatches(postgres, ChangedName, cancellationToken: ct, applied_offset: page.Count));
+            var nextPage = next.GetProperty("applied_changes").EnumerateArray().Select(e => e.GetProperty("applied_change_id").GetInt64()).ToList();
+            Assert.NotEmpty(nextPage);
+            Assert.Equal(ids.Skip(page.Count).Take(nextPage.Count), nextPage);
+            Assert.Equal(page.Count, next.GetProperty("applied_offset").GetInt32());
+        });
+    }
+
+    [Fact]
+    public async Task TheWebRoute_TakesAppliedOffset_SoTheNextPagePointerIsOneItReads()
+    {
+        await WithStoreAsync(Servers(0), async (postgres, connection, ct) =>
+        {
+            var ids = await RecordLongKeyRowsAsync(postgres, ct);
+            var first = Parse(await DarlingMcpChangeWatchTools.GetChangeWatches(postgres, ChangedName, cancellationToken: ct));
+            int next = first.GetProperty("applied_next_offset").GetInt32();
+            Assert.InRange(next, 1, ids.Count - 1);
+
+            var context = new DefaultHttpContext();
+            context.Request.QueryString = new QueryString($"?server={ChangedName}&applied_offset={next}");
+            var web = Parse(await DarlingWebEndpoints.BuildReadDispatch()["get_change_watches"](context, postgres, null!));
+            Assert.Equal(next, web.GetProperty("applied_offset").GetInt32());
+            var page = AppliedIds(web);
+            Assert.NotEmpty(page);
+            Assert.Equal(ids.Skip(next).Take(page.Count), page);
+        });
+    }
+
+    [Fact]
+    public async Task ManyWatchesBesideACutAppliedPage_StayInTheBudget_TheWatchesGivingWay()
+    {
+        await WithStoreAsync(Servers(0), async (postgres, connection, ct) =>
+        {
+            /* 40 small watches fill the budget on their own, so only the applied page's bytes taken off it keep the whole reply in. */
+            var start = Now.AddHours(-60);
+            for (int w = 0; w < 40; w++)
+            {
+                await RecordWatchAsync(connection, postgres, start.AddHours(w), 5, "w" + w.ToString(CultureInfo.InvariantCulture), ct);
+            }
+
+            await RecordLongKeyRowsAsync(postgres, ct);
+            var json = await DarlingMcpChangeWatchTools.GetChangeWatches(postgres, ChangedName, limit: 100, cancellationToken: ct);
+            Assert.True(Encoding.UTF8.GetByteCount(json) <= McpResponseBudget.DefaultBytes, $"the reply took {Encoding.UTF8.GetByteCount(json)} bytes");
+            var root = Parse(json);
+            Assert.True(root.GetProperty("budget_truncated").GetBoolean());
+            Assert.InRange(root.GetProperty("watch_count").GetInt32(), 1, 39);
+            Assert.NotEmpty(AppliedIds(root));
+            Assert.True(root.GetProperty("applied_changes_left_out").GetInt32() > 0);
+        });
+    }
+
+    [Fact]
+    public async Task OneWatchOverTheBudgetBesideACutAppliedPage_StaysInTheBudget()
+    {
+        await WithStoreAsync(Servers(0), async (postgres, connection, ct) =>
+        {
+            await RecordWatchAsync(connection, postgres, Now.AddHours(-30), 160, "big", ct);
+            await RecordLongKeyRowsAsync(postgres, ct);
+            var json = await DarlingMcpChangeWatchTools.GetChangeWatches(postgres, ChangedName, cancellationToken: ct);
+            Assert.True(Encoding.UTF8.GetByteCount(json) <= McpResponseBudget.DefaultBytes, $"the reply took {Encoding.UTF8.GetByteCount(json)} bytes");
+            var root = Parse(json);
+            var watch = Assert.Single(root.GetProperty("watches").EnumerateArray());
+            Assert.True(watch.GetProperty("changes_left_out").GetInt32() > 0);
+            Assert.NotEmpty(AppliedIds(root));
+        });
+    }
+
+    [Fact]
+    public async Task AMissingAppliedTable_MarksOnlyTheAppliedSectionUnavailable_AndTheWatchesAnswer()
+    {
+        await WithStoreAsync(Servers(0), async (postgres, connection, ct) =>
+        {
+            var watchId = await RecordWatchAsync(connection, postgres, Now.AddHours(-5), 3, "w", ct);
+            await ExecAsync(connection, ct, "DROP TABLE config.perfcast_applied_changes");
+
+            var root = Parse(await DarlingMcpChangeWatchTools.GetChangeWatches(postgres, ChangedName, cancellationToken: ct));
+            Assert.Equal(watchId, Assert.Single(root.GetProperty("watches").EnumerateArray()).GetProperty("watch_id").GetGuid());
+            Assert.Equal("unavailable", root.GetProperty("applied_status").GetString());
+            Assert.Contains(PerfCastAppliedChangeStore.Table, root.GetProperty("applied_unavailable_reason").GetString(), StringComparison.Ordinal);
+            Assert.False(root.TryGetProperty("applied_changes", out _));
+        });
+    }
+
+    [Fact]
+    public async Task AServerWithNoRecord_StillShowsTheStoresClassCounts()
+    {
+        await WithStoreAsync(Servers(1), async (postgres, connection, ct) =>
+        {
+            await StoreRecordAsync(postgres, Changed + 1, Now.AddHours(-2), ct);
+            var root = Parse(await DarlingMcpChangeWatchTools.GetChangeWatches(postgres, ChangedName, cancellationToken: ct));
+            Assert.Equal(0, root.GetProperty("applied_changes_total").GetInt32());
+            Assert.Empty(AppliedIds(root));
+            var classes = Assert.Single(root.GetProperty("applied_classes").EnumerateArray());
+            Assert.Equal("index", classes.GetProperty("class").GetString());
+            Assert.Equal(1, classes.GetProperty("applied").GetInt32());
+        });
+    }
+
+    [Fact]
+    public async Task AStartAnotherServiceWroteFirst_IsCountedApart_AndNothingIsMeasuredOverIt()
+    {
+        await WithStoreAsync(Servers(11), async (postgres, connection, ct) =>
+        {
+            var applied = Now.AddDays(-8);
+            long id = await StoreRecordAsync(postgres, Changed, applied, ct);
+            const string firstResult = "{\"state\": \"measuring\", \"same_engine_servers\": 12, \"first_start\": true}";
+            int[] firstSet = Enumerable.Range(2, 9).Select(i => Changed + i).ToArray();
+            var flat = Reads((_, _) => 0.5);
+            bool raced = false;
+            var reads = new PerfCastAppliedChangeReads
+            {
+                /* The first start writes the row while this pass reads its hours, before this pass's own start write. */
+                Hours = async (serverId, from, to, token) =>
+                {
+                    if (!raced)
+                    {
+                        raced = true;
+                        Assert.True(await PerfCastAppliedChangeStore.WriteStartAsync(
+                            postgres, id, AppliedChangeRules.StateMeasuring, firstSet, applied.AddDays(1), null, null, firstResult, 30, token));
+                    }
+
+                    return await flat.Hours(serverId, from, to, token);
+                },
+                Counts = flat.Counts,
+                CeilingCores = flat.CeilingCores,
+            };
+
+            var pass = await PassAsync(postgres, applied.AddDays(1), reads, ct);
+            Assert.True(raced);
+            Assert.Equal(0, pass.Started);
+            Assert.Equal(1, pass.StartedElsewhere);
+            Assert.Equal(0, pass.StillMeasuring);
+            var row = await RowAsync(connection, id, ct);
+            Assert.Equal(AppliedChangeRules.StateMeasuring, row.State);
+            Assert.Equal(firstSet, row.Controls);
+            Assert.True(Parse(row.Result!).GetProperty("first_start").GetBoolean());
+        });
+    }
+
+    [Fact]
+    public async Task AControlDisabledAfterItsWindowsClosed_KeepsItsHours_AndStaysInTheSet()
+    {
+        await WithStoreAsync(Servers(11), async (postgres, connection, ct) =>
+        {
+            var applied = Now.AddDays(-8);
+            long id = await StoreRecordAsync(postgres, Changed, applied, ct);
+            var reads = Reads((server, hour) => server == Changed ? (hour >= applied ? 0.4 : 0.5) : 0.5);
+            await PassAsync(postgres, applied.AddDays(1), reads, ct);
+
+            await ExecAsync(connection, ct, "UPDATE servers SET is_enabled = FALSE WHERE server_id = $1", Changed + 4);
+            var pass = await PassAsync(postgres, Now, reads, ct);
+            Assert.Equal(1, pass.Measured);
+            var result = Parse((await RowAsync(connection, id, ct)).Result!);
+            Assert.Equal(11, result.GetProperty("control_count").GetInt32());
+            Assert.Equal(0, result.GetProperty("controls_dropped").GetInt32());
+        });
+    }
+
+    [Fact]
+    public async Task ARowHeldPastTheDeadline_GoesLastNextPass_SoTheRowAfterItIsReached()
+    {
+        await WithStoreAsync(Servers(1), async (postgres, connection, ct) =>
+        {
+            var applied = Now.AddDays(-8);
+            long slow = await StoreRecordAsync(postgres, Changed, applied, ct);
+            long after = await StoreRecordAsync(postgres, Changed + 1, applied.AddHours(2), ct);
+            var slowBeforeStart = AppliedChangeEffectEngine.Window(applied).BeforeStartUtc;
+            var flat = Reads((_, _) => 0.5);
+            var reads = new PerfCastAppliedChangeReads
+            {
+                /* The slow row's own hours never come back: the read is held until the pass's deadline cancels it. */
+                Hours = async (serverId, from, to, token) =>
+                {
+                    if (serverId == Changed && from == slowBeforeStart)
+                    {
+                        await Task.Delay(Timeout.Infinite, token);
+                    }
+
+                    return await flat.Hours(serverId, from, to, token);
+                },
+                Counts = flat.Counts,
+                CeilingCores = flat.CeilingCores,
+            };
+
+            var budget = TimeSpan.FromSeconds(3);
+            var first = await PerfCastAppliedChangePass.RunPassAsync(postgres, Now, budget, TimeProvider.System, NullLogger.Instance, ct, reads);
+            Assert.True(first.DeadlineReached);
+            Assert.Equal(2, first.Deferred);
+            Assert.Equal(slow, first.ResumeAfterId);
+            Assert.Equal(AppliedChangeRules.StateRecorded, (await RowAsync(connection, after, ct)).State);
+
+            var second = await PerfCastAppliedChangePass.RunPassAsync(postgres, Now, budget, TimeProvider.System, NullLogger.Instance, ct, reads, first.ResumeAfterId);
+            Assert.Equal(1, second.Unmeasured);
+            Assert.Equal(1, second.Deferred);
+            Assert.Equal(slow, second.ResumeAfterId);
+            Assert.Equal(AppliedChangeRules.StateUnmeasured, (await RowAsync(connection, after, ct)).State);
+            Assert.Equal(AppliedChangeRules.StateRecorded, (await RowAsync(connection, slow, ct)).State);
+        });
+    }
+
+    [Fact]
+    public async Task ARecordMadeAfterAMeasurementInsideItsWindows_ReopensIt_AndOneOutsideDoesNot()
+    {
+        await WithStoreAsync(Servers(11), async (postgres, connection, ct) =>
+        {
+            var applied = Now.AddDays(-8);
+            long id = await StoreRecordAsync(postgres, Changed, applied, ct);
+            var reads = Reads((server, hour) => server == Changed ? (hour >= applied ? 0.4 : 0.5) : 0.5);
+            await PassAsync(postgres, applied.AddDays(1), reads, ct);
+            await PassAsync(postgres, Now.AddHours(-3), reads, ct);
+            Assert.Equal(11, Parse((await RowAsync(connection, id, ct)).Result!).GetProperty("control_count").GetInt32());
+
+            /* Made after the measurement, at the after window's end, which the window does not hold: the measurement stands. */
+            await StoreRecordAsync(postgres, Changed + 5, AppliedChangeEffectEngine.Window(applied).AfterEndUtc, ct, recordedAt: Now.AddHours(-2));
+            var outside = await PassAsync(postgres, Now.AddHours(-1), reads, ct);
+            Assert.Equal(0, outside.Reopened);
+            Assert.Equal(11, Parse((await RowAsync(connection, id, ct)).Result!).GetProperty("control_count").GetInt32());
+
+            /* A control's record backdated into the after window, made after the measurement: the next pass measures the change again. */
+            await StoreRecordAsync(postgres, Changed + 3, applied.AddDays(2), ct, recordedAt: Now.AddMinutes(-30));
+            var again = await PassAsync(postgres, Now, reads, ct);
+            Assert.Equal(1, again.Reopened);
+            var row = await RowAsync(connection, id, ct);
+            Assert.Equal(AppliedChangeRules.StateMeasured, row.State);
+            var result = Parse(row.Result!);
+            Assert.Equal(10, result.GetProperty("control_count").GetInt32());
+            Assert.Equal(1, result.GetProperty("controls_dropped").GetInt32());
+
+            /* The record is now older than the measurement: a later pass reopens nothing. */
+            Assert.Equal(0, (await PassAsync(postgres, Now, reads, ct)).Reopened);
+        });
+    }
+
+    [Fact]
+    public async Task ASecondRecordDifferingOnlyInTheNote_AnswersUnchanged_AndSaysTheNoteWasNotStored()
+    {
+        await WithStoreAsync(Servers(0), async (postgres, connection, ct) =>
+        {
+            Assert.Equal("recorded", Parse(await RecordAsync(postgres, ct, note: "first note")).GetProperty("status").GetString());
+            var second = Parse(await RecordAsync(postgres, ct, note: "second note"));
+            Assert.Equal("unchanged", second.GetProperty("status").GetString());
+            Assert.Equal("first note", second.GetProperty("applied_change").GetProperty("note").GetString());
+            Assert.Contains("was not stored", second.GetProperty("message").GetString(), StringComparison.Ordinal);
+            Assert.Equal("first note", await ScalarAsync<string>(connection, ct, "SELECT note FROM config.perfcast_applied_changes"));
+
+            var same = Parse(await RecordAsync(postgres, ct, note: "first note"));
+            Assert.Equal("unchanged", same.GetProperty("status").GetString());
+            Assert.DoesNotContain("was not stored", same.GetProperty("message").GetString(), StringComparison.Ordinal);
+            Assert.Equal(1, await RowCountAsync(connection, ct));
+        });
+    }
+
+    [Fact]
+    public void AMeasuredSentenceWithNoPercent_NamesOnlyTheShareItHas()
+    {
+        /* What the controls predict is 0 cores, so the effect has no percent, and a non-finite effect shows none. */
+        var window = AppliedChangeEffectEngine.Window(Now.AddDays(-8));
+        var noPercent = DarlingMcpAppliedChangesSection.Sentence(AppliedChangeRules.StateMeasured, null, window, 168, 10, 11, -0.1, null, -1.5, -0.2, 0.05, false);
+        Assert.Contains("changed by -0.100 cores (-1.5% of the box), against 10 controls", noPercent, StringComparison.Ordinal);
+        var neither = DarlingMcpAppliedChangesSection.Sentence(AppliedChangeRules.StateMeasured, null, window, 168, 10, 11, -0.1, null, null, null, null, false);
+        Assert.Contains("changed by -0.100 cores, against 10 controls.", neither, StringComparison.Ordinal);
+        var nonFinite = DarlingMcpAppliedChangesSection.Sentence(AppliedChangeRules.StateMeasured, null, window, 168, 10, 11, null, null, null, null, null, false);
+        Assert.StartsWith("Measured against 10 controls", nonFinite, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ANonFiniteEffectIsWrittenAsNull_NeverThrown()
+    {
+        var window = AppliedChangeEffectEngine.Window(Now.AddDays(-8));
+        var effect = new AppliedChangeEffect(
+            AppliedChangeRules.StateMeasured, null, window, 11, 11, 11, [], [], 168, 168,
+            BeforeMeanCores: 0.5, AfterMeanCores: 0.4, MedianRatio: 0, EffectCores: double.NaN, EffectPercent: double.PositiveInfinity,
+            EffectPercentOfBox: double.NegativeInfinity, BandLowCores: double.NaN, BandHighCores: 0.1);
+        var root = Parse(JsonSerializer.Serialize(PerfCastAppliedChangePass.ResultOf(effect, null)));
+        Assert.Equal(JsonValueKind.Null, root.GetProperty("effect_cores").ValueKind);
+        Assert.Equal(JsonValueKind.Null, root.GetProperty("effect_percent").ValueKind);
+        Assert.Equal(JsonValueKind.Null, root.GetProperty("effect_percent_of_box").ValueKind);
+        Assert.Equal(JsonValueKind.Null, root.GetProperty("band_low_cores").ValueKind);
+        Assert.Equal(0.1, root.GetProperty("band_high_cores").GetDouble());
+    }
+}
