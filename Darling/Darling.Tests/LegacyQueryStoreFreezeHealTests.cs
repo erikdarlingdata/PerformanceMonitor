@@ -1204,7 +1204,9 @@ public sealed class LegacyQueryStoreFreezeHealTests
             var probe = new LockProbeLogger(connectionString, copy, "to the long-batch step");
             await CutTheStepOnAHeldLockAsync(connection, copy, proxy, connectionString, ct, probe.Log, endOldBackend: false, stallTheReopenedProbe: TimeSpan.FromSeconds(8));
 
-            Assert.Equal(1, probe.Log.Lines.Count(line => line.Contains("still held the copy's lock", StringComparison.Ordinal)));
+            Assert.True(
+                probe.Log.Lines.Count(line => line.Contains("still held the copy's lock", StringComparison.Ordinal)) == 1,
+                $"state {copy.State}: {probe.Log.Joined}");
             Assert.Equal(1, probe.Log.CountAtLevel(LogLevel.Warning));
             Assert.Null(probe.HeldAt("to the long-batch step"));
             Assert.Null((await MarkerAsync(connection, ct))!.LongDay);
