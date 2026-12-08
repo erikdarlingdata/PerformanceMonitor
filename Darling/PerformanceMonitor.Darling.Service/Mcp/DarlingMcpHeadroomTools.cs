@@ -85,7 +85,7 @@ public sealed class DarlingMcpHeadroomTools
         "ceilings says which work is behind a CPU crossing and the most removing it could buy, on the hours cpu.headroom judged (ceilings.crossing_utc is cpu.headroom.reached_at_utc): query_stats CPU by query hash and procedure_stats CPU by database.schema.name in the lookback's UTC hours at the crossing hours of the week (the projection's clock) holding a cpu_utilization_stats sample, the 25 of each kind with the most CPU there by name, the rest of each kind counted. A consumer's share is of its own kind's CPU, as query CPU already holds the statements inside procedures. A listed consumer's crossing_utc is the first hour still at or over the limit with its share of each crossing hour removed, a proportional scenario, not a bound, null when it clears (clears true). At most 10 are listed (clearing first, then latest crossing, then most CPU), consumers_left_off counting the rest. ceilings.split is SQL Server's and other processes' mean percent of the box over those hours, context only (split.cpu_scope box, or database_quota on an Azure SQL Database: percent of the database's CPU quota, no other-process CPU shown), and the sentence says the box is busier than the projection shows when other processes hold 25% or more. ceilings.state is ceilings, nothing_to_recommend (no hour reaches the limit, the store is not read), consumers_not_collected (no consumer CPU in an hour with a CPU sample at the crossing hours of the week), consumers_measured_zero (collected and all zero), projection_unavailable, not_collected or failed (the read threw or ran past its own 15 s deadline, the rest of the answer complete), every state with the same fields. The section takes at most 6,144 bytes, listing fewer consumers past that, consumers_note then counting every one left off and the sentence giving no count of its own. attribution_unknown_hours_of_week counts the crossing hours of the week no consumer CPU above zero explains, which no ceiling lowers. Each listed consumer's links names the findings the store holds for its query hash in the lookback (forced_plan and plan_correction through its Query Store statement, each forced_plan and plan_correction link naming its query_id, spill as QUERY_SPILLS counts one, its link naming the query_hash), as source, tool and args to call it with, at most 3, each source with a link keeping its newest, listed newest first, links_left_off counting the rest: empty when none is in reach (always for a procedure, and links_note names a spill reach shorter than the lookback), null with links_note when that read fails or passes the deadline. " +
         "resize: the newest CPU count change's before and after, else gap in cores at its queries_multiplier (a best case), or only today_gap at 1x on cannot_be_sized. Never a cost. " +
         "A problem is a limit crossed or projected to be crossed inside the lookahead at today's queries. CPU raises cpu:crossed on reached_at_today, and each listed data file at or projected to reach its limit raises storage:database:file (its database and logical file name, escaped as mark_perfcast_problem_resolved takes them), unless either name was collected empty. The key holds no date or number, so a problem keeps its key on every read. cpu.problem_key and each file's problem_key name it (null where nothing is raised), and highlighted is false while its mark of resolved is hidden or dismissed_again, true when it came back or has no mark, null with no problem. mark carries mark_id, state (as of as_of, now by default), text (for came_back, marked resolved on MM-DD, still in the data since MM-DD), marked_at, marked_by and the reason's first 80 characters (whole in get_saved_perfcast_projections). With as_of each mark is taken as it stood then, with or without a counted CPU hour: a mark made after as_of is no mark (the problem is highlighted), a sighting or second dismissal after it does not count, and a mark removed since is not shown. When every reason would make the reply list fewer files, left_out names, limits findings, ceilings consumers or older CPU count changes in resize, or pass its budget, the reasons are left out and marks_note says so. A mark never changes a figure. When the marks read fails or times out every problem is highlighted, mark is null and marks_note says why. The SQL Server limits raise no problem yet. " +
-        "tenants_to_add (a whole number, 1 to 10,000) adds that many databases like the server's, and tenant_template (which needs tenants_to_add) names the one they look like, else the median database by the CPU tied to it, the busiest tenth's as the band's upper edge. tenants_to_add with a queries_multiplier other than 1 is refused naming both, as is a template matching no tenant database, naming up to 10 of them. CPU takes the tenants only when the tenant check and the CPU engine's own multiplier check both pass, else it stays at today's queries and the tenants_not_applied assumption says why, while storage takes them either way. IO is not projected per tenant. tenants_status is null when tenants_to_add is not asked, else ok, not_collected, empty (no tenant database) or failed (the tenant read threw or passed its 15 s deadline), every section at today's queries on the last three. docs/mcp-server.md describes the tenants section in full. " +
+        "tenants_to_add (a whole number, 1 to 10,000) adds that many databases like the server's, and tenant_template (which needs tenants_to_add) names the one they look like, else the median database by the CPU tied to it, the busiest tenth's as the band's upper edge. tenants_to_add with a queries_multiplier other than 1 is refused naming both, as is a template matching no tenant database, naming up to 10 of them. CPU takes the tenants only when the tenant check and the CPU engine's own multiplier check both pass, else it stays at today's queries and the tenants_not_applied assumption says why, while storage takes them either way. IO is not projected per tenant. tenants_status is null when tenants_to_add is not asked, else ok, not_collected, empty (no tenant database) or failed (the tenant read threw or passed its 15 s deadline), every section at today's queries on the last three. tenant_unit schema adds schemas instead: a schema's CPU is the module CPU procedure stats place in it, CPU is offered only when that is at least 50% of the statement CPU and the check passes, dbo is a tenant unless excluded, and the added size grows the host database's data files (the template's database, else database_name, else the median schema's). An include matching no unit, or a template the lists leave out, is refused naming both. The tenants section takes at most 6,144 bytes, its name lists cut first and names_note saying so. docs/mcp-server.md describes the tenants section in full. " +
         "Sections stand alone: storage is null with storage_note saying why when there are no file size rows, every database with rows was dropped, or its read fails, limits, maintenance and, when asked, tenants are null with their limits_note, maintenance_note or tenants_note saying why on every status but ok, and the rest still returns. " +
         "Status words: unavailable (no counted CPU hour in the window: no cpu or limits section and maintenance not read, but storage and storage_note are still returned with their problem keys and marks, cut the same way at 20,480 bytes alone), not_collected (the engine has no such data, as on a PostgreSQL target).")]
     public static async Task<string> GetHeadroomProjection(
@@ -100,17 +100,22 @@ public sealed class DarlingMcpHeadroomTools
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         [Description("Where the page of days, then hours, starts (default 0). A cut answer gives next_offset.")] int offset = 0,
         [Description("Databases to add, like the ones the server has (a whole number, 1 or more). Omit for none. Refused with a queries_multiplier other than 1.")] int? tenants_to_add = null,
-        [Description("The database every added tenant looks like. Needs tenants_to_add. Omit for the median database, with the busiest tenth as the band's upper edge.")] string? tenant_template = null,
+        [Description("The database every added tenant looks like. Needs tenants_to_add. Omit for the median database, with the busiest tenth as the band's upper edge. For tenant_unit schema, database.schema, or the schema alone with database_name.")] string? tenant_template = null,
+        [Description("What a tenant is: database (default) or schema. Needs tenants_to_add.")] string? tenant_unit = null,
+        [Description("Comma-separated names or LIKE patterns (% and _, case-insensitive) a tenant or template must match: database names, or database.schema for tenant_unit schema. At most 50 entries of 257 characters. Needs tenants_to_add.")] string? tenant_include = null,
+        [Description("Comma-separated names or LIKE patterns no tenant or template may match, as tenant_include takes them. At most 50 entries of 257 characters. Needs tenants_to_add.")] string? tenant_exclude = null,
         PerfCastGuardrailSetting? guardrailSetting = null,
         ILogger? logger = null,
         CancellationToken cancellationToken = default) =>
         await ProjectAsync(postgres, server_name, database_name, lookback_days, lookahead_days, queries_multiplier, level_shift, include_hours, as_of, offset,
-            tenants_to_add, tenant_template, TimeSpan.FromSeconds(DarlingMcpHeadroomTenants.ReadSeconds), guardrailSetting, logger, cancellationToken);
+            tenants_to_add, tenant_template, tenant_unit, tenant_include, tenant_exclude, TimeSpan.FromSeconds(DarlingMcpHeadroomTenants.ReadSeconds), guardrailSetting, logger, cancellationToken);
 
-    /// <summary><c>get_headroom_projection</c>'s answer, with the tenant read's deadline as an argument (#10528).</summary>
+    /// <summary><c>get_headroom_projection</c>'s answer, with the tenant read's deadline as an argument (#10528) and the tenant unit and
+    /// lists as asked (#10539).</summary>
     internal static async Task<string> ProjectAsync(
         NpgsqlDataSource postgres, string? server_name, string? database_name, int lookback_days, int lookahead_days, double queries_multiplier,
-        string? level_shift, bool include_hours, string? as_of, int offset, int? tenants_to_add, string? tenant_template, TimeSpan tenantReadDeadline,
+        string? level_shift, bool include_hours, string? as_of, int offset, int? tenants_to_add, string? tenant_template,
+        string? tenant_unit, string? tenant_include, string? tenant_exclude, TimeSpan tenantReadDeadline,
         PerfCastGuardrailSetting? guardrailSetting, ILogger? logger, CancellationToken cancellationToken)
     {
         if (offset < 0)
@@ -121,13 +126,41 @@ public sealed class DarlingMcpHeadroomTools
             return McpHelpers.Refusal("tenants_to_add", string.Create(CultureInfo.InvariantCulture, $"tenants_to_add and queries_multiplier ({queries_multiplier:0.##}) cannot be asked together: the tenants set the CPU growth. Ask tenants_to_add with queries_multiplier 1, or queries_multiplier alone."));
         if (!string.IsNullOrWhiteSpace(tenant_template) && tenants_to_add is null)
             return McpHelpers.Refusal("tenant_template", "tenant_template needs tenants_to_add: it names the database the added tenants look like.");
+        // #10539: a template is one unit name, as long as a list entry at most (database.schema), and is echoed trimmed.
+        tenant_template = string.IsNullOrWhiteSpace(tenant_template) ? null : tenant_template.Trim();
+        if (tenant_template is { Length: > TenantGrowthEngine.MaxListEntryLength })
+            return McpHelpers.Refusal("tenant_template", string.Create(CultureInfo.InvariantCulture, $"Invalid tenant_template value: it has {tenant_template.Length} characters, and the most it takes is {TenantGrowthEngine.MaxListEntryLength} (database.schema)."));
+
+        // #10539: the tenant unit and the include and exclude lists, each refused without tenants_to_add.
+        var unit = TenantUnitKind.Database;
+        if (!string.IsNullOrWhiteSpace(tenant_unit))
+        {
+            var word = tenant_unit.Trim();
+            if (string.Equals(word, TenantUnitSchema, StringComparison.OrdinalIgnoreCase))
+                unit = TenantUnitKind.Schema;
+            else if (!string.Equals(word, TenantUnitDatabase, StringComparison.OrdinalIgnoreCase))
+                return McpHelpers.Refusal("tenant_unit", $"Invalid tenant_unit value '{word}'. Must be {TenantUnitDatabase} or {TenantUnitSchema}.");
+            if (tenants_to_add is null)
+                return McpHelpers.Refusal("tenant_unit", "tenant_unit needs tenants_to_add: it says what the added tenants are.");
+        }
+        if (!string.IsNullOrWhiteSpace(tenant_include) && tenants_to_add is null)
+            return McpHelpers.Refusal("tenant_include", "tenant_include needs tenants_to_add: it limits which units the added tenants look like.");
+        if (!string.IsNullOrWhiteSpace(tenant_exclude) && tenants_to_add is null)
+            return McpHelpers.Refusal("tenant_exclude", "tenant_exclude needs tenants_to_add: it limits which units the added tenants look like.");
+        var include = TenantList("tenant_include", tenant_include);
+        if (include.Refusal is { } includeRefusal)
+            return includeRefusal;
+        var exclude = TenantList("tenant_exclude", tenant_exclude);
+        if (exclude.Refusal is { } excludeRefusal)
+            return excludeRefusal;
+        var tenantAsk = new DarlingMcpHeadroomTenants.TenantAsk(unit, include.Entries, exclude.Entries, database_name);
 
         try
         {
             var answer = await ComputeAsync(postgres, server_name, lookback_days, lookahead_days, queries_multiplier, level_shift, as_of, NameClash.StoredNameWins, forSave: false, guardrailSetting, cancellationToken);
             var (computed, refusal) = answer;
             if (answer.NoCountedCpuHour is { } noCpu)
-                return await StorageOnlyAsync(postgres, noCpu, database_name, lookback_days, lookahead_days, tenants_to_add, tenant_template, tenantReadDeadline, !string.IsNullOrWhiteSpace(as_of), logger, cancellationToken);
+                return await StorageOnlyAsync(postgres, noCpu, database_name, lookback_days, lookahead_days, tenants_to_add, tenant_template, tenantAsk, tenantReadDeadline, !string.IsNullOrWhiteSpace(as_of), logger, cancellationToken);
             if (computed is null) return refusal!;
 
             /* #10528: the tenants, read under their own deadline. CPU takes them only when both the tenant check and the CPU engine's own
@@ -139,12 +172,12 @@ public sealed class DarlingMcpHeadroomTools
             if (tenants_to_add is { } tenantCount)
             {
                 tenants = await DarlingMcpHeadroomTenants.ReadAsync(postgres, computed.Server.ServerId, computed.Server.DisplayName, computed.Read, computed.WindowEnd,
-                    lookback_days, tenantCount, tenant_template, tenantReadDeadline, logger, cancellationToken);
+                    lookback_days, tenantCount, tenant_template, tenantAsk, tenantReadDeadline, logger, cancellationToken);
                 if (tenants.Refusal is { } tenantRefusal)
                     return tenantRefusal;
                 if (tenants.Result is { } tenantResult)
                 {
-                    (tenantCpu, tenantCpuNotOffered) = DarlingMcpHeadroomTenants.ApplyCpu(tenantResult, computed.Request);
+                    (tenantCpu, tenantCpuNotOffered) = DarlingMcpHeadroomTenants.ApplyCpu(tenantResult, computed.Request, tenants.Unit);
                     if (tenantCpu is not null)
                         computed = computed with { Projection = tenantCpu.Projection, Request = tenantCpu.Request };
                 }
@@ -202,13 +235,13 @@ public sealed class DarlingMcpHeadroomTools
             /* #10525: the storage section, read after the CPU projection so a storage failure never costs the CPU answer. */
             var boxed = BoxedSqlServer(read);
             var tenantStorage = tenants?.Result?.Storage;
-            var tenantAddition = DarlingMcpHeadroomTenants.Addition(tenantStorage);
-            var (storageResult, storageNote, storageUpper) = await StorageProjectAsync(postgres, resolved.ServerId, database_name, windowEnd, lookahead_days, boxed, cpuAnswered: true, logger, cancellationToken,
-                tenantAddition, DarlingMcpHeadroomTenants.UpperAddition(tenantStorage));
+            var (storageResult, storageNote, storageUpper) = await StorageProjectAsync(postgres, resolved.ServerId, DarlingMcpHeadroomTenants.StorageDatabaseName(database_name, tenantStorage), windowEnd, lookahead_days, boxed, cpuAnswered: true, logger, cancellationToken,
+                DarlingMcpHeadroomTenants.Addition(tenantStorage), DarlingMcpHeadroomTenants.UpperAddition(tenantStorage),
+                DarlingMcpHeadroomTenants.DatabaseAddition(tenantStorage), DarlingMcpHeadroomTenants.UpperDatabaseAddition(tenantStorage));
             var orderedFiles = storageResult is null ? [] : OrderedFiles(storageResult);
             // storage.applied in the section is true only when the tenants added a size or growth to a projection that was made.
             var tenantsNode = DarlingMcpHeadroomTenants.Node(tenants, tenants_to_add ?? 0, tenant_template, tenantCpu, tenantCpuNotOffered,
-                tenantAddition is null ? null : storageResult, storageUpper);
+                DarlingMcpHeadroomTenants.AddsStorage(tenantStorage) ? storageResult : null, storageUpper);
 
             /* #10531: the server's marks of the problems this answer raises, joined by key. A mark changes only the highlight: every number
                stays. A marks read that fails or times out leaves every problem highlighted and marks_note says so. Each mark's state is as of
@@ -439,6 +472,34 @@ public sealed class DarlingMcpHeadroomTools
         }
     }
 
+    /// <summary><c>get_headroom_projection</c>'s answer, with the tenant read's deadline as an argument (#10528), for the database unit with
+    /// no include or exclude list.</summary>
+    internal static Task<string> ProjectAsync(
+        NpgsqlDataSource postgres, string? server_name, string? database_name, int lookback_days, int lookahead_days, double queries_multiplier,
+        string? level_shift, bool include_hours, string? as_of, int offset, int? tenants_to_add, string? tenant_template, TimeSpan tenantReadDeadline,
+        PerfCastGuardrailSetting? guardrailSetting, ILogger? logger, CancellationToken cancellationToken) =>
+        ProjectAsync(postgres, server_name, database_name, lookback_days, lookahead_days, queries_multiplier, level_shift, include_hours, as_of, offset,
+            tenants_to_add, tenant_template, null, null, null, tenantReadDeadline, guardrailSetting, logger, cancellationToken);
+
+    /// <summary>The unit words <c>tenant_unit</c> takes (#10539).</summary>
+    internal const string TenantUnitDatabase = "database";
+    internal const string TenantUnitSchema = "schema";
+
+    /// <summary>#10539: a tenant_include or tenant_exclude value as its entries, trimmed, empty entries dropped, or the refusal when it has
+    /// more than <see cref="TenantGrowthEngine.MaxListEntries"/> entries or one longer than <see cref="TenantGrowthEngine.MaxListEntryLength"/>
+    /// characters. Null entries with no refusal when the value is not asked.</summary>
+    internal static (IReadOnlyList<string>? Entries, string? Refusal) TenantList(string param, string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return (null, null);
+        var entries = value.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        if (entries.Length > TenantGrowthEngine.MaxListEntries)
+            return (null, McpHelpers.Refusal(param, string.Create(CultureInfo.InvariantCulture, $"Invalid {param} value: it has {entries.Length} entries, and the most it takes is {TenantGrowthEngine.MaxListEntries}.")));
+        if (entries.FirstOrDefault(e => e.Length > TenantGrowthEngine.MaxListEntryLength) is { } tooLong)
+            return (null, McpHelpers.Refusal(param, string.Create(CultureInfo.InvariantCulture, $"Invalid {param} value: an entry has {tooLong.Length} characters, and the most an entry takes is {TenantGrowthEngine.MaxListEntryLength} (database.schema).")));
+        return (entries.Length == 0 ? null : entries, null);
+    }
+
     /// <summary>Files listed in the storage section when few reach a limit. Every file that reaches one inside the
     /// lookahead is listed, up to <see cref="StorageFilesShownMost"/>, so the section stays bounded on every page.</summary>
     internal const int StorageFilesShown = 10;
@@ -454,7 +515,9 @@ public sealed class DarlingMcpHeadroomTools
     /// bytes, so beside them this share (20,480 + 15,360 = 35,840) passes the 32,768-byte reply budget (less the room a reply with a mark
     /// keeps for the marks_note that says reasons are left out, #10836), and get_headroom_projection cuts
     /// storage and limits further, by what the page of one day or hour passes it, down to no entry, until that page fits: the fixed caps
-    /// leave 17,408 bytes for the CPU node, the tenants section, storage and limits at their floor and one day. The CPU days and hours page in what is left.
+    /// leave 17,408 bytes for the CPU node, the tenants section, storage and limits at their floor and one day. The tenants section takes
+    /// at most <see cref="DarlingMcpHeadroomTenants.SectionBytes"/> (6,144) of them, which leaves 11,264 bytes for the CPU node, storage
+    /// and limits at their floor and one day. The CPU days and hours page in what is left.
     /// </summary>
     internal const int SectionsBytes = McpResponseBudget.DefaultBytes - (12 * 1024);
 
@@ -624,10 +687,12 @@ public sealed class DarlingMcpHeadroomTools
     /// throws or times out gives null and a note naming that, never the whole call's error. <paramref name="cpuAnswered"/> is
     /// whether the reply carries a CPU answer: only then does the note say the CPU answer is complete (#10630). With
     /// <paramref name="added"/> the projection takes the tenants' room on each volume (#10528), and <paramref name="upperAdded"/> gives the
-    /// band's upper edge as its own projection, null without it.</summary>
+    /// band's upper edge as its own projection, null without it. With <paramref name="addedToDatabase"/> added schemas grow their host
+    /// database's data files (#10539), and <paramref name="upperAddedToDatabase"/> is their upper edge.</summary>
     internal static async Task<(StorageHeadroomResult? Result, string? Note, StorageHeadroomResult? Upper)> StorageProjectAsync(
         NpgsqlDataSource postgres, int serverId, string? databaseName, DateTime windowEnd, int lookaheadDays, bool boxedSqlServer, bool cpuAnswered,
-        ILogger? logger, CancellationToken cancellationToken, StorageVolumeAddition? added = null, StorageVolumeAddition? upperAdded = null)
+        ILogger? logger, CancellationToken cancellationToken, StorageVolumeAddition? added = null, StorageVolumeAddition? upperAdded = null,
+        StorageDatabaseAddition? addedToDatabase = null, StorageDatabaseAddition? upperAddedToDatabase = null)
     {
         var database = string.IsNullOrWhiteSpace(databaseName) ? null : databaseName.Trim();
         var asOf = DateTime.SpecifyKind(windowEnd, DateTimeKind.Utc);
@@ -638,8 +703,10 @@ public sealed class DarlingMcpHeadroomTools
             {
                 return (null, EmptyStorageNote(database, dropped.Count, asOf), null);
             }
-            var upper = upperAdded is null ? null : StorageHeadroomProjection.Project(series, asOf, lookaheadDays, 1m, boxedSqlServer, upperAdded);
-            return (StorageHeadroomProjection.Project(series, asOf, lookaheadDays, 1m, boxedSqlServer, added), null, upper);
+            var upper = upperAdded is null && upperAddedToDatabase is null
+                ? null
+                : StorageHeadroomProjection.Project(series, asOf, lookaheadDays, 1m, boxedSqlServer, upperAdded, upperAddedToDatabase);
+            return (StorageHeadroomProjection.Project(series, asOf, lookaheadDays, 1m, boxedSqlServer, added, addedToDatabase), null, upper);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
@@ -809,24 +876,24 @@ public sealed class DarlingMcpHeadroomTools
     /// </summary>
     private static async Task<string> StorageOnlyAsync(
         NpgsqlDataSource postgres, NoCpuHourAnswer noCpu, string? databaseName, int lookbackDays, int lookaheadDays, int? tenantsToAdd,
-        string? tenantTemplate, TimeSpan tenantReadDeadline, bool anchored, ILogger? logger, CancellationToken cancellationToken)
+        string? tenantTemplate, DarlingMcpHeadroomTenants.TenantAsk tenantAsk, TimeSpan tenantReadDeadline, bool anchored, ILogger? logger, CancellationToken cancellationToken)
     {
         DarlingMcpHeadroomTenants.TenantAnswer? tenants = null;
         if (tenantsToAdd is { } tenantCount)
         {
             tenants = await DarlingMcpHeadroomTenants.ReadAsync(postgres, noCpu.Server.ServerId, noCpu.Server.DisplayName, noCpu.Read, noCpu.WindowEnd,
-                lookbackDays, tenantCount, tenantTemplate, tenantReadDeadline, logger, cancellationToken);
+                lookbackDays, tenantCount, tenantTemplate, tenantAsk, tenantReadDeadline, logger, cancellationToken);
             if (tenants.Refusal is { } tenantRefusal)
                 return tenantRefusal;
         }
 
         var tenantStorage = tenants?.Result?.Storage;
-        var tenantAddition = DarlingMcpHeadroomTenants.Addition(tenantStorage);
         var (storageResult, storageNote, storageUpper) = await StorageProjectAsync(
-            postgres, noCpu.Server.ServerId, databaseName, noCpu.WindowEnd, lookaheadDays, BoxedSqlServer(noCpu.Read), cpuAnswered: false, logger, cancellationToken,
-            tenantAddition, DarlingMcpHeadroomTenants.UpperAddition(tenantStorage));
+            postgres, noCpu.Server.ServerId, DarlingMcpHeadroomTenants.StorageDatabaseName(databaseName, tenantStorage), noCpu.WindowEnd, lookaheadDays, BoxedSqlServer(noCpu.Read), cpuAnswered: false, logger, cancellationToken,
+            DarlingMcpHeadroomTenants.Addition(tenantStorage), DarlingMcpHeadroomTenants.UpperAddition(tenantStorage),
+            DarlingMcpHeadroomTenants.DatabaseAddition(tenantStorage), DarlingMcpHeadroomTenants.UpperDatabaseAddition(tenantStorage));
         var tenantsNode = DarlingMcpHeadroomTenants.Node(tenants, tenantsToAdd ?? 0, tenantTemplate, null, NoCpuHourTenantsReason,
-            tenantAddition is null ? null : storageResult, storageUpper);
+            DarlingMcpHeadroomTenants.AddsStorage(tenantStorage) ? storageResult : null, storageUpper);
         var orderedFiles = storageResult is null ? [] : OrderedFiles(storageResult);
         var raisedKeys = orderedFiles.Take(ListedFiles(orderedFiles)).Select(StorageProblemKey).OfType<string>().ToList();
         var (storedMarks, marksNote) = await ReadMarksAsync(postgres, noCpu.Server.ServerId, raisedKeys, logger, cancellationToken);
