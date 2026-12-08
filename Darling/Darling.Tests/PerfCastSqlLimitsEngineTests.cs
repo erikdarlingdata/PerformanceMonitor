@@ -1123,16 +1123,16 @@ public sealed class PerfCastSqlLimitsEngineTests
             Assert.Equal(sizeMb, size.Used);
             Assert.Equal(1 * Tb, size.Limit.Value);
             Assert.Equal("the largest database the service objective GP_Gen5_4 its files name allows", size.Limit.Basis);
-            Assert.Contains(" the service objective GP_Gen5_4 allows, the objective the files name: the service objective GP_Gen5_40 was read before they were sized, so the database was scaled since, or another database now has that name.", size.Sentence, StringComparison.Ordinal);
+            Assert.Contains(" the service objective GP_Gen5_4 allows, the objective the files name: the service objective GP_Gen5_40 was read before they were sized, so the database was scaled since, or the reads may describe different databases under that name.", size.Sentence, StringComparison.Ordinal);
             Assert.DoesNotContain(result.Assumptions, a => a.Key == "database_size_objective_unverified");
             // The size is held to GP_Gen5_4's cap, not the family row's data size, so the scale-up assumption names the vCore limit only.
             // No create date was read, so it says what the files say, as the finding does (#10928).
             Assert.Equal(
-                "The vCore limit is the most Azure SQL Database General Purpose standard-series (Gen5) allows on scale-up, not the vCores of the service objective GP_Gen5_40 the database had when it was read. The database's files were sized after that read and name another service objective, so it was scaled since, or another database now has that name.",
+                "The vCore limit is the most Azure SQL Database General Purpose standard-series (Gen5) allows on scale-up, not the vCores of the service objective GP_Gen5_40 the database had when it was read. The database's files were sized after that read and name another service objective, so it was scaled since, or the reads may describe different databases under that name.",
                 Assert.Single(result.Assumptions, a => a.Key == "azure_tier_scale_up").Sentence);
         }
 
-        var (upSize, upResult) = Judge(AzureDb("General Purpose", "GP_Gen5_4", "app") with { ObjectiveOlderThanFiles = true, FilesObjective = "gp_gen5_40", CreateDateBeforeReads = true }, 900 * Gb);
+        var (upSize, upResult) = Judge(AzureDb("General Purpose", "GP_Gen5_4", "app") with { ObjectiveOlderThanFiles = true, FilesObjective = "gp_gen5_40", SameDatabaseGuidOnBothReads = true }, 900 * Gb);
         Assert.False(upSize.Crossed);
         Assert.False(upSize.Unverified);
         Assert.Equal(4 * Tb, upSize.Limit.Value);
@@ -1155,8 +1155,9 @@ public sealed class PerfCastSqlLimitsEngineTests
             Assert.Equal(
                 $"The data files of app name the service objective {filesObjective}, which the reference table has no size cap for, and were sized after the service objective GP_Gen5_40 was read, so the size is not checked against the size cap that is the most Azure SQL Database General Purpose standard-series (Gen5) allows on scale-up.",
                 Assert.Single(result.Assumptions, a => a.Key == "database_size_objective_unverified").Sentence);
-            // No size was judged against the files' objective, so the scaling is not known.
-            Assert.EndsWith(" The database's files were sized after that read, so it may have been scaled since.", Assert.Single(result.Assumptions, a => a.Key == "azure_tier_scale_up").Sentence, StringComparison.Ordinal);
+            // #10935: no size was judged against the files' objective, but the files still name another objective than the one read, so
+            // the scale-up assumption says it was scaled since, or the reads may describe different databases under that name.
+            Assert.EndsWith(" The database's files were sized after that read and name another service objective, so it was scaled since, or the reads may describe different databases under that name.", Assert.Single(result.Assumptions, a => a.Key == "azure_tier_scale_up").Sentence, StringComparison.Ordinal);
         }
 
         var (droppedSize, droppedResult) = Judge(down with { ObjectivePredatesDatabase = true }, 900 * Gb);
@@ -1172,54 +1173,62 @@ public sealed class PerfCastSqlLimitsEngineTests
     }
 
     /// <summary>
-    /// #10928: GP_Gen5_40 read before files that all name GP_Gen5_4. With no create date at or before both reads, a database dropped and
-    /// created again under that name with GP_Gen5_4 reads the same as a scaled one, so neither the size finding nor the scale-up
-    /// assumption says it was scaled: both say it was scaled or another database now has that name. With that create date both say it was scaled.
-    /// The size is judged against GP_Gen5_4's cap either way.
+    /// #10935: GP_Gen5_40 read before files that all name GP_Gen5_4. Without the same database guid on both reads, another database
+    /// under that name with GP_Gen5_4 reads the same as a scaled one, so neither the size finding nor the scale-up assumption says it was
+    /// scaled: both say it was scaled or the reads may describe different databases under that name. With the same guid both say it was
+    /// scaled. The size is judged against GP_Gen5_4's cap either way. Files that carry the database's own positive MaxSizeInBytes and
+    /// objective pair, the usual Azure collection since V343, are judged by that pair instead, and the scale-up assumption is the same.
     /// </summary>
     [Fact]
-    public void AnAzureObjectiveTheFilesReplaceSaysScaledOnlyWithACreateDateBeforeBothReads()
+    public void AnAzureObjectiveTheFilesReplaceSaysScaledOnlyWithTheSameDatabaseGuidOnBothReads()
     {
         var files = new[] { new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 900 * Gb, MaxSizeMb: null, ServiceObjective: "GP_Gen5_4") };
+        var ownPairFiles = new[] { files[0] with { MaxSizeBytes = 1024L * 1024L * 1024L * 1024L } };
         var older = AzureDb("General Purpose", "GP_Gen5_40", "app") with { ObjectiveOlderThanFiles = true, FilesObjective = "GP_Gen5_4" };
         const string scaleUp = "The vCore limit is the most Azure SQL Database General Purpose standard-series (Gen5) allows on scale-up, not the vCores of the service objective GP_Gen5_40 the database had when it was read.";
         const string sizeSentence = "The data files of app total 921,600 MB of the 1,048,576 MB the service objective GP_Gen5_4 allows, the objective the files name: the service objective GP_Gen5_40 was read before they were sized, so the database ";
 
         foreach (var (sameDatabase, sizeEnd, scaleUpEnd) in new[]
         {
-            (false, "was scaled since, or another database now has that name.", " The database's files were sized after that read and name another service objective, so it was scaled since, or another database now has that name."),
+            (false, "was scaled since, or the reads may describe different databases under that name.", " The database's files were sized after that read and name another service objective, so it was scaled since, or the reads may describe different databases under that name."),
             (true, "was scaled since.", " The database's files were sized after that read, so it was scaled since."),
         })
         {
-            var result = SqlLimitsEngine.Evaluate(Request(older with { CreateDateBeforeReads = sameDatabase }, files: files));
+            var result = SqlLimitsEngine.Evaluate(Request(older with { SameDatabaseGuidOnBothReads = sameDatabase }, files: files));
             var size = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize);
-            var label = $"create date before both reads: {sameDatabase}";
+            var label = $"same database guid on both reads: {sameDatabase}";
             Assert.False(size.Crossed, label);
             Assert.False(size.Unverified, label);
             Assert.Equal(1 * Tb, size.Limit.Value);
             Assert.Equal(sizeSentence + sizeEnd, size.Sentence);
             Assert.Equal(scaleUp + scaleUpEnd, Assert.Single(result.Assumptions, a => a.Key == "azure_tier_scale_up").Sentence);
+
+            var ownPair = SqlLimitsEngine.Evaluate(Request(older with { SameDatabaseGuidOnBothReads = sameDatabase }, files: ownPairFiles));
+            var ownSize = Assert.Single(ownPair.Findings, f => f.Kind == SqlLimitKind.DatabaseSize);
+            Assert.Equal(1 * Tb, ownSize.Limit.Value);
+            Assert.Equal("The data files of app total 921,600 MB of its MaxSizeInBytes of 1,048,576 MB, the same as the service objective GP_Gen5_4 allows.", ownSize.Sentence);
+            Assert.Equal(scaleUp + scaleUpEnd, Assert.Single(ownPair.Assumptions, a => a.Key == "azure_tier_scale_up").Sentence);
         }
     }
 
     /// <summary>
-    /// #10928: at the family's top objective, GP_Gen5_128 read before files that all name gp_gen5_4 with no own size pair, the scale-up
-    /// sentence speaks of the objective as it was read and says the database was scaled only with a create date at or before both reads,
-    /// else that it was scaled or another database now has that name.
+    /// #10935: at the family's top objective, GP_Gen5_128 read before files that all name gp_gen5_4 with no own size pair, the scale-up
+    /// sentence speaks of the objective as it was read and says the database was scaled only with the same database guid on both reads,
+    /// else that it was scaled or the reads may describe different databases under that name.
     /// </summary>
     [Fact]
-    public void TheTopObjectiveTheFilesReplaceSaysScaledOnlyWithACreateDateBeforeBothReads()
+    public void TheTopObjectiveTheFilesReplaceSaysScaledOnlyWithTheSameDatabaseGuidOnBothReads()
     {
         var files = new[] { new DatabaseFileSize("app", "app_data", IsLog: false, SizeMb: 900 * Gb, MaxSizeMb: null, ServiceObjective: "gp_gen5_4") };
         var older = AzureDb("General Purpose", "GP_Gen5_128", "app") with { ObjectiveOlderThanFiles = true, FilesObjective = "gp_gen5_4" };
         const string read = "The database had the service objective GP_Gen5_128 when it was read, with the 128 vCores that are the most Azure SQL Database General Purpose standard-series (Gen5) allows on scale-up, so the vCore limit was the vCores it had then.";
 
         var recreated = SqlLimitsEngine.Evaluate(Request(older, files: files));
-        var scaled = SqlLimitsEngine.Evaluate(Request(older with { CreateDateBeforeReads = true }, files: files));
+        var scaled = SqlLimitsEngine.Evaluate(Request(older with { SameDatabaseGuidOnBothReads = true }, files: files));
 
         Assert.Equal(1 * Tb, Assert.Single(recreated.Findings, f => f.Kind == SqlLimitKind.DatabaseSize).Limit.Value);
         Assert.Equal(
-            read + " The database's files were sized after that read and name another service objective, so it was scaled since, or another database now has that name.",
+            read + " The database's files were sized after that read and name another service objective, so it was scaled since, or the reads may describe different databases under that name.",
             Assert.Single(recreated.Assumptions, a => a.Key == "azure_tier_scale_up").Sentence);
         Assert.Equal(
             read + " The database's files were sized after that read, so it was scaled since.",

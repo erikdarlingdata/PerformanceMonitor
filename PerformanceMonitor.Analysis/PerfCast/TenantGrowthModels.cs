@@ -46,6 +46,10 @@ public enum TenantUnitKind
 
     /// <summary>A schema inside a database, its CPU the module CPU procedure stats place in the module's schema.</summary>
     Schema,
+
+    /// <summary>A Resource Governor workload group, its CPU the group's own CPU counter. Workload groups hold no storage, so the unit
+    /// moves only CPU and its result's storage is null.</summary>
+    WorkloadGroup,
 }
 
 /// <summary>
@@ -110,6 +114,10 @@ public sealed record TenantGrowthRequest(
     /// <summary>#10539, the schema unit: the database tenant schemas are limited to and that hosts their storage
     /// (<c>database_name</c>), or null.</summary>
     public string? HostDatabaseName { get; init; }
+
+    /// <summary>#10975, the workload group unit: the resource_governor_stats runs logged in the window, any status. Above 0 with no
+    /// group read, the collector ran but no group row for the window is stored. 0 for the other units.</summary>
+    public long CollectorRunsInWindow { get; init; }
 }
 
 /// <summary>A database the tenant unit takes as a tenant (#10528): its mean CPU over the counted hours it was collected in, in percent

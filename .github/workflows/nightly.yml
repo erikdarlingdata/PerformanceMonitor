@@ -792,7 +792,10 @@ jobs:
           exit 0
 
       - name: Stop PostgreSQL
+        id: stop_pg
         if: always()
+        # #10970: the result is decided before this cleanup runs, on a throwaway runner that can fail to start pwsh.
+        continue-on-error: true
         shell: pwsh
         run: |
           $bin     = "$env:GITHUB_WORKSPACE\Darling\artifacts\pg-runtime\pgsql\bin"
@@ -813,8 +816,10 @@ jobs:
       # already have deleted its temp root by the time this runs, so this only catches clusters
       # that survive; the test's own failure message (the in-place upgrade test appends the
       # upgraded server's own log to its assertion) remains the primary record.
+      # #10970: `failure()` is false when only Stop PostgreSQL (continue-on-error) failed, and a runner in that state is when the
+      # logs are wanted, so the Stop step's own outcome also runs this step and the upload below.
       - name: Collect the gated tests' own cluster logs
-        if: failure()
+        if: failure() || steps.stop_pg.outcome == 'failure'
         shell: pwsh
         run: |
           $dest = "$env:RUNNER_TEMP\darling-cluster-logs"
@@ -851,7 +856,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Upload PG log and test results on failure
-        if: failure() || cancelled()
+        if: failure() || cancelled() || steps.stop_pg.outcome == 'failure'
         uses: actions/upload-artifact@v6
         with:
           name: darling-pg-failure-${{ matrix.shard }}
@@ -973,6 +978,8 @@ jobs:
 
       - name: Stop PostgreSQL
         if: always()
+        # #10970: the leg's result is decided before this cleanup runs, on a throwaway runner that can fail to start pwsh.
+        continue-on-error: true
         shell: pwsh
         run: ./.github/scripts/start-test-pg.ps1 -Mode Stop
 
@@ -1447,6 +1454,8 @@ jobs:
 
       - name: Stop PostgreSQL
         if: always()
+        # #10970: the result is decided before this cleanup runs, on a throwaway runner that can fail to start pwsh.
+        continue-on-error: true
         shell: pwsh
         run: |
           $bin     = "$env:GITHUB_WORKSPACE\Darling\artifacts\pg-runtime\pgsql\bin"
@@ -1710,6 +1719,8 @@ jobs:
 
       - name: Stop PostgreSQL
         if: always() && matrix.suite == 'darling'
+        # #10970: the result is decided before this cleanup runs, on a throwaway runner that can fail to start pwsh.
+        continue-on-error: true
         shell: pwsh
         run: |
           $bin     = "$env:GITHUB_WORKSPACE\Darling\artifacts\pg-runtime\pgsql\bin"

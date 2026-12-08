@@ -144,6 +144,65 @@ public sealed class PerfCastTenantGrowthEngineTests
         Assert.Equal(200 * Mb * 2, result.Storage!.AddedSizeBytes);
     }
 
+    /// <summary>#10962: the five databases and two more whose names differ from one of them only by case, as on a case-sensitive instance.</summary>
+    private static List<TenantDatabaseInput> FiveAndTwoInAnotherCase() =>
+        FiveWithTempdb().Append(Db("Delta", 1, size: Mb, growth: 1000.0)).Append(Db("ALPHA", 1, size: Mb, growth: 1000.0)).ToList();
+
+    [Fact]
+    public void Template_AnExactNameWinsOverNamesEqualOnlyWithoutCase()
+    {
+        // delta, Delta: the order the engine holds them in puts Delta first, so a first-match rule takes it for "delta".
+        var result = Run(FiveAndTwoInAnotherCase(), 1, "delta");
+
+        Assert.Null(result.RefusalReason);
+        Assert.Equal("delta", result.Tenant!.DatabaseName);
+        Assert.Equal("delta", result.UpperTenant!.DatabaseName);
+
+        var other = Run(FiveAndTwoInAnotherCase(), 1, "Delta");
+        Assert.Equal("Delta", other.Tenant!.DatabaseName);
+    }
+
+    [Fact]
+    public void Template_WithNoExactName_TakesTheOneUnitEqualWithoutCase()
+    {
+        // Only charlie is equal to CHARLIE without case: it stands for the template, where "ALPHA" and "alpha" are a tie.
+        var result = Run(FiveAndTwoInAnotherCase(), 1, "CHARLIE");
+
+        Assert.Null(result.RefusalReason);
+        Assert.Equal("charlie", result.Tenant!.DatabaseName);
+    }
+
+    [Fact]
+    public void Template_EqualToTwoNamesOnlyWithoutCase_IsRefusedOnTenantTemplate_NamingBoth()
+    {
+        var result = Run(FiveAndTwoInAnotherCase(), 1, "DeLtA");
+
+        Assert.True(result.ListMismatch);
+        Assert.Equal(TenantGrowthEngine.TemplateParameter, result.ListMismatchParameter);
+        Assert.Contains("tenant_template DeLtA matches 2 databases on this server only without case (Delta, delta)", result.RefusalReason);
+        Assert.Null(result.Tenant);
+    }
+
+    [Fact]
+    public void Schema_Template_FollowsTheSameRule_ForTheSchemaName()
+    {
+        // app.delta and app.Delta: "delta" is exact for one, "DELTA" is equal to both only without case, "ECHO" to the one.
+        var schemas = FiveSchemas().Append(Schema("app", "Delta", 1, size: 100 * Mb, growth: Mb)).ToList();
+
+        var exact = RunSchemas(schemas, 1, 20, template: "delta", host: "app");
+        Assert.Null(exact.RefusalReason);
+        Assert.Equal("app.delta", exact.Tenant!.DatabaseName);
+
+        var single = RunSchemas(schemas, 1, 20, template: "ECHO", host: "app");
+        Assert.Null(single.RefusalReason);
+        Assert.Equal("app.echo", single.Tenant!.DatabaseName);
+
+        var tie = RunSchemas(schemas, 1, 20, template: "DELTA", host: "app");
+        Assert.True(tie.ListMismatch);
+        Assert.Equal(TenantGrowthEngine.TemplateParameter, tie.ListMismatchParameter);
+        Assert.Contains("matches 2 schemas on this server only without case (app.Delta, app.delta)", tie.RefusalReason);
+    }
+
     [Fact]
     public void UpperEdge_IsTheDatabaseAtTheNinetiethPercentile_NotTheBusiest()
     {
@@ -416,6 +475,99 @@ public sealed class PerfCastTenantGrowthEngineTests
         Assert.Contains("The template database bravo is on this server, but it has no statement CPU and no file size in the window", result.RefusalReason);
         Assert.DoesNotContain("matches no tenant database", result.RefusalReason);
         Assert.Contains("The tenant databases are: alpha.", result.RefusalReason);
+    }
+
+    [Fact]
+    public void A_template_left_out_exactly_is_refused_by_name_and_does_not_fall_to_the_unit_equal_without_case()
+    {
+        // #10983: Sample is left out of the size read and sample is collected. tenant_template=Sample names Sample, not sample.
+        var dbs = new List<TenantDatabaseInput> { new("alpha", false, [], 100 * Mb, Mb), new("sample", false, [], 100 * Mb, Mb) };
+        var result = TenantGrowthEngine.Project(new TenantGrowthRequest(dbs, [], Counts(), AsOf, 2, "Sample", new TenantSizeInventory(3, ["Sample"])));
+
+        Assert.Null(result.Tenant);
+        Assert.True(result.TemplateMismatch);
+        Assert.Contains("The template database Sample is on this server, but it has no statement CPU and no file size in the window", result.RefusalReason);
+        Assert.Contains("The tenant databases are: alpha, sample.", result.RefusalReason);
+    }
+
+    [Fact]
+    public void A_template_left_out_in_two_cases_none_exact_is_named_as_typed()
+    {
+        // #10983: Bravo and bravo are both left out and BRAVO is neither, so the left-out message names the template as typed.
+        var lone = new List<TenantDatabaseInput> { new("alpha", false, [], 100 * Mb, Mb) };
+        var result = TenantGrowthEngine.Project(new TenantGrowthRequest(lone, [], Counts(), AsOf, 2, "BRAVO", new TenantSizeInventory(3, ["Bravo", "bravo"])));
+        Assert.Contains("The template database BRAVO matches Bravo and bravo on this server without case, and none exactly. All 2 have no statement CPU", result.RefusalReason);
+        Assert.DoesNotContain("BRAVO is on this server", result.RefusalReason);
+        Assert.True(result.TemplateMismatch);
+    }
+
+    [Fact]
+    public void A_template_left_out_exactly_is_refused_by_name_when_two_collected_databases_equal_it_only_without_case()
+    {
+        // #10983 round 2: Sample is left out, sample and SAMPLE are collected, and none of them is Sample. The exact one is on the server, so
+        // the answer is the left-out message naming Sample, not the case tie.
+        var dbs = new List<TenantDatabaseInput> { new("alpha", false, [], 100 * Mb, Mb), new("sample", false, [], 100 * Mb, Mb), new("SAMPLE", false, [], 100 * Mb, Mb) };
+        var result = TenantGrowthEngine.Project(new TenantGrowthRequest(dbs, [], Counts(), AsOf, 2, "Sample", new TenantSizeInventory(3, ["Sample"])));
+
+        Assert.Null(result.Tenant);
+        Assert.True(result.TemplateMismatch);
+        Assert.Contains("The template database Sample is on this server, but it has no statement CPU and no file size in the window", result.RefusalReason);
+        Assert.DoesNotContain("only without case", result.RefusalReason);
+    }
+
+    [Fact]
+    public void Schema_TemplateNamingASchemaInAnotherDatabase_IsRefused_NamingBothDatabases()
+    {
+        // #10983: Sample.member exists exactly, in database Sample, while database_name is sample.
+        var schemas = new List<TenantDatabaseInput>
+        {
+            Schema("Sample", "member", 2, size: 100 * Mb, growth: Mb),
+            Schema("sample", "member", 2, size: 100 * Mb, growth: Mb),
+            Schema("sample", "other", 3, size: 100 * Mb, growth: Mb),
+        };
+        var result = RunSchemas(schemas, 1, 20, template: "Sample.member", host: "sample");
+
+        Assert.Null(result.Tenant);
+        Assert.True(result.TemplateMismatch);
+        Assert.Contains("names a schema in database Sample, while database_name is sample", result.RefusalReason);
+
+        // The same template with database_name=Sample is the exact unit, and projects.
+        var exact = RunSchemas(schemas, 1, 20, template: "Sample.member", host: "Sample");
+        Assert.Null(exact.RefusalReason);
+        Assert.Equal("Sample.member", exact.Tenant!.DatabaseName);
+    }
+
+    [Fact]
+    public void Schema_TemplateWithNoCaseTwinInTheNamedDatabase_ExactSchemaOnlyInAnotherDatabase_IsRefused_NamingBothDatabases()
+    {
+        // #10983 round 2: other.member matches no unit in database sample, and exists only in database other.
+        // It gets the same refusal as a case twin, not the "matches no tenant schema" list.
+        var schemas = new List<TenantDatabaseInput>
+        {
+            Schema("sample", "member", 2, size: 100 * Mb, growth: Mb),
+            Schema("sample", "other", 3, size: 100 * Mb, growth: Mb),
+            Schema("other", "member", 2, size: 100 * Mb, growth: Mb),
+        };
+        var result = RunSchemas(schemas, 1, 20, template: "other.member", host: "sample");
+
+        Assert.Null(result.Tenant);
+        Assert.True(result.TemplateMismatch);
+        Assert.Contains("names a schema in database other, while database_name is sample", result.RefusalReason);
+    }
+
+    [Fact]
+    public void Schema_TemplateAndDatabaseNameInAnotherCase_StillProjectFromTheOnlyDatabaseCollected()
+    {
+        // #10983: only sample is collected, so SAMPLE.member names no schema in another database.
+        var schemas = new List<TenantDatabaseInput>
+        {
+            Schema("sample", "member", 2, size: 100 * Mb, growth: Mb),
+            Schema("sample", "other", 3, size: 100 * Mb, growth: Mb),
+        };
+        var result = RunSchemas(schemas, 1, 20, template: "SAMPLE.member", host: "SAMPLE");
+
+        Assert.Null(result.RefusalReason);
+        Assert.Equal("sample.member", result.Tenant!.DatabaseName);
     }
 
     /// <summary>#10539: a schema unit, named database.schema, with the weights of <see cref="Db"/>.</summary>

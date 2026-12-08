@@ -25,6 +25,13 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// <summary>One row of the PerfCast limits table (#10529), built from one <see cref="PerfCastSummary"/>.</summary>
 public sealed record PerfCastLimitRow(string Subject, string TodayUse, string Limit, string Basis, string State, string Headroom, bool IsCurrentProblem);
 
+/// <summary>One row of the PerfCast plan risk table (#10977), built from one listed <see cref="PlanRiskEntry"/>: the query hash, the data
+/// multiplier its grant crosses the line at, the entry's state word, today's grant and the line with its source. The grid sorts the
+/// multiplier and grant columns on <paramref name="MultiplierSort"/> (1.0 for a query capped or spilling today, so "today" sorts first) and
+/// <paramref name="GrantSortKb"/> (null when today's grant is not known), not on their display text.</summary>
+public sealed record PerfCastPlanRiskRow(
+    string QueryHash, string Multiplier, string State, string Grant, string Line, string Sentence, decimal MultiplierSort, long? GrantSortKb);
+
 /// <summary>
 /// PerfCast (#10529): one server's CPU headroom projection, read only, over <see cref="ViewerDataService.ReadPerfCastCpuAsync"/>, the
 /// reader and engine <c>get_headroom_projection</c> calls. The chart draws the projected hourly 95th percentile, its inner 80% and outer
@@ -251,6 +258,7 @@ public partial class PerfCastTab : UserControl
             _levelShift = LevelShiftChoice.Unresolved;
             AssumptionsList.ItemsSource = Array.Empty<PerfCastAssumption>();
             LimitsDataGrid.ItemsSource = Array.Empty<PerfCastLimitRow>();
+            ShowPlanRisk(null);
             ShowChart(null, read?.Message ?? "Pick a server to see its projection.");
             return;
         }
@@ -272,6 +280,7 @@ public partial class PerfCastTab : UserControl
             .Concat(SqlLimitsAssumptions(read.Limits))
             .ToList();
         LimitsDataGrid.ItemsSource = LimitRows(new[] { summary }).Concat(SqlLimitRows(read.Limits, projection.QueriesMultiplierApplied)).ToList();
+        ShowPlanRisk(read.PlanRisk);
         ShowLevelStep(projection.LevelStep);
 
         string? noChart = headroom.State switch
@@ -282,6 +291,53 @@ public partial class PerfCastTab : UserControl
         };
         ShowChart(noChart is null ? projection : null, noChart is null || noChart == shown ? null : noChart);
     }
+
+    /// <summary>#10977: the plan risk area: one row per listed query (<see cref="PlanRiskRows"/>), the count left off the list
+    /// (<see cref="PlanRiskLeftOffText"/>) and the section's sentence when its state is not plan_risk (<see cref="PlanRiskNote"/>).</summary>
+    private void ShowPlanRisk(ViewerPerfCastPlanRisk? planRisk)
+    {
+        PlanRiskDataGrid.ItemsSource = PlanRiskRows(planRisk?.Result);
+        var leftOff = PlanRiskLeftOffText(planRisk?.Result);
+        PlanRiskLeftOffLine.Text = leftOff ?? "";
+        PlanRiskLeftOffLine.Visibility = leftOff is null ? Visibility.Collapsed : Visibility.Visible;
+        var note = PlanRiskNote(planRisk);
+        PlanRiskNoteLine.Text = note ?? "";
+        PlanRiskNoteLine.Visibility = note is null ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    /// <summary>One plan risk row per listed query, in the engine's order. The multiplier is the data multiplier the grant crosses the line
+    /// at (none for a query capped or spilling today), the grant is today's in KB, and the line is its kind, KB and source.</summary>
+    internal static IReadOnlyList<PerfCastPlanRiskRow> PlanRiskRows(PlanRiskResult? result) =>
+        result is null
+            ? Array.Empty<PerfCastPlanRiskRow>()
+            : result.Queries.Select(q =>
+            {
+                bool crosses = string.Equals(q.State, PlanRiskEngine.EntryCrossesWithGrowth, StringComparison.Ordinal);
+                return new PerfCastPlanRiskRow(
+                    q.QueryHash,
+                    crosses ? q.CrossingMultiplier.ToString("0.0#", CultureInfo.InvariantCulture) + "x" : "today",
+                    q.State,
+                    q.TodayKb is { } kb ? kb.ToString("N0", CultureInfo.InvariantCulture) + " KB" : "not known",
+                    q.LineKb is { } line
+                        ? string.Create(CultureInfo.InvariantCulture, $"{q.LineKind} {line:N0} KB ({q.LineSource})")
+                        : q.LineKind,
+                    q.Sentence,
+                    crosses ? q.CrossingMultiplier : 1.0m,
+                    q.TodayKb);
+            }).ToList();
+
+    /// <summary>The line under the plan risk table that counts the flagged queries left off its list, null when none are.</summary>
+    internal static string? PlanRiskLeftOffText(PlanRiskResult? result) =>
+        result is { QueriesLeftOff: > 0 }
+            ? string.Create(CultureInfo.InvariantCulture, $"{result.QueriesLeftOff} more flagged queries are left off the list.")
+            : null;
+
+    /// <summary>The plan risk section's sentence when its state is not plan_risk (nothing flagged, unavailable, not collected or failed),
+    /// null when it lists its risks or there is no read.</summary>
+    internal static string? PlanRiskNote(ViewerPerfCastPlanRisk? planRisk) =>
+        planRisk is null || string.Equals(planRisk.State, PlanRiskEngine.StatePlanRisk, StringComparison.Ordinal)
+            ? null
+            : "Plan risk (" + planRisk.State + "): " + planRisk.Sentence;
 
     /// <summary>The sentence the state line shows: the quiet sentence on a quiet answer that has one, else the headroom sentence. A tripped
     /// guardrail never shows the quiet sentence, as get_headroom_projection's reply gives no quiet_sentence then.</summary>

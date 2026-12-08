@@ -1,0 +1,201 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
+using Npgsql;
+using PerformanceMonitor.Analysis.PerfCast;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Storage;
+
+namespace PerformanceMonitor.Darling.Service.Mcp;
+
+/// <summary>
+/// #10535: the plan_risk section of <c>get_headroom_projection</c>: the plan risk read (<see cref="DarlingPlanRiskRead.ComputeAsync"/>,
+/// shared with the Viewer's PerfCast tab) under the section's own deadline, shaped and cut to its bytes. Every listed query is a risk,
+/// never a forecast of the plan SQL Server picks.
+/// </summary>
+internal static class DarlingMcpHeadroomPlanRisk
+{
+    /// <summary>A PostgreSQL target: no SQL Server plan is collected, and the engine is not called.</summary>
+    internal const string StateNotCollected = "not_collected";
+
+    /// <summary>The read threw or ran past its own deadline. The rest of the answer is complete.</summary>
+    internal const string StateFailed = "failed";
+
+    /// <summary>The section's own deadline in seconds: one bound over every statement and every parse, shorter than the ceilings' 15 s
+    /// because the sections run one after another.</summary>
+    internal const int ReadSeconds = 10;
+
+    /// <summary>The most the section takes in the reply, in bytes. Past it the section lists one fewer query at a time.</summary>
+    internal const int SectionBytes = 4 * 1024;
+
+    /// <summary>The largest plan the section parses (<see cref="DarlingPlanRiskRead.PlanRiskMaxParseBytes"/>).</summary>
+    internal const long PlanRiskMaxParseBytes = DarlingPlanRiskRead.PlanRiskMaxParseBytes;
+
+    /// <summary>The share of the default pool's regular semaphore target one query can be granted (<see cref="DarlingPlanRiskRead.GrantCapPercent"/>).</summary>
+    internal const int GrantCapPercent = DarlingPlanRiskRead.GrantCapPercent;
+
+    /// <summary>Test seam (#10535): runs just before the plans are parsed with the token the section reads under, so a test can fail or
+    /// stall it.</summary>
+    internal static readonly AsyncLocal<Func<CancellationToken, Task>?> TestOnlyBeforePlanParse = new();
+
+    private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+
+    private static string? Format(DateTime? t) =>
+        t is { } v ? DateTime.SpecifyKind(v, DateTimeKind.Utc).ToString("o", Inv) : null;
+
+    /// <summary>The section as the reply carries it and the engine's answer it was fitted from (null on a state the engine did not
+    /// answer), so the reply can cut it again.</summary>
+    internal sealed record PlanRiskSection(object Node, PlanRiskResult? Result);
+
+    /// <summary>
+    /// The section for one projection over [<paramref name="windowEnd"/> - <paramref name="lookbackDays"/>, <paramref name="windowEnd"/>].
+    /// A PostgreSQL target answers <see cref="StateNotCollected"/>, a read that throws or runs past <paramref name="commandTimeoutSeconds"/>
+    /// answers <see cref="StateFailed"/>, and only the caller's own cancellation propagates. <paramref name="knownEngineKind"/> is the
+    /// engine kind the limits read found, null reads it here. <paramref name="toolName"/> is the calling tool, which a failure's warning
+    /// line names.
+    /// </summary>
+    internal static async Task<PlanRiskSection> ReadSectionAsync(
+        NpgsqlDataSource postgres, int serverId, string serverName, string toolName, DateTime windowEnd, int lookbackDays, int commandTimeoutSeconds,
+        ILogger? logger, CancellationToken cancellationToken, EngineKindRead? knownEngineKind = null)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(commandTimeoutSeconds));
+        var token = deadline.Token;
+        try
+        {
+            var engineKind = knownEngineKind is { } known
+                ? known.Kind
+                : await DarlingSqlLimitsReader.ReadEngineKindAsync(postgres, serverId, commandTimeoutSeconds, token);
+            if (MonitoredEngineKind.IsPostgres(engineKind))
+            {
+                return new(Status(StateNotCollected,
+                    $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}, which collects no SQL Server plans, so no plan risks are given. This is a permanent engine gap, not a collection outage."), null);
+            }
+
+            /* #10977: the read is shared with the Viewer's PerfCast tab (DarlingPlanRiskRead), so both answer the same queries. */
+            var result = await DarlingPlanRiskRead.ComputeAsync(
+                postgres, serverId, windowEnd, lookbackDays, commandTimeoutSeconds, DarlingMcpHeadroomCeilings.TestOnlyRollupsOf.Value,
+                TestOnlyBeforePlanParse.Value, token);
+            return new(Fitted(result, SectionBytes), result);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            logger?.LogWarning(ex, "{Tool}: the plan risk read for server {ServerId} failed; the answer goes without its plan risks.", toolName, serverId);
+            var timedOut = ex is TimeoutException || ex.InnerException is TimeoutException || ex is OperationCanceledException;
+            return new(Status(StateFailed, timedOut
+                ? string.Create(Inv, $"The plan risk read timed out after {commandTimeoutSeconds} s, so no plan risks are given. The CPU answer is complete.")
+                : $"The plan risk read failed ({ex.GetType().Name}), so no plan risks are given. The CPU answer is complete."), null);
+        }
+    }
+
+    /// <summary>The candidates in rank order (<see cref="DarlingPlanRiskRead.Ranked"/>).</summary>
+    internal static List<(string Hash, double CpuMs)> Ranked(IReadOnlyList<PlanRiskCandidateCpu> ranked) => DarlingPlanRiskRead.Ranked(ranked);
+
+    /// <summary>The per-query grant cap in KB (<see cref="DarlingPlanRiskRead.LineKb"/>).</summary>
+    internal static long? LineKb(IReadOnlyList<ResourceSemaphoreRow> rows) => DarlingPlanRiskRead.LineKb(rows);
+
+    /// <summary>The newest snapshot's row the line reads (<see cref="DarlingPlanRiskRead.LineRow"/>).</summary>
+    internal static ResourceSemaphoreRow? LineRow(IReadOnlyList<ResourceSemaphoreRow> rows) => DarlingPlanRiskRead.LineRow(rows);
+
+    /// <summary>The spill_reach_note (<see cref="DarlingPlanRiskRead.SpillReachNote"/>).</summary>
+    internal static string? SpillReachNote(DateTime? spillFloor, DateTime start, DateTime end) => DarlingPlanRiskRead.SpillReachNote(spillFloor, start, end);
+
+    private static readonly object Range = new { from = 1.1, to = 10.0, step = 0.1 };
+
+    private static object[] LeftOutNode(IReadOnlyList<PlanRiskLeftOut> leftOut) =>
+        leftOut.Select(l => (object)new { signal = l.Signal, reason = l.Reason }).ToArray();
+
+    /// <summary>A section the engine did not answer, in <see cref="Node"/>'s shape: nothing judged, so no query listed.</summary>
+    internal static object Status(string state, string sentence) => new
+    {
+        state,
+        sentence,
+        range = Range,
+        queries_checked = 0,
+        plans_parsed = 0,
+        plans_without_line = 0,
+        plans_missing = 0,
+        plans_too_large = 0,
+        largest_grant_given_kb = (long?)null,
+        queries = Array.Empty<object>(),
+        queries_left_off = 0,
+        queries_note = (string?)null,
+        spill_reach_note = (string?)null,
+        left_out = LeftOutNode([PlanRiskEngine.SeekTippingPointLeftOut]),
+        assumptions = Array.Empty<object>(),
+    };
+
+    /// <summary><paramref name="result"/>'s node cut to <paramref name="maxBytes"/>: while it passes them it lists one fewer query (the last
+    /// listed), down to <paramref name="floor"/>, and queries_note counts the queries the cut left off.</summary>
+    internal static object Fitted(PlanRiskResult result, int maxBytes, int floor = 0)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        int shown = result.Queries.Count;
+        var node = Node(result, shown);
+        while (shown > floor && JsonSerializer.SerializeToUtf8Bytes(node, McpHelpers.JsonOptions).Length > maxBytes)
+        {
+            shown--;
+            node = Node(result, shown);
+        }
+
+        return node;
+    }
+
+    /// <summary>The engine's answer with its first <paramref name="shown"/> queries listed.</summary>
+    internal static object Node(PlanRiskResult result, int shown) => new
+    {
+        state = result.State,
+        sentence = result.Sentence,
+        range = Range,
+        queries_checked = result.QueriesChecked,
+        plans_parsed = result.PlansParsed,
+        plans_without_line = result.PlansWithoutLine,
+        plans_missing = result.PlansMissing,
+        plans_too_large = result.PlansTooLarge,
+        largest_grant_given_kb = result.LargestGrantGivenKb,
+        queries = result.Queries.Take(shown).Select(q => new
+        {
+            query_hash = q.QueryHash,
+            database_name = q.DatabaseName,
+            cpu_ms = q.CpuMs,
+            cpu_rank = q.Rank,
+            signal = q.Signal,
+            state = q.State,
+            crossing_multiplier = q.CrossingMultiplier,
+            /* snapshot_utc only on the store's line: the semaphore snapshot its kb was read from. Any other line has no snapshot. */
+            line = q.LineSource == PlanRiskEngine.LineSourceSemaphore
+                ? new { kind = q.LineKind, kb = q.LineKb, source = q.LineSource, snapshot_utc = Format(q.LineSnapshotUtc) }
+                : (object)new { kind = q.LineKind, kb = q.LineKb, source = q.LineSource },
+            today_kb = q.TodayKb,
+            projected_kb = q.ProjectedKb,
+            spills = q.Spills,
+            executions_in_spill_intervals = q.SpillExecutions,
+            last_spill_utc = Format(q.LastSpillUtc),
+            plan_kind = q.PlanKind,
+            memory_operators = q.MemoryOperators,
+            sentence = q.Sentence,
+        }).ToList(),
+        queries_left_off = result.QueriesLeftOff + result.Queries.Count - shown,
+        queries_note = shown < result.Queries.Count
+            ? string.Create(Inv, $"The reply budget listed {shown} of the {result.Queries.Count} queries the section shows, so queries_left_off counts {result.QueriesLeftOff + result.Queries.Count - shown} flagged queries left off the list.")
+            : null,
+        spill_reach_note = result.SpillReachNote,
+        left_out = LeftOutNode(result.LeftOut),
+        assumptions = result.Assumptions.Select(a => new { key = a.Key, sentence = a.Sentence }).ToList(),
+    };
+}
+

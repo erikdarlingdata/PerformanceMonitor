@@ -79,24 +79,40 @@ public sealed class DarlingMcpChangeWatchTools
         "moved_agent_change, moved_auto_plan_correction, no_data) to see only watches that closed with it. A closed watch that measured many queries can run to about 20 KB, " +
         "so ask for a small limit (3 to 5), or pass watch_id to read one watch in any state. The answer is held to the 32,768-byte response budget, whole watches only, newest first: budget_truncated and budget_note say how many watches fit, and a single watch over the budget on its own keeps its newest changes and says changes_left_out. measures, not_measured and " +
         "changes are sent once, at the top of the watch; result_detail holds the rest of the stored result (had_data, notes, window). " +
+        "applied_changes lists the changes record_perfcast_applied_change recorded on this server, newest applied_at first, at most 20 per call (applied_offset pages them, applied_next_offset gives the next page and applied_changes_left_out how many were left out), " +
+        "whatever state is; a watch_id call leaves them out. Paging is by offset, so a change recorded between two calls can shift a page by one and repeat or skip an entry: re-read from applied_offset 0 for a settled list. " +
+        "The applied keys take at most 8,192 bytes of the reply, cut first, and the watches keep the rest. A store whose applied-change table is missing or not readable answers applied_status unavailable and applied_unavailable_reason in their place, and the watches still answer. " +
+        "Each entry has applied_change_id, change_class, consumer_kind, consumer_key, applied_at, recorded_by, state, not_measured_reason, before_window and after_window (UTC hour buckets [start, end), a week each; the hour holding a mid-hour change is in neither), " +
+        "control_count (controls left after drops; control servers are never named), controls_dropped, paired_hours, counted_after_hours (measuring only), effect_cores (negative is cores saved), effect_percent (against what the controls predict), " +
+        "effect_percent_of_box, band_low_cores and band_high_cores (an 80% band from the controls' spread), ceiling_cores (the consumer's mean cores in the before window, null when it is not a listed consumer or the kind is none) and a sentence. " +
+        "Its state is recorded (no control set yet: the hourly pass chooses it once, from data before applied_at, 6 hours after the before window ends), measuring (the after window is not complete and settled: no effect number is shown), " +
+        "measured (the effect, with its band; within noise when the band holds 0) or unmeasured (exactly one not_measured_reason and no number: engine_not_measured, changed_server_box_changed, changed_server_too_few_hours, changed_server_too_idle, overlapping_change or too_few_controls). " +
+        "A measured change goes back to measuring when a record made later falls inside its windows on its server or on one of its controls, and the next hourly pass measures it again. " +
+        "A too_few_controls entry adds same_engine_servers (the store's servers of this engine and Azure SQL Database flag, this one included), servers_needed (10), control_count and controls_needed (9). " +
+        "applied_classes counts, per change class over the whole store (every server, also when this server has none), the changes recorded (applied) and measured. applied_note restates the rules: the projection is not changed by this effect. " +
         "A read over the monitoring store; no monitored server is touched.")]
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1068:CancellationToken parameters must come last",
+        Justification = "#10536: applied_offset follows the token so the callers that pass the token by position keep binding. The MCP binder names every argument.")]
     public static Task<string> GetChangeWatches(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
         [Description("Only watches in this state (open, evaluating, closed, failed) or with this result (flat, request_opened, moved_no_request, moved_agent_change, moved_auto_plan_correction, no_data). Omit it, or pass all, for every state.")] string? state = null,
         [Description("Most watches to return, newest first. Default 20 (1-1000). A small limit gives the newest, not a chosen watch: use watch_id.")] int limit = 20,
         [Description("Read one watch by its watch_id, in any state; state still applies if you give it. A watch_id that is not on this server answers not_found.")] string? watch_id = null,
-        CancellationToken cancellationToken = default) =>
-        GetChangeWatches(postgres, server_name, state, limit, watch_id, McpResponseBudget.DefaultBytes, cancellationToken);
+        CancellationToken cancellationToken = default,
+        [Description("Skip this many applied changes (newest applied_at first) before listing applied_changes. Default 0. applied_next_offset gives the next page.")] int applied_offset = 0) =>
+        GetChangeWatches(postgres, server_name, state, limit, watch_id, McpResponseBudget.DefaultBytes, cancellationToken, applied_offset);
 
     /// <summary>
     /// #8901: the read behind <c>get_change_watches</c>. Under a <paramref name="responseByteBudget"/> the answer is held to it (see
     /// <see cref="FitToBudget"/>). The web route names no budget and keeps the whole answer, as the other web reads do: the viewer must not be
     /// shrunk by the MCP cut.
     /// </summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1068:CancellationToken parameters must come last",
+        Justification = "#10536: appliedOffset follows the token so the callers that pass the token by position keep binding.")]
     internal static async Task<string> GetChangeWatches(
         NpgsqlDataSource postgres, string? server_name, string? state, int limit, string? watch_id, int? responseByteBudget,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, int appliedOffset = 0)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
@@ -114,6 +130,11 @@ public sealed class DarlingMcpChangeWatchTools
 
         var limitError = McpHelpers.ValidateTop(limit);
         if (limitError != null) return limitError;
+
+        if (appliedOffset < 0)
+        {
+            return McpHelpers.Refusal("applied_offset", $"applied_offset must be 0 or more, not {appliedOffset}.");
+        }
 
         /* #6591: a watch_id that is not a GUID cannot match a watch; it answers like an id nobody holds. */
         Guid? watchId = null;
@@ -136,7 +157,14 @@ public sealed class DarlingMcpChangeWatchTools
                 return McpHelpers.Status("not_found", $"No change watch{(state is null ? "" : $" matching {state}")} with that watch_id is recorded for {resolved.DisplayName}.");
             }
 
-            if (watches.Count == 0)
+            /* #10536: the applied changes are listed whatever state is, and a watch_id call leaves them out. */
+            var applied = watchId is null
+                ? await DarlingMcpAppliedChangesSection.ReadAsync(postgres, resolved.ServerId, appliedOffset, McpCommandDeadlines.ReadSeconds, cancellationToken)
+                : null;
+
+            /* Empty only when the server has no watch and no applied change and the store has no applied class to count: an applied
+               section the store could not read is answered with its reason, never as empty. */
+            if (watches.Count == 0 && (applied is null || (applied.Total == 0 && applied.Classes.Count == 0 && applied.UnavailableReason is null)))
             {
                 /* The change kinds belong to the target's engine: a PostgreSQL target records settings and extensions, never trace flags or plans. */
                 var (_, engineKind) = await DarlingEngineCapability.PostgresTargetFactsAsync(postgres, resolved.ServerId, cancellationToken);
@@ -185,14 +213,34 @@ public sealed class DarlingMcpChangeWatchTools
                 }),
             }, McpHelpers.JsonOptions)!.AsObject();
 
-            /* #8901: held to the shared response budget, whole watches only, newest first. */
-            return responseByteBudget is int budget ? FitToBudget(payload, budget) : payload.ToJsonString(McpHelpers.JsonOptions);
+            if (applied is null)
+            {
+                /* #8901: held to the shared response budget, whole watches only, newest first. */
+                return responseByteBudget is int budget ? FitToBudget(payload, budget) : payload.ToJsonString(McpHelpers.JsonOptions);
+            }
+
+            /* #10536: the applied keys take at most DarlingMcpAppliedChangesSection.CapBytes, cut first, and the watches keep the rest of the
+               budget, whole watches only, newest first. */
+            var section = DarlingMcpAppliedChangesSection.Build(applied, appliedOffset);
+            var fitted = responseByteBudget is int whole
+                ? JsonNode.Parse(FitToBudget(payload, whole - Encoding.UTF8.GetByteCount(section.ToJsonString(McpHelpers.JsonOptions)) - AppliedJoinBytes))!.AsObject()
+                : payload;
+            foreach (var (key, value) in section.ToList())
+            {
+                section.Remove(key);
+                fitted[key] = value;
+            }
+
+            return fitted.ToJsonString(McpHelpers.JsonOptions);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return McpHelpers.FormatError("get_change_watches", ex);
         }
     }
+
+    /// <summary>The bytes the applied keys add beyond their own object when joined to the watches' answer: a comma, and slack for the object's braces.</summary>
+    private const int AppliedJoinBytes = 16;
 
     /// <summary>The sentence <c>budget_note</c> ends with when watches were left off: how one is read in full, and how the rest are listed.</summary>
     private const string WatchesCutRemedy = "Pass watch_id to read one watch in full, or state to list only the watches in one state.";

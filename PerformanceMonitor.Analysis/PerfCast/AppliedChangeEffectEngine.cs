@@ -28,9 +28,9 @@ public static class AppliedChangeRules
     /// nothing to falls outside all n controls by luck is 2/(n+1), which is at most 20% from n = 9.</summary>
     public const int MinimumControls = 9;
 
-    /// <summary>The same-engine servers a store needs for a measured effect, the changed server included: <see cref="MinimumControls"/>
-    /// controls and the changed server. A too_few_controls reply compares it with
-    /// <see cref="AppliedChangeControlSet.SameEngineCandidates"/> + 1 (the store's same-engine servers, the changed one included), and
+    /// <summary>The servers of the changed server's engine and Azure SQL Database flag a store needs for a measured effect, the changed
+    /// server included: <see cref="MinimumControls"/> controls and the changed server. A too_few_controls reply compares it with
+    /// <see cref="AppliedChangeControlSet.SameEngineCandidates"/> + 1 (the store's servers of that engine and flag, the changed one included), and
     /// compares the control count with <see cref="MinimumControls"/>, so a small site sees why it gets none.</summary>
     public const int ServersNeeded = MinimumControls + 1;
 
@@ -151,8 +151,8 @@ public sealed record AppliedChangeExclusion(int ServerId, string Reason);
 /// already at start, and then <paramref name="Members"/> is null. Otherwise <paramref name="Members"/> are the chosen server ids in
 /// server_id order, possibly fewer than the minimum, and <paramref name="Excluded"/> gives every other candidate's reason.
 /// <paramref name="SameEngineCandidates"/> counts the candidates that pass rules 1 and 2 (another server with the changed server's engine
-/// and Azure SQL Database flag), before the other rules and the cap. It leaves the changed server out, so the store's same-engine servers
-/// are SameEngineCandidates + 1, which a reply compares with <see cref="AppliedChangeRules.ServersNeeded"/>.</summary>
+/// and Azure SQL Database flag), before the other rules and the cap. It leaves the changed server out, so the store's servers of that
+/// engine and flag are SameEngineCandidates + 1, which a reply compares with <see cref="AppliedChangeRules.ServersNeeded"/>.</summary>
 public sealed record AppliedChangeControlSet(
     AppliedChangeWindow Window,
     string? NotMeasuredReason,
@@ -170,8 +170,8 @@ public sealed record AppliedChangeControlSet(
 /// and the band stand. <paramref name="WithinNoise"/> is true when the band holds 0, within
 /// <see cref="AppliedChangeRules.ZeroTolerance"/> of the before mean. The members are judged only for too_few_controls and measured: an
 /// answer unmeasured for an earlier reason has <paramref name="ControlCount"/> 0 and no <paramref name="Members"/>, and a measuring one
-/// shows the chosen set. <paramref name="SameEngineCandidates"/> is the start's count of same-engine servers other than the changed one
-/// (<see cref="AppliedChangeControlSet.SameEngineCandidates"/>). A reply compares SameEngineCandidates + 1 with
+/// shows the chosen set. <paramref name="SameEngineCandidates"/> is the start's count of servers other than the changed one with its
+/// engine and Azure SQL Database flag (<see cref="AppliedChangeControlSet.SameEngineCandidates"/>). A reply compares SameEngineCandidates + 1 with
 /// <see cref="ServersNeeded"/>, and <paramref name="ControlCount"/> with <see cref="AppliedChangeRules.MinimumControls"/>.
 /// </summary>
 public sealed record AppliedChangeEffect(
@@ -195,7 +195,8 @@ public sealed record AppliedChangeEffect(
     double? BandHighCores = null,
     bool WithinNoise = false)
 {
-    /// <summary>The same-engine servers a measured effect needs, the changed server included (<see cref="AppliedChangeRules.ServersNeeded"/>).
+    /// <summary>The servers of the changed server's engine and Azure SQL Database flag a measured effect needs, the changed server
+    /// included (<see cref="AppliedChangeRules.ServersNeeded"/>).
     /// It counts the changed server and <see cref="SameEngineCandidates"/> does not, so a reply compares it with SameEngineCandidates + 1.</summary>
     public int ServersNeeded => AppliedChangeRules.ServersNeeded;
 }
