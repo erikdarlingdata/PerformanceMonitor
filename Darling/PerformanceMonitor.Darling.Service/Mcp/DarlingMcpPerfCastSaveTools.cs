@@ -62,6 +62,7 @@ public sealed class DarlingMcpPerfCastSaveTools
         "It saves the inputs (model hour_of_week_median, lookback_days, lookahead_days, level_shift, the queries multiplier applied, the requested and applied multipliers, today's CPU count, memory_mb from the newest server_properties row, database), every projected hour of the metrics cpu_p95 (with its 80% band as inner_low and inner_high and its 95% band as outer_low and outer_high) and cpu_mean (whose band columns equal its point: the engine bands only the 95th percentile), and one headroom row per limit (limit, unit, today_use, limit_value, reached_at_multiplier, not_reached_up_to, reached_on). " +
         "Its consumers are, for the first occurrence of each hour of the week in the lookahead (at most 168 hours), the top 5 of each kind measured in that hour of the week over the lookback: query (by CPU, named by query hash, never query text), procedure (schema.name, by CPU), database_cpu, database_io, database_size (the latest size), wait (by wait ms), and sqlserver_cpu and other_cpu (one row each: value the mean CPU percent, share that over 100). Values are CPU ms, MB read and written, MB or wait ms. A kind whose read fails or runs past its share of the time is saved with no rows and consumers_note names it. " +
         "detail holds the other facts: band_measured, low_confidence, the CPU count changes (the first and the newest, with cpu_count_changes_left_out counting the ones between them left out), the level step, the assumptions, the multiplier check, and decision. A projection at 1x (the queries multiplier applied is 1) gets decision {metric:\"cpu_p95\", limit, crosses, by_utc, weekday, sentence}: crosses is true when the state is reached_at_today, with by_utc that first hour and weekday its UTC day, else by_utc is the end of the lookahead and weekday is null, and sentence names its UTC date with UTC. The projection is never quiet, so a quiet server is saved with every hour. Any other save is a what-if: decision is null and what_if is true, and it is never scored. " +
+        "detail.plan_risk is get_headroom_projection's plan_risk section as it answers at the save's as_of. When that read fails or runs past its time, detail.plan_risk_note (also in the reply) says so in place of plan_risk, and the save still succeeds. " +
         "A name that fits more than one server is refused. Writes only the four config.perfcast_* projection tables, in one transaction. get_saved_perfcast_projections reads it back. Needs mcp.allowWrites or a named operator token. An agent investigation can never call it.")]
     public static Task<string> SavePerfCastProjection(
         NpgsqlDataSource postgres,
@@ -111,8 +112,13 @@ public sealed class DarlingMcpPerfCastSaveTools
             var slots = Enumerable.Range(0, Math.Min(PerfCastConsumerReader.HoursPerWeek, lookahead_days * 24)).Select(i => lookaheadStart.AddHours(i)).ToList();
             var consumersTask = ReadConsumersAsync(
                 postgres, server.ServerId, windowEnd.AddDays(-lookback_days), windowEnd, slots, consumerReads ?? PerfCastConsumerReader.Reads, cancellationToken);
+            /* #10977: the plan_risk section as get_headroom_projection answers it at the save's as_of, under its own deadline. A read that fails
+               or runs past it answers the failed state, which is saved as plan_risk_note, and the save goes on. */
+            var planRiskTask = DarlingMcpHeadroomPlanRisk.ReadSectionAsync(
+                postgres, server.ServerId, server.DisplayName, windowEnd, lookback_days, DarlingMcpHeadroomPlanRisk.ReadSeconds, logger, cancellationToken);
             var memoryMb = await PerfCastConsumerReader.ReadMemoryMbAsync(postgres, server.ServerId, windowEnd, McpCommandDeadlines.ReadSeconds, cancellationToken);
             var (consumers, failedKinds) = await consumersTask;
+            var (planRisk, planRiskNote) = PlanRiskOf((await planRiskTask).Node);
 
             var hours = HoursOf(projection);
             var cpuRow = HeadroomRowOf(CpuLimitName, summary);
@@ -120,7 +126,7 @@ public sealed class DarlingMcpPerfCastSaveTools
             var decision = DecisionOf(summary, projection.QueriesMultiplierApplied, lookaheadEnd);
             var whatIf = decision is null;
 
-            var detail = DetailOf(computed, lookaheadEnd, failedKinds, cpuRow is null, decision, whatIf);
+            var detail = DetailOf(computed, lookaheadEnd, failedKinds, cpuRow is null, decision, whatIf, planRisk, planRiskNote);
             var multipliers = JsonSerializer.Serialize(new
             {
                 queries_requested = queries_multiplier,
@@ -159,6 +165,7 @@ public sealed class DarlingMcpPerfCastSaveTools
                     headroom = DarlingMcpHeadroomTools.HeadroomNode(summary.Headroom),
                 },
                 consumers_note = ConsumersNote(failedKinds),
+                plan_risk_note = planRiskNote,
                 message = whatIf
                     ? "Saved as a what-if: the queries multiplier applied is not 1x, so it carries no decision and is never scored against what happened."
                     : "Saved. get_saved_perfcast_projections with this projection_id reads it back.",
@@ -242,7 +249,7 @@ public sealed class DarlingMcpPerfCastSaveTools
     /// <summary>The detail JSON: the facts the projection states beyond the header's columns, the consumers note and the decision.</summary>
     private static string DetailOf(
         DarlingMcpHeadroomTools.HeadroomComputation computed, DateTime lookaheadEnd, IReadOnlyList<string> failedKinds, bool noHeadroomRow,
-        PerfCastDecision? decision, bool whatIf)
+        PerfCastDecision? decision, bool whatIf, JsonElement? planRisk, string? planRiskNote)
     {
         var (_, windowEnd, read, projection) = computed;
         var summary = projection.Summary;
@@ -304,7 +311,25 @@ public sealed class DarlingMcpPerfCastSaveTools
                 sentence = decision.Sentence,
             },
             what_if = whatIf,
+            plan_risk = planRisk,
+            plan_risk_note = planRiskNote,
         }, McpHelpers.JsonOptions);
+    }
+
+    /// <summary>#10977: the plan_risk section as saved. A section in any state but failed is saved whole as plan_risk, in the shape the live
+    /// section answers. A failed one (its read threw or ran past its time) saves no plan_risk, and its sentence is saved as plan_risk_note.</summary>
+    internal static (JsonElement? PlanRisk, string? Note) PlanRiskOf(object node)
+    {
+        ArgumentNullException.ThrowIfNull(node);
+        var element = JsonSerializer.SerializeToElement(node, McpHelpers.JsonOptions);
+        if (element.TryGetProperty("state", out var state) && state.ValueKind == JsonValueKind.String
+            && string.Equals(state.GetString(), DarlingMcpHeadroomPlanRisk.StateFailed, StringComparison.Ordinal))
+        {
+            var sentence = element.TryGetProperty("sentence", out var s) && s.ValueKind == JsonValueKind.String ? s.GetString() : null;
+            return (null, "Saved with no plan_risk, because its read failed or ran past its time: " + (sentence ?? "no reason was given."));
+        }
+
+        return (element, null);
     }
 
     /// <summary>The note that names the consumer kinds saved with no rows because their read failed or ran past its time, or null.</summary>
