@@ -261,6 +261,7 @@ public partial class PerfCastTab : UserControl
             AssumptionsList.ItemsSource = Array.Empty<PerfCastAssumption>();
             LimitsDataGrid.ItemsSource = Array.Empty<PerfCastLimitRow>();
             ShowPlanRisk(null);
+            ShowAppliedMultiplier(null);
             ShowChart(null, read?.Message ?? "Pick a server to see its projection.");
             return;
         }
@@ -283,7 +284,7 @@ public partial class PerfCastTab : UserControl
             .ToList();
         LimitsDataGrid.ItemsSource = LimitRows(new[] { summary }).Concat(SqlLimitRows(read.Limits, projection.QueriesMultiplierApplied)).ToList();
         ShowPlanRisk(read.PlanRisk);
-        ShowAppliedMultiplier(projection.QueriesMultiplierApplied);
+        ShowAppliedMultiplier(projection);
         ShowLevelStep(projection.LevelStep);
 
         string? noChart = headroom.State switch
@@ -303,30 +304,23 @@ public partial class PerfCastTab : UserControl
     /// <summary>A queries multiplier as the picker and the engine's sentences give it: 1.0x, 1.25x, 3.0x.</summary>
     internal static string MultiplierText(double multiplier) => string.Create(CultureInfo.InvariantCulture, $"{multiplier:0.0#}x");
 
-    /// <summary>#11074: the picker shows the multiplier the projection applied. When the engine pulled the asked multiplier back (a lookback
-    /// with less history offers less, or the server offers none), the picker moves to the applied value, a choice added for it when it is
-    /// not one of <see cref="Multipliers"/>, with no new read. The assumptions say why it was pulled back.</summary>
-    private void ShowAppliedMultiplier(double applied)
+    /// <summary>#11074: the line beside the picker that gives the multiplier the projection applied when it is under the one asked (a
+    /// lookback with less history offers less, or the server offers none), null when the asked multiplier applies in full or the
+    /// projection applied none (no projection: <see cref="CpuProjection.NoProjectionReason"/> is set). The picker keeps the asked value,
+    /// so the next read asks for it again, and the assumptions say why it was pulled back.</summary>
+    internal static string? AppliedMultiplierText(double asked, CpuProjection projection) =>
+        projection.NoProjectionReason is null && double.IsFinite(projection.QueriesMultiplierApplied)
+        && asked - projection.QueriesMultiplierApplied > 1e-9
+            ? "applied " + MultiplierText(projection.QueriesMultiplierApplied)
+            : null;
+
+    /// <summary>Shows or hides <see cref="AppliedMultiplierText"/> beside the picker for the shown projection, null for none.</summary>
+    private void ShowAppliedMultiplier(CpuProjection? projection)
     {
-        if (!double.IsFinite(applied)) return;
-
-        double? asked = (MultiplierComboBox.SelectedItem as PickerChoice<double>)?.Value;
-        if (asked is { } a && Math.Abs(a - applied) < 1e-9) return;
-
-        var values = Multipliers.Any(m => Math.Abs(m - applied) < 1e-9)
-            ? Multipliers
-            : Multipliers.Append(applied).Order().ToArray();
-        var choices = MultiplierChoices(values);
-        _binding = true;
-        try
-        {
-            MultiplierComboBox.ItemsSource = choices;
-            MultiplierComboBox.SelectedItem = choices.First(c => Math.Abs(c.Value - applied) < 1e-9);
-        }
-        finally
-        {
-            _binding = false;
-        }
+        double asked = (MultiplierComboBox.SelectedItem as PickerChoice<double>)?.Value ?? 1.0;
+        string? text = projection is null ? null : AppliedMultiplierText(asked, projection);
+        MultiplierAppliedLine.Text = text ?? "";
+        MultiplierAppliedLine.Visibility = text is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
     /// <summary>#10977: the plan risk area: one row per listed query (<see cref="PlanRiskRows"/>), the count left off the list

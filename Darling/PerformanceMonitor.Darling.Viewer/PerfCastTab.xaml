@@ -26,6 +26,9 @@
             <ComboBox x:Name="LookaheadComboBox" Width="80" VerticalAlignment="Center" SelectionChanged="Picker_SelectionChanged"/>
             <TextBlock Text="Growth in queries:" VerticalAlignment="Center" Margin="12,0,4,0" Foreground="{DynamicResource ForegroundMutedBrush}"/>
             <ComboBox x:Name="MultiplierComboBox" Width="70" VerticalAlignment="Center" SelectionChanged="Picker_SelectionChanged"/>
+            <!-- #11074: the multiplier the projection applied, shown only when it is under the one picked. -->
+            <TextBlock x:Name="MultiplierAppliedLine" Visibility="Collapsed" VerticalAlignment="Center" Margin="6,0,0,0"
+                       Foreground="{DynamicResource WarningBrush}"/>
             <Button Content="Refresh" Click="RefreshButton_Click" Margin="12,0,0,0" Padding="10,4" MinWidth="70"/>
             <TextBlock x:Name="LastRefreshedIndicator" Text="" Margin="12,0,0,0" VerticalAlignment="Center"
                        FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}"/>

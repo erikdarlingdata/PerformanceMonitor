@@ -9,9 +9,11 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using PerformanceMonitor.Analysis.PerfCast;
+using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
@@ -20,7 +22,7 @@ namespace Darling.Tests;
 /// <summary>
 /// #10977: the PerfCast tab's plan risk area, rendered on an STA thread: one row per listed query (hash, crossing multiplier, state,
 /// grant, line, spills and sentence, the labels in words since #11074), the count left off the list, the section's sentence when it lists
-/// no risk, and the queries multiplier picker after the projection pulls the asked multiplier back.
+/// no risk, and the line beside the queries multiplier picker when the projection applies less than the picker asks.
 /// </summary>
 public sealed class PerfCastTabPlanRiskRenderTests
 {
@@ -227,29 +229,83 @@ public sealed class PerfCastTabPlanRiskRenderTests
         });
     }
 
+    private static string Picked(PerfCastTab tab) =>
+        ((PerfCastTab.PickerChoice<double>)((ComboBox)tab.FindName("MultiplierComboBox")).SelectedItem).Text;
+
     [Fact]
-    public void ThePicker_ShowsTheMultiplierTheProjectionApplied_AfterAClamp()
+    public void AClamp_ShowsTheAppliedMultiplierBesideThePicker_AndThePickerKeepsTheAskedValue()
     {
         StaTestThread.Run(() =>
         {
-            /* #11074: the choices read as the sentences give a multiplier, and a projection that pulled 3.0x back moves the picker to what
-               it applied: 1.0x, one of the choices, or 1.66x, a value the picker adds a choice for. */
+            /* #11074: the choices read as the sentences give a multiplier. A projection that pulled 3.0x back to 1.0x shows "applied 1.0x"
+               beside the picker, and the picker stays at 3.0x. */
             var tab = new PerfCastTab();
             var picker = (ComboBox)tab.FindName("MultiplierComboBox");
-            string Picked() => ((PerfCastTab.PickerChoice<double>)picker.SelectedItem).Text;
             Assert.Equal(["1.0x", "1.25x", "1.5x", "2.0x", "3.0x"],
                 picker.Items.Cast<PerfCastTab.PickerChoice<double>>().Select(c => c.Text).ToList());
 
             picker.SelectedIndex = 4;
-            Assert.Equal("3.0x", Picked());
             tab.Show(new ViewerPerfCastRead(ViewerPerfCastRead.Data, null, Seed() with { QueriesMultiplierApplied = 1.0 }));
-            Assert.Equal("1.0x", Picked());
-            Assert.Equal(5, picker.Items.Count);
 
+            Assert.Equal("3.0x", Picked(tab));
+            Assert.Equal(Visibility.Visible, Line(tab, "MultiplierAppliedLine").Visibility);
+            Assert.Equal("applied 1.0x", Line(tab, "MultiplierAppliedLine").Text);
+        });
+    }
+
+    [Fact]
+    public void AReadAfterAClamp_WithAWiderLookback_AsksForThePickedMultiplierAgain()
+    {
+        StaTestThread.Run(async () =>
+        {
+            /* #11074: a 7-day lookback pulls 3.0x back to 1.0x. The 28-day lookback picked next reads at 3.0x, applies it in full, and the
+               line beside the picker goes away. */
+            var queries = new List<ViewerPerfCastQuery>();
+            var tab = new PerfCastTab();
+            tab.InitializeWith(
+                [new DarlingServer(5, "srv-a", "srv-a", true, null)],
+                (query, _) =>
+                {
+                    queries.Add(query);
+                    double applied = query.LookbackDays == 7 ? 1.0 : query.QueriesMultiplier;
+                    return Task.FromResult(new ViewerPerfCastRead(ViewerPerfCastRead.Data, null, Seed() with { QueriesMultiplierApplied = applied }));
+                });
+            var lookback = (ComboBox)tab.FindName("LookbackComboBox");
+            var picker = (ComboBox)tab.FindName("MultiplierComboBox");
+
+            lookback.SelectedIndex = 0;
             picker.SelectedIndex = 4;
-            tab.Show(new ViewerPerfCastRead(ViewerPerfCastRead.Data, null, Seed() with { QueriesMultiplierApplied = 1.66 }));
-            Assert.Equal("1.66x", Picked());
-            Assert.Equal(1.66, ((PerfCastTab.PickerChoice<double>)picker.SelectedItem).Value);
+            await tab.LoadProjectionAsync();
+            Assert.Equal(7, queries[^1].LookbackDays);
+            Assert.Equal("applied 1.0x", Line(tab, "MultiplierAppliedLine").Text);
+            Assert.Equal("3.0x", Picked(tab));
+
+            lookback.SelectedIndex = lookback.Items.Count - 1;
+            await tab.LoadProjectionAsync();
+            Assert.Equal(PerfCastTab.LookbackDays[^1], queries[^1].LookbackDays);
+            Assert.Equal(3.0, queries[^1].QueriesMultiplier);
+            Assert.Equal(Visibility.Collapsed, Line(tab, "MultiplierAppliedLine").Visibility);
+        });
+    }
+
+    [Fact]
+    public void NoClamp_AndNoProjection_ShowNoAppliedMultiplier()
+    {
+        StaTestThread.Run(() =>
+        {
+            /* #11074: the asked multiplier applied in full shows no line, and nor does a projection with no hours to project from, which
+               reports 1.0 applied though it applied none. */
+            var tab = new PerfCastTab();
+            var picker = (ComboBox)tab.FindName("MultiplierComboBox");
+            picker.SelectedIndex = 3;
+
+            tab.Show(new ViewerPerfCastRead(ViewerPerfCastRead.Data, null, Seed() with { QueriesMultiplierApplied = 2.0 }));
+            Assert.Equal(Visibility.Collapsed, Line(tab, "MultiplierAppliedLine").Visibility);
+
+            var noData = Seed() with { NoProjectionReason = "No hour of CPU history to project from.", QueriesMultiplierApplied = 1.0, Hours = [] };
+            tab.Show(new ViewerPerfCastRead(ViewerPerfCastRead.Data, null, noData));
+            Assert.Equal(Visibility.Collapsed, Line(tab, "MultiplierAppliedLine").Visibility);
+            Assert.Equal("2.0x", Picked(tab));
         });
     }
 
