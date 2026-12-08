@@ -18,6 +18,9 @@ using Xunit;
 
 namespace Darling.Tests;
 
+/* #1776 own-store: the live test here mints its own scratch database through ScratchPostgres and never touches another
+   test's rows, so it is deliberately NOT [Collection("live-postgres")]. */
+
 /// <summary>
 /// #10981: a service stop that lands during a fleet sweep ended with a false Error, "Fleet sweep failed ... Cannot access a disposed
 /// object", because the store's data source was disposed under the sweep. The engine treats an exception that arrives after its token is
@@ -98,7 +101,6 @@ public sealed class FleetSweepShutdownTests
         }
     }
 
-    /* #1776 own-store: the test above mints its own scratch database through ScratchPostgres and never touches another. */
     private sealed class StopThenFailList(CancellationTokenSource stop, bool disposedObject) : IReadOnlyList<(int ServerId, string ServerName)>
     {
         public int Count => 1;
