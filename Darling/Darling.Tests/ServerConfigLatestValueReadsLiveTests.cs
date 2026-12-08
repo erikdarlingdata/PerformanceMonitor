@@ -21,10 +21,13 @@ namespace Darling.Tests;
 
 /* #1776 own-store: reads only the scratch database each test mints. */
 /// <summary>
-/// The reads of <c>collect.server_config</c> that need one server's newest value are held to that server's newest capture (#11009),
-/// so they do not walk every capture the server has written. Each is run over a store with several captures per server, a setting
-/// that changed between captures, and a NEWER capture from another server, and answers what it answered before the bound: the
-/// newest value of the one server, as of the end of its window.
+/// The reads of <c>collect.server_config</c> that need one server's newest value answer the newest value of that one server as of
+/// the end of their window (#11009). The analysis facts read is held to the server's newest capture so it does not walk every
+/// capture the server has written. Each read is run over a store with several captures per server, a setting that changed between
+/// captures, and a NEWER capture from another server, so a bound that took the table's newest capture instead of the server's
+/// would fail. The other three reads (max degree of parallelism for the high-DOP count, the plan-analysis server metadata and
+/// the Viewer's blocked process threshold) were already cheap and stay as they were, and are pinned here so a later bound keeps
+/// their answer.
 /// </summary>
 [Collection("live-postgres")]
 public sealed class ServerConfigLatestValueReadsLiveTests

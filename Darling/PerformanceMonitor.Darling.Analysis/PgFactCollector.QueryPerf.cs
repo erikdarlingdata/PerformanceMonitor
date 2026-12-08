@@ -35,8 +35,7 @@ public sealed partial class PgFactCollector
        current_maxdop of 0 (unlimited) or unknown (no server_config row yet) makes no configuration
        impossible, so the count is unchanged in both of those cases. The setting is the newest capture at
        or before $3, the analysis window's end, so a pass over an earlier window is held to the setting
-       that window had. #11009: the newest capture at or before $3 is found by a scalar subquery (an InitPlan, so TimescaleDB drops
-       the older chunks at run time) rather than by walking the server's captures newest-first on the capture_time index. */
+       that window had. */
     public static string QueryStatsSql => @"
 WITH current_maxdop AS
 (
@@ -45,7 +44,6 @@ WITH current_maxdop AS
     WHERE server_id = $1
     AND   configuration_name = 'max degree of parallelism'
     AND   capture_time <= $3
-    AND   capture_time = (SELECT MAX(capture_time) FROM server_config WHERE server_id = $1 AND capture_time <= $3)
     ORDER BY capture_time DESC
     LIMIT 1
 )

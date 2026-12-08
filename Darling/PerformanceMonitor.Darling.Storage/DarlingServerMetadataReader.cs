@@ -37,8 +37,7 @@ public static class DarlingServerMetadataReader
     /// three settings rule 38 and #4597 need), LEFT JOINed to the newest <c>database_config</c> row for
     /// <paramref name="databaseName"/> when one is given. Anchored on <c>server_id</c>; no time window,
     /// because "the server's current metadata" has no window, matching every other latest-snapshot config
-    /// read in this store. #11009: each of the three settings is read from the server's newest capture, found by a scalar
-    /// subquery (an InitPlan, so TimescaleDB drops the older chunks at run time) instead of walking the server's captures.
+    /// read in this store.
     /// </summary>
     public const string ServerMetadataSql = @"
 WITH props AS (
@@ -53,7 +52,6 @@ maxdop AS (
     FROM server_config
     WHERE server_id = $1
     AND   configuration_name = 'max degree of parallelism'
-    AND   capture_time = (SELECT MAX(capture_time) FROM server_config WHERE server_id = $1)
     ORDER BY capture_time DESC
     LIMIT 1
 ),
@@ -62,7 +60,6 @@ ctfp AS (
     FROM server_config
     WHERE server_id = $1
     AND   configuration_name = 'cost threshold for parallelism'
-    AND   capture_time = (SELECT MAX(capture_time) FROM server_config WHERE server_id = $1)
     ORDER BY capture_time DESC
     LIMIT 1
 ),
@@ -71,7 +68,6 @@ maxmem AS (
     FROM server_config
     WHERE server_id = $1
     AND   configuration_name = 'max server memory (MB)'
-    AND   capture_time = (SELECT MAX(capture_time) FROM server_config WHERE server_id = $1)
     ORDER BY capture_time DESC
     LIMIT 1
 ),

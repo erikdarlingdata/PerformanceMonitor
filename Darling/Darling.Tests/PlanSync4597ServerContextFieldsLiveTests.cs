@@ -51,16 +51,15 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)", connection);
         await command.ExecuteNonQueryAsync();
     }
 
-    /* #11009: one capture's rows share a capture_time, as the collector writes them, and the reader takes the server's newest capture. */
     private static async Task SeedServerConfigAsync(
-        NpgsqlConnection connection, string configurationName, long valueInUse, DateTime captureTime)
+        NpgsqlConnection connection, string configurationName, long valueInUse)
     {
         await using var command = new NpgsqlCommand(@"
 INSERT INTO server_config
     (config_id, capture_time, server_id, server_name, configuration_name, value_configured, value_in_use)
 VALUES ($1, $2, $3, $4, $5, $6, $7)", connection);
         command.Parameters.AddWithValue(CollectionIdGenerator.Next());
-        command.Parameters.AddWithValue(DateTime.SpecifyKind(captureTime, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified));
         command.Parameters.AddWithValue(TestServerId);
         command.Parameters.AddWithValue("PlanSync4597Srv");
         command.Parameters.AddWithValue(configurationName);
@@ -110,10 +109,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)", connection);
             await PgMigrations.MigrateAsync(connection, ct);
 
             await SeedServerPropertiesAsync(connection);
-            var capture = DateTime.UtcNow;
-            await SeedServerConfigAsync(connection, "max degree of parallelism", 8, capture);
-            await SeedServerConfigAsync(connection, "cost threshold for parallelism", 50, capture);
-            await SeedServerConfigAsync(connection, "max server memory (MB)", 32768, capture);
+            await SeedServerConfigAsync(connection, "max degree of parallelism", 8);
+            await SeedServerConfigAsync(connection, "cost threshold for parallelism", 50);
+            await SeedServerConfigAsync(connection, "max server memory (MB)", 32768);
             await SeedDatabaseConfigAsync(connection, "AdventureWorks", 160);
         }
 
