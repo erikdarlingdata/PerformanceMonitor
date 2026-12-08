@@ -930,6 +930,19 @@ public sealed class StorageHeadroomProjectionTests
     }
 
     [Fact]
+    public void AddedDatabase_WithNoFileProjected_SaysNoFileIsProjected()
+    {
+        // #11073: with no file projected at all (a log file only), the sentence says so instead of naming a projected file's volume.
+        var log = Series("LOG", 2, 60, d => 1000m + 5m * d, 0m, 102400m);
+        var added = VolumeAddition(TenantStorage(100, null), upper: false);
+
+        var result = StorageHeadroomProjection.Project(new[] { log }, AsOf, 90, 1m, addedOnVolume: added);
+
+        Assert.Empty(result.Files);
+        Assert.EndsWith("and no file's projection moves with it: no file is projected.", result.Assumptions.Single(a => a.Key == "added_databases").Sentence, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void AddedSchema_WithNoGrowthMeasured_OnACaseTwinOfTheHost_SaysTheGrowthIsNotKnown()
     {
         // #11051: App has no file rows and APP matches it only without case, so the addition goes on neither.

@@ -38,7 +38,10 @@ namespace PerformanceMonitor.Darling.Storage;
 ///
 /// <para><b>An interrupted build leaves an INVALID index behind</b> (a <c>CREATE INDEX CONCURRENTLY</c> that is
 /// cancelled or fails mid-build). <c>IF NOT EXISTS</c> would silently keep it, so <see cref="EnsureAsync"/> reads
-/// validity first and drops an INVALID leftover before building.</para>
+/// validity first and drops an INVALID leftover before building. #11061: a build that fails (not one cut short by the
+/// service stopping) also drops its own leftover at once, under a short deadline, because an INVALID index is kept up by
+/// every insert and read by none. On a stop the drop is left to the next start, since <c>DROP INDEX CONCURRENTLY</c> waits
+/// on other transactions and would hold the stop up.</para>
 ///
 /// <para><b>Plain tables only.</b> Every index here is built <c>CREATE INDEX CONCURRENTLY</c>
 /// (<see cref="IndexSpec.PlainCreateSql"/>), which blocks no writes. TimescaleDB refuses <c>CONCURRENTLY</c> on a
@@ -86,6 +89,13 @@ public static class QueryStoreBackgroundIndexes
 
     /// <summary>Name of the btree that lets the statement-text due check seek its server's newest row (#6043).</summary>
     public const string StatementTextServerLastSeenIndexName = "collect.ix_pg_statement_text_server_last_seen";
+
+    /// <summary>Name of the covering btree over the closed-day rollup's ranking columns (#11061).</summary>
+    public const string GridDailyRankingIndexName = "collect.ix_query_store_grid_daily_ranking";
+
+    /// <summary>What follows <c>ON collect.query_store_grid_daily</c> in <see cref="GridDailyRanking"/>: the day range, and the keys statement's reads.</summary>
+    private const string GridDailyRankingDefinition =
+        "(server_id, day_utc) INCLUDE (" + QueryStoreClosedDayRollup.GridKeyColumns + ", avg_duration_us_wsum)";
 
     /// <summary>What the ensure does about one index.</summary>
     public enum IndexAction
@@ -329,6 +339,31 @@ public static class QueryStoreBackgroundIndexes
         "DROP INDEX CONCURRENTLY IF EXISTS collect.ix_pg_statement_text_server_last_seen;",
         IndexDefinition: "(server_id, last_seen)");
 
+    /// <summary>
+    /// A covering btree on <c>collect.query_store_grid_daily (server_id, day_utc)</c> that carries what the grid's ranking statement reads
+    /// (#11061), built <c>CONCURRENTLY</c> (the table is a plain heap).
+    ///
+    /// <para><b>Why.</b> The Query Store grid's keys statement (<c>QueryStoreTopRollupKeysSql</c>) ranks every group of the window by
+    /// <c>SUM(avg_duration_us_wsum)</c>. For the closed days it reads, from each daily row, the six group columns and that one sum, and nothing
+    /// else, but the rows are wide (33 more double precision columns and the plan-state columns), so a bitmap heap scan loaded a wide page for about each
+    /// 57 rows: on #11061's lab store 7,395 heap blocks for 420,000 rows. This index holds those seven columns for the same rows, so the planner takes an
+    /// Index Only Scan over a quarter of the width. The ranking is fixed (<c>RankByDuration</c>, not chosen per sort), so one sum is the whole
+    /// INCLUDE list. The by-keys statement reads the wide rows of its kept keys through <c>idx_query_store_grid_daily_query</c> and does not use this
+    /// index. The unique index has the six group columns too but no sum, so it cannot serve the read alone.</para>
+    ///
+    /// <para><b>HOT is not in play.</b> The tick writes the table by deleting a (server, day) and inserting it again
+    /// (<see cref="QueryStoreClosedDayRollup"/>), never by updating a row, so a column in the INCLUDE list costs no heap-only update.</para>
+    ///
+    /// <para><b>Until it is built</b> the statement is unchanged and reads the heap, as before: it names no index.</para>
+    /// </summary>
+    public static readonly IndexSpec GridDailyRanking = new(
+        GridDailyRankingIndexName,
+        "collect.query_store_grid_daily",
+        "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_query_store_grid_daily_ranking "
+        + "ON collect.query_store_grid_daily " + GridDailyRankingDefinition + ";",
+        "DROP INDEX CONCURRENTLY IF EXISTS collect.ix_query_store_grid_daily_ranking;",
+        IndexDefinition: GridDailyRankingDefinition);
+
     /// <summary>Every background index, in the order the one delayed task ensures them.</summary>
     public static readonly IReadOnlyList<IndexSpec> All = new[]
     {
@@ -340,6 +375,7 @@ public static class QueryStoreBackgroundIndexes
         WideDatabaseQueryFirstExec,
         LatestDatabaseQueryFirstExec,
         StatementTextServerLastSeen,
+        GridDailyRanking,
     };
 
     /* One read of everything the decision needs. The names are bound, never interpolated. */
@@ -635,13 +671,67 @@ SELECT EXISTS
         }
 
         var started = System.Diagnostics.Stopwatch.StartNew();
-        await using (var build = new NpgsqlCommand(spec.PlainCreateSql, connection) { CommandTimeout = BuildTimeoutSeconds })
+        try
         {
+            await using var build = new NpgsqlCommand(spec.PlainCreateSql, connection) { CommandTimeout = BuildTimeoutSeconds };
             await build.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            await DropInvalidLeftoverOfFailedBuildAsync(connection, spec.IndexName, spec.PlainDropSql, logger, cancellationToken).ConfigureAwait(false);
+            throw;
         }
 
         logger.LogInformation(
             "Query Store index {Index} built in {Seconds:F1}s (valid).", spec.IndexName, started.Elapsed.TotalSeconds);
+    }
+
+    /// <summary>Deadline, in seconds, of the drop that cleans up after a failed build (#11061), on a command and a token of its own.</summary>
+    internal const int FailedBuildDropTimeoutSeconds = 30;
+
+    /// <summary>
+    /// #11061: a <c>CREATE INDEX CONCURRENTLY</c> that fails part way (a statement timeout, a deadlock, a full disk) leaves its index
+    /// INVALID. Inserts keep maintaining it and no read uses it, so a leftover costs write time for nothing until the next start's
+    /// state check drops it. The build's own failure path drops it now, on a fresh command under a deadline of its own, since the
+    /// caller's token may be the thing that ended the build. The deadline is linked to <paramref name="cancellationToken"/>, so a
+    /// stop that arrives while <c>DROP INDEX CONCURRENTLY</c> waits on other transactions ends the wait at once instead of holding the
+    /// stop up for the deadline. The drop is skipped when the index turned out valid (the failure came after the build committed)
+    /// and when no catalog row exists at all, which logs nothing. A drop that fails or is cancelled is a Warning and the original
+    /// failure still propagates: the next start's check covers the leftover as before. The caller does not call this when its own
+    /// token is already cancelled.
+    /// </summary>
+    private static async Task DropInvalidLeftoverOfFailedBuildAsync(
+        NpgsqlConnection connection, string indexName, string dropSql, ILogger logger, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(TimeSpan.FromSeconds(FailedBuildDropTimeoutSeconds));
+            /* NULL is no catalog row, true is a valid index, false is the INVALID leftover. BuiltSql folds a missing row into false,
+               so it cannot tell "absent" from "INVALID" and is not used here. */
+            bool? valid;
+            await using (var probe = new NpgsqlCommand(
+                "SELECT i.indisvalid FROM pg_index AS i WHERE i.indexrelid = to_regclass($1);", connection) { CommandTimeout = FailedBuildDropTimeoutSeconds })
+            {
+                probe.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = indexName });
+                valid = await probe.ExecuteScalarAsync(deadline.Token).ConfigureAwait(false) as bool?;
+            }
+
+            if (valid != false)
+            {
+                return;
+            }
+
+            await using var drop = new NpgsqlCommand(dropSql, connection) { CommandTimeout = FailedBuildDropTimeoutSeconds };
+            await drop.ExecuteNonQueryAsync(deadline.Token).ConfigureAwait(false);
+            logger.LogInformation("Query Store index {Index}: the failed build's INVALID leftover was dropped.", indexName);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(
+                "Query Store index {Index}: dropping the failed build's INVALID leftover did not finish, so the next start drops it: {ExceptionType}{SqlState}: {Message}",
+                indexName, ex.GetType().Name, SqlStateSuffix(ex), ex.Message);
+        }
     }
 
     /// <summary>Deadline for the lock wait of the short DDL the partitioned path runs, in seconds.</summary>
@@ -769,9 +859,19 @@ ORDER BY c.relname;";
 
                 if (childValid is null)
                 {
-                    await using var build = new NpgsqlCommand(
-                        $"CREATE INDEX CONCURRENTLY IF NOT EXISTS {childName} ON {leaf} {spec.IndexDefinition};", connection) { CommandTimeout = BuildTimeoutSeconds };
-                    await build.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                    try
+                    {
+                        await using var build = new NpgsqlCommand(
+                            $"CREATE INDEX CONCURRENTLY IF NOT EXISTS {childName} ON {leaf} {spec.IndexDefinition};", connection) { CommandTimeout = BuildTimeoutSeconds };
+                        await build.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception) when (!cancellationToken.IsCancellationRequested)
+                    {
+                        /* #11061: the leaf's failed build leaves its child INVALID and unattached; drop it now, as the plain path does. */
+                        await DropInvalidLeftoverOfFailedBuildAsync(
+                            connection, childQualified, $"DROP INDEX CONCURRENTLY IF EXISTS {childQualified};", logger, cancellationToken).ConfigureAwait(false);
+                        throw;
+                    }
                 }
 
                 try
