@@ -109,7 +109,7 @@ public static class SqlLimitsSummaries
                 // Crossed at today's queries too: the finding states today's use first and says so, then the use at the multiplier.
                 state = PerfCastHeadroomState.ReachedAtToday;
                 reachedAt = 1d;
-                f = f with { Used = atToday.Used, Sentence = $"{atToday.Sentence} Today's queries already reach this limit. {f.Sentence}" };
+                f = f with { Used = atToday.Used, UsedShown = atToday.UsedShown, Sentence = $"{atToday.Sentence} Today's queries already reach this limit. {f.Sentence}" };
             }
             else
             {
