@@ -69,6 +69,11 @@ public sealed class ProcedureStatsRankingBitmapLiveTests
         {
             await SeedAsync(connection, ct);
             await Run(connection, "ANALYZE collect.procedure_stats", ct);
+            if (Environment.GetEnvironmentVariable("PM11070_ANALYZE_FIRST") == "1")
+            {
+                await Run(connection, "VACUUM (ANALYZE) _timescaledb_internal.\"_materialized_hypertable_" + await RollupId(connection, ct) + "\"", ct);
+            }
+
             await DiagAsync(connection, "seeded+analyzed", ct);
 
             var expected = await RawGridAsync(connection, Window.Start, Window.End, ct);
@@ -92,6 +97,29 @@ public sealed class ProcedureStatsRankingBitmapLiveTests
             var start = await CountersAsync(connection, ct, -1);
             await DiagAsync(connection, "beforeControl", ct, await ExplainAsync(connection, fromClause, whole, false, ct));
             var afterControl = await RunControlAsync(connection, measured, fromClause, whole, start.Read, ct);
+            if (Environment.GetEnvironmentVariable("PM11070_EXPERIMENT") == "1")
+            {
+                await Run(connection, "VACUUM (ANALYZE) _timescaledb_internal.\"_materialized_hypertable_" + await RollupId(connection, ct) + "\"", ct);
+                await DiagAsync(connection, "EXPERIMENT after VACUUM ANALYZE of the rollup", ct, await ExplainAsync(connection, fromClause, whole, false, ct));
+                foreach (var settings in new[] { new[] { "enable_seqscan" }, new[] { "enable_seqscan", "enable_indexscan" },
+                    new[] { "enable_indexscan" }, new[] { "enable_bitmapscan" } })
+                {
+                    foreach (var name in settings)
+                    {
+                        await Run(connection, "SET " + name + " = off", ct);
+                    }
+
+                    try
+                    {
+                        await DiagAsync(connection, "EXPERIMENT off: " + string.Join(",", settings), ct, await ExplainAsync(connection, fromClause, whole, false, ct));
+                    }
+                    finally
+                    {
+                        await Run(connection, "RESET ALL", ct);
+                    }
+                }
+            }
+
             await DiagAsync(connection, "afterControl " + start + " -> " + afterControl, ct,
                 afterControl.RollupFetched > start.RollupFetched && afterControl.Fetched > start.Fetched ? null : await ExplainAsync(connection, fromClause, whole, true, ct));
             Assert.True(afterControl.Fetched > start.Fetched,
@@ -130,6 +158,13 @@ public sealed class ProcedureStatsRankingBitmapLiveTests
         }
     }
 
+
+    private static async Task<string> RollupId(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(
+            "SELECT materialization_hypertable_name FROM timescaledb_information.continuous_aggregates WHERE view_name = 'procedure_stats_io_hourly'", connection);
+        return ((string)(await command.ExecuteScalarAsync(ct))!).Replace("_materialized_hypertable_", "", StringComparison.Ordinal);
+    }
 
     private static async Task<string> ExplainAsync(NpgsqlConnection connection, string fromClause, (DateTime Start, DateTime End) whole, bool analyze, CancellationToken ct)
     {
