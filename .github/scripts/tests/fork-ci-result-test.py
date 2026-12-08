@@ -269,9 +269,21 @@ for label, ev, kw in (("success", event(), {}), ("pending", event(), {"reviews":
     check(f"attempt moves before the post ({label}): the reason names both attempts", "attempt 1" in d.reason and "attempt 2" in d.reason, True)
 d = fr.decide(event(), Stub(answers()), lambda *a: False, lambda seconds: None)
 check("attempt does not move: the write stands", (d.write, d.state), (True, "success"))
+# #11032: a fail decision (the forgive check never answers) is dropped the same way when the attempt moved before the final read
+forgive, asks = answering(None, None, None)
+stub = MovingAttempt(answers())
+d = fr.decide(event(conclusion="failure"), stub, forgive, lambda seconds: None)
+check("attempt moves before a fail decision: three asks were made", len(asks), 3)
+check("attempt moves before a fail decision: nothing written and the job does not fail", (d.write, d.fail), (False, False))
+check("attempt moves before a fail decision: the reason names both attempts", "attempt 1" in d.reason and "attempt 2" in d.reason, True)
+# #11032: a dispatch reads its run at the start, and that read's attempt is compared before the write, as for a workflow_run event
 stub = MovingAttempt(answers())
 d = fr.decide(dispatch_event(), stub, lambda *a: False, lambda seconds: None)
-check("a dispatch has no event attempt to compare: the run is read once and the write stands", (d.write, stub.asked.count(RUN)), (True, 1))
+check("a dispatch whose run moved to attempt 2 after the first read: nothing written", (d.write, d.fail), (False, False))
+check("a dispatch whose run moved: the reason names both attempts", "attempt 1" in d.reason and "attempt 2" in d.reason, True)
+stub = Stub(answers())
+d = fr.decide(dispatch_event(), stub, lambda *a: False, lambda seconds: None)
+check("a dispatch whose attempt does not move: the write stands, the run is read at the start and again at the end", (d.write, stub.asked.count(RUN)), (True, 2))
 
 
 class FakeDone:
@@ -649,6 +661,24 @@ with tempfile.TemporaryDirectory() as tmp:
     check("main when the forgive check never answers: no status", (lines.get("write"), lines.get("state")), ("false", ""))
     check("main when the forgive check never answers: the reason says to re-run", "re-run" in lines.get("reason", ""), True)
     check("main when the forgive check never answers: it waited between the asks", len(waits), 2)
+    # #11032: a read that fails at the final attempt check exits 1 (visible) and writes no status
+    class FinalReadFails(Stub):
+        """The run answers on its first read and raises FetchError on the second, the final attempt check."""
+        def __call__(self, path, params=None, paginate=False):
+            if path == RUN and self.asked.count(RUN) >= 1:
+                self.asked.append(path)
+                raise fr.FetchError("HTTP 502")
+            return super().__call__(path, params, paginate)
+    with open(ev, "w", encoding="utf-8") as fh:
+        json.dump(event(), fh)
+    open(out, "w", encoding="utf-8").close()
+    stub = FinalReadFails(answers())
+    rc = fr.main(["--event", ev, "--github-output", out], fetch=stub)
+    with open(out, encoding="utf-8") as fh:
+        lines = dict(ln.rstrip("\n").split("=", 1) for ln in fh if "=" in ln)
+    check("main on a failed final attempt read: the run was read twice", stub.asked.count(RUN), 2)
+    check("main on a failed final attempt read: exit 1", rc, 1)
+    check("main on a failed final attempt read: no status", (lines.get("write"), lines.get("state")), ("false", ""))
     with open(ev, "w", encoding="utf-8") as fh:
         json.dump(event(run_event="push"), fh)
     rc = fr.main(["--event", ev, "--github-output", out], fetch=Stub({}))
