@@ -151,7 +151,7 @@ LIMIT 1";
                #5644 W1: both sides count WAITS, not report rows (BlockingWaits.WaitsCteSql, the definition the
                alert engine, the analysis fact and Darling's fleet tile share): SQL Server writes a report for a
                still-blocked session every threshold seconds, so one one-minute wait counted about eleven times. */
-            cmd.CommandText = (@"
+            cmd.CommandText = plan.Apply(@"
 WITH " + BlockingWaits.WaitsCteSql(
                 BlockingWaits.SqlDialect.DuckDb, "xe_waits",
                 @"SELECT blocked_spid, blocking_spid, event_time, wait_time_ms
@@ -181,7 +181,7 @@ SELECT COALESCE(NULLIF(
         {
             using (var cmd = connection.CreateCommand())
             {
-                cmd.CommandText = (@"
+                cmd.CommandText = plan.Apply(@"
 SELECT " + StoredEventCopies.DeadlockDistinctCount + @"
 FROM v_deadlocks AS dl
 WHERE server_id = $1 AND deadlock_time >= $2");
