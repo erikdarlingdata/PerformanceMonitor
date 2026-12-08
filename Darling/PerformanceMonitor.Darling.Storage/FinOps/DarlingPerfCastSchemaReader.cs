@@ -59,8 +59,8 @@ public sealed record PerfCastSchemaRead(
     /// a size, so database_name naming one is a collected database (the engine's <see cref="TenantGrowthRequest.ObservedHostDatabaseNames"/>).</summary>
     public IReadOnlyList<string> IndexDatabases { get; init; } = [];
 
-    /// <summary>The engine's inputs: one unit per schema seen in either read, named database.schema, with its CPU hours, size and growth,
-    /// and the statement CPU hours.</summary>
+    /// <summary>The engine's inputs: one unit per schema with a counted CPU hour or a size, named database.schema, with its CPU hours,
+    /// size and growth, and the statement CPU hours.</summary>
     public (List<TenantDatabaseInput> Units, List<TenantDatabaseCpuHour> StatementCpuHours) ToEngineInputs()
     {
         var sizes = SchemaSizes.ToDictionary(s => (s.DatabaseName, s.SchemaName));
