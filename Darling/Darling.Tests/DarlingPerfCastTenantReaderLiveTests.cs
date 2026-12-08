@@ -605,6 +605,38 @@ VALUES (7100, $1, $2, $3, 'db_log', 2, 'db_log_log', 'LOG', 20, 200, -1, 'L:\', 
         });
     }
 
+    /// <summary>#11016: a rollup hour with no raw rows reads the same at an as_of on the hour and at one tick (100 ns) past it. PostgreSQL
+    /// keeps microseconds, so a start one tick past 01:00 is 01:00 to the SQL, and the plan cuts it the same way: over (01:00, 06:00] the
+    /// rollup serves 01:00 to 05:00 at both as_ofs. db_a's 1 s at 01:10 and 2 s at 03:20 are in the rollup alone, the raw rows deleted, so
+    /// hour 01 reads 1000 ms only from the rollup.</summary>
+    [Fact]
+    public async Task A_rollup_hour_with_no_raw_rows_reads_the_same_at_an_as_of_on_the_hour_and_one_tick_past_it()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await StatementAsync(c, ct, "db_a", Day.AddHours(1).AddMinutes(10), 1_000_000);
+            await StatementAsync(c, ct, "db_a", Day.AddHours(3).AddMinutes(20), 2_000_000);
+        }, async (postgres, connectionString, ct) =>
+        {
+            await using (var owner = new NpgsqlConnection(connectionString))
+            {
+                await owner.OpenAsync(ct);
+                await DarlingMcpTestData.ExecAsync(owner, ct, MaterializedIoHourly());
+                await DarlingMcpTestData.ExecAsync(owner, ct, "DELETE FROM collect.query_stats");
+            }
+
+            var asOf = DateTime.SpecifyKind(Day.AddHours(6), DateTimeKind.Utc);
+            var coverage = Measured(Day, Day.AddHours(6));
+            var onHour = await ReadAsync(postgres, ct, coverage, asOf, TimeSpan.FromHours(5));
+            var past = await ReadAsync(postgres, ct, coverage, asOf.AddTicks(1), TimeSpan.FromHours(5));
+            Assert.Equal(new double?[] { 1000, null, 2000, null, null, null }, CpuOf(onHour, "db_a"));
+            Assert.Equal(CpuOf(onHour, "db_a"), CpuOf(past, "db_a"));
+            Assert.Equal(5, onHour.Collector.RollupHours);
+            Assert.Equal(onHour.Collector.RollupHours, past.Collector.RollupHours);
+            Assert.Equal(onHour.Collector.RawHours, past.Collector.RawHours);
+        });
+    }
+
     /// <summary>A store whose rollup is the legacy hourly alone (no interval or io hourly): its floor and ceiling as given.</summary>
     private static Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> LegacyOnly(DateTime floor, DateTime ceiling)
     {

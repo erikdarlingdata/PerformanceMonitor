@@ -278,6 +278,12 @@ ORDER BY 1";
     internal static (bool Measured, HourlyPlan? Plan) PlanHourly(RollupCoverage coverage, string legacyHourly, DateTime startUtc, DateTime endUtc)
     {
         ArgumentNullException.ThrowIfNull(coverage);
+
+        /* #11016: the SQL reads $2 and $3 at microsecond precision, so the plan takes both cut the same way, each on its own. A start under
+           1 us past an hour is on the hour to the raw arms, so the rollup serves that hour, as it does at the hour itself, and the hour
+           still reads once its raw rows have expired. */
+        startUtc = PerfCastRawCpu.ToMicrosecond(startUtc);
+        endUtc = PerfCastRawCpu.ToMicrosecond(endUtc);
         var hourly = coverage.IoServedHourlyFor(legacyHourly, startUtc);
         if (coverage.HourlyEndCeiling(hourly, startUtc) is not DateTime ceiling
             || coverage.For(legacyHourly, null).HourlyFloorUtc is not DateTime floor)

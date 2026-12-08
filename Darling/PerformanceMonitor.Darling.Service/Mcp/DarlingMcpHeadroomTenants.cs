@@ -157,6 +157,10 @@ internal static class DarlingMcpHeadroomTenants
 
             var asOf = DateTime.SpecifyKind(windowEnd, DateTimeKind.Utc);
             var lookback = TimeSpan.FromDays(lookbackDays);
+            /* #11016: the window the engine divides each edge hour's CPU by is the one the reads count it over, each end cut to the
+               microsecond on its own as the SQL and the workload group reader cut it. */
+            var cutStart = PerfCastRawCpu.ToMicrosecond(asOf - lookback);
+            var cutEnd = PerfCastRawCpu.ToMicrosecond(asOf);
             var templateName = string.IsNullOrWhiteSpace(template) ? null : template.Trim();
             PerfCastTenantRead? read = null;
             PerfCastSchemaRead? schemaRead = null;
@@ -187,7 +191,7 @@ internal static class DarlingMcpHeadroomTenants
 
                 bool defaultIsTenant = ask.Include?.Any(n => string.Equals(n.Trim(), DarlingPerfCastWorkloadGroupReader.DefaultGroup, StringComparison.OrdinalIgnoreCase)) == true;
                 request = new TenantGrowthRequest(groupRead.ToEngineInputs(defaultIsTenant), cpuRead.CpuHours, cpuRead.CpuCounts, asOf, tenantsToAdd, templateName, null,
-                    WindowStartUtc: asOf - lookback, WindowEndUtc: asOf)
+                    WindowStartUtc: cutStart, WindowEndUtc: cutEnd)
                 {
                     Unit = TenantUnitKind.WorkloadGroup,
                     Include = ask.Include,
@@ -202,7 +206,7 @@ internal static class DarlingMcpHeadroomTenants
                 schemaRead = await DarlingPerfCastSchemaReader.ReadAsync(postgres, serverId, lookback, asOf, deadline, linked.Token);
                 var (units, statement) = schemaRead.ToEngineInputs();
                 request = new TenantGrowthRequest(units, cpuRead.CpuHours, cpuRead.CpuCounts, asOf, tenantsToAdd, templateName, null,
-                    WindowStartUtc: asOf - lookback, WindowEndUtc: asOf)
+                    WindowStartUtc: cutStart, WindowEndUtc: cutEnd)
                 {
                     Unit = TenantUnitKind.Schema,
                     StatementCpuHours = statement,
@@ -220,7 +224,7 @@ internal static class DarlingMcpHeadroomTenants
                 // percent of its part inside the window.
                 request = new TenantGrowthRequest(
                     Inputs(read), cpuRead.CpuHours, cpuRead.CpuCounts, asOf, tenantsToAdd, templateName, read.SizeInventory,
-                    WindowStartUtc: asOf - lookback, WindowEndUtc: asOf)
+                    WindowStartUtc: cutStart, WindowEndUtc: cutEnd)
                 {
                     Include = ask.Include,
                     Exclude = ask.Exclude,

@@ -39,9 +39,10 @@ PR_PATH = ".github/workflows/pr.yml"
 
 
 def run_object(run_event="pull_request", head_repo=FORK, head_sha=SHA, branch="patch-1", run_id=RUN_ID, conclusion="success",
-               path=PR_PATH):
+               path=PR_PATH, run_attempt=1):
     """A workflow run as the event payload and the runs API describe it. head_repo None leaves the head repository out."""
-    run = {"id": run_id, "event": run_event, "head_sha": head_sha, "head_branch": branch, "path": path, "conclusion": conclusion}
+    run = {"id": run_id, "event": run_event, "head_sha": head_sha, "head_branch": branch, "path": path, "conclusion": conclusion,
+           "run_attempt": run_attempt}
     if head_repo is not None:
         run["head_repository"] = {"full_name": head_repo, "owner": {"login": head_repo.split("/")[0]}}
     return run
@@ -78,7 +79,7 @@ class Stub:
         return [(p, pg) for (c, p, pg) in self.calls if c == path]
 
 
-JOBS = f"repos/{REPO}/actions/runs/{RUN_ID}/jobs"
+JOBS = f"repos/{REPO}/actions/runs/{RUN_ID}/attempts/1/jobs"  # #11015: one attempt's jobs
 RUN = f"repos/{REPO}/actions/runs/{RUN_ID}"
 PULLS = f"repos/{REPO}/pulls"
 PULL = f"repos/{REPO}/pulls/7"
@@ -128,6 +129,7 @@ def answers(verdict="success", pulls=None, files=(), entries=None, changed_files
     if changed_files is not OMIT:
         pr_object["changed_files"] = len(listed) if changed_files is None else changed_files
     out = {
+        RUN: run_object(),
         JOBS: jobs(verdict),
         PULLS: [pull()] if pulls is None else pulls,
         PULL: pr_object,
@@ -154,7 +156,7 @@ check("green: description", d.description, "CI passed")
 check("green: sha", d.sha, SHA)
 check("green: run id", getattr(d, "run_id", None), str(RUN_ID))
 check("green: reads the jobs, the pulls, the pull request, the files, the runs, the reviews and the reviewer's permission",
-      sorted(stub.asked), sorted([JOBS, PULLS, PULL, FILES, RUNS, REVIEWS, PERM("maint")]))
+      sorted(stub.asked), sorted([RUN, JOBS, PULLS, PULL, FILES, RUNS, REVIEWS, PERM("maint")]))
 
 # --- a red verdict writes failure, names the conclusion, and reads no reviews ---------------------------------------------------
 d, stub = decide(verdict="failure")
@@ -181,10 +183,9 @@ def forgiving(repo, run_id, attempt):
     asked.append((repo, run_id, attempt))
     return True
 ev = event(conclusion="failure")
-ev["workflow_run"]["run_attempt"] = 2
 d, _ = decide(ev, forgive=forgiving)
 check("run failed, legs forgiven: state", (d.write, d.state), (True, "success"))
-check("run failed, legs forgiven: asks the script for this repository, run and attempt", asked, [(REPO, str(RUN_ID), 2)])
+check("run failed, legs forgiven: asks the script for this repository, run and attempt", asked, [(REPO, str(RUN_ID), 1)])
 d, _ = decide(event(conclusion="failure"), forgive=lambda *a: False)
 check("run failed, legs not forgiven: state", (d.write, d.state), (True, "failure"))
 asked.clear()
@@ -194,6 +195,48 @@ d, _ = decide(verdict="failure", forgive=forgiving)
 check("red verdict: the script is not asked", (d.state, asked), ("failure", []))
 d, _ = decide(event(conclusion="failure"), forgive=forgiving, reviews=[])
 check("run failed, legs forgiven, no approval: pending as for a green run", d.state, "pending")
+# --- #11015: one attempt for the verdict read and the forgive script, and nothing written for an attempt that is not the current one ---
+asked.clear()
+jobs_2 = f"repos/{REPO}/actions/runs/{RUN_ID}/attempts/2/jobs"
+a = answers()
+a[RUN] = run_object(run_attempt=2)
+a[jobs_2] = jobs()
+stub = Stub(a)
+d = fr.decide(event(conclusion="failure", run_attempt=2), stub, forgiving)
+check("attempt 2 is current: the verdict is read from attempt 2's jobs", jobs_2 in stub.asked, True)
+check("attempt 2 is current: the script is asked for attempt 2", (d.state, asked), ("success", [(REPO, str(RUN_ID), 2)]))
+asked.clear()
+a = answers()
+a[RUN] = run_object(run_attempt=2)
+stub = Stub(a)
+d = fr.decide(event(conclusion="failure", run_attempt=1), stub, forgiving)
+check("an older attempt's event while the run is on attempt 2: no write", d.write, False)
+check("an older attempt's event: the reason names both attempts", "attempt 1" in d.reason and "attempt 2" in d.reason, True)
+check("an older attempt's event: no jobs read, no script", (JOBS in stub.asked, asked), (False, []))
+
+# --- #11015: a forgive check that could not run writes nothing, so a green run is not turned red by an API error ---------------
+d, _ = decide(event(conclusion="failure"), forgive=lambda *a: None)
+check("could not check the legs: no write", d.write, False)
+check("could not check the legs: the reason says so", "could not be checked" in d.reason, True)
+
+
+class FakeDone:
+    def __init__(self, returncode):
+        self.returncode = returncode
+
+
+# forgives_failed_legs maps the script's exit codes: 0 forgiven, 1 not forgiven, anything else (2, a shell that is missing) could not check.
+real_run = fr.subprocess.run
+try:
+    for code, want in ((0, True), (1, False), (2, None), (127, None)):
+        fr.subprocess.run = lambda *a, _c=code, **k: FakeDone(_c)
+        check(f"forgive script exit {code}", fr.forgives_failed_legs(REPO, str(RUN_ID), 1), want)
+    def cannot_run(*a, **k):
+        raise OSError("no bash")
+    fr.subprocess.run = cannot_run
+    check("forgive script cannot run", fr.forgives_failed_legs(REPO, str(RUN_ID), 1), None)
+finally:
+    fr.subprocess.run = real_run
 d, stub = decide(event(conclusion=None))
 check("run not completed: no write", d.write, False)
 check("run not completed: no reads", stub.asked, [])
@@ -221,15 +264,15 @@ check("a run of another workflow: no write", d.write, False)
 check("a run of another workflow: no reads", stub.asked, [])
 
 # --- a run with no verdict (the plan asked for nothing) writes nothing, as the run itself would ------------------------------------
-stub = Stub({JOBS: jobs(present=False)})
+stub = Stub({RUN: run_object(), JOBS: jobs(present=False)})
 d = fr.decide(event(), stub)
 check("no verdict job: no write", d.write, False)
 check("no verdict job: reason", "CI verdict" in d.reason, True)
-check("no verdict job: stops after the jobs read", stub.asked, [JOBS])
-stub = Stub({JOBS: jobs(verdict="skipped")})
+check("no verdict job: stops after the jobs read", stub.asked, [RUN, JOBS])
+stub = Stub({RUN: run_object(), JOBS: jobs(verdict="skipped")})
 d = fr.decide(event(), stub)
 check("skipped verdict: no write", d.write, False)
-stub = Stub({JOBS: jobs(verdict=None)})
+stub = Stub({RUN: run_object(), JOBS: jobs(verdict=None)})
 d = fr.decide(event(), stub)
 check("verdict with no conclusion yet: no write", d.write, False)
 
@@ -237,7 +280,7 @@ check("verdict with no conclusion yet: no write", d.write, False)
 d, stub = decide(pulls=[pull(sha=OTHER_SHA)])
 check("head moved: no write", d.write, False)
 check("head moved: reason names the sha", SHA[:9] in d.reason, True)
-check("head moved: stops before the files and the runs", sorted(stub.asked), sorted([JOBS, PULLS]))
+check("head moved: stops before the files and the runs", sorted(stub.asked), sorted([RUN, JOBS, PULLS]))
 d, _ = decide(pulls=[])
 check("no open pull request: no write", d.write, False)
 d, _ = decide(pulls=[pull(sha=SHA, repo="third/repo")])
@@ -465,7 +508,7 @@ check("the HTTP status is read from gh's message",
        parse("dial tcp: connection refused") if parse else "missing"), (404, 403, None))
 
 # --- a read that fails writes nothing and is reported, never guessed --------------------------------------------------------------------
-for path in (JOBS, PULLS, PULL, FILES, RUNS, REVIEWS, PERM("maint")):
+for path in (RUN, JOBS, PULLS, PULL, FILES, RUNS, REVIEWS, PERM("maint")):
     a = answers()
     a[path] = fr.FetchError("boom")
     try:

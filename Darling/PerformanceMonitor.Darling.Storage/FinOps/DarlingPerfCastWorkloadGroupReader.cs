@@ -145,11 +145,12 @@ GROUP BY 1";
         }
 
         /* #11004: PostgreSQL reads $2 and $3 at microsecond precision, so as_of and the start are cut to the microsecond here, before the
-           hours and each hour's covered part are worked out from them: an as_of under 1 us past an hour is on the hour to both. #11019: each
-           end is cut on its own, the start from as_of minus the lookback, so the start is the microsecond that instant falls in. */
+           hours and each hour's covered part are worked out from them: an as_of under 1 us past an hour is on the hour to both. #11016:
+           each end is cut on its own, the start from as_of minus the lookback, so a lookback with sub-microsecond ticks cannot move the
+           start a microsecond earlier than that instant cut. */
         var asOf = DateTime.SpecifyKind(asOfUtc, DateTimeKind.Unspecified);
-        var end = ToMicrosecond(asOf);
-        var start = ToMicrosecond(asOf - lookback);
+        var end = PerfCastRawCpu.ToMicrosecond(asOf);
+        var start = PerfCastRawCpu.ToMicrosecond(asOf - lookback);
         var timeoutSeconds = Math.Max(1, (int)Math.Ceiling(deadline.TotalSeconds));
         using var deadlineSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadlineSource.CancelAfter(deadline);
@@ -178,10 +179,6 @@ GROUP BY 1";
             throw new TimeoutException($"The PerfCast workload group read ran past its {deadline.TotalSeconds:0.#} s deadline.", ex);
         }
     }
-
-    /// <summary>The instant <paramref name="value"/> cut to the microsecond, the precision PostgreSQL keeps.</summary>
-    private static DateTime ToMicrosecond(DateTime value) =>
-        new(value.Ticks - (value.Ticks % TimeSpan.TicksPerMicrosecond), value.Kind);
 
     /// <summary>The status a run denied its grant logs.</summary>
     public const string PermissionsStatus = "PERMISSIONS";

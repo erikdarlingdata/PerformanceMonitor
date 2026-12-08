@@ -53,12 +53,13 @@ def green(number):
     return leg(number, conclusion="success", cleanup="success")
 
 
-def run_script(*jobs):
+def run_script(*jobs, env_extra=None):
     with tempfile.TemporaryDirectory() as tmp:
         path = os.path.join(tmp, "jobs.json").replace("\\", "/")
         with open(path, "w", encoding="utf-8") as fh:
             json.dump({"total_count": len(jobs), "jobs": [{"name": "CI plan", "conclusion": "success"}, *jobs]}, fh)
-        env = {k: v for k, v in os.environ.items() if not k.startswith("GITHUB_")}
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("GITHUB_", "FORGIVE_"))}
+        env.update(env_extra or {})
         done = subprocess.run([bash, script, "--jobs-file", path], env=env, capture_output=True, text=True, timeout=60)
     return done.returncode, done.stdout
 
@@ -101,6 +102,45 @@ check("no failed leg: exit", rc, 1)
 check("no failed leg: the reason", "No failed test leg found" in out, True)
 rc, _ = run_script()
 check("no test leg at all: exit", rc, 1)
+
+# #11015: the nightly's darling-pg shards are judged by the same rule under their own job and test step names.
+def pg_shard(number, conclusion="failure", test="success", cleanup="failure"):
+    steps = [step("Set up job"), step("Run Darling PG tests", test), step("Stop PostgreSQL", cleanup),
+             step("Post Run actions/checkout", cleanup), step("Complete job")]
+    return {"name": f"Darling PostgreSQL tests (shard {number})", "conclusion": conclusion, "steps": steps}
+
+
+PG_ENV = {"FORGIVE_JOB_PREFIX": "Darling PostgreSQL tests (shard ", "FORGIVE_TEST_STEP_PREFIX": "Run Darling PG tests"}
+rc, out = run_script(pg_shard(0, "success", cleanup="success"), pg_shard(1), env_extra=PG_ENV)
+check("darling-pg shard with failed cleanup only: exit", rc, 0)
+check("darling-pg shard with failed cleanup only: the shard is named", "Darling PostgreSQL tests (shard 1) forgiven" in out, True)
+rc, _ = run_script(pg_shard(1), pg_shard(2, test="failure"), env_extra=PG_ENV)
+check("darling-pg shard whose tests failed stands: exit", rc, 1)
+rc, _ = run_script(pg_shard(1))
+check("darling-pg shards under the default prefixes are not judged: exit", rc, 1)
+rc, _ = run_script(leg(2), env_extra=PG_ENV)
+check("PR test legs under the darling-pg prefixes are not judged: exit", rc, 1)
+
+# #11015: a check that could not run exits 2, not 1, so fork-ci-result.py can leave a status alone and not write a failure.
+with tempfile.TemporaryDirectory() as tmp:
+    bad = os.path.join(tmp, "bad.json").replace("\\", "/")
+    with open(bad, "w", encoding="utf-8") as fh:
+        fh.write("this is not json")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GITHUB_", "FORGIVE_"))}
+    done = subprocess.run([bash, script, "--jobs-file", bad], env=env, capture_output=True, text=True, timeout=60)
+    check("jobs file that is not JSON: exit", done.returncode, 2)
+    # A gh that fails on the jobs read, found first on PATH.
+    fake = os.path.join(tmp, "bin")
+    os.mkdir(fake)
+    with open(os.path.join(fake, "gh"), "w", encoding="utf-8", newline="\n") as fh:
+        fh.write("#!/usr/bin/env bash\necho 'HTTP 502' >&2\nexit 1\n")
+    os.chmod(os.path.join(fake, "gh"), 0o755)
+    api_env = dict(env, GITHUB_REPOSITORY="o/r", GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="1",
+                   PATH=fake.replace("\\", "/") + os.pathsep + env.get("PATH", ""))
+    done = subprocess.run([bash, script], env=api_env, capture_output=True, text=True, timeout=60)
+    check("jobs API read fails: exit", done.returncode, 2)
+    done = subprocess.run([bash, script], env=env, capture_output=True, text=True, timeout=60)
+    check("run variables missing: exit", done.returncode, 2)
 
 if failures:
     print("\n".join(failures))

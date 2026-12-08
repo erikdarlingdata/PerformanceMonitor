@@ -108,7 +108,7 @@ internal static class DarlingPlanRiskRead
                 {
                     /* The parser never throws on a bad plan: it sets ParseError. One that errs, or that it reads no statement from,
                        is not judged and counts in plans_missing. */
-                    var parsed = ShowPlanParser.Parse(xml, token);
+                    var parsed = ShowPlanParser.Parse(WithoutLeadingBom(xml), token);
                     facts = parsed.ParseError is not null || !parsed.Batches.Any(b => b.Statements.Count > 0) ? null : PlanRiskFacts.From(parsed);
                 }
             }
@@ -120,6 +120,16 @@ internal static class DarlingPlanRiskRead
 
         return PlanRiskEngine.Compute(new PlanRiskRequest(candidates, storeLine, read.LargestGrantGivenKb, SpillReachNote(spillFloor, start, end), storeLineSnapshot,
             StoreSnapshotRead: semaphores.Count > 0));
+    }
+
+    /// <summary>The text the plan parse reads: <paramref name="xml"/> less one leading byte order mark U+FEFF (#11011). The gzip read drops a
+    /// leading one (<see cref="PayloadDimensions.DecompressContent"/> reads through a UTF-8 StreamReader), and an XmlReader over a string
+    /// fails on it at line 1, position 1, so without this a plan stored as text with a BOM would count in plans_missing while the same plan
+    /// as gzip is judged. Only the first character is dropped: a U+FEFF anywhere else is the plan's own text and is kept.</summary>
+    internal static string WithoutLeadingBom(string xml)
+    {
+        ArgumentNullException.ThrowIfNull(xml);
+        return xml.Length > 0 && xml[0] == '\uFEFF' ? xml[1..] : xml;
     }
 
     /// <summary>The candidates in rank order: the store's picks with a hash, most CPU first, ties to the smaller hash by ordinal, at most
