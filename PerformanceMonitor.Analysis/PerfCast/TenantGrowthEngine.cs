@@ -704,6 +704,11 @@ public static class TenantGrowthEngine
         return new TenantCpuCheck(line.PassesCheck, pairs.Count, line.Slope, line.Intercept, line.InError, line.BusyError, sentence);
     }
 
+    /// <summary>#11054: the CPU sentence's tenant figure, "2.25% of today's CPUs each, over 1 counted hour" (hours for any other
+    /// count, with a thousands separator).</summary>
+    internal static string EachOverCountedHours(TenantProfile tenant) => string.Create(
+        CultureInfo.InvariantCulture, $"{tenant.MeanCpuPercent:0.###}% of today's CPUs each, over {CountText.Plural(tenant.CountedHours, "counted hour")}");
+
     private static TenantCpuGrowth? CpuGrowth(List<DateTime> countedHours, Dictionary<DateTime, double> attributedByHour, TenantProfile tenant, TenantProfile upper, int tenants, bool isTemplate, Words w)
     {
         double attributedMean = countedHours.Average(h => attributedByHour[h]);
@@ -723,7 +728,7 @@ public static class TenantGrowthEngine
             : string.Create(CultureInfo.InvariantCulture, $" At the busiest tenth, {upper.DatabaseName} at {upper.MeanCpuPercent:0.###}%, it is {upperMultiplier:0.00}x.");
         string sentence = string.Create(
             CultureInfo.InvariantCulture,
-            $"{CountText.Plural(tenants, "tenant")} like {like} ({tenant.MeanCpuPercent:0.###}% of today's CPUs each, over {tenant.CountedHours} counted hours) {(tenants == 1 ? "adds" : "add")} {tenants * tenant.MeanCpuPercent:0.##}% to the {attributedMean:0.##}% tied to {w.Tied}, {multiplier:0.00}x the CPU tied to {w.Tied}.{upperWords} The CPU projection takes it as its queries multiplier with the CPU tied to {w.Tied} as the load, so CPU moves along the checked line, the CPU not tied to a {w.Noun} with it, up to the highest CPU tied to {w.Tied} the server has shown.");
+            $"{CountText.Plural(tenants, "tenant")} like {like} ({EachOverCountedHours(tenant)}) {(tenants == 1 ? "adds" : "add")} {tenants * tenant.MeanCpuPercent:0.##}% to the {attributedMean:0.##}% tied to {w.Tied}, {multiplier:0.00}x the CPU tied to {w.Tied}.{upperWords} The CPU projection takes it as its queries multiplier with the CPU tied to {w.Tied} as the load, so CPU moves along the checked line, the CPU not tied to a {w.Noun} with it, up to the highest CPU tied to {w.Tied} the server has shown.");
         return new TenantCpuGrowth(Math.Round(attributedMean, 4), multiplier, upperMultiplier, loadHours, sentence);
     }
 

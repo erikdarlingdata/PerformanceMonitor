@@ -426,7 +426,7 @@ VALUES (9798, $1, $2, $3, 'onlybase', 'dbo', 'p_base', '0x0e', 5000000, 1000, 10
                 Assert.Equal("app", tenants.GetProperty("tenant").GetProperty("database").GetString());
                 Assert.StartsWith("query_stats", tenants.GetProperty("collector").GetProperty("cpu_source").GetString(), StringComparison.Ordinal);
                 Assert.Equal(0, tenants.GetProperty("collector").GetProperty("runs_cut").GetInt64());
-                Assert.Equal(DarlingMcpHeadroomTenants.IoSentence, tenants.GetProperty("io").GetString());
+                Assert.Equal("IO is not projected per tenant: the file IO collected per database file is not tied to a growth line yet, so the added databases move only CPU and storage.", tenants.GetProperty("io").GetString());
             }
         });
     }
