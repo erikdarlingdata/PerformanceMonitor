@@ -575,6 +575,21 @@ public sealed class StorageHeadroomProjectionTests
     }
 
     [Fact]
+    public void AddedSchemas_GoOnlyOnTheHostNamedExactly_NotOnADatabaseWhoseNameDiffersOnlyInCase()
+    {
+        /* #10942: on a case-sensitive instance SalesDb and SALESDB are two databases. The addition names SalesDb as collected, so all
+           400 MB go on its file and none on SALESDB's. */
+        var host = Series("ROWS", 1, 60, _ => 1_000m, -1m, 100_000m);
+        var twin = Series("ROWS", 1, 60, _ => 1_000m, -1m, 100_000m, database: "SALESDB");
+
+        var result = StorageHeadroomProjection.Project(new[] { host, twin }, AsOf, 30, 1m, addedToDatabase: new StorageDatabaseAddition("SalesDb", 400m, 0));
+
+        Assert.Equal(1_400m, result.Files.Single(f => f.DatabaseName == "SalesDb").CurrentUsedMb);
+        Assert.Equal(1_000m, result.Files.Single(f => f.DatabaseName == "SALESDB").CurrentUsedMb);
+        Assert.Equal(1, result.FilesTakingDatabaseAddition);
+    }
+
+    [Fact]
     public void LogFile_IsNotProjected_AndIsNamedAsLeftOut()
     {
         var data = Series("ROWS", 1, 60, d => 1000m + 10m * d, -1m, 500m);

@@ -309,9 +309,14 @@ public static class StorageHeadroomProjection
         int hostWithoutLimit = 0;
         if (addedToDatabase is not null)
         {
+            /* #10942: the host is matched exactly when a file carries its name as given, so on a case-sensitive instance a second
+               database whose name differs only in case takes none of the addition. Else it is matched without case. */
+            var hostMatch = files.Any(f => string.Equals(f.DatabaseName, addedToDatabase.DatabaseName, StringComparison.Ordinal))
+                ? StringComparison.Ordinal
+                : StringComparison.OrdinalIgnoreCase;
             foreach (var file in files)
             {
-                if (!string.Equals(file.DatabaseName, addedToDatabase.DatabaseName, StringComparison.OrdinalIgnoreCase)
+                if (!string.Equals(file.DatabaseName, addedToDatabase.DatabaseName, hostMatch)
                     || string.Equals(file.DatabaseName, "tempdb", StringComparison.OrdinalIgnoreCase)
                     || !IsProjected(file.FileTypeDesc))
                 {
