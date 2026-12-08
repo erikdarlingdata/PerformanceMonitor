@@ -360,7 +360,7 @@ public static class CollectorScheduleOverlay
             /* A blank scope on a fleet row writes NULL, not an empty array: at fleet level there is
                no lower layer to opt back out of, and NULL is this table's "column not overridden". */
             rows.Add(new CollectorScheduleRow(
-                null, item.Name, FrequencyToWrite(item, lowerLayerSetsFrequency: false), item.RetentionDays, item.EnabledInherited ? null : item.Enabled,
+                null, item.Name, item.FrequencyMinutes, item.RetentionDays, item.EnabledInherited ? null : item.Enabled,
                 databases.Count > 0 ? databases : null));
         }
 
@@ -383,7 +383,8 @@ public static class CollectorScheduleOverlay
         if (!lowerLayerSetsFrequency
             && CollectorScheduleDefaults.All.TryGetValue(item.Name, out var def)
             && item.FrequencyMinutes == def.FrequencyMinutes
-            && CollectorScheduleDefaults.ResolveFrequencyMinutes(item.Name, null, null, runAtSet: true) != def.FrequencyMinutes)
+            && CollectorScheduleDefaults.ResolveFrequencyMinutes(item.Name, null, null, runAtSet: true) != def.FrequencyMinutes
+            && TryParseRunAt(item.RunAtText, out var runAt, out _) && runAt is >= 0)
         {
             return null;
         }
