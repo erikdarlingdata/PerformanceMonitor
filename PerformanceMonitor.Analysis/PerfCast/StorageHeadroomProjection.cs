@@ -164,7 +164,12 @@ public sealed record StorageVolumeAddition(decimal SizeMb, double GrowthMbPerDay
 /// each file's latest used size, added to the file's used size now and to its 14-day slope. Every limit then applies unchanged: a
 /// file that cannot grow fills its allocated size sooner. SQL Server's proportional fill goes by free space, not used size.
 /// </summary>
-public sealed record StorageDatabaseAddition(string DatabaseName, decimal SizeMb, double GrowthMbPerDay);
+public sealed record StorageDatabaseAddition(string DatabaseName, decimal SizeMb, double GrowthMbPerDay)
+{
+    /// <summary>#11040: how many schemas are added. 1 names them in the singular ("the added schema"), any other count, 0 when not
+    /// set too, in the plural.</summary>
+    public int Schemas { get; init; }
+}
 
 /// <summary>The storage headroom projection for a set of files (#10525).</summary>
 public sealed record StorageHeadroomResult(
@@ -468,15 +473,20 @@ public static class StorageHeadroomProjection
         if (addedToDatabase is not null)
         {
             var growth = (double.IsFinite(addedToDatabase.GrowthMbPerDay) ? Math.Max(0, addedToDatabase.GrowthMbPerDay) : 0).ToString("#,0.##", CultureInfo.InvariantCulture);
+            // #11040: one added schema is named in the singular. Its own sizes take "its", so the host's files are "the database's".
+            bool oneSchema = addedToDatabase.Schemas == 1;
+            string live = oneSchema ? "The added schema lives" : "The added schemas live";
+            string their = oneSchema ? "its" : "their";
+            string hostFiles = oneSchema ? "the database's" : "its";
             assumptions.Add(new("added_to_database", taking > 0
-                ? $"The added schemas live in {addedToDatabase.DatabaseName}, so their {Mb(Math.Max(0m, addedToDatabase.SizeMb))} now and {growth} MB a day are spread on its {taking} projected data file{(taking == 1 ? "" : "s")} in proportion to each file's used size, on its used size now and on its slope, and every file limit applies to the sum. SQL Server's proportional fill goes by free space, not used size."
+                ? $"{live} in {addedToDatabase.DatabaseName}, so {their} {Mb(Math.Max(0m, addedToDatabase.SizeMb))} now and {growth} MB a day are spread on {hostFiles} {taking} projected data file{(taking == 1 ? "" : "s")} in proportion to each file's used size, on its used size now and on its slope, and every file limit applies to the sum. SQL Server's proportional fill goes by free space, not used size."
                 : hostCaseTwins.Count > 0
-                    ? $"The added schemas live in {addedToDatabase.DatabaseName}, which no collected data file names exactly, and {(hostCaseTwins.Count == 1 ? "1 database matches" : $"{hostCaseTwins.Count} databases match")} it only without case ({string.Join(", ", hostCaseTwins)}), so their {Mb(Math.Max(0m, addedToDatabase.SizeMb))} now and {growth} MB a day were not projected on {(hostCaseTwins.Count == 1 ? "it" : "any of them")}."
+                    ? $"{live} in {addedToDatabase.DatabaseName}, which no collected data file names exactly, and {(hostCaseTwins.Count == 1 ? "1 database matches" : $"{hostCaseTwins.Count} databases match")} it only without case ({string.Join(", ", hostCaseTwins)}), so {their} {Mb(Math.Max(0m, addedToDatabase.SizeMb))} now and {growth} MB a day were not projected on {(hostCaseTwins.Count == 1 ? "it" : "any of them")}."
                 : addedToDatabase.SizeMb <= 0m && !(double.IsFinite(addedToDatabase.GrowthMbPerDay) && addedToDatabase.GrowthMbPerDay > 0)
-                    ? $"The added schemas live in {addedToDatabase.DatabaseName} and add no size and no growth, so no data file takes them."
+                    ? $"{live} in {addedToDatabase.DatabaseName} and {(oneSchema ? "adds" : "add")} no size and no growth, so no data file takes {(oneSchema ? "it" : "them")}."
                 : hostWithoutLimit > 0
-                    ? $"The added schemas live in {addedToDatabase.DatabaseName}, whose data files have no limit (they can grow, have no max size and no volume free space was collected), so their {Mb(Math.Max(0m, addedToDatabase.SizeMb))} now and {growth} MB a day were not projected."
-                    : $"The added schemas live in {addedToDatabase.DatabaseName}, which has no projected data file, so their {Mb(Math.Max(0m, addedToDatabase.SizeMb))} now and {growth} MB a day were not projected."));
+                    ? $"{live} in {addedToDatabase.DatabaseName}, whose data files have no limit (they can grow, have no max size and no volume free space was collected), so {their} {Mb(Math.Max(0m, addedToDatabase.SizeMb))} now and {growth} MB a day were not projected."
+                    : $"{live} in {addedToDatabase.DatabaseName}, which has no projected data file, so {their} {Mb(Math.Max(0m, addedToDatabase.SizeMb))} now and {growth} MB a day were not projected."));
         }
 
         var grouped = leftOut

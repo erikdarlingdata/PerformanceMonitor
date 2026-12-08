@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Analysis.PerfCast;
 
@@ -966,7 +967,7 @@ public static class CpuHeadroomEngine
         {
             return new QueriesMultiplierCheck(
                 false, pairs.Count, 0, 0, 0, 0, pairs.Count == 0 ? 0 : pairs.Max(p => p.Load), 1.0,
-                string.Create(CultureInfo.InvariantCulture, $"The queries multiplier is not offered: only {pairs.Count} hours have both CPU and {label.Load}, and the check needs {MultiplierMinimumHours}."),
+                string.Create(CultureInfo.InvariantCulture, $"The queries multiplier is not offered: only {CountText.Plural(pairs.Count, "hour")} {(pairs.Count == 1 ? "has" : "have")} both CPU and {label.Load}, and the check needs {MultiplierMinimumHours}."),
                 0,
                 false);
         }

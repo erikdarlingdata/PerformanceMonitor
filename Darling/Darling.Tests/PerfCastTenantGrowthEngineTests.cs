@@ -1256,11 +1256,12 @@ public sealed class PerfCastTenantGrowthEngineTests
         Assert.Contains(expected, Run(dbs, tenants).Storage!.Sentence, StringComparison.Ordinal);
     }
 
-    /// <summary>#11040: the server's CPU sampled in only the last <paramref name="hours"/> hours before as_of, so only those are counted.</summary>
-    private static TenantGrowthResult RunCountedHours(int hours)
+    /// <summary>#11040: the server's CPU sampled in only the last <paramref name="hours"/> hours before as_of, so only those are counted,
+    /// for <paramref name="tenants"/> tenants.</summary>
+    private static TenantGrowthResult RunCountedHours(int hours, int tenants = 1)
     {
         var dbs = FiveWithTempdb();
-        return Run(dbs, 1, server: Server(dbs, minutes: h => h >= AsOf.AddHours(-hours) ? 60 : 0));
+        return Run(dbs, tenants, server: Server(dbs, minutes: h => h >= AsOf.AddHours(-hours) ? 60 : 0));
     }
 
     [Fact]
@@ -1274,8 +1275,8 @@ public sealed class PerfCastTenantGrowthEngineTests
             r.Check!.Sentence);
         Assert.Contains(" of server CPU over the 1 hour both measured.", r.Share!.Sentence, StringComparison.Ordinal);
         Assert.Equal(
-            "The tenants are not offered for CPU: only 1 hour has both server CPU and CPU tied to databases, and the check needs 24.",
-            PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.NotOfferedReason(r.CpuNotOfferedReason));
+            "The tenant is not offered for CPU: only 1 hour has both server CPU and CPU tied to databases, and the check needs 24.",
+            PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.NotOfferedReason(r.CpuNotOfferedReason, 1));
     }
 
     [Fact]
@@ -1289,16 +1290,111 @@ public sealed class PerfCastTenantGrowthEngineTests
             r.Check!.Sentence);
         Assert.Contains(" of server CPU over the 2 hours both measured.", r.Share!.Sentence, StringComparison.Ordinal);
         Assert.Equal(
-            "The tenants are not offered for CPU: only 2 hours have both server CPU and CPU tied to databases, and the check needs 24.",
-            PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.NotOfferedReason(r.CpuNotOfferedReason));
+            "The tenant is not offered for CPU: only 2 hours have both server CPU and CPU tied to databases, and the check needs 24.",
+            PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.NotOfferedReason(r.CpuNotOfferedReason, 1));
     }
 
     [Theory]
-    [InlineData("The schema unit is not offered for CPU: 30% of this server's statement CPU runs inside a procedure.", "The tenants are not offered for CPU: 30% of this server's statement CPU runs inside a procedure.")]
-    [InlineData("Some other reason.", "The tenants are not offered for CPU, because the tenant check did not pass. Some other reason.")]
-    [InlineData(null, "The tenants are not offered for CPU, because the tenant check did not pass.")]
-    public void NotOfferedReason_ReadsAsOneSentence_ForEveryUnitsOpening(string? checkReason, string expected)
+    [InlineData("Some other reason.", 1, "The tenant is not offered for CPU, because the tenant check did not pass. Some other reason.")]
+    [InlineData("Some other reason.", 2, "The tenants are not offered for CPU, because the tenant check did not pass. Some other reason.")]
+    [InlineData(null, 1, "The tenant is not offered for CPU, because the tenant check did not pass.")]
+    [InlineData(null, 2, "The tenants are not offered for CPU, because the tenant check did not pass.")]
+    public void NotOfferedReason_WithoutTheChecksOpening_FollowsTheCount(string? checkReason, int tenants, string expected)
     {
-        Assert.Equal(expected, PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.NotOfferedReason(checkReason));
+        Assert.Equal(expected, PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.NotOfferedReason(checkReason, tenants));
+    }
+
+    /// <summary>#11040: the schema unit's placement floor at 49% placed gives a two-sentence reason, which reads as two sentences after
+    /// the tenants' own opening.</summary>
+    [Theory]
+    [InlineData(1, "The tenant is not offered for CPU: ")]
+    [InlineData(2, "The tenants are not offered for CPU: ")]
+    public void NotOfferedReason_ForTheSchemaPlacementFloor_ReadsAsTwoSentences(int tenants, string opening)
+    {
+        var result = RunSchemas(FiveSchemas(), tenants, 15 / 0.49);
+
+        Assert.Null(result.Cpu);
+        Assert.Equal(
+            opening + "49% of this server's statement CPU runs inside a procedure, trigger or function, under the 50% the check needs, so a schema's share cannot stand for its load. The other 51% runs outside any module the procedure stats count, mostly ad hoc and prepared statements.",
+            PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.NotOfferedReason(result.CpuNotOfferedReason, tenants));
+    }
+
+    /// <summary>#11040: the CPU projection request for today's queries on the seeded server.</summary>
+    private static CpuProjectionRequest Today(List<TenantDatabaseInput> dbs) => new(Server(dbs), Counts(), [], AsOf);
+
+    [Theory]
+    [InlineData(1, "The tenant is")]
+    [InlineData(2, "The tenants are")]
+    public void ApplyCpu_WhenTheCpuEnginesCheckFails_FollowsTheCount(int tenants, string subject)
+    {
+        // #11040: one load hour, so the CPU engine's own multiplier check has 1 hour and needs 24.
+        var dbs = FiveWithTempdb();
+        var r = Run(dbs, tenants);
+        var oneHour = r with { Cpu = r.Cpu! with { LoadHours = r.Cpu.LoadHours.TakeLast(1).ToList() } };
+
+        var (applied, notOffered) = PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.ApplyCpu(oneHour, Today(dbs), tenants);
+
+        Assert.Null(applied);
+        Assert.Equal(
+            $"{subject} not offered for CPU, because the CPU engine's own check on the CPU tied to databases did not pass. The queries multiplier is not offered: only 1 hour has both CPU and the CPU tied to databases, and the check needs 24.",
+            notOffered);
+    }
+
+    [Theory]
+    [InlineData(1, "The tenant asks", "it was")]
+    [InlineData(2, "The tenants ask", "they were")]
+    public void TenantsClamped_FollowsTheCount(int tenants, string asks, string was)
+    {
+        // #11040: every day's load is the same, so the highest load shown is the typical peak and the multiplier stops at 1.00x.
+        var dbs = FiveWithTempdb();
+        var r = Run(dbs, tenants);
+        var (applied, _) = PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.ApplyCpu(r, Today(dbs), tenants);
+        Assert.NotNull(applied);
+        Assert.True(applied.Clamped);
+
+        var answer = new PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.TenantAnswer("ok", r, null, null, null);
+        var list = PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.CpuAssumptions(answer, applied, null, null, tenants);
+
+        Assert.Equal(
+            string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"{asks} {r.Cpu!.Multiplier:0.00}x the CPU tied to databases, past the highest load the server has shown, so {was} projected only to that edge, at {applied.Projection.QueriesMultiplierApplied:0.00}x."),
+            list.Single(a => a.Key == "tenants_clamped").Sentence);
+    }
+
+    [Theory]
+    [InlineData(1, "The tenant is not offered for CPU: only 1 hour has both server CPU and CPU tied to databases, and the check needs 24. CPU is projected at today's queries. Storage does not use the tenant either: the storage projection was not made, as storage_note says.")]
+    [InlineData(2, "The tenants are not offered for CPU: only 1 hour has both server CPU and CPU tied to databases, and the check needs 24. CPU is projected at today's queries. Storage does not use the tenants either: the storage projection was not made, as storage_note says.")]
+    public void TenantsNotApplied_FollowsTheCount(int tenants, string expected)
+    {
+        var r = RunCountedHours(1, tenants);
+        var answer = new PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.TenantAnswer("ok", r, null, null, null);
+        string notOffered = PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.NotOfferedReason(r.CpuNotOfferedReason, tenants);
+
+        var list = PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.CpuAssumptions(answer, null, notOffered, null, tenants);
+
+        Assert.Equal(expected, list.Single(a => a.Key == "tenants_not_applied").Sentence);
+    }
+
+    [Theory]
+    [InlineData(1, "The tenant is not offered for CPU: the window has no counted CPU hour, so CPU is not projected.")]
+    [InlineData(2, "The tenants are not offered for CPU: the window has no counted CPU hour, so CPU is not projected.")]
+    public void NoCpuHourTenantsReason_FollowsTheCount(int tenants, string expected)
+    {
+        Assert.Equal(expected, PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTools.NoCpuHourTenantsReason(tenants));
+    }
+
+    [Theory]
+    [InlineData(1, "The added schema's size and growth are spread on app's data files", "The added schema is taken to live in app, the database the tenant schemas live in. Neither the databases-per-instance limit nor a database's size against an Azure SQL Database objective's max size moves with it, so a cap the added schema grows app toward is not checked.")]
+    [InlineData(2, "The added schemas' size and growth are spread on app's data files", "The added schemas are taken to live in app, the database the tenant schemas live in. Neither the databases-per-instance limit nor a database's size against an Azure SQL Database objective's max size moves with them, so a cap the added schemas grow app toward is not checked.")]
+    public void SchemaAssumptions_FollowTheCount(int tenants, string split, string host)
+    {
+        var result = RunSchemas(FiveSchemas(), tenants, 20);
+
+        var list = PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.SchemaAssumptions(result, false, 1);
+
+        Assert.StartsWith(split, list.Single(a => a.Key == "tenants_schema_file_split").Sentence, StringComparison.Ordinal);
+        Assert.Equal(host, list.Single(a => a.Key == "tenants_schema_host_database").Sentence);
+        Assert.Equal(tenants, PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.DatabaseAddition(result.Storage)!.Schemas);
+        Assert.Equal(tenants, PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.UpperDatabaseAddition(result.Storage)!.Schemas);
     }
 }

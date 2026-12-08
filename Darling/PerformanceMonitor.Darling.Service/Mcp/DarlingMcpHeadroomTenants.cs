@@ -314,13 +314,13 @@ internal static class DarlingMcpHeadroomTenants
     internal static StorageDatabaseAddition? DatabaseAddition(TenantStorageGrowth? storage) =>
         storage?.HostDatabase is not { } host || (storage.AddedSizeBytes is null && storage.AddedGrowthBytesPerDay is null)
             ? null
-            : new StorageDatabaseAddition(host, (decimal)((storage.AddedSizeBytes ?? 0) / BytesPerMb), (storage.AddedGrowthBytesPerDay ?? 0) / BytesPerMb);
+            : new StorageDatabaseAddition(host, (decimal)((storage.AddedSizeBytes ?? 0) / BytesPerMb), (storage.AddedGrowthBytesPerDay ?? 0) / BytesPerMb) { Schemas = storage.TenantsAdded };
 
     /// <summary>#10539: the same for the band's upper edge (the busiest tenth, or the template).</summary>
     internal static StorageDatabaseAddition? UpperDatabaseAddition(TenantStorageGrowth? storage) =>
         storage?.HostDatabase is not { } host || (storage.UpperAddedSizeBytes is null && storage.UpperAddedGrowthBytesPerDay is null)
             ? null
-            : new StorageDatabaseAddition(host, (decimal)((storage.UpperAddedSizeBytes ?? 0) / BytesPerMb), (storage.UpperAddedGrowthBytesPerDay ?? 0) / BytesPerMb);
+            : new StorageDatabaseAddition(host, (decimal)((storage.UpperAddedSizeBytes ?? 0) / BytesPerMb), (storage.UpperAddedGrowthBytesPerDay ?? 0) / BytesPerMb) { Schemas = storage.TenantsAdded };
 
     /// <summary>#10539: the database the storage section reads: the added schemas' host as collected when database_name names it in
     /// another case (the tenant read matches database_name without case, the storage read by the collected name), else database_name.</summary>
@@ -337,18 +337,19 @@ internal static class DarlingMcpHeadroomTenants
     internal sealed record TenantCpuApplied(CpuProjectionRequest Request, CpuProjection Projection, CpuProjection Upper, bool Clamped, bool UpperClamped);
 
     /// <summary>Projects the CPU with the tenants, or gives the reason CPU is not offered. Offered only when the tenant check passes
-    /// (<see cref="TenantGrowthResult.Cpu"/> set) and the CPU engine's own multiplier check on the CPU tied to databases passes too.</summary>
-    internal static (TenantCpuApplied? Applied, string? NotOffered) ApplyCpu(TenantGrowthResult result, CpuProjectionRequest today, TenantUnitKind unit = TenantUnitKind.Database)
+    /// (<see cref="TenantGrowthResult.Cpu"/> set) and the CPU engine's own multiplier check on the CPU tied to databases passes too.
+    /// <paramref name="tenants"/> is tenants_to_add, which the reason's subject follows (#11040).</summary>
+    internal static (TenantCpuApplied? Applied, string? NotOffered) ApplyCpu(TenantGrowthResult result, CpuProjectionRequest today, int tenants, TenantUnitKind unit = TenantUnitKind.Database)
     {
         if (result.Cpu is not { } cpu)
-            return (null, NotOfferedReason(result.CpuNotOfferedReason));
+            return (null, NotOfferedReason(result.CpuNotOfferedReason, tenants));
 
         var request = today with { LoadHours = cpu.LoadHours, QueriesMultiplier = cpu.Multiplier, LoadLabel = LoadLabelFor(unit) };
         var projection = CpuHeadroomEngine.Project(request);
         if (projection.Multiplier is not { Passed: true })
             return (null, projection.Multiplier?.Sentence is { Length: > 0 } multiplierSentence
-                ? $"The tenants are not offered for CPU, because the CPU engine's own check on the CPU tied to {Noun(unit)}s did not pass. {multiplierSentence}"
-                : $"The tenants are not offered for CPU, because the CPU engine's own check on the CPU tied to {Noun(unit)}s did not pass: it has no load hours.");
+                ? $"{NotOfferedSubject(tenants)} not offered for CPU, because the CPU engine's own check on the CPU tied to {Noun(unit)}s did not pass. {multiplierSentence}"
+                : $"{NotOfferedSubject(tenants)} not offered for CPU, because the CPU engine's own check on the CPU tied to {Noun(unit)}s did not pass: it has no load hours.");
 
         var upper = CpuHeadroomEngine.Project(request with { QueriesMultiplier = cpu.UpperMultiplier });
         return (new TenantCpuApplied(request, projection, upper,
@@ -364,25 +365,31 @@ internal static class DarlingMcpHeadroomTenants
         "The schema unit is not offered for CPU: ",
     ];
 
-    /// <summary>#11040: why the tenants are not offered for CPU when the tenant check did not pass, as one sentence: the check's reason
-    /// after "The tenants are not offered for CPU: ", its own opening clause dropped. A reason without that opening is quoted whole.</summary>
-    internal static string NotOfferedReason(string? checkReason)
+    /// <summary>#11040: why the tenants are not offered for CPU when the tenant check did not pass: the check's reason after "The tenants
+    /// are not offered for CPU: " ("The tenant is" for 1 tenant), its own opening clause dropped. A reason without that opening is quoted
+    /// whole after its own sentence.</summary>
+    internal static string NotOfferedReason(string? checkReason, int tenants)
     {
+        string subject = NotOfferedSubject(tenants);
         if (string.IsNullOrEmpty(checkReason))
-            return "The tenants are not offered for CPU, because the tenant check did not pass.";
+            return $"{subject} not offered for CPU, because the tenant check did not pass.";
         foreach (var prefix in CheckReasonPrefixes)
         {
             if (checkReason.StartsWith(prefix, StringComparison.Ordinal))
-                return $"The tenants are not offered for CPU: {checkReason[prefix.Length..]}";
+                return $"{subject} not offered for CPU: {checkReason[prefix.Length..]}";
         }
-        return $"The tenants are not offered for CPU, because the tenant check did not pass. {checkReason}";
+        return $"{subject} not offered for CPU, because the tenant check did not pass. {checkReason}";
     }
+
+    /// <summary>#11040: "The tenant is" for 1 tenant, else "The tenants are".</summary>
+    private static string NotOfferedSubject(int tenants) => tenants == 1 ? "The tenant is" : "The tenants are";
 
     /// <summary>The CPU assumptions the tenants add: applied (the share, the check and the growth, and the clamp when the multiplier
     /// stopped at the highest load shown), or not applied with why. <paramref name="storageAtTenants"/> is the storage projection with
-    /// the tenants, null when it was not made.</summary>
-    internal static List<PerfCastAssumption> CpuAssumptions(TenantAnswer? answer, TenantCpuApplied? applied, string? notOffered, StorageHeadroomResult? storageAtTenants)
+    /// the tenants, null when it was not made. <paramref name="tenants"/> is tenants_to_add, which the sentences' subject follows (#11040).</summary>
+    internal static List<PerfCastAssumption> CpuAssumptions(TenantAnswer? answer, TenantCpuApplied? applied, string? notOffered, StorageHeadroomResult? storageAtTenants, int tenants)
     {
+        bool one = tenants == 1;
         var list = new List<PerfCastAssumption>();
         if (answer is null)
             return list;
@@ -397,15 +404,16 @@ internal static class DarlingMcpHeadroomTenants
         {
             /* #10942: "still uses" only when the storage projection placed the addition: it was made, and for added schemas a host data
                file took a part of them. Workload groups hold no storage. */
+            string theTenants = one ? "the tenant" : "the tenants";
             string storage = answer.Unit == TenantUnitKind.WorkloadGroup
                 ? GroupStorageSentence
                 : !AddsStorage(answer.Result.Storage)
-                ? $"Storage does not use the tenants either: no tenant {noun} has a size or growth measured."
+                ? $"Storage does not use {theTenants} either: no tenant {noun} has a size or growth measured."
                 : storageAtTenants is null
-                    ? "Storage does not use the tenants either: the storage projection was not made, as storage_note says."
+                    ? $"Storage does not use {theTenants} either: the storage projection was not made, as storage_note says."
                     : answer.Unit == TenantUnitKind.Schema && storageAtTenants.FilesTakingDatabaseAddition == 0
-                        ? "Storage does not use the tenants either: no data file of the host database took the added schemas, as storage's added_to_database says."
-                        : "Storage still uses the tenants.";
+                        ? $"Storage does not use {theTenants} either: no data file of the host database took the added {(one ? "schema" : "schemas")}, as storage's added_to_database says."
+                        : $"Storage still uses {theTenants}.";
             list.Add(new("tenants_not_applied", $"{notOffered} CPU is projected at today's queries. {storage}"));
         }
         else
@@ -417,7 +425,7 @@ internal static class DarlingMcpHeadroomTenants
             if (applied.Clamped)
             {
                 list.Add(new("tenants_clamped", string.Create(Inv,
-                    $"The tenants ask {cpu.Multiplier:0.00}x the CPU tied to {noun}s, past the highest load the server has shown, so they were projected only to that edge, at {applied.Projection.QueriesMultiplierApplied:0.00}x.")));
+                    $"{(one ? "The tenant asks" : "The tenants ask")} {cpu.Multiplier:0.00}x the CPU tied to {noun}s, past the highest load the server has shown, so {(one ? "it was" : "they were")} projected only to that edge, at {applied.Projection.QueriesMultiplierApplied:0.00}x.")));
             }
         }
 
@@ -443,16 +451,18 @@ internal static class DarlingMcpHeadroomTenants
 
         if (DatabaseAddition(result.Storage) is not null && result.Storage is { HostDatabase: { } host } storage)
         {
+            // #11040: the added schemas follow tenants_to_add, "the added schema" for 1.
+            bool one = storage.TenantsAdded == 1;
             if (filesTaking > 0)
             {
                 list.Add(new("tenants_schema_file_split",
-                    $"The added schemas' size and growth are spread on {host}'s data files in proportion to each file's used size now. SQL Server's proportional fill goes by free space, so a file with more free space can take more than this split gives it."));
+                    $"{(one ? "The added schema's" : "The added schemas'")} size and growth are spread on {host}'s data files in proportion to each file's used size now. SQL Server's proportional fill goes by free space, so a file with more free space can take more than this split gives it."));
             }
             string where = storage.TenantDatabases > 1
-                ? string.Create(Inv, $"The tenant schemas live in {storage.TenantDatabases} databases, and the added schemas are taken to live in {host}, the template's database, else database_name, else the database of the median schema by size.")
-                : $"The added schemas are taken to live in {host}, the database the tenant schemas live in.";
+                ? string.Create(Inv, $"The tenant schemas live in {storage.TenantDatabases} databases, and {(one ? "the added schema is" : "the added schemas are")} taken to live in {host}, the template's database, else database_name, else the database of the median schema by size.")
+                : $"{(one ? "The added schema is" : "The added schemas are")} taken to live in {host}, the database the tenant schemas live in.";
             list.Add(new("tenants_schema_host_database",
-                $"{where} Neither the databases-per-instance limit nor a database's size against an Azure SQL Database objective's max size moves with them, so a cap the added schemas grow {host} toward is not checked."));
+                $"{where} Neither the databases-per-instance limit nor a database's size against an Azure SQL Database objective's max size moves with {(one ? "it" : "them")}, so a cap {(one ? "the added schema grows" : "the added schemas grow")} {host} toward is not checked."));
         }
         return list;
     }

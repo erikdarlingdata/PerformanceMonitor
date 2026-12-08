@@ -516,7 +516,7 @@ CROSS JOIN (VALUES (4, 'Master'), (5, 'master')) AS d(n, db)",
             Assert.Equal("unavailable", Text(root, "status"));
             Assert.Equal("ok", Text(root, "tenants_status"));
             var tenants = root.GetProperty("tenants");
-            Assert.Contains(DarlingMcpHeadroomTools.NoCpuHourTenantsReason, tenants.ToString(), StringComparison.Ordinal);
+            Assert.Contains(DarlingMcpHeadroomTools.NoCpuHourTenantsReason(2), tenants.ToString(), StringComparison.Ordinal);
             Assert.True(tenants.GetProperty("storage").GetProperty("applied").GetBoolean());
             Assert.Equal(16000 + 40 * LookaheadDays, VolumeLimit(today, "alpha") - VolumeLimit(root, "alpha"), 0);
         });

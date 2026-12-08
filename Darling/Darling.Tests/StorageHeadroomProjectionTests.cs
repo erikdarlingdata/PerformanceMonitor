@@ -697,6 +697,41 @@ public sealed class StorageHeadroomProjectionTests
         Assert.Contains("add no size and no growth", result.Assumptions.Single(a => a.Key == "added_to_database").Sentence, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(1, "The added schema lives in SalesDb, so its 400 MB now and 2.5 MB a day are spread on the database's 1 projected data file in proportion to each file's used size, on its used size now and on its slope, and every file limit applies to the sum. SQL Server's proportional fill goes by free space, not used size.")]
+    [InlineData(2, "The added schemas live in SalesDb, so their 400 MB now and 2.5 MB a day are spread on its 1 projected data file in proportion to each file's used size, on its used size now and on its slope, and every file limit applies to the sum. SQL Server's proportional fill goes by free space, not used size.")]
+    public void AddedSchemasOnTheirHostsFile_FollowTheCount(int schemas, string expected)
+    {
+        // #11040: one added schema is named in the singular, 2 in the plural.
+        var host = Series("ROWS", 1, 60, _ => 1_000m, -1m, 100_000m);
+        var result = StorageHeadroomProjection.Project(new[] { host }, AsOf, 30, 1m, addedToDatabase: new StorageDatabaseAddition("SalesDb", 400m, 2.5) { Schemas = schemas });
+
+        Assert.Equal(1, result.FilesTakingDatabaseAddition);
+        Assert.Equal(expected, result.Assumptions.Single(a => a.Key == "added_to_database").Sentence);
+    }
+
+    [Theory]
+    [InlineData(1, "The added schema lives in SalesDb and adds no size and no growth, so no data file takes it.")]
+    [InlineData(2, "The added schemas live in SalesDb and add no size and no growth, so no data file takes them.")]
+    public void AddedSchemasWithNoSizeAndNoGrowth_FollowTheCount(int schemas, string expected)
+    {
+        var host = Series("ROWS", 1, 60, _ => 1_000m, -1m, 100_000m);
+        var result = StorageHeadroomProjection.Project(new[] { host }, AsOf, 30, 1m, addedToDatabase: new StorageDatabaseAddition("SalesDb", 0m, 0) { Schemas = schemas });
+
+        Assert.Equal(expected, result.Assumptions.Single(a => a.Key == "added_to_database").Sentence);
+    }
+
+    [Theory]
+    [InlineData(1, "The added schema lives in SalesDb, whose data files have no limit (they can grow, have no max size and no volume free space was collected), so its 400 MB now and 0 MB a day were not projected.")]
+    [InlineData(2, "The added schemas live in SalesDb, whose data files have no limit (they can grow, have no max size and no volume free space was collected), so their 400 MB now and 0 MB a day were not projected.")]
+    public void AddedSchemasOnHostFilesWithNoLimit_FollowTheCount(int schemas, string expected)
+    {
+        var result = StorageHeadroomProjection.Project(new[] { NoLimitFile(1, 1_000m) }, AsOf, 30, 1m, boxedSqlServer: false,
+            addedToDatabase: new StorageDatabaseAddition("SalesDb", 400m, 0) { Schemas = schemas });
+
+        Assert.Equal(expected, result.Assumptions.Single(a => a.Key == "added_to_database").Sentence);
+    }
+
     [Fact]
     public void LogFile_IsNotProjected_AndIsNamedAsLeftOut()
     {
