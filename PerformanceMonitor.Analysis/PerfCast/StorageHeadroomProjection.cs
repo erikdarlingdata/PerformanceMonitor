@@ -307,11 +307,24 @@ public static class StorageHeadroomProjection
            are spread on the files that are projected. A file with no limit is left out of the projection, so it takes no part. */
         var hostUsed = new Dictionary<StorageFileSeries, decimal>(ReferenceEqualityComparer.Instance);
         int hostWithoutLimit = 0;
+        List<string> hostCaseTwins = [];
         if (addedToDatabase is not null)
         {
+            /* #10942: the host is the files' database named exactly as given. With none, the one database whose name is equal without
+               case stands for it, and with two or more such names (a case-sensitive instance) none takes the addition, so it never lands
+               on a database it may not be. */
+            string? hostName = addedToDatabase.DatabaseName;
+            if (!files.Any(f => string.Equals(f.DatabaseName, hostName, StringComparison.Ordinal)))
+            {
+                hostCaseTwins = files.Select(f => f.DatabaseName)
+                    .Where(n => string.Equals(n, hostName, StringComparison.OrdinalIgnoreCase))
+                    .Distinct(StringComparer.Ordinal).OrderBy(n => n, StringComparer.Ordinal).ToList();
+                hostName = hostCaseTwins.Count == 1 ? hostCaseTwins[0] : null;
+            }
             foreach (var file in files)
             {
-                if (!string.Equals(file.DatabaseName, addedToDatabase.DatabaseName, StringComparison.OrdinalIgnoreCase)
+                if (hostName is null
+                    || !string.Equals(file.DatabaseName, hostName, StringComparison.Ordinal)
                     || string.Equals(file.DatabaseName, "tempdb", StringComparison.OrdinalIgnoreCase)
                     || !IsProjected(file.FileTypeDesc))
                 {
@@ -393,7 +406,9 @@ public static class StorageHeadroomProjection
                 samples = samples
                     .Select(s => s with { UsedSizeMb = s.UsedSizeMb + addNow + (decimal)(addPerDay * (s.CollectionTimeUtc - latestUtc).TotalDays) })
                     .ToList();
-                taking++;
+                // #10942: a file takes the addition only when its part adds a size or a growth.
+                if (addNow > 0m || addPerDay > 0)
+                    taking++;
             }
             var settings = Settings(samples[^1], file, asOfUtc);
             var limits = Limits(settings, boxedSqlServer, volumeTaken);
@@ -443,6 +458,10 @@ public static class StorageHeadroomProjection
             var growth = (double.IsFinite(addedToDatabase.GrowthMbPerDay) ? Math.Max(0, addedToDatabase.GrowthMbPerDay) : 0).ToString("0.#", CultureInfo.InvariantCulture);
             assumptions.Add(new("added_to_database", taking > 0
                 ? $"The added schemas live in {addedToDatabase.DatabaseName}, so their {Mb(Math.Max(0m, addedToDatabase.SizeMb))} now and {growth} MB a day are spread on its {taking} projected data file{(taking == 1 ? "" : "s")} in proportion to each file's used size, on its used size now and on its slope, and every file limit applies to the sum. SQL Server's proportional fill goes by free space, not used size."
+                : hostCaseTwins.Count > 1
+                    ? $"The added schemas live in {addedToDatabase.DatabaseName}, which no collected data file names exactly, and {hostCaseTwins.Count} databases match it only without case ({string.Join(", ", hostCaseTwins)}), so their {Mb(Math.Max(0m, addedToDatabase.SizeMb))} now and {growth} MB a day were not projected on any of them."
+                : addedToDatabase.SizeMb <= 0m && !(double.IsFinite(addedToDatabase.GrowthMbPerDay) && addedToDatabase.GrowthMbPerDay > 0)
+                    ? $"The added schemas live in {addedToDatabase.DatabaseName} and add no size and no growth, so no data file takes them."
                 : hostWithoutLimit > 0
                     ? $"The added schemas live in {addedToDatabase.DatabaseName}, whose data files have no limit (they can grow, have no max size and no volume free space was collected), so their {Mb(Math.Max(0m, addedToDatabase.SizeMb))} now and {growth} MB a day were not projected."
                     : $"The added schemas live in {addedToDatabase.DatabaseName}, which has no projected data file, so their {Mb(Math.Max(0m, addedToDatabase.SizeMb))} now and {growth} MB a day were not projected."));

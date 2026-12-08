@@ -59,8 +59,9 @@ public sealed record PerfCastTenantDatabaseSize(
 /// collector never reads. Null where the server has no registry row.</item>
 /// <item><see cref="RunsCut"/> and <see cref="RowsCut"/>: <c>collect.collection_log</c> query_stats runs in the window whose
 /// <c>drain_rows_read</c> exceeds <c>rows_collected</c>, and the rows between them: statements read from the server and not stored (idle
-/// rows and the per-ranking cut). <see cref="RunsAtCandidateCap"/>: runs that read <see cref="DarlingPerfCastTenantReader.CandidateCap"/>
-/// rows, the collector's TOP, so statements past it were not read at all. <see cref="RunsWithoutDrainCount"/>: runs with no drain count,
+/// rows and the per-ranking cut). <see cref="RunsAtCandidateCap"/>: runs that read the collector's own candidate cap, its TOP, which
+/// each read passes (<see cref="DarlingPerfCastTenantReader.CandidateCap"/> for query stats, the procedure stats collector's for the
+/// schema read), so rows past it were not read at all. <see cref="RunsWithoutDrainCount"/>: runs with no drain count,
 /// whose cut is not known.</item>
 /// </list>
 /// </summary>
