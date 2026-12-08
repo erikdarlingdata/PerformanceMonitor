@@ -170,9 +170,8 @@ internal static class DarlingPlanRiskRead
 
     /// <summary>The spill floor and the spills of <paramref name="hashes"/> under <paramref name="cancel"/>, which is linked to
     /// <paramref name="sectionToken"/> and cancelled after <paramref name="deadline"/>. When that deadline trips and
-    /// <paramref name="sectionToken"/> has not, the cancellation it causes, or an open that ends on Npgsql's timeout after it
-    /// (<see cref="IsOpenTimeout"/>), means the spills are not read (Read false). Any other failure, any other exception after that
-    /// deadline included, throws.</summary>
+    /// <paramref name="sectionToken"/> has not, the cancellation it causes means the spills are not read (Read false). Any other failure,
+    /// a non-cancellation exception after that deadline included, throws.</summary>
     private static async Task<(bool Read, DateTime? Floor, IReadOnlyDictionary<string, PlanRiskSpill>? Spills)> ReadSpillsAsync(
         NpgsqlDataSource postgres, int serverId, IReadOnlyList<string> hashes, DateTime start, DateTime end, int commandTimeoutSeconds,
         Func<NpgsqlDataSource, CancellationToken, ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)>>? rollupsOf,
@@ -194,7 +193,7 @@ internal static class DarlingPlanRiskRead
             var spills = await DarlingHeadroomReader.ReadPlanRiskSpillsAsync(postgres, serverId, hashes, spillFrom, end, commandTimeoutSeconds, ct);
             return (true, spillFloor, spills);
         }
-        catch (Exception ex) when ((IsCancellation(ex) || IsOpenTimeout(ex)) && cancel.IsCancellationRequested && !sectionToken.IsCancellationRequested)
+        catch (Exception ex) when (IsCancellation(ex) && cancel.IsCancellationRequested && !sectionToken.IsCancellationRequested)
         {
             return (false, null, null);
         }
@@ -205,14 +204,6 @@ internal static class DarlingPlanRiskRead
     /// deadline trips is neither, so it fails the section.</summary>
     private static bool IsCancellation(Exception ex) =>
         ex is OperationCanceledException || (ex is NpgsqlException && ex.InnerException is OperationCanceledException);
-
-    /// <summary>Is <paramref name="ex"/> Npgsql's timeout, an <see cref="NpgsqlException"/> wrapping a <see cref="TimeoutException"/> (#11059).
-    /// A new pooled connection that stalls in startup or authentication does not stop on the caller's token: Npgsql's cancel callback
-    /// returns while the connector has no connection bound, which it has only once the open returns, so the open ends on the connection
-    /// Timeout with this shape after the spills read's own deadline has tripped. The caller accepts it only while that deadline has
-    /// tripped and the section's has not.</summary>
-    private static bool IsOpenTimeout(Exception ex) =>
-        ex is NpgsqlException && ex.InnerException is TimeoutException;
 
     /// <summary>The text the plan parse reads and its size cap measures: <paramref name="xml"/> less every leading byte order mark U+FEFF
     /// (#11011, #11025). The gzip read drops a leading one (<see cref="PayloadDimensions.DecompressContent"/> reads through a UTF-8
