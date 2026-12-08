@@ -104,6 +104,14 @@ public class ScheduleManager
     private List<CollectorSchedule> _defaultSchedule;
     private Dictionary<string, ServerScheduleOverride> _serverOverrides;
 
+    /// <summary>#10999: the schedule_version of the file the schedules were read from (0 when it has none, and for a v1 file).
+    /// Only the load reads it. A save always writes <see cref="CurrentScheduleVersion"/>.</summary>
+    private int _loadedScheduleVersion;
+
+    /// <summary>#10999: version 2 is the first that moves a saved server_config of 0 to hourly. A file below it is moved once on
+    /// load and saved at this version, and a file already at it is never moved again, so an operator who sets 0 afterwards keeps it.</summary>
+    internal const int CurrentScheduleVersion = 2;
+
     /// <summary>
     /// Per-server runtime state: serverId → (collectorName → lastRunTime).
     /// Kept separate from config because runtime state is not persisted to JSON.
@@ -641,7 +649,17 @@ public class ScheduleManager
     }
 
     /// <summary>
-    /// Gets on-load only collectors for a specific server.
+    /// #10999: server_config is scheduled hourly in Lite's default row but is still re-collected by the server tab's manual
+    /// Refresh, as it was while it was on-load only. Without this it would leave the Refresh set, and a setting someone just
+    /// changed would take up to an hour to show.
+    /// </summary>
+    private const string RefreshedWhileScheduledCollector = "server_config";
+
+    /// <summary>
+    /// Gets the collectors the server tab's manual Refresh re-runs: the enabled on-load only collectors, plus server_config
+    /// while enabled even though it is now scheduled hourly (#10999). A disabled collector stays out. The tab-open sweep reads
+    /// <see cref="GetCollectorsForTabOpen"/> instead, which already runs every enabled non-daily scheduled collector, so
+    /// server_config is not run twice there.
     /// </summary>
     public IReadOnlyList<CollectorSchedule> GetOnLoadCollectorsForServer(string serverId)
     {
@@ -651,7 +669,8 @@ public class ScheduleManager
                 ? over.Collectors
                 : _defaultSchedule;
 
-            return schedules.Where(s => s.Enabled && !s.IsScheduled).ToList();
+            return schedules.Where(s => s.Enabled
+                && (!s.IsScheduled || s.Name.Equals(RefreshedWhileScheduledCollector, StringComparison.OrdinalIgnoreCase))).ToList();
         }
     }
 
@@ -786,11 +805,14 @@ public class ScheduleManager
                 _serverRunState[serverId] = runState;
             }
 
+            var shipped = GetDefaultSchedules().ToDictionary(d => d.Name, d => d.FrequencyMinutes, StringComparer.OrdinalIgnoreCase);
             var made = 0;
             foreach (var name in s_instanceSnapshotCollectors)
             {
                 var schedule = schedules.FirstOrDefault(s => s.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
-                if (schedule is null || !schedule.Enabled || schedule.FrequencyMinutes != 0)
+                /* #10999: server_config ships hourly in Lite's own default row (Darling's shared catalog entry stays at 0), so a
+                   collector at 0 or at Lite's shipped frequency is on an unset schedule. */
+                if (schedule is null || !schedule.Enabled || (schedule.FrequencyMinutes != 0 && schedule.FrequencyMinutes != shipped[name]))
                 {
                     continue;
                 }
@@ -995,6 +1017,7 @@ public class ScheduleManager
                 var config = new ScheduleConfigV2
                 {
                     Version = 2,
+                    ScheduleVersion = CurrentScheduleVersion,
                     DefaultSchedule = _defaultSchedule,
                     ServerOverrides = _serverOverrides
                 };
@@ -1033,6 +1056,13 @@ public class ScheduleManager
                 try { File.Copy(_schedulePath, _schedulePath + ".bak", overwrite: true); }
                 catch { /* best effort */ }
 
+                /* #10999: the file is backed up as it was read, then moved once and stamped with the schedule version. */
+                if (_loadedScheduleVersion < CurrentScheduleVersion)
+                {
+                    ApplyScheduleVersionMoves();
+                    SaveMovedSchedules();
+                }
+
                 _logger?.LogInformation(
                     "Loaded v2 schedule config: {DefaultCount} default collectors, {OverrideCount} server override(s)",
                     _defaultSchedule.Count, _serverOverrides.Count);
@@ -1048,6 +1078,8 @@ public class ScheduleManager
                 try { File.Copy(_schedulePath, _schedulePath + ".v1.bak", overwrite: true); }
                 catch { /* best effort */ }
 
+                /* #10999: a v1 file has no schedule version, so it is moved before the save stamps it. */
+                ApplyScheduleVersionMoves();
                 SaveSchedules();
 
                 _logger?.LogInformation(
@@ -1089,6 +1121,9 @@ public class ScheduleManager
                         runningOn = $"the {_defaultSchedule.Count} collectors in collection_schedule.json.bak (v1 format)";
                     }
 
+                    /* #10999: the backup is moved in memory only. collection_schedule.json is not written here, and the file's own
+                       schedule version stays as it was until the next save, so a bak with no version is not stamped unmoved. */
+                    ApplyScheduleVersionMoves();
                     SanitizeDeltaFrequencies(save: false);
                 }
                 catch (Exception bakEx)
@@ -1120,7 +1155,69 @@ public class ScheduleManager
 
         _defaultSchedule = config.DefaultSchedule ?? GetDefaultSchedules();
         _serverOverrides = config.ServerOverrides ?? new Dictionary<string, ServerScheduleOverride>();
+        _loadedScheduleVersion = config.ScheduleVersion;
         return true;
+    }
+
+    /// <summary>
+    /// #10999: moves a saved default that the shipped defaults have since changed, once, for a file below
+    /// <see cref="CurrentScheduleVersion"/>. server_config shipped on-load only (frequency 0), and an existing install kept
+    /// that 0 because nothing moves a saved default to a new one, so a setting changed outside the monitor took up to a
+    /// day to show. A server_config at exactly 0 becomes 60, in the default schedule and in every server override.
+    /// Enabled, any other frequency (an operator's 15 or 1440) and every other collector stay as they are. The caller saves.
+    /// </summary>
+    private void ApplyScheduleVersionMoves()
+    {
+        if (_loadedScheduleVersion >= CurrentScheduleVersion)
+            return;
+
+        MoveServerConfigToHourly("the default schedule", _defaultSchedule);
+        foreach (var (serverId, serverOverride) in _serverOverrides)
+            MoveServerConfigToHourly($"the override for server {serverId}", serverOverride?.Collectors);
+
+        /* The moves are done: a later save in this load, or in the bak fallback, must not run them again. */
+        _loadedScheduleVersion = CurrentScheduleVersion;
+    }
+
+    /// <summary>
+    /// #10999: saves the file after the one-time move, on its own. A read-only file or a full disk is not a rejected read: the
+    /// load keeps the moved schedule (and every per-server override) in memory instead of falling to the #9772 catch. The file is
+    /// left as it was, still below <see cref="CurrentScheduleVersion"/>, so the next load moves it and tries the save again.
+    /// </summary>
+    private void SaveMovedSchedules()
+    {
+        try
+        {
+            SaveSchedules();
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(ex,
+                "Could not save collection_schedule.json after the schedule version move (#10999). The moved schedule is used for this run, and the move is tried again on the next load.");
+        }
+    }
+
+    private void MoveServerConfigToHourly(string where, List<CollectorSchedule>? collectors)
+    {
+        const string collector = "server_config";
+        const int hourly = 60;
+        const string oldStockDescription = "Server configuration (on-load only)";
+        var row = collectors?.FirstOrDefault(c => string.Equals(c.Name, collector, StringComparison.OrdinalIgnoreCase));
+        if (row == null || row.FrequencyMinutes != 0)
+            return;
+
+        /* A row at 0 with a valid run time is a daily run at that time. At 60 the run time would be ignored (an hourly interval takes
+           none) and UpdateSchedule would refuse every edit that keeps it, so such a row stays as the operator set it. */
+        if (!string.IsNullOrWhiteSpace(row.RunAt) && RunAtError(collector, row.FrequencyMinutes, row.RunAt) is null)
+            return;
+
+        row.FrequencyMinutes = hourly;
+        /* Only the old stock text moves to the new one. An operator's own description stays. */
+        if (string.Equals(row.Description, oldStockDescription, StringComparison.Ordinal))
+            row.Description = "Server configuration (at connect and hourly)";
+        _logger?.LogInformation(
+            "Moved collector '{Name}' in {Where} from {Old} to {New} minutes (schedule version {Version}, #10999)",
+            collector, where, 0, hourly, CurrentScheduleVersion);
     }
 
     /// <summary>
@@ -1409,7 +1506,8 @@ public class ScheduleManager
             new() { Name = "tempdb_stats", Enabled = true, FrequencyMinutes = 1, RetentionDays = 30, Description = "tempdb space usage from sys.dm_db_file_space_usage" },
             new() { Name = "perfmon_stats", Enabled = true, FrequencyMinutes = 1, RetentionDays = 30, Description = "Key performance counters from sys.dm_os_performance_counters" },
             new() { Name = "deadlocks", Enabled = true, FrequencyMinutes = 5, RetentionDays = 30, Description = "Deadlocks from a dedicated PerformanceMonitor_Deadlock XE session (xml_deadlock_report)" },
-            new() { Name = "server_config", Enabled = true, FrequencyMinutes = 0, RetentionDays = 30, Description = "Server configuration (on-load only)" },
+            /* #10999: hourly in Lite only. Darling follows the shared catalog entry, which stays on-load. */
+            new() { Name = "server_config", Enabled = true, FrequencyMinutes = 60, RetentionDays = 30, Description = "Server configuration (at connect and hourly)" },
             new() { Name = "database_config", Enabled = true, FrequencyMinutes = 0, RetentionDays = 30, Description = "Database configuration (on-load only)" },
             new() { Name = "database_states", Enabled = true, FrequencyMinutes = 1, RetentionDays = 30, Description = "Per-database state (sys.databases.state_desc) time series; feeds the baseline-deviation database-state alert (not collected on Azure SQL DB)" },
             new() { Name = "memory_grant_stats", Enabled = true, FrequencyMinutes = 1, RetentionDays = 30, Description = "Memory grant statistics from sys.dm_exec_query_memory_grants" },
@@ -1458,6 +1556,10 @@ public class ScheduleManager
     {
         [JsonPropertyName("version")]
         public int Version { get; set; } = 2;
+
+        /// <summary>#10999: absent in a file saved before it, which reads as 0.</summary>
+        [JsonPropertyName("schedule_version")]
+        public int ScheduleVersion { get; set; }
 
         [JsonPropertyName("default_schedule")]
         public List<CollectorSchedule> DefaultSchedule { get; set; } = new();
