@@ -168,7 +168,8 @@ internal static class DarlingPlanRiskRead
 
     /// <summary>The spill floor and the spills of <paramref name="hashes"/> under <paramref name="cancel"/>, which is linked to
     /// <paramref name="sectionToken"/> and cancelled after <paramref name="deadline"/>. When that deadline trips and
-    /// <paramref name="sectionToken"/> has not, the spills are not read (Read false). Any other failure throws.</summary>
+    /// <paramref name="sectionToken"/> has not, the cancellation it causes means the spills are not read (Read false). Any other failure,
+    /// a non-cancellation exception after that deadline included, throws.</summary>
     private static async Task<(bool Read, DateTime? Floor, IReadOnlyDictionary<string, PlanRiskSpill>? Spills)> ReadSpillsAsync(
         NpgsqlDataSource postgres, int serverId, IReadOnlyList<string> hashes, DateTime start, DateTime end, int commandTimeoutSeconds,
         Func<NpgsqlDataSource, CancellationToken, ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)>>? rollupsOf,
@@ -190,11 +191,17 @@ internal static class DarlingPlanRiskRead
             var spills = await DarlingHeadroomReader.ReadPlanRiskSpillsAsync(postgres, serverId, hashes, spillFrom, end, commandTimeoutSeconds, ct);
             return (true, spillFloor, spills);
         }
-        catch (Exception) when (cancel.IsCancellationRequested && !sectionToken.IsCancellationRequested)
+        catch (Exception ex) when (IsCancellation(ex) && cancel.IsCancellationRequested && !sectionToken.IsCancellationRequested)
         {
             return (false, null, null);
         }
     }
+
+    /// <summary>Is <paramref name="ex"/> the cancellation the spills read's own deadline causes: an <see cref="OperationCanceledException"/>
+    /// (Npgsql's answer to a cancelled command or open), or an <see cref="NpgsqlException"/> wrapping one. A store error that lands as the
+    /// deadline trips is neither, so it fails the section.</summary>
+    private static bool IsCancellation(Exception ex) =>
+        ex is OperationCanceledException || (ex is NpgsqlException && ex.InnerException is OperationCanceledException);
 
     /// <summary>The text the plan parse reads and its size cap measures: <paramref name="xml"/> less every leading byte order mark U+FEFF
     /// (#11011, #11025). The gzip read drops a leading one (<see cref="PayloadDimensions.DecompressContent"/> reads through a UTF-8

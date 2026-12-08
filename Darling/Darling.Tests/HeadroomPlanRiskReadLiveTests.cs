@@ -1100,6 +1100,90 @@ VALUES ($1, 'query_stats', $2, $3 || '_SQL', 0, 400, 'db', $3, 600000, $4, $4, $
     }
 
     [Fact]
+    public async Task APlanReadThatThrowsStopsTheHeldSpillsReadBeforeTheSectionFails()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(GrantAndSpillAsync, async (postgres, ct) =>
+        {
+            DarlingMcpHeadroomCeilings.TestOnlyRollupsOf.Value = Rollups(RollupAvailability.None);
+            /* The spills read holds until its token is cancelled, and its own deadline never trips. The plan read throws once the spills
+               read is held, so only the throw path's cancel can end the held read before the section answers. */
+            var spillsEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var spillsEnded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            DarlingMcpHeadroomPlanRisk.TestOnlyBeforeSpillsRead.Value = async token =>
+            {
+                spillsEntered.TrySetResult();
+                try
+                {
+                    await new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task.WaitAsync(token);
+                }
+                finally
+                {
+                    spillsEnded.TrySetResult(token.IsCancellationRequested);
+                }
+            };
+            DarlingMcpHeadroomPlanRisk.TestOnlySpillsReadDeadline.Value = Timeout.InfiniteTimeSpan;
+            DarlingMcpHeadroomPlanRisk.TestOnlyBeforePlansRead.Value = async token =>
+            {
+                await spillsEntered.Task.WaitAsync(token);
+                throw new InvalidOperationException("seam");
+            };
+            try
+            {
+                var node = await SectionAsync(postgres, ct);
+                bool endedWhenReturned = spillsEnded.Task.IsCompleted;
+                Assert.Equal("failed", node.GetProperty("state").GetString());
+                Assert.Equal("The plan risk read failed (InvalidOperationException), so no plan risks are given. The CPU answer is complete.",
+                    node.GetProperty("sentence").GetString());
+                Assert.True(endedWhenReturned, "the held spills read was still running when the section answered");
+                Assert.True(await spillsEnded.Task, "the held spills read ended without its token cancelled");
+            }
+            finally
+            {
+                ClearSpillSeams();
+            }
+        });
+    }
+
+    [Fact]
+    public async Task ASpillsReadThatThrowsAStoreErrorAfterItsOwnDeadlineTripsFailsTheSection()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(GrantAndSpillAsync, async (postgres, ct) =>
+        {
+            DarlingMcpHeadroomCeilings.TestOnlyRollupsOf.Value = Rollups(RollupAvailability.None);
+            /* The spills read holds until its own deadline (1 s) trips, then throws an error that is not a cancellation. The section's
+               deadline is 30 s, so the own deadline has tripped and the section's has not when the error lands. */
+            var tripped = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            DarlingMcpHeadroomPlanRisk.TestOnlyBeforeSpillsRead.Value = async token =>
+            {
+                try
+                {
+                    await new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task.WaitAsync(token);
+                }
+                catch (OperationCanceledException)
+                {
+                    tripped.TrySetResult(token.IsCancellationRequested);
+                }
+
+                throw new InvalidOperationException("store error");
+            };
+            DarlingMcpHeadroomPlanRisk.TestOnlySpillsReadDeadline.Value = TimeSpan.FromSeconds(1);
+            try
+            {
+                var node = await SectionAsync(postgres, ct);
+                Assert.True(tripped.Task.IsCompleted && await tripped.Task, "the spills read's own deadline did not trip before the error");
+                Assert.Equal("failed", node.GetProperty("state").GetString());
+                Assert.Equal("The plan risk read failed (InvalidOperationException), so no plan risks are given. The CPU answer is complete.",
+                    node.GetProperty("sentence").GetString());
+                Assert.Equal(0, node.GetProperty("queries").GetArrayLength());
+            }
+            finally
+            {
+                ClearSpillSeams();
+            }
+        });
+    }
+
+    [Fact]
     public async Task ThePlanReadAndTheSpillsReadBothStartBeforeEitherIsAwaited()
     {
         await HeadroomCeilingsReadLiveTests.WithStoreAsync(GrantAndSpillAsync, async (postgres, ct) =>
