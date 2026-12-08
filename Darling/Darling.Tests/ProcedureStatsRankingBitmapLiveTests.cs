@@ -69,6 +69,7 @@ public sealed class ProcedureStatsRankingBitmapLiveTests
         {
             await SeedAsync(connection, ct);
             await Run(connection, "ANALYZE collect.procedure_stats", ct);
+            await DiagAsync(connection, "seeded+analyzed", ct);
 
             var expected = await RawGridAsync(connection, Window.Start, Window.End, ct);
             Assert.Equal(50, expected.Count);
@@ -89,7 +90,10 @@ public sealed class ProcedureStatsRankingBitmapLiveTests
 
             /* The control: the ranking statement with the planner's own settings fetches the zero-interval rows, and the rollup's rows, by plain index scans. */
             var start = await CountersAsync(connection, ct, -1);
+            await DiagAsync(connection, "beforeControl", ct, await ExplainAsync(connection, fromClause, whole, false, ct));
             var afterControl = await RunControlAsync(connection, measured, fromClause, whole, start.Read, ct);
+            await DiagAsync(connection, "afterControl " + start + " -> " + afterControl, ct,
+                afterControl.RollupFetched > start.RollupFetched && afterControl.Fetched > start.Fetched ? null : await ExplainAsync(connection, fromClause, whole, true, ct));
             Assert.True(afterControl.Fetched > start.Fetched,
                 "The seed no longer makes the planner fetch the zero-interval rows by plain index scans, so this test cannot tell the two plans apart.");
             Assert.True(afterControl.RollupFetched > start.RollupFetched,
@@ -124,6 +128,67 @@ public sealed class ProcedureStatsRankingBitmapLiveTests
         {
             await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
         }
+    }
+
+
+    private static async Task<string> ExplainAsync(NpgsqlConnection connection, string fromClause, (DateTime Start, DateTime End) whole, bool analyze, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand((analyze ? "EXPLAIN (ANALYZE, BUFFERS) " : "EXPLAIN ") + ViewerDataService.BuildRankedWinnersSql(fromClause), connection);
+        AddRankingParameters(command, Window.Start, Window.End, whole);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        var sb = new System.Text.StringBuilder();
+        while (await reader.ReadAsync(ct))
+        {
+            sb.AppendLine(reader.GetString(0));
+        }
+
+        return sb.ToString();
+    }
+
+    private static async Task DiagAsync(NpgsqlConnection connection, string label, CancellationToken ct, string? plan = null)
+    {
+        var file = Environment.GetEnvironmentVariable("PM11070_DIAG");
+        if (string.IsNullOrEmpty(file))
+        {
+            return;
+        }
+
+        await Run(connection, "SELECT pg_stat_clear_snapshot()", ct);
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine("=== " + label + " @ " + DateTime.UtcNow.ToString("HH:mm:ss.fff") + " pid " + Environment.ProcessId);
+        await using (var command = new NpgsqlCommand(@"
+WITH rels AS (
+  SELECT c.oid AS relid FROM pg_class c WHERE c.oid IN (
+    SELECT i.inhrelid FROM timescaledb_information.continuous_aggregates a
+      JOIN pg_inherits i ON i.inhparent = format('%I.%I', a.materialization_hypertable_schema, a.materialization_hypertable_name)::regclass
+      WHERE a.view_name IN ('procedure_stats_io_hourly','procedure_stats_interval_hourly'))
+    OR c.oid IN (SELECT format('%I.%I', a.materialization_hypertable_schema, a.materialization_hypertable_name)::regclass
+      FROM timescaledb_information.continuous_aggregates a WHERE a.view_name IN ('procedure_stats_io_hourly','procedure_stats_interval_hourly'))
+    OR c.oid IN (SELECT inhrelid FROM pg_inherits WHERE inhparent = 'collect.procedure_stats'::regclass))
+)
+SELECT c.relname, c.relkind::text, c.relpages, c.reltuples::bigint, c.relallvisible, t.n_live_tup, t.n_mod_since_analyze, t.last_autovacuum::text, t.last_autoanalyze::text, t.last_analyze::text, t.seq_scan, t.seq_tup_read, t.idx_scan, t.idx_tup_fetch,
+       (SELECT string_agg(si.indexrelname || ':scan=' || si.idx_scan || ',read=' || si.idx_tup_read || ',fetch=' || si.idx_tup_fetch, '; ') FROM pg_stat_all_indexes si WHERE si.relid = c.oid)
+FROM rels r JOIN pg_class c ON c.oid = r.relid LEFT JOIN pg_stat_all_tables t ON t.relid = c.oid ORDER BY c.relname", connection))
+        await using (var reader = await command.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                var cols = new string[reader.FieldCount];
+                for (var i = 0; i < cols.Length; i++)
+                {
+                    cols[i] = reader.IsDBNull(i) ? "-" : Convert.ToString(reader.GetValue(i), System.Globalization.CultureInfo.InvariantCulture)!;
+                }
+
+                sb.AppendLine("  " + string.Join(" | ", cols));
+            }
+        }
+
+        if (plan is not null)
+        {
+            sb.AppendLine(plan);
+        }
+
+        await System.IO.File.AppendAllTextAsync(file, sb.ToString(), ct);
     }
 
     private static void AddRankingParameters(NpgsqlCommand command, DateTime start, DateTime end, (DateTime Start, DateTime End) whole)
