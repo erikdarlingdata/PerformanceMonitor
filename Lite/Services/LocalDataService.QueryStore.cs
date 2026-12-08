@@ -186,14 +186,12 @@ ORDER BY bucket";
            come from it too. Only a candidate with no text in the hot table opens the archive (see the end of the round). */
         /* #7776: the floor is a day below the window, as the slicer's is: the window is placed by interval start, and a row's collection can trail it. */
         /* #10959: a server whose clock runs more than the floor's day ahead has rows whose interval starts inside the window and whose collection
-           time sits below the one-day floor. The probe measures how far ahead its clock runs, and the floor moves down by that skew, so the read
-           keeps a lower collection-time bound (DuckDB skips every Parquet row group collected before it) and a server whose skew stays steady keeps
-           its rows. One floor serves the archive check, both statements (as a parameter, so the statement's text is the same for every server) and
-           the latest-row lookup. onClockAhead hands the caller how far ahead the clock runs. */
+           time sits below the one-day floor. The probe finds that server from its newest rows; its read has no lower collection-time bound, which
+           also moves the archive check and the latest-row floor to the start of time. onClockAhead hands the caller how far ahead the clock runs. */
         var clockAhead = await ReadQueryStoreClockAheadAsync(serverId);
         if (clockAhead is { } ahead) onClockAhead?.Invoke(ahead);
-        var collectionFloorTime = startTime.AddDays(-1) - (clockAhead ?? TimeSpan.Zero);
-        return await ReadWindowSkippingEmptyArchiveAsync("query_store_stats", "collection_time", collectionFloorTime, ReadAsync, CancellationToken.None);
+        var skewed = clockAhead is not null;
+        return await ReadWindowSkippingEmptyArchiveAsync("query_store_stats", "collection_time", skewed ? DateTime.MinValue : startTime.AddDays(-1), ReadAsync, CancellationToken.None);
 
         async Task<List<QueryStoreRow>> ReadAsync(string relation)
         {
@@ -220,9 +218,8 @@ ORDER BY bucket";
         if (tags is not null) { dbClause += QueryTagReadScope.HashToken("query_hash"); tagValues.AddRange(tags.ParameterValues); }
 
         /* #5313: one round at a candidate limit; TopFill asks again with a larger one while WAITFOR shells left the page short. */
-        /* #7776: the floor below the window; #10959: moved down by the server's measured clock skew. It is the last parameter, after the tag values. */
-        var collectionFloorIndex = moduleParameterIndex + (string.IsNullOrWhiteSpace(moduleName) ? 0 : 1) + tagValues.Count;
-        var collectionFloor = $"    AND   collection_time >= ${collectionFloorIndex}";
+        /* #7776: the floor below the window; #10959: none for a server whose clock runs ahead. */
+        var collectionFloor = skewed ? "" : "    AND   collection_time >= $2 - INTERVAL '1 day'";
         async Task<(List<QueryStoreRow> Rows, int CandidateCount)> RunRoundAsync(int candidates)
         {
         using var command = connection.CreateCommand();
@@ -451,7 +448,6 @@ ORDER BY p.page_ord";
             command.Parameters.Add(new DuckDBParameter { Value = moduleName });
         foreach (var tagValue in tagValues)
             command.Parameters.Add(new DuckDBParameter { Value = tagValue });
-        command.Parameters.Add(new DuckDBParameter { Value = collectionFloorTime });
 
         var candidateRows = new List<QueryStoreRow>();
         using (var reader = await command.ExecuteProfiledReaderAsync("query-store-top-rank"))
@@ -523,8 +519,8 @@ ORDER BY p.page_ord";
         /* #7256: with the window read from the hot table alone, a candidate's newest row is in the hot table (it has a row in the window,
            and the archive holds nothing that new), so the latest row and its text are read there. */
         var candidateKeys = candidateRows.Select(r => (r.DatabaseName, r.QueryId)).ToList();
-        /* #9195: every candidate has a row collected at or after this floor (the ranking's own, #10959), so its newest row is too. */
-        DateTime? latestFloor = collectionFloorTime;
+        /* #9195: every candidate has a row collected at or after this floor (the ranking's own), so its newest row is too. */
+        DateTime? latestFloor = skewed ? null : startTime.AddDays(-1);
         var latestRows = new Dictionary<(string DatabaseName, long QueryId), (long CollectionId, DateTime CollectionTime)>();
         var texts = new Dictionary<(long CollectionId, DateTime CollectionTime), string?>();
         var remainingKeys = candidateKeys;
