@@ -151,7 +151,7 @@ public static class TenantGrowthEngine
             {
                 return RefusedResult(string.Create(
                     CultureInfo.InvariantCulture,
-                    $"The template workload group {request.TemplateDatabaseName} matches no tenant workload group on this server. internal is never a tenant, and default is one only when tenant_include names it. The tenant workload groups are: {NamesOf(candidates.Select(d => d.DatabaseName).ToList())}.")) with { TemplateMismatch = true };
+                    $"The template workload group {request.TemplateDatabaseName} matches no tenant workload group on this server. internal is never a tenant, and default is one only when a tenant_include entry is exactly default. The tenant workload groups are: {NamesOf(candidates.Select(d => d.DatabaseName).ToList())}.")) with { TemplateMismatch = true };
             }
 
             if (template is null)
@@ -443,14 +443,14 @@ public static class TenantGrowthEngine
         ? string.Join(", ", names)
         : string.Create(CultureInfo.InvariantCulture, $"{string.Join(", ", names.Take(SentenceNamesShown))} and {names.Count - SentenceNamesShown} more");
 
-    /// <summary>Why there is no tenant database. "Only the system databases" is said only when the size read held files and every database
-    /// it and the CPU read name is a system database. Collectors that read nothing, and databases whose every file was left out, say so.</summary>
     /// <summary>#10539: why a server has no tenant workload group: no group CPU read, or only internal and default, which Standard, Web
-    /// and Express before SQL Server 2025 hold alone.</summary>
+    /// and Express before SQL Server 2025 hold alone. A window whose runs all failed on permissions is answered before the engine runs.</summary>
     private static string NoGroupReason(TenantGrowthRequest request) => request.Databases.Count == 0
         ? "No workload group CPU was read for this server in the window, so there is no tenant to add more of. The resource_governor_stats collector has not run in it."
-        : "This server has only the internal and default workload groups, so there is no tenant workload group to add more of. Standard, Web and Express editions before SQL Server 2025 hold only those two. default is a tenant only when tenant_include names it.";
+        : "This server has only the internal and default workload groups, so there is no tenant workload group to add more of. Standard, Web and Express editions before SQL Server 2025 hold only those two. default is a tenant only when a tenant_include entry is exactly default.";
 
+    /// <summary>Why there is no tenant database. "Only the system databases" is said only when the size read held files and every database
+    /// it and the CPU read name is a system database. Collectors that read nothing, and databases whose every file was left out, say so.</summary>
     private static string NoTenantReason(TenantGrowthRequest request)
     {
         var inventory = request.SizeInventory;

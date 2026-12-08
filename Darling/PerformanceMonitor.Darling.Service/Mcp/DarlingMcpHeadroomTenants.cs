@@ -49,6 +49,9 @@ internal static class DarlingMcpHeadroomTenants
     internal const string StateFailed = "failed";
     internal const string StateInvalid = "invalid";
 
+    /// <summary>#10539: the workload group unit whose window holds only resource_governor_stats runs that failed on permissions.</summary>
+    internal const string StateUnavailable = "unavailable";
+
     /// <summary>The one sentence on IO in the section.</summary>
     internal const string IoSentence =
         "IO is not projected per tenant: the file IO collected per database file is not tied to a growth line yet, so the added databases move only CPU and storage.";
@@ -58,7 +61,8 @@ internal static class DarlingMcpHeadroomTenants
     private static readonly HashSet<string> SystemDatabases = new(StringComparer.OrdinalIgnoreCase) { "master", "model", "msdb", "tempdb" };
 
     /// <summary>The tenant read and engine for one server. <see cref="Status"/> is ok with <see cref="Result"/>, else not_collected (a
-    /// PostgreSQL target), empty (the read found no tenant database) or failed (the read threw or passed its deadline) with
+    /// PostgreSQL target), empty (the read found no tenant database), unavailable (the workload group unit's window holds only
+    /// resource_governor_stats runs that failed on permissions) or failed (the read threw or passed its deadline) with
     /// <see cref="Note"/> saying why the tenants were not applied, or invalid with <see cref="Refusal"/> set, the answer instead (a
     /// template that matches no tenant database, on a server that has one).</summary>
     internal sealed record TenantAnswer(string Status, TenantGrowthResult? Result, PerfCastTenantRead? Read, string? Note, string? Refusal)
@@ -163,8 +167,16 @@ internal static class DarlingMcpHeadroomTenants
             if (unit == TenantUnitKind.WorkloadGroup)
             {
                 /* #10539: a group's load is its own Resource Governor CPU. internal and default count toward the CPU tied to workload groups,
-                   and default is a tenant only when tenant_include names it. Groups hold no storage, so no size read. */
+                   and default is a tenant only when a tenant_include entry is exactly default. Groups hold no storage, so no size read. */
                 groupRead = await DarlingPerfCastWorkloadGroupReader.ReadAsync(postgres, serverId, lookback, asOf, deadline, linked.Token);
+                if (groupRead.OnlyPermissionFailures)
+                {
+                    // The collector ran and was denied, so the gap is a missing grant, not a collector that has not run.
+                    return new(StateUnavailable, null, null, string.Create(Inv,
+                        $"The tenants were not applied, so every section answers at today's queries: every resource_governor_stats run for {serverName} in the window ({groupRead.RunsInWindow}) failed on permissions, so no workload group CPU was read. The collector's login needs VIEW SERVER STATE to read the workload group stats."),
+                        null) { Unit = unit, GroupRead = groupRead };
+                }
+
                 bool defaultIsTenant = ask.Include?.Any(n => string.Equals(n.Trim(), DarlingPerfCastWorkloadGroupReader.DefaultGroup, StringComparison.OrdinalIgnoreCase)) == true;
                 request = new TenantGrowthRequest(groupRead.ToEngineInputs(defaultIsTenant), cpuRead.CpuHours, cpuRead.CpuCounts, asOf, tenantsToAdd, templateName, null,
                     WindowStartUtc: asOf - lookback, WindowEndUtc: asOf)
@@ -623,7 +635,15 @@ internal static class DarlingMcpHeadroomTenants
                 upper_tenant = Profile(r.UpperTenant),
                 // Context only: requests are not the load.
                 tenant_requests_per_hour = Requests(r.Tenant),
-                attributed_share = attributedShare,
+                // The hours with server CPU and no group CPU go under the unit's own key, not the database unit's.
+                attributed_share = r.Share is not { } gs ? null : new
+                {
+                    share_percent = gs.SharePercent,
+                    counted_hours = gs.CountedHours,
+                    server_cpu_not_counted_hours = gs.ServerCpuNotCountedHours,
+                    workload_group_cpu_not_collected_hours = gs.DatabaseCpuNotCollectedHours,
+                    sentence = T(gs.Sentence),
+                },
                 collector = groupCollector is null ? null : new
                 {
                     collector_name = DarlingPerfCastWorkloadGroupReader.Source,

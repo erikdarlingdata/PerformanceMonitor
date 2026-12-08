@@ -155,6 +155,9 @@ WHERE $6 OR d.n < 256",
             // Every group's CPU, internal and default included, over server CPU.
             Assert.Equal(70, tenants.GetProperty("attributed_share").GetProperty("share_percent").GetDouble(), 0);
             Assert.Contains("tied to workload groups", tenants.GetProperty("attributed_share").GetProperty("sentence").GetString(), StringComparison.Ordinal);
+            // The hours with server CPU and no group CPU go under the unit's own key.
+            Assert.Equal(0, tenants.GetProperty("attributed_share").GetProperty("workload_group_cpu_not_collected_hours").GetInt32());
+            Assert.False(tenants.GetProperty("attributed_share").TryGetProperty("database_cpu_not_collected_hours", out _));
             Assert.Equal("resource_governor_stats", tenants.GetProperty("collector").GetProperty("collector_name").GetString());
             Assert.True(tenants.GetProperty("check").GetProperty("passed").GetBoolean());
 
@@ -194,6 +197,12 @@ WHERE $6 OR d.n < 256",
             var template = await ToolAsync(postgres, 2, ct, template: "default");
             Assert.Contains("Invalid tenant_template value", template, StringComparison.Ordinal);
             Assert.Contains("matches no tenant workload group", template, StringComparison.Ordinal);
+            Assert.Contains("The tenant workload groups are: g1, g2, g3.", template, StringComparison.Ordinal);
+            // A valid template stands for the tenants in place of the median group g2.
+            var g1 = Parse(await ToolAsync(postgres, 2, ct, template: "g1"));
+            Assert.Equal("ok", Text(g1, "tenants_status"));
+            Assert.Equal("g1", TenantOf(g1));
+            Assert.Equal("g1", g1.GetProperty("tenants").GetProperty("upper_tenant").GetProperty("workload_group").GetString());
         });
     }
 
@@ -249,6 +258,30 @@ WHERE $6 OR d.n < 256",
             var root = await AnswerAsync(postgres, 2, ct);
             Assert.Equal("empty", Text(root, "tenants_status"));
             Assert.Contains("only the internal and default workload groups", Text(root, "tenants_note"), StringComparison.Ordinal);
+            Assert.Equal(1.0, root.GetProperty("cpu").GetProperty("queries_multiplier_applied").GetDouble());
+        });
+    }
+
+    [Fact]
+    public async Task A_window_whose_only_runs_failed_on_permissions_answers_unavailable_naming_view_server_state()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await CpuAsync(c, ct, BoxId, BoxServer);
+            /* The collector ran and was denied every time: no group row, only PERMISSIONS runs in the window. */
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected, drain_rows_read)
+SELECT 900 + n, $1, $2, 'resource_governor_stats', $3::timestamp + n * interval '1 hour', 5, 'PERMISSIONS', 0, NULL
+FROM generate_series(1, 3) AS n",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(AsOf.AddDays(-1)));
+        }, async (postgres, ct) =>
+        {
+            var root = await AnswerAsync(postgres, 2, ct);
+            Assert.Equal("unavailable", Text(root, "tenants_status"));
+            string note = Text(root, "tenants_note")!;
+            Assert.Contains("failed on permissions", note, StringComparison.Ordinal);
+            Assert.Contains("VIEW SERVER STATE", note, StringComparison.Ordinal);
+            Assert.DoesNotContain("has not run", note, StringComparison.Ordinal);
             Assert.Equal(1.0, root.GetProperty("cpu").GetProperty("queries_multiplier_applied").GetDouble());
         });
     }

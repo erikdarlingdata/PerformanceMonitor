@@ -19,12 +19,11 @@ namespace PerformanceMonitor.Darling.Storage.FinOps;
 /// <summary>One Resource Governor workload group's CPU per UTC hour of the read's window (#10539), one entry per hour of
 /// <see cref="PerfCastWorkloadGroupRead.HoursUtc"/>: the counted <c>delta_cpu_usage_ms</c> in milliseconds. Null where the hour holds no
 /// counted row for the group, never 0. <paramref name="Requests"/> is the counted <c>delta_request_count</c> per hour, context only:
-/// requests are not the load. A group dropped and re-created under a new id is the same unit by name.</summary>
-public sealed record PerfCastWorkloadGroupCpu(string GroupName, IReadOnlyList<double?> CpuMs, IReadOnlyList<double?> Requests)
-{
-    /// <summary>The mean requests per hour over the hours that hold a counted row, or null with none.</summary>
-    public double? MeanRequestsPerHour => Requests.Where(r => r.HasValue).Select(r => r!.Value).DefaultIfEmpty(double.NaN).Average() is var m && double.IsFinite(m) ? m : null;
-}
+/// requests are not the load. <paramref name="MeanRequestsPerHour"/> is the requests summed over the hours that hold counted requests,
+/// divided by the part of those hours inside the window in hours, the span the CPU side divides by (#10893): an edge hour's trimmed
+/// requests are over its covered part, not a whole hour. Null with no counted requests. A group dropped and re-created under a new id is
+/// the same unit by name.</summary>
+public sealed record PerfCastWorkloadGroupCpu(string GroupName, IReadOnlyList<double?> CpuMs, IReadOnlyList<double?> Requests, double? MeanRequestsPerHour);
 
 /// <summary>
 /// The workload group read for one server (#10539): every UTC hour the window (as_of minus lookback, as_of] touches, oldest first, each
@@ -36,6 +35,17 @@ public sealed record PerfCastWorkloadGroupRead(
     PerfCastTenantCollectorFacts Collector,
     string CpuSource)
 {
+    /// <summary>The resource_governor_stats collector's runs logged in the window, any status.</summary>
+    public long RunsInWindow { get; init; }
+
+    /// <summary>The runs among <see cref="RunsInWindow"/> logged with status PERMISSIONS: the collector's login could not read the
+    /// workload group stats.</summary>
+    public long PermissionRuns { get; init; }
+
+    /// <summary>True when the window holds runs, every one a permission failure, and no group row: the read is missing a grant, not
+    /// a collector that has not run.</summary>
+    public bool OnlyPermissionFailures => Groups.Count == 0 && RunsInWindow > 0 && PermissionRuns == RunsInWindow;
+
     /// <summary>The engine's inputs: one unit per group, its CPU hours on the read's hour axis. A workload group holds no storage, so no
     /// size or growth. <c>internal</c>, and <c>default</c> unless <paramref name="defaultIsTenant"/>, count toward the CPU tied to workload
     /// groups and are never a tenant.</summary>
@@ -55,9 +65,10 @@ public sealed record PerfCastWorkloadGroupRead(
 /// <summary>
 /// The store read behind PerfCast's tenants-as-workload-groups growth unit (#10539). A group's CPU is the Resource Governor counter
 /// <c>total_cpu_usage_ms</c> differenced by the collector into <c>collect.resource_governor_stats.delta_cpu_usage_ms</c>. Rows count when
-/// <c>sample_interval_seconds</c> is not 0 (a first sighting, a new statistics_start_time after a reset or a restart, or a gap over an
-/// hour is a baseline) and the delta is 0 or more, and an edge hour is trimmed by <see cref="PerfCastRawCpu.Part"/>. The table is plain and
-/// keeps the collector's retention, so the whole window is read raw, with no rollup. The clock reading is the caller's.
+/// <c>sample_interval_seconds</c> is above 0 (0 is a baseline: a first sighting, a new statistics_start_time after a reset or a restart,
+/// or a gap over an hour. A NULL interval measured no interval and never counts) and the delta is 0 or more, and an edge hour is trimmed
+/// by <see cref="PerfCastRawCpu.Part"/>. The table is plain and keeps the collector's retention, so the whole window is read raw, with no
+/// rollup. The clock reading is the caller's.
 /// </summary>
 public static class DarlingPerfCastWorkloadGroupReader
 {
@@ -74,7 +85,7 @@ public static class DarlingPerfCastWorkloadGroupReader
     public const int CandidateCap = int.MaxValue;
 
     private static readonly string Counted =
-        $"sample_interval_seconds IS DISTINCT FROM 0 AND delta_cpu_usage_ms >= 0 AND {PerfCastRawCpu.Counts("")}";
+        $"sample_interval_seconds > 0 AND delta_cpu_usage_ms >= 0 AND {PerfCastRawCpu.Counts("")}";
 
     /// <summary>$1 server_id, $2/$3 the window: per (group name, hour), the counted CPU in ms and requests, edge hours trimmed, and the
     /// baseline rows, negative delta rows and the longest counted interval.</summary>
@@ -83,7 +94,7 @@ SELECT coalesce(group_name, '') AS group_name, date_trunc('hour', collection_tim
        sum(delta_cpu_usage_ms * {PerfCastRawCpu.Part("")}) FILTER (WHERE {Counted})::double precision AS cpu_ms,
        sum(delta_request_count * {PerfCastRawCpu.Part("")}) FILTER (WHERE {Counted} AND delta_request_count >= 0)::double precision AS requests,
        count(*) FILTER (WHERE sample_interval_seconds = 0) AS baseline_rows,
-       count(*) FILTER (WHERE sample_interval_seconds IS DISTINCT FROM 0 AND delta_cpu_usage_ms < 0) AS negative_rows,
+       count(*) FILTER (WHERE sample_interval_seconds > 0 AND delta_cpu_usage_ms < 0) AS negative_rows,
        max(sample_interval_seconds) FILTER (WHERE {Counted}) AS max_interval_seconds
 FROM collect.resource_governor_stats
 WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3
@@ -93,6 +104,17 @@ ORDER BY 1, 2";
     /// <summary>The resource_governor_stats collector's runs, from <see cref="DarlingPerfCastTenantReader.CollectorFactsSql"/>.</summary>
     public static readonly string CollectorFactsSql = DarlingPerfCastTenantReader.CollectorFactsSql.Replace(
         "l.collector_name = 'query_stats'", "l.collector_name = 'resource_governor_stats'", StringComparison.Ordinal);
+
+    /// <summary>$1 server_id, $2/$3 the window: the resource_governor_stats runs logged in ($2, $3], and those logged as a permission
+    /// failure.</summary>
+    public const string RunStatusSql = @"
+SELECT count(*) AS runs,
+       count(*) FILTER (WHERE l.status = 'PERMISSIONS') AS permission_runs
+FROM collect.collection_log AS l
+WHERE l.server_id = $1
+AND   l.collector_name = 'resource_governor_stats'
+AND   l.collection_time > $2
+AND   l.collection_time <= $3";
 
     /// <summary>One (group, hour) row of the read.</summary>
     internal sealed record GroupCpuRow(string GroupName, DateTime HourUtc, double? CpuMs, double? Requests, long BaselineRows, long NegativeRows, int? MaxIntervalSeconds);
@@ -116,11 +138,13 @@ ORDER BY 1, 2";
         var ct = deadlineSource.Token;
         try
         {
-            // Two reads, each on its own pooled connection: the group CPU and the collector's runs.
+            // Three reads, each on its own pooled connection: the group CPU, the collector's run facts and its run statuses.
             var cpuRead = ReadRowsAsync(postgres, serverId, start, end, timeoutSeconds, ct);
             var runsRead = DarlingPerfCastTenantReader.ReadRunsAsync(postgres, CollectorFactsSql, CandidateCap, serverId, start, end, timeoutSeconds, ct);
-            await Task.WhenAll(cpuRead, runsRead);
-            return Assemble(start, end, await cpuRead, await runsRead);
+            var statusRead = ReadRunStatusAsync(postgres, serverId, start, end, timeoutSeconds, ct);
+            await Task.WhenAll(cpuRead, runsRead, statusRead);
+            var (runs, permissionRuns) = await statusRead;
+            return Assemble(start, end, await cpuRead, await runsRead) with { RunsInWindow = runs, PermissionRuns = permissionRuns };
         }
         catch (OperationCanceledException) when (deadlineSource.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
@@ -130,6 +154,18 @@ ORDER BY 1, 2";
         {
             throw new TimeoutException($"The PerfCast workload group read ran past its {deadline.TotalSeconds:0.#} s deadline.", ex);
         }
+    }
+
+    private static async Task<(long Runs, long PermissionRuns)> ReadRunStatusAsync(NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, int timeoutSeconds, CancellationToken ct)
+    {
+        await using var command = postgres.CreateCommand(RunStatusSql);
+        command.CommandTimeout = timeoutSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(start);
+        command.Parameters.AddWithValue(end);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        await reader.ReadAsync(ct);
+        return (reader.GetInt64(0), reader.GetInt64(1));
     }
 
     private static async Task<List<GroupCpuRow>> ReadRowsAsync(NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, int timeoutSeconds, CancellationToken ct)
@@ -201,9 +237,34 @@ ORDER BY 1, 2";
             runs.RunsWithoutDrain,
             []);
 
+        /* The part of each hour inside (start, end], in hours, as TenantGrowthEngine's CoveredMs takes it: an hour with no time inside
+           the window keeps a whole hour. */
+        var covered = hours.Select(h =>
+        {
+            var from = start > h ? start : h;
+            var to = end < h.AddHours(1) ? end : h.AddHours(1);
+            double part = (to - from).TotalHours;
+            return part > 0 ? part : 1.0;
+        }).ToList();
+
+        double? MeanRequests(double?[] perHour)
+        {
+            double sum = 0, span = 0;
+            for (var i = 0; i < perHour.Length; i++)
+            {
+                if (perHour[i] is double n)
+                {
+                    sum += n;
+                    span += covered[i];
+                }
+            }
+
+            return span > 0 ? sum / span : null;
+        }
+
         return new PerfCastWorkloadGroupRead(
             hours,
-            names.Select(n => new PerfCastWorkloadGroupCpu(n, cpu[n], requests[n])).ToList(),
+            names.Select(n => new PerfCastWorkloadGroupCpu(n, cpu[n], requests[n], MeanRequests(requests[n]))).ToList(),
             facts,
             Source);
     }

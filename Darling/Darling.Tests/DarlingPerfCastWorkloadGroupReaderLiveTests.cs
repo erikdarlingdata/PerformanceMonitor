@@ -57,9 +57,9 @@ public sealed class DarlingPerfCastWorkloadGroupReaderLiveTests
 
     private static long _id = 7000;
 
-    /// <summary>One group row as the collector writes it: <paramref name="intervalSeconds"/> 0 is a baseline.</summary>
+    /// <summary>One group row as the collector writes it: <paramref name="intervalSeconds"/> 0 is a baseline, null an unmeasured interval.</summary>
     private static Task GroupAsync(
-        NpgsqlConnection c, CancellationToken ct, string group, DateTime at, long deltaCpuMs, int intervalSeconds = 300, long deltaRequests = 10,
+        NpgsqlConnection c, CancellationToken ct, string group, DateTime at, long deltaCpuMs, int? intervalSeconds = 300, long deltaRequests = 10,
         int groupId = 256, DateTime? epoch = null) =>
         DarlingMcpTestData.ExecAsync(c, ct,
             @"INSERT INTO collect.resource_governor_stats
@@ -110,6 +110,8 @@ VALUES ($1, $2, $3, $4, $5, $6, 2, $7, 0, 0, $8, $9, 0, $10)",
             await GroupAsync(c, ct, "tenant_a", Day.AddHours(1).AddMinutes(20), 200, epoch: Day.AddHours(1).AddMinutes(12));
             /* The collector clamps a drop to 0, so a store it wrote holds no negative delta. One here is left out of its hour. */
             await GroupAsync(c, ct, "tenant_a", Day.AddHours(1).AddMinutes(25), -500, epoch: Day.AddHours(1).AddMinutes(12));
+            /* A row with no sample interval measured no interval: its delta is never counted. */
+            await GroupAsync(c, ct, "tenant_a", Day.AddHours(1).AddMinutes(30), 7000, intervalSeconds: null, epoch: Day.AddHours(1).AddMinutes(12));
         }, async (postgres, ct) =>
         {
             var read = await ReadAsync(postgres, ct);
@@ -152,6 +154,29 @@ VALUES (1, $1, $2, 'resource_governor_stats', $3, 5, 'SUCCESS', 3, NULL)",
             Assert.False(units.Single(u => u.DatabaseName == "tenant_a").IsSystemDatabase);
             Assert.False(read.ToEngineInputs(defaultIsTenant: true).Single(u => u.DatabaseName == "default").IsSystemDatabase);
             Assert.All(units, u => Assert.Null(u.SizeBytesNow));
+        });
+    }
+
+    [Fact]
+    public async Task Requests_per_hour_divide_by_the_covered_part_of_the_edge_hours_not_a_whole_hour()
+    {
+        /* as_of 05:30 with a 1 day lookback: the window is (11-29 05:30, 11-30 05:30], so its first and last hours each cover 30 minutes. */
+        var lookback = TimeSpan.FromDays(1);
+        var start = Day.AddDays(-1).AddHours(5).AddMinutes(30);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            /* Each row's 600 s interval lies inside the window, so each counts whole: 100 requests in the first half hour, 100 in a whole
+               hour and 50 in the last half hour, 250 over 2 covered hours. */
+            await GroupAsync(c, ct, "tenant_a", start.AddMinutes(10), 1000, intervalSeconds: 600, deltaRequests: 100);
+            await GroupAsync(c, ct, "tenant_a", Day.AddHours(2).AddMinutes(10), 1000, intervalSeconds: 600, deltaRequests: 100);
+            await GroupAsync(c, ct, "tenant_a", Day.AddHours(5).AddMinutes(20), 1000, intervalSeconds: 600, deltaRequests: 50);
+        }, async (postgres, ct) =>
+        {
+            var read = await DarlingPerfCastWorkloadGroupReader.ReadAsync(postgres, ServerId, lookback, AsOf, Deadline, ct);
+            var group = read.Groups.Single(g => g.GroupName == "tenant_a");
+            Assert.Equal(100, group.Requests[0]!.Value, 6);
+            Assert.Equal(50, group.Requests[^1]!.Value, 6);
+            Assert.Equal(125, group.MeanRequestsPerHour!.Value, 6);
         });
     }
 }
