@@ -974,7 +974,7 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// read before it ran, and day 15 still holds its corrected totals. Returns those totals and the marker.
     /// </summary>
     private static async Task<((long Rows, string Hash) Corrected15, QueryStoreDailyCopyMarker Owing)> OweIntactDay15Async(
-        NpgsqlConnection connection, string connectionString, CancellationToken ct)
+        NpgsqlConnection connection, string connectionString, CancellationToken ct, ILogger? logger = null, bool terminateAtCancel = false)
     {
         await SeedDeeperLegacyAsync(connection, ct);
         var day15 = D0.AddDays(15);
@@ -1003,9 +1003,19 @@ public sealed class LegacyQueryStoreFreezeHealTests
             var pid = connection.ProcessID;
             using (var copyBudget = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
-                var run = TimescaleSupport.RunQueryStoreDailyCopyStepAsync(connection, null, Reached.AddDays(1), copyBudget, TimeSpan.FromHours(1), ct);
+                var run = TimescaleSupport.RunQueryStoreDailyCopyStepAsync(connection, logger, Reached.AddDays(1), copyBudget, TimeSpan.FromHours(1), ct);
                 Assert.True(await WaitUntilWaitsForALockAsync(connectionString, pid, run, ct), "the heal's cut never waited for the held lock");
                 copyBudget.Cancel();
+                if (terminateAtCancel)
+                {
+                    /* #10953: on a connection that breaks at once the cancel request is never sent, so the cut's backend keeps waiting for
+                       the held lock. It is ended here, as the server ends it when a cancel it received is answered late, so the session
+                       lets go of the copy's advisory lock and the statement under way rolls back. */
+                    await using var end = new NpgsqlCommand("SELECT pg_terminate_backend($1)", holder);
+                    end.Parameters.AddWithValue(pid);
+                    Assert.True((bool)(await end.ExecuteScalarAsync(ct))!);
+                }
+
                 Assert.Equal(QueryStoreDailyCopyOutcome.Copying, await run);
             }
 
@@ -1020,6 +1030,30 @@ public sealed class LegacyQueryStoreFreezeHealTests
         Assert.Equal(0L, (await DailyHashAsync(connection, CorrectedDaily, D0.AddDays(14), day15, ct)).Rows);
         return (corrected15, owing);
     }
+
+    /// <summary>
+    /// #10953: a budget cancel that breaks the copy's connection still steps the batch down and records the failed pass. The test
+    /// connection has Cancellation Timeout -1, which breaks it at once when the cancel reaches the cut waiting on a held lock (the
+    /// stand-in for a server whose answer to the cancel arrives after the Cancellation Timeout), and the cut's backend is then
+    /// terminated from a second session so the old session lets go of the copy's advisory lock the way a backend that finally
+    /// answers the cancel does. The reopened session takes that lock, the marker's batch halves from 30 to 15 days, the failed pass is
+    /// counted once and logged with the cause "budget", and the caller's connection object is open on a new session.
+    /// </summary>
+    [Fact]
+    public Task ABudgetCancelThatBreaksTheConnection_StillStepsTheBatchDown_AndRecordsTheFailedPass()
+        => RunLiveAsync("budget cancel breaks the connection", async (connection, connectionString, ct) =>
+        {
+            var sessionBefore = connection.ProcessID;
+            var log = new CapturingTestLogger();
+            var (_, owing) = await OweIntactDay15Async(connection, connectionString, ct, log, terminateAtCancel: true);
+
+            Assert.Equal(System.Data.ConnectionState.Open, connection.State);
+            Assert.NotEqual(sessionBefore, connection.ProcessID);
+            Assert.Equal(TimescaleSupport.QueryStoreDailyCopyBatchDays / 2, owing.BatchDays);
+            Assert.Equal(1, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
+            Assert.Contains("could not run this pass: budget:", log.Joined, StringComparison.Ordinal);
+            Assert.DoesNotContain("Could not", log.Joined, StringComparison.Ordinal);
+        }, cancellationTimeout: -1);
 
     /// <summary>
     /// #10560: an intact boundary day a cancelled heal cut left owed keeps its corrected totals when the next pass cuts. Day 15 is owed

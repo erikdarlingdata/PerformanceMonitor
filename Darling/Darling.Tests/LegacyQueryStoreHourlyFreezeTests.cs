@@ -580,7 +580,12 @@ public sealed class LegacyQueryStoreHourlyFreezeTests
     internal static Task RunLiveAsync(string what, Func<NpgsqlConnection, CancellationToken, Task> body)
         => RunLiveAsync(what, (connection, _, ct) => body(connection, ct));
 
-    internal static async Task RunLiveAsync(string what, Func<NpgsqlConnection, string, CancellationToken, Task> body)
+    /// <param name="what">Names the test in the skip reason.</param>
+    /// <param name="body">The test.</param>
+    /// <param name="cancellationTimeout">The test connection's Cancellation Timeout: 0 (the default here) keeps the connection through a
+    /// cancel, -1 breaks it at once when a cancel reaches a statement under way (#10953).</param>
+    internal static async Task RunLiveAsync(
+        string what, Func<NpgsqlConnection, string, CancellationToken, Task> body, int cancellationTimeout = 0)
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
@@ -593,7 +598,7 @@ public sealed class LegacyQueryStoreHourlyFreezeTests
            connection when the server does not answer the cancel request within its Cancellation Timeout (2000 ms by default), and the
            next command then throws "Connection is not open". 0 sends the cancel request and sets no client-side deadline, so the
            connection waits for the server's answer however long a busy test machine takes to give it. */
-        var testConnectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { CancellationTimeout = 0 }.ConnectionString;
+        var testConnectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { CancellationTimeout = cancellationTimeout }.ConnectionString;
         await using var connection = new NpgsqlConnection(testConnectionString);
         await connection.OpenAsync(ct);
         var bodySucceeded = false;
