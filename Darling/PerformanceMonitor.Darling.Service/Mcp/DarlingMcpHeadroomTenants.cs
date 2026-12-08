@@ -301,13 +301,13 @@ internal static class DarlingMcpHeadroomTenants
     internal static StorageVolumeAddition? Addition(TenantStorageGrowth? storage) =>
         storage is null || storage.HostDatabase is not null || (storage.AddedSizeBytes is null && storage.AddedGrowthBytesPerDay is null)
             ? null
-            : new StorageVolumeAddition((decimal)((storage.AddedSizeBytes ?? 0) / BytesPerMb), (storage.AddedGrowthBytesPerDay ?? 0) / BytesPerMb, storage.SizeIncludesLog);
+            : new StorageVolumeAddition((decimal)((storage.AddedSizeBytes ?? 0) / BytesPerMb), (storage.AddedGrowthBytesPerDay ?? 0) / BytesPerMb, storage.SizeIncludesLog) { Databases = storage.TenantsAdded };
 
     /// <summary>The storage addition for the band's upper edge (the busiest tenth, or the template).</summary>
     internal static StorageVolumeAddition? UpperAddition(TenantStorageGrowth? storage) =>
         storage is null || storage.HostDatabase is not null || (storage.UpperAddedSizeBytes is null && storage.UpperAddedGrowthBytesPerDay is null)
             ? null
-            : new StorageVolumeAddition((decimal)((storage.UpperAddedSizeBytes ?? 0) / BytesPerMb), (storage.UpperAddedGrowthBytesPerDay ?? 0) / BytesPerMb, storage.UpperSizeIncludesLog);
+            : new StorageVolumeAddition((decimal)((storage.UpperAddedSizeBytes ?? 0) / BytesPerMb), (storage.UpperAddedGrowthBytesPerDay ?? 0) / BytesPerMb, storage.UpperSizeIncludesLog) { Databases = storage.TenantsAdded };
 
     /// <summary>#10539: the added schemas' size and growth on their host database's data files (the median schema, or the template), or
     /// null for the database unit or when no tenant schema has a size or growth.</summary>
@@ -341,17 +341,41 @@ internal static class DarlingMcpHeadroomTenants
     internal static (TenantCpuApplied? Applied, string? NotOffered) ApplyCpu(TenantGrowthResult result, CpuProjectionRequest today, TenantUnitKind unit = TenantUnitKind.Database)
     {
         if (result.Cpu is not { } cpu)
-            return (null, $"The tenants are not offered for CPU, because the tenant check did not pass: {result.CpuNotOfferedReason}");
+            return (null, NotOfferedReason(result.CpuNotOfferedReason));
 
         var request = today with { LoadHours = cpu.LoadHours, QueriesMultiplier = cpu.Multiplier, LoadLabel = LoadLabelFor(unit) };
         var projection = CpuHeadroomEngine.Project(request);
         if (projection.Multiplier is not { Passed: true })
-            return (null, $"The tenants are not offered for CPU, because the CPU engine's own check on the CPU tied to {Noun(unit)}s did not pass: {projection.Multiplier?.Sentence ?? "it has no load hours."}");
+            return (null, projection.Multiplier?.Sentence is { Length: > 0 } multiplierSentence
+                ? $"The tenants are not offered for CPU, because the CPU engine's own check on the CPU tied to {Noun(unit)}s did not pass. {multiplierSentence}"
+                : $"The tenants are not offered for CPU, because the CPU engine's own check on the CPU tied to {Noun(unit)}s did not pass: it has no load hours.");
 
         var upper = CpuHeadroomEngine.Project(request with { QueriesMultiplier = cpu.UpperMultiplier });
         return (new TenantCpuApplied(request, projection, upper,
             projection.QueriesMultiplierApplied < cpu.Multiplier - 1e-9,
             upper.QueriesMultiplierApplied < cpu.UpperMultiplier - 1e-9), null);
+    }
+
+    /// <summary>The tenant check's own reasons, each "The tenant unit is not offered for CPU: ..." (the schema unit's placement floor
+    /// says "The schema unit"), read after this prefix.</summary>
+    private static readonly string[] CheckReasonPrefixes =
+    [
+        "The tenant unit is not offered for CPU: ",
+        "The schema unit is not offered for CPU: ",
+    ];
+
+    /// <summary>#11040: why the tenants are not offered for CPU when the tenant check did not pass, as one sentence: the check's reason
+    /// after "The tenants are not offered for CPU: ", its own opening clause dropped. A reason without that opening is quoted whole.</summary>
+    internal static string NotOfferedReason(string? checkReason)
+    {
+        if (string.IsNullOrEmpty(checkReason))
+            return "The tenants are not offered for CPU, because the tenant check did not pass.";
+        foreach (var prefix in CheckReasonPrefixes)
+        {
+            if (checkReason.StartsWith(prefix, StringComparison.Ordinal))
+                return $"The tenants are not offered for CPU: {checkReason[prefix.Length..]}";
+        }
+        return $"The tenants are not offered for CPU, because the tenant check did not pass. {checkReason}";
     }
 
     /// <summary>The CPU assumptions the tenants add: applied (the share, the check and the growth, and the clamp when the multiplier

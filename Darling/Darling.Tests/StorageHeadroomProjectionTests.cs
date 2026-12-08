@@ -476,6 +476,51 @@ public sealed class StorageHeadroomProjectionTests
         Assert.Equal(1, result.FilesMovedByAddition);
     }
 
+    /// <summary>#11040: 10 MB a day and 500 MB free on the volume, and added databases of 100 MB growing 3.333 MB a day, which hold
+    /// 100 + 3.333 x 90 = 399.97 MB by the 90-day lookahead's end.</summary>
+    private static StorageHeadroomResult ProjectWithAdded(int databases)
+    {
+        var file = Series("ROWS", 1, 60, d => 1000m + 10m * d + (d % 2 == 0 ? 1m : -1m), -1m, 500m);
+        return StorageHeadroomProjection.Project(new[] { file }, AsOf, 90, 1m, addedOnVolume: new StorageVolumeAddition(100m, 3.333) { Databases = databases });
+    }
+
+    [Fact]
+    public void OneAddedDatabase_IsNamedInTheSingular_InTheAssumptionAndTheLimitBasis()
+    {
+        var result = ProjectWithAdded(1);
+
+        Assert.Equal(
+            "The added database grows no existing file, so it lowers each volume's free space by the 400 MB it holds by the lookahead's end (100 MB now, allocated with its log files, and 3.33 MB a day), taken at as_of and as if it landed on each file's volume, so a date against volume free space comes no later than one with its growth spread over the days. A file whose volume has less free than that is at its limit now, and its limit names the shortfall.",
+            result.Assumptions.Single(a => a.Key == "added_databases").Sentence);
+        Assert.EndsWith(" free, less the 400 MB the added database holds by the lookahead's end.", Assert.Single(result.Files).Limit.Basis, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TwoAddedDatabases_AreNamedInThePlural_InTheAssumptionAndTheLimitBasis()
+    {
+        var result = ProjectWithAdded(2);
+
+        Assert.Equal(
+            "The added databases grow no existing file, so they lower each volume's free space by the 400 MB they hold by the lookahead's end (100 MB now, allocated with their log files, and 3.33 MB a day), taken at as_of and as if they landed on each file's volume, so a date against volume free space comes no later than one with their growth spread over the days. A file whose volume has less free than that is at its limit now, and its limit names the shortfall.",
+            result.Assumptions.Single(a => a.Key == "added_databases").Sentence);
+        Assert.EndsWith(" free, less the 400 MB the added databases hold by the lookahead's end.", Assert.Single(result.Files).Limit.Basis, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(1, "The added database holds 200,000 MB by the lookahead's end and the volume has 10,000 MB free, 190,000 MB short, so the volume is full now and the file is at its limit at its used 50,000 MB.", " The added database needs 190,000 MB more than the volume's 10,000 MB free.")]
+    [InlineData(2, "The added databases hold 200,000 MB by the lookahead's end and the volume has 10,000 MB free, 190,000 MB short, so the volume is full now and the file is at its limit at its used 50,000 MB.", " The added databases need 190,000 MB more than the volume's 10,000 MB free.")]
+    public void AddedDatabasesPastTheVolumesFree_FollowTheCount_InTheBasisAndTheShortfall(int databases, string basis, string shortfall)
+    {
+        // #11040: the shortfall case of AddedDatabasesPastTheVolumesFree_PutTheFileAtItsLimit_AndNameTheShortfall, for 1 and 2 databases.
+        var file = Series("ROWS", 1, 60, _ => 50_000m, -1m, 10_000m, allocatedOverUsedMb: 50_000m);
+
+        var result = StorageHeadroomProjection.Project(new[] { file }, AsOf, 30, 1m, addedOnVolume: new StorageVolumeAddition(200_000m, 0) { Databases = databases });
+
+        var p = Assert.Single(result.Files);
+        Assert.Equal(basis, p.Limit.Basis);
+        Assert.EndsWith(shortfall, p.Summary, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void AddedDatabases_MoveNoFile_WhenNoVolumeFreeWasCollected()
     {

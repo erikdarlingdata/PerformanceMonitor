@@ -374,7 +374,9 @@ CROSS JOIN (VALUES (4, 'Master'), (5, 'master')) AS d(n, db)",
             Assert.False(tenants.GetProperty("check").GetProperty("passed").GetBoolean());
             var cpu = tenants.GetProperty("cpu");
             Assert.False(cpu.GetProperty("offered").GetBoolean());
-            Assert.Contains("tenant check did not pass", cpu.GetProperty("reason").GetString(), StringComparison.Ordinal);
+            // #11040: the check's reason reads as one sentence after the tenants' own opening.
+            Assert.StartsWith("The tenants are not offered for CPU: server CPU ", cpu.GetProperty("reason").GetString(), StringComparison.Ordinal);
+            Assert.DoesNotContain("The tenant unit is not offered", cpu.GetProperty("reason").GetString(), StringComparison.Ordinal);
             Assert.Equal(1.0, root.GetProperty("cpu").GetProperty("queries_multiplier_applied").GetDouble());
             Assert.Equal(today.GetProperty("cpu").GetProperty("projected_weekly_peak_percent").GetDouble(),
                 root.GetProperty("cpu").GetProperty("projected_weekly_peak_percent").GetDouble());
