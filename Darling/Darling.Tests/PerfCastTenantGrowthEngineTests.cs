@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Linq;
 using PerformanceMonitor.Analysis.PerfCast;
 using Xunit;
+using SchemaReader = PerformanceMonitor.Darling.Storage.FinOps.DarlingPerfCastSchemaReader;
 
 namespace Darling.Tests;
 
@@ -770,6 +771,134 @@ public sealed class PerfCastTenantGrowthEngineTests
         Assert.True(result.ListMismatch);
         Assert.Equal(TenantGrowthEngine.DatabaseNameParameter, result.ListMismatchParameter);
         Assert.Contains("(App, app)", result.RefusalReason);
+    }
+
+    /// <summary>#10967: the five schemas in app, and stale, a database the size read saw whose index rows are all too old for a size
+    /// and which has no module CPU, so it has no unit.</summary>
+    private static TenantGrowthResult RunWithStale(string host)
+    {
+        var schemas = FiveSchemas();
+        return TenantGrowthEngine.Project(new TenantGrowthRequest(schemas, Server(schemas), Counts(), AsOf, 1)
+        {
+            Unit = TenantUnitKind.Schema,
+            StatementCpuHours = Hours().Select(h => new TenantDatabaseCpuHour(h, Ms(20 * 0.5 * Factor(h)))).ToList(),
+            HostDatabaseName = host,
+            ObservedHostDatabaseNames = ["app", "stale"],
+        });
+    }
+
+    [Fact]
+    public void Schema_DatabaseNameOfADatabaseWithOnlyOlderIndexRows_IsEmpty_NotRefusedAsNotCollected()
+    {
+        foreach (var host in new[] { "stale", "STALE" })
+        {
+            var result = RunWithStale(host);
+            Assert.False(result.ListMismatch, result.RefusalReason);
+            Assert.Null(result.ListMismatchParameter);
+            Assert.Contains("stale is collected on this server, but no schema in it has module CPU in the window or an index size in the 3 days before as_of", result.RefusalReason);
+            Assert.DoesNotContain("is not a database collected", result.RefusalReason);
+        }
+
+        // A name no read saw is still refused, and the collected databases it lists include stale.
+        var missing = RunWithStale("nowhere");
+        Assert.True(missing.ListMismatch);
+        Assert.Equal(TenantGrowthEngine.DatabaseNameParameter, missing.ListMismatchParameter);
+        Assert.Contains("database_name nowhere is not a database collected on this server", missing.RefusalReason);
+        Assert.Contains("The collected databases are: app, stale.", missing.RefusalReason);
+    }
+
+    /// <summary>#10967: the schema read of the five schemas in app (module CPU every hour, no size), base with only a baseline procedure
+    /// stats row (a sample interval of 0) and neg with only a negative delta, neither with an index row, fed to the engine as the
+    /// headroom tool feeds it.</summary>
+    private static TenantGrowthResult RunAssembledWithCpuLessDatabases(string host)
+    {
+        var start = DateTime.SpecifyKind(AsOf.AddDays(-28), DateTimeKind.Unspecified);
+        var end = DateTime.SpecifyKind(AsOf, DateTimeKind.Unspecified);
+        var rows = Five.SelectMany(d => Hours().Select(h =>
+                new SchemaReader.SchemaCpuRow("app", d.Name, h, Ms(d.Weight * 0.5 * Factor(h)), 0, 0, 300)))
+            .Append(new SchemaReader.SchemaCpuRow("base", "dbo", AsOf.AddHours(-2), null, 1, 0, null))
+            .Append(new SchemaReader.SchemaCpuRow("neg", "dbo", AsOf.AddHours(-2), null, 0, 1, null))
+            .ToList();
+        var read = SchemaReader.Assemble(
+            start, end,
+            new SchemaReader.ProcedureCpuRead(rows, "procedure_stats", 28 * 24 + 1, 0, []),
+            new PerformanceMonitor.Darling.Storage.FinOps.DarlingPerfCastTenantReader.CpuRead([], "query_stats", 28 * 24 + 1, 0, []),
+            [],
+            new PerformanceMonitor.Darling.Storage.FinOps.DarlingPerfCastTenantReader.RunFacts(null, 0, 0, 0, 0));
+        var (units, _) = read.ToEngineInputs();
+        return TenantGrowthEngine.Project(new TenantGrowthRequest(units, Server(units), Counts(), AsOf, 1)
+        {
+            Unit = TenantUnitKind.Schema,
+            StatementCpuHours = Hours().Select(h => new TenantDatabaseCpuHour(h, Ms(20 * 0.5 * Factor(h)))).ToList(),
+            HostDatabaseName = host,
+            ObservedHostDatabaseNames = read.ObservedDatabases,
+            NewestIndexRunUtc = read.NewestIndexRunUtc,
+        });
+    }
+
+    [Fact]
+    public void Schema_DatabaseNameOfADatabaseWithOnlyBaselineProcedureRows_IsEmpty_NotRefusedAsNotCollected()
+    {
+        foreach (var host in new[] { "base", "neg" })
+        {
+            var result = RunAssembledWithCpuLessDatabases(host);
+            Assert.False(result.ListMismatch, result.RefusalReason);
+            Assert.Null(result.ListMismatchParameter);
+            Assert.DoesNotContain("is not a database collected", result.RefusalReason);
+            Assert.Contains($"{host} is collected on this server, but no schema in it has module CPU in the window or an index size in the 3 days before as_of", result.RefusalReason);
+            // The reason does not claim index rows the database does not have.
+            Assert.DoesNotContain("Its index rows are older", result.RefusalReason);
+        }
+
+        // A name no read saw is still refused, and the collected databases it lists include base and neg.
+        var missing = RunAssembledWithCpuLessDatabases("nowhere");
+        Assert.True(missing.ListMismatch);
+        Assert.Contains("The collected databases are: app, base, neg.", missing.RefusalReason);
+    }
+
+    [Fact]
+    public void Schema_DatabaseNameOfASystemDatabase_GetsTheSystemDatabaseReason_WithOnlyOlderIndexRowsOrWithUnits()
+    {
+        // #10967: msdb has only index rows too old for a size, so it has no unit. It is still a system database.
+        var schemas = FiveSchemas();
+        var stale = TenantGrowthEngine.Project(new TenantGrowthRequest(schemas, Server(schemas), Counts(), AsOf, 1)
+        {
+            Unit = TenantUnitKind.Schema,
+            StatementCpuHours = Hours().Select(h => new TenantDatabaseCpuHour(h, Ms(20 * 0.5 * Factor(h)))).ToList(),
+            HostDatabaseName = "msdb",
+            ObservedHostDatabaseNames = ["app", "msdb"],
+        });
+        Assert.False(stale.ListMismatch, stale.RefusalReason);
+        Assert.Contains("msdb is a system database, and no schema in master, model, msdb or tempdb is a tenant", stale.RefusalReason);
+        Assert.DoesNotContain("is collected on this server, but", stale.RefusalReason);
+
+        // With msdb.dbo as a unit (module CPU in the window), the reason is the same, not that no schema in it has CPU or size.
+        var withUnit = RunSchemas(FiveSchemas().Append(Schema("msdb", "dbo", 9)).ToList(), 1, 20, host: "msdb");
+        Assert.Contains("msdb is a system database", withUnit.RefusalReason);
+        Assert.DoesNotContain("has module CPU or index size in the window", withUnit.RefusalReason);
+    }
+
+    [Fact]
+    public void Schema_NoUnitWithANewestIndexRunRead_SaysTheRunIsTooOld_NotThatTheCollectorMayNotHaveRun()
+    {
+        // #10967: no database_name, and the only index rows (stale's) are too old for a size, so there is no unit at all.
+        TenantGrowthResult RunNoUnit(DateTime? newestRun) =>
+            TenantGrowthEngine.Project(new TenantGrowthRequest([], Server([]), Counts(), AsOf, 1)
+            {
+                Unit = TenantUnitKind.Schema,
+                StatementCpuHours = Hours().Select(h => new TenantDatabaseCpuHour(h, Ms(20 * 0.5 * Factor(h)))).ToList(),
+                ObservedHostDatabaseNames = newestRun is null ? Array.Empty<string>() : new[] { "stale" },
+                NewestIndexRunUtc = newestRun,
+            });
+
+        var named = RunNoUnit(AsOf.AddDays(-5));
+        Assert.Contains("No module CPU and no index size tied to a schema were read", named.RefusalReason);
+        Assert.Contains("The newest index_object_stats run is older than the recent days that give a schema its size", named.RefusalReason);
+        Assert.DoesNotContain("index_object_stats collectors have not run", named.RefusalReason);
+
+        // With no run read, the collector may not have run.
+        var none = RunNoUnit(null);
+        Assert.Contains("The procedure_stats and index_object_stats collectors have not run in it", none.RefusalReason);
     }
 
     [Fact]
