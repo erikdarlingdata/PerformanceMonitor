@@ -414,7 +414,7 @@ AND   NOT EXISTS (SELECT 1 FROM collect.query_store_compose_stamp_built AS b WHE
             using var scope = ReadScope.Open(null);
             var read = await DarlingDataReader.GetQueryStoreTopWithReachAsync(source, ServerId, start, end, Top, (string?)null, null, null, ct);
             var readStart = read.Table!.Value.ReadStart;
-            var now = DateTime.UtcNow;
+            var now = BuildNow.AddDays(30);
             var (margin, span) = await QueryStoreIntervalWide.ResolveEdgeMarginAndLongestSpanAsync(connection, ServerId, readStart, end, 60, ct);
             var (_, _, neededStart, neededEnd, _) = QueryStoreTopStartHours.Needed(readStart, end, now, margin)!.Value;
             var valid = new List<DateTime>();
