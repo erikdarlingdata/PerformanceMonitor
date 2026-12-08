@@ -227,6 +227,96 @@ VALUES (1, $3, $1, $2, 'db', '0xE01', '0xE01', 50000000, 50000000, 10, 3600, $4,
     }
 
     [Fact]
+    public async Task OnAPoolOfTwo_AQueuedReadsPhaseStartsAtItsPermit_AndItsWaitIsBookedApart()
+    {
+        await WithStoreAsync(async (_, viewer, ct) =>
+        {
+            /* #11075: two reads hold the gate's two permits on the hook. While they are held, only they are on the clock: the queued reads'
+               phases have not started. Released, the queued reads book their gate wait as its own phase. */
+            viewer.PerfCastPoolSizeOverride = 2;
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            viewer.PerfCastReadPermittedOverride = (_, token) => release.Task.WaitAsync(token);
+            var timer = new ViewerLoadTimer(0);
+
+            var pending = viewer.ReadPerfCastCpuAsync(Query() with { Timer = timer }, ct);
+            Assert.Equal(["perfcast cpu read", "perfcast guardrail read"], timer.TrackedNames);
+
+            release.SetResult();
+            var read = await pending;
+            Assert.Equal(ViewerPerfCastRead.Data, read.Status);
+            var line = timer.Finish("PerfCast");
+            Assert.NotNull(line);
+            Assert.Contains("perfcast sql limits read pool wait ", line, StringComparison.Ordinal);
+            Assert.Contains("perfcast server clock read pool wait ", line, StringComparison.Ordinal);
+            Assert.DoesNotContain("perfcast cpu read pool wait", line, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public async Task OnAPoolOfOne_ThePlanRiskReadReadsItsSpillsBeforeItsPlans_AndTheSpillsAnswer()
+    {
+        await WithStoreAsync(async (_, viewer, ct) =>
+        {
+            /* #11075: with one permit the plan risk read holds one connection, so its spills read runs before its plan read. The spills
+               read waits at its start for the plan read to begin, up to 2 s, well inside its own deadline: side by side the plan read
+               begins at once, one after the other it cannot begin until the spills are read. */
+            viewer.PerfCastPoolSizeOverride = 1;
+            var plansBegan = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            bool? plansBeganWhileSpillsHeld = null;
+            viewer.PlanRiskBeforePlansReadOverride = _ =>
+            {
+                plansBegan.TrySetResult();
+                return Task.CompletedTask;
+            };
+            viewer.PlanRiskBeforeSpillsReadOverride = async token =>
+            {
+                try
+                {
+                    await plansBegan.Task.WaitAsync(TimeSpan.FromSeconds(2), token);
+                    plansBeganWhileSpillsHeld = true;
+                }
+                catch (TimeoutException)
+                {
+                    plansBeganWhileSpillsHeld = false;
+                }
+            };
+
+            var read = await viewer.ReadPerfCastCpuAsync(Query(), ct);
+            Assert.Equal(ViewerPerfCastRead.Data, read.Status);
+            Assert.False(plansBeganWhileSpillsHeld ?? true, "the plan read began while the spills read was held, or the spills read never ran");
+            var result = Assert.IsType<PlanRiskResult>(read.PlanRisk?.Result);
+            Assert.True(result.SpillsRead);
+            Assert.Equal(PlanRiskEngine.StatePlanRisk, read.PlanRisk?.State);
+        });
+    }
+
+    [Fact]
+    public async Task TwoOverlappingPicksOnAPoolOfTwo_RunAtMostTwoReadsAtOnce_AndBothComplete()
+    {
+        await WithStoreAsync(async (_, viewer, ct) =>
+        {
+            /* #11075: the gate is the data service's, so a second pick started while the first holds both permits gets none. */
+            viewer.PerfCastPoolSizeOverride = 2;
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var permitted = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            viewer.PerfCastReadPermittedOverride = (name, token) =>
+            {
+                permitted.Enqueue(name);
+                return release.Task.WaitAsync(token);
+            };
+
+            var first = viewer.ReadPerfCastCpuAsync(Query(), ct);
+            var second = viewer.ReadPerfCastCpuAsync(Query(), ct);
+            Assert.Equal(2, permitted.Count);
+
+            release.SetResult();
+            var reads = await Task.WhenAll(first, second);
+            Assert.All(reads, r => Assert.Equal(ViewerPerfCastRead.Data, r.Status));
+            Assert.Equal(10, permitted.Count);
+        });
+    }
+
+    [Fact]
     public async Task TheTabsRead_BooksEachReadTheEngineAndTheLimitsJudge_OnTheQuerysClock()
     {
         await WithStoreAsync(async (_, viewer, ct) =>

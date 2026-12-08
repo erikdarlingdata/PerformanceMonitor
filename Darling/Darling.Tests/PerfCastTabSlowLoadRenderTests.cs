@@ -115,6 +115,27 @@ public sealed class PerfCastTabSlowLoadRenderTests
     }
 
     [Fact]
+    public void ASupersededLoadsReadThatEndedBeforeItsWatcherBookedIt_IsNotMarkedStopped()
+    {
+        /* #11075: the watcher of a read that has already ended is held back on the clock's booking gate, so the read is still in flight
+           on the clock when the superseded load finishes. Only the read still out is marked stopped by a newer pick. */
+        var bookings = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var timer = new ViewerLoadTimer(0) { BookingGate = bookings.Task };
+        _ = timer.Track("perfcast projection read", Task.FromResult(1));
+        _ = timer.Track("still out", new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously).Task);
+
+        timer.MarkSuperseded();
+        var line = timer.Finish("PerfCast");
+        bookings.SetResult();
+
+        Assert.NotNull(line);
+        Assert.Contains("perfcast projection read ", line, StringComparison.Ordinal);
+        Assert.Contains(" ms (stopped by a newer pick)", line, StringComparison.Ordinal);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(line, System.Text.RegularExpressions.Regex.Escape("(stopped by a newer pick)")));
+        Assert.Matches(@"still out \d+ ms \(stopped by a newer pick\)", line);
+    }
+
+    [Fact]
     public void ALoadUnderTheThreshold_WritesNoLine()
     {
         StaTestThread.Run(async () =>
