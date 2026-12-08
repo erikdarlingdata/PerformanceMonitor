@@ -163,4 +163,84 @@ public sealed class SavedScheduleVersionTests : IDisposable
 
         Assert.Equal(0, ServerConfig(Load().GetDefaultSchedule()));
     }
+
+    /// <summary>A saved v2 file below version 2 whose default server_config row is the given JSON, with the override at 1440.</summary>
+    private void WriteFileWithDefaultRow(string defaultServerConfigRow) =>
+        File.WriteAllText(ScheduleFile,
+            $$"""
+            { "version": 2, "default_schedule": [ {{defaultServerConfigRow}}, {{Row("database_config", 0)}} ],
+              "server_overrides": { "{{OverrideServer}}": { "collectors": [ {{Row("server_config", 1440)}} ] } } }
+            """);
+
+    [Fact]
+    public void ASaveThatFailsDuringTheMove_StillLoadsTheFilesOverrides_Moved_AndDoesNotFallBack()
+    {
+        WriteFile(scheduleVersion: null, defaultFrequency: 0, overrideFrequency: 1440);
+        File.SetAttributes(ScheduleFile, FileAttributes.ReadOnly);
+        try
+        {
+            var manager = Load();
+
+            Assert.Equal(60, ServerConfig(manager.GetDefaultSchedule()));
+            Assert.Equal(1440, ServerConfig(manager.GetSchedulesForServer(OverrideServer)));
+            Assert.Contains(_log.Lines, l => l.Level == LogLevel.Warning && l.Message.Contains("#10999", StringComparison.Ordinal));
+            /* The file was not written, so it is still below version 2 and the next load moves it again. */
+            using var doc = JsonDocument.Parse(File.ReadAllText(ScheduleFile));
+            Assert.False(doc.RootElement.TryGetProperty("schedule_version", out _));
+        }
+        finally
+        {
+            File.SetAttributes(ScheduleFile, FileAttributes.Normal);
+        }
+
+        Assert.Equal(60, ServerConfig(Load().GetDefaultSchedule()));
+        Assert.Equal(2, SavedScheduleVersion());
+    }
+
+    [Fact]
+    public void AServerConfigAtZeroWithAValidRunTime_IsNotMoved_AndKeepsItsRunTime()
+    {
+        WriteFileWithDefaultRow("""{ "name": "server_config", "enabled": true, "frequency_minutes": 0, "retention_days": 30, "run_at": "02:00" }""");
+
+        var manager = Load();
+
+        var row = manager.GetDefaultSchedule().First(r => r.Name == "server_config");
+        Assert.Equal(0, row.FrequencyMinutes);
+        Assert.Equal("02:00", row.RunAt);
+        manager.UpdateSchedule("server_config", retentionDays: 10);
+        Assert.Equal("02:00", manager.GetDefaultSchedule().First(r => r.Name == "server_config").RunAt);
+    }
+
+    [Fact]
+    public void AServerConfigAtZeroWithNoRunTime_StillMoves_WhileTheOverrideKeepsItsOwnValue()
+    {
+        WriteFileWithDefaultRow("""{ "name": "server_config", "enabled": true, "frequency_minutes": 0, "retention_days": 30 }""");
+
+        var manager = Load();
+
+        Assert.Equal(60, ServerConfig(manager.GetDefaultSchedule()));
+        Assert.Equal(1440, ServerConfig(manager.GetSchedulesForServer(OverrideServer)));
+    }
+
+    [Fact]
+    public void TheOldStockDescription_MovesToTheNewStockText()
+    {
+        WriteFileWithDefaultRow("""{ "name": "server_config", "enabled": true, "frequency_minutes": 0, "retention_days": 30, "description": "Server configuration (on-load only)" }""");
+
+        var row = Load().GetDefaultSchedule().First(r => r.Name == "server_config");
+
+        Assert.Equal(60, row.FrequencyMinutes);
+        Assert.Equal("Server configuration (at connect and hourly)", row.Description);
+    }
+
+    [Fact]
+    public void AnOperatorsOwnDescription_IsLeftAlone_ByTheMove()
+    {
+        WriteFileWithDefaultRow("""{ "name": "server_config", "enabled": true, "frequency_minutes": 0, "retention_days": 30, "description": "Settings, checked by the DBA" }""");
+
+        var row = Load().GetDefaultSchedule().First(r => r.Name == "server_config");
+
+        Assert.Equal(60, row.FrequencyMinutes);
+        Assert.Equal("Settings, checked by the DBA", row.Description);
+    }
 }

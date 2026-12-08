@@ -58,6 +58,22 @@ public sealed class ServerConfigHourlyLiteTests : IDisposable
         Assert.Single(names, n => n == "server_config");
     }
 
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(60, true)]
+    [InlineData(15, false)]
+    [InlineData(1440, false)]
+    public void ARestart_ReArmsServerConfigOnlyWhenItsScheduleIsUnsetOrTheShippedHourly(int frequencyMinutes, bool reArmed)
+    {
+        var manager = new ScheduleManager(_dir);
+        manager.UpdateSchedule("server_config", frequencyMinutes: frequencyMinutes);
+        manager.MarkCollectorRunForServer(Server, "server_config", Now);
+
+        manager.ScheduleInstanceSnapshotsAfterRestartForServer(Server, Now);
+
+        Assert.Equal(reArmed, IsDue(manager, "server_config", Now.AddMinutes(1)));
+    }
+
     [Fact]
     public void TheManualRefresh_LeavesServerConfigOut_WhenItIsDisabled()
     {
