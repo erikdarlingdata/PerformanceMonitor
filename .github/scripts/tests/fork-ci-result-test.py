@@ -183,10 +183,9 @@ def forgiving(repo, run_id, attempt):
     asked.append((repo, run_id, attempt))
     return True
 ev = event(conclusion="failure")
-ev["workflow_run"]["run_attempt"] = 2
 d, _ = decide(ev, forgive=forgiving)
 check("run failed, legs forgiven: state", (d.write, d.state), (True, "success"))
-check("run failed, legs forgiven: asks the script for this repository, run and attempt", asked, [(REPO, str(RUN_ID), 2)])
+check("run failed, legs forgiven: asks the script for this repository, run and attempt", asked, [(REPO, str(RUN_ID), 1)])
 d, _ = decide(event(conclusion="failure"), forgive=lambda *a: False)
 check("run failed, legs not forgiven: state", (d.write, d.state), (True, "failure"))
 asked.clear()

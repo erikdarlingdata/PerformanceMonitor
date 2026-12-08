@@ -13,6 +13,9 @@ This script decides, from the GitHub API only, and re-runs only when ALL of thes
     `workflow_run` completed event that fork-ci-result.yml relays a fork PR's result from, so a passing second attempt could leave
     the stale failure status;
   - the run concluded `failure` and is attempt 1 (one re-run per run, never a second);
+  - the newest `CI result` commit status at the run's head sha is not success (#11015: a success means the verdict job forgave every
+    failed leg, and a re-run would repeat a passing result. The verdict job's own conclusion cannot say it: a same-repository run's
+    verdict job succeeds whether it wrote success or failure);
   - no newer run of the same workflow exists for the same head branch and head repository (a newer push replaced this run);
   - at least one job failed (the `CI verdict` job, which fails only because another job did, is not counted), and every failed
     job's log has a step that ended with exit code -1073741502 and no step that ended with any other exit code;
@@ -51,6 +54,9 @@ RUN_ID_RE = re.compile(r"^[0-9]+$")
 REPO_RE = re.compile(r"^[^/\s]+/[^/\s]+$")
 # The job that reports the run's verdict. It fails whenever another job did, so its own log never holds the fault.
 VERDICT_JOB = "CI verdict"
+# The commit status the verdict job writes (pr.yml). #11015: a same-repository run's verdict job exits 0 whether it wrote success
+# or failure, so the job's conclusion says nothing here: the status at the run's head sha is what says the run was forgiven.
+CI_RESULT_CONTEXT = "CI result"
 # Jobs that count as failed. GitHub records a job that hit its timeout-minutes as `cancelled`, not `timed_out`, so a cancelled job
 # beside a faulted one may be a hang: rerun-failed-jobs would re-run both, and a pass on attempt 2 would hide the hang. Any
 # cancelled job (the verdict job aside) therefore blocks the re-run, and so does a log that says the job exceeded its time.
@@ -144,6 +150,19 @@ def newer_run(repo: str, run: dict, fetch) -> "int | None":
     return max(newer) if newer else None
 
 
+def ci_result_state(repo: str, run: dict, fetch) -> "str | None":
+    """The state of the newest `CI result` commit status at the run's head sha, or None when there is none. The statuses list is
+    newest first, so one page of 100 holds the newest `CI result` unless 100 statuses of other contexts came after it."""
+    sha = str(run.get("head_sha") or "")
+    if not sha:
+        return None
+    answer = fetch(f"repos/{repo}/commits/{sha}/statuses", {"per_page": "100"})
+    for status in answer if isinstance(answer, list) else []:
+        if isinstance(status, dict) and status.get("context") == CI_RESULT_CONTEXT:
+            return status.get("state")
+    return None
+
+
 def decide(repo: str, run_id: int, fetch, fetch_log) -> Decision:
     run = fetch(f"repos/{repo}/actions/runs/{run_id}")
     # A run's path can carry an `@ref` suffix (a run started from a reusable workflow), so compare the part before it.
@@ -167,9 +186,12 @@ def decide(repo: str, run_id: int, fetch, fetch_log) -> Decision:
 
     jobs = pages_of(fetch(f"repos/{repo}/actions/runs/{run_id}/jobs", {"per_page": "100"}, paginate=True), "jobs")
     # #11000: the verdict job forgives a leg whose tests passed and only a cleanup step failed (#10970), so the run is red and its
-    # `CI result` is green. A re-run of it repeats work that already passed.
-    if any(j.get("name") == VERDICT_JOB and j.get("conclusion") == "success" for j in jobs):
-        return no(f"its {VERDICT_JOB!r} job succeeded, so any failed leg was forgiven and a re-run would repeat a passing result")
+    # `CI result` is green. A re-run of it repeats work that already passed. #11015: read that status, not the verdict job's
+    # conclusion: a same-repository run's verdict job succeeds whether `CI result` is success or failure, so a job check skipped
+    # every run of this script's kind. A failed or missing status keeps the rules below.
+    if ci_result_state(repo, run, fetch) == "success":
+        return no(f"its {CI_RESULT_CONTEXT!r} status at {str(run.get('head_sha'))[:9]} is success, so any failed leg was forgiven and a "
+                  f"re-run would repeat a passing result")
     failed = [j for j in jobs if j.get("conclusion") in FAILED_CONCLUSIONS]
     judged = [j for j in failed if j.get("name") != VERDICT_JOB]
     if not judged:

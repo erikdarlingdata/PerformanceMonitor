@@ -777,6 +777,8 @@ jobs:
       # fails the job, and it runs when the tests failed too.
       - name: Warn if a PostgreSQL worker crashed
         if: always()
+        # #11015: it only warns, and a faulted runner that cannot start pwsh must not turn darling-pg red after the tests passed.
+        continue-on-error: true
         shell: pwsh
         run: |
           $log = "$env:RUNNER_TEMP\darling-pg.log"
@@ -869,6 +871,42 @@ jobs:
             TestResults/
           if-no-files-found: ignore
           overwrite: true
+
+  # #11015: a darling-pg shard can end red after its tests passed, when a faulted runner fails a step that cannot take
+  # continue-on-error (the checkout action's post step). The publish job needs darling-pg to be a success, so that fault stopped
+  # the release. This job applies the rule pr.yml's verdict job applies to its test legs (#10970): ci-forgive-cleanup-legs.sh
+  # forgives a shard only when its test step succeeded and every failed step is a cleanup or post step. The script's job and test
+  # step name prefixes are set for this matrix. It runs only when darling-pg failed, and publish reads `forgiven` from it.
+  darling-pg-gate:
+    name: Darling PostgreSQL shards forgiven
+    needs: [darling-pg]
+    if: always() && needs.darling-pg.result == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      forgiven: ${{ steps.forgive.outputs.forgiven }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || 'dev' }}
+          sparse-checkout: .github/scripts
+
+      - name: Forgive the shards that failed only in cleanup steps
+        id: forgive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORGIVE_JOB_PREFIX: 'Darling PostgreSQL tests (shard '
+          FORGIVE_TEST_STEP_PREFIX: 'Run Darling PG tests'
+        run: |
+          # Exit 0 is forgiven. Exit 1 (a shard stands) and exit 2 (the check could not run) both leave darling-pg a failure.
+          if bash .github/scripts/ci-forgive-cleanup-legs.sh; then
+            echo "forgiven=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "forgiven=false" >> "$GITHUB_OUTPUT"
+          fi
 
   # #5616: the Lite.Tests suite, in the four shards build.yml's lite-tests job runs (run-lite-shard.ps1, the ONE copy
   # both call). It used to be one step of the build job, 32 to 44 minutes long, and publish waited for it. Every leg
@@ -2187,12 +2225,17 @@ jobs:
   # second, independent gate for a diagnostic re-run that wants the build and test coverage without
   # touching the release.
   publish:
-    needs: [build, linux, darling-pg, lite-tests]
+    needs: [build, linux, darling-pg, darling-pg-gate, lite-tests]
+    # #11015: `!cancelled()` stands in for the implicit success() that a failed darling-pg would otherwise fail, and every other
+    # needed job is still required to be a success below. darling-pg counts as passed when it succeeded, or when it failed and
+    # darling-pg-gate forgave every failed shard (tests passed, only cleanup or post steps failed).
     if: |
+      !cancelled() &&
       github.ref == 'refs/heads/dev' &&
       needs.build.result == 'success' &&
       needs.linux.result == 'success' &&
-      needs.darling-pg.result == 'success' &&
+      (needs.darling-pg.result == 'success' ||
+       (needs.darling-pg.result == 'failure' && needs.darling-pg-gate.outputs.forgiven == 'true')) &&
       needs.lite-tests.result == 'success' &&
       (github.event_name != 'workflow_dispatch' || format('{0}', inputs.publish) != 'false')
     # A scheduled re-dispatch and a manual dispatch both land the same tag (`nightly`); two
