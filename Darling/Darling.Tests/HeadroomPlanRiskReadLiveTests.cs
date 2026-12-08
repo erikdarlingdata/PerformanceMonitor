@@ -172,7 +172,10 @@ VALUES ($3, $4, $1, $2, 'db', $5, $5, $6, $6, 10, 3600, $7, $8, $9)",
             Assert.Equal(0, node.GetProperty("queries").GetArrayLength());
             var sentence = node.GetProperty("sentence").GetString();
             Assert.Contains("The 1 query with the most CPU has no stored plan the section could read", sentence, StringComparison.Ordinal);
-            Assert.Contains("plan_content_retention_days", sentence, StringComparison.Ordinal);
+            /* #11073: the retention in words, never the setting's key. */
+            Assert.EndsWith("The store keeps a plan for the days the plan content retention setting gives after it was last seen, so an older plan may have been purged.",
+                sentence, StringComparison.Ordinal);
+            Assert.DoesNotContain("plan_content_retention_days", sentence, StringComparison.Ordinal);
         });
     }
 

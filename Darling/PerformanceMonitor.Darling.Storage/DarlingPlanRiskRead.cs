@@ -187,26 +187,22 @@ internal static class DarlingPlanRiskRead
         var ct = cancel.Token;
         try
         {
-            /* #11067: the spills read is waited for only until its own deadline, even on an open the store has not answered. */
-            return await StoreReadDeadline.WithinAsync<(bool Read, DateTime? Floor, IReadOnlyDictionary<string, PlanRiskSpill>? Spills)>(async t =>
+            if (beforeSpillsRead is not null)
             {
-                if (beforeSpillsRead is not null)
-                {
-                    await beforeSpillsRead(t);
-                }
+                await beforeSpillsRead(ct);
+            }
 
-                var spillFloor = await DarlingHeadroomReader.ReadSpillReachFloorAsync(postgres, start, DateTime.UtcNow, rollupsOf, t);
-                /* #11082: a floor at or after the window end leaves (floor, end] empty, so no spill row is in reach and the spills are not
-                   read. The floor is kept, so the answer says why. */
-                if (spillFloor is { } past && past >= end)
-                {
-                    return (false, spillFloor, null);
-                }
+            var spillFloor = await DarlingHeadroomReader.ReadSpillReachFloorAsync(postgres, start, DateTime.UtcNow, rollupsOf, ct);
+            /* #11082: a floor at or after the window end leaves (floor, end] empty, so no spill row is in reach and the spills are not
+               read. The floor is kept, so the answer says why. */
+            if (spillFloor is { } past && past >= end)
+            {
+                return (false, spillFloor, null);
+            }
 
-                var spillFrom = spillFloor is { } floor && floor > start ? floor : start;
-                var spills = await DarlingHeadroomReader.ReadPlanRiskSpillsAsync(postgres, serverId, hashes, spillFrom, end, commandTimeoutSeconds, t);
-                return (true, spillFloor, spills);
-            }, ct);
+            var spillFrom = spillFloor is { } floor && floor > start ? floor : start;
+            var spills = await DarlingHeadroomReader.ReadPlanRiskSpillsAsync(postgres, serverId, hashes, spillFrom, end, commandTimeoutSeconds, ct);
+            return (true, spillFloor, spills);
         }
         catch (Exception ex) when (IsCancellation(ex) && cancel.IsCancellationRequested && !sectionToken.IsCancellationRequested)
         {
