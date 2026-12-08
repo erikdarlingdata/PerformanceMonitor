@@ -85,7 +85,8 @@ public enum SqlLimitKind
 /// <param name="SameDatabaseGuidOnBothReads">
 /// On Azure SQL Database, true when the service objective's read and the newest file rows of <paramref name="DatabaseName"/> carry the
 /// same <paramref name="ObjectiveDatabaseGuid"/> and <paramref name="FilesDatabaseGuid"/> (#10935), so both describe one database. Files
-/// that name another objective than the one read then say the database was scaled since. logical_database_guid stays the same across
+/// that name another objective than the one read then say the database those reads describe was scaled since, not the database under
+/// that name now, which another database may have taken after both reads (#10991). logical_database_guid stays the same across
 /// every scale, and a copy, a point-in-time restore and a rename swap each read as another guid (the release's Azure check). The create
 /// date plays no part: a database renamed into the name keeps its own create date, and the Azure check saw a cross-tier scale move
 /// create_date. False when either guid is missing (a row collected before V347, a refused read) or the two differ: the sentences then

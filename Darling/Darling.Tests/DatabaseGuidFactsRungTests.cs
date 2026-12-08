@@ -264,11 +264,22 @@ public sealed class DatabaseGuidFactsRungTests
         return (reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2));
     }
 
+    private static async Task<long> CountWhereAsync(NpgsqlConnection c, string table, string predicate, int id, DateTime at, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(
+            $"SELECT count(*) FROM collect.{table} WHERE server_id = $1 AND collection_time = $2 AND {predicate}", c);
+        command.Parameters.AddWithValue(id);
+        command.Parameters.AddWithValue(at);
+        return (long)(await command.ExecuteScalarAsync(ct))!;
+    }
+
     /// <summary>
     /// The runner's store write, from the collectors' read to the stored rows: a refused guid read (the column NULL) stores every row with the
     /// guid NULL and the write succeeds, as does a failed supplemental guid read on the properties row, and a guid that was read is stamped onto every row of its run. A guid that was read but whose stamp
-    /// fails (a trigger refuses the UPDATE on both tables) rolls back to the stamp's savepoint: the COPY's rows are kept with the guid NULL
-    /// and the write still succeeds.
+    /// fails (a trigger refuses an UPDATE of database_guid on both tables) rolls back to the stamp's savepoint: the COPY's rows are kept with
+    /// the guid NULL and the write still succeeds. The trigger fires only on the guid column, so the earlier stamps behind their own
+    /// savepoints (V341's objective and max size, V343's host facts) are not refused, and every case checks that their values are kept
+    /// (#10991).
     /// </summary>
     [Fact]
     public Task TheRunnersStoreWrite_StampsAReadGuid_AndARefusedReadStoresTheRowsWithTheGuidNull() => WithStoreAsync(async (c, cs, ct) =>
@@ -287,7 +298,7 @@ public sealed class DatabaseGuidFactsRungTests
             foreach (var table in new[] { "database_size_stats", "server_properties" })
             {
                 await DarlingMcpTestData.ExecAsync(c, ct, stampFails
-                    ? $"CREATE TRIGGER refuse_database_guid_stamp BEFORE UPDATE ON collect.{table} FOR EACH ROW EXECUTE FUNCTION public.refuse_database_guid_stamp()"
+                    ? $"CREATE TRIGGER refuse_database_guid_stamp BEFORE UPDATE OF database_guid ON collect.{table} FOR EACH ROW EXECUTE FUNCTION public.refuse_database_guid_stamp()"
                     : $"DROP TRIGGER IF EXISTS refuse_database_guid_stamp ON collect.{table}");
             }
 
@@ -313,6 +324,10 @@ public sealed class DatabaseGuidFactsRungTests
             var expectProperties = stamped ? (1L, 1L, 0L) : (1L, 0L, 1L);
             Assert.Equal(expectSize, await CountAsync(c, "database_size_stats", id, at, ct));
             Assert.Equal(expectProperties, await CountAsync(c, "server_properties", id, at, ct));
+            // The objective and host-facts stamps run before the guid stamp, each behind its own savepoint, and keep their values whatever
+            // the guid stamp does.
+            Assert.True(2L == await CountWhereAsync(c, "database_size_stats", "service_objective = 'GP_Gen5_2' AND max_size_bytes = 1024", id, at, ct), $"{name}: the objective stamp is lost");
+            Assert.True(1L == await CountWhereAsync(c, "server_properties", "database_name = 'app'", id, at, ct), $"{name}: the host-facts stamp is lost");
         }
 
         foreach (var table in new[] { "database_size_stats", "server_properties" })

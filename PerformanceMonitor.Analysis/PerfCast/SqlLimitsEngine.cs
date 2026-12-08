@@ -184,8 +184,8 @@ public static class SqlLimitsEngine
     /// #10906), whichever check judged the size: the files' objective's row, the database's own MaxSizeInBytes and objective pair, or no
     /// check where the reference table has no row for the files' objective (#10935). With
     /// <paramref name="sameDatabase"/> (<see cref="SqlServerEditionInfo.SameDatabaseGuidOnBothReads"/>, the same database guid on both
-    /// reads) the sentence says it was scaled since,
-    /// and without it that it was scaled since, or the reads may describe different databases under that name (one dropped and created
+    /// reads) the sentence says the database those reads describe was scaled since, not the database under that name now, which another
+    /// database may have taken after both reads (#10991), and without it that it was scaled since, or the reads may describe different databases under that name (one dropped and created
     /// again under it, or one renamed into it), as that size finding does (#10928, #10935). An objective
     /// read before the database now under that name was created (<paramref name="objectivePredates"/>,
     /// <see cref="SqlServerEditionInfo.ObjectivePredatesDatabase"/>) may be a dropped database's, so it is never credited to the database
@@ -198,7 +198,7 @@ public static class SqlLimitsEngine
         var scaledSince = !scaledKnown
             ? " The database's files were sized after that read, so it may have been scaled since."
             : sameDatabase
-                ? " The database's files were sized after that read, so it was scaled since."
+                ? " The database's files were sized after that read, so the database those reads describe was scaled since."
                 : " The database's files were sized after that read and name another service objective, so it was scaled since, or the reads may describe different databases under that name.";
         var objective = serviceObjective.Trim();
         var product = row.ProductName;
@@ -789,9 +789,10 @@ public static class SqlLimitsEngine
                 var (filesSizeShown, filesCapShown) = MbShown(size, filesCap);
                 // #10935: only the same database guid on both reads says the database is the one the objective was read for. Without it,
                 // another database under that name with another objective (one dropped and created again under it, one renamed into it,
-                // a copy or a restore under it) reads the same as a scaled one.
+                // a copy or a restore under it) reads the same as a scaled one. With it, the scale is said of the database those reads
+                // describe: another database may have taken the name after both reads (#10991).
                 var read = r.Edition.SameDatabaseGuidOnBothReads
-                    ? $"the service objective {objective ?? "unknown"} was read before they were sized, so the database was scaled since"
+                    ? $"the service objective {objective ?? "unknown"} was read before they were sized, so the database those reads describe was scaled since"
                     : $"the service objective {objective ?? "unknown"} was read before they were sized, so the database was scaled since, or the reads may describe different databases under that name";
                 findings.Add(new(
                     SqlLimitKind.DatabaseSize,

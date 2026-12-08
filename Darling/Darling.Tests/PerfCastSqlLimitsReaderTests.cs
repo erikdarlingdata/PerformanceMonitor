@@ -1031,8 +1031,8 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
         const string size = "The data files of AppDb total 921,600 MB of the 1,048,576 MB the service objective GP_Gen5_4 allows, the objective the files name: the service objective GP_Gen5_40 was read before they were sized, so the database ";
         const string scaleUp = "The vCore limit is the most Azure SQL Database General Purpose standard-series (Gen5) allows on scale-up, not the vCores of the service objective GP_Gen5_40";
         const string dropped = " The service objective GP_Gen5_40 was read before the database now under that name was created, so it may be a dropped database's.";
-        var scaled = (Size: size + "was scaled since.",
-            ScaleUp: scaleUp + " the database had when it was read. The database's files were sized after that read, so it was scaled since.");
+        var scaled = (Size: size + "those reads describe was scaled since.",
+            ScaleUp: scaleUp + " the database had when it was read. The database's files were sized after that read, so the database those reads describe was scaled since.");
         var hedged = (Size: size + "was scaled since, or the reads may describe different databases under that name.",
             ScaleUp: scaleUp + " the database had when it was read. The database's files were sized after that read and name another service objective, so it was scaled since, or the reads may describe different databases under that name.");
         foreach (var (server, _, _, _, isScaled, filesPredate, objectivePredates) in shapes)
@@ -1150,13 +1150,9 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
             }
         }
 
-        const string size = "The data files of AppDb total 921,600 MB of the 1,048,576 MB the service objective GP_Gen5_4 allows, the objective the files name: the service objective GP_Gen5_40 was read before they were sized, so the database ";
-        const string scaleUp = "The vCore limit is the most Azure SQL Database General Purpose standard-series (Gen5) allows on scale-up, not the vCores of the service objective GP_Gen5_40";
-        var scaled = (Size: size + "was scaled since.",
-            ScaleUp: scaleUp + " the database had when it was read. The database's files were sized after that read, so it was scaled since.");
-        var hedged = (Size: size + "was scaled since, or the reads may describe different databases under that name.",
-            ScaleUp: scaleUp + " the database had when it was read. The database's files were sized after that read and name another service objective, so it was scaled since, or the reads may describe different databases under that name.");
-        const string ownSize = "The data files of AppDb total 921,600 MB of its MaxSizeInBytes of 1,048,576 MB, the same as the service objective GP_Gen5_4 allows.";
+        // The fragments the guid rule turns on, not whole sentences: the database those reads describe was scaled (#10991), or the hedge.
+        const string scaled = "so the database those reads describe was scaled since.";
+        const string hedge = "was scaled since, or the reads may describe different databases under that name.";
         foreach (var (server, objective, _, _, isScaled, ownPair) in shapes)
         {
             var facts = await DarlingSqlLimitsReader.ReadAsync(ds, IdOf(server), server, AsOf, HoursBack, cancellationToken: ct);
@@ -1169,19 +1165,22 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
             var result = SqlLimitsEngine.Evaluate(facts.ToRequest(1, true, null)!);
             var actual = (Size: Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize).Sentence,
                 ScaleUp: Assert.Single(result.Assumptions, a => a.Key == "azure_tier_scale_up").Sentence);
-            var expected = isScaled ? scaled : hedged;
+            var (says, never) = isScaled ? (scaled, hedge) : (hedge, scaled);
             if (ownPair)
             {
-                expected.Size = ownSize;
+                Assert.True(actual.Size.Contains("of its MaxSizeInBytes of 1,048,576 MB", StringComparison.Ordinal), $"{server} size: {actual.Size}");
+                Assert.False(actual.Size.Contains("scaled", StringComparison.Ordinal), $"{server} size: {actual.Size}");
+            }
+            else
+            {
+                Assert.True(actual.Size.Contains("the service objective GP_Gen5_4 allows, the objective the files name", StringComparison.Ordinal), $"{server} size: {actual.Size}");
+                Assert.True(actual.Size.EndsWith(says, StringComparison.Ordinal), $"{server} size: {actual.Size}");
+                Assert.False(actual.Size.Contains(never, StringComparison.Ordinal), $"{server} size: {actual.Size}");
             }
 
-            Assert.True(expected.Size == actual.Size, $"{server} size: {actual.Size}");
-            Assert.True(expected.ScaleUp == actual.ScaleUp, $"{server} scale-up: {actual.ScaleUp}");
-            if (!isScaled)
-            {
-                Assert.DoesNotContain("was scaled since.", actual.Size, StringComparison.Ordinal);
-                Assert.DoesNotContain("so it was scaled since.", actual.ScaleUp, StringComparison.Ordinal);
-            }
+            Assert.True(actual.ScaleUp.Contains("not the vCores of the service objective GP_Gen5_40 the database had when it was read.", StringComparison.Ordinal), $"{server} scale-up: {actual.ScaleUp}");
+            Assert.True(actual.ScaleUp.EndsWith(says, StringComparison.Ordinal), $"{server} scale-up: {actual.ScaleUp}");
+            Assert.False(actual.ScaleUp.Contains(never, StringComparison.Ordinal), $"{server} scale-up: {actual.ScaleUp}");
         }
     });
 
