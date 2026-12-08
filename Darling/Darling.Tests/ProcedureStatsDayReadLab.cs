@@ -100,12 +100,12 @@ WHERE random() < 0.93", connection))
         Say("purge " + PurgeResult);
 
         var mode = Environment.GetEnvironmentVariable("DARLING_LAB_MODE") ?? "time";
-        var runs = 3;
+        var runs = 5;
         foreach (var variant in (Environment.GetEnvironmentVariable("DARLING_LAB_VARIANTS") ?? "").Split('|'))
         {
         ExtraSet = variant;
         Say("variant: [" + variant + "]");
-        for (var arm = 1; arm < 2; arm++)
+        for (var arm = 0; arm < 1; arm++)
         {
             var armName = arm switch { 0 => "grid full", 1 => "pass1+pass2", _ => "slicer" };
             for (var i = 0; i < runs; i++)
