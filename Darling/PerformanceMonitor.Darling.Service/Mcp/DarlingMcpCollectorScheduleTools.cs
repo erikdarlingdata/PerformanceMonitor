@@ -238,6 +238,9 @@ public sealed class DarlingMcpCollectorScheduleTools
             .ToList();
     }
 
+    /* #11043: the rows a reset removed are gone from the store, so no raw span is read for them. */
+    private static readonly IReadOnlySet<string> NoGatedRawRelations = new HashSet<string>();
+
     private static JsonNode EntryJson(Entry e, IReadOnlySet<string> gatedRawRelations) => new JsonObject
     {
         ["collector"] = e.Collector,
@@ -791,7 +794,7 @@ public sealed class DarlingMcpCollectorScheduleTools
                     ? $"No schedule override or run time was stored {scopeText}; nothing was removed."
                     : $"Removed {CountText.Plural(scheduleRows, "schedule override row")} and {CountText.Plural(runTimeRows, "run time")} {scopeText}; the {(scope.ServerId is null ? "shipped defaults" : "fleet-wide rows, else the shipped defaults,")} apply now.",
                 ["removed"] = new JsonObject { ["schedule_rows"] = scheduleRows, ["run_times"] = runTimeRows },
-                ["removed_overrides"] = new JsonArray(removedBefore.Select(EntryJson).ToArray<JsonNode?>()),
+                ["removed_overrides"] = new JsonArray(removedBefore.Select(e => EntryJson(e, NoGatedRawRelations)).ToArray<JsonNode?>()),
                 ["notes"] = new JsonArray(
                     (JsonNode?)JsonValue.Create(scope.ServerId is null
                         ? "Per-server rows and run times were not touched."
