@@ -178,9 +178,16 @@ public sealed class DarlingStartWithNoServersLiveTests
             var storeField = typeof(DarlingWorker).GetField("_postgres", BindingFlags.Instance | BindingFlags.NonPublic)!;
 
             Exception? standInFault = null;
-            /* #10996: raised by the loop's own teardown right before it waits for the in-flight sweeps. */
+            /* #10996: raised by the loop's own teardown right before it waits for the in-flight sweeps, with the tasks it will wait for.
+               Signals only when this test's stand-in is one of them, so a drain that skips the sweep never signals. */
             var drainTookTheSweep = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            worker.ShutdownDrainStartingForTest = () => drainTookTheSweep.TrySetResult();
+            worker.ShutdownDrainStartingForTest = waitingFor =>
+            {
+                if (standIn is not null && waitingFor.Contains(standIn))
+                {
+                    drainTookTheSweep.TrySetResult();
+                }
+            };
             standIn = Task.Run(async () =>
             {
                 try
