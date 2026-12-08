@@ -276,8 +276,9 @@ public static class CollectorScheduleOverlay
                 : frequencyMinutes);
 
     /// <summary>#11037: true when the fleet row in <paramref name="scheduleRows"/> sets a frequency for
-    /// <paramref name="collector"/> and <paramref name="serverId"/> names a server, the case where a server's row keeps its
-    /// frequency as an explicit value (<see cref="ToServerOverrideRows"/>).</summary>
+    /// <paramref name="collector"/> and <paramref name="serverId"/> names a server, the case where the server's interval is an
+    /// explicit value: a server's row keeps its frequency (<see cref="ToServerOverrideRows"/>), and a server on "Use default
+    /// schedule" runs at the fleet's.</summary>
     public static bool FleetSetsFrequency(string collector, int? serverId, IReadOnlyList<CollectorScheduleRow> scheduleRows)
     {
         ArgumentNullException.ThrowIfNull(scheduleRows);

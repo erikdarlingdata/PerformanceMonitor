@@ -295,8 +295,7 @@ public partial class CollectorScheduleEditorWindow : Window
         {
             RunAtDetailText.Text = $"{item.Name}: " + CollectorScheduleRunAtText.Describe(
                 item.Name, item.RunAtText, item.FrequencyMinutes, _scopeServerId, fleetRunAt,
-                _scopeClock, _scopeIsAzureSqlDatabase, DateTime.UtcNow, usesDefaultSchedule: usesDefaultSchedule,
-                fleetSetsFrequency: !usesDefaultSchedule && CollectorScheduleOverlay.FleetSetsFrequency(item.Name, _scopeServerId, _allOverrides));
+                _scopeClock, _scopeIsAzureSqlDatabase, DateTime.UtcNow, usesDefaultSchedule: usesDefaultSchedule, scheduleRows: _allOverrides);
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or FormatException)
         {
