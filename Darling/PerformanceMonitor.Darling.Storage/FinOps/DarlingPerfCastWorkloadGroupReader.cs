@@ -145,9 +145,12 @@ GROUP BY 1";
         }
 
         /* #11004: PostgreSQL reads $2 and $3 at microsecond precision, so as_of and the start are cut to the microsecond here, before the
-           hours and each hour's covered part are worked out from them: an as_of under 1 us past an hour is on the hour to both. */
-        var end = ToMicrosecond(DateTime.SpecifyKind(asOfUtc, DateTimeKind.Unspecified));
-        var start = ToMicrosecond(end - lookback);
+           hours and each hour's covered part are worked out from them: an as_of under 1 us past an hour is on the hour to both. #11016:
+           each end is cut on its own, the start from as_of minus the lookback, so a lookback with sub-microsecond ticks cannot move the
+           start a microsecond earlier than that instant cut. */
+        var asOf = DateTime.SpecifyKind(asOfUtc, DateTimeKind.Unspecified);
+        var end = ToMicrosecond(asOf);
+        var start = ToMicrosecond(asOf - lookback);
         var timeoutSeconds = Math.Max(1, (int)Math.Ceiling(deadline.TotalSeconds));
         using var deadlineSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadlineSource.CancelAfter(deadline);

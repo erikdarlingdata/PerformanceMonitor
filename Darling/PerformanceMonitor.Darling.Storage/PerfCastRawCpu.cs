@@ -13,8 +13,8 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <c>query_stats</c> and <c>procedure_stats</c> CPU and the consumers' <c>file_io_stats</c> bytes and <c>wait_stats</c> wait time. A row
 /// holds the delta of its sample interval, (collection_time minus sample_interval_seconds, collection_time], and lands in the UTC hour of
 /// its collection_time. Its statement binds $2 to the window start and $3 to as_of, which PostgreSQL reads at microsecond precision: a
-/// reader that also works out the window's hours in C# cuts both to the microsecond first (#11004), so an as_of under 1 us past an hour is
-/// on the hour to the SQL edge trim and to the reader alike.
+/// reader that also works out the window's hours in C# cuts both to the microsecond first (#11004), each on its own (#11016), so an as_of
+/// under 1 us past an hour is on the hour to the SQL edge trim and to the reader alike.
 /// </summary>
 internal static class PerfCastRawCpu
 {
