@@ -201,8 +201,11 @@ GROUP BY 1";
         budget.CancelAfter(deadline);
         var ct = budget.Token;
         var timeout = Math.Max(1, (int)Math.Ceiling(deadline.TotalSeconds));
-        var end = DateTime.SpecifyKind(asOfUtc, DateTimeKind.Unspecified);
-        var start = end - lookback;
+        /* #11016: each end cut to the microsecond on its own, as the SQL reads them, so the hour axis below and the SQL take the same
+           window: an as_of under 1 us past an hour adds no hour the SQL cannot read. */
+        var asOf = DateTime.SpecifyKind(asOfUtc, DateTimeKind.Unspecified);
+        var end = PerfCastRawCpu.ToMicrosecond(asOf);
+        var start = PerfCastRawCpu.ToMicrosecond(asOf - lookback);
 
         var (measured, plan) = PerfCastConsumerReader.PlanHourly(await coverageOf(postgres, ct), TimescaleSupport.QueryStatsHourlyView, start, end);
         string sql = RawSql;
