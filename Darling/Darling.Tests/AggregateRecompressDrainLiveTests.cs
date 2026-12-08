@@ -509,35 +509,11 @@ public sealed class AggregateRecompressDrainLiveTests
 
             /* The third start, with the lock gone. */
             await ExecAsync(holder, "ROLLBACK", ct);
-            /* TEMPORARY PROOF SEAM (#10963): a session holds the chunk the way a background analyze would, and lets go after one second. */
-            var seamTaken = false;
-            var startAfter = NewHoldingDrain(
-                scratch.ConnectionString, logger, holder, chunk => chunk == held, decompressed, ct,
-                readAggregateCandidates: async (candidateConnection, candidateLogger, reach, token) =>
-                {
-                    var read = await TimescaleSupport.ReadAggregateRecompressCandidatesAsync(candidateConnection, candidateLogger, reach, token);
-                    if (!seamTaken)
-                    {
-                        seamTaken = true;
-                        var blocker = new NpgsqlConnection(scratch.ConnectionString);
-                        await blocker.OpenAsync(token);
-                        await ExecAsync(blocker, "BEGIN", token);
-                        await ExecAsync(blocker, $"LOCK TABLE {held} IN SHARE UPDATE EXCLUSIVE MODE", token);
-                        _ = Task.Run(async () =>
-                        {
-                            await Task.Delay(1000, CancellationToken.None);
-                            await ExecAsync(blocker, "ROLLBACK", CancellationToken.None);
-                            await blocker.DisposeAsync();
-                        }, CancellationToken.None);
-                    }
-
-                    return read;
-                },
-                /* #10963: the chunk the first start decompressed is a fresh heap, and a background analyze or autovacuum of it holds a lock the compress
-                   waits on. PostgreSQL cancels a blocked autovacuum after deadlock_timeout (1 s), so the 300 ms the held-chunk starts use gave up first and
-                   left the chunk uncompressed for the start after, at random. Five seconds outlasts the cancel, and only this start needs it, because the
-                   second start waits out its timeout on the holder. */
-                lockTimeout: "5s");
+            /* #10963: the chunk the first start decompressed is a fresh heap, and a background analyze or autovacuum of it holds a lock the compress
+               waits on. PostgreSQL cancels a blocked autovacuum after deadlock_timeout (1 s), so the 300 ms the held-chunk starts use gave up first and
+               left the chunk uncompressed for the start after, at random. Five seconds outlasts the cancel, and only this start needs it, because the
+               second start waits out its timeout on the holder. */
+            var startAfter = NewHoldingDrain(scratch.ConnectionString, logger, holder, chunk => chunk == held, decompressed, ct, lockTimeout: "5s");
             var third = await startAfter.RunAggregatesDetailedAsync(ct);
             Assert.Equal(0, third.Done);
             Assert.Equal(PerfmonRegroupRunEnd.NothingLeft, third.End);
