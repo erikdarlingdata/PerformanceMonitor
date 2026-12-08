@@ -249,14 +249,13 @@ public static class CollectorScheduleOverlay
     /// </summary>
     public static int RunAtIntervalMinutes(string collector, int frequencyMinutes)
     {
-        if (!CollectorScheduleDefaults.All.TryGetValue(collector, out var def))
+        if (!CollectorScheduleDefaults.All.TryGetValue(collector, out var def) || frequencyMinutes != def.FrequencyMinutes)
         {
             return CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(frequencyMinutes);
         }
 
-        int? explicitFrequency = frequencyMinutes == def.FrequencyMinutes ? null : frequencyMinutes;
         return CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(
-            CollectorScheduleDefaults.ResolveFrequencyMinutes(collector, explicitFrequency, null, runAtSet: true));
+            CollectorScheduleDefaults.ResolveFrequencyMinutes(collector, null, null, runAtSet: true));
     }
 
     /// <summary>

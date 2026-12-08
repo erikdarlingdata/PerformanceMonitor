@@ -92,8 +92,8 @@ public sealed class CollectorRunTimeViewerTests
 
         var serverRows = CollectorScheduleOverlay.ToServerOverrideRows(new[] { Item(Daily, "02:00"), Item(AnotherDaily, "None") }, 5);
         Assert.All(serverRows, r => Assert.Equal(5, r.ServerId));
-        Assert.DoesNotContain(
-            typeof(CollectorScheduleRow).GetProperties(), p => p.Name.Contains("RunAt", StringComparison.Ordinal));
+        /* #11009: the row type carries a run time for the interval reads, and the rows a Save writes leave it unset. */
+        Assert.All(serverRows, r => Assert.Null(r.RunAtMinute));
     }
 
     [Fact]
