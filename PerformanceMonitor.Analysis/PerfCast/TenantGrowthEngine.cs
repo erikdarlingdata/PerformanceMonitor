@@ -70,7 +70,9 @@ public static class TenantGrowthEngine
             /* #11019: a system database's own name (master, model, msdb, tempdb in lower case) names that system database, so it is never
                rebound to a user database equal to it only without case, nor refused over such twins. It goes on to the system-database
                reason under its own name, and a user database Master stays reachable as Master. */
-            if (!collected.Contains(request.HostDatabaseName, StringComparer.Ordinal) && !SystemDatabase.IsName(request.HostDatabaseName))
+            // #11071: a vendor-controlled database's own name goes on to its reason the same way.
+            if (!collected.Contains(request.HostDatabaseName, StringComparer.Ordinal) && !SystemDatabase.IsName(request.HostDatabaseName)
+                && !VendorControlledDatabase.IsName(request.HostDatabaseName))
             {
                 if (collected.Count > 1)
                 {
@@ -156,6 +158,21 @@ public static class TenantGrowthEngine
                     : string.Create(
                         CultureInfo.InvariantCulture,
                         $"The template database {systemTemplate} is a system database, and master, model, msdb and tempdb are never tenants, so it cannot stand for the tenants. The tenant databases are: {templateTenants}.")) with { TemplateMismatch = true };
+            }
+
+            /* #11071: a template naming a vendor-controlled database (rdsadmin, gcloud_cloudsqladmin), or a schema in one, is refused the
+               same way. That database is the cloud platform's own, not a system database. */
+            if ((named is null || !IsTemplate(named, request, StringComparison.Ordinal))
+                && VendorTemplateDatabase(request) is { } vendorTemplate)
+            {
+                string templateTenants = NamesOf(candidates.Select(d => d.DatabaseName).ToList());
+                return RefusedResult(request.Unit == TenantUnitKind.Schema
+                    ? string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"The template schema {request.TemplateDatabaseName} is in {vendorTemplate}, the cloud platform's own database, and no schema in it is a tenant, so it cannot stand for the tenants. The tenant schemas are: {templateTenants}.")
+                    : string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"The template database {vendorTemplate} is the cloud platform's own database, which is never a tenant, so it cannot stand for the tenants. The tenant databases are: {templateTenants}.")) with { TemplateMismatch = true };
             }
 
             /* #10983: a database the size read left out is the template exactly when its name equals the template by Ordinal. Two collected
@@ -394,8 +411,9 @@ public static class TenantGrowthEngine
         _ => new("database", "databases"),
     };
 
-    /// <summary>A unit that is never a tenant: a system database, and for the schema unit any schema in a system database, and the
-    /// sys, INFORMATION_SCHEMA and guest schemas. dbo is a tenant unless the request excludes it.</summary>
+    /// <summary>A unit that is never a tenant: a system database, a vendor-controlled database (rdsadmin, gcloud_cloudsqladmin), and for
+    /// the schema unit any schema in either, and the sys, INFORMATION_SCHEMA and guest schemas. dbo is a tenant unless the request
+    /// excludes it. A workload group named like a vendor database is an ordinary group.</summary>
     public static bool NeverTenant(TenantDatabaseInput unit, TenantUnitKind kind)
     {
         ArgumentNullException.ThrowIfNull(unit);
@@ -404,9 +422,16 @@ public static class TenantGrowthEngine
             return true;
         }
 
+        // #11071: the platform's own database is never a tenant, and its CPU stays in the CPU tied to databases as a system database's does.
+        if (kind == TenantUnitKind.Database && VendorControlledDatabase.IsName(unit.DatabaseName))
+        {
+            return true;
+        }
+
         // #11019: a host is a system database by its exact lower-case name, so a user database Master on a case-sensitive instance hosts tenants.
         return kind == TenantUnitKind.Schema
             && (SystemDatabase.IsName(unit.HostDatabaseName)
+                || VendorControlledDatabase.IsName(unit.HostDatabaseName)
                 || NeverTenantSchemas.Contains(unit.SchemaName ?? "", StringComparer.OrdinalIgnoreCase));
     }
 
@@ -500,6 +525,15 @@ public static class TenantGrowthEngine
         _ => null,
     };
 
+    /// <summary>#11071: the vendor-controlled database a template names by its exact lower-case name, or null, by the rule
+    /// <see cref="SystemTemplateDatabase"/> has.</summary>
+    private static string? VendorTemplateDatabase(TenantGrowthRequest request) => request.Unit switch
+    {
+        TenantUnitKind.Database => VendorControlledDatabase.IsName(request.TemplateDatabaseName) ? request.TemplateDatabaseName : null,
+        TenantUnitKind.Schema => VendorControlledDatabase.Names.FirstOrDefault(n => request.TemplateDatabaseName?.StartsWith(n + ".", StringComparison.Ordinal) == true),
+        _ => null,
+    };
+
     private static bool IsTemplate(TenantDatabaseInput unit, TenantGrowthRequest request, StringComparison comparison) =>
         string.Equals(unit.DatabaseName, request.TemplateDatabaseName, comparison)
         || (request.Unit == TenantUnitKind.Schema
@@ -515,6 +549,12 @@ public static class TenantGrowthEngine
         if (SystemDatabase.IsName(request.HostDatabaseName))
         {
             return string.Create(CultureInfo.InvariantCulture, $"{request.HostDatabaseName} is a system database, and no schema in master, model, msdb or tempdb is a tenant, so there is no tenant schema to add more of.");
+        }
+
+        // #11071: the platform's own database, by its exact lower-case name, hosts no tenant schema either.
+        if (VendorControlledDatabase.IsName(request.HostDatabaseName))
+        {
+            return string.Create(CultureInfo.InvariantCulture, $"{request.HostDatabaseName} is the cloud platform's own database, and no schema in it is a tenant, so there is no tenant schema to add more of.");
         }
 
         /* The read cannot tell whether such a name is the system database on a case-insensitive instance or a user database on a

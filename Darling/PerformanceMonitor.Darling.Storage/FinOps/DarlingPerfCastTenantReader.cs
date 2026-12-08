@@ -15,6 +15,7 @@ using System.Text.RegularExpressions;
 using Npgsql;
 using PerformanceMonitor.Analysis.PerfCast;
 using PerformanceMonitor.Collectors;
+using VendorControlledDatabase = PerformanceMonitor.Common.VendorControlledDatabase;
 
 namespace PerformanceMonitor.Darling.Storage.FinOps;
 
@@ -396,9 +397,9 @@ ORDER BY 1, 2";
             .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.Ordinal);
         /* A database whose every data file the projection left out (each used-space probe failed, say) still has its allocated size, so it
            is sized from that alone: no used size and no growth were measured, so both are null, and no projected file is counted. A system
-           database or a blank name with no projected file stays out, as the left-out list leaves it out. */
+           database, a vendor-controlled database (#11071) or a blank name with no projected file stays out, as the left-out list leaves it out. */
         var allocatedOnly = allocatedByDatabase.Keys
-            .Where(n => !projectedByDatabase.ContainsKey(n) && n.Length > 0 && !SystemDatabase.IsName(n));
+            .Where(n => !projectedByDatabase.ContainsKey(n) && n.Length > 0 && !SystemDatabase.IsName(n) && !VendorControlledDatabase.IsName(n));
         var sizes = projectedByDatabase.Keys
             .Concat(allocatedOnly)
             .OrderBy(n => n, StringComparer.Ordinal)
@@ -420,7 +421,7 @@ ORDER BY 1, 2";
             .ToList();
         var projected = new HashSet<string>(sizes.Select(s => s.DatabaseName), StringComparer.Ordinal);
         var leftOut = series.Select(f => f.DatabaseName)
-            .Where(n => n.Length > 0 && !SystemDatabase.IsName(n) && !projected.Contains(n))
+            .Where(n => n.Length > 0 && !SystemDatabase.IsName(n) && !VendorControlledDatabase.IsName(n) && !projected.Contains(n))
             .Distinct(StringComparer.Ordinal)
             .OrderBy(n => n, StringComparer.Ordinal)
             .ToList();

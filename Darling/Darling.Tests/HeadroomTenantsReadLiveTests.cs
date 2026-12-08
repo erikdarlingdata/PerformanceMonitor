@@ -325,6 +325,45 @@ CROSS JOIN (VALUES (4, 'Master'), (5, 'master')) AS d(n, db)",
             DarlingMcpTestData.Naive(AsOf.AddHours(-1)), BoxId, BoxServer);
     }
 
+    /// <summary>#11071: Amazon RDS's rdsadmin with 5% of the server's CPU and a data file like the others'. As a tenant it would make
+    /// alpha the median of four.</summary>
+    private static async Task RdsAdminSeedAsync(NpgsqlConnection c, CancellationToken ct)
+    {
+        await SeedAsync(c, ct);
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
+SELECT (extract(epoch FROM t)::bigint / 3600) * 10 + 6, t + interval '30 minutes', $1, $2, 'rdsadmin', '0x06', '0x16',
+       round(0.05 * " + ServerPercentSql + @" / 100.0 * 8 * 3600 * 1000000)::bigint, 1000, 10, 3600
+FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval '1 hour') AS t",
+            BoxId, BoxServer, DarlingMcpTestData.Naive(From), DarlingMcpTestData.Naive(AsOf), DarlingMcpTestData.Naive(BurstDay));
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.database_size_stats (collection_id, collection_time, server_id, server_name, database_name, file_id, file_name, file_type_desc, used_size_mb, total_size_mb, max_size_mb, volume_mount_point, volume_free_mb, auto_growth_mb)
+SELECT 7600 + g, $1::timestamp - g * interval '1 day', $2, $3, 'rdsadmin', 1, 'rdsadmin_data', 'ROWS', 500, 8000, -1, 'D:\', 50000, 64
+FROM generate_series(0, 19) AS g",
+            DarlingMcpTestData.Naive(AsOf.AddHours(-1)), BoxId, BoxServer);
+    }
+
+    [Fact]
+    public async Task Rdsadmin_with_rows_is_never_a_tenant_the_median_or_the_template()
+    {
+        await WithStoreAsync(RdsAdminSeedAsync, async (postgres, ct) =>
+        {
+            var root = await AnswerAsync(postgres, 2, null, ct);
+            Assert.Equal("bravo", root.GetProperty("tenants").GetProperty("tenant").GetProperty("database").GetString());
+            // rdsadmin's 5% stays in the CPU tied to databases, beside the tenants' 50%, as a system database's does.
+            Assert.Equal(55, root.GetProperty("tenants").GetProperty("attributed_share").GetProperty("share_percent").GetDouble(), 1);
+
+            // The tenant databases are the three user databases: rdsadmin, which would sort after charlie, is not one.
+            var json = await ToolAsync(postgres, BoxServer, 2, "zulu", ct);
+            Assert.Contains("alpha, bravo, charlie", json, StringComparison.Ordinal);
+            Assert.DoesNotContain("charlie, rdsadmin", json, StringComparison.Ordinal);
+
+            var vendor = await ToolAsync(postgres, BoxServer, 2, "rdsadmin", ct);
+            Assert.Contains("The template database rdsadmin is the cloud platform's own database, which is never a tenant", Parse(vendor).GetProperty("message").GetString(), StringComparison.Ordinal);
+            Assert.DoesNotContain("\"cpu\"", vendor, StringComparison.Ordinal);
+        });
+    }
+
     [Fact]
     public async Task A_user_database_Master_with_rows_is_a_tenant_and_master_never_is()
     {

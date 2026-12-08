@@ -1460,4 +1460,68 @@ public sealed class PerfCastTenantGrowthEngineTests
 
         Assert.Equal(expected, list.Single(a => a.Key == "tenants_not_applied").Sentence);
     }
+
+    /// <summary>The five tenants with the two vendor-controlled databases, which carry the most CPU, beside them (#11071).</summary>
+    private static List<TenantDatabaseInput> FiveWithVendorDatabases(bool flaggedSystem = false) =>
+        Five.Select(d => Db(d.Name, d.Weight, size: d.Weight * 100 * Mb, growth: d.Weight * Mb))
+            .Append(Db("rdsadmin", 6, system: flaggedSystem, size: 600 * Mb, growth: 6 * Mb))
+            .Append(Db("gcloud_cloudsqladmin", 7, system: flaggedSystem, size: 700 * Mb, growth: 7 * Mb))
+            .ToList();
+
+    [Fact]
+    public void The_vendor_controlled_databases_are_never_the_tenant_the_median_or_a_listed_tenant_and_keep_their_cpu_in_the_share()
+    {
+        /* #11071: rdsadmin and gcloud_cloudsqladmin are the cloud platform's own databases. As tenants they would make the seven weights
+           1..7 and the median echo (4). Left out, the median of 1..5 is alpha (3), and their CPU counts toward the CPU tied to databases
+           as a system database's does. */
+        var dbs = FiveWithVendorDatabases();
+        var result = Run(dbs, 2);
+        Assert.Null(result.RefusalReason);
+        Assert.Equal("alpha", result.Tenant!.DatabaseName);
+        Assert.DoesNotContain(result.UpperTenant!.DatabaseName, PerformanceMonitor.Common.VendorControlledDatabase.Names);
+
+        var flagged = Run(FiveWithVendorDatabases(flaggedSystem: true), 2);
+        Assert.Equal(flagged.Share!.SharePercent, result.Share!.SharePercent);
+        Assert.Equal(flagged.Tenant!.DatabaseName, result.Tenant.DatabaseName);
+        Assert.Equal(flagged.Tenant.MeanCpuPercent, result.Tenant.MeanCpuPercent);
+
+        var unmatched = Run(dbs, 2, "zulu");
+        Assert.NotNull(unmatched.RefusalReason);
+        Assert.DoesNotContain("rdsadmin", unmatched.RefusalReason);
+        Assert.DoesNotContain("gcloud_cloudsqladmin", unmatched.RefusalReason);
+    }
+
+    [Theory]
+    [InlineData("rdsadmin")]
+    [InlineData("gcloud_cloudsqladmin")]
+    public void A_template_naming_a_vendor_controlled_database_is_refused_as_the_platforms_own(string vendor)
+    {
+        // #11071: the template names the platform's own database, which is never a tenant, and the refusal does not call it a system database.
+        var result = Run(FiveWithVendorDatabases(), 1, vendor);
+        Assert.Null(result.Tenant);
+        Assert.True(result.TemplateMismatch);
+        Assert.Equal(
+            $"The template database {vendor} is the cloud platform's own database, which is never a tenant, so it cannot stand for the tenants. The tenant databases are: alpha, bravo, charlie, delta, echo.",
+            result.RefusalReason);
+    }
+
+    [Fact]
+    public void A_schema_in_a_vendor_controlled_database_is_never_a_tenant_schema()
+    {
+        /* #11071: the dbo schema of rdsadmin carries the most module CPU. It is never a tenant, so the median of app's five schemas is
+           app.alpha. A template in it and a database_name naming it are refused as the platform's own. */
+        var schemas = FiveSchemas().Append(Schema("rdsadmin", "dbo", 9, size: 900 * Mb, growth: 9 * Mb)).Append(Schema("rdsadmin", "ops", 8)).ToList();
+        var result = RunSchemas(schemas, 1, 40);
+        Assert.Null(result.RefusalReason);
+        Assert.Equal("app.alpha", result.Tenant!.DatabaseName);
+
+        var template = RunSchemas(schemas, 1, 40, template: "rdsadmin.dbo");
+        Assert.True(template.TemplateMismatch);
+        Assert.Equal(
+            "The template schema rdsadmin.dbo is in rdsadmin, the cloud platform's own database, and no schema in it is a tenant, so it cannot stand for the tenants. The tenant schemas are: app.alpha, app.bravo, app.charlie, app.delta, app.echo.",
+            template.RefusalReason);
+
+        var host = RunSchemas(schemas, 1, 40, host: "rdsadmin");
+        Assert.Equal("rdsadmin is the cloud platform's own database, and no schema in it is a tenant, so there is no tenant schema to add more of.", host.RefusalReason);
+    }
 }

@@ -68,4 +68,13 @@ public sealed class VendorDatabaseScreenAndManagedInstanceGateTests
 
         Assert.Contains(VendorScreen, text, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void TheCollectorsSqlScreen_NamesExactlyTheNamesThePerfCastTenantEngineLeavesOut()
+    {
+        // #11071: the SQL screen and the tenant engine's never-tenant check read one list, so a name added to it reaches both.
+        string fromList = string.Join(", ", System.Linq.Enumerable.Select(PerformanceMonitor.Common.VendorControlledDatabase.Names, n => $"N'{n}'"));
+
+        Assert.Equal(DatabaseScopeFilter.VendorControlledDatabaseNames, fromList);
+    }
 }
