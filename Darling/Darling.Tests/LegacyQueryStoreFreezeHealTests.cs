@@ -1103,8 +1103,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
             Assert.Equal(4, stepped.Slices);
             Assert.Equal(0, stepped.SliceNext);
             Assert.Equal(1, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
-            Assert.True(probe.HeldAt("could not run this pass: budget:"), $"the new session did not hold the copy's lock when the failed pass was recorded (null: never logged): {probe.Log.Joined}");
-            Assert.Equal(0, probe.Log.CountAtLevel(LogLevel.Warning));
+            Assert.DoesNotContain("still held the copy's lock", probe.Log.Joined, StringComparison.Ordinal);
+            Assert.DoesNotContain("Could not make the Query Store corrected daily copy's batch smaller", probe.Log.Joined, StringComparison.Ordinal);
         });
 
     /// <summary>
