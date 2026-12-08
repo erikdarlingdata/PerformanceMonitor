@@ -296,7 +296,7 @@ public static class PlanRiskEngine
         }
         else
         {
-            list.Add(new("grant_cap_default_percent", "The line is 25% of the default pool's regular resource semaphore target, the Resource Governor default request_max_memory_grant_percent. The workload group's own setting is not read, so a server that lowered it crosses sooner, and a query in another resource pool has that pool's own limit."));
+            list.Add(new("grant_cap_default_percent", "No stored default workload group setting is in the window, so the line is 25% of the default pool's regular resource semaphore target, the Resource Governor default request_max_memory_grant_percent. A server that lowered it crosses sooner, and a query in another resource pool has that pool's own limit."));
         }
 
         if (candidates.Count > 0 && !request.SpillsRead)
