@@ -1053,9 +1053,9 @@ public sealed class LegacyQueryStoreFreezeHealTests
             var probe = new LockProbeLogger(connectionString);
             var (_, owing) = await OweIntactDay15Async(connection, connectionString, ct, probe.Log, proxy, copy);
 
-            Assert.True(copy.State == System.Data.ConnectionState.Open, $"state {copy.State}: {probe.Log.Joined}");
+            Assert.True(copy.State == System.Data.ConnectionState.Open, $"state {copy.State}: {probe.Log.Joined} DIAG {Diag}");
             Assert.NotEqual(sessionBefore, copy.ProcessID);
-            Assert.False(probe.SecondSessionGotTheLock, $"a second session took the copy's lock right after the reopen (null: the reopen never logged): {probe.Log.Joined}");
+            Assert.False(probe.SecondSessionGotTheLock, $"a second session took the copy's lock right after the reopen (null: the reopen never logged): {probe.Log.Joined} DIAG {Diag}");
             Assert.True(await LockIsFreeAsync(connectionString, ct), "the copy's lock is still held after the step returned");
             Assert.Equal(TimescaleSupport.QueryStoreDailyCopyBatchDays / 2, owing.BatchDays);
             Assert.Equal(1, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
@@ -1089,9 +1089,9 @@ public sealed class LegacyQueryStoreFreezeHealTests
             var probe = new LockProbeLogger(connectionString);
             Assert.Equal(QueryStoreDailyCopyOutcome.Copying, await CutTheStepOnAHeldLockAsync(connection, copy, proxy, connectionString, ct, probe.Log));
 
-            Assert.True(copy.State == System.Data.ConnectionState.Open, $"state {copy.State}: {probe.Log.Joined}");
+            Assert.True(copy.State == System.Data.ConnectionState.Open, $"state {copy.State}: {probe.Log.Joined} DIAG {Diag}");
             Assert.NotEqual(sessionBefore, copy.ProcessID);
-            Assert.False(probe.SecondSessionGotTheLock, $"a second session took the copy's lock right after the reopen (null: the reopen never logged): {probe.Log.Joined}");
+            Assert.False(probe.SecondSessionGotTheLock, $"a second session took the copy's lock right after the reopen (null: the reopen never logged): {probe.Log.Joined} DIAG {Diag}");
             Assert.True(await LockIsFreeAsync(connectionString, ct), "the copy's lock is still held after the step returned");
             var stepped = (await MarkerAsync(connection, ct))!;
             Assert.Equal(4, stepped.Slices);
@@ -1123,9 +1123,9 @@ public sealed class LegacyQueryStoreFreezeHealTests
             var probe = new LockProbeLogger(connectionString);
             await CutTheStepOnAHeldLockAsync(connection, copy, proxy, connectionString, ct, probe.Log);
 
-            Assert.True(copy.State == System.Data.ConnectionState.Open, $"state {copy.State}: {probe.Log.Joined}");
+            Assert.True(copy.State == System.Data.ConnectionState.Open, $"state {copy.State}: {probe.Log.Joined} DIAG {Diag}");
             Assert.NotEqual(sessionBefore, copy.ProcessID);
-            Assert.False(probe.SecondSessionGotTheLock, $"a second session took the copy's lock right after the reopen (null: the reopen never logged): {probe.Log.Joined}");
+            Assert.False(probe.SecondSessionGotTheLock, $"a second session took the copy's lock right after the reopen (null: the reopen never logged): {probe.Log.Joined} DIAG {Diag}");
             Assert.True(await LockIsFreeAsync(connectionString, ct), "the copy's lock is still held after the step returned");
             Assert.Equal(day, (await MarkerAsync(connection, ct))!.LongDay);
             Assert.Equal(0, probe.Log.CountAtLevel(LogLevel.Warning));
@@ -1314,6 +1314,8 @@ public sealed class LegacyQueryStoreFreezeHealTests
             {
                 if (run.IsCompleted)
                 {
+                    await using var dump = new NpgsqlCommand("SELECT string_agg(pid || ' ' || coalesce(state, '-') || ' ' || left(coalesce(query, ''), 50), ' ## ') FROM pg_stat_activity WHERE datname = current_database()", holder);
+                    Diag = $"old {pid}, run done: " + (await dump.ExecuteScalarAsync(ct) as string);
                     return true;
                 }
 
@@ -1332,10 +1334,17 @@ public sealed class LegacyQueryStoreFreezeHealTests
             return;
         }
 
+        await using (var dump = new NpgsqlCommand("SELECT string_agg(pid || ' ' || coalesce(state, '-') || ' ' || left(coalesce(query, ''), 50), ' ## ') FROM pg_stat_activity WHERE datname = current_database()", holder))
+        {
+            Diag = $"old {pid}, at terminate: " + (await dump.ExecuteScalarAsync(ct) as string);
+        }
+
         await using var end = new NpgsqlCommand("SELECT pg_terminate_backend($1)", holder);
         end.Parameters.AddWithValue(pid);
         Assert.True((bool)(await end.ExecuteScalarAsync(ct))!);
     }
+
+    private static string Diag = "";
 
     /// <summary>True when a fresh session takes the copy's advisory lock at once (it releases it again).</summary>
     private static async Task<bool> LockIsFreeAsync(string connectionString, CancellationToken ct)
