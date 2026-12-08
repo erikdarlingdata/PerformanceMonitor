@@ -371,7 +371,7 @@ public static class CpuHeadroomEngine
             ? null
             : ReferenceEquals(label, CpuLoadLabel.BatchRequests)
                 ? string.Create(CultureInfo.InvariantCulture, $"The queries multiplier {requestedMultiplier:0.0#}x is past the highest the server offers, so the projection is at {highestOffered:0.0#}x.")
-                : string.Create(CultureInfo.InvariantCulture, $"The added tenants come to {requestedMultiplier:0.0#}x {label.Load}, past the highest the server offers, so the projection is at {highestOffered:0.0#}x.");
+                : string.Create(CultureInfo.InvariantCulture, $"The tenant load comes to {requestedMultiplier:0.0#}x {label.Load}, past the highest the server offers, so the projection is at {highestOffered:0.0#}x.");
         assumptions.Add(new("queries_multiplier", check.Sentence));
         if (!check.Passed && requestedMultiplier != 1.0)
         {

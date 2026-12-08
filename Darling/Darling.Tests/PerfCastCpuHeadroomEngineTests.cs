@@ -475,7 +475,7 @@ public sealed class PerfCastCpuHeadroomEngineTests
             with { LoadLabel = CpuLoadLabel.DatabaseCpu });
 
         var clamp = Assert.Single(result.Summary!.Assumptions, a => a.Key == "queries_multiplier_clamped");
-        Assert.Equal("The added tenants come to 2.0x the CPU tied to databases, past the highest the server offers, so the projection is at 1.2x.", clamp.Sentence);
+        Assert.Equal("The tenant load comes to 2.0x the CPU tied to databases, past the highest the server offers, so the projection is at 1.2x.", clamp.Sentence);
         Assert.DoesNotContain("queries multiplier 2.0x", result.Summary.Headroom.Sentence, StringComparison.Ordinal);
     }
 
