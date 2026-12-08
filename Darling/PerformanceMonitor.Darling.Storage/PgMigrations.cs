@@ -4263,6 +4263,10 @@ END $$;";
            logical_database_guid on the objective read and on its file rows. Nullable, no DEFAULT, no backfill. An older build writes NULL there
            and reads nothing different, so no rollback line. */
         new Migration(DatabaseGuidFacts.Version, "database-guid-facts", DatabaseGuidFacts.MigrationSql),
+        /* V348 (#11050): idx_query_stats_spills, the partial covering index on collect.query_stats that holds only the rows that spilled, for the
+           plan_risk spills read. Additive: an older build never reads it, so no rollback line. Runs under V348CommandTimeoutSeconds for a store
+           without TimescaleDB, where the build reads the whole heap. */
+        new Migration(QueryStatsSpillsIndex.Version, "query-stats-spills-index", QueryStatsSpillsIndex.MigrationSql),
     };
 
     /// <summary>
@@ -11726,6 +11730,18 @@ CREATE TABLE IF NOT EXISTS darling_schema_version (
     internal const int V298CommandTimeoutSeconds = 6 * MigrationCommandTimeoutSeconds;
 
     /// <summary>
+    /// V348's command timeout (seconds), #11050: six times the default bound, equal to <see cref="V293CommandTimeoutSeconds"/>, so the longest
+    /// declared bound does not move. The rung is floor-setting, so <see cref="MigrationLockWaitTimeoutSeconds"/> gains one default bound.
+    ///
+    /// <para><b>Why this rung needs its own.</b> V293's case on <c>collect.query_stats</c>. On a hypertable the build reads only the uncompressed
+    /// chunks. Without TimescaleDB the table is one plain heap, the largest raw table of a store that collects query stats, and the partial index
+    /// build reads all of it in one statement. The statement's lock wait comes out of the same bound (the rung's own <c>lock_timeout</c>,
+    /// <see cref="MigrationCommandTimeoutSeconds"/> less 20 s, is kept). A rung that runs out of time rolls back and fails the start on every
+    /// start.</para>
+    /// </summary>
+    internal const int V348CommandTimeoutSeconds = 6 * MigrationCommandTimeoutSeconds;
+
+    /// <summary>
     /// The rungs that run under a longer command timeout than <see cref="MigrationCommandTimeoutSeconds"/>, by
     /// version, with the bound each one runs under (seconds). The applier reads this for every rung it applies
     /// (<see cref="RungCommandTimeoutSeconds"/>).
@@ -11741,6 +11757,7 @@ CREATE TABLE IF NOT EXISTS darling_schema_version (
         [281] = V281CommandTimeoutSeconds,
         [293] = V293CommandTimeoutSeconds,
         [298] = V298CommandTimeoutSeconds,
+        [348] = V348CommandTimeoutSeconds,
     };
 
     /// <summary>
@@ -11879,6 +11896,9 @@ CREATE TABLE IF NOT EXISTS darling_schema_version (
     /// <para>V298 (#9304) is the seventh floor-setting rung, so the margin of one default bound this constant carried became a second
     /// one: the census derives 2,400 s, the larger of eight default bounds and the longest declared bound plus one default.</para>
     ///
+    /// <para>V348 (#11050) is the eighth floor-setting rung: the census derives 2,700 s, nine default bounds, now larger than the longest declared
+    /// bound plus one default (2,100 s).</para>
+    ///
     /// <para>A sum of the two rung bounds rather than a literal so the budgets cannot drift apart if a rung bound moves.
     /// #2894 recorded two ways the wait still dies, and both are now narrowed rather than closed. A new
     /// FLOOR-SETTING rung is pinned rather than trusted — <c>MigrationDataMovingRungCensusPins</c> scans
@@ -11896,7 +11916,7 @@ CREATE TABLE IF NOT EXISTS darling_schema_version (
     /// per poll on the store being migrated, to buy a case that needs the pending rungs to outlast this budget
     /// while each stays inside its own bound, on a ladder measured at 0.301 s.</para>
     /// </summary>
-    private const int MigrationLockWaitTimeoutSeconds = V281CommandTimeoutSeconds + (2 * MigrationCommandTimeoutSeconds);
+    private const int MigrationLockWaitTimeoutSeconds = V281CommandTimeoutSeconds + (3 * MigrationCommandTimeoutSeconds);
 
     /// <summary>
     /// Gap (seconds) between <c>pg_try_advisory_lock</c> attempts while a sibling migrator holds the lock.

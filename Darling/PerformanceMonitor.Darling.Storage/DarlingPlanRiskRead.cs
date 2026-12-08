@@ -52,12 +52,14 @@ internal static class DarlingPlanRiskRead
     /// <param name="beforePlansRead">Runs just before the plan read, with <paramref name="token"/>. Null in the product.</param>
     /// <param name="beforeSpillsRead">Runs at the start of the spills read, with the spills read's own token. Null in the product.</param>
     /// <param name="spillsReadDeadline">The spills read's own deadline. Null takes <see cref="SpillsReadSeconds"/>.</param>
+    /// <param name="spillsBeforePlans">True reads the spills, then the plans and semaphores, one after the other, for a caller that holds
+    /// one pooled connection for the read (#11075). False reads them side by side.</param>
     internal static async Task<PlanRiskResult> ComputeAsync(
         NpgsqlDataSource postgres, int serverId, DateTime windowEnd, int lookbackDays, int commandTimeoutSeconds,
         Func<NpgsqlDataSource, CancellationToken, ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)>>? rollupsOf,
         Func<CancellationToken, Task>? beforePlanParse, CancellationToken token,
         Func<CancellationToken, Task>? beforePlansRead = null, Func<CancellationToken, Task>? beforeSpillsRead = null,
-        TimeSpan? spillsReadDeadline = null)
+        TimeSpan? spillsReadDeadline = null, bool spillsBeforePlans = false)
     {
         var end = DateTime.SpecifyKind(windowEnd, DateTimeKind.Utc);
         var start = end.AddDays(-lookbackDays);
@@ -89,6 +91,13 @@ internal static class DarlingPlanRiskRead
         List<ResourceSemaphoreRow> semaphores;
         try
         {
+            /* #11075: a caller with one pooled connection for the whole read reads the spills first and the plans after, so the spills read
+               never waits for the plan read's connection past its own deadline. Its outcome is taken below, as in the side-by-side read. */
+            if (spillsBeforePlans)
+            {
+                await ((Task)spillsTask).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            }
+
             if (beforePlansRead is not null)
             {
                 await beforePlansRead(token);
