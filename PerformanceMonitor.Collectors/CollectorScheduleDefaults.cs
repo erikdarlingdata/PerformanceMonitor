@@ -166,7 +166,7 @@ public static class CollectorScheduleDefaults
         ["pvs_stats"] = new(60, 90),
         /* #10539 Resource Governor workload group and pool counters, the PerfCast workload-group unit's CPU per group. Cumulative counters
            differenced on write, so 5 minutes keeps it inside the delta-family bound and gives 12 samples an hour. One statement over three
-           in-memory DMVs, one row per group. 30 days covers PerfCast's 28-day lookback. */
+           in-memory DMVs and one catalog view, one row per group. 30 days covers PerfCast's 28-day lookback. */
         ["resource_governor_stats"] = new(5, 30),
 
         /* PostgreSQL. Same cadence and horizon as wait_stats, deliberately: it is the same kind of
