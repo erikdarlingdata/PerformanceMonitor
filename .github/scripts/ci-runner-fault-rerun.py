@@ -166,6 +166,10 @@ def decide(repo: str, run_id: int, fetch, fetch_log) -> Decision:
         return no(f"run {newer} of the same workflow on the same branch and head repository is newer, so a new push replaced it")
 
     jobs = pages_of(fetch(f"repos/{repo}/actions/runs/{run_id}/jobs", {"per_page": "100"}, paginate=True), "jobs")
+    # #11000: the verdict job forgives a leg whose tests passed and only a cleanup step failed (#10970), so the run is red and its
+    # `CI result` is green. A re-run of it repeats work that already passed.
+    if any(j.get("name") == VERDICT_JOB and j.get("conclusion") == "success" for j in jobs):
+        return no(f"its {VERDICT_JOB!r} job succeeded, so any failed leg was forgiven and a re-run would repeat a passing result")
     failed = [j for j in jobs if j.get("conclusion") in FAILED_CONCLUSIONS]
     judged = [j for j in failed if j.get("name") != VERDICT_JOB]
     if not judged:
