@@ -839,10 +839,8 @@ LIMIT 1";
     public static int UserDatabaseCount(IEnumerable<string> names)
     {
         ArgumentNullException.ThrowIfNull(names);
-        return names.Count(n => !SystemDatabaseNames.Contains(n));
+        return names.Count(n => !SystemDatabase.IsName(n));
     }
-
-    private static readonly HashSet<string> SystemDatabaseNames = new(StringComparer.Ordinal) { "master", "model", "msdb", "tempdb" };
 
     /// <summary>
     /// True when a file's growth increment is 0 (FILEGROWTH = 0): growth_pct 0 for a percent growth file, auto_growth_mb 0 otherwise. A
