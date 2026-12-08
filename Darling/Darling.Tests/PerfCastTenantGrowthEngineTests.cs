@@ -902,10 +902,9 @@ public sealed class PerfCastTenantGrowthEngineTests
     [Fact]
     public void Schema_DatabaseNameOfAUserDatabaseNamedLikeASystemDatabase_IsMatchedToThatCollectedDatabase()
     {
-        /* #10998: on a case-sensitive server, the user database Master is collected and master has no row. database_name=Master names it
-           exactly, and MASTER, equal to it only without case, stands it in, so the answer names Master as collected. Master's schemas
-           are never tenants (the engine's NeverTenant rule matches system names without case), so the answer is the system-database
-           reason, for Master, and never the not-collected refusal. */
+        /* #10998, #11019: on a case-sensitive server, the user database Master is collected and master has no row. database_name=Master
+           names it exactly, and MASTER, equal to it only without case, stands it in. Master is a user database (a system database is
+           named in lower case), so its schemas are tenants: the median of its five by module CPU is Master.alpha (weight 3 of 1 to 5). */
         var schemas = FiveSchemas().Concat(Five.Select(d => Schema("Master", d.Name, d.Weight, size: d.Weight * 100 * Mb, growth: d.Weight * Mb))).ToList();
         foreach (var host in new[] { "Master", "MASTER" })
         {
@@ -916,10 +915,47 @@ public sealed class PerfCastTenantGrowthEngineTests
                 HostDatabaseName = host,
                 ObservedHostDatabaseNames = ["Master", "app"],
             });
-            Assert.False(result.ListMismatch, result.RefusalReason);
-            Assert.Null(result.ListMismatchParameter);
-            Assert.StartsWith("Master is a system database, and no schema in master, model, msdb or tempdb is a tenant", result.RefusalReason);
+            Assert.Null(result.RefusalReason);
+            Assert.False(result.ListMismatch);
+            Assert.Equal("Master.alpha", result.Tenant!.DatabaseName);
         }
+    }
+
+    [Fact]
+    public void Schema_DatabaseNameOfASystemDatabaseInItsOwnCase_IsNotReboundToAUserCaseTwin()
+    {
+        /* #11019: on a case-sensitive server, only the user database Master is collected. database_name=master is the system database's
+           own name, so it is not rebound to Master: it gets the system-database reason under its own name, not Master's. */
+        var schemas = FiveSchemas().Concat(Five.Select(d => Schema("Master", d.Name, d.Weight, size: d.Weight * 100 * Mb, growth: d.Weight * Mb))).ToList();
+        var result = TenantGrowthEngine.Project(new TenantGrowthRequest(schemas, Server(schemas), Counts(), AsOf, 1)
+        {
+            Unit = TenantUnitKind.Schema,
+            StatementCpuHours = Hours().Select(h => new TenantDatabaseCpuHour(h, Ms(40 * 0.5 * Factor(h)))).ToList(),
+            HostDatabaseName = "master",
+            ObservedHostDatabaseNames = ["Master", "app"],
+        });
+        Assert.False(result.ListMismatch, result.RefusalReason);
+        Assert.Null(result.ListMismatchParameter);
+        Assert.Null(result.Tenant);
+        Assert.StartsWith("master is a system database, and no schema in master, model, msdb or tempdb is a tenant", result.RefusalReason);
+    }
+
+    [Fact]
+    public void Schema_DatabaseNameOfACollectedUserDatabaseNamedLikeASystemDatabaseWithNoSchemaUnit_GetsTheCollectedReason()
+    {
+        /* #11019: on a case-sensitive server, the user database Master is collected but none of its schemas is a unit (its rows count no
+           CPU and its index rows are too old for a size). It is a collected user database, so the reason says so, not that it is a system
+           database. */
+        var schemas = FiveSchemas();
+        var result = TenantGrowthEngine.Project(new TenantGrowthRequest(schemas, Server(schemas), Counts(), AsOf, 1)
+        {
+            Unit = TenantUnitKind.Schema,
+            StatementCpuHours = Hours().Select(h => new TenantDatabaseCpuHour(h, Ms(20 * 0.5 * Factor(h)))).ToList(),
+            HostDatabaseName = "Master",
+            ObservedHostDatabaseNames = ["Master", "app"],
+        });
+        Assert.False(result.ListMismatch, result.RefusalReason);
+        Assert.StartsWith("Master is collected on this server, but no schema in it has module CPU in the window", result.RefusalReason);
     }
 
     [Fact]

@@ -464,10 +464,10 @@ VALUES (7400, $3::timestamp - interval '150 minutes', $1, $2, 257, 'g2', 2, $3::
             });
     }
 
-    /// <summary>#11004: a window with a cut first hour and a cut last hour. Over (04:45, 05:15]: the row at 05:00 over the hour from 04:00
-    /// (1000 ms, 120 requests) is in hour 04 and counts its quarter inside the window, 250 ms and 30 requests. The row at 05:15 over the
-    /// quarter hour from 05:00 (1000 ms, 90 requests) is in hour 05 and lies inside the window whole. Each hour covers a quarter hour, so
-    /// 120 requests over half an hour are 240 an hour.</summary>
+    /// <summary>#11004, #11019: a window with a cut first hour and a cut last hour. Over (04:45, 05:15]: the row at 05:00 over the hour
+    /// from 04:00 (1000 ms, 120 requests) is in hour 04 and counts its quarter inside the window, 250 ms and 30 requests. The row at 05:15
+    /// over the half hour from 04:45 (1000 ms, 90 requests) is in hour 05, and the last hour counts from 05:00, so it keeps its half after
+    /// 05:00: 500 ms and 45 requests. Each hour covers a quarter hour, so 75 requests over half an hour are 150 an hour.</summary>
     [Fact]
     public async Task A_window_cut_at_both_ends_trims_each_edge_hour_to_its_part_inside_the_window()
     {
@@ -478,7 +478,7 @@ VALUES (7400, $3::timestamp - interval '150 minutes', $1, $2, 257, 'g2', 2, $3::
     (collection_id, collection_time, server_id, server_name, group_id, group_name, pool_id, statistics_start_time, total_cpu_usage_ms,
      total_request_count, delta_cpu_usage_ms, delta_request_count, delta_pool_cpu_usage_ms, sample_interval_seconds)
 VALUES (7500, $3::timestamp, $1, $2, 257, 'g2', 2, $3::timestamp - interval '1 day', 0, 0, 1000, 120, 0, 3600),
-       (7501, $3::timestamp + interval '15 minutes', $1, $2, 257, 'g2', 2, $3::timestamp - interval '1 day', 0, 0, 1000, 90, 0, 900)",
+       (7501, $3::timestamp + interval '15 minutes', $1, $2, 257, 'g2', 2, $3::timestamp - interval '1 day', 0, 0, 1000, 90, 0, 1800)",
                 BoxId, BoxServer, DarlingMcpTestData.Naive(five)),
             async (postgres, ct) =>
             {
@@ -487,10 +487,59 @@ VALUES (7500, $3::timestamp, $1, $2, 257, 'g2', 2, $3::timestamp - interval '1 d
                 var g2 = Assert.Single(read.Groups);
                 Assert.Equal(2, g2.CpuMs.Count);
                 Assert.Equal(250, g2.CpuMs[0]!.Value, 6);
-                Assert.Equal(1000, g2.CpuMs[1]!.Value, 6);
+                Assert.Equal(500, g2.CpuMs[1]!.Value, 6);
                 Assert.Equal(30, g2.Requests[0]!.Value, 6);
-                Assert.Equal(90, g2.Requests[1]!.Value, 6);
-                Assert.Equal(240, g2.MeanRequestsPerHour!.Value, 6);
+                Assert.Equal(45, g2.Requests[1]!.Value, 6);
+                Assert.Equal(150, g2.MeanRequestsPerHour!.Value, 6);
+            });
+    }
+
+    /// <summary>#11019: a window whose start and as_of are in one hour. Over (05:10, 05:40]: the row at 05:30 over the half hour from
+    /// 05:00 (1000 ms, 90 requests) is in hour 05, which the window start cuts, so it counts from 05:10 and keeps 20 of its 30 minutes:
+    /// 2000/3 ms and 60 requests. The one hour covers half an hour, so 60 requests are 120 an hour.</summary>
+    [Fact]
+    public async Task A_window_whose_start_and_as_of_share_an_hour_trims_that_hour_from_the_start()
+    {
+        var five = AsOf.AddHours(-19);
+        await WithStoreAsync(
+            (c, ct) => DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.resource_governor_stats
+    (collection_id, collection_time, server_id, server_name, group_id, group_name, pool_id, statistics_start_time, total_cpu_usage_ms,
+     total_request_count, delta_cpu_usage_ms, delta_request_count, delta_pool_cpu_usage_ms, sample_interval_seconds)
+VALUES (7600, $3::timestamp + interval '30 minutes', $1, $2, 257, 'g2', 2, $3::timestamp - interval '1 day', 0, 0, 1000, 90, 0, 1800)",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(five)),
+            async (postgres, ct) =>
+            {
+                var read = await DarlingPerfCastWorkloadGroupReader.ReadAsync(postgres, BoxId, TimeSpan.FromMinutes(30), five.AddMinutes(40), TimeSpan.FromSeconds(30), ct);
+                Assert.Equal(new[] { five }, read.HoursUtc);
+                var g2 = Assert.Single(read.Groups);
+                Assert.Equal(2000.0 / 3.0, g2.CpuMs[0]!.Value, 6);
+                Assert.Equal(60, g2.Requests[0]!.Value, 6);
+                Assert.Equal(120, g2.MeanRequestsPerHour!.Value, 6);
+            });
+    }
+
+    /// <summary>#11019: the window start is as_of minus the lookback cut to the microsecond, not the cut as_of minus the lookback. With
+    /// as_of 5 ticks past 05:00 and a lookback 3 ticks over 3 hours, as_of minus the lookback is 2 ticks past 02:00, so the start is
+    /// 02:00:00.000000 and the row stamped exactly at 02:00 is outside (start, as_of]. Cutting as_of first (05:00) and then taking the
+    /// lookback gives 3 ticks before 02:00, a start of 01:59:59.999999, and counts that row in hour 01.</summary>
+    [Fact]
+    public async Task A_lookback_with_sub_microsecond_ticks_cuts_the_start_from_as_of_minus_the_lookback()
+    {
+        var five = AsOf.AddHours(-19);
+        await WithStoreAsync(
+            (c, ct) => DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.resource_governor_stats
+    (collection_id, collection_time, server_id, server_name, group_id, group_name, pool_id, statistics_start_time, total_cpu_usage_ms,
+     total_request_count, delta_cpu_usage_ms, delta_request_count, delta_pool_cpu_usage_ms, sample_interval_seconds)
+VALUES (7700, $3::timestamp - interval '3 hours', $1, $2, 257, 'g2', 2, $3::timestamp - interval '1 day', 0, 0, 1000, 60, 0, 3600)",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(five)),
+            async (postgres, ct) =>
+            {
+                var read = await DarlingPerfCastWorkloadGroupReader.ReadAsync(
+                    postgres, BoxId, TimeSpan.FromHours(3).Add(TimeSpan.FromTicks(3)), five.AddTicks(5), TimeSpan.FromSeconds(30), ct);
+                Assert.Equal(new[] { five.AddHours(-3), five.AddHours(-2), five.AddHours(-1), five }, read.HoursUtc);
+                Assert.Empty(read.Groups);
             });
     }
 
