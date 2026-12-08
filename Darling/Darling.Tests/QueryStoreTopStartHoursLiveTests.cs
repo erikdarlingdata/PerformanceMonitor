@@ -636,4 +636,54 @@ VALUES (TIMESTAMP '2026-01-13 10:20:00', 3, 'db1', 777, 777, 'Regular', TIMESTAM
             Assert.Equal(ReadScope.SourceHourlySummary, scope.Scope.Source);
         }, SkewedServerSql);
     }
+
+    private const string ManyServersSql = @"
+INSERT INTO collect.query_store_interval_wide
+(collection_time, server_id, database_name, query_id, plan_id, execution_type_desc, first_execution_time, last_execution_time,
+ module_name, query_hash, execution_count, avg_duration_us, avg_cpu_time_us, avg_logical_io_reads, avg_logical_io_writes,
+ avg_physical_io_reads, avg_rowcount, query_plan_hash, replica_role, runtime_stats_interval_id, interval_start_time_utc)
+SELECT
+    st + interval '40 minutes', sv, 'db1', q, q, 'Regular', st + interval '5 minutes', st + interval '10 minutes',
+    NULL, 'h' || q, 5, 1000 + q, 10, 100, 1, 1, 1, 'ph0', NULL, q * 100000 + h, st
+FROM
+(
+    SELECT sv, q, h, TIMESTAMP '2026-01-11 00:00:00' + make_interval(hours => h) AS st
+    FROM generate_series(10, 57) AS sv
+    CROSS JOIN generate_series(1, 40) AS q
+    CROSS JOIN generate_series(0, 95) AS h
+) AS s;
+INSERT INTO collect.query_store_interval_wide_coverage (server_id, filled_since, applied_through)
+SELECT sv, TIMESTAMP '2026-01-01 00:00:00', TIMESTAMP '2026-01-14 23:40:00' FROM generate_series(10, 57) AS sv;
+" + SkewedServerSql;
+
+    [Fact]
+    public async Task TEMP_ExplainTheClockAheadProbe()
+    {
+        var plans = new System.Text.StringBuilder();
+        await RunLiveAsync(async (connection, source, ct) =>
+        {
+            await ExecAsync(connection, "UPDATE collect.query_store_interval_wide_coverage SET applied_through = TIMESTAMP '2026-01-15 00:05:00' WHERE server_id IN (1, 3)", ct);
+            await ExecAsync(connection, "ANALYZE collect.query_store_interval_wide", ct);
+            foreach (var (server, margin) in new[] { (3, TimeSpan.FromHours(3)), (3, QueryStoreIntervalWide.PurgeEdgeMargin), (10, TimeSpan.FromHours(3)), (10, QueryStoreIntervalWide.PurgeEdgeMargin) })
+            {
+                plans.AppendLine(CultureInfo.InvariantCulture, $"=== server {server} margin {margin}");
+                for (var run = 0; run < 3; run++)
+                {
+                    await using var command = new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS) " + QueryStoreTopStartHours.ClockAheadProbeSql(margin).Replace("$1", server.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal), connection);
+                    await using var reader = await command.ExecuteReaderAsync(ct);
+                    var text = new System.Text.StringBuilder();
+                    while (await reader.ReadAsync(ct))
+                    {
+                        text.AppendLine(reader.GetString(0));
+                    }
+
+                    if (run == 2)
+                    {
+                        plans.Append(text);
+                    }
+                }
+            }
+        }, ManyServersSql);
+        Assert.Fail("PLANS\n" + plans);
+    }
 }
