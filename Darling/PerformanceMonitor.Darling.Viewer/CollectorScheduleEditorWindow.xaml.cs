@@ -295,7 +295,8 @@ public partial class CollectorScheduleEditorWindow : Window
         {
             RunAtDetailText.Text = $"{item.Name}: " + CollectorScheduleRunAtText.Describe(
                 item.Name, item.RunAtText, item.FrequencyMinutes, _scopeServerId, fleetRunAt,
-                _scopeClock, _scopeIsAzureSqlDatabase, DateTime.UtcNow, usesDefaultSchedule: usesDefaultSchedule);
+                _scopeClock, _scopeIsAzureSqlDatabase, DateTime.UtcNow, usesDefaultSchedule: usesDefaultSchedule,
+                fleetSetsFrequency: !usesDefaultSchedule && CollectorScheduleOverlay.FleetSetsFrequency(item.Name, _scopeServerId, _allOverrides));
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or FormatException)
         {
@@ -501,7 +502,7 @@ public partial class CollectorScheduleEditorWindow : Window
 
         var usesDefault = _scopeServerId is not null && UseDefaultCheckBox.IsChecked == true;
 
-        if (!usesDefault && !CollectorScheduleOverlay.ValidateSchedule(_editing, out var error))
+        if (!usesDefault && !CollectorScheduleOverlay.ValidateSchedule(_editing, _scopeServerId, _allOverrides, out var error))
         {
             /* #6768: the refusal names a collector that the filter may be hiding, so show every row. */
             FilterBox.Clear();

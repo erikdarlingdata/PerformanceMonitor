@@ -195,9 +195,22 @@ public static class CollectorScheduleOverlay
     /// zeros (the service's <c>StoreConfigProvider.ResolveSchedule</c> refuses such a row too, by falling
     /// through to the default). Pure, so Darling.Tests exercise it without a Window.
     /// </summary>
-    public static bool ValidateSchedule(IReadOnlyList<CollectorScheduleEditItem> edited, out string error)
+    public static bool ValidateSchedule(IReadOnlyList<CollectorScheduleEditItem> edited, out string error) =>
+        ValidateSchedule(edited, null, Array.Empty<CollectorScheduleRow>(), out error);
+
+    /// <summary>
+    /// <see cref="ValidateSchedule(IReadOnlyList{CollectorScheduleEditItem}, out string)"/> for one scope of the Save: a typed run time
+    /// is judged on the frequency the Save writes for that scope (#11037). At a server scope a collector the fleet row gives a
+    /// frequency keeps the grid's frequency as an explicit value (<see cref="ToServerOverrideRows"/>), so a <c>server_config</c> row
+    /// held at 60 under a fleet frequency is hourly and its run time is refused. <paramref name="scheduleRows"/> is every schedule
+    /// row the editor read. A fleet scope (<paramref name="serverId"/> null) has no fleet layer under it.
+    /// </summary>
+    public static bool ValidateSchedule(
+        IReadOnlyList<CollectorScheduleEditItem> edited, int? serverId, IReadOnlyList<CollectorScheduleRow> scheduleRows, out string error)
     {
         ArgumentNullException.ThrowIfNull(edited);
+        ArgumentNullException.ThrowIfNull(scheduleRows);
+        var fleetFrequency = serverId is null ? new HashSet<string>() : FleetFrequencyCollectors(scheduleRows);
 
         foreach (var item in edited)
         {
@@ -227,7 +240,7 @@ public static class CollectorScheduleOverlay
 
             if (runAt is >= 0)
             {
-                var interval = RunAtIntervalMinutes(item.Name, item.FrequencyMinutes);
+                var interval = RunAtIntervalMinutes(item.Name, item.FrequencyMinutes, fleetFrequency.Contains(item.Name));
                 if (!CollectorRunTime.AllowsRunAt(interval))
                 {
                     error = CollectorRunTime.IntervalRefusalMessage(item.Name, interval);
@@ -247,15 +260,28 @@ public static class CollectorScheduleOverlay
     /// a <c>server_config</c> row left at the hourly default is daily at that time, as the CLI, the MCP tool and the store read it.
     /// A frequency that differs from the default is explicit and is judged as it is.
     /// </summary>
-    public static int RunAtIntervalMinutes(string collector, int frequencyMinutes)
-    {
-        if (!CollectorScheduleDefaults.All.TryGetValue(collector, out var def) || frequencyMinutes != def.FrequencyMinutes)
-        {
-            return CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(frequencyMinutes);
-        }
+    public static int RunAtIntervalMinutes(string collector, int frequencyMinutes) =>
+        RunAtIntervalMinutes(collector, frequencyMinutes, fleetSetsFrequency: false);
 
-        return CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(
-            CollectorScheduleDefaults.ResolveFrequencyMinutes(collector, null, null, runAtSet: true));
+    /// <summary>
+    /// #11037: the interval a run time is judged on, from the frequency the Save writes (<see cref="WritesNoFrequency"/>, the
+    /// rule <see cref="FrequencyToWrite"/> writes by). A row that writes no frequency resolves through the shipped default with
+    /// the run time counted as set. A row that writes its frequency is judged on it, so a server's <c>server_config</c> row at
+    /// 60 under a fleet row that sets a frequency (<paramref name="fleetSetsFrequency"/>) is judged hourly.
+    /// </summary>
+    public static int RunAtIntervalMinutes(string collector, int frequencyMinutes, bool fleetSetsFrequency) =>
+        CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(
+            WritesNoFrequency(collector, frequencyMinutes, fleetSetsFrequency)
+                ? CollectorScheduleDefaults.ResolveFrequencyMinutes(collector, null, null, runAtSet: true)
+                : frequencyMinutes);
+
+    /// <summary>#11037: true when the fleet row in <paramref name="scheduleRows"/> sets a frequency for
+    /// <paramref name="collector"/> and <paramref name="serverId"/> names a server, the case where a server's row keeps its
+    /// frequency as an explicit value (<see cref="ToServerOverrideRows"/>).</summary>
+    public static bool FleetSetsFrequency(string collector, int? serverId, IReadOnlyList<CollectorScheduleRow> scheduleRows)
+    {
+        ArgumentNullException.ThrowIfNull(scheduleRows);
+        return serverId is not null && FleetFrequencyCollectors(scheduleRows).Contains(collector);
     }
 
     /// <summary>
@@ -374,22 +400,21 @@ public static class CollectorScheduleOverlay
     /// to the shipped default, which resolves daily when a run time is in effect (typed on the row, or inherited from the fleet)
     /// and hourly when none is (no run time anywhere, or a server cell of "None", which stops the fleet's), the same as the grid
     /// shows, so the write needs no knowledge of the run time. A lower layer that sets a frequency keeps the explicit value, so
-    /// a server held at 60 under a fleet row of 120 stays at 60. Every other row writes the grid's value.
+    /// a server held at 60 under a fleet row of 120 stays at 60, and <see cref="ValidateSchedule(IReadOnlyList{CollectorScheduleEditItem}, int?, IReadOnlyList{CollectorScheduleRow}, out string)"/>
+    /// refuses a run time typed on it (#11037). Every other row writes the grid's value.
     /// </summary>
     /// <param name="lowerLayerSetsFrequency">The fleet row sets a frequency for this collector (always false at fleet scope,
     /// which has no layer under it but the shipped default).</param>
-    private static int? FrequencyToWrite(CollectorScheduleEditItem item, bool lowerLayerSetsFrequency)
-    {
-        if (!lowerLayerSetsFrequency
-            && CollectorScheduleDefaults.All.TryGetValue(item.Name, out var def)
-            && item.FrequencyMinutes == def.FrequencyMinutes
-            && CollectorScheduleDefaults.ResolveFrequencyMinutes(item.Name, null, null, runAtSet: true) != def.FrequencyMinutes)
-        {
-            return null;
-        }
+    private static int? FrequencyToWrite(CollectorScheduleEditItem item, bool lowerLayerSetsFrequency) =>
+        WritesNoFrequency(item.Name, item.FrequencyMinutes, lowerLayerSetsFrequency) ? null : item.FrequencyMinutes;
 
-        return item.FrequencyMinutes;
-    }
+    /// <summary>#11009: the row writes no frequency (<see cref="FrequencyToWrite"/>), and <see cref="RunAtIntervalMinutes(string, int, bool)"/>
+    /// judges its run time by the same test (#11037).</summary>
+    private static bool WritesNoFrequency(string collector, int frequencyMinutes, bool lowerLayerSetsFrequency) =>
+        !lowerLayerSetsFrequency
+        && CollectorScheduleDefaults.All.TryGetValue(collector, out var def)
+        && frequencyMinutes == def.FrequencyMinutes
+        && CollectorScheduleDefaults.ResolveFrequencyMinutes(collector, null, null, runAtSet: true) != def.FrequencyMinutes;
 
     /// <summary>The collectors for which the fleet row in <paramref name="scheduleRows"/> sets a frequency (#11009).</summary>
     private static HashSet<string> FleetFrequencyCollectors(IReadOnlyList<CollectorScheduleRow> scheduleRows) =>

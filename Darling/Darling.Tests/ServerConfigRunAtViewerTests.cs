@@ -104,6 +104,38 @@ public sealed class ServerConfigRunAtViewerTests
     }
 
     [Fact]
+    public void ARunTimeOnAServerHeldAtTheDefaultUnderAFleetFrequency_IsRefused_BecauseTheSaveWritesItHourly()
+    {
+        /* #11037: the fleet row sets 120 for server_config, so a server row the grid holds at 60 is written as an explicit 60,
+           which with a run time is hourly and the service drops the time. The editor judges the run time on that 60. */
+        var shipped = CollectorScheduleDefaults.All[ServerConfig].FrequencyMinutes;
+        var fleetRows = new[] { new CollectorScheduleRow(null, ServerConfig, 120, null, null, null) };
+        var item = Item("02:00", shipped);
+
+        var written = Assert.Single(CollectorScheduleOverlay.ToServerOverrideRows(new[] { item }, ServerId, fleetRows));
+        Assert.Equal(shipped, written.FrequencyMinutes);
+
+        Assert.False(CollectorScheduleOverlay.ValidateSchedule(new[] { item }, ServerId, fleetRows, out var refusal));
+        Assert.Equal(CollectorRunTime.IntervalRefusalMessage(ServerConfig, shipped), refusal);
+
+        var now = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+        Assert.Equal(
+            CollectorRunTime.IntervalRefusalMessage(ServerConfig, shipped),
+            CollectorScheduleRunAtText.Describe(ServerConfig, "02:00", shipped, ServerId, null, ServerClock.Utc, false, now,
+                fleetSetsFrequency: CollectorScheduleOverlay.FleetSetsFrequency(ServerConfig, ServerId, fleetRows)));
+
+        /* The same grid at the fleet scope has no fleet layer under it, and a server under a fleet row with no frequency
+           writes none: both stay daily, as #11009 has them. */
+        Assert.True(CollectorScheduleOverlay.ValidateSchedule(new[] { item }, null, fleetRows, out var error), error);
+        var noFleetFrequency = new[] { new CollectorScheduleRow(null, ServerConfig, null, 14, null, null) };
+        Assert.True(CollectorScheduleOverlay.ValidateSchedule(new[] { item }, ServerId, noFleetFrequency, out error), error);
+        Assert.False(CollectorScheduleOverlay.FleetSetsFrequency(ServerConfig, null, fleetRows));
+
+        /* A whole-day frequency on the server is still accepted under the fleet frequency. */
+        Assert.True(CollectorScheduleOverlay.ValidateSchedule(new[] { Item("02:00", 1440) }, ServerId, fleetRows, out error), error);
+    }
+
+    [Fact]
     public void AFleetSave_WithAFleetRunTimeAndACustomRetention_WritesNoFrequencyForTheDefaultCadence()
     {
         /* #11009 round 3: a custom retention makes the fleet row exist, and its frequency column must not carry the default 60,

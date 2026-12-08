@@ -44,9 +44,12 @@ public static class CollectorScheduleRunAtText
     /// <param name="usesDefaultSchedule">The server is on "Use default schedule": the grid then shows the FLEET's schedule, so the
     /// row's cell holds the fleet's own time and not one of the server's. The cell is read as "Use default", which takes the
     /// fleet-wide time and says so. Ignored on a fleet row, which has no such checkbox.</param>
+    /// <param name="fleetSetsFrequency">The fleet row sets a frequency for this collector, so a server row keeps its frequency as an
+    /// explicit value and its run time is judged on it (<see cref="CollectorScheduleOverlay.FleetSetsFrequency"/>, #11037). Ignored on a
+    /// fleet row.</param>
     public static string Describe(
         string collector, string runAtText, int frequencyMinutes, int? serverId, int? fleetRunAtMinute,
-        ServerClock? clock, bool azureSqlDatabase, DateTime nowUtc, bool usesDefaultSchedule = false)
+        ServerClock? clock, bool azureSqlDatabase, DateTime nowUtc, bool usesDefaultSchedule = false, bool fleetSetsFrequency = false)
     {
         if (usesDefaultSchedule && serverId is not null)
         {
@@ -90,7 +93,7 @@ public static class CollectorScheduleRunAtText
         }
 
         /* The whole-day rule, judged on the interval the collector really recurs at (an on-load collector re-runs daily). */
-        var interval = CollectorScheduleOverlay.RunAtIntervalMinutes(collector, frequencyMinutes);
+        var interval = CollectorScheduleOverlay.RunAtIntervalMinutes(collector, frequencyMinutes, fleetSetsFrequency && serverId is not null);
         if (!CollectorRunTime.AllowsRunAt(interval))
         {
             return CollectorRunTime.IntervalRefusalMessage(collector, interval);
