@@ -990,7 +990,7 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
                 await DarlingMcpTestData.ExecAsync(c, ct, GuidPropertiesInsert,
                     CollectionIdGenerator.Next(), At(TimeSpan.FromHours(3)), IdOf(server), server, (object?)objectiveGuid ?? DBNull.Value);
                 await DarlingMcpTestData.ExecAsync(c, ct, GuidFileInsert,
-                    CollectionIdGenerator.Next(), At(TimeSpan.FromHours(1)), IdOf(server), server, "AppDb", 1, "ROWS", "AppDb_data", 900d * 1024d, -1d, "GP_Gen5_4", (object?)filesGuid ?? DBNull.Value);
+                    CollectionIdGenerator.Next(), At(TimeSpan.FromHours(1)), IdOf(server), server, "AppDb", 1, "ROWS", "AppDb_data", 900d * 1024d, -1d, "GP_Gen5_4", (object?)filesGuid ?? DBNull.Value, DBNull.Value);
                 foreach (var (collectedAgo, createdAgo) in rows)
                 {
                     if (createdAgo is { } minutes)
@@ -1056,7 +1056,7 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
 
     private const string GuidPropertiesInsert = "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, service_objective, engine_edition, cpu_count, vcore_count, database_name, database_guid) VALUES ($1, $2, $3, $4, 'Azure SQL Database (General Purpose)', 'GP_Gen5_40', 5, 40, 40, 'AppDb', $5)";
 
-    private const string GuidFileInsert = "INSERT INTO database_size_stats (collection_id, collection_time, server_id, server_name, database_name, file_id, file_type_desc, file_name, total_size_mb, max_size_mb, service_objective, database_guid) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)";
+    private const string GuidFileInsert = "INSERT INTO database_size_stats (collection_id, collection_time, server_id, server_name, database_name, file_id, file_type_desc, file_name, total_size_mb, max_size_mb, service_objective, database_guid, max_size_bytes) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)";
 
     [Fact]
     public void SameDatabase_IsTrueOnlyForTwoEqualGuids_WhateverTheCreateDate_AndSingleGuidNeedsOneGuidOnEveryRow()
@@ -1115,8 +1115,10 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
            1 TB, in two files of 450 GB). Every server has a create date 4 h before as_of from a protection row collected 30 min before, before
            both reads, so no predates flag is set and only the guids differ. The same guid on both reads says the database was scaled. A database renamed into the
            name (the files carry its guid), the run-start case (a properties run that started first read a replacement while the files read the
-           old database), a guid missing on either read or on both, and files whose rows carry two guids all give the hedge, in both sentences. */
-        var shapes = new (string Server, Guid? Objective, Guid? FirstFile, Guid? SecondFile, bool Scaled)[]
+           old database), a guid missing on either read or on both, and files whose rows carry two guids all give the hedge, in both sentences.
+           Every shape runs twice: with no max size on the files (the size is judged against GP_Gen5_4's row) and with a positive one, the
+           database's own MaxSizeInBytes and objective pair, the usual Azure collection since V343. The scale-up sentence is the same on both. */
+        var guidShapes = new (string Server, Guid? Objective, Guid? FirstFile, Guid? SecondFile, bool Scaled)[]
         {
             ("sqllimits-guid-same", AppDbGuid, AppDbGuid, AppDbGuid, true),
             ("sqllimits-guid-renamed-into-name", AppDbGuid, OtherDbGuid, OtherDbGuid, false),
@@ -1127,17 +1129,21 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
             ("sqllimits-guid-files-mixed", AppDbGuid, AppDbGuid, OtherDbGuid, false),
             ("sqllimits-guid-one-file-null", AppDbGuid, AppDbGuid, null, false),
         };
+        var shapes = guidShapes.Select(g => (g.Server, g.Objective, g.FirstFile, g.SecondFile, g.Scaled, OwnPair: false))
+            .Concat(guidShapes.Select(g => (Server: g.Server + "-own", g.Objective, g.FirstFile, g.SecondFile, g.Scaled, OwnPair: true)))
+            .ToArray();
         await using (var c = await ds.OpenConnectionAsync(ct))
         {
-            foreach (var (server, objective, firstFile, secondFile, _) in shapes)
+            foreach (var (server, objective, firstFile, secondFile, _, ownPair) in shapes)
             {
+                object maxBytes = ownPair ? 1024L * 1024L * 1024L * 1024L : DBNull.Value;
                 await DarlingMcpTestData.RegisterServerAsync(c, IdOf(server), server, ct);
                 await DarlingMcpTestData.ExecAsync(c, ct, GuidPropertiesInsert,
                     CollectionIdGenerator.Next(), At(TimeSpan.FromHours(3)), IdOf(server), server, (object?)objective ?? DBNull.Value);
                 await DarlingMcpTestData.ExecAsync(c, ct, GuidFileInsert,
-                    CollectionIdGenerator.Next(), At(TimeSpan.FromHours(1)), IdOf(server), server, "AppDb", 1, "ROWS", "AppDb_data", 450d * 1024d, -1d, "GP_Gen5_4", (object?)firstFile ?? DBNull.Value);
+                    CollectionIdGenerator.Next(), At(TimeSpan.FromHours(1)), IdOf(server), server, "AppDb", 1, "ROWS", "AppDb_data", 450d * 1024d, -1d, "GP_Gen5_4", (object?)firstFile ?? DBNull.Value, maxBytes);
                 await DarlingMcpTestData.ExecAsync(c, ct, GuidFileInsert,
-                    CollectionIdGenerator.Next(), At(TimeSpan.FromHours(1)), IdOf(server), server, "AppDb", 3, "ROWS", "AppDb_data2", 450d * 1024d, -1d, "GP_Gen5_4", (object?)secondFile ?? DBNull.Value);
+                    CollectionIdGenerator.Next(), At(TimeSpan.FromHours(1)), IdOf(server), server, "AppDb", 3, "ROWS", "AppDb_data2", 450d * 1024d, -1d, "GP_Gen5_4", (object?)secondFile ?? DBNull.Value, maxBytes);
                 await DarlingMcpTestData.ExecAsync(c, ct,
                     "INSERT INTO database_protection (collection_id, collection_time, server_id, server_name, database_name, create_date) VALUES ($1, $2, $3, $4, 'AppDb', $5)",
                     CollectionIdGenerator.Next(), At(TimeSpan.FromMinutes(30)), IdOf(server), server, At(TimeSpan.FromHours(4)));
@@ -1150,7 +1156,8 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
             ScaleUp: scaleUp + " the database had when it was read. The database's files were sized after that read, so it was scaled since.");
         var hedged = (Size: size + "was scaled since, or the reads may describe different databases under that name.",
             ScaleUp: scaleUp + " the database had when it was read. The database's files were sized after that read and name another service objective, so it was scaled since, or the reads may describe different databases under that name.");
-        foreach (var (server, objective, _, _, isScaled) in shapes)
+        const string ownSize = "The data files of AppDb total 921,600 MB of its MaxSizeInBytes of 1,048,576 MB, the same as the service objective GP_Gen5_4 allows.";
+        foreach (var (server, objective, _, _, isScaled, ownPair) in shapes)
         {
             var facts = await DarlingSqlLimitsReader.ReadAsync(ds, IdOf(server), server, AsOf, HoursBack, cancellationToken: ct);
             Assert.True(facts.Edition?.ObjectiveOlderThanFiles, server);
@@ -1163,6 +1170,11 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
             var actual = (Size: Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize).Sentence,
                 ScaleUp: Assert.Single(result.Assumptions, a => a.Key == "azure_tier_scale_up").Sentence);
             var expected = isScaled ? scaled : hedged;
+            if (ownPair)
+            {
+                expected.Size = ownSize;
+            }
+
             Assert.True(expected.Size == actual.Size, $"{server} size: {actual.Size}");
             Assert.True(expected.ScaleUp == actual.ScaleUp, $"{server} scale-up: {actual.ScaleUp}");
             if (!isScaled)

@@ -1746,8 +1746,9 @@ SELECT
     /* V345 (#10929) adds collect.query_store_compose_stamp_built.top_start_built_seq, a column never dropped and added after start_hour. Found by catalog
        so the answer does not depend on the connecting role's privileges. */
     EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('collect.query_store_compose_stamp_built') AND attname = 'top_start_built_seq' AND NOT attisdropped),
-    /* V346 (#10935) adds collect.database_size_stats.database_guid, a column never dropped and added after server_properties.database_guid. Column-existence sentinel. */
-    EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'collect' AND table_name = 'database_size_stats' AND column_name = 'database_guid')";
+    /* V346 (#10935) adds collect.database_size_stats.database_guid, a column never dropped and added after server_properties.database_guid. Found by
+       catalog so the answer does not depend on the connecting role's privileges. */
+    EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('collect.database_size_stats') AND attname = 'database_guid' AND NOT attisdropped)";
 
     /// <summary>The store schema version this viewer build requires — the highest migration it knows
     /// (<see cref="StorageVersion.SchemaVersion"/>). The connect-time gate blocks a store below this.</summary>

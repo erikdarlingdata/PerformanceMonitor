@@ -112,7 +112,7 @@ public static class SqlLimitsEngine
             }
             else if (row.Platform == PerfCastPlatform.AzureSqlDatabase)
             {
-                assumptions.Add(new("azure_tier_scale_up", ScaleUpSentence(row, e.ServiceObjective!, vcoresOnly: row.ObjectiveSizeCap, objectiveOlder: e.ObjectiveOlderThanFiles, objectivePredates: e.ObjectivePredatesDatabase, scaledKnown: false, sameDatabase: e.SameDatabaseGuidOnBothReads)));
+                assumptions.Add(new("azure_tier_scale_up", ScaleUpSentence(row, e.ServiceObjective!, vcoresOnly: row.ObjectiveSizeCap, objectiveOlder: e.ObjectiveOlderThanFiles, objectivePredates: e.ObjectivePredatesDatabase, scaledKnown: FilesNameAnotherObjective(e), sameDatabase: e.SameDatabaseGuidOnBothReads)));
                 if (row.GenerallyAvailableCores is { } ga)
                 {
                     assumptions.Add(new("dc_series_preview",
@@ -137,13 +137,12 @@ public static class SqlLimitsEngine
             && findings.Count(Checked) - rescaledSizes == databaseSizeFindings;
         if (noneHeldToRowSize || rescaledSizes > 0)
         {
-            // A size judged against the objective its files name says the database was scaled since the read when both reads carry the
-            // same database guid, and that it was scaled or the reads may describe different databases under that name when not (#10906,
-            // #10935), so the scale-up assumption says the same.
+            // With no database held to the row's data size the scale-up assumption names the vCore limit only. Whether it says the
+            // database was scaled since comes from the objective the files name, not from which check judged the size (#10935).
             var at = assumptions.FindIndex(a => a.Key == "azure_tier_scale_up");
             if (at >= 0)
             {
-                assumptions[at] = new("azure_tier_scale_up", ScaleUpSentence(row!, e.ServiceObjective!, vcoresOnly: row!.ObjectiveSizeCap || noneHeldToRowSize, objectiveOlder: e.ObjectiveOlderThanFiles, objectivePredates: e.ObjectivePredatesDatabase, scaledKnown: rescaledSizes > 0, sameDatabase: e.SameDatabaseGuidOnBothReads));
+                assumptions[at] = new("azure_tier_scale_up", ScaleUpSentence(row!, e.ServiceObjective!, vcoresOnly: row!.ObjectiveSizeCap || noneHeldToRowSize, objectiveOlder: e.ObjectiveOlderThanFiles, objectivePredates: e.ObjectivePredatesDatabase, scaledKnown: FilesNameAnotherObjective(e), sameDatabase: e.SameDatabaseGuidOnBothReads));
             }
         }
         EditionCores(request, row, findings, assumptions);
@@ -164,6 +163,16 @@ public static class SqlLimitsEngine
     }
 
     /// <summary>
+    /// True when an Azure SQL Database objective was read before files that all name one other objective (#10906, #10935), compared
+    /// trimmed and case-insensitive as <see cref="SqlServerEditionInfo.SingleFileObjective"/> settles it.
+    /// </summary>
+    private static bool FilesNameAnotherObjective(SqlServerEditionInfo e) =>
+        e.Platform == PerfCastPlatform.AzureSqlDatabase
+        && e.ObjectiveOlderThanFiles
+        && !string.IsNullOrWhiteSpace(e.FilesObjective)
+        && !string.Equals(e.FilesObjective.Trim(), e.ServiceObjective?.Trim(), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
     /// The <c>azure_tier_scale_up</c> sentence for an Azure SQL Database row (#10799). <paramref name="vcoresOnly"/> names the vCore limit
     /// alone (a row for the whole objective, or no database checked against the row's data size), else the vCore and data size limits.
     /// An objective whose vCores are the row's <see cref="PlatformLimitRow.MaxCores"/> already has the most the product allows, and a
@@ -171,7 +180,9 @@ public static class SqlLimitsEngine
     /// <paramref name="objectiveOlder"/> (<see cref="SqlServerEditionInfo.ObjectiveOlderThanFiles"/>) says the objective was read before
     /// its database's newest files were sized, so the database may have been scaled since, and the sentence speaks of the objective the
     /// database had when it was read, never of what the database has today, at the top objective and below it (#10875).
-    /// <paramref name="scaledKnown"/> says the database's size was judged against another objective its files name (#10906). With
+    /// <paramref name="scaledKnown"/> says the files all name another objective than the one read (<see cref="FilesNameAnotherObjective"/>,
+    /// #10906), whichever check judged the size: the files' objective's row, the database's own MaxSizeInBytes and objective pair, or no
+    /// check where the reference table has no row for the files' objective (#10935). With
     /// <paramref name="sameDatabase"/> (<see cref="SqlServerEditionInfo.SameDatabaseGuidOnBothReads"/>, the same database guid on both
     /// reads) the sentence says it was scaled since,
     /// and without it that it was scaled since, or the reads may describe different databases under that name (one dropped and created

@@ -234,14 +234,30 @@ public sealed class DatabaseGuidFactsRungTests
 
     /// <summary>
     /// The runner's store write, from the collectors' read to the stored rows: a refused guid read (the column NULL) stores every row with the
-    /// guid NULL and the write succeeds, and a guid that was read is stamped onto every row of its run.
+    /// guid NULL and the write succeeds, and a guid that was read is stamped onto every row of its run. A guid that was read but whose stamp
+    /// fails (a trigger refuses the UPDATE on both tables) rolls back to the stamp's savepoint: the COPY's rows are kept with the guid NULL
+    /// and the write still succeeds.
     /// </summary>
     [Fact]
     public Task TheRunnersStoreWrite_StampsAReadGuid_AndARefusedReadStoresTheRowsWithTheGuidNull() => WithStoreAsync(async (c, cs, ct) =>
     {
         var ctx = TestContext.Current.CancellationToken;
-        foreach (var (name, guid) in new (string, Guid?)[] { ("database-guid-refused", null), ("database-guid-read", AppGuid) })
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            "CREATE OR REPLACE FUNCTION public.refuse_database_guid_stamp() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'database guid stamp refused'; END $f$");
+        foreach (var (name, guid, stampFails) in new (string, Guid?, bool)[]
         {
+            ("database-guid-refused", null, false),
+            ("database-guid-read", AppGuid, false),
+            ("database-guid-stamp-fails", AppGuid, true),
+        })
+        {
+            foreach (var table in new[] { "database_size_stats", "server_properties" })
+            {
+                await DarlingMcpTestData.ExecAsync(c, ct, stampFails
+                    ? $"CREATE TRIGGER refuse_database_guid_stamp BEFORE UPDATE ON collect.{table} FOR EACH ROW EXECUTE FUNCTION public.refuse_database_guid_stamp()"
+                    : $"DROP TRIGGER IF EXISTS refuse_database_guid_stamp ON collect.{table}");
+            }
+
             var id = ServerIdHelper.GetDeterministicHashCode(name);
             var at = DarlingMcpTestData.Naive(AsOf.AddHours(-1));
             await DarlingMcpTestData.RegisterServerAsync(c, id, name, ct);
@@ -263,10 +279,16 @@ public sealed class DatabaseGuidFactsRungTests
             Assert.Equal(2, await WriteAsync(cs, DatabaseSizeStatsCollector.Instance, sizes, id, name, at, ct));
             Assert.Equal(1, await WriteAsync(cs, ServerPropertiesCollector.Instance, properties, id, name, at, ct));
 
-            var expectSize = guid is null ? (2L, 0L, 2L) : (2L, 2L, 0L);
-            var expectProperties = guid is null ? (1L, 0L, 1L) : (1L, 1L, 0L);
+            var stamped = guid is not null && !stampFails;
+            var expectSize = stamped ? (2L, 2L, 0L) : (2L, 0L, 2L);
+            var expectProperties = stamped ? (1L, 1L, 0L) : (1L, 0L, 1L);
             Assert.Equal(expectSize, await CountAsync(c, "database_size_stats", id, at, ct));
             Assert.Equal(expectProperties, await CountAsync(c, "server_properties", id, at, ct));
+        }
+
+        foreach (var table in new[] { "database_size_stats", "server_properties" })
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct, $"DROP TRIGGER IF EXISTS refuse_database_guid_stamp ON collect.{table}");
         }
     });
 }
