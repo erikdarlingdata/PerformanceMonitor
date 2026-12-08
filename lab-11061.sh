@@ -11,5 +11,6 @@ for i in 1 2 3; do
   "$PGCTL" restart -D "C:/GitHub/worktrees/rigs/$ID/data" -w -s >/dev/null 2>&1 </dev/null
   LAB_PHASE=read LAB_LABEL="$LABEL-$i" timeout 900 ./Darling.Tests.exe -method "*Lab11061*" 2>&1 | tail -3
 done
+LAB_PHASE=explain LAB_LABEL=ex timeout 600 ./Darling.Tests.exe -method "*Lab11061*" 2>&1 | tail -3
 cp C:/runner/lab11061-out.txt "C:/runner/lab11061-$LABEL.txt"
 sed 's/^/classes: LAB /' C:/runner/lab11061-out.txt | cut -c1-230

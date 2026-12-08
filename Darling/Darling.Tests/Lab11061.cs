@@ -216,7 +216,7 @@ WHERE i.starts < @end", ct, ("s", ServerId), ("day", day), ("dn", d), ("end", En
         var runStart = Today0.AddDays(-29);
         var runEnd = Today0;
         var readStart = End.AddDays(-30);
-        var (keysSql, _) = ViewerDataService.QueryStoreTopRollupStatements(splitBuilt: true, TimeSpan.FromHours(1));
+        var (keysSql, _) = ViewerDataService.QueryStoreTopRollupStatements(splitBuilt: true, TimeSpan.FromHours(24));
         await using var cmd = new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS, TIMING OFF) " + keysSql, conn) { CommandTimeout = 600 };
         cmd.Parameters.Add(new NpgsqlParameter<int> { TypedValue = ServerId });
         cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp, Value = readStart });
