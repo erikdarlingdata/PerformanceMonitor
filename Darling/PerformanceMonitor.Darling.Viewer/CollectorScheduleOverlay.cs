@@ -156,8 +156,11 @@ public static class CollectorScheduleOverlay
             {
                 /* #11043: a stored retention under the baseline window, for a collector the anomaly baselines read raw, is what the
                    purge raises to the window, so the grid shows the days the store keeps and a Save writes them. Leaving the stored 7 on
-                   the grid would show a setting that is not in force and ValidateSchedule would refuse every unrelated Save. */
-                item.RetentionDays = Math.Max(retention, CollectorScheduleBounds.RetentionFloorDays(item.Name));
+                   the grid would show a setting that is not in force and ValidateSchedule would refuse every unrelated Save. A row stored
+                   above the ten-year cap (the store's cap constraint is NOT VALID) loads as the cap for the same reason. */
+                item.RetentionDays = Math.Min(
+                    Math.Max(retention, CollectorScheduleBounds.RetentionFloorDays(item.Name)),
+                    CollectorScheduleDefaults.MaxRetentionDays);
             }
 
             /* V125 (#3477): the scope layers the way its column resolves — NULL falls through (the

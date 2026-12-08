@@ -127,7 +127,44 @@ public sealed class CollectorRetentionFloorShownTests
         Assert.DoesNotContain(outside, l => l.Contains("purge keeps", StringComparison.Ordinal));
     }
 
-    private static readonly string[] GatedRawCollectors = { "query_stats", "procedure_stats", "query_store" };
+    /// <summary>A fleet row stored above the ten-year cap (the store's cap constraint is NOT VALID, so one from before it can exist) is
+    /// what the purge lowers, so the read-back gives the cap as the reason for a collector outside the baseline set, not the baselines.
+    /// A baseline collector stored under its floor still gets the baseline reason.</summary>
+    [Fact]
+    public void TheCliReadBack_GivesTheCapAsTheReason_ForAFleetRowAboveTheCap_AndTheBaselinesOnlyForARowUnderTheFloor()
+    {
+        const int aboveCap = 5000;
+        var capText = CollectorScheduleDefaults.MaxRetentionDays.ToString(CultureInfo.InvariantCulture);
+
+        var outside = DarlingCliCommands.FormatCollectorScheduleRows(Daily, new[]
+        {
+            new DarlingCliCommands.CollectorScheduleReadbackRow(null, Daily, null, aboveCap, true, null, null),
+        });
+        var baseline = DarlingCliCommands.FormatCollectorScheduleRows(Baseline, new[]
+        {
+            new DarlingCliCommands.CollectorScheduleReadbackRow(null, Baseline, null, Lower, true, null, null),
+        });
+
+        var line = Assert.Single(outside, l => l.Contains("retention=5000 days", StringComparison.Ordinal));
+        Assert.Contains("the purge keeps " + capText + " days", line, StringComparison.Ordinal);
+        Assert.DoesNotContain("anomaly baselines", line, StringComparison.Ordinal);
+        Assert.Contains(baseline, l => l.Contains("anomaly baselines", StringComparison.Ordinal));
+    }
+
+    /// <summary>The editor loads a stored fleet retention above the cap as the cap, so ValidateSchedule, which refuses a value over the
+    /// cap, does not refuse every unrelated Save.</summary>
+    [Fact]
+    public void TheEditor_LoadsAStoredFleetRetentionAboveTheCap_AsTheCap_AndAnUnrelatedSaveIsNotRefused()
+    {
+        var stored = new[] { new CollectorScheduleRow(null, Daily, null, 5000, null, null) };
+
+        var grid = CollectorScheduleOverlay.BuildEffectiveSchedule(stored, null);
+
+        Assert.Equal(CollectorScheduleDefaults.MaxRetentionDays, grid.Single(g => g.Name == Daily).RetentionDays);
+        Assert.True(CollectorScheduleOverlay.ValidateSchedule(grid, out var error), error);
+    }
+
+    private static readonly string[] GatedRawCollectors ={ "query_stats", "procedure_stats", "query_store" };
 
     /// <summary>A store with no raw hypertable has nothing the gated raw purge owns, so a collector's raw rows keep the schedule's days
     /// and the tool and the read-back add no raw figure.</summary>

@@ -8946,11 +8946,15 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
             var scope = DescribeReadbackScope(row.ServerId, row.ServerLabel);
             var frequency = row.FrequencyMinutes is int f ? DescribeFrequency(f) : "(default)";
             var retention = row.RetentionDays is int r ? string.Format(CultureInfo.InvariantCulture, "{0} days", r) : "(default)";
-            /* #11043: a stored fleet retention under the baseline window is what the purge raises, so the line says the days the store keeps. */
+            /* #11043: a stored fleet retention under the baseline window is what the purge raises, so the line says the days the store keeps.
+               A row above the ten-year cap (the store's cap constraint is NOT VALID, so one stored before it can still exist) is what the
+               purge lowers, so the reason is the cap, not the baselines. */
             if (row.ServerId is null && row.RetentionDays is int stored
                 && DarlingRetention.EffectivePurgeRetentionDays(row.CollectorName, stored) is var kept && kept != stored)
             {
-                retention += string.Format(CultureInfo.InvariantCulture, " (the purge keeps {0} days: the anomaly baselines read that many)", kept);
+                retention += CollectorScheduleBounds.RetentionFloorDays(row.CollectorName) > stored
+                    ? string.Format(CultureInfo.InvariantCulture, " (the purge keeps {0} days: the anomaly baselines read that many)", kept)
+                    : string.Format(CultureInfo.InvariantCulture, " (the purge keeps {0} days, the most it keeps)", kept);
             }
 
             /* #11043: on a TimescaleDB store the gated raw purge, not the schedule, ages out the raw rows of a collector that writes a raw
