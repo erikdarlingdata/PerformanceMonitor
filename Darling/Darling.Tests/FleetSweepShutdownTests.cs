@@ -63,9 +63,11 @@ public sealed class FleetSweepShutdownTests
 
     /// <summary>
     /// #10996: the stop's Debug line is for what a stop leaves behind (#9392), not for every exception that lands after the token is
-    /// cancelled. The stop lands as the sweep walks its server list, after its store reads have succeeded, and the walk then fails: a
-    /// disposed object is the stop's residue (Debug), any other exception is a real fault and stays an Error. Needs a store, because
-    /// the sweep reads one before it reaches the list.
+    /// cancelled. The stop lands when the server list is first enumerated, which is the database-state read
+    /// (DarlingFleetReader.ReadDatabaseStatesAsync) after the sweep's first store reads have succeeded, and that enumeration then
+    /// fails: a disposed object is the stop's residue (Debug), any other exception is a real fault and stays an Error. The fault
+    /// reaches the sweep's catch unchanged. If that read ever catches its own faults, this test stops reaching the catch filter.
+    /// Needs a store, because the sweep reads one before it reaches the list.
     /// </summary>
     [Theory]
     [InlineData(false, LogLevel.Error)]
