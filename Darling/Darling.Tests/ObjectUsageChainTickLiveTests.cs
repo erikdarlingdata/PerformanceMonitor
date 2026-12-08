@@ -501,11 +501,7 @@ VALUES ($1,$2,$3,'tick-sql1',$4,$5,7,'dbo',100,'Orders',$6,'CLUSTERED',$7,0,0,$8
             return await ObjectUsageChainBuilder.BuildPairAsync(ds, server, database, maxSteps, token);
         }
 
-        var first = Task.Run(async () =>
-        {
-            await Task.Delay(500, ct); // TEMP red proof (#10947): a loaded machine starts tick one late
-            return await ObjectUsageChainTick.RunTickAsync(dataSource, int.MaxValue, TimeSpan.FromMinutes(5), Slow, NullLogger.Instance, ct, new ObjectUsageChainTick.TickState());
-        }, ct);
+        var first = ObjectUsageChainTick.RunTickAsync(dataSource, int.MaxValue, TimeSpan.FromMinutes(5), Slow, NullLogger.Instance, ct, new ObjectUsageChainTick.TickState());
         if (await Task.WhenAny(entered.Task, first) == first)
         {
             await first; // tick one ended without a build call: surface why instead of waiting for a signal that never comes
