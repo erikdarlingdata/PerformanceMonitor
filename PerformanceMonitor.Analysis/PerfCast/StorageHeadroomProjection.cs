@@ -149,6 +149,14 @@ public sealed record StorageVolumeAddition(decimal SizeMb, double GrowthMbPerDay
     /// <summary>True when one database is added.</summary>
     internal bool IsOne => Databases == 1;
 
+    /// <summary>#11051: false when no size was measured, so <see cref="SizeMb"/> is a stand-in 0 and the assumption says the size is
+    /// not known. True when not set.</summary>
+    public bool SizeKnown { get; init; } = true;
+
+    /// <summary>#11051: false when no growth was measured, so <see cref="GrowthMbPerDay"/> is a stand-in 0 and the assumption says the
+    /// growth is not known. True when not set.</summary>
+    public bool GrowthKnown { get; init; } = true;
+
     /// <summary>The room the added databases hold by <paramref name="lookaheadDays"/> days after as_of: their size now plus their
     /// growth over the lookahead, never below 0.</summary>
     public decimal RoomByMb(int lookaheadDays)
@@ -169,6 +177,14 @@ public sealed record StorageDatabaseAddition(string DatabaseName, decimal SizeMb
     /// <summary>#11040: how many schemas are added. 1 names them in the singular ("the added schema"), any other count, 0 when not
     /// set too, in the plural.</summary>
     public int Schemas { get; init; }
+
+    /// <summary>#11051: false when no size was measured, so <see cref="SizeMb"/> is a stand-in 0 and the assumption says the size is
+    /// not known. True when not set.</summary>
+    public bool SizeKnown { get; init; } = true;
+
+    /// <summary>#11051: false when no growth was measured, so <see cref="GrowthMbPerDay"/> is a stand-in 0 and the assumption says the
+    /// growth is not known. True when not set.</summary>
+    public bool GrowthKnown { get; init; } = true;
 }
 
 /// <summary>The storage headroom projection for a set of files (#10525).</summary>
@@ -464,7 +480,14 @@ public static class StorageHeadroomProjection
             var (they, hold, lower, theyLanded, their, them) = oneAdded
                 ? ("it", "holds", "lowers", "it landed", "its", "it")
                 : ("they", "hold", "lower", "they landed", "their", "them");
-            var held = $"{Mb(volumeTaken)} {they} {hold} by the lookahead's end ({Mb(Math.Max(0m, addedOnVolume.SizeMb))} now, allocated{(addedOnVolume.LogFilesIncluded ? $" with {their} log files" : " data only, log files not included, since the size read holds no log file")}, and {MbPerDay(double.IsFinite(addedOnVolume.GrowthMbPerDay) ? Math.Max(0, addedOnVolume.GrowthMbPerDay) : 0)} a day)";
+            // #11051: a size or growth not measured is taken as 0 and named as not known, never as a measured 0 MB.
+            var sizeNow = addedOnVolume.SizeKnown
+                ? $"{Mb(Math.Max(0m, addedOnVolume.SizeMb))} now, allocated{(addedOnVolume.LogFilesIncluded ? $" with {their} log files" : " data only, log files not included, since the size read holds no log file")}"
+                : "size not known, taken as 0 MB now";
+            var growthPerDay = addedOnVolume.GrowthKnown
+                ? $"{MbPerDay(double.IsFinite(addedOnVolume.GrowthMbPerDay) ? Math.Max(0, addedOnVolume.GrowthMbPerDay) : 0)} a day"
+                : "growth not known, taken as 0 MB a day";
+            var held = $"{Mb(volumeTaken)} {they} {hold} by the lookahead's end ({sizeNow}, and {growthPerDay})";
             assumptions.Add(new("added_databases", moved > 0
                 ? $"{TheAdded(oneAdded)} {(oneAdded ? "grows" : "grow")} no existing file, so {they} {lower} each volume's free space by the {held}, taken at as_of and as if {theyLanded} on each file's volume, so a date against volume free space comes no later than one with {their} growth spread over the days. A file whose volume has less free than that is at its limit now, and its limit names the shortfall."
                 : $"{TheAdded(oneAdded)} {(oneAdded ? "grows" : "grow")} no existing file and {(oneAdded ? "takes" : "take")} only volume free space, the {held}, and no file's projection moves with {them}: no projected file has its volume's free space collected, or each one reaches another limit first."));
@@ -478,15 +501,17 @@ public static class StorageHeadroomProjection
             string live = oneSchema ? "The added schema lives" : "The added schemas live";
             string their = oneSchema ? "its" : "their";
             string hostFiles = oneSchema ? "the database's" : "its";
+            // #11051: a size or growth not measured is taken as 0 and named as not known, never as a measured 0 MB.
+            string sizeAndGrowth = string.Create(CultureInfo.InvariantCulture, $"{(addedToDatabase.SizeKnown ? $"{their} {Mb(Math.Max(0m, addedToDatabase.SizeMb))} now" : $"{their} size, not known and taken as 0 MB now,")} and {(addedToDatabase.GrowthKnown ? $"{growth} MB a day" : $"{their} growth, not known and taken as 0 MB a day,")}");
             assumptions.Add(new("added_to_database", taking > 0
-                ? $"{live} in {addedToDatabase.DatabaseName}, so {their} {Mb(Math.Max(0m, addedToDatabase.SizeMb))} now and {growth} MB a day are spread on {hostFiles} {taking} projected data file{(taking == 1 ? "" : "s")} in proportion to each file's used size, on its used size now and on its slope, and every file limit applies to the sum. SQL Server's proportional fill goes by free space, not used size."
+                ? $"{live} in {addedToDatabase.DatabaseName}, so {sizeAndGrowth} are spread on {hostFiles} {taking} projected data file{(taking == 1 ? "" : "s")} in proportion to each file's used size, on its used size now and on its slope, and every file limit applies to the sum. SQL Server's proportional fill goes by free space, not used size."
                 : hostCaseTwins.Count > 0
-                    ? $"{live} in {addedToDatabase.DatabaseName}, which no collected data file names exactly, and {(hostCaseTwins.Count == 1 ? "1 database matches" : $"{hostCaseTwins.Count} databases match")} it only without case ({string.Join(", ", hostCaseTwins)}), so {their} {Mb(Math.Max(0m, addedToDatabase.SizeMb))} now and {growth} MB a day were not projected on {(hostCaseTwins.Count == 1 ? "it" : "any of them")}."
+                    ? $"{live} in {addedToDatabase.DatabaseName}, which no collected data file names exactly, and {(hostCaseTwins.Count == 1 ? "1 database matches" : $"{hostCaseTwins.Count} databases match")} it only without case ({string.Join(", ", hostCaseTwins)}), so {sizeAndGrowth} were not projected on {(hostCaseTwins.Count == 1 ? "it" : "any of them")}."
                 : addedToDatabase.SizeMb <= 0m && !(double.IsFinite(addedToDatabase.GrowthMbPerDay) && addedToDatabase.GrowthMbPerDay > 0)
-                    ? $"{live} in {addedToDatabase.DatabaseName} and {(oneSchema ? "adds" : "add")} no size and no growth, so no data file takes {(oneSchema ? "it" : "them")}."
+                    ? $"{live} in {addedToDatabase.DatabaseName} and {(oneSchema ? "adds" : "add")} {(addedToDatabase.SizeKnown ? "no size" : "no known size")} and {(addedToDatabase.GrowthKnown ? "no growth" : "no known growth")}, so no data file takes {(oneSchema ? "it" : "them")}."
                 : hostWithoutLimit > 0
-                    ? $"{live} in {addedToDatabase.DatabaseName}, whose data files have no limit (they can grow, have no max size and no volume free space was collected), so {their} {Mb(Math.Max(0m, addedToDatabase.SizeMb))} now and {growth} MB a day were not projected."
-                    : $"{live} in {addedToDatabase.DatabaseName}, which has no projected data file, so {their} {Mb(Math.Max(0m, addedToDatabase.SizeMb))} now and {growth} MB a day were not projected."));
+                    ? $"{live} in {addedToDatabase.DatabaseName}, whose data files have no limit (they can grow, have no max size and no volume free space was collected), so {sizeAndGrowth} were not projected."
+                    : $"{live} in {addedToDatabase.DatabaseName}, which has no projected data file, so {sizeAndGrowth} were not projected."));
         }
 
         var grouped = leftOut

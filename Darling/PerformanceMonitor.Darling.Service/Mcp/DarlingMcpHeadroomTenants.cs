@@ -297,30 +297,51 @@ internal static class DarlingMcpHeadroomTenants
 
     /// <summary>The storage addition the tenants make for the answer (the median tenant, or the template), or null when no database has
     /// a size or growth. Null for added schemas (a host database set): they grow their database's files, not only a volume, and
-    /// <see cref="DatabaseAddition"/> carries them.</summary>
+    /// <see cref="DatabaseAddition"/> carries them. #11051: a size or growth not measured is 0 with SizeKnown or GrowthKnown false, so
+    /// the storage assumptions name it as not known. All four builders do the same.</summary>
     internal static StorageVolumeAddition? Addition(TenantStorageGrowth? storage) =>
         storage is null || storage.HostDatabase is not null || (storage.AddedSizeBytes is null && storage.AddedGrowthBytesPerDay is null)
             ? null
-            : new StorageVolumeAddition((decimal)((storage.AddedSizeBytes ?? 0) / BytesPerMb), (storage.AddedGrowthBytesPerDay ?? 0) / BytesPerMb, storage.SizeIncludesLog) { Databases = storage.TenantsAdded };
+            : new StorageVolumeAddition((decimal)((storage.AddedSizeBytes ?? 0) / BytesPerMb), (storage.AddedGrowthBytesPerDay ?? 0) / BytesPerMb, storage.SizeIncludesLog)
+            {
+                Databases = storage.TenantsAdded,
+                SizeKnown = storage.AddedSizeBytes is not null,
+                GrowthKnown = storage.AddedGrowthBytesPerDay is not null,
+            };
 
     /// <summary>The storage addition for the band's upper edge (the busiest tenth, or the template).</summary>
     internal static StorageVolumeAddition? UpperAddition(TenantStorageGrowth? storage) =>
         storage is null || storage.HostDatabase is not null || (storage.UpperAddedSizeBytes is null && storage.UpperAddedGrowthBytesPerDay is null)
             ? null
-            : new StorageVolumeAddition((decimal)((storage.UpperAddedSizeBytes ?? 0) / BytesPerMb), (storage.UpperAddedGrowthBytesPerDay ?? 0) / BytesPerMb, storage.UpperSizeIncludesLog) { Databases = storage.TenantsAdded };
+            : new StorageVolumeAddition((decimal)((storage.UpperAddedSizeBytes ?? 0) / BytesPerMb), (storage.UpperAddedGrowthBytesPerDay ?? 0) / BytesPerMb, storage.UpperSizeIncludesLog)
+            {
+                Databases = storage.TenantsAdded,
+                SizeKnown = storage.UpperAddedSizeBytes is not null,
+                GrowthKnown = storage.UpperAddedGrowthBytesPerDay is not null,
+            };
 
     /// <summary>#10539: the added schemas' size and growth on their host database's data files (the median schema, or the template), or
     /// null for the database unit or when no tenant schema has a size or growth.</summary>
     internal static StorageDatabaseAddition? DatabaseAddition(TenantStorageGrowth? storage) =>
         storage?.HostDatabase is not { } host || (storage.AddedSizeBytes is null && storage.AddedGrowthBytesPerDay is null)
             ? null
-            : new StorageDatabaseAddition(host, (decimal)((storage.AddedSizeBytes ?? 0) / BytesPerMb), (storage.AddedGrowthBytesPerDay ?? 0) / BytesPerMb) { Schemas = storage.TenantsAdded };
+            : new StorageDatabaseAddition(host, (decimal)((storage.AddedSizeBytes ?? 0) / BytesPerMb), (storage.AddedGrowthBytesPerDay ?? 0) / BytesPerMb)
+            {
+                Schemas = storage.TenantsAdded,
+                SizeKnown = storage.AddedSizeBytes is not null,
+                GrowthKnown = storage.AddedGrowthBytesPerDay is not null,
+            };
 
     /// <summary>#10539: the same for the band's upper edge (the busiest tenth, or the template).</summary>
     internal static StorageDatabaseAddition? UpperDatabaseAddition(TenantStorageGrowth? storage) =>
         storage?.HostDatabase is not { } host || (storage.UpperAddedSizeBytes is null && storage.UpperAddedGrowthBytesPerDay is null)
             ? null
-            : new StorageDatabaseAddition(host, (decimal)((storage.UpperAddedSizeBytes ?? 0) / BytesPerMb), (storage.UpperAddedGrowthBytesPerDay ?? 0) / BytesPerMb) { Schemas = storage.TenantsAdded };
+            : new StorageDatabaseAddition(host, (decimal)((storage.UpperAddedSizeBytes ?? 0) / BytesPerMb), (storage.UpperAddedGrowthBytesPerDay ?? 0) / BytesPerMb)
+            {
+                Schemas = storage.TenantsAdded,
+                SizeKnown = storage.UpperAddedSizeBytes is not null,
+                GrowthKnown = storage.UpperAddedGrowthBytesPerDay is not null,
+            };
 
     /// <summary>#10539: the database the storage section reads: the added schemas' host as collected when database_name names it in
     /// another case (the tenant read matches database_name without case, the storage read by the collected name), else database_name.</summary>
