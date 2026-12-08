@@ -227,7 +227,7 @@ public static class CollectorScheduleOverlay
 
             if (runAt is >= 0)
             {
-                var interval = CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(item.FrequencyMinutes);
+                var interval = RunAtIntervalMinutes(item.Name, item.FrequencyMinutes);
                 if (!CollectorRunTime.AllowsRunAt(interval))
                 {
                     error = CollectorRunTime.IntervalRefusalMessage(item.Name, interval);
@@ -238,6 +238,72 @@ public static class CollectorScheduleOverlay
 
         error = "";
         return true;
+    }
+
+    /// <summary>
+    /// #11009: the interval a typed run time is judged on. The editor holds effective values, so a frequency equal to the
+    /// collector's shipped default is a row that sets none (the fleet Save writes no frequency for it). That row resolves through
+    /// <see cref="CollectorScheduleDefaults.ResolveFrequencyMinutes(string, int?, int?, bool)"/> with the run time counted as set, so
+    /// a <c>server_config</c> row left at the hourly default is daily at that time, as the CLI, the MCP tool and the store read it.
+    /// A frequency that differs from the default is explicit and is judged as it is.
+    /// </summary>
+    public static int RunAtIntervalMinutes(string collector, int frequencyMinutes)
+    {
+        if (!CollectorScheduleDefaults.All.TryGetValue(collector, out var def))
+        {
+            return CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(frequencyMinutes);
+        }
+
+        int? explicitFrequency = frequencyMinutes == def.FrequencyMinutes ? null : frequencyMinutes;
+        return CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(
+            CollectorScheduleDefaults.ResolveFrequencyMinutes(collector, explicitFrequency, null, runAtSet: true));
+    }
+
+    /// <summary>
+    /// #11009: the schedule rows with each row's run time of day laid on it, for the reads that resolve a collector's interval
+    /// (<see cref="CollectorScheduleDefaults.ResolveEffectiveIntervalMinutes{T}"/>). A run time lives in its own table, so a
+    /// <c>server_config</c> row that sets only a run time has no schedule row, and the interval read has to see it or it reads
+    /// the hourly default for a collector that runs daily. A run time with no schedule row of its scope becomes a row that
+    /// sets no frequency.
+    /// </summary>
+    public static IReadOnlyList<CollectorScheduleRow> WithRunTimes(
+        IReadOnlyList<CollectorScheduleRow> schedules, IReadOnlyList<CollectorRunTimeRow> runTimes)
+    {
+        ArgumentNullException.ThrowIfNull(schedules);
+        ArgumentNullException.ThrowIfNull(runTimes);
+        if (runTimes.Count == 0)
+        {
+            return schedules;
+        }
+
+        var byScope = runTimes
+            .GroupBy(r => (r.ServerId, Name: r.CollectorName.ToUpperInvariant()))
+            .ToDictionary(g => g.Key, g => g.Last().RunAtMinute);
+        var merged = new List<CollectorScheduleRow>(schedules.Count);
+        var used = new HashSet<(int? ServerId, string Name)>();
+        foreach (var row in schedules)
+        {
+            var key = (row.ServerId, Name: row.CollectorName.ToUpperInvariant());
+            if (byScope.TryGetValue(key, out var runAt))
+            {
+                used.Add(key);
+                merged.Add(row with { RunAtMinute = runAt });
+            }
+            else
+            {
+                merged.Add(row);
+            }
+        }
+
+        foreach (var (key, runAt) in byScope)
+        {
+            if (!used.Contains(key))
+            {
+                merged.Add(new CollectorScheduleRow(key.ServerId, key.Name.ToLowerInvariant(), null, null, null, null, runAt));
+            }
+        }
+
+        return merged;
     }
 
     /// <summary>True when the store holds any schedule row for this server (the released rule, with no run-time rows to count).</summary>
@@ -303,6 +369,25 @@ public static class CollectorScheduleOverlay
     }
 
     /// <summary>
+    /// #11009: the frequency a per-server row writes. A collector whose shipped cadence a run time turns daily (<c>server_config</c>),
+    /// left at that shipped cadence with a run time typed, writes no frequency: an explicit one would make the saved row hourly with a
+    /// run time, which the service refuses, though <see cref="ValidateSchedule"/> accepted it. Every other row writes the grid's value.
+    /// </summary>
+    private static int? FrequencyToWrite(CollectorScheduleEditItem item)
+    {
+        if (CollectorScheduleDefaults.All.TryGetValue(item.Name, out var def)
+            && item.FrequencyMinutes == def.FrequencyMinutes
+            && CollectorScheduleDefaults.ResolveFrequencyMinutes(item.Name, null, null, runAtSet: true) != def.FrequencyMinutes
+            && TryParseRunAt(item.RunAtText, out var runAt, out _)
+            && runAt is >= 0)
+        {
+            return null;
+        }
+
+        return item.FrequencyMinutes;
+    }
+
+    /// <summary>
     /// The full PER-SERVER override rows to persist: one explicit row per known collector (a full snapshot,
     /// matching Lite's per-server schedule model) so the server collects on EXACTLY the shown schedule
     /// regardless of the fleet layer — WYSIWYG. Used only when the server is "custom" (not using defaults).
@@ -324,7 +409,7 @@ public static class CollectorScheduleOverlay
                retention for the same reason). Writing the grid's value would store today's fleet retention on every row. A
                load of such a row leaves the fleet value on the grid (ApplyScope skips a NULL retention). */
             .Select(item => new CollectorScheduleRow(
-                serverId, item.Name, item.FrequencyMinutes, null, item.EnabledInherited ? null : item.Enabled,
+                serverId, item.Name, FrequencyToWrite(item), null, item.EnabledInherited ? null : item.Enabled,
                 ParseDatabases(item.DatabasesText)))
             .ToList();
     }
