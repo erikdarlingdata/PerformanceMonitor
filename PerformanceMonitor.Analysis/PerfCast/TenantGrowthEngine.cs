@@ -681,7 +681,7 @@ public static class TenantGrowthEngine
         string sentence = !passed
             ? string.Create(CultureInfo.InvariantCulture, $"The schema unit is not offered for CPU: {ofStatement:0.#}% of this server's statement CPU runs inside a procedure, trigger or function, under the {SchemaPlacedFloorPercent:0}% the check needs, so a schema's share cannot stand for its load. The other {unplaced:0.#}% runs outside any module the procedure stats count, mostly ad hoc and prepared statements.")
             : ofStatement > 100.0
-                ? string.Create(CultureInfo.InvariantCulture, $"The CPU tied to schemas is {ofStatement:0.#}% of this server's statement CPU over the {CountText.Plural(hours.Count, "hour")} both measured, more than the statement CPU, since a procedure, trigger or function called from another module counts its CPU in both modules' procedure stats, so the two measures do not compare hour for hour on this server. The placement floor counts it as passed, and no statement CPU is taken as unplaced.{largestWords}")
+                ? string.Create(CultureInfo.InvariantCulture, $"The CPU tied to schemas is {ofStatement:0.#}% of this server's statement CPU over the {CountText.Plural(hours.Count, "hour")} both measured, more than the statement CPU. For example, a procedure, trigger or function called from another module counts its CPU in both modules' procedure stats, or the statement collection was capped, so the two measures do not compare hour for hour on this server. The placement floor counts it as passed, and no statement CPU is taken as unplaced.{largestWords}")
                 : string.Create(CultureInfo.InvariantCulture, $"{ofStatement:0.#}% of this server's statement CPU over the {CountText.Plural(hours.Count, "hour")} both measured runs inside a procedure, trigger or function, at or over the {SchemaPlacedFloorPercent:0}% the check needs. The other {unplaced:0.#}% runs outside any module the procedure stats count, mostly ad hoc and prepared statements, and moves with the checked line.{largestWords}");
         return new TenantPlacedShare(ofServer, Math.Round(ofStatement, 2), Math.Round(unplaced, 2), hours.Count, passed, largest.Name, largestShare, sentence);
     }
@@ -706,17 +706,20 @@ public static class TenantGrowthEngine
             : "No workload group CPU was read for this server in the window, so there is no tenant to add more of. The resource_governor_stats collector has not run in it."
         : $"This server has only the internal and default workload groups, so there is no tenant workload group to add more of. {EditionGroupSentence(request.EngineEdition, request.SqlMajorVersion)} The default group is a tenant only when the tenant include list names default exactly.";
 
-    /// <summary>#11073: why a server holds only internal and default, by its engine edition. Standard and Web (EngineEdition 2) and Express
-    /// (4) hold only those two before SQL Server 2025 (major version 17), which lets them define user groups. Enterprise and Developer (3)
-    /// and Managed Instance (8) can always define them. An unknown edition gets no edition claim.</summary>
+    /// <summary>#11073: why a server holds only internal and default, by its engine edition. Standard and Web (EngineEdition 2) hold only
+    /// those two before SQL Server 2025 (major version 17). SQL Server 2025 Standard can define user groups, and 2025 has no Web edition.
+    /// Express (4) has no Resource Governor in any version, SQL Server 2025 included, so it always holds only those two. Enterprise and
+    /// Developer (3) and Managed Instance (8) can always define them. An unknown edition gets no edition claim. A sentence for an edition
+    /// that can define user groups says none was read, not that none is defined, since the groups are as of the newest read.</summary>
     internal static string EditionGroupSentence(int? engineEdition, int? sqlMajorVersion) => engineEdition switch
     {
-        2 or 4 when sqlMajorVersion is >= 17 => "Its edition can define user workload groups from SQL Server 2025, and none is defined.",
-        2 or 4 when sqlMajorVersion is not null => "It runs a Standard, Web or Express edition before SQL Server 2025, which holds only those two.",
-        2 or 4 => "Standard, Web and Express editions before SQL Server 2025 hold only those two.",
-        3 or 8 => "Its edition can define user workload groups, and none is defined.",
+        2 when sqlMajorVersion is >= 17 => "Its edition can define user workload groups from SQL Server 2025, and no user group was read.",
+        2 when sqlMajorVersion is not null => "It runs a Standard or Web edition before SQL Server 2025, which holds only those two.",
+        2 => "Standard and Web editions before SQL Server 2025 hold only those two.",
+        4 => "It runs Express edition, which has no Resource Governor and holds only those two.",
+        3 or 8 => "Its edition can define user workload groups, and no user group was read.",
         null => "The store holds no edition for this server, and no user workload group was read.",
-        _ => "No user workload group is defined on this server.",
+        _ => "No user workload group was read for this server.",
     };
 
     /// <summary>Why there is no tenant database. "Only the system databases" is said only when the size read held files and every database

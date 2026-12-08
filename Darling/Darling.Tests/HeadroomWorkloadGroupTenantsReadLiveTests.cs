@@ -328,11 +328,14 @@ WHERE $6 OR d.n < 256",
     }
 
     /// <summary>#11073: the empty group note gives the edition sentence of the server's own edition, from its newest server properties
-    /// row: Standard before SQL Server 2025 holds only internal and default, SQL Server 2025 Standard and Enterprise can define user groups.</summary>
+    /// row: Standard before SQL Server 2025 holds only internal and default, SQL Server 2025 Standard and Enterprise can define user groups,
+    /// and Express has no Resource Governor in any version, SQL Server 2025 included.</summary>
     [Theory]
-    [InlineData(2, "16.0.4135.4", "Standard Edition (64-bit)", "It runs a Standard, Web or Express edition before SQL Server 2025, which holds only those two.")]
-    [InlineData(2, "17.0.1000.7", "Standard Edition (64-bit)", "Its edition can define user workload groups from SQL Server 2025, and none is defined.")]
-    [InlineData(3, "16.0.4135.4", "Enterprise Edition (64-bit)", "Its edition can define user workload groups, and none is defined.")]
+    [InlineData(2, "16.0.4135.4", "Standard Edition (64-bit)", "It runs a Standard or Web edition before SQL Server 2025, which holds only those two.")]
+    [InlineData(2, "17.0.1000.7", "Standard Edition (64-bit)", "Its edition can define user workload groups from SQL Server 2025, and no user group was read.")]
+    [InlineData(3, "16.0.4135.4", "Enterprise Edition (64-bit)", "Its edition can define user workload groups, and no user group was read.")]
+    [InlineData(4, "16.0.4135.4", "Express Edition (64-bit)", "It runs Express edition, which has no Resource Governor and holds only those two.")]
+    [InlineData(4, "17.0.1000.7", "Express Edition (64-bit)", "It runs Express edition, which has no Resource Governor and holds only those two.")]
     public async Task The_empty_group_note_names_the_servers_own_edition(int engineEdition, string productVersion, string edition, string sentence)
     {
         await WithStoreAsync(async (c, ct) =>

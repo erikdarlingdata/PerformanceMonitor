@@ -738,7 +738,7 @@ public sealed class PerfCastTenantGrowthEngineTests
         Assert.Equal(0.0, result.Placed.UnplacedStatementPercent!.Value, 9);
         Assert.Contains("do not compare hour for hour", result.Placed.Sentence);
         // #11073: the sentence says why a share can pass 100%.
-        Assert.Contains("more than the statement CPU, since a procedure, trigger or function called from another module counts its CPU in both modules' procedure stats, so the two measures do not compare hour for hour on this server.", result.Placed.Sentence);
+        Assert.Contains("more than the statement CPU. For example, a procedure, trigger or function called from another module counts its CPU in both modules' procedure stats, or the statement collection was capped, so the two measures do not compare hour for hour on this server.", result.Placed.Sentence);
         Assert.NotNull(result.Cpu);
     }
 
