@@ -197,8 +197,8 @@ internal static class DarlingMcpHeadroomPlanRisk
 
     private static readonly object Range = new { from = 1.1, to = 10.0, step = 0.1 };
 
-    private static object LeftOutNode(IReadOnlyList<PlanRiskLeftOut> leftOut) =>
-        leftOut.Select(l => new { signal = l.Signal, reason = l.Reason }).ToList();
+    private static object[] LeftOutNode(IReadOnlyList<PlanRiskLeftOut> leftOut) =>
+        leftOut.Select(l => (object)new { signal = l.Signal, reason = l.Reason }).ToArray();
 
     /// <summary>A section the engine did not answer, in <see cref="Node"/>'s shape: nothing judged, so no query listed.</summary>
     internal static object Status(string state, string sentence) => new
