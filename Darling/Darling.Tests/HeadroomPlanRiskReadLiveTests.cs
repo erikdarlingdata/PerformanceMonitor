@@ -1420,6 +1420,8 @@ VALUES (1, $1, $2, $3, 0, 2, 200)",
             var keys = node.GetProperty("assumptions").EnumerateArray().Select(a => a.GetProperty("key").GetString()).ToList();
             Assert.Contains("grant_cap_default_percent", keys);
             Assert.DoesNotContain("grant_cap_default_group_percent", keys);
+            var fallback = node.GetProperty("assumptions").EnumerateArray().Single(a => a.GetProperty("key").GetString() == "grant_cap_default_percent");
+            Assert.Contains("No usable stored default workload group setting is in the window", fallback.GetProperty("sentence").GetString(), StringComparison.Ordinal);
         });
     }
 

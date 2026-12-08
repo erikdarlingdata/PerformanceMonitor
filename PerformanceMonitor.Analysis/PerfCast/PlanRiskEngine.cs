@@ -358,7 +358,7 @@ public static class PlanRiskEngine
             /* #11042: a stored 0 is kept apart from no row. The default group then runs each query at the memory it requires, so no grant is
                judged against any line, the store's or the plan's own. */
             list.Add(new("grant_cap_default_group_zero", string.Create(Inv,
-                $"The default workload group's request_max_memory_grant_percent is 0 in the snapshot at {DateTime.SpecifyKind(zeroAt, DateTimeKind.Utc):o}, so SQL Server runs each query in that group at the memory it requires and no grant is judged against a line. A query classified into another workload group is held to that group's own cap.")));
+                $"The default workload group's request_max_memory_grant_percent is 0 in the snapshot at {DateTime.SpecifyKind(zeroAt, DateTimeKind.Utc):o}, so SQL Server runs each query in that group at the memory it requires. query_stats does not record a query's workload group, so no query's grant is judged against a line. A query classified into another workload group is held to that group's own cap, which is not checked here.")));
         }
         else if (request.StoreLineKb is null)
         {
@@ -373,7 +373,7 @@ public static class PlanRiskEngine
         }
         else
         {
-            list.Add(new("grant_cap_default_percent", "No stored default workload group setting is in the window, so the line is 25% of the default pool's regular resource semaphore target, the Resource Governor default request_max_memory_grant_percent. A server that lowered it crosses sooner, and a query classified into another workload group is held to that group's own cap."));
+            list.Add(new("grant_cap_default_percent", "No usable stored default workload group setting is in the window, so the line is 25% of the default pool's regular resource semaphore target, the Resource Governor default request_max_memory_grant_percent. A server that lowered it crosses sooner, and a query classified into another workload group is held to that group's own cap."));
         }
 
         if (candidates.Count > 0 && !request.SpillsRead)

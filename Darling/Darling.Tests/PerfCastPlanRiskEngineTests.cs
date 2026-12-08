@@ -450,7 +450,7 @@ public sealed class PerfCastPlanRiskEngineTests
            window, so the store line's assumption says that. */
         var result = Compute(20000, Candidate("0xA", Grant(1000, 11000)));
         var sentence = Assert.Single(result.Assumptions, a => a.Key == "grant_cap_default_percent").Sentence;
-        Assert.Equal("No stored default workload group setting is in the window, so the line is 25% of the default pool's regular resource semaphore target, the Resource Governor default request_max_memory_grant_percent. "
+        Assert.Equal("No usable stored default workload group setting is in the window, so the line is 25% of the default pool's regular resource semaphore target, the Resource Governor default request_max_memory_grant_percent. "
             + "A server that lowered it crosses sooner, and a query classified into another workload group is held to that group's own cap.", sentence);
         Assert.DoesNotContain(result.Assumptions, a => a.Key == "grant_cap_from_plan");
     }
@@ -519,7 +519,9 @@ public sealed class PerfCastPlanRiskEngineTests
         Assert.Empty(result.Queries);
         Assert.Equal(PlanRiskEngine.StateUnavailable, result.State);
         var zero = Assert.Single(result.Assumptions, a => a.Key == "grant_cap_default_group_zero").Sentence;
-        Assert.Contains($"snapshot at {AsOf:o},", zero, StringComparison.Ordinal);
+        Assert.Equal($"The default workload group's request_max_memory_grant_percent is 0 in the snapshot at {AsOf:o}, so SQL Server runs each query in that group at the memory it requires. "
+            + "query_stats does not record a query's workload group, so no query's grant is judged against a line. "
+            + "A query classified into another workload group is held to that group's own cap, which is not checked here.", zero);
         Assert.DoesNotContain(result.Assumptions, a => a.Key == "grant_cap_default_percent");
         Assert.DoesNotContain(result.Assumptions, a => a.Key == "grant_cap_default_group_percent");
         Assert.DoesNotContain(result.Assumptions, a => a.Key == "grant_cap_from_plan");
