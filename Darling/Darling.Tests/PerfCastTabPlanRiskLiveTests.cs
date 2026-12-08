@@ -145,6 +145,35 @@ VALUES (1, $3, $1, $2, 'db', '0xE01', '0xE01', 50000000, 50000000, 10, 3600, $4,
     }
 
     [Fact]
+    public async Task TheTabsPlanRiskRead_RunsBesideTheGuardrailRead_NotAfterIt()
+    {
+        await WithStoreAsync(async (postgres, viewer, ct) =>
+        {
+            /* #11075: the guardrail read is held until the plan risk read reaches its plan parse. Read side by side, the plan risk read gets
+               there while the guardrail is held, and the guardrail then answers from the store. Read one after the other, the plan risk read
+               starts only once the guardrail has answered, so the held guardrail times out and the answer carries no guardrail. */
+            var planRiskReached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            viewer.PlanRiskBeforePlanParseOverride = _ =>
+            {
+                planRiskReached.TrySetResult();
+                return Task.CompletedTask;
+            };
+            viewer.GuardrailReadOverride = async (serverId, asOf, token) =>
+            {
+                await planRiskReached.Task.WaitAsync(TimeSpan.FromSeconds(20), token);
+                return await PerfCastGuardrailRead.ReadAsync(postgres, serverId, asOf, PerfCastProjectionCheckRules.DefaultToleranceCpuPoints, 15, token);
+            };
+
+            var read = await viewer.ReadPerfCastCpuAsync(Query(), ct);
+            Assert.Equal(ViewerPerfCastRead.Data, read.Status);
+            Assert.True(planRiskReached.Task.IsCompleted, "the plan risk read never reached its plan parse");
+            Assert.DoesNotContain(read.ReadAssumptions ?? [], a => a.Key == ViewerDataService.GuardrailUnavailableKey);
+            Assert.NotNull(read.Guardrail);
+            Assert.Equal(PlanRiskEngine.StatePlanRisk, read.PlanRisk?.State);
+        });
+    }
+
+    [Fact]
     public async Task TheTabsSpillsRead_TakesHalfTheTabsOwnDeadline_AndPastItKeepsThePlanRisks()
     {
         await WithStoreAsync(async (_, viewer, ct) =>
