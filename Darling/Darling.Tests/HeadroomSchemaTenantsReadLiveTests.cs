@@ -237,7 +237,7 @@ FROM generate_series(0, 19) AS g",
         var unknown = await ToolAsync(postgres, 2, "workgroup", ct);
         // The reply is JSON, which escapes the quotes around the value, so the test reads the words on either side.
         Assert.Contains("Invalid tenant_unit value", unknown, StringComparison.Ordinal);
-        Assert.Contains("Must be database or schema", unknown, StringComparison.Ordinal);
+        Assert.Contains("Must be database, schema or workload_group", unknown, StringComparison.Ordinal);
         var tooMany = await ToolAsync(postgres, 2, "schema", ct, include: string.Join(",", Enumerable.Range(1, 51).Select(i => "s" + i.ToString(CultureInfo.InvariantCulture))));
         Assert.Contains("it has 51 entries, and the most it takes is 50", tooMany, StringComparison.Ordinal);
         var tooLong = await ToolAsync(postgres, 2, "schema", ct, exclude: new string('x', 258));

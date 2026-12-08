@@ -1,0 +1,291 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Globalization;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #10539: the tenants section of get_headroom_projection with tenant_unit workload_group, on a live scratch store, through the tool.
+/// Server CPU is 10% plus the hour of the day (twice that from 20:00 on one burst day). The groups g1, g2 and g3 hold 10%, 15% and 25% of
+/// it, and internal and default 10% each, so the CPU tied to workload groups is 70% of server CPU and server CPU rises with it on one
+/// line: the check passes, the median tenant group is g2 and the busiest tenth's is g3.
+/// </summary>
+[Collection("live-postgres")]
+public sealed class HeadroomWorkloadGroupTenantsReadLiveTests
+{
+    private const string BoxServer = "darling-headroom-group-tenants-box";
+    private const string PostgresServer = "darling-headroom-group-tenants-pg";
+    private static readonly int BoxId = ServerIdHelper.GetDeterministicHashCode(BoxServer);
+    private static readonly int PostgresId = ServerIdHelper.GetDeterministicHashCode(PostgresServer);
+
+    /* The clock: every read is anchored at as_of, never the wall clock. */
+    private static readonly DateTime AsOf = new(2026, 11, 30, 0, 0, 0, DateTimeKind.Utc);
+    private static string AsOfText => AsOf.ToString("o", CultureInfo.InvariantCulture);
+    private const int LookbackDays = 21;
+    private const int LookaheadDays = 28;
+    private static readonly DateTime From = AsOf.AddDays(-LookbackDays);
+    private static readonly DateTime BurstDay = From.AddDays(3);
+
+    private static async Task WithStoreAsync(Func<NpgsqlConnection, CancellationToken, Task> seed, Func<NpgsqlDataSource, CancellationToken, Task> body)
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the headroom workload group tenants live tests (they mint their own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await using (var probe = new NpgsqlCommand("SELECT to_regclass('collect." + TimescaleSupport.PerfmonIntervalBaselineView + "') IS NULL", connection))
+        {
+            if (await probe.ExecuteScalarAsync(ct) is true)
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct, TimescaleSupport.CreateBaselineFallbackViewSql(TimescaleSupport.PerfmonIntervalBaselineView, TimescaleSupport.CreatePerfmonIntervalBaselineSql));
+            }
+        }
+
+        await DarlingMcpTestData.RegisterServerAsync(connection, BoxId, BoxServer, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await seed(connection, ct);
+            await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+            await body(postgres, ct);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>The server's SQL Server CPU percent at hour <c>t</c>: 10 plus the hour of the day, doubled from 20:00 on the burst day.</summary>
+    private const string ServerPercentSql =
+        "((10 + extract(hour FROM t)::int) * CASE WHEN date_trunc('day', t) = $5::timestamp AND extract(hour FROM t) >= 20 THEN 2 ELSE 1 END)";
+
+    private static async Task CpuAsync(NpgsqlConnection c, CancellationToken ct, int serverId, string server)
+    {
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization)
+SELECT (extract(epoch FROM t)::bigint / 60) * 1000 + ($1::bigint % 1000 + 1000) % 1000, t, $1, $2, t, " + ServerPercentSql + @", 5
+FROM generate_series($3::timestamp, $4::timestamp - interval '1 minute', interval '1 minute') AS t",
+            serverId, server, DarlingMcpTestData.Naive(From), DarlingMcpTestData.Naive(AsOf), DarlingMcpTestData.Naive(BurstDay));
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.cpu_scheduler_stats
+    (collection_id, collection_time, server_id, server_name, max_workers_count, scheduler_count, cpu_count,
+     total_runnable_tasks_count, total_work_queue_count, total_current_workers_count, avg_runnable_tasks_count, runnable_percent)
+SELECT extract(epoch FROM t)::bigint * 10 + ($1::bigint % 10 + 10) % 10, t, $1, $2, 960, 8, 8, 0, 0, 20, 0, 0
+FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval '1 hour') AS t",
+            serverId, server, DarlingMcpTestData.Naive(From), DarlingMcpTestData.Naive(AsOf));
+    }
+
+    /// <summary>Each group's CPU every hour, collected at half past over the hour: its share of 8 CPUs at the server's percent, and 60
+    /// requests an hour for g2. With <paramref name="userGroups"/> false only internal and default are written.</summary>
+    private static Task GroupCpuAsync(NpgsqlConnection c, CancellationToken ct, bool userGroups = true) =>
+        DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.resource_governor_stats
+    (collection_id, collection_time, server_id, server_name, group_id, group_name, pool_id, statistics_start_time, total_cpu_usage_ms,
+     total_request_count, delta_cpu_usage_ms, delta_request_count, delta_pool_cpu_usage_ms, sample_interval_seconds)
+SELECT (extract(epoch FROM t)::bigint / 3600) * 100 + d.n, t + interval '30 minutes', $1, $2, d.n, d.g, 2, $3::timestamp - interval '1 day', 0, 0,
+       round(d.share * " + ServerPercentSql + @" / 100.0 * 8 * 3600 * 1000)::bigint, d.requests, 0, 3600
+FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval '1 hour') AS t
+CROSS JOIN (VALUES (1, 'internal', 0.10, 5), (2, 'default', 0.10, 5), (256, 'g1', 0.10, 20), (257, 'g2', 0.15, 60), (258, 'g3', 0.25, 90)) AS d(n, g, share, requests)
+WHERE $6 OR d.n < 256",
+            BoxId, BoxServer, DarlingMcpTestData.Naive(From), DarlingMcpTestData.Naive(AsOf), DarlingMcpTestData.Naive(BurstDay), userGroups);
+
+    private static async Task SeedAsync(NpgsqlConnection c, CancellationToken ct, bool userGroups = true)
+    {
+        await CpuAsync(c, ct, BoxId, BoxServer);
+        await GroupCpuAsync(c, ct, userGroups);
+    }
+
+    private static JsonElement Parse(string json) => JsonDocument.Parse(json).RootElement;
+
+    private static Task<string> ToolAsync(NpgsqlDataSource postgres, int? tenants, CancellationToken ct,
+        TimeSpan? deadline = null, string server = BoxServer, string? template = null, string? include = null, string? exclude = null) =>
+        DarlingMcpHeadroomTools.ProjectAsync(postgres, server, null, LookbackDays, LookaheadDays, 1.0, null, false, AsOfText, 0,
+            tenants, template, tenants is null ? null : "workload_group", include, exclude, deadline ?? TimeSpan.FromSeconds(DarlingMcpHeadroomTenants.ReadSeconds), null, null, ct);
+
+    private static async Task<JsonElement> AnswerAsync(NpgsqlDataSource postgres, int? tenants, CancellationToken ct, TimeSpan? deadline = null,
+        string server = BoxServer, string? include = null, string? exclude = null)
+    {
+        var root = Parse(await ToolAsync(postgres, tenants, ct, deadline, server, include: include, exclude: exclude));
+        Assert.False(root.TryGetProperty("status", out _), root.ToString());
+        return root;
+    }
+
+    private static string? Assumption(JsonElement root, string key) =>
+        root.GetProperty("cpu").GetProperty("assumptions").EnumerateArray()
+            .Where(a => a.GetProperty("key").GetString() == key)
+            .Select(a => a.GetProperty("sentence").GetString())
+            .FirstOrDefault();
+
+    private static string? Text(JsonElement root, string name) =>
+        root.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+    private static string? TenantOf(JsonElement root) => root.GetProperty("tenants").GetProperty("tenant").GetProperty("workload_group").GetString();
+
+    [Fact]
+    public async Task Workload_group_tenants_apply_cpu_at_their_multiplier_and_carry_no_storage()
+    {
+        await WithStoreAsync((c, ct) => SeedAsync(c, ct), async (postgres, ct) =>
+        {
+            var root = await AnswerAsync(postgres, 2, ct);
+            Assert.Equal("ok", Text(root, "tenants_status"));
+            var tenants = root.GetProperty("tenants");
+            Assert.Equal("workload_group", tenants.GetProperty("unit").GetString());
+            Assert.Equal("g2", TenantOf(root));
+            Assert.Equal("g3", tenants.GetProperty("upper_tenant").GetProperty("workload_group").GetString());
+            Assert.Equal(60, tenants.GetProperty("tenant_requests_per_hour").GetDouble(), 1);
+            // Every group's CPU, internal and default included, over server CPU.
+            Assert.Equal(70, tenants.GetProperty("attributed_share").GetProperty("share_percent").GetDouble(), 0);
+            Assert.Contains("tied to workload groups", tenants.GetProperty("attributed_share").GetProperty("sentence").GetString(), StringComparison.Ordinal);
+            Assert.Equal("resource_governor_stats", tenants.GetProperty("collector").GetProperty("collector_name").GetString());
+            Assert.True(tenants.GetProperty("check").GetProperty("passed").GetBoolean());
+
+            // Two tenants at 15% each on 70% tied to workload groups: 1 + 2 x 15 / 70.
+            var cpu = tenants.GetProperty("cpu");
+            Assert.True(cpu.GetProperty("offered").GetBoolean());
+            Assert.Equal(1 + 30.0 / 70, cpu.GetProperty("multiplier").GetDouble(), 3);
+            Assert.Equal(1 + 50.0 / 70, cpu.GetProperty("upper_multiplier").GetDouble(), 3);
+            Assert.Equal(1 + 30.0 / 70, root.GetProperty("cpu").GetProperty("queries_multiplier_applied").GetDouble(), 3);
+            Assert.Contains("workload group", Assumption(root, "tenants"), StringComparison.Ordinal);
+            Assert.Null(Assumption(root, "tenants_not_applied"));
+
+            // The CPU section names the load the unit passes it: the CPU tied to workload groups, not to databases.
+            string checkSentence = root.GetProperty("cpu").GetProperty("multiplier_check").GetProperty("sentence").GetString()!;
+            Assert.Contains("tied to workload groups", checkSentence, StringComparison.Ordinal);
+            Assert.DoesNotContain("tied to databases", checkSentence, StringComparison.Ordinal);
+            Assert.Contains("percent of today's CPUs tied to workload groups", Assumption(root, "measured_load_only"), StringComparison.Ordinal);
+
+            // Workload groups hold no storage.
+            Assert.Equal(JsonValueKind.Null, tenants.GetProperty("storage").ValueKind);
+            Assert.Equal("Workload groups hold no storage, so the tenants move only CPU.", tenants.GetProperty("storage_note").GetString());
+            var storageKeys = root.GetProperty("storage").GetProperty("assumptions").EnumerateArray().Select(a => a.GetProperty("key").GetString()).ToList();
+            Assert.DoesNotContain("added_databases", storageKeys);
+            Assert.DoesNotContain("added_to_database", storageKeys);
+        });
+    }
+
+    [Fact]
+    public async Task Include_and_exclude_match_group_names_and_default_is_a_tenant_only_when_included()
+    {
+        await WithStoreAsync((c, ct) => SeedAsync(c, ct), async (postgres, ct) =>
+        {
+            // g1 and g3 left: the median of two by nearest rank is the lower, g1.
+            Assert.Equal("g1", TenantOf(await AnswerAsync(postgres, 2, ct, exclude: "g2")));
+            Assert.Equal("g3", TenantOf(await AnswerAsync(postgres, 2, ct, include: "G3")));
+            Assert.Equal("default", TenantOf(await AnswerAsync(postgres, 2, ct, include: "default")));
+            var none = await ToolAsync(postgres, 2, ct, include: "internal");
+            Assert.Contains("Invalid tenant_include value", none, StringComparison.Ordinal);
+            Assert.Contains("matches no tenant workload group", none, StringComparison.Ordinal);
+            var template = await ToolAsync(postgres, 2, ct, template: "default");
+            Assert.Contains("Invalid tenant_template value", template, StringComparison.Ordinal);
+            Assert.Contains("matches no tenant workload group", template, StringComparison.Ordinal);
+        });
+    }
+
+    [Theory]
+    [InlineData(5, "not_collected")]
+    [InlineData(8, "ok")]
+    public async Task An_Azure_SQL_Database_answers_not_collected_and_a_Managed_Instance_reads_its_groups(int engineEdition, string status)
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await SeedAsync(c, ct);
+            await DarlingMcpTestData.ExecAsync(c, ct, "UPDATE servers SET sql_engine_edition = $1 WHERE server_id = $2", engineEdition, BoxId);
+        }, async (postgres, ct) =>
+        {
+            var root = await AnswerAsync(postgres, 2, ct);
+            Assert.Equal(status, Text(root, "tenants_status"));
+            if (status == "not_collected")
+            {
+                Assert.Contains("is an Azure SQL Database, which has no user-configured Resource Governor workload groups", Text(root, "tenants_note"), StringComparison.Ordinal);
+                Assert.Contains("This is a permanent engine gap, not a collection outage.", Text(root, "tenants_note"), StringComparison.Ordinal);
+                Assert.Equal(1.0, root.GetProperty("cpu").GetProperty("queries_multiplier_applied").GetDouble());
+                Assert.NotNull(Assumption(root, "tenants_not_applied"));
+            }
+            else
+            {
+                Assert.Equal("g2", TenantOf(root));
+            }
+        });
+    }
+
+    [Fact]
+    public async Task A_PostgreSQL_target_answers_at_today_with_workload_group_tenants_not_collected()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await DarlingMcpTestData.RegisterServerAsync(c, PostgresId, PostgresServer, ct);
+            await DarlingMcpTestData.ExecAsync(c, ct, "UPDATE servers SET engine_kind = 'postgres' WHERE server_id = $1", PostgresId);
+            await CpuAsync(c, ct, PostgresId, PostgresServer);
+        }, async (postgres, ct) =>
+        {
+            var root = await AnswerAsync(postgres, 2, ct, server: PostgresServer);
+            Assert.Equal("not_collected", Text(root, "tenants_status"));
+            Assert.Contains("collects no SQL Server Resource Governor workload group CPU", Text(root, "tenants_note"), StringComparison.Ordinal);
+            Assert.Equal(1.0, root.GetProperty("cpu").GetProperty("queries_multiplier_applied").GetDouble());
+        });
+    }
+
+    [Fact]
+    public async Task A_server_with_only_internal_and_default_answers_empty_with_the_edition_sentence()
+    {
+        await WithStoreAsync((c, ct) => SeedAsync(c, ct, userGroups: false), async (postgres, ct) =>
+        {
+            var root = await AnswerAsync(postgres, 2, ct);
+            Assert.Equal("empty", Text(root, "tenants_status"));
+            Assert.Contains("only the internal and default workload groups", Text(root, "tenants_note"), StringComparison.Ordinal);
+            Assert.Equal(1.0, root.GetProperty("cpu").GetProperty("queries_multiplier_applied").GetDouble());
+        });
+    }
+
+    /// <summary>A second connection holds an ACCESS EXCLUSIVE lock on collect.resource_governor_stats, which only the tenant read reads,
+    /// so its statement waits until the 1 s deadline ends the read. The lock is released in finally.</summary>
+    [Fact]
+    public async Task A_workload_group_read_past_its_deadline_leaves_every_section_at_today()
+    {
+        await WithStoreAsync((c, ct) => SeedAsync(c, ct), async (postgres, ct) =>
+        {
+            var today = await AnswerAsync(postgres, null, ct);
+            await using var holder = await postgres.OpenConnectionAsync(ct);
+            await using var hold = await holder.BeginTransactionAsync(ct);
+            JsonElement root;
+            try
+            {
+                await using (var lockCommand = new NpgsqlCommand("LOCK TABLE collect.resource_governor_stats IN ACCESS EXCLUSIVE MODE", holder, hold))
+                {
+                    await lockCommand.ExecuteNonQueryAsync(ct);
+                }
+
+                root = await AnswerAsync(postgres, 2, ct, deadline: TimeSpan.FromSeconds(1));
+            }
+            finally
+            {
+                await hold.RollbackAsync(CancellationToken.None);
+            }
+
+            Assert.Equal("failed", Text(root, "tenants_status"));
+            Assert.Contains("their read did not finish", Text(root, "tenants_note"), StringComparison.Ordinal);
+            Assert.Equal(1.0, root.GetProperty("cpu").GetProperty("queries_multiplier_applied").GetDouble());
+            Assert.Equal(today.GetProperty("cpu").GetProperty("projected_weekly_peak_percent").GetDouble(),
+                root.GetProperty("cpu").GetProperty("projected_weekly_peak_percent").GetDouble());
+        });
+    }
+}

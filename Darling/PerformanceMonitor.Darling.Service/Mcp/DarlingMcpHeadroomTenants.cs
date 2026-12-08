@@ -68,7 +68,17 @@ internal static class DarlingMcpHeadroomTenants
 
         /// <summary>#10539: the schema read behind a schema unit's answer, null for the database unit.</summary>
         public PerfCastSchemaRead? SchemaRead { get; init; }
+
+        /// <summary>#10539: the workload group read behind a workload group unit's answer, null for the other units.</summary>
+        public PerfCastWorkloadGroupRead? GroupRead { get; init; }
     }
+
+    /// <summary>#10539: why the workload group unit carries no storage section.</summary>
+    internal const string GroupStorageSentence = "Workload groups hold no storage, so the tenants move only CPU.";
+
+    /// <summary>#10539: the workload group unit's one sentence on IO.</summary>
+    internal const string GroupIoSentence =
+        "IO is not projected per tenant: no IO is collected per workload group, so the added workload groups move only CPU.";
 
     /// <summary>#10539: what the tenants are asked as. <paramref name="Include"/> and <paramref name="Exclude"/> are names or LIKE
     /// patterns, null when not asked. <paramref name="DatabaseName"/> is the tool's database_name, which for the schema unit limits the
@@ -80,7 +90,20 @@ internal static class DarlingMcpHeadroomTenants
     }
 
     /// <summary>The unit's noun in the section's sentences.</summary>
-    internal static string Noun(TenantUnitKind unit) => unit == TenantUnitKind.Schema ? "schema" : "database";
+    internal static string Noun(TenantUnitKind unit) => unit switch
+    {
+        TenantUnitKind.Schema => "schema",
+        TenantUnitKind.WorkloadGroup => "workload group",
+        _ => "database",
+    };
+
+    /// <summary>The CPU projection's load label for the unit: the CPU tied to databases, schemas or workload groups.</summary>
+    internal static CpuLoadLabel LoadLabelFor(TenantUnitKind unit) => unit switch
+    {
+        TenantUnitKind.Schema => CpuLoadLabel.SchemaCpu,
+        TenantUnitKind.WorkloadGroup => CpuLoadLabel.WorkloadGroupCpu,
+        _ => CpuLoadLabel.DatabaseCpu,
+    };
 
     /// <summary>
     /// Reads the server's databases' hourly CPU and sizes (or, for the schema unit, its schemas' module CPU and index sizes and the
@@ -110,10 +133,23 @@ internal static class DarlingMcpHeadroomTenants
 
             if (MonitoredEngineKind.IsPostgres(engineKind))
             {
+                string collects = unit switch
+                {
+                    TenantUnitKind.Schema => "module CPU or index sizes",
+                    TenantUnitKind.WorkloadGroup => "Resource Governor workload group CPU",
+                    _ => "database CPU or file sizes",
+                };
                 return new(StateNotCollected, null, null,
-                    unit == TenantUnitKind.Schema
-                        ? $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}, which collects no SQL Server module CPU or index sizes, so the tenants were not applied and every section answers at today's queries. This is a permanent engine gap, not a collection outage."
-                        : $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}, which collects no SQL Server database CPU or file sizes, so the tenants were not applied and every section answers at today's queries. This is a permanent engine gap, not a collection outage.",
+                    $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}, which collects no SQL Server {collects}, so the tenants were not applied and every section answers at today's queries. This is a permanent engine gap, not a collection outage.",
+                    null) { Unit = unit };
+            }
+
+            if (unit == TenantUnitKind.WorkloadGroup
+                && (await DarlingEngineCapability.ReadServerEngineAsync(postgres, serverId, linked.Token)).EngineEdition == CollectorEngineCapability.AzureSqlDatabaseEngineEdition)
+            {
+                // #10539: the resource_governor_stats collector does not run on an Azure SQL Database (AppliesTo), which has no user groups.
+                return new(StateNotCollected, null, null,
+                    $"{serverName} is an Azure SQL Database, which has no user-configured Resource Governor workload groups, so the tenants were not applied and every section answers at today's queries. This is a permanent engine gap, not a collection outage.",
                     null) { Unit = unit };
             }
 
@@ -122,8 +158,23 @@ internal static class DarlingMcpHeadroomTenants
             var templateName = string.IsNullOrWhiteSpace(template) ? null : template.Trim();
             PerfCastTenantRead? read = null;
             PerfCastSchemaRead? schemaRead = null;
+            PerfCastWorkloadGroupRead? groupRead = null;
             TenantGrowthRequest request;
-            if (unit == TenantUnitKind.Schema)
+            if (unit == TenantUnitKind.WorkloadGroup)
+            {
+                /* #10539: a group's load is its own Resource Governor CPU. internal and default count toward the CPU tied to workload groups,
+                   and default is a tenant only when tenant_include names it. Groups hold no storage, so no size read. */
+                groupRead = await DarlingPerfCastWorkloadGroupReader.ReadAsync(postgres, serverId, lookback, asOf, deadline, linked.Token);
+                bool defaultIsTenant = ask.Include?.Any(n => string.Equals(n.Trim(), DarlingPerfCastWorkloadGroupReader.DefaultGroup, StringComparison.OrdinalIgnoreCase)) == true;
+                request = new TenantGrowthRequest(groupRead.ToEngineInputs(defaultIsTenant), cpuRead.CpuHours, cpuRead.CpuCounts, asOf, tenantsToAdd, templateName, null,
+                    WindowStartUtc: asOf - lookback, WindowEndUtc: asOf)
+                {
+                    Unit = TenantUnitKind.WorkloadGroup,
+                    Include = ask.Include,
+                    Exclude = ask.Exclude,
+                };
+            }
+            else if (unit == TenantUnitKind.Schema)
             {
                 /* #10539: the schema unit's load is the module CPU procedure stats place in each schema, and the statement CPU the tenant
                    reader reads is only the placement floor's denominator. Sizes come from index_object_stats, so no size inventory. */
@@ -161,14 +212,14 @@ internal static class DarlingMcpHeadroomTenants
                 if (result.ListMismatch)
                 {
                     string param = result.ListMismatchParameter ?? TenantGrowthEngine.IncludeParameter;
-                    return new(StateInvalid, null, read, null, McpHelpers.Refusal(param, $"Invalid {param} value. {reason}")) { Unit = unit, SchemaRead = schemaRead };
+                    return new(StateInvalid, null, read, null, McpHelpers.Refusal(param, $"Invalid {param} value. {reason}")) { Unit = unit, SchemaRead = schemaRead, GroupRead = groupRead };
                 }
                 return result.TemplateMismatch && templateName is not null
-                    ? new(StateInvalid, null, read, null, McpHelpers.Refusal("tenant_template", $"Invalid tenant_template value '{templateName}'. {reason}")) { Unit = unit, SchemaRead = schemaRead }
-                    : new(StateEmpty, null, read, $"The tenants were not applied, so every section answers at today's queries: {reason}", null) { Unit = unit, SchemaRead = schemaRead };
+                    ? new(StateInvalid, null, read, null, McpHelpers.Refusal("tenant_template", $"Invalid tenant_template value '{templateName}'. {reason}")) { Unit = unit, SchemaRead = schemaRead, GroupRead = groupRead }
+                    : new(StateEmpty, null, read, $"The tenants were not applied, so every section answers at today's queries: {reason}", null) { Unit = unit, SchemaRead = schemaRead, GroupRead = groupRead };
             }
 
-            return new(StateOk, result, read, null, null) { Unit = unit, SchemaRead = schemaRead };
+            return new(StateOk, result, read, null, null) { Unit = unit, SchemaRead = schemaRead, GroupRead = groupRead };
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
@@ -265,7 +316,7 @@ internal static class DarlingMcpHeadroomTenants
         if (result.Cpu is not { } cpu)
             return (null, $"The tenants are not offered for CPU, because the tenant check did not pass: {result.CpuNotOfferedReason}");
 
-        var request = today with { LoadHours = cpu.LoadHours, QueriesMultiplier = cpu.Multiplier, LoadLabel = unit == TenantUnitKind.Schema ? CpuLoadLabel.SchemaCpu : CpuLoadLabel.DatabaseCpu };
+        var request = today with { LoadHours = cpu.LoadHours, QueriesMultiplier = cpu.Multiplier, LoadLabel = LoadLabelFor(unit) };
         var projection = CpuHeadroomEngine.Project(request);
         if (projection.Multiplier is not { Passed: true })
             return (null, $"The tenants are not offered for CPU, because the CPU engine's own check on the CPU tied to {Noun(unit)}s did not pass: {projection.Multiplier?.Sentence ?? "it has no load hours."}");
@@ -292,7 +343,9 @@ internal static class DarlingMcpHeadroomTenants
         string noun = Noun(answer.Unit);
         if (applied is null)
         {
-            list.Add(new("tenants_not_applied", !AddsStorage(answer.Result.Storage)
+            list.Add(new("tenants_not_applied", answer.Unit == TenantUnitKind.WorkloadGroup
+                ? $"{notOffered} CPU is projected at today's queries. {GroupStorageSentence}"
+                : !AddsStorage(answer.Result.Storage)
                 ? $"{notOffered} CPU is projected at today's queries. Storage does not use the tenants either: no tenant {noun} has a size or growth measured."
                 : $"{notOffered} CPU is projected at today's queries. Storage still uses the tenants."));
         }
@@ -369,7 +422,14 @@ internal static class DarlingMcpHeadroomTenants
         var r = answer.Result!;
         bool schema = answer.Unit == TenantUnitKind.Schema;
 
-        object? Profile(TenantProfile? p) => p is null ? null : schema
+        object? Profile(TenantProfile? p) => p is null ? null : answer.Unit == TenantUnitKind.WorkloadGroup
+            ? new
+            {
+                workload_group = p.DatabaseName,
+                mean_cpu_percent = Math.Round(p.MeanCpuPercent, 4),
+                counted_hours = p.CountedHours,
+            }
+            : schema
             ? (object)new
             {
                 schema = p.DatabaseName,
@@ -446,6 +506,43 @@ internal static class DarlingMcpHeadroomTenants
                 upper_projected_weekly_peak_percent = applied.Upper.ProjectedWeeklyPeak,
                 sentence = r.Cpu.Sentence,
             };
+
+        if (answer.Unit == TenantUnitKind.WorkloadGroup)
+        {
+            // The workload group unit's collector facts are the resource_governor_stats collector's, and it carries no storage.
+            var groupCollector = answer.GroupRead?.Collector;
+            double? Requests(TenantProfile? p) => p is null ? null
+                : answer.GroupRead?.Groups.FirstOrDefault(g => string.Equals(g.GroupName, p.DatabaseName, StringComparison.Ordinal))?.MeanRequestsPerHour is { } m ? Math.Round(m, 1) : null;
+            object groupNode = new
+            {
+                unit = DarlingMcpHeadroomTools.TenantUnitWorkloadGroup,
+                tenants_to_add = tenantsToAdd,
+                template = template,
+                tenant = Profile(r.Tenant),
+                upper_tenant = Profile(r.UpperTenant),
+                // Context only: requests are not the load.
+                tenant_requests_per_hour = Requests(r.Tenant),
+                attributed_share = attributedShare,
+                collector = groupCollector is null ? null : new
+                {
+                    collector_name = DarlingPerfCastWorkloadGroupReader.Source,
+                    cpu_source = answer.GroupRead?.CpuSource,
+                    runs_cut = groupCollector.RunsCut,
+                    rows_cut = groupCollector.RowsCut,
+                    runs_without_drain_count = groupCollector.RunsWithoutDrainCount,
+                    baseline_rows = groupCollector.BaselineRows,
+                    negative_delta_rows = groupCollector.NegativeDeltaRows,
+                    gap_hours = groupCollector.GapHoursUtc.Count,
+                },
+                names_note = namesNote,
+                check = check,
+                cpu = cpuNode,
+                storage = (object?)null,
+                storage_note = GroupStorageSentence,
+                io = GroupIoSentence,
+            };
+            return groupNode;
+        }
 
         if (!schema)
         {

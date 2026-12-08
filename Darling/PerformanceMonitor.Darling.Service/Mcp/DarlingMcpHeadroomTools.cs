@@ -101,8 +101,8 @@ public sealed class DarlingMcpHeadroomTools
         [Description("Where the page of days, then hours, starts (default 0). A cut answer gives next_offset.")] int offset = 0,
         [Description("Databases to add, like the ones the server has (a whole number, 1 or more). Omit for none. Refused with a queries_multiplier other than 1.")] int? tenants_to_add = null,
         [Description("The database every added tenant looks like. Needs tenants_to_add. Omit for the median database, with the busiest tenth as the band's upper edge. For tenant_unit schema, database.schema, or the schema alone with database_name.")] string? tenant_template = null,
-        [Description("What a tenant is: database (default) or schema. Needs tenants_to_add.")] string? tenant_unit = null,
-        [Description("Comma-separated names or LIKE patterns (% and _, case-insensitive) a tenant or template must match: database names, or database.schema for tenant_unit schema. At most 50 entries of 257 characters. Needs tenants_to_add.")] string? tenant_include = null,
+        [Description("What a tenant is: database (default), schema or workload_group (a Resource Governor workload group, CPU only). Needs tenants_to_add.")] string? tenant_unit = null,
+        [Description("Comma-separated names or LIKE patterns (% and _, case-insensitive) a tenant or template must match: database names, database.schema for tenant_unit schema, or group names for workload_group. At most 50 entries of 257 characters. Needs tenants_to_add.")] string? tenant_include = null,
         [Description("Comma-separated names or LIKE patterns no tenant or template may match, as tenant_include takes them. At most 50 entries of 257 characters. Needs tenants_to_add.")] string? tenant_exclude = null,
         PerfCastGuardrailSetting? guardrailSetting = null,
         ILogger? logger = null,
@@ -138,8 +138,10 @@ public sealed class DarlingMcpHeadroomTools
             var word = tenant_unit.Trim();
             if (string.Equals(word, TenantUnitSchema, StringComparison.OrdinalIgnoreCase))
                 unit = TenantUnitKind.Schema;
+            else if (string.Equals(word, TenantUnitWorkloadGroup, StringComparison.OrdinalIgnoreCase))
+                unit = TenantUnitKind.WorkloadGroup;
             else if (!string.Equals(word, TenantUnitDatabase, StringComparison.OrdinalIgnoreCase))
-                return McpHelpers.Refusal("tenant_unit", $"Invalid tenant_unit value '{word}'. Must be {TenantUnitDatabase} or {TenantUnitSchema}.");
+                return McpHelpers.Refusal("tenant_unit", $"Invalid tenant_unit value '{word}'. Must be {TenantUnitDatabase}, {TenantUnitSchema} or {TenantUnitWorkloadGroup}.");
             if (tenants_to_add is null)
                 return McpHelpers.Refusal("tenant_unit", "tenant_unit needs tenants_to_add: it says what the added tenants are.");
         }
@@ -484,6 +486,7 @@ public sealed class DarlingMcpHeadroomTools
     /// <summary>The unit words <c>tenant_unit</c> takes (#10539).</summary>
     internal const string TenantUnitDatabase = "database";
     internal const string TenantUnitSchema = "schema";
+    internal const string TenantUnitWorkloadGroup = "workload_group";
 
     /// <summary>#10539: a tenant_include or tenant_exclude value as its entries, trimmed, empty entries dropped, or the refusal when it has
     /// more than <see cref="TenantGrowthEngine.MaxListEntries"/> entries or one longer than <see cref="TenantGrowthEngine.MaxListEntryLength"/>

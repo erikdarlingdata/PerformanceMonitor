@@ -46,6 +46,10 @@ public enum TenantUnitKind
 
     /// <summary>A schema inside a database, its CPU the module CPU procedure stats place in the module's schema.</summary>
     Schema,
+
+    /// <summary>A Resource Governor workload group, its CPU the group's own CPU counter. Workload groups hold no storage, so the unit
+    /// moves only CPU and its result's storage is null.</summary>
+    WorkloadGroup,
 }
 
 /// <summary>
