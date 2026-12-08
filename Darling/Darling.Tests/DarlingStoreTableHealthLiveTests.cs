@@ -189,7 +189,7 @@ INSERT INTO collect.zz_vis SELECT g, repeat('x', 100) FROM generate_series(1, 60
         Assert.True(afterVacuum.RelPages > 100);
         Assert.NotNull(afterVacuum.PctAllVisible);
         Assert.True(afterVacuum.PctAllVisible >= 90, $"pct all visible after vacuum {afterVacuum.PctAllVisible}");
-        /* The reader has to report the map's own count, which is what this asserts: it equals pg_class.relallvisible read on the same connection
+        /* The reader has to report the map's own count, which is what this asserts: it equals pg_class.relallvisible read from the same database
            right after the reader's call. It is not compared with RelPages, because a plain VACUUM passes over a page whose buffer another process
            holds pinned at that moment and leaves it unmarked, and on a busy runner any number of pages can stay off the map (1034 of 1035 in
            #9106, 1032 of 1035 in #10990), so no fixed allowance below RelPages is safe. Nothing writes this table between the two reads. */
@@ -203,6 +203,18 @@ INSERT INTO collect.zz_vis SELECT g, repeat('x', 100) FROM generate_series(1, 60
         var afterUpdate = Assert.Single(await DarlingStoreTableHealthReader.GetAsync(dataSource, ct), r => r.TableName == "zz_vis");
         Assert.NotNull(afterUpdate.PctAllVisible);
         Assert.True(afterUpdate.PctAllVisible < 10, $"pct all visible after updating every row {afterUpdate.PctAllVisible}");
+
+        /* #11003: after the VACUUM relallvisible is usually close to relpages, so a reader that swapped the two would pass the check above. After
+           the update the two differ widely, so here each reader field has to equal its own pg_class column. PctAllVisible is computed in SQL, so
+           its check does not catch a swap. */
+        var updatedAllVisible = await ScalarLongAsync(connection, "SELECT relallvisible FROM pg_class WHERE oid = 'collect.zz_vis'::regclass", ct);
+        var updatedPages = await ScalarLongAsync(connection, "SELECT relpages FROM pg_class WHERE oid = 'collect.zz_vis'::regclass", ct);
+        Assert.True(updatedAllVisible != updatedPages,
+            $"pg_class.relallvisible {updatedAllVisible} equals pg_class.relpages {updatedPages}, so this check could not tell a swap");
+        Assert.True(afterUpdate.RelAllVisible == updatedAllVisible,
+            $"reader RelAllVisible {afterUpdate.RelAllVisible} differs from pg_class.relallvisible {updatedAllVisible} (pg_class.relpages {updatedPages})");
+        Assert.True(afterUpdate.RelPages == updatedPages,
+            $"reader RelPages {afterUpdate.RelPages} differs from pg_class.relpages {updatedPages} (pg_class.relallvisible {updatedAllVisible})");
 
         /* The churn counters count the update, and the window they cover is named. */
         Assert.True(afterUpdate.TuplesUpdated >= 60000, $"updates {afterUpdate.TuplesUpdated}");

@@ -49,7 +49,8 @@ public static class SqlLimitsSummaries
     /// is 1, because no growth is offered for it. Its growth unit is "queries" for a server limit and "data" for a file, database or
     /// identity column limit.</item>
     /// <item>A finding whose use was not measured in its limit's unit (<see cref="SqlLimitFinding.UseUnknown"/>) is NoData with no
-    /// TodayUse.</item>
+    /// TodayUse. One whose limit is withheld too (<see cref="SqlLimitFinding.LimitUnknown"/>, #11008) keeps the engine's cleared limit, a
+    /// value of 0 that is not a limit, and each surface shows no limit amount for it from the finding's flag.</item>
     /// <item>A finding whose use was measured against a limit that may not be its own (<see cref="SqlLimitFinding.Unverified"/>) is
     /// NoDate, no verdict, with its use as TodayUse.</item>
     /// <item>A limit not crossed is NotReached. ReachedAtUtc is the finding's on every state: an identity column carries the date its own

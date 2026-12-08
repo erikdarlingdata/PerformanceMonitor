@@ -354,9 +354,11 @@ FROM generate_series(1, 2) AS n",
             });
     }
 
-    /// <summary>#10975: with as_of on the hour, the requests stamped at as_of are over the hour before even when that hour holds only a
-    /// baseline. In (02:00, 05:00]: 60 requests at 03:00 and 60 at 03:30, each over half an hour, a restart's baseline at 04:00 and 120
-    /// requests at 05:00 over the hour from 04:00. 240 requests over 2 hours are 120 an hour, not 240.</summary>
+    /// <summary>#10975: with as_of on the hour, the requests stamped at as_of are over the hour before. In (02:00, 05:00]: 60 requests
+    /// at 03:00 over (02:30, 03:00], 60 at 03:30, a restart's baseline at 04:00 and 120 requests at 05:00 over the hour from 04:00. A row
+    /// stamped on the hour is in the hour before (#11004): the 03:00 row is in hour 02, the 03:30 row and the baseline, which counts
+    /// nothing, in hour 03, and the 05:00 row in hour 04. Hours 02, 03 and 04 hold 60, 60 and 120, each over its whole hour (#10893): 240
+    /// requests over 3 hours are 80 an hour, and as_of's own hour holds none.</summary>
     [Fact]
     public async Task Requests_stamped_at_an_as_of_on_the_hour_count_the_hour_before_as_their_span()
     {
@@ -373,14 +375,129 @@ FROM (VALUES (1, interval '1 hour', 60, 1800), (2, interval '90 minutes', 60, 18
             {
                 var read = await DarlingPerfCastWorkloadGroupReader.ReadAsync(postgres, BoxId, TimeSpan.FromHours(3), two.AddHours(3), TimeSpan.FromSeconds(30), ct);
                 var g2 = Assert.Single(read.Groups);
-                Assert.Equal(new double?[] { null, 120, null, 120 }, g2.Requests);
+                Assert.Equal(new double?[] { 60, 60, 120, null }, g2.Requests);
+                Assert.Equal(80, g2.MeanRequestsPerHour!.Value, 6);
+            });
+    }
+
+    /// <summary>#11004: the same rows read at an as_of of 05:00:00 and of 05:00:01, three hours back, give the same CPU per hour and the
+    /// same request rate: no row enters or leaves the window. g2 logs 1000 ms and 60 requests over each half hour, stamped 03:30, 04:00,
+    /// 04:30 and 05:00. The rows stamped on the hour are in the hour before, so hours 03 and 04 hold 2000 ms and 120 requests each at both
+    /// as_ofs, and the cut-short hour 05 at 05:00:01 holds nothing.</summary>
+    [Fact]
+    public async Task A_row_stamped_on_the_hour_counts_the_same_at_an_as_of_on_the_hour_and_one_second_past_it()
+    {
+        var two = AsOf.AddHours(-22);
+        await WithStoreAsync(
+            (c, ct) => DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.resource_governor_stats
+    (collection_id, collection_time, server_id, server_name, group_id, group_name, pool_id, statistics_start_time, total_cpu_usage_ms,
+     total_request_count, delta_cpu_usage_ms, delta_request_count, delta_pool_cpu_usage_ms, sample_interval_seconds)
+SELECT 7200 + n, $3::timestamp + interval '1 hour' + n * interval '30 minutes', $1, $2, 257, 'g2', 2, $3::timestamp - interval '1 day', 0, 0, 1000, 60, 0, 1800
+FROM generate_series(1, 4) AS n",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(two)),
+            async (postgres, ct) =>
+            {
+                var onHour = Assert.Single((await DarlingPerfCastWorkloadGroupReader.ReadAsync(postgres, BoxId, TimeSpan.FromHours(3), two.AddHours(3), TimeSpan.FromSeconds(30), ct)).Groups);
+                var past = Assert.Single((await DarlingPerfCastWorkloadGroupReader.ReadAsync(postgres, BoxId, TimeSpan.FromHours(3), two.AddHours(3).AddSeconds(1), TimeSpan.FromSeconds(30), ct)).Groups);
+                Assert.Equal(new double?[] { null, 2000, 2000, null }, onHour.CpuMs);
+                Assert.Equal(onHour.CpuMs, past.CpuMs);
+                Assert.Equal(new double?[] { null, 120, 120, null }, onHour.Requests);
+                Assert.Equal(onHour.Requests, past.Requests);
+                Assert.Equal(120, onHour.MeanRequestsPerHour!.Value, 6);
+                Assert.Equal(120, past.MeanRequestsPerHour!.Value, 6);
+            });
+    }
+
+    /// <summary>#11004: a lookback that is not whole hours, with an as_of on the hour, trims the row stamped at as_of to its part inside
+    /// the window, the span it divides by. Over (04:30, 05:00], the row at 05:00 over the hour from 04:00 (1000 ms, 120 requests) is in
+    /// hour 04 and counts its half inside the window: 500 ms and 60 requests over half an hour, 120 an hour, not 120 untrimmed requests over
+    /// the trimmed half hour.</summary>
+    [Fact]
+    public async Task A_lookback_of_part_of_an_hour_trims_the_row_stamped_at_an_as_of_on_the_hour()
+    {
+        var five = AsOf.AddHours(-19);
+        await WithStoreAsync(
+            (c, ct) => DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.resource_governor_stats
+    (collection_id, collection_time, server_id, server_name, group_id, group_name, pool_id, statistics_start_time, total_cpu_usage_ms,
+     total_request_count, delta_cpu_usage_ms, delta_request_count, delta_pool_cpu_usage_ms, sample_interval_seconds)
+VALUES (7300, $3::timestamp, $1, $2, 257, 'g2', 2, $3::timestamp - interval '1 day', 0, 0, 1000, 120, 0, 3600)",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(five)),
+            async (postgres, ct) =>
+            {
+                var read = await DarlingPerfCastWorkloadGroupReader.ReadAsync(postgres, BoxId, TimeSpan.FromMinutes(30), five, TimeSpan.FromSeconds(30), ct);
+                var g2 = Assert.Single(read.Groups);
+                Assert.Equal(500, g2.CpuMs[0]!.Value, 6);
+                Assert.Equal(60, g2.Requests[0]!.Value, 6);
                 Assert.Equal(120, g2.MeanRequestsPerHour!.Value, 6);
+            });
+    }
+
+    /// <summary>#11004: PostgreSQL keeps microseconds, so an as_of one tick (100 ns) past 05:00 is 05:00 to the SQL, and the read gives
+    /// the same answer as at 05:00, to the last bit. Over (02:00, 05:00], the row at 02:30 over the hour from 01:30 (1000 ms, 60 requests)
+    /// starts before the window and is in the whole first hour, counted whole: 60 requests over that whole hour, 60 an hour.</summary>
+    [Fact]
+    public async Task An_as_of_one_tick_past_the_hour_reads_the_same_as_on_the_hour()
+    {
+        var five = AsOf.AddHours(-19);
+        await WithStoreAsync(
+            (c, ct) => DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.resource_governor_stats
+    (collection_id, collection_time, server_id, server_name, group_id, group_name, pool_id, statistics_start_time, total_cpu_usage_ms,
+     total_request_count, delta_cpu_usage_ms, delta_request_count, delta_pool_cpu_usage_ms, sample_interval_seconds)
+VALUES (7400, $3::timestamp - interval '150 minutes', $1, $2, 257, 'g2', 2, $3::timestamp - interval '1 day', 0, 0, 1000, 60, 0, 3600)",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(five)),
+            async (postgres, ct) =>
+            {
+                var onHour = await DarlingPerfCastWorkloadGroupReader.ReadAsync(postgres, BoxId, TimeSpan.FromHours(3), five, TimeSpan.FromSeconds(30), ct);
+                var past = await DarlingPerfCastWorkloadGroupReader.ReadAsync(postgres, BoxId, TimeSpan.FromHours(3), five.AddTicks(1), TimeSpan.FromSeconds(30), ct);
+                var g2 = Assert.Single(onHour.Groups);
+                var g2Past = Assert.Single(past.Groups);
+                Assert.Equal(new double?[] { 1000, null, null, null }, g2.CpuMs);
+                Assert.Equal(new double?[] { 60, null, null, null }, g2.Requests);
+                Assert.Equal(60, g2.MeanRequestsPerHour!.Value, 6);
+                Assert.Equal(onHour.HoursUtc, past.HoursUtc);
+                Assert.Equal(g2.CpuMs, g2Past.CpuMs);
+                Assert.Equal(g2.Requests, g2Past.Requests);
+                Assert.Equal(g2.MeanRequestsPerHour, g2Past.MeanRequestsPerHour);
+            });
+    }
+
+    /// <summary>#11004: a window with a cut first hour and a cut last hour. Over (04:45, 05:15]: the row at 05:00 over the hour from 04:00
+    /// (1000 ms, 120 requests) is in hour 04 and counts its quarter inside the window, 250 ms and 30 requests. The row at 05:15 over the
+    /// quarter hour from 05:00 (1000 ms, 90 requests) is in hour 05 and lies inside the window whole. Each hour covers a quarter hour, so
+    /// 120 requests over half an hour are 240 an hour.</summary>
+    [Fact]
+    public async Task A_window_cut_at_both_ends_trims_each_edge_hour_to_its_part_inside_the_window()
+    {
+        var five = AsOf.AddHours(-19);
+        await WithStoreAsync(
+            (c, ct) => DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.resource_governor_stats
+    (collection_id, collection_time, server_id, server_name, group_id, group_name, pool_id, statistics_start_time, total_cpu_usage_ms,
+     total_request_count, delta_cpu_usage_ms, delta_request_count, delta_pool_cpu_usage_ms, sample_interval_seconds)
+VALUES (7500, $3::timestamp, $1, $2, 257, 'g2', 2, $3::timestamp - interval '1 day', 0, 0, 1000, 120, 0, 3600),
+       (7501, $3::timestamp + interval '15 minutes', $1, $2, 257, 'g2', 2, $3::timestamp - interval '1 day', 0, 0, 1000, 90, 0, 900)",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(five)),
+            async (postgres, ct) =>
+            {
+                var read = await DarlingPerfCastWorkloadGroupReader.ReadAsync(postgres, BoxId, TimeSpan.FromMinutes(30), five.AddMinutes(15), TimeSpan.FromSeconds(30), ct);
+                Assert.Equal(new[] { five.AddHours(-1), five }, read.HoursUtc);
+                var g2 = Assert.Single(read.Groups);
+                Assert.Equal(2, g2.CpuMs.Count);
+                Assert.Equal(250, g2.CpuMs[0]!.Value, 6);
+                Assert.Equal(1000, g2.CpuMs[1]!.Value, 6);
+                Assert.Equal(30, g2.Requests[0]!.Value, 6);
+                Assert.Equal(90, g2.Requests[1]!.Value, 6);
+                Assert.Equal(240, g2.MeanRequestsPerHour!.Value, 6);
             });
     }
 
     /// <summary>#10975: runs logged in the window with no group row (the rows aged out, or were never written) answer empty saying so,
     /// not that the collector has not run. SUCCESS or SKIPPED runs alone, or mixed with a failure, are not all failed.</summary>
     [Theory]
+    [InlineData("SUCCESS")]
     [InlineData("SUCCESS,SUCCESS")]
     [InlineData("SKIPPED,SKIPPED")]
     [InlineData("SUCCESS,ERROR")]
@@ -400,7 +517,8 @@ FROM unnest(string_to_array($4, ',')) WITH ORDINALITY AS s(status, n)",
             var root = await AnswerAsync(postgres, 2, ct);
             Assert.Equal("empty", Text(root, "tenants_status"));
             string note = Text(root, "tenants_note")!;
-            Assert.Contains("logged 2 runs in it, but the store holds no workload group row for the window", note, StringComparison.Ordinal);
+            string runs = statuses.Contains(',', StringComparison.Ordinal) ? "2 runs" : "1 run";
+            Assert.Contains($"logged {runs} in it, but the store holds no workload group row for the window", note, StringComparison.Ordinal);
             Assert.Contains("aged out of the store's retention or were never written", note, StringComparison.Ordinal);
             Assert.DoesNotContain("has not run", note, StringComparison.Ordinal);
             Assert.Equal(1.0, root.GetProperty("cpu").GetProperty("queries_multiplier_applied").GetDouble());
