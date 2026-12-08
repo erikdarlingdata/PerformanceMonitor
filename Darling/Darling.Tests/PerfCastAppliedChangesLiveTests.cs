@@ -374,6 +374,19 @@ public sealed class PerfCastAppliedChangesLiveTests
     }
 
     [Fact]
+    public void AMeasuredSentenceWithNoPercent_NamesOnlyTheShareItHas()
+    {
+        /* What the controls predict is 0 cores, so the effect has no percent, and a non-finite effect shows none. */
+        var window = AppliedChangeEffectEngine.Window(Now.AddDays(-8));
+        var noPercent = DarlingMcpAppliedChangesSection.Sentence(AppliedChangeRules.StateMeasured, null, window, 168, 10, 11, -0.1, null, -1.5, -0.2, 0.05, false);
+        Assert.Contains("changed by -0.100 cores (-1.5% of the box), against 10 controls", noPercent, StringComparison.Ordinal);
+        var neither = DarlingMcpAppliedChangesSection.Sentence(AppliedChangeRules.StateMeasured, null, window, 168, 10, 11, -0.1, null, null, null, null, false);
+        Assert.Contains("changed by -0.100 cores, against 10 controls.", neither, StringComparison.Ordinal);
+        var nonFinite = DarlingMcpAppliedChangesSection.Sentence(AppliedChangeRules.StateMeasured, null, window, 168, 10, 11, null, null, null, null, null, false);
+        Assert.StartsWith("Measured against 10 controls", nonFinite, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ANonFiniteEffectIsWrittenAsNull_NeverThrown()
     {
         var window = AppliedChangeEffectEngine.Window(Now.AddDays(-8));

@@ -188,11 +188,27 @@ internal static class DarlingMcpAppliedChangesSection
 
         if (state == AppliedChangeRules.StateMeasured && effectCores is double e)
         {
-            string percent = effectFraction is double f ? string.Create(ci, $" ({f * 100:+0.0;-0.0;0.0}% against what the controls predict") : " (";
-            string box = ofBox is double b ? string.Create(ci, $", {b:+0.0;-0.0;0.0}% of the box)") : ")";
+            // A percent is null when what the controls predict is 0 cores, and a share of the box is null with no CPU count.
+            var parts = new List<string>(2);
+            if (effectFraction is double f)
+            {
+                parts.Add(string.Create(ci, $"{f * 100:+0.0;-0.0;0.0}% against what the controls predict"));
+            }
+
+            if (ofBox is double b)
+            {
+                parts.Add(string.Create(ci, $"{b:+0.0;-0.0;0.0}% of the box"));
+            }
+
+            string shares = parts.Count == 0 ? "" : " (" + string.Join(", ", parts) + ")";
             string band = low is double l && high is double h ? string.Create(ci, $", 80% band {l:+0.000;-0.000;0.000} to {h:+0.000;-0.000;0.000} cores") : "";
-            return string.Create(ci, $"Measured: mean cores used changed by {e:+0.000;-0.000;0.000} cores{percent}{box}, against {controlCount} controls{band}.") +
+            return string.Create(ci, $"Measured: mean cores used changed by {e:+0.000;-0.000;0.000} cores{shares}, against {controlCount} controls{band}.") +
                 (withinNoise ? " The band holds 0, so this is within noise." : "");
+        }
+
+        if (state == AppliedChangeRules.StateMeasured)
+        {
+            return string.Create(ci, $"Measured against {controlCount} controls, but the effect is not a finite number, so none is shown.");
         }
 
         return reason switch
