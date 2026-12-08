@@ -205,16 +205,6 @@ BEGIN CATCH
     /* Permission denied (or the DMV is unavailable): leave every hardware value NULL. */
 END CATCH;
 
-/* #3653 item 13 (Q8): the engine's own time-zone id, beside the offset the projection below computes.
-   CURRENT_TIMEZONE_ID() is a BUILT-IN, not an object: on SQL Server 2019 and earlier the function does not
-   exist and a batch that names it fails to compile as a whole, so it cannot sit in the main SELECT behind
-   a CASE and OBJECT_ID() has nothing to test — this is the one column here that needs a version gate,
-   and the gate is stated as such rather than dressed up as the deferred-object-ref pattern the two guards
-   above use. ProductMajorVersion 16 = SQL Server 2022, the first box release with the function; Azure SQL
-   Database (EngineEdition 5) and Managed Instance (8) report a low ProductMajorVersion yet ship it, the
-   same shape QueryStatsCollector's gate notes for its DMV. The dynamic batch compiles at EXEC time, one
-   level down, so a compile error there IS catchable by this TRY/CATCH — belt and braces for an edition the
-   gate admits that still refuses the call. NULL means the engine cannot say, never a guessed zone. */
 /* #10935: the database's logical_database_guid, which Microsoft documents as unchanged for the life of a user database, a rename and a
    service objective change included, so the PerfCast limits can tell a scale from another database under the name. Azure SQL Database
    only (EngineEdition 5), filtered to the current database because the view can hold the rows of an elastic pool's other databases. The
@@ -235,6 +225,16 @@ BEGIN
     END CATCH;
 END;
 
+/* #3653 item 13 (Q8): the engine's own time-zone id, beside the offset the projection below computes.
+   CURRENT_TIMEZONE_ID() is a BUILT-IN, not an object: on SQL Server 2019 and earlier the function does not
+   exist and a batch that names it fails to compile as a whole, so it cannot sit in the main SELECT behind
+   a CASE and OBJECT_ID() has nothing to test — this is the one column here that needs a version gate,
+   and the gate is stated as such rather than dressed up as the deferred-object-ref pattern the two guards
+   above use. ProductMajorVersion 16 = SQL Server 2022, the first box release with the function; Azure SQL
+   Database (EngineEdition 5) and Managed Instance (8) report a low ProductMajorVersion yet ship it, the
+   same shape QueryStatsCollector's gate notes for its DMV. The dynamic batch compiles at EXEC time, one
+   level down, so a compile error there IS catchable by this TRY/CATCH — belt and braces for an edition the
+   gate admits that still refuses the call. NULL means the engine cannot say, never a guessed zone. */
 DECLARE @time_zone_id nvarchar(128) = NULL;
 
 IF CONVERT(integer, SERVERPROPERTY(N'ProductMajorVersion')) >= 16
