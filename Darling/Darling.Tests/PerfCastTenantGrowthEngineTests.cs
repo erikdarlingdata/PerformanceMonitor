@@ -714,6 +714,51 @@ public sealed class PerfCastTenantGrowthEngineTests
     }
 
     [Fact]
+    public void Schema_DatabaseNameOfASystemDatabase_GetsTheSystemDatabaseReason_WithOnlyOlderIndexRowsOrWithUnits()
+    {
+        // #10967: msdb has only index rows too old for a size, so it has no unit. It is still a system database.
+        var schemas = FiveSchemas();
+        var stale = TenantGrowthEngine.Project(new TenantGrowthRequest(schemas, Server(schemas), Counts(), AsOf, 1)
+        {
+            Unit = TenantUnitKind.Schema,
+            StatementCpuHours = Hours().Select(h => new TenantDatabaseCpuHour(h, Ms(20 * 0.5 * Factor(h)))).ToList(),
+            HostDatabaseName = "msdb",
+            ObservedHostDatabaseNames = ["app", "msdb"],
+        });
+        Assert.False(stale.ListMismatch, stale.RefusalReason);
+        Assert.Contains("msdb is a system database, and no schema in master, model, msdb or tempdb is a tenant", stale.RefusalReason);
+        Assert.DoesNotContain("is collected on this server, but", stale.RefusalReason);
+
+        // With msdb.dbo as a unit (module CPU in the window), the reason is the same, not that no schema in it has CPU or size.
+        var withUnit = RunSchemas(FiveSchemas().Append(Schema("msdb", "dbo", 9)).ToList(), 1, 20, host: "msdb");
+        Assert.Contains("msdb is a system database", withUnit.RefusalReason);
+        Assert.DoesNotContain("has module CPU or index size in the window", withUnit.RefusalReason);
+    }
+
+    [Fact]
+    public void Schema_NoUnitWithANewestIndexRunRead_SaysTheRunIsTooOld_NotThatTheCollectorMayNotHaveRun()
+    {
+        // #10967: no database_name, and the only index rows (stale's) are too old for a size, so there is no unit at all.
+        TenantGrowthResult RunNoUnit(DateTime? newestRun) =>
+            TenantGrowthEngine.Project(new TenantGrowthRequest([], Server([]), Counts(), AsOf, 1)
+            {
+                Unit = TenantUnitKind.Schema,
+                StatementCpuHours = Hours().Select(h => new TenantDatabaseCpuHour(h, Ms(20 * 0.5 * Factor(h)))).ToList(),
+                ObservedHostDatabaseNames = newestRun is null ? Array.Empty<string>() : new[] { "stale" },
+                NewestIndexRunUtc = newestRun,
+            });
+
+        var named = RunNoUnit(AsOf.AddDays(-5));
+        Assert.Contains("No module CPU and no index size tied to a schema were read", named.RefusalReason);
+        Assert.Contains("The newest index_object_stats run is older than the recent days that give a schema its size", named.RefusalReason);
+        Assert.DoesNotContain("index_object_stats collectors have not run", named.RefusalReason);
+
+        // With no run read, the collector may not have run.
+        var none = RunNoUnit(null);
+        Assert.Contains("The procedure_stats and index_object_stats collectors have not run in it", none.RefusalReason);
+    }
+
+    [Fact]
     public void Schema_FileSplitAssumption_IsStatedOnlyWhenAHostFileTookTheAddedSchemas()
     {
         var result = RunSchemas(FiveSchemas(), 1, 20);

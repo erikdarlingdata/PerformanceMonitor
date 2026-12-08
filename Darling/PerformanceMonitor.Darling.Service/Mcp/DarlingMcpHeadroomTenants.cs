@@ -199,6 +199,7 @@ internal static class DarlingMcpHeadroomTenants
                     StatementCpuHours = statement,
                     HostDatabaseName = string.IsNullOrWhiteSpace(ask.DatabaseName) ? null : ask.DatabaseName.Trim(),
                     ObservedHostDatabaseNames = schemaRead.IndexDatabases,
+                    NewestIndexRunUtc = schemaRead.NewestIndexRunUtc,
                     Include = ask.Include,
                     Exclude = ask.Exclude,
                 };
@@ -808,13 +809,14 @@ internal static class DarlingMcpHeadroomTenants
     private static string Snake(string name) => JsonNamingPolicy.SnakeCaseLower.ConvertName(name);
 
     /// <summary>#10967: the empty schema answer has no tenants section, so its note names the newest index_object_stats run the read
-    /// found at or before as_of (before the size window too), or says there is none. Empty for the database unit.</summary>
+    /// found at or before as_of (before the size window too), or says the read found none. A run can commit after the read, so the
+    /// note states what the read saw, not what the store holds. Empty for the database unit.</summary>
     private static string NewestIndexRunNote(PerfCastSchemaRead? schemaRead) =>
         schemaRead is null
             ? ""
             : schemaRead.NewestIndexRunUtc is { } newest
                 ? $" The newest index_object_stats run at or before as_of is {Format(newest)}."
-                : " No index_object_stats run is stored at or before as_of.";
+                : " The read found no index_object_stats run at or before as_of.";
 
     private static string? Format(DateTime? t) =>
         t is { } v ? DateTime.SpecifyKind(v, DateTimeKind.Utc).ToString("o", Inv) : null;

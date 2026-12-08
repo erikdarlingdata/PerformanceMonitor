@@ -119,6 +119,10 @@ public sealed record TenantGrowthRequest(
     /// any schema a size, so <see cref="HostDatabaseName"/> naming one is a collected database with no tenant schema, not one that is
     /// not collected. Null or empty when only <see cref="Databases"/> names them.</summary>
     public IReadOnlyList<string>? ObservedHostDatabaseNames { get; init; }
+
+    /// <summary>#10967, the schema unit: the newest index_object_stats run the read found at or before as_of, or null when it found
+    /// none, so a server with no tenant schema is not told its index collector may not have run when the read found a run.</summary>
+    public DateTime? NewestIndexRunUtc { get; init; }
 }
 
 /// <summary>A database the tenant unit takes as a tenant (#10528): its mean CPU over the counted hours it was collected in, in percent

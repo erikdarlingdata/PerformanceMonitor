@@ -455,7 +455,10 @@ LIMIT 1";
         }
 
         var (sizes, leftOut) = SizesOf(sizeRows, DateTime.SpecifyKind(end, DateTimeKind.Utc));
-        var keys = procedure.Rows.Select(r => (r.DatabaseName, r.SchemaName))
+        /* #10967: a schema is keyed by a counted CPU hour or a size. Its baseline rows (a sample interval of 0) and negative deltas count
+           no CPU, so a schema with only those and no size is no unit: it would be a tenant with neither measured CPU nor size. They
+           still count in the collector facts below. */
+        var keys = procedure.Rows.Where(r => r.CpuMs.HasValue && index.ContainsKey(r.HourUtc)).Select(r => (r.DatabaseName, r.SchemaName))
             .Concat(sizes.Select(s => (s.DatabaseName, s.SchemaName)))
             .Distinct()
             .OrderBy(k => k.DatabaseName, StringComparer.Ordinal).ThenBy(k => k.SchemaName, StringComparer.Ordinal)

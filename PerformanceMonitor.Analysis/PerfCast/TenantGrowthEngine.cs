@@ -418,6 +418,13 @@ public static class TenantGrowthEngine
     /// <summary>Why there is no tenant schema.</summary>
     private static string NoSchemaReason(TenantGrowthRequest request)
     {
+        // #10967: a named system database has no tenant schema whatever its rows hold, so its reason comes before the freshness one.
+        if (!string.IsNullOrEmpty(request.HostDatabaseName)
+            && SystemDatabaseNames.Contains(request.HostDatabaseName, StringComparer.OrdinalIgnoreCase))
+        {
+            return string.Create(CultureInfo.InvariantCulture, $"{request.HostDatabaseName} is a system database, and no schema in master, model, msdb or tempdb is a tenant, so there is no tenant schema to add more of.");
+        }
+
         if (!string.IsNullOrEmpty(request.HostDatabaseName)
             && ObservedHosts(request).Contains(request.HostDatabaseName, StringComparer.Ordinal)
             && !request.Databases.Any(d => string.Equals(d.HostDatabaseName, request.HostDatabaseName, StringComparison.Ordinal)))
@@ -428,7 +435,11 @@ public static class TenantGrowthEngine
 
         if (request.Databases.Count == 0)
         {
-            return "No module CPU and no index size tied to a schema were read for this server in the window, so there is no tenant schema to add more of. The procedure_stats and index_object_stats collectors have not run in it, or the server runs no procedure, trigger or function.";
+            /* #10967: when the read found an index run, the index collector has run, and the empty note names that run, so the reason
+               says the run is too old to give a schema a size rather than that the collector may not have run. */
+            return request.NewestIndexRunUtc is not null
+                ? "No module CPU and no index size tied to a schema were read for this server in the window, so there is no tenant schema to add more of. The newest index_object_stats run is older than the recent days that give a schema its size, and no procedure_stats row in the window counts module CPU (the collector has not run in it, has stored only baseline rows, or the server runs no procedure, trigger or function)."
+                : "No module CPU and no index size tied to a schema were read for this server in the window, so there is no tenant schema to add more of. The procedure_stats and index_object_stats collectors have not run in it, or the server runs no procedure, trigger or function.";
         }
 
         return !string.IsNullOrEmpty(request.HostDatabaseName)

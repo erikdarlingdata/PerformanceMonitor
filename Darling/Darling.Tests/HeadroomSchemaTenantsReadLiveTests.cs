@@ -331,7 +331,7 @@ FROM generate_series(0, 19) AS g",
             var root = await AnswerAsync(postgres, 2, "schema", ct);
             Assert.Equal("empty", Text(root, "tenants_status"));
             Assert.Contains("No module CPU and no index size tied to a schema were read", Text(root, "tenants_note"), StringComparison.Ordinal);
-            Assert.EndsWith("No index_object_stats run is stored at or before as_of.", Text(root, "tenants_note"), StringComparison.Ordinal);
+            Assert.EndsWith("The read found no index_object_stats run at or before as_of.", Text(root, "tenants_note"), StringComparison.Ordinal);
             Assert.Equal(1.0, root.GetProperty("cpu").GetProperty("queries_multiplier_applied").GetDouble());
         });
     }
@@ -356,12 +356,16 @@ FROM generate_series(0, 9) AS g",
             Assert.Equal("empty", Text(root, "tenants_status"));
             Assert.False(root.TryGetProperty("tenants", out var section) && section.ValueKind == JsonValueKind.Object);
             Assert.EndsWith($"The newest index_object_stats run at or before as_of is {legacyRun.ToString("o", CultureInfo.InvariantCulture)}.", Text(root, "tenants_note"), StringComparison.Ordinal);
+            // #10967: beside a named run the reason says the run is too old, not that the index collector may not have run.
+            Assert.Contains("The newest index_object_stats run is older than the recent days that give a schema its size", Text(root, "tenants_note"), StringComparison.Ordinal);
+            Assert.DoesNotContain("index_object_stats collectors have not run", Text(root, "tenants_note"), StringComparison.Ordinal);
         });
     }
 
     /// <summary>#10967: stale's index rows end 5 days before as_of, inside the size window but past the 3 recent days, so none of its
     /// schemas has a size, and it has no module CPU. database_name stale names a collected database with no tenant schema: the answer is
-    /// empty, not refused as a database that is not collected.</summary>
+    /// empty, not refused as a database that is not collected. stale.old also has one baseline procedure stats row (a sample interval of
+    /// 0), which counts no CPU, so it gives stale no unit with neither measured CPU nor size.</summary>
     [Fact]
     public async Task A_database_name_whose_index_rows_are_all_older_than_the_recent_days_answers_empty_not_invalid()
     {
@@ -373,6 +377,10 @@ FROM generate_series(0, 9) AS g",
 SELECT 9700 + g, $1::timestamp - g * interval '1 day', $2, $3, 'stale', 8, 'old', 401, 't401', 1, 100, 100, 0, 0
 FROM generate_series(0, 4) AS g",
                 DarlingMcpTestData.Naive(AsOf.AddDays(-5)), BoxId, BoxServer);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.procedure_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
+VALUES (9799, $1, $2, $3, 'stale', 'old', 'p_old', '0x0f', 5000000, 1000, 10, 0)",
+                DarlingMcpTestData.Naive(AsOf.AddHours(-2)), BoxId, BoxServer);
         }, async (postgres, ct) =>
         {
             var reply = await ToolAsync(postgres, 2, "schema", ct, database: "stale");
@@ -555,8 +563,9 @@ FROM generate_series(0, 19) AS g",
                 foreach (var key in new[] { "nearest_at_tenants", "nearest_at_upper" })
                 {
                     var nearest = storage.GetProperty(key);
-                    Assert.Equal(DarlingMcpHeadroomTenants.CutName(database), nearest.GetProperty("database").GetString());
-                    Assert.Equal(DarlingMcpHeadroomTenants.CutName(fileName), nearest.GetProperty("file_name").GetString());
+                    // 128 letters, one part: its first 16 and "...".
+                    Assert.Equal("dddddddddddddddd...", nearest.GetProperty("database").GetString());
+                    Assert.Equal("ffffffffffffffff...", nearest.GetProperty("file_name").GetString());
                 }
             }
         });
