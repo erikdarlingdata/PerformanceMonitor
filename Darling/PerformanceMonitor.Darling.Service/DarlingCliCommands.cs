@@ -8944,6 +8944,13 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
             var scope = DescribeReadbackScope(row.ServerId, row.ServerLabel);
             var frequency = row.FrequencyMinutes is int f ? DescribeFrequency(f) : "(default)";
             var retention = row.RetentionDays is int r ? string.Format(CultureInfo.InvariantCulture, "{0} days", r) : "(default)";
+            /* #11043: a stored fleet retention under the baseline window is what the purge raises, so the line says the days the store keeps. */
+            if (row.ServerId is null && row.RetentionDays is int stored
+                && DarlingRetention.EffectivePurgeRetentionDays(row.CollectorName, stored) is var kept && kept != stored)
+            {
+                retention += string.Format(CultureInfo.InvariantCulture, " (the purge keeps {0} days: the anomaly baselines read that many)", kept);
+            }
+
             var line = string.Format(
                 CultureInfo.InvariantCulture,
                 "  {0}: enabled={1}  frequency={2}  retention={3}",

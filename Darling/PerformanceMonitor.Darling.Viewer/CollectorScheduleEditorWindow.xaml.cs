@@ -16,6 +16,7 @@ using System.Windows.Controls;
 using System.Windows.Threading;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
@@ -104,6 +105,13 @@ public partial class CollectorScheduleEditorWindow : Window
         FooterHintText.Text +=
             $" Delta collectors ({string.Join(", ", deltaNames)}) accept at most {CollectorDeltaCalculator.MaxDeltaFrequencyMinutes} minutes: " +
             $"past the {CollectorDeltaCalculator.DefaultMaxGapSeconds / 60}-minute delta gap policy every reading would be discarded as stale and recorded as zero.";
+
+        /* #11043: the collectors whose raw rows the anomaly baselines read keep at least the baseline window, so the hint names them. */
+        var baselineNames = CollectorSchedulePresets.BuildDefaultSchedule()
+            .Where(s => CollectorScheduleBounds.RetentionFloorDays(s.Name) > 1)
+            .Select(s => s.Name);
+        FooterHintText.Text +=
+            $" Keep (days) is at least {BaselineMath.BaselineWindowDays} for {string.Join(", ", baselineNames)}: the anomaly baselines read {BaselineMath.BaselineWindowDays} days of their rows, so a lower value is refused.";
 
         await ReloadSchedulesAsync();
         await ReloadRunTimesAsync();
