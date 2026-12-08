@@ -14,8 +14,9 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Server configuration from sys.configurations (on-load only, not scheduled). Extracted
-/// verbatim from Lite's RemoteCollectorService.ServerConfig.cs.
+/// Server configuration from sys.configurations. Checked hourly by default (#11009), and written only when a
+/// setting changed or the newest stored capture is a day old. Scheduled at 0 or daily or slower, it writes a full
+/// capture every run. Extracted verbatim from Lite's RemoteCollectorService.ServerConfig.cs.
 /// </summary>
 public sealed class ServerConfigCollector : CollectorDefinitionBase<ServerConfigCollector.Row>
 {
