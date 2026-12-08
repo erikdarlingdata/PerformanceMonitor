@@ -385,10 +385,10 @@ public sealed class PerfCastPlanRiskEngineTests
         Assert.Equal(PlanRiskEngine.StateNothingFlagged, beside.State);
         Assert.Equal(2, beside.PlansParsed);
         Assert.Equal("The 1 query whose plan was judged against a line does not pass the most one query can be granted by 10x data, and none of the 2 queries with the most CPU spills in reach. " + Tail
-            + " 1 of them has a fixed grant that does not scale with rows, so it is not judged on its grant.", beside.Sentence);
+            + " 1 of the ranked queries has a fixed grant that does not scale with rows, so it is not judged on its grant.", beside.Sentence);
 
         var two = Compute(20000, Candidate("0xA", Grant(1000, 2100)), Candidate("0xB", fixedPlan, rank: 2), Candidate("0xC", fixedPlan, rank: 3));
-        Assert.EndsWith(" 2 of them have a fixed grant that does not scale with rows, so they are not judged on their grants.", two.Sentence, StringComparison.Ordinal);
+        Assert.EndsWith(" 2 of the ranked queries have a fixed grant that does not scale with rows, so they are not judged on their grants.", two.Sentence, StringComparison.Ordinal);
         Assert.StartsWith("The 1 query whose plan was judged against a line does not pass", two.Sentence, StringComparison.Ordinal);
 
         /* With the spills unread the state is spills_not_read, and the fixed grant is still named apart. */
@@ -397,6 +397,29 @@ public sealed class PerfCastPlanRiskEngineTests
         Assert.Equal(PlanRiskEngine.StateSpillsNotRead, unread.State);
         Assert.StartsWith("No query's grant was judged against a line. " + Tail + " It has a fixed grant that does not scale with rows, so it is not judged on its grant. ",
             unread.Sentence, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PlanThatAsksForNoGrant_IsNamedApart_NotCalledAFixedGrant()
+    {
+        /* #11072: a plan with no MemoryGrantInfo parses with a serial desired grant of 0 KB. With a store line it has a line, and it does
+           not scale, but it asks for no grant, so the sentence says that and never calls it a fixed grant. */
+        var noGrant = new PlanRiskPlanFacts(0, 0, false, null, false, []);
+        const string Tail = "Not a forecast of the plans SQL Server picks.";
+
+        var alone = Compute(1000, Candidate("0xA", noGrant));
+        Assert.Equal(PlanRiskEngine.StateNothingFlagged, alone.State);
+        Assert.Equal(1, alone.PlansParsed);
+        Assert.Equal("No query's grant was judged against a line, and the 1 query with the most CPU has no spill in reach. " + Tail
+            + " It asks for no memory grant, so it is not judged on a grant.", alone.Sentence);
+
+        var beside = Compute(20000, Candidate("0xA", Grant(1000, 2100)), Candidate("0xB", noGrant, rank: 2));
+        Assert.Equal("The 1 query whose plan was judged against a line does not pass the most one query can be granted by 10x data, and none of the 2 queries with the most CPU spills in reach. " + Tail
+            + " 1 of the ranked queries asks for no memory grant, so it is not judged on a grant.", beside.Sentence);
+
+        var two = Compute(20000, Candidate("0xA", Grant(1000, 2100)), Candidate("0xB", noGrant, rank: 2), Candidate("0xC", noGrant, rank: 3));
+        Assert.EndsWith(" 2 of the ranked queries ask for no memory grant, so they are not judged on a grant.", two.Sentence, StringComparison.Ordinal);
+        Assert.DoesNotContain("fixed grant", two.Sentence, StringComparison.Ordinal);
     }
 
     [Fact]

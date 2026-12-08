@@ -176,10 +176,12 @@ public static class PlanRiskEngine
         {
             /* #11072: with the spills unread, a spilling query goes unlisted, so the state does not say nothing is flagged. */
             state = request.SpillsRead ? StateNothingFlagged : StateSpillsNotRead;
-            /* A fixed grant has a line but Judge never compares it (it does not scale with rows), so the sentence counts only the plans it
-               compared and names the fixed grants apart. */
-            int fixedGrants = candidates.Count(c => c.Plan is { } p && HasLine(p, request.StoreLineKb) && !Scales(p));
-            int compared = parsed - fixedGrants;
+            /* A fixed grant, and a plan that asks for no grant (serial desired 0 KB, as a plan with no MemoryGrantInfo parses), has a line
+               but Judge never compares it (it does not scale with rows), so the sentence counts only the plans it compared and names the
+               others apart. */
+            int noGrant = candidates.Count(c => c.Plan is { } p && HasLine(p, request.StoreLineKb) && p.SerialDesiredKb == 0);
+            int fixedGrants = candidates.Count(c => c.Plan is { } p && HasLine(p, request.StoreLineKb) && p.SerialDesiredKb > 0 && !Scales(p));
+            int compared = parsed - fixedGrants - noGrant;
             string nonePasses = compared switch
             {
                 0 => "No query's grant was judged against a line",
@@ -193,8 +195,15 @@ public static class PlanRiskEngine
             if (fixedGrants > 0)
             {
                 sentence += fixedGrants == 1
-                    ? $" {OfThem(candidates.Count, 1)} has a fixed grant that does not scale with rows, so it is not judged on its grant."
-                    : $" {OfThem(candidates.Count, fixedGrants)} have a fixed grant that does not scale with rows, so they are not judged on their grants.";
+                    ? $" {OfRanked(candidates.Count, 1)} has a fixed grant that does not scale with rows, so it is not judged on its grant."
+                    : $" {OfRanked(candidates.Count, fixedGrants)} have a fixed grant that does not scale with rows, so they are not judged on their grants.";
+            }
+
+            if (noGrant > 0)
+            {
+                sentence += noGrant == 1
+                    ? $" {OfRanked(candidates.Count, 1)} asks for no memory grant, so it is not judged on a grant."
+                    : $" {OfRanked(candidates.Count, noGrant)} ask for no memory grant, so they are not judged on a grant.";
             }
         }
 
@@ -226,6 +235,11 @@ public static class PlanRiskEngine
     /// query is ranked, else "N of them" (#11072).</summary>
     private static string OfThem(int candidates, int count) =>
         candidates == 1 ? "It" : string.Create(Inv, $"{count} of them");
+
+    /// <summary>The subject of a clause about <paramref name="count"/> plans not compared with their line: "It" when only one query is
+    /// ranked, else "N of the ranked queries" (#11072).</summary>
+    private static string OfRanked(int candidates, int count) =>
+        candidates == 1 ? "It" : string.Create(Inv, $"{count} of the ranked queries");
 
     /// <summary>The clause that says how <paramref name="count"/> unjudged plans are judged, in the singular at 1 (#11072).</summary>
     private static string OnlySpills(bool spillsRead, int count) => (spillsRead, count == 1) switch
