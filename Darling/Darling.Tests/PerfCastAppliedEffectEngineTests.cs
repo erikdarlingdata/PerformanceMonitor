@@ -165,9 +165,13 @@ public sealed class PerfCastAppliedEffectEngineTests
         Assert.Equal(8, set8.Members!.Count);
         Assert.Equal(AppliedChangeRules.StateUnmeasured, eight.State);
         Assert.Equal(AppliedChangeRules.ReasonTooFewControls, eight.NotMeasuredReason);
-        Assert.Equal(8, eight.ControlCount);
+        // The store has the 10 same-engine servers it needs (9 candidates and the changed one), but only 8 controls qualify of the 9 needed.
         Assert.Equal(9, eight.SameEngineCandidates);
         Assert.Equal(10, eight.ServersNeeded);
+        Assert.Equal(eight.ServersNeeded, eight.SameEngineCandidates + 1);
+        Assert.Equal(8, eight.ControlCount);
+        Assert.Equal(9, AppliedChangeRules.MinimumControls);
+        Assert.True(eight.ControlCount < AppliedChangeRules.MinimumControls);
         NoNumbers(eight);
 
         var (_, nine) = Run(changed, Controls(9));
@@ -420,5 +424,293 @@ public sealed class PerfCastAppliedEffectEngineTests
             set.Excluded.ToArray());
         Assert.Equal(new[] { 66, 67, 68 }, set.Members!.ToArray());
         Assert.Equal(7, set.SameEngineCandidates);
+    }
+
+    // The percent is null when the median ratio is 0, and the effect in cores and the band stand.
+    [Fact]
+    public void EffectPercentIsNullWhenTheMedianRatioIsZero()
+    {
+        // Five of nine controls report 0.0 cores every after hour, so the sorted ratios are 0, 0, 0, 0, 0, 1, 1, 1, 1 and m is 0.
+        var controls = Enumerable.Range(0, 9).Select(i => Server(2 + i, 2.0, i < 5 ? 0.0 : 1.0)).ToList();
+
+        var (_, effect) = Run(Server(1, 3.0, 0.9), controls);
+
+        Assert.Equal(AppliedChangeRules.StateMeasured, effect.State);
+        Assert.Equal(9, effect.ControlCount);
+        Assert.Equal(0.0, Value(effect.MedianRatio));
+        Assert.Null(effect.EffectPercent);
+        Assert.True(double.IsFinite(Value(effect.EffectCores)), $"effect {effect.EffectCores}");
+        Near(Value(effect.AfterMeanCores), effect.EffectCores);
+        Assert.True(double.IsFinite(Value(effect.BandLowCores)), $"band low {effect.BandLowCores}");
+        Assert.True(double.IsFinite(Value(effect.BandHighCores)), $"band high {effect.BandHighCores}");
+        Assert.True(double.IsFinite(Value(effect.EffectPercentOfBox)), $"percent of box {effect.EffectPercentOfBox}");
+    }
+
+    public static TheoryData<int> FloorCounts
+    {
+        get
+        {
+            var data = new TheoryData<int>();
+            for (int n = AppliedChangeRules.CoverageHours; n <= AppliedChangeRules.WindowHours; n++)
+            {
+                data.Add(n);
+            }
+
+            return data;
+        }
+    }
+
+    // A flat series at exactly the 0.1-core floor holds it, and 0.09 does not, at every hour count from 152 to 168 and at every floor site.
+    [Theory]
+    [MemberData(nameof(FloorCounts))]
+    public void FlatSeriesAtTheFloorHoldsItAtEveryHourCount(int n)
+    {
+        var w = AppliedChangeEffectEngine.Window(Applied);
+        var controls = Controls(12);
+        // The first 168 - n hours of the window have no value, so n hours count.
+        AppliedChangeServer BeforeHours(AppliedChangeServer s) => EditHours(s, (h, v) => h < w.BeforeStartUtc.AddHours(168 - n) ? null : v);
+        AppliedChangeServer AfterHours(AppliedChangeServer s) => EditHours(s, (h, v) => w.InAfter(h) && h < w.AfterStartUtc.AddHours(168 - n) ? null : v);
+
+        // The changed server (changed_server_too_idle), over n paired hours.
+        var (_, atFloor) = Run(AfterHours(Server(1, 0.1, flat: true)), controls);
+
+        Assert.Equal(AppliedChangeRules.StateMeasured, atFloor.State);
+        Assert.Equal(n, atFloor.PairedHours);
+
+        var (_, below) = Run(AfterHours(Server(1, 0.09, flat: true)), controls);
+
+        Assert.Equal(AppliedChangeRules.ReasonChangedServerTooIdle, below.NotMeasuredReason);
+
+        // At start (rule 6), over n before hours.
+        var set = AppliedChangeEffectEngine.SelectControls(
+            Server(1, 3.0), [.. controls, BeforeHours(Server(40, 0.1, flat: true)), BeforeHours(Server(41, 0.09, flat: true))], Applied);
+
+        Assert.Contains(40, set.Members!);
+        Assert.Contains(new AppliedChangeExclusion(41, AppliedChangeRules.ExcludedTooIdle), set.Excluded);
+
+        // At measurement (the paired before mean drop), over n paired hours as the hours read then.
+        var (_, drop) = Run(
+            Server(1, 3.0, 0.9), [.. controls, Server(40, 2.0), Server(41, 2.0)],
+            atMeasure: [.. controls, AfterHours(Server(40, 0.1, flat: true)), AfterHours(Server(41, 0.09, flat: true))]);
+
+        Assert.Contains(40, drop.Members);
+        Assert.Equal(new[] { new AppliedChangeExclusion(41, AppliedChangeRules.ExcludedTooIdle) }, drop.Dropped.ToArray());
+    }
+
+    // An effect of rounding size on equal ratios is within noise: 2.1 - 3 * 0.7 is 4.4e-16 in doubles, not 0.
+    [Fact]
+    public void ZeroEffectFromRoundingIsWithinNoise()
+    {
+        var w = AppliedChangeEffectEngine.Window(Applied);
+        var controls = Enumerable.Range(0, 9).Select(i => EditHours(Server(2 + i, 1.0, flat: true), (h, v) => w.InAfter(h) ? 0.7 : v)).ToList();
+        var changed = EditHours(Server(1, 3.0, flat: true), (h, v) => w.InAfter(h) ? 2.1 : v);
+
+        var (_, effect) = Run(changed, controls);
+
+        Assert.Equal(AppliedChangeRules.StateMeasured, effect.State);
+        Near(0.7, effect.MedianRatio);
+        Near(0.0, effect.EffectCores);
+        Assert.Equal(effect.BandLowCores, effect.BandHighCores);
+        Assert.True(effect.WithinNoise, $"band {effect.BandLowCores} to {effect.BandHighCores}");
+    }
+
+    // Reason 5: another applied change on the changed server inside [before start, after end).
+    [Fact]
+    public void ChangedServerWithAnotherChangeInsideItsWindowIsUnmeasured()
+    {
+        var w = AppliedChangeEffectEngine.Window(Applied);
+        var controls = Controls(12);
+
+        var (_, inside) = Run(Server(1, 3.0, 0.9) with { AppliedChangesUtc = [w.AfterStartUtc.AddHours(40)] }, controls);
+
+        Assert.Equal(AppliedChangeRules.StateUnmeasured, inside.State);
+        Assert.Equal(AppliedChangeRules.ReasonOverlappingChange, inside.NotMeasuredReason);
+        NoNumbers(inside);
+
+        var (_, first) = Run(Server(1, 3.0, 0.9) with { AppliedChangesUtc = [w.BeforeStartUtc] }, controls);
+
+        Assert.Equal(AppliedChangeRules.ReasonOverlappingChange, first.NotMeasuredReason);
+
+        var (_, outside) = Run(Server(1, 3.0, 0.9) with { AppliedChangesUtc = [w.AfterEndUtc, w.BeforeStartUtc.AddMinutes(-1)] }, controls);
+
+        Assert.Equal(AppliedChangeRules.StateMeasured, outside.State);
+    }
+
+    // The counted hours' CPU count alone, with no sample change, is a box change at start, at measurement and for the changed server.
+    [Fact]
+    public void BoxChangeSeenOnlyInTheHourlyCountIsABoxChange()
+    {
+        var w = AppliedChangeEffectEngine.Window(Applied);
+        var controls = Controls(11);
+        AppliedChangeServer HourCount(AppliedChangeServer s, DateTime from) =>
+            s with { Hours = s.Hours.Select(h => h.HourUtc >= from && h.HourUtc < from.AddHours(3) ? h with { CpuCount = 16 } : h).ToList() };
+        var startCount = HourCount(Server(20, 2.0), w.BeforeStartUtc.AddHours(30));
+        var laterCount = HourCount(Server(21, 2.0), w.AfterStartUtc.AddHours(30));
+
+        Assert.All(startCount.CpuCounts.Concat(laterCount.CpuCounts), c => Assert.Equal(Cpus, c.CpuCount));
+
+        var (set, effect) = Run(Server(1, 3.0, 0.9), [.. controls, startCount, laterCount]);
+
+        Assert.Contains(new AppliedChangeExclusion(20, AppliedChangeRules.ExcludedBoxChanged), set.Excluded);
+        Assert.Contains(21, set.Members!);
+        Assert.Equal(AppliedChangeRules.StateMeasured, effect.State);
+        Assert.Contains(new AppliedChangeExclusion(21, AppliedChangeRules.ExcludedBoxChanged), effect.Dropped);
+
+        var (_, changedCount) = Run(HourCount(Server(1, 3.0, 0.9), w.AfterStartUtc.AddHours(30)), controls);
+
+        Assert.Equal(AppliedChangeRules.ReasonChangedServerBoxChanged, changedCount.NotMeasuredReason);
+        NoNumbers(changedCount);
+    }
+
+    // A different CPU count in a row before the before window is no box change, and the box count is the windows' count.
+    [Fact]
+    public void ACountInARowBeforeTheWindowsIsNotABoxChange()
+    {
+        var w = AppliedChangeEffectEngine.Window(Applied);
+        var controls = Controls(12);
+        AppliedChangeServer EarlyRow(AppliedChangeServer s) =>
+            s with { Hours = [new AppliedChangeHour(w.BeforeStartUtc.AddHours(-1), s.Hours[0].MeanCoresUsed * 2, 16), .. s.Hours] };
+
+        var (set, effect) = Run(EarlyRow(Server(1, 3.0, 0.8)), [.. controls, EarlyRow(Server(20, 2.0))]);
+
+        Assert.Contains(20, set.Members!);
+        Assert.Contains(20, effect.Members);
+        Assert.Equal(AppliedChangeRules.StateMeasured, effect.State);
+        Assert.True(Value(effect.EffectCores) < 0, $"effect {effect.EffectCores}");
+        Near(Value(effect.EffectCores) / Cpus * 100, effect.EffectPercentOfBox);
+    }
+
+    // Each dropped member carries its drop rule, and the members left are measured.
+    [Fact]
+    public void EachDroppedMemberCarriesItsRule()
+    {
+        var w = AppliedChangeEffectEngine.Window(Applied);
+        var start = Controls(14);
+        var later = start.Where(c => c.ServerId != 2).Select(c => c.ServerId switch
+        {
+            // 151 after hours.
+            3 => EditHours(c, (h, v) => w.InAfter(h) && h < w.AfterStartUtc.AddHours(17) ? null : v),
+            // 152 before hours and 152 after hours, on different hours of the week, so 136 paired.
+            4 => EditHours(c, (h, v) => h < w.BeforeStartUtc.AddHours(16) || h >= w.AfterEndUtc.AddHours(-16) ? null : v),
+            // The before hours as read now are 0.05 cores.
+            5 => EditHours(c, (h, v) => w.InBefore(h) ? 0.05 : v),
+            6 => c with { ChangeWindows = [new AppliedChangeSpan(w.AfterStartUtc.AddHours(10), w.AfterStartUtc.AddHours(12))] },
+            _ => c,
+        }).ToList();
+
+        var (set, effect) = Run(Server(1, 3.0, 0.9), start, atMeasure: later);
+
+        Assert.Equal(14, set.Members!.Count);
+        Assert.Equal(
+            new[]
+            {
+                new AppliedChangeExclusion(2, AppliedChangeRules.ExcludedRemoved),
+                new AppliedChangeExclusion(3, AppliedChangeRules.ExcludedTooFewHours),
+                new AppliedChangeExclusion(4, AppliedChangeRules.ExcludedTooFewPairedHours),
+                new AppliedChangeExclusion(5, AppliedChangeRules.ExcludedTooIdle),
+                new AppliedChangeExclusion(6, AppliedChangeRules.ExcludedChangeWindow),
+            },
+            effect.Dropped.ToArray());
+        Assert.Equal(AppliedChangeRules.StateMeasured, effect.State);
+        Assert.Equal(14, effect.ControlsChosen);
+        Assert.Equal(9, effect.ControlCount);
+    }
+
+    // When two rules apply, the first in order wins: at start, at measurement for a member, and for the changed server.
+    [Fact]
+    public void TheFirstFailingRuleWins()
+    {
+        var w = AppliedChangeEffectEngine.Window(Applied);
+        var controls = Controls(12);
+        var changed = Server(1, 3.0, 0.9);
+
+        // At start: resized and idle is box_changed (rule 5 before 6), idle with its own change is too_idle (rule 6 before 7).
+        var set = AppliedChangeEffectEngine.SelectControls(
+            changed,
+            [.. controls, Resized(Server(70, 0.05, flat: true), w.BeforeStartUtc.AddHours(50), 16), Server(71, 0.05, flat: true) with { AppliedChangesUtc = [Applied.AddHours(5)] }],
+            Applied);
+
+        Assert.Contains(new AppliedChangeExclusion(70, AppliedChangeRules.ExcludedBoxChanged), set.Excluded);
+        Assert.Contains(new AppliedChangeExclusion(71, AppliedChangeRules.ExcludedTooIdle), set.Excluded);
+
+        // At measurement, a member with 151 after hours and a change window of its own: too_few_hours.
+        var later = controls.Select(c => c.ServerId == 2
+            ? EditHours(c, (h, v) => w.InAfter(h) && h < w.AfterStartUtc.AddHours(17) ? null : v) with { ChangeWindows = [new AppliedChangeSpan(Applied.AddHours(30), Applied.AddHours(31))] }
+            : c).ToList();
+
+        var (_, member) = Run(changed, controls, atMeasure: later);
+
+        Assert.Equal(new[] { new AppliedChangeExclusion(2, AppliedChangeRules.ExcludedTooFewHours) }, member.Dropped.ToArray());
+
+        // The changed server with too few paired hours and an overlapping change: changed_server_too_few_hours. Idle with one: too idle.
+        var (_, fewAndOverlap) = Run(
+            EditHours(changed, (h, v) => w.InAfter(h) && h < w.AfterStartUtc.AddHours(17) ? null : v) with { AppliedChangesUtc = [Applied.AddHours(30)] }, controls);
+
+        Assert.Equal(AppliedChangeRules.ReasonChangedServerTooFewHours, fewAndOverlap.NotMeasuredReason);
+
+        var (_, idleAndOverlap) = Run(Server(1, 0.05, flat: true) with { AppliedChangesUtc = [Applied.AddHours(30)] }, controls);
+
+        Assert.Equal(AppliedChangeRules.ReasonChangedServerTooIdle, idleAndOverlap.NotMeasuredReason);
+    }
+
+    // A resize and revert inside the hour holding a 12:30 change: the samples rule is over time, so 12:05 and 12:20 is a box change at
+    // start and 12:40 and 12:55 one at measurement, though that hour is in neither window.
+    [Fact]
+    public void ResizeAndRevertInsideTheChangeHourIsABoxChange()
+    {
+        DateTime applied = Applied.AddMinutes(30);
+        var controls = Controls(11, applied: applied);
+        AppliedChangeServer Flip(AppliedChangeServer s, int minute) => s with
+        {
+            CpuCounts = [.. s.CpuCounts, new CpuCountSample(Applied.AddMinutes(minute), 16), new CpuCountSample(Applied.AddMinutes(minute + 15), Cpus)],
+        };
+
+        var (set, effect) = Run(
+            Server(1, 3.0, 0.9, applied), [.. controls, Flip(Server(20, 2.0, applied: applied), 5), Flip(Server(21, 2.0, applied: applied), 40)], applied);
+
+        Assert.Contains(new AppliedChangeExclusion(20, AppliedChangeRules.ExcludedBoxChanged), set.Excluded);
+        Assert.Contains(21, set.Members!);
+        Assert.Equal(AppliedChangeRules.StateMeasured, effect.State);
+        Assert.Contains(new AppliedChangeExclusion(21, AppliedChangeRules.ExcludedBoxChanged), effect.Dropped);
+
+        var (atStart, _) = Run(Flip(Server(1, 3.0, 0.9, applied), 5), controls, applied);
+
+        Assert.Equal(AppliedChangeRules.ReasonChangedServerBoxChanged, atStart.NotMeasuredReason);
+        Assert.Null(atStart.Members);
+
+        var (_, atMeasure) = Run(Flip(Server(1, 3.0, 0.9, applied), 40), controls, applied);
+
+        Assert.Equal(AppliedChangeRules.ReasonChangedServerBoxChanged, atMeasure.NotMeasuredReason);
+        NoNumbers(atMeasure);
+    }
+
+    // A Local time is converted and an Unspecified one is taken as UTC, so both give the UTC answer.
+    [Fact]
+    public void LocalAndUnspecifiedTimesGiveTheUtcAnswer()
+    {
+        var w = AppliedChangeEffectEngine.Window(Applied);
+        var controls = Controls(12);
+        var changed = Server(1, 3.0, 0.8);
+        var (_, utc) = Run(changed, controls);
+        AppliedChangeServer ToLocal(AppliedChangeServer s) => s with
+        {
+            Hours = s.Hours.Select(h => h with { HourUtc = h.HourUtc.ToLocalTime() }).ToList(),
+            CpuCounts = s.CpuCounts.Select(c => c with { SampleTimeUtc = c.SampleTimeUtc.ToLocalTime() }).ToList(),
+        };
+        DateTime Unspecified(DateTime t) => DateTime.SpecifyKind(t, DateTimeKind.Unspecified);
+
+        Assert.Equal(w, AppliedChangeEffectEngine.Window(Applied.ToLocalTime()));
+        Assert.Equal(w, AppliedChangeEffectEngine.Window(Unspecified(Applied)));
+
+        var (_, local) = Run(ToLocal(changed), controls.Select(ToLocal).ToList(), Applied.ToLocalTime(), w.SettledAtUtc.ToLocalTime());
+
+        Assert.Equal(AppliedChangeRules.StateMeasured, local.State);
+        Assert.Equal(utc.PairedHours, local.PairedHours);
+        Assert.Equal(utc.EffectCores, local.EffectCores);
+
+        var (_, unspecified) = Run(changed, controls, Unspecified(Applied), Unspecified(w.SettledAtUtc));
+
+        Assert.Equal(AppliedChangeRules.StateMeasured, unspecified.State);
+        Assert.Equal(utc.EffectCores, unspecified.EffectCores);
     }
 }

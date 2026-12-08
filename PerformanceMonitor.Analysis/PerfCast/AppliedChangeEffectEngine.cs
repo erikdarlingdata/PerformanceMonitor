@@ -28,8 +28,10 @@ public static class AppliedChangeRules
     /// nothing to falls outside all n controls by luck is 2/(n+1), which is at most 20% from n = 9.</summary>
     public const int MinimumControls = 9;
 
-    /// <summary>The same-engine servers a store needs for a measured effect, the changed server included: the minimum controls and the
-    /// changed server. A too_few_controls answer states it beside the store's own count, so a small site sees why it gets none.</summary>
+    /// <summary>The same-engine servers a store needs for a measured effect, the changed server included: <see cref="MinimumControls"/>
+    /// controls and the changed server. A too_few_controls reply compares it with
+    /// <see cref="AppliedChangeControlSet.SameEngineCandidates"/> + 1 (the store's same-engine servers, the changed one included), and
+    /// compares the control count with <see cref="MinimumControls"/>, so a small site sees why it gets none.</summary>
     public const int ServersNeeded = MinimumControls + 1;
 
     /// <summary>The most controls chosen, the lowest qualifying server ids.</summary>
@@ -38,10 +40,20 @@ public static class AppliedChangeRules
     /// <summary>The lowest before-window mean cores used a measured server holds. A server idling near zero gives an unstable ratio.</summary>
     public const double CoreFloor = 0.1;
 
+    /// <summary>The fraction of <see cref="CoreFloor"/> a mean may fall below it and still hold the floor, at every floor site. The
+    /// division in a compensated mean leaves a flat series at the floor one unit in the last place below it at some hour counts, and that
+    /// is rounding, not idling.</summary>
+    public const double FloorTolerance = 1e-9;
+
+    /// <summary>The fraction of the changed server's before mean under which a band end is rounding, not a change: the band holds 0
+    /// when its low end is at most this much above 0 and its high end at most this much below it.</summary>
+    public const double ZeroTolerance = 1e-9;
+
     /// <summary>Hours after the after window ends before the answer is measured: the rollup's ring-buffer collection lag and its refresh.</summary>
     public const int SettleHours = 6;
 
-    /// <summary>The most days before now an applied time may be, so a record is never written after its after window has closed.</summary>
+    /// <summary>The most days before now an applied time may be, so a record is never written after its after window has closed. The
+    /// engine does not read it: the record tool (record_perfcast_applied_change) enforces it when it writes the record.</summary>
     public const int BackdateDays = 7;
 
     /// <summary>The band's low and high fractions of the control ratios: the 80% band, as v1's inner band.</summary>
@@ -139,7 +151,8 @@ public sealed record AppliedChangeExclusion(int ServerId, string Reason);
 /// already at start, and then <paramref name="Members"/> is null. Otherwise <paramref name="Members"/> are the chosen server ids in
 /// server_id order, possibly fewer than the minimum, and <paramref name="Excluded"/> gives every other candidate's reason.
 /// <paramref name="SameEngineCandidates"/> counts the candidates that pass rules 1 and 2 (another server with the changed server's engine
-/// and Azure SQL Database flag), before the other rules and the cap: the store's same-engine servers other than the changed one.</summary>
+/// and Azure SQL Database flag), before the other rules and the cap. It leaves the changed server out, so the store's same-engine servers
+/// are SameEngineCandidates + 1, which a reply compares with <see cref="AppliedChangeRules.ServersNeeded"/>.</summary>
 public sealed record AppliedChangeControlSet(
     AppliedChangeWindow Window,
     string? NotMeasuredReason,
@@ -153,11 +166,13 @@ public sealed record AppliedChangeControlSet(
 /// (n, the members left after the drops), <paramref name="Dropped"/>, <paramref name="PairedHours"/> and
 /// <paramref name="CountedAfterHours"/>. Measured carries B and A (<paramref name="BeforeMeanCores"/>, <paramref name="AfterMeanCores"/>),
 /// m (<paramref name="MedianRatio"/>), the effect in cores (negative is cores saved), its percent, its percent of the box, and the 80% band.
-/// <paramref name="WithinNoise"/> is true when the band holds 0. The members are judged only for too_few_controls and measured: an
+/// <paramref name="EffectPercent"/> is null when m is 0, since a percent of a zero counterfactual has no meaning, and the effect in cores
+/// and the band stand. <paramref name="WithinNoise"/> is true when the band holds 0, within
+/// <see cref="AppliedChangeRules.ZeroTolerance"/> of the before mean. The members are judged only for too_few_controls and measured: an
 /// answer unmeasured for an earlier reason has <paramref name="ControlCount"/> 0 and no <paramref name="Members"/>, and a measuring one
-/// shows the chosen set. <paramref name="SameEngineCandidates"/> is the start's count of
-/// same-engine servers other than the changed one (<see cref="AppliedChangeControlSet.SameEngineCandidates"/>), shown beside
-/// <see cref="ServersNeeded"/>.
+/// shows the chosen set. <paramref name="SameEngineCandidates"/> is the start's count of same-engine servers other than the changed one
+/// (<see cref="AppliedChangeControlSet.SameEngineCandidates"/>). A reply compares SameEngineCandidates + 1 with
+/// <see cref="ServersNeeded"/>, and <paramref name="ControlCount"/> with <see cref="AppliedChangeRules.MinimumControls"/>.
 /// </summary>
 public sealed record AppliedChangeEffect(
     string State,
@@ -180,7 +195,8 @@ public sealed record AppliedChangeEffect(
     double? BandHighCores = null,
     bool WithinNoise = false)
 {
-    /// <summary>The same-engine servers a measured effect needs, the changed server included (<see cref="AppliedChangeRules.ServersNeeded"/>).</summary>
+    /// <summary>The same-engine servers a measured effect needs, the changed server included (<see cref="AppliedChangeRules.ServersNeeded"/>).
+    /// It counts the changed server and <see cref="SameEngineCandidates"/> does not, so a reply compares it with SameEngineCandidates + 1.</summary>
     public int ServersNeeded => AppliedChangeRules.ServersNeeded;
 }
 
@@ -203,10 +219,14 @@ public static class AppliedChangeEffectEngine
     /// The control set at start, from data before the applied time only. A candidate qualifies when it is not the changed server, has
     /// its engine and Azure SQL Database flag, is enabled, has <see cref="AppliedChangeRules.CoverageHours"/> before-window hours with a
     /// value, had no CPU count change between the before window's start and the applied time (by the samples and by the counted hours),
-    /// has a before-window mean of at least <see cref="AppliedChangeRules.CoreFloor"/> cores, has no applied change of its own and is
-    /// named by no change window inside <c>[before start, after end)</c>. Candidates are taken in server_id order up to
+    /// has a before-window mean of at least <see cref="AppliedChangeRules.CoreFloor"/> cores (by <see cref="BelowFloor"/>), has no
+    /// applied change of its own and is named by no change window inside <c>[before start, after end)</c>. Candidates are taken in
+    /// server_id order up to
     /// <see cref="AppliedChangeRules.ControlCap"/>, so a resumed pass picks the same set. A PostgreSQL changed server, or one whose CPU
-    /// count changed inside the before window, is unmeasured at start with no set.
+    /// count changed inside the before window, is unmeasured at start with no set. The samples rule is over time, not hour buckets, so
+    /// a resize and revert between the hour start and a mid-hour applied time is a box change at start, though that hour is in neither
+    /// window: a resize and a revert are two count changes beside the change, and the engine does not judge whether the revert restored
+    /// the workload. The same pair after the applied time in that hour is a box change at measurement.
     /// </summary>
     public static AppliedChangeControlSet SelectControls(AppliedChangeServer changed, IReadOnlyList<AppliedChangeServer> candidates, DateTime appliedAt)
     {
@@ -297,7 +317,7 @@ public static class AppliedChangeEffectEngine
             return Unmeasured(AppliedChangeRules.ReasonChangedServerTooFewHours, 0, [], [], pairedC);
         }
 
-        if (beforeC < AppliedChangeRules.CoreFloor)
+        if (BelowFloor(beforeC))
         {
             return Unmeasured(AppliedChangeRules.ReasonChangedServerTooIdle, 0, [], [], pairedC);
         }
@@ -335,7 +355,7 @@ public static class AppliedChangeEffectEngine
                     {
                         reason = AppliedChangeRules.ExcludedTooFewPairedHours;
                     }
-                    else if (before < AppliedChangeRules.CoreFloor)
+                    else if (BelowFloor(before))
                     {
                         reason = AppliedChangeRules.ExcludedTooIdle;
                     }
@@ -371,18 +391,25 @@ public static class AppliedChangeEffectEngine
         double high = afterC - Counterfactual(beforeC, q10);
         // Today's CPU count is the windows' one count: a count change inside them made the answer unmeasured above.
         int? today = changedHours.Where(h => window.InBefore(h.Key) || window.InAfter(h.Key)).Select(h => h.Value.CpuCount).FirstOrDefault();
+        double percent = afterC / beforeC / m - 1;
+        double zero = beforeC * AppliedChangeRules.ZeroTolerance;
         return new AppliedChangeEffect(
             AppliedChangeRules.StateMeasured, null, window, sameEngineCandidates, chosen.Count, members.Count, members, dropped, pairedC, countedAfter,
             BeforeMeanCores: beforeC,
             AfterMeanCores: afterC,
             MedianRatio: m,
             EffectCores: effect,
-            EffectPercent: afterC / beforeC / m - 1,
+            EffectPercent: m > 0 && double.IsFinite(percent) ? percent : null,
             EffectPercentOfBox: today is > 0 ? effect / today.Value * 100 : null,
             BandLowCores: low,
             BandHighCores: high,
-            WithinNoise: low <= 0 && high >= 0);
+            WithinNoise: low <= zero && high >= -zero);
     }
+
+    /// <summary>The <see cref="AppliedChangeRules.CoreFloor"/> rule, the one comparison at every floor site (the changed server's B, a
+    /// candidate's before mean at start, a member's paired before mean at measurement): below the floor by more than
+    /// <see cref="AppliedChangeRules.FloorTolerance"/> of it.</summary>
+    private static bool BelowFloor(double mean) => mean < AppliedChangeRules.CoreFloor * (1 - AppliedChangeRules.FloorTolerance);
 
     /// <summary>A control's change over the windows. A ratio, because a fleet-wide shift scales each server by its size.</summary>
     private static double Ratio(double after, double before) => after / before;
@@ -428,7 +455,7 @@ public static class AppliedChangeEffectEngine
             return AppliedChangeRules.ExcludedBoxChanged;
         }
 
-        if (Mean(before) < AppliedChangeRules.CoreFloor)
+        if (BelowFloor(Mean(before)))
         {
             return AppliedChangeRules.ExcludedTooIdle;
         }
@@ -538,7 +565,8 @@ public static class AppliedChangeEffectEngine
         return b.Count == 0 ? (0, 0, 0) : (b.Count, Mean(b), Mean(a));
     }
 
-    /// <summary>A mean with a compensated sum, so a flat series' mean is the value its hours hold and the floor compares that value.</summary>
+    /// <summary>A mean with a compensated sum. The division can still leave a flat series' mean one unit in the last place below the value
+    /// its hours hold (0.1 over 162 hours gives 0.09999999999999999), so the floor compares with <see cref="BelowFloor"/>.</summary>
     private static double Mean(List<double> values)
     {
         double sum = 0, compensation = 0;
