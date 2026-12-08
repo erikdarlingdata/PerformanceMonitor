@@ -7,7 +7,6 @@
  */
 
 using System;
-using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
 using System.Text;
@@ -318,39 +317,6 @@ VALUES ($3, $4, $1, $2, 'db', $5, $5, $6, $6, 10, 3600, $7, $8, $9)",
             Assert.Equal(10 - listed, planRisk.GetProperty("queries_left_off").GetInt32());
             /* The reply is written compact with the options the section's cut measures with, so its own bytes are the section's. */
             Assert.True(Encoding.UTF8.GetByteCount(planRisk.GetRawText()) <= DarlingMcpHeadroomPlanRisk.SectionBytes);
-        });
-    }
-
-    /// <summary>Times one full get_headroom_projection call and one plan risk section read on the seeded scratch store, each after one
-    /// untimed warm-up call. Both milliseconds go to the test output and the console, marked PLANRISK-TIMING.</summary>
-    [Fact]
-    public async Task TimeFullProjection()
-    {
-        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
-        {
-            await HeadroomCeilingsReadLiveTests.CpuAsync(c, ct, BoxId, BoxServer, 60);
-            for (int i = 1; i <= 10; i++)
-            {
-                await QueryRowAsync(c, ct, i, Matched.AddMinutes(30), "0xE" + i.ToString("00", CultureInfo.InvariantCulture), 10_000_000L * i, CrossingPlanXml);
-            }
-        }, async (postgres, ct) =>
-        {
-            await HeadroomCeilingsReadLiveTests.ProjectAsync(postgres, BoxServer, ct);
-            await SectionAsync(postgres, ct);
-
-            var full = Stopwatch.StartNew();
-            var root = await HeadroomCeilingsReadLiveTests.ProjectAsync(postgres, BoxServer, ct);
-            full.Stop();
-            var section = Stopwatch.StartNew();
-            var node = await SectionAsync(postgres, ct);
-            section.Stop();
-
-            Assert.Equal("plan_risk", root.GetProperty("plan_risk").GetProperty("state").GetString());
-            Assert.Equal("plan_risk", node.GetProperty("state").GetString());
-            var line = string.Create(CultureInfo.InvariantCulture,
-                $"PLANRISK-TIMING full_ms={full.Elapsed.TotalMilliseconds:0.0} section_ms={section.Elapsed.TotalMilliseconds:0.0} without_section_ms={full.Elapsed.TotalMilliseconds - section.Elapsed.TotalMilliseconds:0.0}");
-            TestContext.Current.TestOutputHelper?.WriteLine(line);
-            Console.WriteLine(line);
         });
     }
 }
