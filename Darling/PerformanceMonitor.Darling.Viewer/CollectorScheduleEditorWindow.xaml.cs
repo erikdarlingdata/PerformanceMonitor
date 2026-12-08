@@ -524,7 +524,7 @@ public partial class CollectorScheduleEditorWindow : Window
                No successful read, no write: after a failed run-time read the plan carries no run-time change and no clear, and
                after a failed schedule read the Save is refused (CollectorScheduleOverlay.BuildSavePlan). */
             var plan = CollectorScheduleOverlay.BuildSavePlan(
-                _editing, _runTimes, _scopeServerId, usesDefault, _resetToDefaults, schedulesRead: SchedulesRead, runTimesRead: RunTimesRead);
+                _editing, _runTimes, _scopeServerId, usesDefault, _resetToDefaults, schedulesRead: SchedulesRead, runTimesRead: RunTimesRead, scheduleRows: _allOverrides);
             if (plan.Refusal is string refusal)
             {
                 MessageBox.Show(refusal, "Collector Schedules", MessageBoxButton.OK, MessageBoxImage.Warning);

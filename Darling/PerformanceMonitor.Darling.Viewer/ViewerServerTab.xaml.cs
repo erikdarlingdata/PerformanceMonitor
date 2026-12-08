@@ -163,7 +163,7 @@ public partial class ViewerServerTab : UserControl
     {
         _dataService = dataService;
         _scheduleOverrides = new ViewerScheduleOverridesCache(
-            async () => await dataService.GetCollectorSchedulesAsync(),
+            async () => await dataService.GetCollectorSchedulesWithRunTimesAsync(),
             () => DateTime.UtcNow,
             ex => ViewerLogger.Warn("ViewerServerTab", $"collector schedule read failed, notes use the shipped cadence | {ex.GetType().Name}: {ex.Message}"));
         _server = server;

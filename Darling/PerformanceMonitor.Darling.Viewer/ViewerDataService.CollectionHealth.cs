@@ -691,6 +691,25 @@ LIMIT 1";
     }
 
     /// <summary>
+    /// #11009: the schedule rows with each row's run time laid on it (<see cref="CollectorScheduleOverlay.WithRunTimes"/>), for every
+    /// read that resolves a collector's interval, so a <c>server_config</c> row that sets only a run time resolves daily here as it
+    /// does in the service. A schedule read that fails propagates. A run-time read that fails costs only the run times.
+    /// </summary>
+    public async Task<IReadOnlyList<CollectorScheduleRow>> GetCollectorSchedulesWithRunTimesAsync(CancellationToken cancellationToken = default)
+    {
+        var schedules = await GetCollectorSchedulesAsync(cancellationToken);
+        try
+        {
+            return CollectorScheduleOverlay.WithRunTimes(schedules, await GetCollectorRunTimesAsync(cancellationToken));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            System.Diagnostics.Trace.TraceWarning($"#11009 the collector run times could not be read; intervals are resolved without them: {ex.GetType().Name}: {ex.Message}");
+            return schedules;
+        }
+    }
+
+    /// <summary>
     /// #4999: every collector schedule override row, the fleet-wide ones and every server's own, for the
     /// collection-health reads, which band a collector against the interval it is scheduled at. The same rows the
     /// schedule editor reads (<see cref="GetCollectorSchedulesAsync"/>); the table is sparse. A failure to read costs
@@ -701,7 +720,7 @@ LIMIT 1";
     {
         try
         {
-            return await GetCollectorSchedulesAsync(cancellationToken);
+            return await GetCollectorSchedulesWithRunTimesAsync(cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

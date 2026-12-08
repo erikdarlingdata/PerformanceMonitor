@@ -5340,7 +5340,10 @@ FROM config.config_collector_schedules";
     /// overrides: every row then keeps the shipped cadence it was judged by before, and the health read still
     /// answers. The warning goes through <see cref="ReadScope"/>: the recorder's logger when a scope is open,
     /// Trace otherwise. A cancellation is not swallowed. <paramref name="throwOnFailure"/> (#8798) lets a caller for whom an empty list would
-    /// be a wrong answer, not a degraded one, see the failure instead.
+    /// be a wrong answer, not a degraded one, see the failure instead. The rows carry the collector run times (#11009),
+    /// read from their own table and layered on by <see cref="StoreConfigProvider.MergeRunTimes"/> as the scheduler's load does:
+    /// a second command, on the same read deadline, in its own try. A run-time read that fails (a timeout, say) warns once and
+    /// returns the schedule rows without run times, and with <paramref name="throwOnFailure"/> it throws as the schedule read does.
     /// </summary>
     internal static async Task<IReadOnlyList<ScheduleOverride>> ReadScheduleOverridesAsync(
         NpgsqlDataSource postgres, int? serverId, CancellationToken cancellationToken, bool throwOnFailure = false)
@@ -5348,23 +5351,25 @@ FROM config.config_collector_schedules";
         var overrides = new List<ScheduleOverride>();
         try
         {
-            await using var command = postgres.CreateCommand(serverId is null ? AllScheduleOverridesSql : ScheduleOverridesSql);
-            command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
-            if (serverId is int scopedServerId)
+            await using (var command = postgres.CreateCommand(serverId is null ? AllScheduleOverridesSql : ScheduleOverridesSql))
             {
-                AddInt(command, scopedServerId);
-            }
+                command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+                if (serverId is int scopedServerId)
+                {
+                    AddInt(command, scopedServerId);
+                }
 
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
-            {
-                overrides.Add(new ScheduleOverride(
-                    reader.IsDBNull(0) ? null : reader.GetInt32(0),
-                    reader.GetString(1),
-                    reader.IsDBNull(2) ? null : reader.GetInt32(2),
-                    reader.IsDBNull(3) ? null : reader.GetInt32(3),
-                    reader.IsDBNull(4) ? null : reader.GetBoolean(4),
-                    reader.IsDBNull(5) ? null : reader.GetFieldValue<string[]>(5)));
+                await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+                while (await reader.ReadAsync(cancellationToken))
+                {
+                    overrides.Add(new ScheduleOverride(
+                        reader.IsDBNull(0) ? null : reader.GetInt32(0),
+                        reader.GetString(1),
+                        reader.IsDBNull(2) ? null : reader.GetInt32(2),
+                        reader.IsDBNull(3) ? null : reader.GetInt32(3),
+                        reader.IsDBNull(4) ? null : reader.GetBoolean(4),
+                        reader.IsDBNull(5) ? null : reader.GetFieldValue<string[]>(5)));
+                }
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException && !throwOnFailure)
@@ -5373,7 +5378,24 @@ FROM config.config_collector_schedules";
             return Array.Empty<ScheduleOverride>();
         }
 
-        return overrides;
+        /* #11009: a run time lives in its own table, and a schedule row with a run time and no frequency resolves to a daily
+           run (CollectorScheduleDefaults.ResolveScheduledFrequencyMinutes reads RunAtMinute off the rows). The scheduler is
+           handed the run times by StoreConfigProvider.MergeRunTimes, so every read of these rows layers them the same way,
+           or a run-time-only server_config row would read here as hourly and be called late for most of the day. A store
+           below V160 has no table and a role that may not read it gets one warning: both mean no run times, and the reader
+           answers that itself. Any other failure (a timeout, say) is its own try, so it costs the run times and never the
+           schedule rows already read: a collector with a frequency override keeps judging by it. */
+        try
+        {
+            var runTimes = await DarlingCollectorRunTimeReader.ReadRunTimesAsync(
+                postgres, serverId, logger: null, cancellationToken);
+            return StoreConfigProvider.MergeRunTimes(overrides, runTimes);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException && !throwOnFailure)
+        {
+            ReadScope.Warn($"Collection health could not read the collector run times for server {serverId}, so a collector that runs at a time of day is judged by its schedule row's frequency or its shipped cadence. The cause is logged with this entry.", ex);
+            return overrides;
+        }
     }
 
     /// <summary>

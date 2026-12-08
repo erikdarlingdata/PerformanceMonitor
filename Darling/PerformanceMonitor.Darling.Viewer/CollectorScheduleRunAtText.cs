@@ -90,7 +90,7 @@ public static class CollectorScheduleRunAtText
         }
 
         /* The whole-day rule, judged on the interval the collector really recurs at (an on-load collector re-runs daily). */
-        var interval = CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(frequencyMinutes);
+        var interval = CollectorScheduleOverlay.RunAtIntervalMinutes(collector, frequencyMinutes);
         if (!CollectorRunTime.AllowsRunAt(interval))
         {
             return CollectorRunTime.IntervalRefusalMessage(collector, interval);

@@ -227,7 +227,7 @@ public static class CollectorScheduleOverlay
 
             if (runAt is >= 0)
             {
-                var interval = CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(item.FrequencyMinutes);
+                var interval = RunAtIntervalMinutes(item.Name, item.FrequencyMinutes);
                 if (!CollectorRunTime.AllowsRunAt(interval))
                 {
                     error = CollectorRunTime.IntervalRefusalMessage(item.Name, interval);
@@ -238,6 +238,71 @@ public static class CollectorScheduleOverlay
 
         error = "";
         return true;
+    }
+
+    /// <summary>
+    /// #11009: the interval a typed run time is judged on. The editor holds effective values, so a frequency equal to the
+    /// collector's shipped default is a row that sets none (the fleet Save writes no frequency for it). That row resolves through
+    /// <see cref="CollectorScheduleDefaults.ResolveFrequencyMinutes(string, int?, int?, bool)"/> with the run time counted as set, so
+    /// a <c>server_config</c> row left at the hourly default is daily at that time, as the CLI, the MCP tool and the store read it.
+    /// A frequency that differs from the default is explicit and is judged as it is.
+    /// </summary>
+    public static int RunAtIntervalMinutes(string collector, int frequencyMinutes)
+    {
+        if (!CollectorScheduleDefaults.All.TryGetValue(collector, out var def) || frequencyMinutes != def.FrequencyMinutes)
+        {
+            return CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(frequencyMinutes);
+        }
+
+        return CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(
+            CollectorScheduleDefaults.ResolveFrequencyMinutes(collector, null, null, runAtSet: true));
+    }
+
+    /// <summary>
+    /// #11009: the schedule rows with each row's run time of day laid on it, for the reads that resolve a collector's interval
+    /// (<see cref="CollectorScheduleDefaults.ResolveEffectiveIntervalMinutes{T}"/>). A run time lives in its own table, so a
+    /// <c>server_config</c> row that sets only a run time has no schedule row, and the interval read has to see it or it reads
+    /// the hourly default for a collector that runs daily. A run time with no schedule row of its scope becomes a row that
+    /// sets no frequency.
+    /// </summary>
+    public static IReadOnlyList<CollectorScheduleRow> WithRunTimes(
+        IReadOnlyList<CollectorScheduleRow> schedules, IReadOnlyList<CollectorRunTimeRow> runTimes)
+    {
+        ArgumentNullException.ThrowIfNull(schedules);
+        ArgumentNullException.ThrowIfNull(runTimes);
+        if (runTimes.Count == 0)
+        {
+            return schedules;
+        }
+
+        var byScope = runTimes
+            .GroupBy(r => (r.ServerId, Name: r.CollectorName.ToUpperInvariant()))
+            .ToDictionary(g => g.Key, g => g.Last().RunAtMinute);
+        var merged = new List<CollectorScheduleRow>(schedules.Count);
+        var used = new HashSet<(int? ServerId, string Name)>();
+        foreach (var row in schedules)
+        {
+            var key = (row.ServerId, Name: row.CollectorName.ToUpperInvariant());
+            if (byScope.TryGetValue(key, out var runAt))
+            {
+                used.Add(key);
+                merged.Add(row with { RunAtMinute = runAt });
+            }
+            else
+            {
+                merged.Add(row);
+            }
+        }
+
+        foreach (var (key, runAt) in byScope)
+        {
+            if (!used.Contains(key))
+            {
+                merged.Add(new CollectorScheduleRow(key.ServerId, key.Name.ToLowerInvariant(), null, null, null, null, runAt));
+            }
+        }
+
+        return merged;
     }
 
     /// <summary>True when the store holds any schedule row for this server (the released rule, with no run-time rows to count).</summary>
@@ -295,7 +360,7 @@ public static class CollectorScheduleOverlay
             /* A blank scope on a fleet row writes NULL, not an empty array: at fleet level there is
                no lower layer to opt back out of, and NULL is this table's "column not overridden". */
             rows.Add(new CollectorScheduleRow(
-                null, item.Name, item.FrequencyMinutes, item.RetentionDays, item.EnabledInherited ? null : item.Enabled,
+                null, item.Name, FrequencyToWrite(item, lowerLayerSetsFrequency: false), item.RetentionDays, item.EnabledInherited ? null : item.Enabled,
                 databases.Count > 0 ? databases : null));
         }
 
@@ -303,13 +368,49 @@ public static class CollectorScheduleOverlay
     }
 
     /// <summary>
+    /// #11009: the frequency a row writes. A collector whose shipped cadence a run time turns daily (<c>server_config</c>), left at
+    /// that shipped cadence, writes no frequency when no layer under the row sets one: an explicit 60 would be hourly with a run
+    /// time, which the service refuses (it drops the run time), though <see cref="ValidateSchedule"/> accepted it. NULL falls through
+    /// to the shipped default, which resolves daily when a run time is in effect (typed on the row, or inherited from the fleet)
+    /// and hourly when none is (no run time anywhere, or a server cell of "None", which stops the fleet's), the same as the grid
+    /// shows, so the write needs no knowledge of the run time. A lower layer that sets a frequency keeps the explicit value, so
+    /// a server held at 60 under a fleet row of 120 stays at 60. Every other row writes the grid's value.
+    /// </summary>
+    /// <param name="lowerLayerSetsFrequency">The fleet row sets a frequency for this collector (always false at fleet scope,
+    /// which has no layer under it but the shipped default).</param>
+    private static int? FrequencyToWrite(CollectorScheduleEditItem item, bool lowerLayerSetsFrequency)
+    {
+        if (!lowerLayerSetsFrequency
+            && CollectorScheduleDefaults.All.TryGetValue(item.Name, out var def)
+            && item.FrequencyMinutes == def.FrequencyMinutes
+            && CollectorScheduleDefaults.ResolveFrequencyMinutes(item.Name, null, null, runAtSet: true) != def.FrequencyMinutes)
+        {
+            return null;
+        }
+
+        return item.FrequencyMinutes;
+    }
+
+    /// <summary>The collectors for which the fleet row in <paramref name="scheduleRows"/> sets a frequency (#11009).</summary>
+    private static HashSet<string> FleetFrequencyCollectors(IReadOnlyList<CollectorScheduleRow> scheduleRows) =>
+        scheduleRows
+            .Where(r => r.ServerId is null && r.FrequencyMinutes is not null)
+            .Select(r => r.CollectorName)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
     /// The full PER-SERVER override rows to persist: one explicit row per known collector (a full snapshot,
     /// matching Lite's per-server schedule model) so the server collects on EXACTLY the shown schedule
     /// regardless of the fleet layer — WYSIWYG. Used only when the server is "custom" (not using defaults).
+    /// <paramref name="scheduleRows"/> is every schedule row the editor read: its fleet rows say which collectors the fleet gives
+    /// a frequency (#11009, <see cref="FrequencyToWrite"/>).
     /// </summary>
-    public static List<CollectorScheduleRow> ToServerOverrideRows(IReadOnlyList<CollectorScheduleEditItem> edited, int serverId)
+    public static List<CollectorScheduleRow> ToServerOverrideRows(
+        IReadOnlyList<CollectorScheduleEditItem> edited, int serverId, IReadOnlyList<CollectorScheduleRow> scheduleRows)
     {
         ArgumentNullException.ThrowIfNull(edited);
+        ArgumentNullException.ThrowIfNull(scheduleRows);
+        var fleetFrequency = FleetFrequencyCollectors(scheduleRows);
 
         return edited
             .Where(item => CollectorScheduleDefaults.All.ContainsKey(item.Name))
@@ -324,7 +425,7 @@ public static class CollectorScheduleOverlay
                retention for the same reason). Writing the grid's value would store today's fleet retention on every row. A
                load of such a row leaves the fleet value on the grid (ApplyScope skips a NULL retention). */
             .Select(item => new CollectorScheduleRow(
-                serverId, item.Name, item.FrequencyMinutes, null, item.EnabledInherited ? null : item.Enabled,
+                serverId, item.Name, FrequencyToWrite(item, fleetFrequency.Contains(item.Name)), null, item.EnabledInherited ? null : item.Enabled,
                 ParseDatabases(item.DatabasesText)))
             .ToList();
     }
@@ -423,14 +524,16 @@ public static class CollectorScheduleOverlay
     /// not the clear that a Reset or a server on "Use default schedule" otherwise sends. That matters most for a server whose only
     /// override is a run-time row, which the failed read shows as a server on the default. A Save that would have to write a run time
     /// the user asked for (a time typed into a cell, or a Reset) is refused instead of dropping it silently
-    /// (<see cref="RunTimesUnreadRefusal"/>). Pure.
+    /// (<see cref="RunTimesUnreadRefusal"/>). <paramref name="scheduleRows"/> is every schedule row the window read, for the fleet
+    /// frequencies a per-server row must not undo (#11009). Pure.
     /// </summary>
     public static CollectorScheduleSavePlan BuildSavePlan(
         IReadOnlyList<CollectorScheduleEditItem> edited, IReadOnlyList<CollectorRunTimeRow> runTimes, int? serverId,
-        bool usesDefault, bool resetToDefaults, bool schedulesRead, bool runTimesRead)
+        bool usesDefault, bool resetToDefaults, bool schedulesRead, bool runTimesRead, IReadOnlyList<CollectorScheduleRow> scheduleRows)
     {
         ArgumentNullException.ThrowIfNull(edited);
         ArgumentNullException.ThrowIfNull(runTimes);
+        ArgumentNullException.ThrowIfNull(scheduleRows);
 
         if (!schedulesRead)
         {
@@ -447,7 +550,7 @@ public static class CollectorScheduleOverlay
             ? ToRunTimeChanges(edited, runTimes, serverId, usesDefault, clearRunTimes)
             : new List<CollectorRunTimeChange>();
         var rows = serverId is int server
-            ? (usesDefault ? new List<CollectorScheduleRow>() : ToServerOverrideRows(edited, server))
+            ? (usesDefault ? new List<CollectorScheduleRow>() : ToServerOverrideRows(edited, server, scheduleRows))
             : ToFleetOverrideRows(edited);
 
         return new CollectorScheduleSavePlan(null, rows, runTimeChanges, clearRunTimes);

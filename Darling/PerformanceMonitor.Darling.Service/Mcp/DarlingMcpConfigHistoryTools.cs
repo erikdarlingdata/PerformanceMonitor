@@ -45,7 +45,7 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 public sealed class DarlingMcpConfigHistoryTools
 {
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_server_config_changes"), Description("Gets server configuration change history by diffing sp_configure (sys.configurations) snapshots. Shows which settings changed and their old vs new configured/in-use values. NOTE: this edition captures config on server connect (not on a fixed schedule), so changes are detected between connect snapshots and need at least two; requires_restart and the setting description are not collected and are omitted.")]
+    [McpServerTool(Name = "get_server_config_changes"), Description("Gets server configuration change history by diffing sp_configure (sys.configurations) snapshots. Shows which settings changed and their old vs new configured/in-use values. NOTE: the configuration is checked hourly and written when it changes, with a full capture at least daily, so a change shows within the hour and needs at least two captures; requires_restart and the setting description are not collected and are omitted.")]
     public static async Task<string> GetServerConfigChanges(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -85,7 +85,7 @@ public sealed class DarlingMcpConfigHistoryTools
                 /* #10250: a collector with no run ever logged looked at nothing, so the empty answer is unavailable (an offline server keeps its offline
                    answer). Lite's twin. */
                 return await DarlingRuntimePrecondition.NeverRanAsync(postgres, resolved.ServerId, resolved.DisplayName, "server_config",
-                    await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, NoChanges(resolved.DisplayName, hours_back, DistinctCaptures(snapshots.Select(s => s.CaptureTime), UpperEdge(as_of, windowEndNaive)), emptyNotice), cancellationToken, windowStart), cancellationToken);
+                    await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, NoChanges(resolved.DisplayName, hours_back, DistinctCaptures(snapshots.Select(s => s.CaptureTime), UpperEdge(as_of, windowEndNaive)), emptyNotice, serverConfig: true), cancellationToken, windowStart), cancellationToken);
             }
 
             var notice = await ReadNoticeAsync(postgres, "server_config", resolved.ServerName, windowStart, windowEndNaive, emptyAnswer: false, logger, cancellationToken);
@@ -492,14 +492,22 @@ public sealed class DarlingMcpConfigHistoryTools
 
     /// <summary>The "empty" miss for a change tool — distinguishes "no snapshots collected yet" from "snapshots
     /// exist but nothing changed", so a caller understands why the history is empty (the on-connect cadence).</summary>
-    private static string NoChanges(string serverName, int hoursBack, int snapshotCount, McpWindowNotice notice, string? databaseScope = null) =>
+    private static string NoChanges(string serverName, int hoursBack, int snapshotCount, McpWindowNotice notice, string? databaseScope = null, bool serverConfig = false) =>
         McpHelpers.Status(
             "empty",
             snapshotCount <= 1
-                ? (databaseScope is null
-                    ? "No configuration change history yet: fewer than two config snapshots have been captured for this server."
-                    : $"No configuration change history yet: fewer than two config snapshots have been captured for {databaseScope} on this server.")
-                  + " Config is captured when the service connects to the server, so changes appear once a second connect snapshot exists."
+                ? serverConfig
+                    /* #11009: server_config is checked hourly, or once a day at a run time, and stored when a setting changed or the
+                       newest capture is a day old, so fewer than two captures (counted over the stored history up to the answer's
+                       upper edge, DistinctCaptures) leave nothing to compare. Zero and one say different things. */
+                    ? (snapshotCount == 0
+                        ? "No server configuration capture is stored for this server yet."
+                        : "Only one server configuration capture is stored for this server, so there is nothing to compare it with.")
+                      + " The service checks the configuration hourly, or once a day at the collector's run time when one is set, and stores a capture when a setting changed or the newest capture is a day old. A change shows after the next check that sees it."
+                    : (databaseScope is null
+                        ? "No configuration change history yet: fewer than two config snapshots have been captured for this server."
+                        : $"No configuration change history yet: fewer than two config snapshots have been captured for {databaseScope} on this server.")
+                      + " Config is captured when the service connects to the server, so changes appear once a second connect snapshot exists."
                 : $"No configuration changes detected {McpHelpers.InTheLast($"{hoursBack} hours")} across the captured snapshots{(databaseScope is null ? "" : " for " + databaseScope)}.",
             notice.IsUnavailable
                 ? (object)new { server = serverName, snapshot_count = snapshotCount }

@@ -35,8 +35,9 @@ namespace PerformanceMonitor.Analysis;
 ///
 /// <para><b>There is no change table.</b> The issue text speaks of <c>server_config_changes</c> rows; no such
 /// table exists on either SKU. <c>server_config</c> is an APPEND-ONLY snapshot table that the config
-/// collector fills ON CONNECT (<c>CollectorScheduleDefaults["server_config"]</c> is frequency 0, both
-/// SKUs), and a "change" is what <c>ConfigChangeDiff.DiffServerConfigChanges</c> derives from two
+/// collector checks hourly by default (#11009, <c>CollectorScheduleDefaults["server_config"]</c>, both
+/// SKUs) and writes only when a setting changed or the newest stored capture is a day old (a full write
+/// every run when scheduled at 0 or daily or slower), and a "change" is what <c>ConfigChangeDiff.DiffServerConfigChanges</c> derives from two
 /// consecutive snapshots. Two consequences are load-bearing and both are disclosed on the fact:</para>
 /// <list type="bullet">
 ///   <item><description>The change TIME the snapshot can give is the capture that first OBSERVED the new

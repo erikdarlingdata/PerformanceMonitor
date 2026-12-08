@@ -237,15 +237,15 @@ public sealed class EngineGapNoteTests
 
         Assert.Equal(FirstCollected, fresh.ServerFirstCollectedUtc);
         Assert.Equal(FirstCollected.AddMinutes(2), fresh.ServerLastCollectedUtc);
-        Assert.NotNull(fresh.NotYetRunNote(ServerName, "server_config"));
+        Assert.NotNull(fresh.NotYetRunNote(ServerName, "database_config"));
 
         var later = await CollectorRunHistory.ReadAsync(
             fresh, () => Task.FromResult(HistoryCollectingFrom(FirstCollected.AddMinutes(1), FirstCollected.AddMinutes(30), "wait_stats")));
 
         Assert.Equal(FirstCollected, later.ServerFirstCollectedUtc);
         Assert.Equal(FirstCollected.AddMinutes(30), later.ServerLastCollectedUtc);
-        Assert.Null(later.NotYetRunNote(ServerName, "server_config"));
-        Assert.True(later.NeverRan("server_config"));
+        Assert.Null(later.NotYetRunNote(ServerName, "database_config"));
+        Assert.True(later.NeverRan("database_config"));
     }
 
     [Fact]
@@ -656,7 +656,7 @@ VALUES ($1, $2, $3, $4, $5, $6)";
         Assert.Equal(first.AddMinutes(2), fresh.ServerLastCollectedUtc);
         Assert.Equal(DateTimeKind.Utc, fresh.ServerFirstCollectedUtc!.Value.Kind);
 
-        foreach (var collector in new[] { "server_config", "trace_flags", "memory_pressure_events", "database_states" })
+        foreach (var collector in new[] { "database_config", "trace_flags", "memory_pressure_events", "database_states" })
         {
             Assert.Equal(
                 CollectorRuntimePrecondition.NotYetRunMessage(ServerName, collector, first.AddMinutes(2), first),
@@ -667,7 +667,7 @@ VALUES ($1, $2, $3, $4, $5, $6)";
         await LogAtAsync(ServerId, "wait_stats", first.AddMinutes(30));
         var later = await dataService.GetCollectorRunHistoryAsync(ServerId);
 
-        foreach (var collector in new[] { "server_config", "trace_flags", "memory_pressure_events", "database_states" })
+        foreach (var collector in new[] { "database_config", "trace_flags", "memory_pressure_events", "database_states" })
         {
             Assert.Equal(ServerTab.NeverCollectedNote(ServerName, collector), ServerTab.NoRunNote(ServerName, collector, skipped: null, later));
         }

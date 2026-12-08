@@ -123,6 +123,19 @@ public sealed partial class DarlingCollectorRunner
             }
         }
 
+        /* #11009: server_config is checked hourly and stores a capture only when a value differs from the server's newest
+           stored capture, or that capture is a day old or more, or there is none. A check that stores nothing returns 0
+           rows and is logged as a successful run like any other collector with nothing new. Before the #3099 retry loop,
+           so a re-attempt reuses the decision. */
+        if (string.Equals(definition.Name, ServerConfigCollector.Instance.Name, StringComparison.Ordinal)
+            && (object)rows is List<ServerConfigCollector.Row> configRows
+            && !await ServerConfigChangeGate.ShouldWriteAsync(
+                pgConnection, server.ServerId, _collectorFrequencyMinutes(definition.Name, server.ServerId), configRows,
+                DateTime.UtcNow, CommandTimeoutSeconds, cancellationToken))
+        {
+            return 0;
+        }
+
         /* A deadlock both of an Azure master registration's reads return is stored once: read the batch's
            own identities (time and full graph text) back from the store ONCE, here, before the #3099 retry
            loop below, and keep only the rows it does not already hold. A start-phase re-attempt reuses this

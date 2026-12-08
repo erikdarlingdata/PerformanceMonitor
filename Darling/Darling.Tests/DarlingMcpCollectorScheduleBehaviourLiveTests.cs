@@ -403,7 +403,7 @@ public sealed class DarlingMcpCollectorScheduleBehaviourLiveTests
             Assert.Equal(10, item.FrequencyMinutes);
 
             /* Saved unchanged, the row keeps NULL and its frequency: the Save does not freeze the inherited state into false. */
-            var plan = CollectorScheduleOverlay.BuildSavePlan(items, runTimes, ServerA, usesDefault: false, resetToDefaults: false, schedulesRead: true, runTimesRead: true);
+            var plan = CollectorScheduleOverlay.BuildSavePlan(items, runTimes, ServerA, usesDefault: false, resetToDefaults: false, schedulesRead: true, runTimesRead: true, scheduleRows: Array.Empty<CollectorScheduleRow>());
             Assert.Null(plan.Refusal);
             await viewer.SaveCollectorScheduleAsync(ServerA, plan.Rows, plan.RunTimeChanges, plan.ClearRunTimes, ct);
             Assert.Null(await ScalarAsync(owner, $"SELECT enabled FROM config.config_collector_schedules WHERE server_id = {ServerA} AND collector_name = '{Delta}'", ct));
@@ -419,7 +419,7 @@ public sealed class DarlingMcpCollectorScheduleBehaviourLiveTests
             after.Enabled = false;
             Assert.False(after.EnabledInherited);
             var explicitPlan = CollectorScheduleOverlay.BuildSavePlan(
-                new[] { after }, runTimes, ServerA, usesDefault: false, resetToDefaults: false, schedulesRead: true, runTimesRead: true);
+                new[] { after }, runTimes, ServerA, usesDefault: false, resetToDefaults: false, schedulesRead: true, runTimesRead: true, scheduleRows: Array.Empty<CollectorScheduleRow>());
             await viewer.SaveCollectorScheduleAsync(ServerA, explicitPlan.Rows, explicitPlan.RunTimeChanges, explicitPlan.ClearRunTimes, ct);
             Assert.False((bool)(await ScalarAsync(owner, $"SELECT enabled FROM config.config_collector_schedules WHERE server_id = {ServerA} AND collector_name = '{Delta}'", ct))!);
 

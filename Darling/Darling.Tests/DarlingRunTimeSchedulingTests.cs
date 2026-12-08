@@ -375,7 +375,7 @@ public sealed class DarlingRunTimeSchedulingTests
     /* The at-connect run of an on-load collector that has a run time: the connect seeds its slot, and the run at connect
        counts as the day's run only when it succeeded. */
 
-    private const string OnLoadCollector = "server_config";
+    private const string OnLoadCollector = "database_config";
 
     private static int RunTimeTenMinutesAgo() => (int)((DateTime.UtcNow.TimeOfDay.TotalMinutes - 10 + Daily) % Daily);
 

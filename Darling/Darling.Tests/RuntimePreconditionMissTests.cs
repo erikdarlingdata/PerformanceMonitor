@@ -439,14 +439,14 @@ public sealed class CollectorRuntimePreconditionTests
     {
         var due = FirstCollected.AddMinutes(CollectorRuntimePrecondition.FirstRunSlackMinutes);
 
-        var notYet = CollectorRuntimePrecondition.NotYetRunMessage(Server, "server_config", due.AddSeconds(-1), FirstCollected);
+        var notYet = CollectorRuntimePrecondition.NotYetRunMessage(Server, "database_config", due.AddSeconds(-1), FirstCollected);
 
         Assert.NotNull(notYet);
         Assert.EndsWith(
             "and by default this collector runs when monitoring of the server starts, then every 24 hours.",
             notYet, StringComparison.Ordinal);
-        Assert.False(CollectorRuntimePrecondition.IsInsideFirstRunGrace("server_config", due, FirstCollected));
-        Assert.Null(CollectorRuntimePrecondition.NotYetRunMessage(Server, "server_config", due, FirstCollected));
+        Assert.False(CollectorRuntimePrecondition.IsInsideFirstRunGrace("database_config", due, FirstCollected));
+        Assert.Null(CollectorRuntimePrecondition.NotYetRunMessage(Server, "database_config", due, FirstCollected));
     }
 
     /// <summary>

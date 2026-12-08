@@ -8658,10 +8658,10 @@ public static partial class DarlingCliCommands
     /// <see cref="KnownCollectorsText()"/> over the collectors <paramref name="include"/> keeps (all of them when it is null), so
     /// <see cref="CollectorRunAtUsageText"/> lists only the ones a run time can be set on. Pure.
     /// </summary>
-    internal static string KnownCollectorsText(Func<CollectorScheduleDefaults.Entry, bool>? include)
+    internal static string KnownCollectorsText(Func<string, CollectorScheduleDefaults.Entry, bool>? include)
     {
         var names = CollectorScheduleDefaults.All
-            .Where(kv => include is null || include(kv.Value))
+            .Where(kv => include is null || include(kv.Key, kv.Value))
             .OrderBy(kv => kv.Key, StringComparer.Ordinal)
             .Select(kv => kv.Value.DefaultEnabled ? kv.Key : kv.Key + " (ships OFF)")
             .ToList();
@@ -9328,7 +9328,8 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
         "runs more often than once a day is refused: change its frequency, or clear the time." + Environment.NewLine +
         Environment.NewLine +
         "Collectors that run once a day or less often by default (\"ships OFF\" = opt-in):" + Environment.NewLine +
-        KnownCollectorsText(entry => CollectorRunTime.AllowsRunAt(CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(entry.FrequencyMinutes)));
+        KnownCollectorsText((name, _) => CollectorRunTime.AllowsRunAt(CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(
+            CollectorScheduleDefaults.ResolveFrequencyMinutes(name, null, null, runAtSet: true))));
 
     /// <summary>
     /// Parses <c>--set-collector-run-at</c>'s trailing arguments STRICTLY, the posture <see cref="TryParseCollectorToggleArgs"/> takes:
@@ -9443,7 +9444,8 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
     {
         var fleet = rows.FirstOrDefault(r => r.ServerId is null);
         var server = serverId is int id ? rows.FirstOrDefault(r => r.ServerId == id) : null;
-        var frequency = CollectorScheduleDefaults.ResolveFrequencyMinutes(collectorName, server?.FrequencyMinutes, fleet?.FrequencyMinutes);
+        /* #11009: the interval is judged for a run time being written, so a server_config row with no frequency counts as daily. */
+        var frequency = CollectorScheduleDefaults.ResolveFrequencyMinutes(collectorName, server?.FrequencyMinutes, fleet?.FrequencyMinutes, runAtSet: true);
         return CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(frequency);
     }
 
@@ -9616,7 +9618,7 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
             "own, so it follows the fleet-wide row and the code default." + Environment.NewLine +
             Environment.NewLine +
             "Collectors:" + Environment.NewLine +
-            KnownCollectorsText(_ => true);
+            KnownCollectorsText((_, _) => true);
     }
 
     /// <summary>The refusal for a retention value set for ONE server. The purge reads only the fleet-wide retention (a per-server value

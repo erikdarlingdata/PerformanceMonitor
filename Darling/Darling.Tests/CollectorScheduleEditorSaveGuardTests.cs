@@ -41,7 +41,7 @@ public sealed class CollectorScheduleEditorSaveGuardTests
     public void ASave_AfterAFailedRunTimeRead_ThatChangedNothing_SendsNoRunTimeDeleteOrClear()
     {
         var plan = CollectorScheduleOverlay.BuildSavePlan(
-            Grid(), Array.Empty<CollectorRunTimeRow>(), ServerId, usesDefault: true, resetToDefaults: false, schedulesRead: true, runTimesRead: false);
+            Grid(), Array.Empty<CollectorRunTimeRow>(), ServerId, usesDefault: true, resetToDefaults: false, schedulesRead: true, runTimesRead: false, scheduleRows: Array.Empty<CollectorScheduleRow>());
 
         Assert.Null(plan.Refusal);
         Assert.Empty(plan.RunTimeChanges);
@@ -55,7 +55,7 @@ public sealed class CollectorScheduleEditorSaveGuardTests
     public void ASave_AfterASuccessfulRead_OnUseDefaultSchedule_StillClearsTheServersRunTimes()
     {
         var plan = CollectorScheduleOverlay.BuildSavePlan(
-            Grid(), new[] { new CollectorRunTimeRow(ServerId, Daily, 300) }, ServerId, usesDefault: true, resetToDefaults: false, schedulesRead: true, runTimesRead: true);
+            Grid(), new[] { new CollectorRunTimeRow(ServerId, Daily, 300) }, ServerId, usesDefault: true, resetToDefaults: false, schedulesRead: true, runTimesRead: true, scheduleRows: Array.Empty<CollectorScheduleRow>());
 
         Assert.Null(plan.Refusal);
         Assert.True(plan.ClearRunTimes);
@@ -70,7 +70,7 @@ public sealed class CollectorScheduleEditorSaveGuardTests
         grid.Single(i => i.Name == "wait_stats").FrequencyMinutes = 10;
 
         var plan = CollectorScheduleOverlay.BuildSavePlan(
-            grid, Array.Empty<CollectorRunTimeRow>(), ServerId, usesDefault: false, resetToDefaults: false, schedulesRead: true, runTimesRead: false);
+            grid, Array.Empty<CollectorRunTimeRow>(), ServerId, usesDefault: false, resetToDefaults: false, schedulesRead: true, runTimesRead: false, scheduleRows: Array.Empty<CollectorScheduleRow>());
 
         Assert.Null(plan.Refusal);
         Assert.Contains(plan.Rows, r => r.CollectorName == "wait_stats" && r.FrequencyMinutes == 10);
@@ -88,9 +88,9 @@ public sealed class CollectorScheduleEditorSaveGuardTests
         typed.Single(i => i.Name == Daily).RunAtText = "02:00";
 
         var withTime = CollectorScheduleOverlay.BuildSavePlan(
-            typed, Array.Empty<CollectorRunTimeRow>(), ServerId, usesDefault: false, resetToDefaults: false, schedulesRead: true, runTimesRead: false);
+            typed, Array.Empty<CollectorRunTimeRow>(), ServerId, usesDefault: false, resetToDefaults: false, schedulesRead: true, runTimesRead: false, scheduleRows: Array.Empty<CollectorScheduleRow>());
         var withReset = CollectorScheduleOverlay.BuildSavePlan(
-            Grid(), Array.Empty<CollectorRunTimeRow>(), ServerId, usesDefault: false, resetToDefaults: true, schedulesRead: true, runTimesRead: false);
+            Grid(), Array.Empty<CollectorRunTimeRow>(), ServerId, usesDefault: false, resetToDefaults: true, schedulesRead: true, runTimesRead: false, scheduleRows: Array.Empty<CollectorScheduleRow>());
 
         foreach (var plan in new[] { withTime, withReset })
         {
@@ -111,7 +111,7 @@ public sealed class CollectorScheduleEditorSaveGuardTests
     public void ASave_AfterAFailedScheduleRead_IsRefused_AndSendsNothing(int? serverId, bool usesDefault)
     {
         var plan = CollectorScheduleOverlay.BuildSavePlan(
-            Grid(), Array.Empty<CollectorRunTimeRow>(), serverId, usesDefault, resetToDefaults: false, schedulesRead: false, runTimesRead: true);
+            Grid(), Array.Empty<CollectorRunTimeRow>(), serverId, usesDefault, resetToDefaults: false, schedulesRead: false, runTimesRead: true, scheduleRows: Array.Empty<CollectorScheduleRow>());
 
         Assert.Equal(CollectorScheduleOverlay.SchedulesUnreadRefusal, plan.Refusal);
         Assert.Empty(plan.Rows);

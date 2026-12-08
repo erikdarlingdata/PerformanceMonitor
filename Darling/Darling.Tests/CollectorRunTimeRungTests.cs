@@ -450,6 +450,65 @@ public sealed class CollectorRunTimeRungTests
 
         Assert.Same(rows, StoreConfigProvider.MergeRunTimes(rows, Array.Empty<RunTimeOverride>()));
     }
+
+    /// <summary>#11009: server_config became hourly, and a row that sets only a run time of day must still run once a day at that
+    /// time, as it did when the default was on-load. Before the fix the hourly default refused the time and dropped it.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ServerConfigRow_WithARunTimeAndNoFrequency_RunsDailyAtThatTime(bool perServer)
+    {
+        var rows = new[] { perServer ? Server("server_config", 195) : Fleet("server_config", 195) };
+
+        var schedule = StoreConfigProvider.ResolveSchedule("server_config", ServerId, rows);
+
+        Assert.Equal(195, schedule.RunAtMinute);
+        Assert.True(CollectorRunTime.AllowsRunAt(CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(schedule.FrequencyMinutes)));
+        Assert.Equal(CollectorScheduleDefaults.OnLoadRecaptureMinutes, CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(schedule.FrequencyMinutes));
+        Assert.Empty(StoreConfigProvider.FindDroppedRunTimes(new[] { Target(ServerId, "srv-a") }, rows));
+        Assert.Equal(
+            CollectorScheduleDefaults.OnLoadRecaptureMinutes,
+            CollectorScheduleDefaults.ResolveEffectiveIntervalMinutes("server_config", ServerId, rows));
+    }
+
+    [Fact]
+    public void ServerConfigRow_WithAnExplicitFrequency_KeepsTheRunTimeRule()
+    {
+        /* An explicit hourly frequency still refuses the time, an explicit daily one keeps it, and "no fixed time" on the server
+           stops the fleet's time so the default hourly check stays. */
+        var hourly = new[] { Server("server_config", 195, frequency: 60) };
+        var hourlySchedule = StoreConfigProvider.ResolveSchedule("server_config", ServerId, hourly);
+        Assert.Equal(60, hourlySchedule.FrequencyMinutes);
+        Assert.Null(hourlySchedule.RunAtMinute);
+
+        var daily = new[] { Fleet("server_config", 195, frequency: 1440) };
+        var dailySchedule = StoreConfigProvider.ResolveSchedule("server_config", ServerId, daily);
+        Assert.Equal(1440, dailySchedule.FrequencyMinutes);
+        Assert.Equal(195, dailySchedule.RunAtMinute);
+
+        var stopped = new[] { Fleet("server_config", 195), Server("server_config", -1) };
+        Assert.Equal(60, StoreConfigProvider.ResolveSchedule("server_config", ServerId, stopped).FrequencyMinutes);
+
+        Assert.Equal(60, StoreConfigProvider.ResolveSchedule("server_config", ServerId, Array.Empty<ScheduleOverride>()).FrequencyMinutes);
+    }
+
+    [Fact]
+    public void ARunTimeOnAnotherHourlyCollector_IsStillRefused()
+    {
+        /* The rule is server_config's alone: a collector whose default is not on-load keeps dropping a time with no frequency. */
+        var rows = new[] { Fleet("wait_stats", 195) };
+
+        var schedule = StoreConfigProvider.ResolveSchedule("wait_stats", ServerId, rows);
+
+        Assert.Null(schedule.RunAtMinute);
+        Assert.Equal(CollectorScheduleDefaults.All["wait_stats"].FrequencyMinutes, schedule.FrequencyMinutes);
+    }
+
+    [Fact]
+    public void SettingARunTimeOnServerConfig_IsNotRefusedForItsHourlyDefault()
+    {
+        Assert.Null(DarlingCliCommands.RunAtIntervalRefusal("server_config", ServerId, Array.Empty<DarlingCliCommands.CollectorScheduleReadbackRow>()));
+    }
 }
 
 /// <summary>The live half of <see cref="CollectorRunTimeRungTests"/>: the table, its CHECK, indexes and reload trigger, an

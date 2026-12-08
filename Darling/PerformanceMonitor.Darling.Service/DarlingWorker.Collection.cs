@@ -2838,8 +2838,10 @@ public sealed partial class DarlingWorker
     /// (build, CU, cores, memory, settings, trace flags) kept the old values until their daily slot. When a collector run saw the
     /// instance's identity move (<see cref="ServerEpoch.IdentityChangesMeasurement"/>, which is never set on the first sight of a
     /// server: connect already runs these), the three are due now, so the next pass reads them again. A collector whose effective
-    /// frequency is above 0 is on an operator's fixed schedule (<c>set_collector_frequency</c>) and keeps it, and so does one with a
-    /// run time of day, or one that is not scheduled. Returns true when the identity moved.
+    /// frequency is above 0 and differs from its shipped default is on an operator's fixed schedule (<c>set_collector_frequency</c>)
+    /// and keeps it, and so does one with a run time of day, or one that is not scheduled. Since #11009 a frequency equal to the
+    /// shipped default (60 for server_config) counts as unset, so an explicit override of 60 is re-armed too, which only brings an
+    /// hourly run earlier. Returns true when the identity moved.
     /// </summary>
     internal bool RearmInstanceSnapshotsOnRestart(ServerLoopState server, IReadOnlyList<CollectorMeasurement> measurements)
     {
@@ -2856,7 +2858,8 @@ public sealed partial class DarlingWorker
         foreach (var name in s_instanceSnapshotCollectors)
         {
             var effective = StoreConfigProvider.ResolveSchedule(name, server.Runtime.ServerId, _scheduleOverrides);
-            if (!effective.Enabled || effective.FrequencyMinutes != 0)
+            /* #11009: server_config ships hourly, so a collector at 0 or at its shipped frequency is on an unset schedule. */
+            if (!effective.Enabled || (effective.FrequencyMinutes != 0 && effective.FrequencyMinutes != CollectorScheduleDefaults.All[name].FrequencyMinutes))
             {
                 continue;
             }
