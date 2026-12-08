@@ -14,7 +14,8 @@ namespace PerformanceMonitorLite.Tests;
 
 /// <summary>
 /// #10946: the status timer's 30-second tick runs the Overview refresh only when a collector round has finished since the
-/// last refresh, and a refresh somebody asked for always runs. A minimized window skips the tick only when the alert engine is
+/// last refresh or the time floor has passed (a stopped collection loop still re-bands the card and runs the alert sweep),
+/// and a refresh somebody asked for always runs. A minimized window skips the tick only when the alert engine is
 /// off, because the alert sweep runs inside the refresh and a tray-minimized Lite has to keep alerting.
 /// </summary>
 public sealed class OverviewRefreshGateTests
@@ -42,14 +43,85 @@ public sealed class OverviewRefreshGateTests
         Assert.True(Tick(gate, Round2));
     }
 
-    [Fact]
-    public void TickWithNoRoundEver_DoesNotRunAfterTheFirstRefresh()
+    /// <summary>A clock the test moves by hand, so the floor needs no sleep.</summary>
+    private sealed class FakeClock
     {
-        var gate = new OverviewRefreshGate();
+        public DateTime Now { get; set; } = Round1;
+        public Func<DateTime> AsFunc => () => Now;
+    }
+
+    [Fact]
+    public void StoppedLoop_StillRefreshesOnceTheFloorPasses_AndNotBefore()
+    {
+        /* Paused, local database down, every pass failing or a wedged pass: the round never moves, and the card's
+           freshness band and the alert sweep still have to run against the clock. */
+        var clock = new FakeClock();
+        var gate = new OverviewRefreshGate(clock.AsFunc);
+        gate.NoteRefresh(Round1);
+
+        clock.Now += OverviewRefreshGate.Floor - TimeSpan.FromSeconds(1);
+        Assert.False(Tick(gate, Round1));
+
+        clock.Now += TimeSpan.FromSeconds(1);
+        Assert.True(Tick(gate, Round1));
+    }
+
+    [Fact]
+    public void StoppedLoopWithNoRoundEver_StillRefreshesOnceTheFloorPasses()
+    {
+        var clock = new FakeClock();
+        var gate = new OverviewRefreshGate(clock.AsFunc);
         gate.NoteRefresh(null);
 
+        clock.Now += TimeSpan.FromSeconds(30);
         Assert.False(Tick(gate, round: null));
-        Assert.True(Tick(gate, Round1));
+
+        clock.Now += TimeSpan.FromSeconds(30);
+        Assert.True(Tick(gate, round: null));
+    }
+
+    [Fact]
+    public void Floor_CountsFromTheLastRefresh_AndResetsOnEachOne()
+    {
+        var clock = new FakeClock();
+        var gate = new OverviewRefreshGate(clock.AsFunc);
+        gate.NoteRefresh(Round1);
+
+        clock.Now += TimeSpan.FromSeconds(45);
+        Assert.False(Tick(gate, Round1));
+
+        /* A refresh the round triggered restarts the floor, so 45 more seconds is still inside it. */
+        Assert.True(Tick(gate, Round2));
+        gate.NoteRefresh(Round2);
+        clock.Now += TimeSpan.FromSeconds(45);
+        Assert.False(Tick(gate, Round2));
+
+        clock.Now += TimeSpan.FromSeconds(15);
+        Assert.True(Tick(gate, Round2));
+        gate.NoteRefresh(Round2);
+        Assert.False(Tick(gate, Round2));
+    }
+
+    [Fact]
+    public void MinimizedWindowWithAlertsOff_SkipsTheTick_EvenPastTheFloor()
+    {
+        var clock = new FakeClock();
+        var gate = new OverviewRefreshGate(clock.AsFunc);
+        gate.NoteRefresh(Round1);
+
+        clock.Now += TimeSpan.FromMinutes(10);
+        Assert.False(Tick(gate, Round1, minimized: true, alerts: false));
+    }
+
+    [Fact]
+    public void MinimizedWindowWithAlertsOn_StillRefreshesPastTheFloor_WithNoNewRound()
+    {
+        var clock = new FakeClock();
+        var gate = new OverviewRefreshGate(clock.AsFunc);
+        gate.NoteRefresh(Round1);
+
+        clock.Now += OverviewRefreshGate.Floor;
+        Assert.True(Tick(gate, Round1, minimized: true, alerts: true));
     }
 
     [Fact]

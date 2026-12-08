@@ -1337,7 +1337,7 @@ public partial class MainWindow : Window
         }));
 
     /// <param name="manual">True for every caller but the status timer: a refresh somebody asked for always runs. The
-    /// timer's tick passes false and is skipped by <see cref="OverviewRefreshGate"/> when nothing new can have landed (#10946).</param>
+    /// timer's tick passes false and is skipped by <see cref="OverviewRefreshGate"/> when no collector round has finished and less than its time floor has passed (#10946).</param>
     private async Task RefreshOverviewAsync(bool manual = true)
     {
         if (_dataService == null) return;

@@ -12,9 +12,15 @@ namespace PerformanceMonitorLite.Services;
 
 /// <summary>
 /// #10946: decides whether the status timer's 30-second tick runs the Overview refresh. The refresh costs about six
-/// DuckDB reads per server, and collectors write once a minute, so a tick that follows no finished collector round re-reads
-/// what the last refresh already showed. A refresh a person or an edit asks for (a server added, a manual collect, the
-/// refresh button) always runs.
+/// DuckDB reads per server, and collectors write once a minute, so most of the 30-second ticks follow no finished collector
+/// round. A refresh a person or an edit asks for (a server added, a manual collect, the refresh button) always runs.
+///
+/// <para>Time floor: a tick also runs once <see cref="Floor"/> has passed since the last refresh, whatever the round says.
+/// Every refresh bands the card against the clock (<c>ApplyCollectionFreshness</c>: Stale, Offline, <c>CpuIsStale</c>, the
+/// sliding one-hour window) and runs the alert sweep, and those change with time when no round finishes: collection paused,
+/// the local database down, every pass failing, a pass that wedged. Keyed on the round alone the gate would skip every tick
+/// there and the card would read current for ever. With rounds finishing about once a minute the floor keeps the saving, one
+/// refresh a minute instead of two, and bounds every lag at the floor.</para>
 ///
 /// <para>The round is the collection loop's <c>LastCollectionTime</c>, which a pass sets when it finishes. The gate keeps the
 /// value the last refresh READ BEFORE its queries ran, so a round that finishes during a refresh makes the next tick run.
@@ -27,8 +33,19 @@ namespace PerformanceMonitorLite.Services;
 /// </summary>
 internal sealed class OverviewRefreshGate
 {
+    /// <summary>The longest the timer's tick goes without a refresh. The freshness bands are in minutes, so a minute is fine enough.</summary>
+    internal static readonly TimeSpan Floor = TimeSpan.FromSeconds(60);
+
+    private readonly Func<DateTime> _utcNow;
     private bool _hasRefreshed;
     private DateTime? _roundAtLastRefresh;
+    private DateTime _lastRefreshAtUtc;
+
+    /// <param name="utcNow">The clock. Tests pass their own so the floor needs no sleep.</param>
+    internal OverviewRefreshGate(Func<DateTime>? utcNow = null)
+    {
+        _utcNow = utcNow ?? (() => DateTime.UtcNow);
+    }
 
     /// <summary>True when the refresh should run.</summary>
     /// <param name="manual">The refresh was asked for, not the timer's tick.</param>
@@ -47,14 +64,15 @@ internal sealed class OverviewRefreshGate
             return false;
         }
 
-        return latestRound != _roundAtLastRefresh;
+        return latestRound != _roundAtLastRefresh || _utcNow() - _lastRefreshAtUtc >= Floor;
     }
 
-    /// <summary>Records that a refresh started against <paramref name="latestRound"/>.</summary>
+    /// <summary>Records that a refresh started against <paramref name="latestRound"/>, and when. The floor counts from here.</summary>
     internal void NoteRefresh(DateTime? latestRound)
     {
         _hasRefreshed = true;
         _roundAtLastRefresh = latestRound;
+        _lastRefreshAtUtc = _utcNow();
     }
 
     /// <summary>Forgets the last refresh, so the next tick runs. A refresh that failed calls it: the next tick retries the read.</summary>
