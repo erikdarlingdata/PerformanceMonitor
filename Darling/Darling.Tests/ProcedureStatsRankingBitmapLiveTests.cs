@@ -27,6 +27,12 @@ namespace Darling.Tests;
 /// returns the raw statement's rows. With bitmap scans off in the session, the grid's read keeps the planner's plan, which fetches by plain
 /// index scans, because turning those off too would leave only sequential scans.
 ///
+/// <para><b>The rollup's statistics (#11070)</b>: the refresh creates the rollup's chunks with no statistics, so the planner estimates a handful
+/// of rows for the window's hours and reads them by plain index scans, which is the plan the control needs. With statistics (a background
+/// analyze of a chunk) the planner measures that the window reads most of the chunk and reads it by a sequential scan, so the control would fetch
+/// nothing through the rollup's indexes. The test therefore turns autovacuum off on the rollup's hypertable before the refresh, and nothing
+/// analyzes the chunks while it runs.</para>
+///
 /// <para><b>#1776 own-store</b>: the test mints a scratch database, so the class is deliberately NOT in the <c>live-postgres</c> collection.</para>
 /// </summary>
 public sealed class ProcedureStatsRankingBitmapLiveTests
@@ -52,12 +58,6 @@ public sealed class ProcedureStatsRankingBitmapLiveTests
         await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
-        if (Environment.GetEnvironmentVariable("PM11070_NAPTIME") == "1")
-        {
-            await Run(connection, "ALTER SYSTEM SET autovacuum_naptime = '1s'", ct);
-            await Run(connection, "SELECT pg_reload_conf()", ct);
-        }
-
         await PgMigrations.MigrateAsync(connection, ct);
         var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
         Assert.SkipWhen(!timescaleEnabled, "The live Top Procedures ranking scan test needs TimescaleDB.");
@@ -73,19 +73,10 @@ public sealed class ProcedureStatsRankingBitmapLiveTests
         var bodySucceeded = false;
         try
         {
-            if (Environment.GetEnvironmentVariable("PM11070_FIX") == "1")
-            {
-                await KeepRollupUnanalyzedAsync(connection, ct);
-            }
-
+            await KeepRollupUnanalyzedAsync(connection, ct);
             await SeedAsync(connection, ct);
             await Run(connection, "ANALYZE collect.procedure_stats", ct);
-            if (Environment.GetEnvironmentVariable("PM11070_ANALYZE_FIRST") == "1")
-            {
-                await Run(connection, "VACUUM (ANALYZE) _timescaledb_internal.\"_materialized_hypertable_" + await RollupId(connection, ct) + "\"", ct);
-            }
-
-            await DiagAsync(connection, "seeded+analyzed", ct);
+            await AssertRollupChunksAreLeftAloneAsync(connection, ct);
 
             var expected = await RawGridAsync(connection, Window.Start, Window.End, ct);
             Assert.Equal(50, expected.Count);
@@ -106,37 +97,14 @@ public sealed class ProcedureStatsRankingBitmapLiveTests
 
             /* The control: the ranking statement with the planner's own settings fetches the zero-interval rows, and the rollup's rows, by plain index scans. */
             var start = await CountersAsync(connection, ct, -1);
-            await DiagAsync(connection, "beforeControl", ct, await ExplainAsync(connection, fromClause, whole, false, ct));
             var afterControl = await RunControlAsync(connection, measured, fromClause, whole, start.Read, ct);
-            if (Environment.GetEnvironmentVariable("PM11070_EXPERIMENT") == "1")
-            {
-                await Run(connection, "VACUUM (ANALYZE) _timescaledb_internal.\"_materialized_hypertable_" + await RollupId(connection, ct) + "\"", ct);
-                await DiagAsync(connection, "EXPERIMENT after VACUUM ANALYZE of the rollup", ct, await ExplainAsync(connection, fromClause, whole, false, ct));
-                foreach (var settings in new[] { new[] { "enable_seqscan" }, new[] { "enable_seqscan", "enable_indexscan" },
-                    new[] { "enable_indexscan" }, new[] { "enable_bitmapscan" } })
-                {
-                    foreach (var name in settings)
-                    {
-                        await Run(connection, "SET " + name + " = off", ct);
-                    }
-
-                    try
-                    {
-                        await DiagAsync(connection, "EXPERIMENT off: " + string.Join(",", settings), ct, await ExplainAsync(connection, fromClause, whole, false, ct));
-                    }
-                    finally
-                    {
-                        await Run(connection, "RESET ALL", ct);
-                    }
-                }
-            }
-
-            await DiagAsync(connection, "afterControl " + start + " -> " + afterControl, ct,
-                afterControl.RollupFetched > start.RollupFetched && afterControl.Fetched > start.Fetched ? null : await ExplainAsync(connection, fromClause, whole, true, ct));
             Assert.True(afterControl.Fetched > start.Fetched,
-                "The seed no longer makes the planner fetch the zero-interval rows by plain index scans, so this test cannot tell the two plans apart.");
+                "The seed no longer makes the planner fetch the zero-interval rows by plain index scans, so this test cannot tell the two plans apart. "
+                + $"Counters before the control: {start}, after: {afterControl}.");
             Assert.True(afterControl.RollupFetched > start.RollupFetched,
-                "The seed no longer makes the planner fetch the rollup rows by plain index scans, so this test cannot tell the two plans apart.");
+                "The seed no longer makes the planner fetch the rollup rows by plain index scans, so this test cannot tell the two plans apart. "
+                + $"Counters before the control: {start}, after: {afterControl}. The rollup's chunks: "
+                + (afterControl.RollupFetched > start.RollupFetched ? "" : await RollupStateAsync(connection, ct)));
 
             var read = await viewer.GetTopProceduresByCpuRoutedAsync(ServerId, Window.Start, Window.End, cancellationToken: ct);
             var afterGrid = await CountersAsync(connection, ct, afterControl.Read, measured);
@@ -169,82 +137,61 @@ public sealed class ProcedureStatsRankingBitmapLiveTests
         }
     }
 
+    /// <summary>Every chunk of the io rollup's materialization hypertable, read from the catalog when the query runs, so a chunk the refresh
+    /// created after the test started is in it (#11070). Joins <c>a</c> (the aggregate), <c>i</c> (the inheritance row) and <c>c</c> (the chunk).</summary>
+    private const string RollupChunks = @"timescaledb_information.continuous_aggregates a
+JOIN pg_inherits i ON i.inhparent = format('%I.%I', a.materialization_hypertable_schema, a.materialization_hypertable_name)::regclass
+JOIN pg_class c ON c.oid = i.inhrelid";
 
+    /// <summary>Turns autovacuum off on the io rollup's materialization hypertable, ahead of the refresh that creates its chunks, which the chunks
+    /// take as their own setting (#11070). A chunk the refresh fills has no statistics until something analyzes it, and autovacuum's analyze lands
+    /// within its naptime of the refresh, on some runs between the refresh and the control: the planner then reads the chunk by a sequential scan
+    /// and the control's second precondition fails.</summary>
     private static async Task KeepRollupUnanalyzedAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         await using var find = new NpgsqlCommand(
             @"SELECT format('%I.%I', materialization_hypertable_schema, materialization_hypertable_name)
-              FROM timescaledb_information.continuous_aggregates WHERE view_name = @view", connection);
+FROM timescaledb_information.continuous_aggregates WHERE view_name = @view", connection);
         find.Parameters.AddWithValue("view", TimescaleSupport.ProcedureStatsIoHourlyView);
         var hypertable = (string)(await find.ExecuteScalarAsync(ct))!;
-        await Run(connection, "ALTER TABLE " + hypertable + " SET (autovacuum_enabled = false)", ct);
+        await Run(connection, $"ALTER TABLE {hypertable} SET (autovacuum_enabled = false)", ct);
     }
 
-    private static async Task<string> RollupId(NpgsqlConnection connection, CancellationToken ct)
+    /// <summary>Fails on the facts when a chunk the refresh created is open to autovacuum, without waiting for a run where its analyze lands in
+    /// the wrong place (#11070).</summary>
+    private static async Task AssertRollupChunksAreLeftAloneAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand(
-            "SELECT materialization_hypertable_name FROM timescaledb_information.continuous_aggregates WHERE view_name = 'procedure_stats_io_hourly'", connection);
-        return ((string)(await command.ExecuteScalarAsync(ct))!).Replace("_materialized_hypertable_", "", StringComparison.Ordinal);
+            $@"SELECT count(*)::int, (count(*) FILTER (WHERE c.reloptions @> ARRAY['autovacuum_enabled=false']))::int
+FROM {RollupChunks} WHERE a.view_name = @view", connection);
+        command.Parameters.AddWithValue("view", TimescaleSupport.ProcedureStatsIoHourlyView);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        await reader.ReadAsync(ct);
+        var chunks = reader.GetInt32(0);
+        var autovacuumOff = reader.GetInt32(1);
+        Assert.True(chunks > 0 && chunks == autovacuumOff,
+            $"The rollup's {chunks} chunks must all have autovacuum off, so nothing analyzes them before the control, and {autovacuumOff} do.");
     }
 
-    private static async Task<string> ExplainAsync(NpgsqlConnection connection, string fromClause, (DateTime Start, DateTime End) whole, bool analyze, CancellationToken ct)
+    /// <summary>The state of each of the rollup's chunks that decides its plan and its counters: its options, the page and row counts the planner
+    /// reads, when autovacuum last ran on it, and its sequential and index scan counters. A failed second precondition names it (#11070).</summary>
+    private static async Task<string> RollupStateAsync(NpgsqlConnection connection, CancellationToken ct)
     {
-        await using var command = new NpgsqlCommand((analyze ? "EXPLAIN (ANALYZE, BUFFERS) " : "EXPLAIN ") + ViewerDataService.BuildRankedWinnersSql(fromClause), connection);
-        AddRankingParameters(command, Window.Start, Window.End, whole);
+        await Run(connection, "SELECT pg_stat_clear_snapshot()", ct);
+        await using var command = new NpgsqlCommand(
+            $@"SELECT format('%s options=%s relpages=%s reltuples=%s autovacuumed=%s autoanalyzed=%s seq_scan=%s seq_tup_read=%s idx_scan=%s idx_tup_fetch=%s',
+       c.relname, coalesce(c.reloptions::text, 'none'), c.relpages, c.reltuples::bigint, coalesce(t.last_autovacuum::text, 'never'),
+       coalesce(t.last_autoanalyze::text, 'never'), t.seq_scan, t.seq_tup_read, t.idx_scan, t.idx_tup_fetch)
+FROM {RollupChunks} LEFT JOIN pg_stat_all_tables t ON t.relid = c.oid WHERE a.view_name = @view ORDER BY c.relname", connection);
+        command.Parameters.AddWithValue("view", TimescaleSupport.ProcedureStatsIoHourlyView);
         await using var reader = await command.ExecuteReaderAsync(ct);
-        var sb = new System.Text.StringBuilder();
+        var chunks = new List<string>();
         while (await reader.ReadAsync(ct))
         {
-            sb.AppendLine(reader.GetString(0));
+            chunks.Add(reader.GetString(0));
         }
 
-        return sb.ToString();
-    }
-
-    private static async Task DiagAsync(NpgsqlConnection connection, string label, CancellationToken ct, string? plan = null)
-    {
-        var file = Environment.GetEnvironmentVariable("PM11070_DIAG");
-        if (string.IsNullOrEmpty(file))
-        {
-            return;
-        }
-
-        await Run(connection, "SELECT pg_stat_clear_snapshot()", ct);
-        var sb = new System.Text.StringBuilder();
-        sb.AppendLine("=== " + label + " @ " + DateTime.UtcNow.ToString("HH:mm:ss.fff") + " pid " + Environment.ProcessId);
-        await using (var command = new NpgsqlCommand(@"
-WITH rels AS (
-  SELECT c.oid AS relid FROM pg_class c WHERE c.oid IN (
-    SELECT i.inhrelid FROM timescaledb_information.continuous_aggregates a
-      JOIN pg_inherits i ON i.inhparent = format('%I.%I', a.materialization_hypertable_schema, a.materialization_hypertable_name)::regclass
-      WHERE a.view_name IN ('procedure_stats_io_hourly','procedure_stats_interval_hourly'))
-    OR c.oid IN (SELECT format('%I.%I', a.materialization_hypertable_schema, a.materialization_hypertable_name)::regclass
-      FROM timescaledb_information.continuous_aggregates a WHERE a.view_name IN ('procedure_stats_io_hourly','procedure_stats_interval_hourly'))
-    OR c.oid IN (SELECT inhrelid FROM pg_inherits WHERE inhparent = 'collect.procedure_stats'::regclass)
-)
-SELECT c.relname, coalesce(c.reloptions::text, 'noopts'), c.relpages, c.reltuples::bigint, c.relallvisible, t.n_live_tup, t.n_mod_since_analyze, t.last_autovacuum::text, t.last_autoanalyze::text, t.last_analyze::text, t.seq_scan, t.seq_tup_read, t.idx_scan, t.idx_tup_fetch,
-       (SELECT string_agg(si.indexrelname || ':scan=' || si.idx_scan || ',read=' || si.idx_tup_read || ',fetch=' || si.idx_tup_fetch, '; ') FROM pg_stat_all_indexes si WHERE si.relid = c.oid)
-FROM rels r JOIN pg_class c ON c.oid = r.relid LEFT JOIN pg_stat_all_tables t ON t.relid = c.oid ORDER BY c.relname", connection))
-        await using (var reader = await command.ExecuteReaderAsync(ct))
-        {
-            while (await reader.ReadAsync(ct))
-            {
-                var cols = new string[reader.FieldCount];
-                for (var i = 0; i < cols.Length; i++)
-                {
-                    cols[i] = reader.IsDBNull(i) ? "-" : Convert.ToString(reader.GetValue(i), System.Globalization.CultureInfo.InvariantCulture)!;
-                }
-
-                sb.AppendLine("  " + string.Join(" | ", cols));
-            }
-        }
-
-        if (plan is not null)
-        {
-            sb.AppendLine(plan);
-        }
-
-        await System.IO.File.AppendAllTextAsync(file, sb.ToString(), ct);
+        return chunks.Count == 0 ? "none found" : string.Join("; ", chunks);
     }
 
     private static void AddRankingParameters(NpgsqlCommand command, DateTime start, DateTime end, (DateTime Start, DateTime End) whole)
