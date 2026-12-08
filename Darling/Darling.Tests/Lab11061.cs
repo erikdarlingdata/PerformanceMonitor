@@ -70,6 +70,73 @@ public sealed class Lab11061
         else if (phase == "read") { await ReadAsync(ct); }
         else if (phase == "explain") { await ExplainAsync(ct); }
         else if (phase == "dump") { Dump(); }
+        else if (phase == "cost") { await CostAsync(ct); }
+        else if (phase == "dropindex") { await DropIndexAsync(ct); }
+        else if (phase == "buildindex") { await BuildIndexAsync(ct); }
+    }
+
+    private static async Task DropIndexAsync(CancellationToken ct)
+    {
+        await using var conn = new NpgsqlConnection(StoreCs());
+        await conn.OpenAsync(ct);
+        await ExecAsync(conn, QueryStoreBackgroundIndexes.GridDailyRanking.PlainDropSql, ct);
+        Say("index dropped");
+    }
+
+    private static async Task BuildIndexAsync(CancellationToken ct)
+    {
+        await using var conn = new NpgsqlConnection(StoreCs());
+        await conn.OpenAsync(ct);
+        await QueryStoreBackgroundIndexes.EnsureAsync(conn, QueryStoreBackgroundIndexes.GridDailyRanking, NullLogger.Instance, ct);
+        await ExecAsync(conn, "VACUUM (ANALYZE) collect.query_store_grid_daily", ct);
+        await ExecAsync(conn, "CHECKPOINT", ct);
+        Say("index built and vacuumed");
+    }
+
+    /// <summary>The index's size and build rate, and the daily build's cost without it and with it (the tick rebuilds every built day).</summary>
+    private static async Task CostAsync(CancellationToken ct)
+    {
+        QueryStoreClosedDayRollup.SetReadClockForTests(Db, TickNow, Retention);
+        await using var conn = new NpgsqlConnection(StoreCs());
+        await conn.OpenAsync(ct);
+        var postgres = NpgsqlDataSource.Create(StoreCs());
+        var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator());
+        var store = new QueryStoreClosedDayRollupLiveTests.Store { Scratch = null!, Connection = conn, Postgres = postgres, Runner = runner, Viewer = null! };
+        await ExecAsync(conn, QueryStoreBackgroundIndexes.GridDailyRanking.PlainDropSql, ct);
+        var rows = await TextRowsAsync(conn, "SELECT count(*) FROM collect.query_store_grid_daily", ct);
+        Say($"COST daily rows before {rows[0]}");
+        for (var pass = 0; pass < 2; pass++)
+        {
+            await ExecAsync(conn, "UPDATE collect.query_store_closed_day_built SET rebuild_needed = TRUE WHERE NOT removed", ct);
+            var sw = Stopwatch.StartNew();
+            var t = await QueryStoreClosedDayRollupLiveTests.TickAsync(store, Retention, ct, TickNow, null, allowStepFailure: true);
+            Say($"COST tick NOINDEX pass {pass}: built {t.Built} failed {t.Failed} {sw.ElapsedMilliseconds} ms");
+        }
+
+        var swb = Stopwatch.StartNew();
+        await QueryStoreBackgroundIndexes.EnsureAsync(conn, QueryStoreBackgroundIndexes.GridDailyRanking, NullLogger.Instance, ct);
+        var buildMs = swb.ElapsedMilliseconds;
+        var size = await TextRowsAsync(conn, "SELECT count(*), pg_relation_size('collect.ix_query_store_grid_daily_ranking'), pg_size_pretty(pg_relation_size('collect.ix_query_store_grid_daily_ranking')), pg_size_pretty(pg_relation_size('collect.query_store_grid_daily')), pg_size_pretty(pg_relation_size('collect.ux_query_store_grid_daily')), pg_size_pretty(pg_relation_size('collect.idx_query_store_grid_daily_query')), pg_relation_size('collect.query_store_grid_daily') FROM collect.query_store_grid_daily", ct);
+        Say($"COST index build {buildMs} ms; rows | idx bytes | idx size | heap size | ux size | query idx size | heap bytes: {size[0]}");
+        for (var pass = 0; pass < 2; pass++)
+        {
+            await ExecAsync(conn, "UPDATE collect.query_store_closed_day_built SET rebuild_needed = TRUE WHERE NOT removed", ct);
+            var sw = Stopwatch.StartNew();
+            var t = await QueryStoreClosedDayRollupLiveTests.TickAsync(store, Retention, ct, TickNow, null, allowStepFailure: true);
+            Say($"COST tick WITHINDEX pass {pass}: built {t.Built} failed {t.Failed} {sw.ElapsedMilliseconds} ms");
+        }
+
+        /* The visibility: the keys read's heap fetches straight after the tick's rewrite, before any vacuum, then after one. */
+        var vm = await TextRowsAsync(conn, "SELECT relallvisible, relpages FROM pg_class WHERE oid = 'collect.query_store_grid_daily'::regclass", ct);
+        Say($"COST after tick, before vacuum: pg_class relallvisible | relpages: {vm[0]}");
+        var vm2 = await TextRowsAsync(conn, "SELECT n_live_tup, n_dead_tup, n_ins_since_vacuum, last_autovacuum, autovacuum_count FROM pg_stat_all_tables WHERE relid = 'collect.query_store_grid_daily'::regclass", ct);
+        Say($"COST autovacuum state: live | dead | ins since vacuum | last autovacuum | count: {vm2[0]}");
+        await ExplainAsync(ct, "NOVACUUM");
+        await ExecAsync(conn, "VACUUM (ANALYZE) collect.query_store_grid_daily", ct);
+        await ExplainAsync(ct, "VACUUMED");
+        var vm3 = await TextRowsAsync(conn, "SELECT relallvisible, relpages FROM pg_class WHERE oid = 'collect.query_store_grid_daily'::regclass", ct);
+        Say($"COST after vacuum: relallvisible | relpages: {vm3[0]}");
+        await ExecAsync(conn, "CHECKPOINT", ct);
     }
 
     /// <summary>Prints the statements the Viewer sends, gzipped and base64, so a psql file can carry their exact text.</summary>
@@ -246,7 +313,7 @@ ORDER BY q / 40, sv", ct, ("s", ServerId), ("day", day), ("dn", d + Retention), 
         Say($"[{label}] WARM {string.Join(", ", warm.Select(w => w.ToString("F1")))} ms");
     }
 
-    private static async Task ExplainAsync(CancellationToken ct)
+    private static async Task ExplainAsync(CancellationToken ct, string label = "")
     {
         QueryStoreClosedDayRollup.SetReadClockForTests(Db, TickNow, Retention);
         await using var conn = new NpgsqlConnection(StoreCs());
@@ -265,6 +332,6 @@ ORDER BY q / 40, sv", ct, ("s", ServerId), ("day", day), ("dn", d + Retention), 
         cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp, Value = runStart });
         cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp, Value = runEnd });
         await using var r = await cmd.ExecuteReaderAsync(ct);
-        while (await r.ReadAsync(ct)) { Say("EXPLAIN keys: " + r.GetString(0)); }
+        while (await r.ReadAsync(ct)) { Say("EXPLAIN keys " + label + ": " + r.GetString(0)); }
     }
 }

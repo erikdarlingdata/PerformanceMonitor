@@ -87,6 +87,13 @@ public static class QueryStoreBackgroundIndexes
     /// <summary>Name of the btree that lets the statement-text due check seek its server's newest row (#6043).</summary>
     public const string StatementTextServerLastSeenIndexName = "collect.ix_pg_statement_text_server_last_seen";
 
+    /// <summary>Name of the covering btree over the closed-day rollup's ranking columns (#11061).</summary>
+    public const string GridDailyRankingIndexName = "collect.ix_query_store_grid_daily_ranking";
+
+    /// <summary>What follows <c>ON collect.query_store_grid_daily</c> in <see cref="GridDailyRanking"/>: the day range, and the keys statement's reads.</summary>
+    private const string GridDailyRankingDefinition =
+        "(server_id, day_utc) INCLUDE (" + QueryStoreClosedDayRollup.GridKeyColumns + ", avg_duration_us_wsum)";
+
     /// <summary>What the ensure does about one index.</summary>
     public enum IndexAction
     {
@@ -329,6 +336,31 @@ public static class QueryStoreBackgroundIndexes
         "DROP INDEX CONCURRENTLY IF EXISTS collect.ix_pg_statement_text_server_last_seen;",
         IndexDefinition: "(server_id, last_seen)");
 
+    /// <summary>
+    /// A covering btree on <c>collect.query_store_grid_daily (server_id, day_utc)</c> that carries what the grid's ranking statement reads
+    /// (#11061), built <c>CONCURRENTLY</c> (the table is a plain heap).
+    ///
+    /// <para><b>Why.</b> The Query Store grid's keys statement (<c>QueryStoreTopRollupKeysSql</c>) ranks every group of the window by
+    /// <c>SUM(avg_duration_us_wsum)</c>. For the closed days it reads, from each daily row, the six group columns and that one sum, and nothing
+    /// else, but the rows are wide (33 more double precision columns and the plan-state columns), so a bitmap heap scan loaded a wide page for each
+    /// 18 rows: on a field store 24,191 blocks for 435,000 rows. This index holds those seven columns for the same rows, so the planner takes an
+    /// Index Only Scan over a quarter of the width. The ranking is fixed (<c>RankByDuration</c>, not chosen per sort), so one sum is the whole
+    /// INCLUDE list. The by-keys statement reads the wide rows of its kept keys through <c>idx_query_store_grid_daily_query</c> and does not use this
+    /// index. The unique index has the six group columns too but no sum, so it cannot serve the read alone.</para>
+    ///
+    /// <para><b>HOT is not in play.</b> The tick writes the table by deleting a (server, day) and inserting it again
+    /// (<see cref="QueryStoreClosedDayRollup"/>), never by updating a row, so a column in the INCLUDE list costs no heap-only update.</para>
+    ///
+    /// <para><b>Until it is built</b> the statement is unchanged and reads the heap, as before: it names no index.</para>
+    /// </summary>
+    public static readonly IndexSpec GridDailyRanking = new(
+        GridDailyRankingIndexName,
+        "collect.query_store_grid_daily",
+        "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_query_store_grid_daily_ranking "
+        + "ON collect.query_store_grid_daily " + GridDailyRankingDefinition + ";",
+        "DROP INDEX CONCURRENTLY IF EXISTS collect.ix_query_store_grid_daily_ranking;",
+        IndexDefinition: GridDailyRankingDefinition);
+
     /// <summary>Every background index, in the order the one delayed task ensures them.</summary>
     public static readonly IReadOnlyList<IndexSpec> All = new[]
     {
@@ -340,6 +372,7 @@ public static class QueryStoreBackgroundIndexes
         WideDatabaseQueryFirstExec,
         LatestDatabaseQueryFirstExec,
         StatementTextServerLastSeen,
+        GridDailyRanking,
     };
 
     /* One read of everything the decision needs. The names are bound, never interpolated. */
