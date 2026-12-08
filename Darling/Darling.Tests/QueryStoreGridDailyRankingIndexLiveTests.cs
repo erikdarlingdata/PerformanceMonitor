@@ -133,8 +133,7 @@ VALUES
         foreach (var splitBuilt in new[] { false, true })
         {
             var after = await KeysPlanAsync(store, splitBuilt, ct);
-            Assert.True(after.Contains("Index Only Scan using " + IndexShortName, StringComparison.Ordinal), $"splitBuilt={splitBuilt}: the keys statement does not read the ranking index alone:
-{after}");
+            Assert.True(after.Contains("Index Only Scan using " + IndexShortName, StringComparison.Ordinal), $"splitBuilt={splitBuilt}: the keys statement does not read the ranking index alone: {after}");
         }
     }
 
