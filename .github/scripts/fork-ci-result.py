@@ -60,6 +60,10 @@ SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 RUN_ID_RE = re.compile(r"^[0-9]{1,20}$")
 FORGIVE_TRIES = 3  # #11023: forgive checks per decision
 FORGIVE_WAIT_SECONDS = 5
+# #11032: the relay job has timeout-minutes: 5 (fork-ci-result.yml). FORGIVE_TRIES runs of this long plus the waits between them
+# (3 * 75 + 2 * 5 = 235 s) leave about a minute of the 300 s for the API reads and the status write. At the old 120 s the three
+# tries and the waits (370 s) could outlast the job, which was then cancelled with no message to re-run it.
+FORGIVE_RUN_TIMEOUT_SECONDS = 75
 DESCRIPTION_MAX = 140  # a commit status description holds 140 characters
 # The permissions that make a reviewer a maintainer: the collaborator permission endpoint's legacy `permission` (admin, write,
 # read, none) and its `role_name` (admin, maintain, write, triage, read, or a custom role).
@@ -287,7 +291,7 @@ def forgives_failed_legs(repo: str, run_id: str, attempt) -> "bool | None":
     script_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ci-forgive-cleanup-legs.sh")
     env = dict(os.environ, GITHUB_REPOSITORY=repo, GITHUB_RUN_ID=run_id, GITHUB_RUN_ATTEMPT=str(attempt))
     try:
-        code = subprocess.run(["bash", script_path], env=env, timeout=120).returncode
+        code = subprocess.run(["bash", script_path], env=env, timeout=FORGIVE_RUN_TIMEOUT_SECONDS).returncode
     except (OSError, subprocess.SubprocessError):
         return None
     return {0: True, 1: False}.get(code)
@@ -302,12 +306,15 @@ def decide(event: dict, fetch, forgive=forgives_failed_legs, sleep=time.sleep) -
     #11023: the attempt check inside _decide runs near the start, and the reads and the forgive script after it take time. A relay
     of attempt 1 that stalls until attempt 2 has finished and posted would write its result over attempt 2's. So the run's current
     attempt is read once more here, after every rule has answered, and a decision that would write a status or fail the job is
-    dropped when the attempt moved. A dispatch's run was read from the API at the start, so it has no event attempt to compare."""
-    decision = _decide(event, fetch, forgive, sleep)
-    run = event.get("workflow_run")
-    if run is None or not (decision.write or decision.fail):
-        return decision
+    dropped when the attempt moved. #11032: the same holds for a dispatch, whose run was read from the API at the start: the
+    attempt of that read is the one compared, so a re-run that started after it and posted first is not overwritten."""
     repo = (event.get("repository") or {}).get("full_name") or ""
+    run, why = _run_of(event, repo, fetch)
+    if run is None:
+        return skip(why)
+    decision = _decide(event, repo, run, fetch, forgive, sleep)
+    if not (decision.write or decision.fail):
+        return decision
     attempt = run.get("run_attempt")
     current = (fetch(f"repos/{repo}/actions/runs/{run.get('id')}") or {}).get("run_attempt")
     if current != attempt:
@@ -316,11 +323,7 @@ def decide(event: dict, fetch, forgive=forgives_failed_legs, sleep=time.sleep) -
     return decision
 
 
-def _decide(event: dict, fetch, forgive, sleep) -> Decision:
-    repo = (event.get("repository") or {}).get("full_name") or ""
-    run, why = _run_of(event, repo, fetch)
-    if run is None:
-        return skip(why)
+def _decide(event: dict, repo: str, run: dict, fetch, forgive, sleep) -> Decision:
     run_event = run.get("event")
     if run_event != "pull_request":
         return skip(f"the run is a {run_event} run, not a pull request run")
