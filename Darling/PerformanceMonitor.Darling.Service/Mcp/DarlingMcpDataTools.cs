@@ -1943,13 +1943,6 @@ public sealed class DarlingMcpDataTools
                     row => row["query_hash"]?.GetValue<string>(), cancellationToken);
             }
 
-            /* #10959: this server's clock runs more than an hour ahead of the store's, so its part of the window took the split statement
-               and not the interval-start-hour summary. The rows are the same ones; the answer says why the read was slower. */
-            if (read.ClockAhead is { } clockAhead)
-            {
-                storePayload["clock_ahead_note"] = QueryStoreTopStartHours.ClockAheadNote(resolved.DisplayName, clockAhead);
-            }
-
             /* #5984 round 1: the answer names the tag that cut its population (present only when a tag was sent). */
             if (tagFilter.Named is { } storeTagName)
             {
