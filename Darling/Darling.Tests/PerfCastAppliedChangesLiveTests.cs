@@ -324,7 +324,7 @@ public sealed class PerfCastAppliedChangesLiveTests
             Assert.Equal(8, entry.GetProperty("control_count").GetInt32());
             Assert.Equal(9, entry.GetProperty("controls_needed").GetInt32());
             Assert.Equal(JsonValueKind.Null, entry.GetProperty("effect_cores").ValueKind);
-            Assert.Contains("10 servers of this engine", entry.GetProperty("sentence").GetString(), StringComparison.Ordinal);
+            Assert.Contains("10 servers of this engine and Azure SQL Database flag", entry.GetProperty("sentence").GetString(), StringComparison.Ordinal);
         });
     }
 

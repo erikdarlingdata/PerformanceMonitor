@@ -365,7 +365,7 @@ internal static class PerfCastAppliedChangePass
     private static Dictionary<string, int> ByReason(IReadOnlyList<AppliedChangeExclusion> excluded) =>
         excluded.GroupBy(static e => e.Reason, StringComparer.Ordinal).OrderBy(static g => g.Key, StringComparer.Ordinal).ToDictionary(static g => g.Key, static g => g.Count(), StringComparer.Ordinal);
 
-    /// <summary>The start's same-engine server count and its exclusions by reason, as the start wrote them.</summary>
+    /// <summary>The start's count of servers with the changed server's engine and Azure SQL Database flag, and its exclusions by reason, as the start wrote them.</summary>
     private static (int SameEngineServers, object? ExcludedAtStart) StartFacts(string? resultJson)
     {
         if (string.IsNullOrWhiteSpace(resultJson))

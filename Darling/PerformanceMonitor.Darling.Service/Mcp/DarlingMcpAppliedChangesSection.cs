@@ -38,7 +38,7 @@ internal static class DarlingMcpAppliedChangesSection
 
     /// <summary>The note every applied section carries: what measuring and unmeasured show, and v1's rule.</summary>
     internal const string Note =
-        "An applied change is measured in mean cores used, the week after it against the week before, beside a control set of the store's other servers of the same engine chosen once from data before it. " +
+        "An applied change is measured in mean cores used, the week after it against the week before, beside a control set of the store's other servers of the same engine and Azure SQL Database flag chosen once from data before it. " +
         "A measuring entry shows only its counted after-window hours: no effect number is shown until the after window is complete and 6 hours have passed. " +
         "An unmeasured entry carries one reason and no number. A measured entry's effect is negative when cores were saved. The projection is not changed by this effect.";
 
@@ -219,7 +219,7 @@ internal static class DarlingMcpAppliedChangesSection
             AppliedChangeRules.ReasonChangedServerTooIdle => string.Create(ci, $"Unmeasured: this server used under {AppliedChangeRules.CoreFloor:0.0} cores on average in the before window."),
             AppliedChangeRules.ReasonOverlappingChange => "Unmeasured: another applied change on this server falls inside the windows.",
             AppliedChangeRules.ReasonTooFewControls => string.Create(ci,
-                $"Unmeasured: {controlCount} controls qualify and {AppliedChangeRules.MinimumControls} are needed. The store has {sameEngine} servers of this engine and a measurement needs {AppliedChangeRules.ServersNeeded}, this one included."),
+                $"Unmeasured: {controlCount} controls qualify and {AppliedChangeRules.MinimumControls} are needed. The store has {sameEngine} servers of this engine and Azure SQL Database flag and a measurement needs {AppliedChangeRules.ServersNeeded}, this one included."),
             _ => "Unmeasured.",
         };
     }

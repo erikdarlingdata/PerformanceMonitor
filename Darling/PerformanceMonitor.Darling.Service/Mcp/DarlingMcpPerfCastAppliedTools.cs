@@ -39,7 +39,7 @@ public sealed class DarlingMcpPerfCastAppliedTools
     [DarlingToolAccess(ToolAccess.Write)]
     [McpServerTool(Name = "record_perfcast_applied_change"), Description(
         "Records that one change was applied on one server at a stated time, so PerfCast measures its effect: the server's mean cores used over the week after it, " +
-        "against the week before, beside a control set of the store's other servers of the same engine. Changes shared configuration. Returns the record." +
+        "against the week before, beside a control set of the store's other servers of the same engine and Azure SQL Database flag. Changes shared configuration. Returns the record." +
         "<<GUIDE>>" +
         "The record is the caller's statement, nothing is inferred. change_class is one of index, plan_force, query_change (a rewrite or a hint), config or other. " +
         "consumer_kind is query, procedure or none, and consumer_key is the key get_headroom_projection's ceilings section shows (a query hash, or database.schema.name for a procedure): " +
