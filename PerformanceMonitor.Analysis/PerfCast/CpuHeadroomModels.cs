@@ -101,6 +101,9 @@ public sealed record CpuLoadLabel(string Load, string Unit, string PerUnit)
 
     /// <summary>The hourly CPU tied to databases, in percent of today's CPUs: the load the tenant unit passes (#10528).</summary>
     public static CpuLoadLabel DatabaseCpu { get; } = new("the CPU tied to databases", "percent of today's CPUs tied to databases", "point of CPU tied to databases");
+
+    /// <summary>#10539: the hourly CPU tied to schemas, in percent of today's CPUs: the load the schema tenant unit passes.</summary>
+    public static CpuLoadLabel SchemaCpu { get; } = new("the CPU tied to schemas", "percent of today's CPUs tied to schemas", "point of CPU tied to schemas");
 }
 
 /// <summary>

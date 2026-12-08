@@ -468,10 +468,11 @@ public sealed class FindQueriesByTextOneServerProbeLiveTests
     }
 
     /// <summary>#10916: the match read finds no text, the text arrives after it read the store and before the first span runs, and that span finds
-    /// a row by testing its texts. The zero-match end would stop there with probe and matched_texts 0 beside that row: the spans left stay on the
-    /// span read instead, so the reply says plain and lists what the index-off read lists, an older span's row included.</summary>
+    /// a row by testing its texts. The zero-match end would stop there beside that row. #10937: the spans left are read by the probe with no
+    /// digests bound, whose own pattern match finds the text, so the reply says probe with matched_texts 0 and lists what the index-off read
+    /// lists, an older span's row included.</summary>
     [Fact]
-    public async Task IndexReady_NoMatchedTextAfterASpanFoundARow_TheSpansLeftStayOnTheSpanRead()
+    public async Task IndexReady_NoMatchedTextAfterASpanFoundARow_TheSpansLeftTakeTheProbe()
     {
         var ct = TestContext.Current.CancellationToken;
         await using var scratch = await FindQueriesByTextIndexScopeLiveTests.OpenScratchAsync(ct);
@@ -504,10 +505,18 @@ public sealed class FindQueriesByTextOneServerProbeLiveTests
         Assert.True(planCache.GetProperty("status").GetString() == "ok", planCache.GetProperty("message").ToString());
         Assert.Equal(["0xC001@Sales", "0xC002@Sales"], Keys(planCache));
         AssertSameRows(planCache, plain);
-        Assert.Equal(DarlingMcpFindQueriesByTextTools.SampleReadPlain, planCache.GetProperty("sample_read").GetString());
-        Assert.Equal(JsonValueKind.Null, planCache.GetProperty("matched_texts").ValueKind);
-        Assert.True(bound.Count > 1, "the rows sit in more than one span, so the search ran more than one sample statement");
-        Assert.All(bound, type => Assert.Equal(NpgsqlDbType.Text, type));
+        AssertTheSpansLeftTookTheProbeWithNoDigests(planCache, bound);
+    }
+
+    /// <summary>#10937: the match read came back with no text once the newest span had been read by testing its texts: every span after it was
+    /// read by the probe statement, bound with the digests type, and the reply says probe with matched_texts 0.</summary>
+    private static void AssertTheSpansLeftTookTheProbeWithNoDigests(JsonElement planCache, List<NpgsqlDbType> bound)
+    {
+        Assert.Equal(DarlingMcpFindQueriesByTextTools.SampleReadProbe, planCache.GetProperty("sample_read").GetString());
+        Assert.Equal(0, planCache.GetProperty("matched_texts").GetInt32());
+        Assert.True(bound.Count > 1, "the newest span tests its texts and the spans after it are read by the probe");
+        Assert.Equal(NpgsqlDbType.Text, bound[0]);
+        Assert.All(bound.Skip(1), type => Assert.Equal(Digests, type));
     }
 
     /// <summary>The handover the two tests below drive: the newest span tests its texts, every span after it is read by the digests, and the page is
@@ -564,8 +573,219 @@ public sealed class FindQueriesByTextOneServerProbeLiveTests
         AssertHandedOverAfterTheNewestSpan(planCache, plain, bound);
     }
 
+    /// <summary>#10933: a text stored once the match read is back, with its samples in an older span only. The match read is held until the newest
+    /// span starts, and the text is stored as that span starts, so the newest span finds no row of it.</summary>
+    private static Func<Task> ALateText(NpgsqlDataSource data, string key, string text, string hash, CancellationToken ct) => async () =>
+    {
+        await using var c = await data.OpenConnectionAsync(ct);
+        var at = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified) - TimeSpan.FromDays(2.5);
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.query_text_dim (digest, query_text, last_seen)
+              VALUES (sha256($1::text::bytea), $2, timezone('UTC', now()))",
+            key, text);
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, query_text_digest)
+              VALUES ($1,$2,1,'ix-a','Sales',$3,sha256($4::text::bytea))",
+            CollectionIdGenerator.Next(), at, hash, key);
+    };
+
+    /// <summary>#10933: the match read is not held, and the head start waits for it, so the newest span is read by the digests. Once the match read is
+    /// back (30 s fail-safe), and before the newest span's statement runs, <paramref name="atFirstSpan"/> runs.</summary>
+    private static DarlingMcpFindQueriesByTextTools.SourceBudget BackBeforeTheFirstSpan(Func<Task> atFirstSpan)
+    {
+        Task? matchRead = null;
+        var statements = 0;
+        return Roomy with
+        {
+            MatchHeadStartMilliseconds = 60_000,
+            MatchReadStarted = task => matchRead = task,
+            BeforeStatement = async (_, _, token) =>
+            {
+                if (statements++ > 0)
+                {
+                    return;
+                }
+
+                Assert.NotNull(matchRead);
+                await matchRead.WaitAsync(TimeSpan.FromSeconds(30), token);
+                await atFirstSpan();
+            },
+        };
+    }
+
+    /// <summary>#10933: a past time from the store's clock, a second before the search starts, for the batch's rows to carry. No read under test
+    /// reads it: the batch is found by its commit after the match read, whatever time it carries.</summary>
+    private static async Task<DateTime> BeforeTheSearchAsync(NpgsqlDataSource data, CancellationToken ct)
+    {
+        await using var c = await data.OpenConnectionAsync(ct);
+        await using var clock = new NpgsqlCommand("SELECT timezone('UTC', now()) - interval '1 second'", c);
+        return (DateTime)(await clock.ExecuteScalarAsync(ct))!;
+    }
+
+    /// <summary>#10933: the shape the collector writes for a batch in flight as the match read runs: the text row and its sample, in one
+    /// transaction, carry the one collection time the batch took, <paramref name="collected"/>, and the batch commits once the match read is back.
+    /// What the tests show is a batch committed after the match read, whatever time it carries.</summary>
+    private static Func<Task> ABatchInFlight(
+        NpgsqlDataSource data, DateTime collected, string key, string text, string hash, CancellationToken ct) => async () =>
+    {
+        await using var c = await data.OpenConnectionAsync(ct);
+        await using var batch = await c.BeginTransactionAsync(ct);
+        await using (var dim = new NpgsqlCommand(
+            "INSERT INTO collect.query_text_dim (digest, query_text, last_seen) VALUES (sha256($1::text::bytea), $2, $3)", c, batch))
+        {
+            dim.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = key });
+            dim.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = text });
+            dim.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = collected });
+            await dim.ExecuteNonQueryAsync(ct);
+        }
+
+        await using (var sample = new NpgsqlCommand(
+            @"INSERT INTO query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, query_text_digest)
+              VALUES ($1,$2,1,'ix-a','Sales',$3,sha256($4::text::bytea))", c, batch))
+        {
+            sample.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = CollectionIdGenerator.Next() });
+            sample.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = collected });
+            sample.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = hash });
+            sample.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = key });
+            await sample.ExecuteNonQueryAsync(ct);
+        }
+
+        await batch.CommitAsync(ct);
+    };
+
+    /// <summary>#10933, the collector's shape: a matching text's batch commits after the match read, so the match read does not hold it, whatever
+    /// time its rows carry. The newest span is read by the digests and lists it, because each probe span matches the pattern again in its own
+    /// statement, and the reply equals the index-off read.</summary>
+    [Fact]
+    public async Task IndexReady_AMatchingTextCollectedBeforeTheMatchReadAndStoredAfterIt_TheNewestSpanListsIt()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await FindQueriesByTextIndexScopeLiveTests.OpenScratchAsync(ct);
+        await using var data = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var tracker = await FindQueriesByTextIndexScopeLiveTests.BuildIndexAsync(data, ct);
+        var collected = await BeforeTheSearchAsync(data, ct);
+        var bound = new List<NpgsqlDbType>();
+        var budget = Recording(bound, BackBeforeTheFirstSpan(
+            ABatchInFlight(data, collected, "in-flight-77", "SELECT * FROM dbo.Orders_77 WHERE InFlight = @p", "0xE177", ct)));
+
+        var planCache = await PlanCacheAsync(data, RarePattern, "ix-a", null, 20, tracker, ct, budget).WaitAsync(TimeSpan.FromSeconds(60), ct);
+        var plain = await PlanCacheAsync(data, RarePattern, "ix-a", null, 20, new QueryTextTrigramIndexTracker(), ct);
+
+        Assert.True(planCache.GetProperty("status").GetString() == "ok", planCache.GetProperty("message").ToString());
+        Assert.Contains("0xE177@Sales", Keys(planCache));
+        AssertSameRows(planCache, plain);
+        Assert.Equal(DarlingMcpFindQueriesByTextTools.SampleReadProbe, planCache.GetProperty("sample_read").GetString());
+        Assert.Equal(1, planCache.GetProperty("matched_texts").GetInt32());
+        Assert.NotEmpty(bound);
+        Assert.All(bound, type => Assert.Equal(Digests, type));
+    }
+
+    /// <summary>#10933: the same batch in flight with a text the pattern does not match, the reply equal to the index-off read. A guard on the
+    /// probe span's pattern test: no read lists a text the pattern does not match, so it passes without the per-span rerun too, and fails only
+    /// on a rerun that takes every text stored since.</summary>
+    [Fact]
+    public async Task IndexReady_ANonMatchingTextStoredAfterTheMatchRead_IsNotListed()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await FindQueriesByTextIndexScopeLiveTests.OpenScratchAsync(ct);
+        await using var data = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var tracker = await FindQueriesByTextIndexScopeLiveTests.BuildIndexAsync(data, ct);
+        var collected = await BeforeTheSearchAsync(data, ct);
+        var bound = new List<NpgsqlDbType>();
+        var budget = Recording(bound, BackBeforeTheFirstSpan(
+            ABatchInFlight(data, collected, "in-flight-other", "SELECT * FROM dbo.Invoices_9 WHERE InFlight = @p", "0xE178", ct)));
+
+        var planCache = await PlanCacheAsync(data, RarePattern, "ix-a", null, 20, tracker, ct, budget).WaitAsync(TimeSpan.FromSeconds(60), ct);
+        var plain = await PlanCacheAsync(data, RarePattern, "ix-a", null, 20, new QueryTextTrigramIndexTracker(), ct);
+
+        Assert.True(planCache.GetProperty("status").GetString() == "ok", planCache.GetProperty("message").ToString());
+        Assert.Equal(["0xA001@Sales"], Keys(planCache));
+        AssertSameRows(planCache, plain);
+        Assert.Equal(DarlingMcpFindQueriesByTextTools.SampleReadProbe, planCache.GetProperty("sample_read").GetString());
+        Assert.NotEmpty(bound);
+        Assert.All(bound, type => Assert.Equal(Digests, type));
+    }
+
+    /// <summary>#10933: the match read finds the rare pattern's text, and a second matching text is stored once it is back, its samples in an older
+    /// span. The spans after the newest are read by the digests, which do not hold the second text, and by the matching texts each span's statement
+    /// matches again, so the reply lists the second text's row and equals the index-off read.</summary>
+    [Fact]
+    public async Task IndexReady_AMatchingTextStoredAfterTheMatchRead_TheProbeSpansListIt()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await FindQueriesByTextIndexScopeLiveTests.OpenScratchAsync(ct);
+        await using var data = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var tracker = await FindQueriesByTextIndexScopeLiveTests.BuildIndexAsync(data, ct);
+        var bound = new List<NpgsqlDbType>();
+        var budget = Recording(bound, HeldUntilTheFirstSpan(
+            Roomy with { MatchHeadStartMilliseconds = 0 },
+            ALateText(data, "late-77", "SELECT * FROM dbo.Orders_77 WHERE Late = @p", "0xE077", ct)));
+
+        var planCache = await PlanCacheAsync(data, RarePattern, "ix-a", null, 20, tracker, ct, budget).WaitAsync(TimeSpan.FromSeconds(60), ct);
+        var plain = await PlanCacheAsync(data, RarePattern, "ix-a", null, 20, new QueryTextTrigramIndexTracker(), ct);
+
+        Assert.True(planCache.GetProperty("status").GetString() == "ok", planCache.GetProperty("message").ToString());
+        Assert.Contains("0xE077@Sales", Keys(planCache));
+        AssertSameRows(planCache, plain);
+        Assert.Equal(DarlingMcpFindQueriesByTextTools.SampleReadProbe, planCache.GetProperty("sample_read").GetString());
+        Assert.Equal(1, planCache.GetProperty("matched_texts").GetInt32());
+        Assert.True(bound.Count > 1, "the newest span tests its texts and the spans after it are read by the digests");
+        Assert.Equal(NpgsqlDbType.Text, bound[0]);
+        Assert.All(bound.Skip(1), type => Assert.Equal(Digests, type));
+    }
+
+    /// <summary>#10933: the match read finds no text, and the matching text is stored once it is back, its samples in an older span only, so the
+    /// newest span finds no row. The zero-match end is taken only before any span is read. #10937: the spans left are read by the probe with no
+    /// digests bound, whose own pattern match finds the text, so the reply lists the text's row, as the index-off read does.</summary>
+    [Fact]
+    public async Task IndexReady_NoMatchedTextAndALateTextInAnOlderSpan_TheSpansLeftListIt()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await FindQueriesByTextIndexScopeLiveTests.OpenScratchAsync(ct);
+        await using var data = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var tracker = await FindQueriesByTextIndexScopeLiveTests.BuildIndexAsync(data, ct);
+        var bound = new List<NpgsqlDbType>();
+        const string pattern = "late_older_marker";
+        var budget = Recording(bound, HeldUntilTheFirstSpan(
+            Roomy with { MatchHeadStartMilliseconds = 0 },
+            ALateText(data, "late-older", "SELECT * FROM dbo.Late_Older_Marker WHERE Id = @p", "0xC101", ct)));
+
+        var planCache = await PlanCacheAsync(data, pattern, "ix-a", null, 20, tracker, ct, budget).WaitAsync(TimeSpan.FromSeconds(60), ct);
+        var plain = await PlanCacheAsync(data, pattern, "ix-a", null, 20, new QueryTextTrigramIndexTracker(), ct);
+
+        Assert.True(planCache.GetProperty("status").GetString() == "ok", planCache.GetProperty("message").ToString());
+        Assert.Equal(["0xC101@Sales"], Keys(planCache));
+        AssertSameRows(planCache, plain);
+        AssertTheSpansLeftTookTheProbeWithNoDigests(planCache, bound);
+    }
+
+    /// <summary>#10937: the match read finds no text and comes back once the newest span has been read by testing its texts, and no text is stored
+    /// later. Every span left is read by the probe with no digests bound, and the reply is empty and complete, as the index-off read is.</summary>
+    [Fact]
+    public async Task IndexReady_NoMatchedTextOnceASpanWasRead_IsEmptyAndTheSpansLeftTakeTheProbe()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await FindQueriesByTextIndexScopeLiveTests.OpenScratchAsync(ct);
+        await using var data = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var tracker = await FindQueriesByTextIndexScopeLiveTests.BuildIndexAsync(data, ct);
+        var bound = new List<NpgsqlDbType>();
+        const string pattern = "no_such_table_anywhere";
+        var budget = Recording(bound, HeldUntilTheFirstSpan(Roomy with { MatchHeadStartMilliseconds = 0 }));
+
+        var planCache = await PlanCacheAsync(data, pattern, "ix-a", null, 20, tracker, ct, budget).WaitAsync(TimeSpan.FromSeconds(60), ct);
+        var plain = await PlanCacheAsync(data, pattern, "ix-a", null, 20, new QueryTextTrigramIndexTracker(), ct);
+
+        Assert.True(planCache.GetProperty("status").GetString() == "empty", planCache.GetProperty("message").ToString());
+        Assert.True(planCache.GetProperty("searched").GetProperty("complete").GetBoolean());
+        Assert.True(plain.GetProperty("searched").GetProperty("complete").GetBoolean());
+        Assert.Empty(Keys(planCache));
+        AssertSameRows(planCache, plain);
+        AssertTheSpansLeftTookTheProbeWithNoDigests(planCache, bound);
+    }
+
     /// <summary>#10916: one query_hash and database sighted with two matching texts at the same time. Both reads list the text with the lower digest,
-    /// so the excerpt is the same whichever read a span takes.</summary>
+    /// so the excerpt is the same whichever read a span takes. #10933: the text with the higher digest (tie-b) is stored first, so a read that
+    /// picks the first row it meets lists the other one.</summary>
     [Fact]
     public async Task TwoTextsTiedOnTheirNewestSighting_BothReadsListTheLowerDigest()
     {
@@ -573,7 +793,11 @@ public sealed class FindQueriesByTextOneServerProbeLiveTests
         await using var scratch = await FindQueriesByTextIndexScopeLiveTests.OpenScratchAsync(ct);
         await using var data = NpgsqlDataSource.Create(scratch.ConnectionString);
         const string pattern = "tie_break_marker";
-        var texts = new[] { ("tie-a", "Tie_First"), ("tie-b", "Tie_Second") };
+        var texts = new[] { ("tie-b", "Tie_Second"), ("tie-a", "Tie_First") };
+        Assert.True(
+            System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(texts[0].Item1)).AsSpan()
+                .SequenceCompareTo(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(texts[1].Item1))) > 0,
+            "the text stored first has the higher digest");
         await using (var c = await data.OpenConnectionAsync(ct))
         {
             var at = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified) - TimeSpan.FromMinutes(10);
@@ -601,6 +825,54 @@ public sealed class FindQueriesByTextOneServerProbeLiveTests
         Assert.Equal(["0xD001@Sales"], Keys(probe));
         Assert.Contains("dbo." + lower, probe.GetProperty("rows")[0].GetProperty("excerpt").GetString());
         Assert.Contains("dbo." + lower, plain.GetProperty("rows")[0].GetProperty("excerpt").GetString());
+        AssertSameRows(probe, plain);
+    }
+
+    /// <summary>#10937: the tie across the probe's two arms. One query_hash and database sighted with two matching texts at the same time: the
+    /// higher digest (tie-b) is stored before the search, so the match read finds it and the first arm reads its sample, and the lower one (tie-a)
+    /// is stored once the match read is back, so only the statement's own pattern match finds it and the second arm reads its sample. The reply
+    /// lists the lower digest's text, as the index-off read does.</summary>
+    [Fact]
+    public async Task TwoTextsTiedOnTheirNewestSighting_TheLowerDigestStoredAfterTheMatchRead_IsListed()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await FindQueriesByTextIndexScopeLiveTests.OpenScratchAsync(ct);
+        await using var data = NpgsqlDataSource.Create(scratch.ConnectionString);
+        const string pattern = "tie_break_marker";
+        Assert.True(
+            System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes("tie-b")).AsSpan()
+                .SequenceCompareTo(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes("tie-a"))) > 0,
+            "the text the match read finds has the higher digest");
+        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        var at = new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, now.Second, DateTimeKind.Unspecified) - TimeSpan.FromMinutes(10);
+
+        async Task StoreAsync(string key, string table)
+        {
+            await using var c = await data.OpenConnectionAsync(ct);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.query_text_dim (digest, query_text, last_seen)
+                  VALUES (sha256($1::text::bytea), 'SELECT tie_break_marker FROM dbo.' || $2, timezone('UTC', now()))",
+                key, table);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, query_text_digest)
+                  VALUES ($1,$2,1,'ix-a','Sales','0xD001',sha256($3::text::bytea))",
+                CollectionIdGenerator.Next(), at, key);
+        }
+
+        await StoreAsync("tie-b", "Tie_Second");
+        var tracker = await FindQueriesByTextIndexScopeLiveTests.BuildIndexAsync(data, ct);
+        var bound = new List<NpgsqlDbType>();
+        var budget = Recording(bound, BackBeforeTheFirstSpan(() => StoreAsync("tie-a", "Tie_First")));
+
+        var probe = await PlanCacheAsync(data, pattern, "ix-a", null, 20, tracker, ct, budget).WaitAsync(TimeSpan.FromSeconds(60), ct);
+        var plain = await PlanCacheAsync(data, pattern, "ix-a", null, 20, new QueryTextTrigramIndexTracker(), ct);
+
+        Assert.Equal(DarlingMcpFindQueriesByTextTools.SampleReadProbe, probe.GetProperty("sample_read").GetString());
+        Assert.Equal(1, probe.GetProperty("matched_texts").GetInt32());
+        Assert.NotEmpty(bound);
+        Assert.All(bound, type => Assert.Equal(Digests, type));
+        Assert.Equal(["0xD001@Sales"], Keys(probe));
+        Assert.Contains("dbo.Tie_First", probe.GetProperty("rows")[0].GetProperty("excerpt").GetString());
         AssertSameRows(probe, plain);
     }
 
