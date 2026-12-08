@@ -136,9 +136,6 @@ public class AnalysisService
     /// </summary>
     public string? LastSecondaryReplicaNote { get; private set; }
 
-    /// <param name="retentionDaysForCollector">#1757: resolves a collector's configured retention so the
-    /// baseline provider can warn when a source table is retained for less than the baseline window. Optional
-    /// — null simply disables that warning, which is why every existing caller keeps working unchanged.</param>
     /// <param name="collectorFrequencyMinutes">#3896: resolves (server id, collector) to the cadence that
     /// collector runs at on that server, so a latest-value read looks back twice the interval of a collector
     /// an operator slowed past twice a day instead of losing its fact between runs. Optional — null bounds
@@ -150,7 +147,6 @@ public class AnalysisService
     public AnalysisService(
         DuckDbInitializer duckDb,
         IPlanFetcher? planFetcher = null,
-        Func<string, int?>? retentionDaysForCollector = null,
         Func<int, string, int?>? collectorFrequencyMinutes = null,
         BaselineCache? baselineCache = null)
     {
@@ -171,7 +167,7 @@ public class AnalysisService
         _graph = new RelationshipGraph();
         _engine = new InferenceEngine(_graph);
         _drillDown = new DrillDownCollector(duckDb, planFetcher, collectorFrequencyMinutes);
-        _baselineProvider = new BaselineProvider(duckDb, retentionDaysForCollector, baselineCache);
+        _baselineProvider = new BaselineProvider(duckDb, baselineCache);
         _anomalyDetector = new AnomalyDetector(duckDb, _baselineProvider);
     }
 

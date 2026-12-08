@@ -60,92 +60,17 @@ public class BaselineProvider
        configuration, made once per zone per process by the resolver itself — see BaselineLocalClock. */
     private readonly BaselineLocalClock _localClock = new(message => AppLogger.Info("Baselines", message));
 
-    /// <summary>
-    /// Resolves a collector's configured retention in days, or null when it cannot be determined (#1757).
-    /// A SEAM rather than a ScheduleManager dependency: this provider is constructed in two places and has
-    /// never needed the schedule, so taking the whole manager to read one integer would couple the analysis
-    /// path to the collection path for no other reason. Null disables that log line entirely, which keeps
-    /// every existing caller and every test working unchanged.
-    /// </summary>
-    private readonly Func<string, int?>? _retentionDaysForCollector;
-
-    /// <summary>Families already warned about this process-run — the warning is a configuration statement,
-    /// not an event, so it belongs once per family per start rather than once per baseline computation
-    /// (which runs hourly, forever).</summary>
-    private readonly ConcurrentDictionary<string, bool> _retentionWarned = new(StringComparer.Ordinal);
-
     /* #3941: the store's shared tier (see BaselineCache for the invalidation rule), or null for a private cache. */
     private readonly BaselineCache? _shared;
 
     /// <param name="duckDb">The store.</param>
-    /// <param name="retentionDaysForCollector">#1757: see the field.</param>
     /// <param name="sharedCache">#3941: the store's <see cref="BaselineCache"/> (<see cref="BaselineCache.For"/>),
     /// consulted on a miss in this provider's own cache and handed every successful compute. Null (every caller before
     /// #3941, and every test) keeps a private cache and nothing else.</param>
-    public BaselineProvider(DuckDbInitializer duckDb, Func<string, int?>? retentionDaysForCollector = null, BaselineCache? sharedCache = null)
+    public BaselineProvider(DuckDbInitializer duckDb, BaselineCache? sharedCache = null)
     {
         _duckDb = duckDb;
-        _retentionDaysForCollector = retentionDaysForCollector;
         _shared = sharedCache;
-    }
-
-    /// <summary>
-    /// The source table each baseline family reads, for the retention check below. Lite reads raw directly
-    /// (it has no continuous-aggregate tier), so a family's usable history IS its source table's retention.
-    /// </summary>
-    private static readonly Dictionary<string, string> SourceCollectorFor = new(StringComparer.Ordinal)
-    {
-        [MetricNames.Cpu] = "cpu_utilization",
-        [MetricNames.BatchRequests] = "perfmon_stats",
-        [MetricNames.WaitStats] = "wait_stats",
-        [MetricNames.WaitMsPerSec] = "wait_stats",
-        [MetricNames.SessionCount] = "session_stats",
-        [MetricNames.QueryDuration] = "query_stats",
-        [MetricNames.IoLatency] = "file_io_stats",
-        [MetricNames.IoLatencyChart] = "file_io_stats",
-        [MetricNames.IoWriteLatency] = "file_io_stats",
-        [MetricNames.Blocking] = "blocked_process_report",
-        [MetricNames.BlockingPerMinute] = "blocked_process_report",
-        [MetricNames.BlockingSnapshot] = "dmv_blocking_snapshot",
-        [MetricNames.Deadlock] = "deadlocks",
-        [MetricNames.Memory] = "memory_stats",
-    };
-
-    /// <summary>
-    /// Logs ONCE per family per process-run when a baseline source collector's Look back (<c>retention_days</c>) is
-    /// under the baseline window (#1757).
-    ///
-    /// <para>Darling hit this as a product bug: tiered retention shrank raw to 4 days while the baseline
-    /// asks for 30, and the thresholds silently degraded — seven day-of-week buckets cannot be filled from
-    /// four days. Lite is not affected (#11043): its <c>retention_days</c> deletes nothing, and the baseline reads the
-    /// <c>v_</c> views (hot rows plus archive files, kept for <see cref="RetentionService.ArchiveRetentionMonths"/>
-    /// months) over the whole baseline window, so nothing cuts a baseline by this value. The line says so, for
-    /// someone who lowered the column expecting an effect.</para>
-    /// </summary>
-    private void WarnIfRetentionUndercutsBaselineWindow(string metricName)
-    {
-        if (_retentionDaysForCollector is null || !SourceCollectorFor.TryGetValue(metricName, out var collector))
-        {
-            return;
-        }
-
-        var retentionDays = _retentionDaysForCollector(collector);
-        if (retentionDays is not int days || days >= BaselineMath.BaselineWindowDays)
-        {
-            return;
-        }
-
-        if (!_retentionWarned.TryAdd(metricName, true))
-        {
-            return;
-        }
-
-        AppLogger.Warn(
-            "Baselines",
-            $"{collector} has Look back (days) set to {days}, under the {metricName} baseline window of " +
-            $"{BaselineMath.BaselineWindowDays} days. This changes nothing: Lite deletes no rows by Look back, and the " +
-            $"{metricName} baseline reads the hot rows and the archive files over its whole window, so it is computed " +
-            "from all the history the store holds.");
     }
 
     /// <summary>
@@ -155,8 +80,6 @@ public class BaselineProvider
     public async Task<BaselineBucket> GetBaselineAsync(
         int serverId, string metricName, DateTime analysisTime, CancellationToken cancellationToken = default)
     {
-        WarnIfRetentionUndercutsBaselineWindow(metricName);
-
         var cached = await GetOrComputeBaselinesAsync(serverId, metricName, analysisTime, cancellationToken);
         var baselines = cached.Buckets;
         if (baselines == null || baselines.Count == 0)
@@ -182,7 +105,6 @@ public class BaselineProvider
     public async Task<IReadOnlyList<BaselineStep>> GetBaselineStepsAsync(
         int serverId, string metricName, DateTime windowStartUtc, DateTime windowEndUtc, DateTime computeTime, CancellationToken cancellationToken = default)
     {
-        WarnIfRetentionUndercutsBaselineWindow(metricName);
         var entry = await GetOrComputeBaselinesAsync(serverId, metricName, computeTime, cancellationToken);
         return StepsFor(entry, windowStartUtc, windowEndUtc, _localClock);
     }

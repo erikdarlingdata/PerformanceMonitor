@@ -38,7 +38,7 @@ public sealed class McpCollectorScheduleTools
         "for the fleet-wide default schedule (against the shipped defaults) and for each server that has its own schedule (against the default schedule). " +
         "Lite keeps one whole schedule per scope, so a server with its own schedule runs entirely on it and does not follow later changes to the default schedule. " +
         "With collector_name every scope's row for that collector is listed, changed or not, plus the shipped default. " +
-        "retention_days deletes nothing in Lite: query_store reads it as how far back its Query Store backfill goes, and a log warning fires when a collector that feeds the anomaly baselines is set under the baseline window, but it changes nothing, because the baselines read the hot rows and the archive files whatever retention_days says. " +
+        "retention_days deletes nothing in Lite: query_store reads it as how far back its Query Store backfill goes. The baselines read the hot rows and the archive files whatever retention_days says. " +
         "Lite moves hot rows to archive files at one fixed age and deletes archive files at one fixed age, whatever retention_days says, so the field is a look-back and not a delete age. " +
         "server_schedules says which servers use the default schedule and which have their own. Darling's per-collector database scope has no Lite field and is not returned. Read only.")]
     public static string GetCollectorSchedules(
