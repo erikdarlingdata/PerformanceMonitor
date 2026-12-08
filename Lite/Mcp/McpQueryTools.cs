@@ -707,7 +707,7 @@ public sealed class McpQueryTools
                 topPayload[McpRuntimePrecondition.QueryStoreErrorNoteKey] = storeErrorNote;
             }
 
-            /* #10959 (Darling's twin): the server's clock runs more than a day ahead of the store's, so its read ran without the collection-time floor. */
+            /* #10959 (Darling's twin): the server's clock runs more than a day ahead of the store's, so its read's collection-time floor moved down by that skew. */
             if (clockAhead is { } clockAheadBy)
             {
                 topPayload["clock_ahead_note"] = LocalDataService.QueryStoreClockAheadNote(resolved.DisplayName, clockAheadBy);
