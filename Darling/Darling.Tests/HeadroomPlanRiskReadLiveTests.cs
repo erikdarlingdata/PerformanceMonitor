@@ -643,6 +643,7 @@ VALUES ($1, 'query_stats', $2, $3 || '_SQL', 0, 400, 'db', $3, 600000, $4, $4, $
             Assert.Equal(3, node.GetProperty("plans_parsed").GetInt32());
             Assert.Equal(1, node.GetProperty("plans_missing").GetInt32());
             /* All three cross at 1.3x, so 0xX04, with the most CPU, is shown first; the section's size decides how many of the rest it shows. */
+            Assert.True(node.GetProperty("queries").GetArrayLength() > 0, "plan_risk shows no query, so the first shown cannot be 0xX04: " + node.GetRawText());
             Assert.Equal("0xX04", node.GetProperty("queries")[0].GetProperty("query_hash").GetString());
             Assert.Equal(3, node.GetProperty("queries").GetArrayLength() + node.GetProperty("queries_left_off").GetInt32());
             Assert.All(node.GetProperty("queries").EnumerateArray(), q => Assert.Equal(1.3m, q.GetProperty("crossing_multiplier").GetDecimal()));
@@ -798,6 +799,70 @@ VALUES ($1, 'query_stats', $2, $3 || '_SQL', 0, 400, 'db', $3, 600000, $4, $4, $
             Assert.Equal(1, node.GetProperty("plans_parsed").GetInt32());
             Assert.Equal(0, node.GetProperty("plans_missing").GetInt32());
             Assert.Equal(1.3m, Assert.Single(node.GetProperty("queries").EnumerateArray()).GetProperty("crossing_multiplier").GetDecimal());
+        });
+    }
+
+    [Fact]
+    public async Task APlanWithALeadingByteOrderMarkIsJudgedAsInlineTextAsDimensionTextAndAsGzip()
+    {
+        /* #11011: the gzip read drops a leading U+FEFF, and the parse drops one from text, so the same crossing plan after a BOM is judged
+           and listed whether it is stored inline (0xE01), as dimension text (0xE02) or as gzip (0xE03). The plan holds a second U+FEFF in
+           its StatementText value, which is the plan's own text and is kept. */
+        string plan = CrossingPlanXml.Replace("ORDER BY a\"", "ORDER BY a" + Bom + "\"", StringComparison.Ordinal);
+        Assert.NotEqual(CrossingPlanXml, plan);
+        Assert.Equal(plan, DarlingPlanRiskRead.PlanText(Bom + plan));
+        Assert.Equal(Bom + plan, DarlingPlanRiskRead.PlanText(Bom + Bom + plan));
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
+        {
+            await CpuHourAsync(c, ct, Matched);
+            await DimRowAsync(c, ct, [0x73, 0x02], Bom + plan, null);
+            await DimRowAsync(c, ct, [0x73, 0x03], null, PayloadDimensions.CompressContent(Bom + plan));
+            await FullRowAsync(c, ct, 1, Matched.AddMinutes(30), "0xE01", 50_000_000, Bom + plan);
+            await FullRowAsync(c, ct, 2, Matched.AddMinutes(30), "0xE02", 40_000_000, digest: [0x73, 0x02]);
+            await FullRowAsync(c, ct, 3, Matched.AddMinutes(30), "0xE03", 30_000_000, digest: [0x73, 0x03]);
+        }, async (postgres, ct) =>
+        {
+            var node = await SectionAsync(postgres, ct);
+            Assert.Equal("plan_risk", node.GetProperty("state").GetString());
+            Assert.Equal(0, node.GetProperty("plans_missing").GetInt32());
+            Assert.Equal(3, node.GetProperty("plans_parsed").GetInt32());
+            var queries = node.GetProperty("queries");
+            Assert.True(queries.GetArrayLength() > 0, "plan_risk shows no query: " + node.GetRawText());
+            /* All three cross at 1.3x, so 0xE01, with the most CPU, is shown first; the section's size decides how many of the rest it shows. */
+            Assert.Equal("0xE01", queries[0].GetProperty("query_hash").GetString());
+            Assert.Equal(3, queries.GetArrayLength() + node.GetProperty("queries_left_off").GetInt32());
+            Assert.All(queries.EnumerateArray(), q => Assert.Equal(1.3m, q.GetProperty("crossing_multiplier").GetDecimal()));
+        });
+    }
+
+    [Fact]
+    public async Task AGzipPlanCutInsideItsDeflateDataCountsInPlansMissingAndItsOlderPlanIsNotRead()
+    {
+        /* #11011: a gzip plan cut at half its length, inside its deflate data. .NET's GZipStream returns the text the blocks it holds inflate
+           to, a non-blank start of the plan, without an exception. That text is content, so the read keeps the pick (only gzip that inflates
+           to no content is passed over for an older sample), the parse fails and 0xQ01 counts in plans_missing: its older crossing plan is
+           not read and not listed. 0xQ02's readable plan keeps the section answering. */
+        byte[] whole = PayloadDimensions.CompressContent(CrossingPlanXml);
+        byte[] cut = whole[..(whole.Length / 2)];
+        string? start = PayloadDimensions.DecompressContent(cut);
+        Assert.NotNull(start);
+        Assert.True(start.Length > 0 && start.Length < CrossingPlanXml.Length && CrossingPlanXml.StartsWith(start, StringComparison.Ordinal),
+            $"the cut gzip inflated to {start.Length} characters, not a non-empty start of the {CrossingPlanXml.Length}-character plan");
+        Assert.True(DarlingHeadroomReader.HasPlanContent(start));
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
+        {
+            await CpuHourAsync(c, ct, Matched);
+            await DimRowAsync(c, ct, [0x72, 0x01], null, cut);
+            await FullRowAsync(c, ct, 1, Matched.AddMinutes(10), "0xQ01", 50_000_000, CrossingPlanXml);
+            await FullRowAsync(c, ct, 2, Matched.AddMinutes(30), "0xQ01", 50_000_000, digest: [0x72, 0x01]);
+            await FullRowAsync(c, ct, 3, Matched.AddMinutes(30), "0xQ02", 40_000_000, CrossingPlanXml);
+        }, async (postgres, ct) =>
+        {
+            var node = await SectionAsync(postgres, ct);
+            Assert.Equal("plan_risk", node.GetProperty("state").GetString());
+            Assert.Equal(1, node.GetProperty("plans_parsed").GetInt32());
+            Assert.Equal(1, node.GetProperty("plans_missing").GetInt32());
+            Assert.Equal(["0xQ02"], ListedHashes(node));
         });
     }
 
