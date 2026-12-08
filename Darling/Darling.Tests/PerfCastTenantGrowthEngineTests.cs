@@ -477,6 +477,65 @@ public sealed class PerfCastTenantGrowthEngineTests
         Assert.Contains("The tenant databases are: alpha.", result.RefusalReason);
     }
 
+    [Fact]
+    public void A_template_left_out_exactly_is_refused_by_name_and_does_not_fall_to_the_unit_equal_without_case()
+    {
+        // #10983: Sample is left out of the size read and sample is collected. tenant_template=Sample names Sample, not sample.
+        var dbs = new List<TenantDatabaseInput> { new("alpha", false, [], 100 * Mb, Mb), new("sample", false, [], 100 * Mb, Mb) };
+        var result = TenantGrowthEngine.Project(new TenantGrowthRequest(dbs, [], Counts(), AsOf, 2, "Sample", new TenantSizeInventory(3, ["Sample"])));
+
+        Assert.Null(result.Tenant);
+        Assert.True(result.TemplateMismatch);
+        Assert.Contains("The template database Sample is on this server, but it has no statement CPU and no file size in the window", result.RefusalReason);
+        Assert.Contains("The tenant databases are: alpha, sample.", result.RefusalReason);
+    }
+
+    [Fact]
+    public void A_template_left_out_in_two_cases_none_exact_is_named_as_typed()
+    {
+        // #10983: Bravo and bravo are both left out and BRAVO is neither, so the left-out message names the template as typed.
+        var lone = new List<TenantDatabaseInput> { new("alpha", false, [], 100 * Mb, Mb) };
+        var result = TenantGrowthEngine.Project(new TenantGrowthRequest(lone, [], Counts(), AsOf, 2, "BRAVO", new TenantSizeInventory(3, ["Bravo", "bravo"])));
+        Assert.Contains("The template database BRAVO is on this server, but it has no statement CPU", result.RefusalReason);
+    }
+
+    [Fact]
+    public void Schema_TemplateNamingASchemaInAnotherDatabase_IsRefused_NamingBothDatabases()
+    {
+        // #10983: Sample.member exists exactly, in database Sample, while database_name is sample.
+        var schemas = new List<TenantDatabaseInput>
+        {
+            Schema("Sample", "member", 2, size: 100 * Mb, growth: Mb),
+            Schema("sample", "member", 2, size: 100 * Mb, growth: Mb),
+            Schema("sample", "other", 3, size: 100 * Mb, growth: Mb),
+        };
+        var result = RunSchemas(schemas, 1, 20, template: "Sample.member", host: "sample");
+
+        Assert.Null(result.Tenant);
+        Assert.True(result.TemplateMismatch);
+        Assert.Contains("names a schema in database Sample, while database_name is sample", result.RefusalReason);
+
+        // The same template with database_name=Sample is the exact unit, and projects.
+        var exact = RunSchemas(schemas, 1, 20, template: "Sample.member", host: "Sample");
+        Assert.Null(exact.RefusalReason);
+        Assert.Equal("Sample.member", exact.Tenant!.DatabaseName);
+    }
+
+    [Fact]
+    public void Schema_TemplateAndDatabaseNameInAnotherCase_StillProjectFromTheOnlyDatabaseCollected()
+    {
+        // #10983: only sample is collected, so SAMPLE.member names no schema in another database.
+        var schemas = new List<TenantDatabaseInput>
+        {
+            Schema("sample", "member", 2, size: 100 * Mb, growth: Mb),
+            Schema("sample", "other", 3, size: 100 * Mb, growth: Mb),
+        };
+        var result = RunSchemas(schemas, 1, 20, template: "SAMPLE.member", host: "SAMPLE");
+
+        Assert.Null(result.RefusalReason);
+        Assert.Equal("sample.member", result.Tenant!.DatabaseName);
+    }
+
     /// <summary>#10539: a schema unit, named database.schema, with the weights of <see cref="Db"/>.</summary>
     private static TenantDatabaseInput Schema(string database, string schema, int weight, long? size = null, double? growth = null) =>
         Db($"{database}.{schema}", weight, size: size, growth: growth) with { HostDatabaseName = database, SchemaName = schema };
