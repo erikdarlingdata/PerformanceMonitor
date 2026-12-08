@@ -72,7 +72,7 @@ VALUES ($3, $4, $1, $2, 'db', $5, $5, $6, $6, 10, 3600, $7, $8, $9)",
         BoxId, BoxServer, (long)id, DarlingMcpTestData.Naive(at), hash, cpuMicroseconds,
         (object?)planXml ?? DBNull.Value, planBytes is { } b ? (object)b : DBNull.Value, maxGrantKb);
 
-    private static async Task<JsonElement> SectionAsync(NpgsqlDataSource postgres, CancellationToken ct, int seconds = 30, int serverId = 0, string? server = null) =>
+    internal static async Task<JsonElement> SectionAsync(NpgsqlDataSource postgres, CancellationToken ct, int seconds = 30, int serverId = 0, string? server = null) =>
         Element((await DarlingMcpHeadroomPlanRisk.ReadSectionAsync(
             postgres, serverId == 0 ? BoxId : serverId, server ?? BoxServer, "get_headroom_projection", AsOf, 21, seconds, null, ct)).Node);
 
@@ -173,7 +173,7 @@ VALUES ($3, $4, $1, $2, 'db', $5, $5, $6, $6, 10, 3600, $7, $8, $9)",
             var sentence = node.GetProperty("sentence").GetString();
             Assert.Contains("The 1 query with the most CPU has no stored plan the section could read", sentence, StringComparison.Ordinal);
             /* #11073: the retention in words, never the setting's key. */
-            Assert.EndsWith("The store keeps a plan for the days the plan content retention setting gives after it was last seen, so an older plan may have been purged.",
+            Assert.EndsWith("The store keeps a plan only for the plan content retention period after it was last seen, so an older plan may have been purged.",
                 sentence, StringComparison.Ordinal);
             Assert.DoesNotContain("plan_content_retention_days", sentence, StringComparison.Ordinal);
         });
@@ -375,7 +375,7 @@ VALUES ($3, $4, $1, $2, 'db', $5, $5 || '_SQL', $10, 0, 400, $6, $6, 10, $11, 36
 VALUES ($1, 'query_stats', $2, $3 || '_SQL', 0, 400, 'db', $3, 600000, $4, $4, $5, $4, 0)",
         BoxId, planHandle, hash, DarlingMcpTestData.Naive(capturedAt), planXml);
 
-    private static Func<NpgsqlDataSource, CancellationToken, ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)>> Rollups(RollupAvailability availability) =>
+    internal static Func<NpgsqlDataSource, CancellationToken, ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)>> Rollups(RollupAvailability availability) =>
         (_, _) => ValueTask.FromResult((availability, new RollupCoverage(new Dictionary<string, DateTime>(StringComparer.Ordinal), new Dictionary<string, DateTime>(StringComparer.Ordinal))));
 
     [Fact]
@@ -1008,7 +1008,7 @@ VALUES ($1, 'query_stats', $2, $3 || '_SQL', 0, 400, 'db', $3, 600000, $4, $4, $
     }
 
     /// <summary>#11039: a crossing plan and a spilling query, so both signals have a query to list.</summary>
-    private static async Task GrantAndSpillAsync(NpgsqlConnection c, CancellationToken ct)
+    internal static async Task GrantAndSpillAsync(NpgsqlConnection c, CancellationToken ct)
     {
         await CpuHourAsync(c, ct, Matched);
         await FullRowAsync(c, ct, 1, Matched.AddMinutes(30), "0xE01", 50_000_000, CrossingPlanXml, maxGrantKb: 2048);
@@ -1022,7 +1022,7 @@ VALUES ($1, 'query_stats', $2, $3 || '_SQL', 0, 400, 'db', $3, 600000, $4, $4, $
         await new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task.WaitAsync(token);
     };
 
-    private static void ClearSpillSeams()
+    internal static void ClearSpillSeams()
     {
         DarlingMcpHeadroomPlanRisk.TestOnlyBeforePlansRead.Value = null;
         DarlingMcpHeadroomPlanRisk.TestOnlyBeforeSpillsRead.Value = null;

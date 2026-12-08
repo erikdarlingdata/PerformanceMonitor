@@ -63,13 +63,13 @@ public static class PlanRiskEngine
     /// <summary>The most queries listed. queries_left_off counts the rest.</summary>
     public const int QueriesShown = 5;
 
-    /// <summary>Every listed sentence ends with this clause.</summary>
     /// <summary>Why a top query can have no stored plan (#11073), in words rather than the setting's key. The request carries no
-    /// retention, so the sentence names the setting and not its days.</summary>
+    /// retention, so the sentence names the period and not its days.</summary>
     public const string NoPlanKeptSentence =
-        "The store keeps a plan for the days the plan content retention setting gives after it was last seen, so an older plan may have been purged.";
+        "The store keeps a plan only for the plan content retention period after it was last seen, so an older plan may have been purged.";
 
-    public const string NotAForecastClause ="A risk to tune for before growth, not a forecast of the plan SQL Server will choose.";
+    /// <summary>Every listed sentence ends with this clause.</summary>
+    public const string NotAForecastClause = "A risk to tune for before growth, not a forecast of the plan SQL Server will choose.";
 
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 

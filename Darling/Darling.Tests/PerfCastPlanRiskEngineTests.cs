@@ -329,7 +329,7 @@ public sealed class PerfCastPlanRiskEngineTests
         Assert.StartsWith("None of the 2 queries with the most CPU has a stored plan the section could read in its newest 100 samples at or before as_of, so no plan risk is judged.",
             Compute(1000, Candidate("0xA", null), Candidate("0xB", null, rank: 2)).Sentence, StringComparison.Ordinal);
         /* #11073: the retention is named in words, never by its setting key. */
-        Assert.EndsWith(" so no plan risk is judged. The store keeps a plan for the days the plan content retention setting gives after it was last seen, so an older plan may have been purged.",
+        Assert.EndsWith(" so no plan risk is judged. The store keeps a plan only for the plan content retention period after it was last seen, so an older plan may have been purged.",
             noPlan.Sentence, StringComparison.Ordinal);
         Assert.DoesNotContain("plan_content_retention_days", noPlan.Sentence, StringComparison.Ordinal);
 
