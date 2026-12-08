@@ -150,8 +150,9 @@ VALUES
 
         /* No index: the answer every later read must give. The seeded ties and NULL keys are on its page. */
         var without = await ReadGridsAsync(viewer, ct);
+        /* The grid shows a NULL database as "" and a NULL query and plan id as 0, so the all-NULL key is the row that starts so. */
         Assert.Contains(without["past 30 days"], line => line.Contains("\"0xT1\"", StringComparison.Ordinal));
-        Assert.Contains(without["past 30 days"], line => line.StartsWith("[null,", StringComparison.Ordinal));
+        Assert.Contains(without["past 30 days"], line => line.StartsWith("[\"\",0,0,", StringComparison.Ordinal));
 
         await QueryStoreBackgroundIndexes.EnsureAsync(store.Connection, QueryStoreBackgroundIndexes.GridDailyRanking, NullLogger.Instance, ct);
         await VacuumAnalyzeAsync(store.Connection, ct);
