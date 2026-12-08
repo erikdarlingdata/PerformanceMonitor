@@ -351,7 +351,8 @@ public sealed class DarlingMcpPerfCastSaveTools
         {
             try
             {
-                return (r, Rows: await r.Read(postgres, serverId, start, end, timeoutSeconds, deadline.Token), Failed: false);
+                /* #11067: each read is waited for only until the deadline, even on an open the store has not answered. */
+                return (r, Rows: await StoreReadDeadline.WithinAsync(t => r.Read(postgres, serverId, start, end, timeoutSeconds, t), deadline.Token), Failed: false);
             }
             catch (Exception) when (!cancellationToken.IsCancellationRequested)
             {

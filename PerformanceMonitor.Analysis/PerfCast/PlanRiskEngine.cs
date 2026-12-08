@@ -64,7 +64,12 @@ public static class PlanRiskEngine
     public const int QueriesShown = 5;
 
     /// <summary>Every listed sentence ends with this clause.</summary>
-    public const string NotAForecastClause = "A risk to tune for before growth, not a forecast of the plan SQL Server will choose.";
+    /// <summary>Why a top query can have no stored plan (#11073), in words rather than the setting's key. The request carries no
+    /// retention, so the sentence names the setting and not its days.</summary>
+    public const string NoPlanKeptSentence =
+        "The store keeps a plan for the days the plan content retention setting gives after it was last seen, so an older plan may have been purged.";
+
+    public const string NotAForecastClause ="A risk to tune for before growth, not a forecast of the plan SQL Server will choose.";
 
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
@@ -170,7 +175,7 @@ public static class PlanRiskEngine
                 : string.Create(Inv, $"None of the {candidates.Count} queries with the most CPU has a stored plan");
             sentence = tooLarge > 0
                 ? string.Create(Inv, $"{noneHas} the section could read in its newest {RecentSamples} samples at or before as_of ({tooLarge} too large to read, see get_oversized_plan_backlog), so no plan risk is judged.")
-                : string.Create(Inv, $"{noneHas} the section could read in its newest {RecentSamples} samples at or before as_of, so no plan risk is judged. Plan content is kept for plan_content_retention_days.");
+                : string.Create(Inv, $"{noneHas} the section could read in its newest {RecentSamples} samples at or before as_of, so no plan risk is judged. {NoPlanKeptSentence}");
         }
         else
         {

@@ -125,14 +125,15 @@ internal static class DarlingMcpHeadroomTenants
         linked.CancelAfter(deadline);
         try
         {
-            string? engineKind;
-            await using (var command = postgres.CreateCommand(DarlingSqlLimitsReader.EngineKindSql))
+            /* #11067: every store read here is waited for only until the deadline, even on an open the store has not answered. */
+            var engineKind = await StoreReadDeadline.WithinAsync<string?>(async t =>
             {
+                await using var command = postgres.CreateCommand(DarlingSqlLimitsReader.EngineKindSql);
                 command.CommandTimeout = seconds;
                 command.Parameters.AddWithValue(serverId);
-                var value = await command.ExecuteScalarAsync(linked.Token);
-                engineKind = value is null or DBNull ? null : (string)value;
-            }
+                var value = await command.ExecuteScalarAsync(t);
+                return value is null or DBNull ? null : (string)value;
+            }, linked.Token);
 
             if (MonitoredEngineKind.IsPostgres(engineKind))
             {
@@ -146,7 +147,7 @@ internal static class DarlingMcpHeadroomTenants
             }
 
             if (unit == TenantUnitKind.WorkloadGroup
-                && (await DarlingEngineCapability.ReadServerEngineAsync(postgres, serverId, linked.Token)).EngineEdition == CollectorEngineCapability.AzureSqlDatabaseEngineEdition)
+                && (await StoreReadDeadline.WithinAsync(t => DarlingEngineCapability.ReadServerEngineAsync(postgres, serverId, t), linked.Token)).EngineEdition == CollectorEngineCapability.AzureSqlDatabaseEngineEdition)
             {
                 // #10539: the resource_governor_stats collector does not run on an Azure SQL Database (AppliesTo), which has no user groups.
                 return new(StateNotCollected, null, null, AzureGroupNote(serverName, tenantsToAdd), null) { Unit = unit };
@@ -167,7 +168,7 @@ internal static class DarlingMcpHeadroomTenants
             {
                 /* #10539: a group's load is its own Resource Governor CPU. internal and default count toward the CPU tied to workload groups,
                    and default is a tenant only when a tenant_include entry is exactly default. Groups hold no storage, so no size read. */
-                groupRead = await DarlingPerfCastWorkloadGroupReader.ReadAsync(postgres, serverId, lookback, asOf, deadline, linked.Token);
+                groupRead = await StoreReadDeadline.WithinAsync(t => DarlingPerfCastWorkloadGroupReader.ReadAsync(postgres, serverId, lookback, asOf, deadline, t), linked.Token);
                 if (groupRead.OnlyPermissionFailures)
                 {
                     // The collector ran and was denied, so the gap is a missing grant, not a collector that has not run.
@@ -196,7 +197,7 @@ internal static class DarlingMcpHeadroomTenants
             {
                 /* #10539: the schema unit's load is the module CPU procedure stats place in each schema, and the statement CPU the tenant
                    reader reads is only the placement floor's denominator. Sizes come from index_object_stats, so no size inventory. */
-                schemaRead = await DarlingPerfCastSchemaReader.ReadAsync(postgres, serverId, lookback, asOf, deadline, linked.Token);
+                schemaRead = await StoreReadDeadline.WithinAsync(t => DarlingPerfCastSchemaReader.ReadAsync(postgres, serverId, lookback, asOf, deadline, t), linked.Token);
                 var (units, statement) = schemaRead.ToEngineInputs();
                 request = new TenantGrowthRequest(units, cpuRead.CpuHours, cpuRead.CpuCounts, asOf, tenantsToAdd, templateName, null,
                     WindowStartUtc: cutStart, WindowEndUtc: cutEnd)
@@ -212,7 +213,7 @@ internal static class DarlingMcpHeadroomTenants
             }
             else
             {
-                read = await DarlingPerfCastTenantReader.ReadAsync(postgres, serverId, lookback, asOf, deadline, linked.Token);
+                read = await StoreReadDeadline.WithinAsync(t => DarlingPerfCastTenantReader.ReadAsync(postgres, serverId, lookback, asOf, deadline, t), linked.Token);
                 // #10893: the window the database CPU read takes, (as_of minus the lookback, as_of], so a partial edge hour's CPU is put in
                 // percent of its part inside the window.
                 request = new TenantGrowthRequest(
