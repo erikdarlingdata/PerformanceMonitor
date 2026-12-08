@@ -38,11 +38,13 @@ public sealed record PlanRiskCandidate(
 /// The engine's input (#10535): the candidates, and <paramref name="StoreLineKb"/>, the per-query grant cap read from the store (null when
 /// no resource semaphore row was read, so each plan's own EstimatedAvailableMemoryGrant is its line). <paramref name="LargestGrantGivenKb"/>
 /// is the highest grant among the candidates' newest samples, context only, and never decides a listing. <paramref name="StoreLineSnapshotUtc"/>
-/// is the collection time of the resource semaphore snapshot <paramref name="StoreLineKb"/> was read from.
+/// is the collection time of the resource semaphore snapshot <paramref name="StoreLineKb"/> was read from. <paramref name="StoreSnapshotRead"/>
+/// says a snapshot was read in the window, so a null <paramref name="StoreLineKb"/> means that snapshot had no default pool regular
+/// semaphore row with a target above 0 rather than no snapshot at all (#10978).
 /// </summary>
 public sealed record PlanRiskRequest(
     IReadOnlyList<PlanRiskCandidate> Candidates, long? StoreLineKb, long? LargestGrantGivenKb = null, string? SpillReachNote = null,
-    DateTime? StoreLineSnapshotUtc = null);
+    DateTime? StoreLineSnapshotUtc = null, bool StoreSnapshotRead = false);
 
 /// <summary>One listed query (#10535). The grant fields are null on a spills_today entry, the spill fields null on a grant entry.
 /// <paramref name="SpillExecutions"/> counts the executions of the intervals that spilled and <paramref name="Spills"/> their spills.

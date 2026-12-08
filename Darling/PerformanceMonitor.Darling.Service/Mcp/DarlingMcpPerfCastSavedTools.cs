@@ -46,6 +46,7 @@ public sealed class DarlingMcpPerfCastSavedTools
         "<<GUIDE>>" +
         "Each listed projection: projection_id, saved_at, saved_by, and its inputs (model, lookback_days, lookahead_days, level_shift, queries_multiplier, cpu_count, memory_mb, database (a label longer than 128 characters shows its first 128 and ...), multipliers, detail). " +
         "With projection_id the answer is that projection: hours (metric, hour_start, point, inner_low and inner_high for the 80% band, outer_low and outer_high for the 95% band), consumers (hour_start, kind, rank, name, value, share) and headroom (limit, unit, today_use, limit_value, reached_at_multiplier, not_reached_up_to, reached_on), and ceilings, in get_headroom_projection's ceilings shape, computed only from its saved cpu_p95 hours, cpu limit and consumers (state consumers_not_saved when none were saved, split_not_saved when the SQL Server CPU read failed at save, a failed read named in the sentence and ceilings_note, consumers_on_utc_hours in place of ceilings on a crossing keyed on the server's local clock, as the consumers were saved on UTC hours that can sit an hour off it, and hours_at_what_if on a what-if save already at the limit today or over 1x on a weak 95th percentile fit, as its hours are at the applied multiplier and live judges them at 1x, or crossing under a reach with no date, where live's hours do not), with ceilings_note saying how that differs from live and each consumer's links null with links_note, as a save keeps no findings. " +
+        "With projection_id plan_risk is get_headroom_projection's plan_risk section as the save computed it at its as_of, read from the save, not live (state plan_risk_not_saved for a projection saved before saves kept it, failed_at_save with the save's note as its sentence when that read failed at save). The listed detail leaves plan_risk and plan_risk_note out. " +
         "Each projection also carries what_if (true for a projection with no decision, never checked or scored), checks_total and checks_missed (its periods checked against what happened by the hourly check pass, and those that missed: a cpu_p95 hour outside the 80% band, inner_low to inner_high, by more than perfCast.guardrailToleranceCpuPoints, default 2 points, judged from its actual at the tolerance in force now, or a storage day outside it at all. A cpu_p95 band measured at zero width can miss. cpu_mean and the cpu_p95 hours of a projection saved with band_measured false never miss), inner_coverage (the share of its checked cpu_p95 hours, on a projection whose band was measured, that landed inside the 80% band with no tolerance, null with none) and outcome {called_right, at, sentence}: whether its decision (CPU reaching the limit by a date, or not) came true, written once after the date (a crossing decision's window runs through the hour it names). Only whole hours that start at or after saved_at are checked and scored, so a mid-hour save's first hour is neither. A measured hour at or over the limit is a crossing and scores the window once 90% of its hours are measured. With no measured crossing the window is scored only when every hour of it was measured, else it is not scored (called_right null). An unmeasured period has no check. The list carries success {scored, called_right, not_scored, what_ifs, not_decided_yet, sentence} over every saved projection of the server, the same on every page. With projection_id the checks (metric, period_start, actual, missed, checked_at) follow the consumers in the paged sequence, counted by checks_total. " +
         "Its hours, then its consumers, are one sequence cut to the response budget: hours_total and consumers_total count them, offset is where the page starts, and when truncated is true next_offset and budget_note give the call that reads the rest. The marks are in the list, without projection_id. " +
         "Without projection_id the listed projections, then the marks, are one sequence cut to the response budget the same way: count is how many saved projections the list holds (the newest 50 at most), projections_total is the server's count of saved projections and projections_truncated is true when it has more than the list holds, offset is where the page starts, and when truncated is true next_offset and budget_note give the call that reads the rest. " +
@@ -221,6 +222,7 @@ public sealed class DarlingMcpPerfCastSavedTools
         var start = Math.Min(offset, all);
         var left = all - start;
         var projection = ListedNode(detail.Header, facts);
+        var planRisk = DarlingMcpSavedPlanRisk.Of(detail.Header.Inputs.Detail);
         var headroom = detail.Headroom.Select(l => new
         {
             limit = l.LimitName,
@@ -280,6 +282,7 @@ public sealed class DarlingMcpPerfCastSavedTools
                 headroom,
                 ceilings = ceilings.Node,
                 ceilings_note = ceilings.Note,
+                plan_risk = planRisk,
                 truncated = cut,
                 next_offset = cut ? end : (int?)null,
                 budget_note = cut
@@ -555,7 +558,8 @@ public sealed class DarlingMcpPerfCastSavedTools
             memory_mb = p.Inputs.MemoryMb,
             database = ShownDatabase(p.Inputs.DatabaseName),
             multipliers = JsonOf(p.Inputs.Multipliers),
-            detail = JsonOf(p.Inputs.Detail),
+            /* #10977: the saved plan_risk is the one-projection answer's plan_risk section, never carried twice. */
+            detail = DarlingMcpSavedPlanRisk.DetailWithoutPlanRisk(JsonOf(p.Inputs.Detail)),
             what_if = decision is null,
             checks_total = facts?.ChecksTotal ?? 0,
             checks_missed = facts?.ChecksMissed ?? 0,

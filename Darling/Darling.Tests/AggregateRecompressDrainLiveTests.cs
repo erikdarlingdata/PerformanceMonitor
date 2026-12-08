@@ -396,6 +396,8 @@ public sealed class AggregateRecompressDrainLiveTests
     /* ---------------- chunks left uncompressed by the compress half (#10046) ---------------- */
 
     private const string LeftUncompressedLine = "was left uncompressed by an earlier re-group and is compressed again now";
+    /* The Information line a failed extra try logs. The shorter "could not be compressed again" also opens the Warning of a compress half that ran out of tries, which the first start logs by design. */
+    private const string CouldNotBeCompressedAgainLine = "could not be compressed again, so the drain does not try it again";
 
     /// <summary>
     /// A chunk the compress half left uncompressed (the hook holds it from the end of its decompress) is compressed by the next start once the lock is
@@ -434,9 +436,13 @@ public sealed class AggregateRecompressDrainLiveTests
             Assert.Equal(before.Count, decompressed.Count);
             Assert.Equal(1, logger.CountAtLevel(Microsoft.Extensions.Logging.LogLevel.Warning));
             Assert.DoesNotContain(logger.Lines, line => line.Contains(LeftUncompressedLine, StringComparison.Ordinal));
+            /* #10972: the drain remembers a chunk whose extra try failed, and the next start's new drain does not, so a busy result that turned into Failed is caught here. */
+            Assert.DoesNotContain(logger.Lines, line => line.Contains(CouldNotBeCompressedAgainLine, StringComparison.Ordinal));
 
             await ExecAsync(holder, "ROLLBACK", ct);
-            var second = await drain.RunAggregatesDetailedAsync(ct);
+            /* #10972: this start compresses the chunk the first start decompressed, which a background analyze or autovacuum can hold past 300 ms (#10963), so it runs on a drain with the longer lock timeout. */
+            var startAfter = NewHoldingDrain(scratch.ConnectionString, logger, holder, chunk => chunk == held, decompressed, ct, lockTimeout: "5s");
+            var second = await startAfter.RunAggregatesDetailedAsync(ct);
 
             /* Compressed in the hypertable's order with every row, by the drain and not by the policy, and no decompress ran for it a second time. */
             Assert.Equal(0, second.Done);
@@ -506,6 +512,8 @@ public sealed class AggregateRecompressDrainLiveTests
             Assert.DoesNotContain(logger.Lines.Skip(linesBefore), line => line.StartsWith("Warning:", StringComparison.Ordinal) || line.Contains(LeftUncompressedLine, StringComparison.Ordinal));
             Assert.Equal(1, logger.CountAtLevel(Microsoft.Extensions.Logging.LogLevel.Warning));
             Assert.DoesNotContain(logger.Lines, line => line.Contains("lost its rewrite", StringComparison.Ordinal));
+            /* #10972: the third start runs on a new drain, which forgets a chunk whose extra try failed, so a busy result that turned into Failed is caught here. */
+            Assert.DoesNotContain(logger.Lines, line => line.Contains(CouldNotBeCompressedAgainLine, StringComparison.Ordinal));
 
             /* The third start, with the lock gone. */
             await ExecAsync(holder, "ROLLBACK", ct);
