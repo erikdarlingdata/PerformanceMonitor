@@ -129,7 +129,7 @@ internal static class DarlingPlanRiskRead
     internal static string WithoutLeadingBom(string xml)
     {
         ArgumentNullException.ThrowIfNull(xml);
-        return xml.Length > 0 && xml[0] == '﻿' ? xml[1..] : xml;
+        return xml.Length > 0 && xml[0] == '\uFEFF' ? xml[1..] : xml;
     }
 
     /// <summary>The candidates in rank order: the store's picks with a hash, most CPU first, ties to the smaller hash by ordinal, at most
