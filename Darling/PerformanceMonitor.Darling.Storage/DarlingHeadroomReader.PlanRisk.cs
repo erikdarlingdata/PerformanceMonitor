@@ -54,8 +54,11 @@ public static partial class DarlingHeadroomReader
     /// grants. The index gives collection_time order, so the other keys sort only the rows within one collection_time.</item>
     /// <item>picked: the newest of those rows whose plan is still stored (inline xml, or a digest whose plan dimension row holds content), ties
     /// at one collection_time going to the larger max_grant_kb, then the larger digest, then the larger collection_id (#10978). A digest whose
-    /// dimension row is gone after a retention gap is passed over, so an older readable sample among the $6 is read instead. Its content is
-    /// the plan dimension's row by digest, one primary key probe per digest row, or, for an inline row, one exact lookup of that row.</item>
+    /// dimension row is gone after a retention gap is passed over, so an older readable sample among the $6 is read instead. Empty content is
+    /// no content (#10992): inline or dimension xml that is empty or only whitespace, and empty gzip bytes, are passed over the same way. The
+    /// test reads the first 64 characters of the xml (a toast slice, not the whole plan) and reads the whole text only when those are all
+    /// whitespace. It sits in the select list and the probe's filter, so the LIMIT read on the index is unchanged. Its content is the plan
+    /// dimension's row by digest, one primary key probe per digest row, or, for an inline row, one exact lookup of that row.</item>
     /// <item>too_large: the rows among them whose plan was over the capture cap. For a hash with no picked row, the distinct backlog keys of
     /// those rows are probed on oversized_plan_backlog's primary key, captured in ($5, $3], and the newest captured copy wins. The backlog is
     /// never scanned by query_hash.</item>
@@ -83,7 +86,7 @@ WITH recent AS MATERIALIZED (
             s.collection_id,
             s.collection_time,
             s.query_plan_digest,
-            s.query_plan_xml IS NOT NULL AS has_inline,
+            s.query_plan_xml IS NOT NULL AND (substr(s.query_plan_xml, 1, 64) ~ '\S' OR s.query_plan_xml ~ '\S') AS has_inline,
             s.query_plan_xml_bytes,
             s.max_grant_kb,
             s.plan_handle,
@@ -114,7 +117,7 @@ picked AS (
               SELECT 1
               FROM collect.query_plan_dim AS c
               WHERE c.digest = r.query_plan_digest
-              AND   (c.query_plan_xml IS NOT NULL OR c.query_plan_gz IS NOT NULL)
+              AND   (substr(c.query_plan_xml, 1, 64) ~ '\S' OR c.query_plan_xml ~ '\S' OR octet_length(c.query_plan_gz) > 0)
           )
     ORDER BY r.query_hash, r.collection_time DESC, r.max_grant_kb DESC NULLS LAST, r.query_plan_digest DESC NULLS LAST, r.collection_id DESC
 ),
@@ -237,8 +240,11 @@ GROUP BY s.query_hash";
 
             if (picked)
             {
+                /* #10992: a dimension row's empty or whitespace text is no content, so its gzip bytes are read instead (ResolveContent
+                   prefers any text, the empty string too). */
+                string? dimXml = reader.IsDBNull(3) ? null : reader.GetString(3);
                 string? xml = reader.IsDBNull(2)
-                    ? PayloadDimensions.ResolveContent(reader.IsDBNull(3) ? null : reader.GetString(3), reader.IsDBNull(4) ? null : reader.GetFieldValue<byte[]>(4))
+                    ? PayloadDimensions.ResolveContent(string.IsNullOrWhiteSpace(dimXml) ? null : dimXml, reader.IsDBNull(4) ? null : reader.GetFieldValue<byte[]>(4))
                     : reader.GetString(2);
                 plans[hash] = new PlanRiskStoredPlan(hash, xml, database, false, false);
                 continue;
