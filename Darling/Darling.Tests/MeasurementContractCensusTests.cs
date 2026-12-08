@@ -956,7 +956,7 @@ public sealed class MeasurementContractCensusTests
         var deltaTables = CollectorDeltaCalculator.DeltaFamilyCollectors
             .Select(f => CollectorCatalog.Find(f)!.TargetTable)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        Assert.Equal(10, deltaTables.Count);
+        Assert.Equal(11, deltaTables.Count);
 
         var governed = aggregates.Where(a => deltaTables.Contains(a.From) && a.AggregatesADelta).ToList();
         Assert.True(governed.Count >= 11, $"only {governed.Count} aggregates read a delta family — expected the five successors, the legacy pair, query_stats_baseline and the three legacy hourly rollups at least");
