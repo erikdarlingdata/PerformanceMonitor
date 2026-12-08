@@ -118,6 +118,39 @@ VALUES (1, $3, $1, $2, 'db', '0xE01', '0xE01', 50000000, 50000000, 10, 3600, $4,
     }
 
     [Fact]
+    public async Task ASaveWhoseSpillsWereNotRead_KeepsSpillsReadFalse_AndTheSavedReadAnswersItAsLive()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(SeedAsync, async (postgres, ct) =>
+        {
+            /* #11039: the spills read holds until its own 1 s deadline trips, at the live read and at the save alike. */
+            DarlingMcpHeadroomPlanRisk.TestOnlyBeforeSpillsRead.Value = token => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task.WaitAsync(token);
+            DarlingMcpHeadroomPlanRisk.TestOnlySpillsReadDeadline.Value = TimeSpan.FromSeconds(1);
+            try
+            {
+                var live = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 21, as_of: HeadroomCeilingsReadLiveTests.AsOfText, cancellationToken: ct))
+                    .GetProperty("plan_risk");
+                Assert.Equal("plan_risk", live.GetProperty("state").GetString());
+                Assert.False(live.GetProperty("spills_read").GetBoolean());
+
+                var saved = await SaveAsync(postgres, ct);
+                long id = saved.GetProperty("projection_id").GetInt64();
+                var planRisk = (await SavedDetailAsync(postgres, id, ct)).GetProperty("plan_risk");
+                Assert.False(planRisk.GetProperty("spills_read").GetBoolean());
+                Assert.Contains(planRisk.GetProperty("assumptions").EnumerateArray(), a => a.GetProperty("key").GetString() == "spills_not_read");
+
+                var read = (await SavedReadAsync(postgres, id, ct)).GetProperty("plan_risk");
+                Assert.False(read.GetProperty("spills_read").GetBoolean());
+                Assert.Equal(Canonical(live), Canonical(read));
+            }
+            finally
+            {
+                DarlingMcpHeadroomPlanRisk.TestOnlyBeforeSpillsRead.Value = null;
+                DarlingMcpHeadroomPlanRisk.TestOnlySpillsReadDeadline.Value = null;
+            }
+        });
+    }
+
+    [Fact]
     public async Task APlanRiskReadThatFailsAtSave_SavesTheNote_AndTheSaveSucceeds_AndTheSavedReadSaysFailedAtSave()
     {
         await HeadroomCeilingsReadLiveTests.WithStoreAsync(SeedAsync, async (postgres, ct) =>

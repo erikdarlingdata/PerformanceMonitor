@@ -144,6 +144,40 @@ VALUES (1, $3, $1, $2, 'db', '0xE01', '0xE01', 50000000, 50000000, 10, 3600, $4,
         });
     }
 
+    [Fact]
+    public async Task TheTabsSpillsRead_TakesHalfTheTabsOwnDeadline_AndPastItKeepsThePlanRisks()
+    {
+        await WithStoreAsync(async (_, viewer, ct) =>
+        {
+            /* #11039: the spills read is held until its own token trips. The tab's plan risk deadline is 15 s (no fan-out declared), so the
+               spills read's own deadline, half of it rounded up to 8 s, trips first and the assumption names the deadline it took. */
+            Assert.Equal(ViewerCommandDeadlines.InteractiveReadSeconds, ViewerCommandDeadlines.CurrentInteractiveReadSeconds);
+            var ended = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            viewer.PlanRiskBeforeSpillsReadOverride = async token =>
+            {
+                try
+                {
+                    await Task.Delay(Timeout.Infinite, token);
+                }
+                finally
+                {
+                    ended.TrySetResult(token.IsCancellationRequested);
+                }
+            };
+
+            var read = await viewer.ReadPerfCastCpuAsync(Query(), ct);
+            Assert.True(ended.Task.IsCompleted, "the held spills read had not ended when the read answered");
+            Assert.True(await ended.Task, "the held spills read ended without its token tripping");
+            Assert.Equal(PlanRiskEngine.StatePlanRisk, read.PlanRisk?.State);
+            var result = Assert.IsType<PlanRiskResult>(read.PlanRisk!.Result);
+            Assert.False(result.SpillsRead);
+            Assert.Equal(["0xE01", "0xE02"], result.Queries.Select(q => q.QueryHash).ToList());
+            var assumption = Assert.Single(result.Assumptions, a => a.Key == "spills_not_read");
+            Assert.Equal("The spill read did not finish within its 8 s, so no query's spills are shown and no query is judged on its spills.",
+                assumption.Sentence);
+        });
+    }
+
     /// <summary>A synchronization context that runs each posted callback on the thread pool with itself current, as a dispatcher runs its
     /// queue with its own context current.</summary>
     private sealed class MarkedContext : SynchronizationContext

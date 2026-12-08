@@ -52,6 +52,15 @@ internal static class DarlingMcpHeadroomPlanRisk
     /// stall it.</summary>
     internal static readonly AsyncLocal<Func<CancellationToken, Task>?> TestOnlyBeforePlanParse = new();
 
+    /// <summary>Test seam (#11039): runs just before the plan read with the section's token, so a test can hold it.</summary>
+    internal static readonly AsyncLocal<Func<CancellationToken, Task>?> TestOnlyBeforePlansRead = new();
+
+    /// <summary>Test seam (#11039): runs at the start of the spills read with its own token, so a test can hold it.</summary>
+    internal static readonly AsyncLocal<Func<CancellationToken, Task>?> TestOnlyBeforeSpillsRead = new();
+
+    /// <summary>Test seam (#11039): the spills read's own deadline. Null takes <see cref="DarlingPlanRiskRead.SpillsReadSeconds"/>.</summary>
+    internal static readonly AsyncLocal<TimeSpan?> TestOnlySpillsReadDeadline = new();
+
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
     private static string? Format(DateTime? t) =>
@@ -89,7 +98,7 @@ internal static class DarlingMcpHeadroomPlanRisk
             /* #10977: the read is shared with the Viewer's PerfCast tab (DarlingPlanRiskRead), so both answer the same queries. */
             var result = await DarlingPlanRiskRead.ComputeAsync(
                 postgres, serverId, windowEnd, lookbackDays, commandTimeoutSeconds, DarlingMcpHeadroomCeilings.TestOnlyRollupsOf.Value,
-                TestOnlyBeforePlanParse.Value, token);
+                TestOnlyBeforePlanParse.Value, token, TestOnlyBeforePlansRead.Value, TestOnlyBeforeSpillsRead.Value, TestOnlySpillsReadDeadline.Value);
             return new(Fitted(result, SectionBytes), result);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
@@ -135,6 +144,7 @@ internal static class DarlingMcpHeadroomPlanRisk
         queries_left_off = 0,
         queries_note = (string?)null,
         spill_reach_note = (string?)null,
+        spills_read = false,
         left_out = LeftOutNode([PlanRiskEngine.SeekTippingPointLeftOut]),
         assumptions = Array.Empty<object>(),
     };
@@ -194,6 +204,8 @@ internal static class DarlingMcpHeadroomPlanRisk
             ? string.Create(Inv, $"The reply budget listed {shown} of the {result.Queries.Count} queries the section shows, so queries_left_off counts {result.QueriesLeftOff + result.Queries.Count - shown} flagged queries left off the list.")
             : null,
         spill_reach_note = result.SpillReachNote,
+        /* #11039: false when the spills read passed its own deadline, so no query's spill fields are read. */
+        spills_read = result.SpillsRead,
         left_out = LeftOutNode(result.LeftOut),
         assumptions = result.Assumptions.Select(a => new { key = a.Key, sentence = a.Sentence }).ToList(),
     };

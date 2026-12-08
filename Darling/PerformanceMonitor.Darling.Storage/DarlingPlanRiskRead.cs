@@ -49,10 +49,15 @@ internal static class DarlingPlanRiskRead
     /// statement runs under <paramref name="commandTimeoutSeconds"/> and <paramref name="token"/>, and a failure throws.</summary>
     /// <param name="rollupsOf">The rollup probe the ranking and the spill floor take. Null reads the store's.</param>
     /// <param name="beforePlanParse">Runs just before the plans are parsed, with <paramref name="token"/>. Null in the product.</param>
+    /// <param name="beforePlansRead">Runs just before the plan read, with <paramref name="token"/>. Null in the product.</param>
+    /// <param name="beforeSpillsRead">Runs at the start of the spills read, with the spills read's own token. Null in the product.</param>
+    /// <param name="spillsReadDeadline">The spills read's own deadline. Null takes <see cref="SpillsReadSeconds"/>.</param>
     internal static async Task<PlanRiskResult> ComputeAsync(
         NpgsqlDataSource postgres, int serverId, DateTime windowEnd, int lookbackDays, int commandTimeoutSeconds,
         Func<NpgsqlDataSource, CancellationToken, ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)>>? rollupsOf,
-        Func<CancellationToken, Task>? beforePlanParse, CancellationToken token)
+        Func<CancellationToken, Task>? beforePlanParse, CancellationToken token,
+        Func<CancellationToken, Task>? beforePlansRead = null, Func<CancellationToken, Task>? beforeSpillsRead = null,
+        TimeSpan? spillsReadDeadline = null)
     {
         var end = DateTime.SpecifyKind(windowEnd, DateTimeKind.Utc);
         var start = end.AddDays(-lookbackDays);
@@ -75,15 +80,36 @@ internal static class DarlingPlanRiskRead
         }
 
         var hashes = top.Select(t => t.Hash).ToList();
-        var read = await DarlingHeadroomReader.ReadPlanRiskPlansAsync(
-            postgres, serverId, hashes, start, end, QueryPlanXmlCaptureLimits.MaxCapturedPlanXmlBytes, commandTimeoutSeconds, token);
+        /* #11039: the spills read runs beside the plan and semaphore reads, each command on its own pooled connection, under its own
+           deadline inside the section's token. Both are awaited before any candidate is built. */
+        using var spillsCancel = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var spillsTask = ReadSpillsAsync(postgres, serverId, hashes, start, end, commandTimeoutSeconds, rollupsOf, beforeSpillsRead,
+            spillsReadDeadline ?? TimeSpan.FromSeconds(SpillsReadSeconds), spillsCancel, token);
+        PlanRiskPlansRead read;
+        List<ResourceSemaphoreRow> semaphores;
+        try
+        {
+            if (beforePlansRead is not null)
+            {
+                await beforePlansRead(token);
+            }
+
+            read = await DarlingHeadroomReader.ReadPlanRiskPlansAsync(
+                postgres, serverId, hashes, start, end, QueryPlanXmlCaptureLimits.MaxCapturedPlanXmlBytes, commandTimeoutSeconds, token);
+            semaphores = await DarlingResourceSemaphoreReader.GetLatestAsync(postgres, serverId, start, end, commandTimeoutSeconds, token);
+        }
+        catch
+        {
+            /* The spills read is stopped and awaited, so no command of this read outlives it. Its own outcome is not the one thrown. */
+            await spillsCancel.CancelAsync();
+            await ((Task)spillsTask).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            throw;
+        }
+
+        var (spillsRead, spillFloor, spills) = await spillsTask;
         var plans = read.Plans;
-        var semaphores = await DarlingResourceSemaphoreReader.GetLatestAsync(postgres, serverId, start, end, commandTimeoutSeconds, token);
         long? storeLine = LineKb(semaphores);
         DateTime? storeLineSnapshot = LineRow(semaphores)?.CollectionTime;
-        var spillFloor = await DarlingHeadroomReader.ReadSpillReachFloorAsync(postgres, start, DateTime.UtcNow, rollupsOf, token);
-        var spillFrom = spillFloor is { } floor && floor > start ? floor : start;
-        var spills = await DarlingHeadroomReader.ReadPlanRiskSpillsAsync(postgres, serverId, hashes, spillFrom, end, commandTimeoutSeconds, token);
 
         if (beforePlanParse is not null)
         {
@@ -116,14 +142,68 @@ internal static class DarlingPlanRiskRead
                 }
             }
 
-            spills.TryGetValue(hash, out var spill);
-            candidates.Add(new PlanRiskCandidate(hash, stored?.DatabaseName, Math.Round(cpuMs, 1), i + 1, facts, tooLarge,
-                spill?.Executions ?? 0, spill?.LastSpillUtc, spill?.Spills ?? 0));
+            /* Spills not read are null, never 0: the engine judges no query on them. */
+            PlanRiskSpill? spill = null;
+            spills?.TryGetValue(hash, out spill);
+            candidates.Add(spillsRead
+                ? new PlanRiskCandidate(hash, stored?.DatabaseName, Math.Round(cpuMs, 1), i + 1, facts, tooLarge,
+                    spill?.Executions ?? 0, spill?.LastSpillUtc, spill?.Spills ?? 0)
+                : new PlanRiskCandidate(hash, stored?.DatabaseName, Math.Round(cpuMs, 1), i + 1, facts, tooLarge, null, null, null));
         }
 
-        return PlanRiskEngine.Compute(new PlanRiskRequest(candidates, storeLine, read.LargestGrantGivenKb, SpillReachNote(spillFloor, start, end), storeLineSnapshot,
-            StoreSnapshotRead: semaphores.Count > 0));
+        return PlanRiskEngine.Compute(new PlanRiskRequest(candidates, storeLine, read.LargestGrantGivenKb,
+            spillsRead ? SpillReachNote(spillFloor, start, end) : null, storeLineSnapshot,
+            StoreSnapshotRead: semaphores.Count > 0, SpillsRead: spillsRead, SpillsReadSeconds: NamedSeconds(spillsReadDeadline)));
     }
+
+    /// <summary>The spills read's own deadline in seconds, from its start, when the caller passes none (#11039). get_headroom_projection's
+    /// plan_risk section takes it: the rank, then the plan and semaphore reads beside the spills read, then the plan parse share the
+    /// section's 10 s, and 5 s here leaves the plan parse its time after a slow spills read. The Viewer's PerfCast tab passes half its own
+    /// plan risk deadline for the same reason (ViewerDataService.PlanRiskSpillsDeadline). Past the deadline the answer keeps its ranking,
+    /// plans, line and judgements, and says the spills were not read.</summary>
+    internal const int SpillsReadSeconds = 5;
+
+    /// <summary>The seconds the spills_not_read assumption names: <paramref name="deadline"/>'s whole seconds, at least 1, else
+    /// <see cref="SpillsReadSeconds"/>.</summary>
+    private static int NamedSeconds(TimeSpan? deadline) =>
+        deadline is { } d ? Math.Max(1, (int)Math.Ceiling(d.TotalSeconds)) : SpillsReadSeconds;
+
+    /// <summary>The spill floor and the spills of <paramref name="hashes"/> under <paramref name="cancel"/>, which is linked to
+    /// <paramref name="sectionToken"/> and cancelled after <paramref name="deadline"/>. When that deadline trips and
+    /// <paramref name="sectionToken"/> has not, the cancellation it causes means the spills are not read (Read false). Any other failure,
+    /// a non-cancellation exception after that deadline included, throws.</summary>
+    private static async Task<(bool Read, DateTime? Floor, IReadOnlyDictionary<string, PlanRiskSpill>? Spills)> ReadSpillsAsync(
+        NpgsqlDataSource postgres, int serverId, IReadOnlyList<string> hashes, DateTime start, DateTime end, int commandTimeoutSeconds,
+        Func<NpgsqlDataSource, CancellationToken, ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)>>? rollupsOf,
+        Func<CancellationToken, Task>? beforeSpillsRead, TimeSpan deadline, CancellationTokenSource cancel, CancellationToken sectionToken)
+    {
+        /* Yields first, so the plan read starts beside this one whatever the hook or the floor read do synchronously. */
+        await Task.Yield();
+        cancel.CancelAfter(deadline);
+        var ct = cancel.Token;
+        try
+        {
+            if (beforeSpillsRead is not null)
+            {
+                await beforeSpillsRead(ct);
+            }
+
+            var spillFloor = await DarlingHeadroomReader.ReadSpillReachFloorAsync(postgres, start, DateTime.UtcNow, rollupsOf, ct);
+            var spillFrom = spillFloor is { } floor && floor > start ? floor : start;
+            var spills = await DarlingHeadroomReader.ReadPlanRiskSpillsAsync(postgres, serverId, hashes, spillFrom, end, commandTimeoutSeconds, ct);
+            return (true, spillFloor, spills);
+        }
+        catch (Exception ex) when (IsCancellation(ex) && cancel.IsCancellationRequested && !sectionToken.IsCancellationRequested)
+        {
+            return (false, null, null);
+        }
+    }
+
+    /// <summary>Is <paramref name="ex"/> the cancellation the spills read's own deadline causes: an <see cref="OperationCanceledException"/>
+    /// (Npgsql's answer to a cancelled command or open), or an <see cref="NpgsqlException"/> wrapping one. A store error that lands as the
+    /// deadline trips is neither, so it fails the section.</summary>
+    private static bool IsCancellation(Exception ex) =>
+        ex is OperationCanceledException || (ex is NpgsqlException && ex.InnerException is OperationCanceledException);
 
     /// <summary>The text the plan parse reads and its size cap measures: <paramref name="xml"/> less every leading byte order mark U+FEFF
     /// (#11011, #11025). The gzip read drops a leading one (<see cref="PayloadDimensions.DecompressContent"/> reads through a UTF-8

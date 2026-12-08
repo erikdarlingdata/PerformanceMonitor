@@ -1397,4 +1397,85 @@ public sealed class PerfCastTenantGrowthEngineTests
         Assert.Equal(tenants, PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.DatabaseAddition(result.Storage)!.Schemas);
         Assert.Equal(tenants, PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.UpperDatabaseAddition(result.Storage)!.Schemas);
     }
+
+    [Theory]
+    [InlineData(1, "2.25% of today's CPUs each, over 1 counted hour")]
+    [InlineData(2, "2.25% of today's CPUs each, over 2 counted hours")]
+    [InlineData(2160, "2.25% of today's CPUs each, over 2,160 counted hours")]
+    public void CpuSentence_CountedHours_FollowTheirCount(int hours, string expected)
+    {
+        Assert.Equal(expected, TenantGrowthEngine.EachOverCountedHours(new TenantProfile("alpha", 2.25, hours)));
+    }
+
+    [Theory]
+    [InlineData(1, "box runs PostgreSQL, which collects no SQL Server database CPU or file sizes, so the tenant was not applied and every section answers at today's queries. This is a permanent engine gap, not a collection outage.")]
+    [InlineData(2, "box runs PostgreSQL, which collects no SQL Server database CPU or file sizes, so the tenants were not applied and every section answers at today's queries. This is a permanent engine gap, not a collection outage.")]
+    public void EngineGapNote_FollowsTheCount(int tenants, string expected)
+    {
+        Assert.Equal(expected, PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.EngineGapNote("box", "PostgreSQL", "database CPU or file sizes", tenants));
+    }
+
+    [Theory]
+    [InlineData(1, "box is an Azure SQL Database, which has no user-configured Resource Governor workload groups, so the tenant was not applied and every section answers at today's queries. This is a permanent engine gap, not a collection outage.")]
+    [InlineData(2, "box is an Azure SQL Database, which has no user-configured Resource Governor workload groups, so the tenants were not applied and every section answers at today's queries. This is a permanent engine gap, not a collection outage.")]
+    public void AzureGroupNote_FollowsTheCount(int tenants, string expected)
+    {
+        Assert.Equal(expected, PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.AzureGroupNote("box", tenants));
+    }
+
+    [Theory]
+    [InlineData(1, "The tenant was not applied, so every section answers at today's queries: every resource_governor_stats run for box in the window (1200) failed on permissions, so no workload group CPU was read. The collector's login needs VIEW SERVER STATE to read the workload group stats, and on SQL Server 2022 and later VIEW SERVER PERFORMANCE STATE is enough.")]
+    [InlineData(2, "The tenants were not applied, so every section answers at today's queries: every resource_governor_stats run for box in the window (1200) failed on permissions, so no workload group CPU was read. The collector's login needs VIEW SERVER STATE to read the workload group stats, and on SQL Server 2022 and later VIEW SERVER PERFORMANCE STATE is enough.")]
+    public void GroupPermissionNote_FollowsTheCount(int tenants, string expected)
+    {
+        Assert.Equal(expected, PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.GroupPermissionNote("box", 1200, tenants));
+    }
+
+    [Theory]
+    [InlineData(1, "The tenant was not applied, so every section answers at today's queries: every resource_governor_stats run for box in the window (3) failed, logged as ERROR (3), so no workload group CPU was read. The collector ran, so its collection log names why.")]
+    [InlineData(2, "The tenants were not applied, so every section answers at today's queries: every resource_governor_stats run for box in the window (3) failed, logged as ERROR (3), so no workload group CPU was read. The collector ran, so its collection log names why.")]
+    public void GroupFailedRunsNote_FollowsTheCount(int tenants, string expected)
+    {
+        Assert.Equal(expected, PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.GroupFailedRunsNote("box", 3, "ERROR (3)", tenants));
+    }
+
+    [Theory]
+    [InlineData(1, true, "The tenant was not applied, because its read did not finish within 15 s, so every section answers at today's queries.")]
+    [InlineData(2, true, "The tenants were not applied, because their read did not finish within 15 s, so every section answers at today's queries.")]
+    [InlineData(1, false, "The tenant was not applied, because its read failed (InvalidOperationException), so every section answers at today's queries.")]
+    [InlineData(2, false, "The tenants were not applied, because their read failed (InvalidOperationException), so every section answers at today's queries.")]
+    public void ReadFailedNote_FollowsTheCount(int tenants, bool timedOut, string expected)
+    {
+        Assert.Equal(expected, PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.ReadFailedNote(tenants, timedOut, 15, nameof(InvalidOperationException)));
+    }
+
+    [Theory]
+    [InlineData(1, "The tenant was not applied, so CPU is at today's queries.")]
+    [InlineData(2, "The tenants were not applied, so CPU is at today's queries.")]
+    public void TenantsNotApplied_WithNoNote_FollowsTheCount(int tenants, string expected)
+    {
+        var answer = new PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.TenantAnswer("failed", null, null, null, null);
+
+        var list = PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.CpuAssumptions(answer, null, null, null, tenants);
+
+        Assert.Equal(expected, list.Single(a => a.Key == "tenants_not_applied").Sentence);
+    }
+
+    [Theory]
+    [InlineData(1, TenantUnitKind.Database, "IO is not projected per tenant: the file IO collected per database file is not tied to a growth line yet, so the added database moves only CPU and storage.")]
+    [InlineData(2, TenantUnitKind.Database, "IO is not projected per tenant: the file IO collected per database file is not tied to a growth line yet, so the added databases move only CPU and storage.")]
+    [InlineData(1, TenantUnitKind.Schema, "IO is not projected per tenant: the file IO collected per database file is not tied to a growth line yet, so the added schema moves only CPU and storage.")]
+    [InlineData(2, TenantUnitKind.Schema, "IO is not projected per tenant: the file IO collected per database file is not tied to a growth line yet, so the added schemas move only CPU and storage.")]
+    public void IoSentence_FollowsTheCount(int tenants, TenantUnitKind unit, string expected)
+    {
+        Assert.Equal(expected, PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.IoSentence(unit, tenants));
+    }
+
+    [Theory]
+    [InlineData(1, "IO is not projected per tenant: no IO is collected per workload group, so the added workload group moves only CPU.")]
+    [InlineData(2, "IO is not projected per tenant: no IO is collected per workload group, so the added workload groups move only CPU.")]
+    public void GroupIoSentence_FollowsTheCount(int tenants, string expected)
+    {
+        Assert.Equal(expected, PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.GroupIoSentence(tenants));
+    }
 }

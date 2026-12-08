@@ -984,6 +984,242 @@ VALUES ($1, 'query_stats', $2, $3 || '_SQL', 0, 400, 'db', $3, 600000, $4, $4, $
         });
     }
 
+    /// <summary>#11039: a crossing plan and a spilling query, so both signals have a query to list.</summary>
+    private static async Task GrantAndSpillAsync(NpgsqlConnection c, CancellationToken ct)
+    {
+        await CpuHourAsync(c, ct, Matched);
+        await FullRowAsync(c, ct, 1, Matched.AddMinutes(30), "0xE01", 50_000_000, CrossingPlanXml, maxGrantKb: 2048);
+        await FullRowAsync(c, ct, 2, Matched.AddMinutes(30), "0xS01", 40_000_000, spills: 4);
+    }
+
+    /// <summary>A hook that says it was entered, then holds until its own token is cancelled.</summary>
+    private static Func<CancellationToken, Task> HeldUntilCancelled(TaskCompletionSource entered) => async token =>
+    {
+        entered.TrySetResult();
+        await new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task.WaitAsync(token);
+    };
+
+    private static void ClearSpillSeams()
+    {
+        DarlingMcpHeadroomPlanRisk.TestOnlyBeforePlansRead.Value = null;
+        DarlingMcpHeadroomPlanRisk.TestOnlyBeforeSpillsRead.Value = null;
+        DarlingMcpHeadroomPlanRisk.TestOnlySpillsReadDeadline.Value = null;
+        DarlingMcpHeadroomCeilings.TestOnlyRollupsOf.Value = null;
+    }
+
+    [Fact]
+    public async Task ASpillsReadHeldPastItsOwnDeadlineKeepsTheRankingAndPlansAndSaysTheSpillsWereNotRead()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(GrantAndSpillAsync, async (postgres, ct) =>
+        {
+            DarlingMcpHeadroomCeilings.TestOnlyRollupsOf.Value = Rollups(RollupAvailability.None);
+            /* The spills read holds until its own deadline (1 s) trips. The section's is 30 s, so only the spills read's own trips. */
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            DarlingMcpHeadroomPlanRisk.TestOnlyBeforeSpillsRead.Value = HeldUntilCancelled(entered);
+            DarlingMcpHeadroomPlanRisk.TestOnlySpillsReadDeadline.Value = TimeSpan.FromSeconds(1);
+            try
+            {
+                var node = await SectionAsync(postgres, ct);
+                Assert.True(entered.Task.IsCompleted);
+                Assert.Equal("plan_risk", node.GetProperty("state").GetString());
+                Assert.Equal(2, node.GetProperty("queries_checked").GetInt32());
+                Assert.Equal(1, node.GetProperty("plans_parsed").GetInt32());
+                Assert.False(node.GetProperty("spills_read").GetBoolean());
+                var query = Assert.Single(node.GetProperty("queries").EnumerateArray());
+                Assert.Equal("0xE01", query.GetProperty("query_hash").GetString());
+                Assert.Equal("crosses_with_growth", query.GetProperty("state").GetString());
+                Assert.Equal(1, query.GetProperty("cpu_rank").GetInt32());
+                Assert.Equal(JsonValueKind.Null, query.GetProperty("spills").ValueKind);
+                Assert.Equal(JsonValueKind.Null, query.GetProperty("executions_in_spill_intervals").ValueKind);
+                Assert.Equal(JsonValueKind.Null, query.GetProperty("last_spill_utc").ValueKind);
+                Assert.Equal(JsonValueKind.Null, node.GetProperty("spill_reach_note").ValueKind);
+                const string NotRead = "The spill read did not finish within its 1 s, so no query's spills are shown and no query is judged on its spills.";
+                var assumption = Assert.Single(node.GetProperty("assumptions").EnumerateArray(), a => a.GetProperty("key").GetString() == "spills_not_read");
+                Assert.Equal(NotRead, assumption.GetProperty("sentence").GetString());
+                Assert.EndsWith(NotRead, node.GetProperty("sentence").GetString(), StringComparison.Ordinal);
+            }
+            finally
+            {
+                ClearSpillSeams();
+            }
+        });
+    }
+
+    [Fact]
+    public async Task ASpillsReadThatCompletesListsTheSpillsAndSaysTheyWereRead()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(GrantAndSpillAsync, async (postgres, ct) =>
+        {
+            DarlingMcpHeadroomCeilings.TestOnlyRollupsOf.Value = Rollups(RollupAvailability.None);
+            try
+            {
+                var node = await SectionAsync(postgres, ct);
+                Assert.Equal("plan_risk", node.GetProperty("state").GetString());
+                Assert.True(node.GetProperty("spills_read").GetBoolean());
+                var queries = node.GetProperty("queries").EnumerateArray().ToList();
+                Assert.Equal(new[] { "0xS01", "0xE01" }, queries.Select(q => q.GetProperty("query_hash").GetString()).ToArray());
+                var spill = queries[0];
+                Assert.Equal("spills_today", spill.GetProperty("state").GetString());
+                Assert.Equal(4, spill.GetProperty("spills").GetInt64());
+                Assert.Equal(10, spill.GetProperty("executions_in_spill_intervals").GetInt64());
+                Assert.Equal(Matched.AddMinutes(30), spill.GetProperty("last_spill_utc").GetDateTime().ToUniversalTime());
+                Assert.Equal("crosses_with_growth", queries[1].GetProperty("state").GetString());
+                Assert.DoesNotContain(node.GetProperty("assumptions").EnumerateArray(), a => a.GetProperty("key").GetString() == "spills_not_read");
+            }
+            finally
+            {
+                ClearSpillSeams();
+            }
+        });
+    }
+
+    [Fact]
+    public async Task TheSectionDeadlineTrippingDuringTheSpillsReadStillFailsTheSection()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(GrantAndSpillAsync, async (postgres, ct) =>
+        {
+            DarlingMcpHeadroomCeilings.TestOnlyRollupsOf.Value = Rollups(RollupAvailability.None);
+            /* The spills read's own deadline never trips, so only the section's (1 s) can end the held read. */
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            DarlingMcpHeadroomPlanRisk.TestOnlyBeforeSpillsRead.Value = HeldUntilCancelled(entered);
+            DarlingMcpHeadroomPlanRisk.TestOnlySpillsReadDeadline.Value = Timeout.InfiniteTimeSpan;
+            try
+            {
+                var node = await SectionAsync(postgres, ct, seconds: 1);
+                Assert.True(entered.Task.IsCompleted);
+                Assert.Equal("failed", node.GetProperty("state").GetString());
+                Assert.Equal("The plan risk read timed out after 1 s, so no plan risks are given. The CPU answer is complete.", node.GetProperty("sentence").GetString());
+                Assert.Equal(0, node.GetProperty("queries").GetArrayLength());
+                Assert.False(node.GetProperty("spills_read").GetBoolean());
+            }
+            finally
+            {
+                ClearSpillSeams();
+            }
+        });
+    }
+
+    [Fact]
+    public async Task APlanReadThatThrowsStopsTheHeldSpillsReadBeforeTheSectionFails()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(GrantAndSpillAsync, async (postgres, ct) =>
+        {
+            DarlingMcpHeadroomCeilings.TestOnlyRollupsOf.Value = Rollups(RollupAvailability.None);
+            /* The spills read holds until its token is cancelled, and its own deadline never trips. The plan read throws once the spills
+               read is held, so only the throw path's cancel can end the held read before the section answers. */
+            var spillsEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var spillsEnded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            DarlingMcpHeadroomPlanRisk.TestOnlyBeforeSpillsRead.Value = async token =>
+            {
+                spillsEntered.TrySetResult();
+                try
+                {
+                    await new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task.WaitAsync(token);
+                }
+                finally
+                {
+                    spillsEnded.TrySetResult(token.IsCancellationRequested);
+                }
+            };
+            DarlingMcpHeadroomPlanRisk.TestOnlySpillsReadDeadline.Value = Timeout.InfiniteTimeSpan;
+            DarlingMcpHeadroomPlanRisk.TestOnlyBeforePlansRead.Value = async token =>
+            {
+                await spillsEntered.Task.WaitAsync(token);
+                throw new InvalidOperationException("seam");
+            };
+            try
+            {
+                var node = await SectionAsync(postgres, ct);
+                bool endedWhenReturned = spillsEnded.Task.IsCompleted;
+                Assert.Equal("failed", node.GetProperty("state").GetString());
+                Assert.Equal("The plan risk read failed (InvalidOperationException), so no plan risks are given. The CPU answer is complete.",
+                    node.GetProperty("sentence").GetString());
+                Assert.True(endedWhenReturned, "the held spills read was still running when the section answered");
+                Assert.True(await spillsEnded.Task, "the held spills read ended without its token cancelled");
+            }
+            finally
+            {
+                ClearSpillSeams();
+            }
+        });
+    }
+
+    [Fact]
+    public async Task ASpillsReadThatThrowsAStoreErrorAfterItsOwnDeadlineTripsFailsTheSection()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(GrantAndSpillAsync, async (postgres, ct) =>
+        {
+            DarlingMcpHeadroomCeilings.TestOnlyRollupsOf.Value = Rollups(RollupAvailability.None);
+            /* The spills read holds until its own deadline (1 s) trips, then throws an error that is not a cancellation. The section's
+               deadline is 30 s, so the own deadline has tripped and the section's has not when the error lands. */
+            var tripped = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            DarlingMcpHeadroomPlanRisk.TestOnlyBeforeSpillsRead.Value = async token =>
+            {
+                try
+                {
+                    await new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task.WaitAsync(token);
+                }
+                catch (OperationCanceledException)
+                {
+                    tripped.TrySetResult(token.IsCancellationRequested);
+                }
+
+                throw new InvalidOperationException("store error");
+            };
+            DarlingMcpHeadroomPlanRisk.TestOnlySpillsReadDeadline.Value = TimeSpan.FromSeconds(1);
+            try
+            {
+                var node = await SectionAsync(postgres, ct);
+                Assert.True(tripped.Task.IsCompleted && await tripped.Task, "the spills read's own deadline did not trip before the error");
+                Assert.Equal("failed", node.GetProperty("state").GetString());
+                Assert.Equal("The plan risk read failed (InvalidOperationException), so no plan risks are given. The CPU answer is complete.",
+                    node.GetProperty("sentence").GetString());
+                Assert.Equal(0, node.GetProperty("queries").GetArrayLength());
+            }
+            finally
+            {
+                ClearSpillSeams();
+            }
+        });
+    }
+
+    [Fact]
+    public async Task ThePlanReadAndTheSpillsReadBothStartBeforeEitherIsAwaited()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(GrantAndSpillAsync, async (postgres, ct) =>
+        {
+            DarlingMcpHeadroomCeilings.TestOnlyRollupsOf.Value = Rollups(RollupAvailability.None);
+            /* Each hook waits for the other to be entered. Run one after the other, the first never sees the second, holds until the
+               section's 10 s deadline and the section fails. Run side by side, both pass and the spills are read. */
+            var plansEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var spillsEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            DarlingMcpHeadroomPlanRisk.TestOnlyBeforePlansRead.Value = async token =>
+            {
+                plansEntered.TrySetResult();
+                await spillsEntered.Task.WaitAsync(token);
+            };
+            DarlingMcpHeadroomPlanRisk.TestOnlyBeforeSpillsRead.Value = async token =>
+            {
+                spillsEntered.TrySetResult();
+                await plansEntered.Task.WaitAsync(token);
+            };
+            DarlingMcpHeadroomPlanRisk.TestOnlySpillsReadDeadline.Value = Timeout.InfiniteTimeSpan;
+            try
+            {
+                var node = await SectionAsync(postgres, ct, seconds: 10);
+                Assert.Equal("plan_risk", node.GetProperty("state").GetString());
+                Assert.True(node.GetProperty("spills_read").GetBoolean());
+                Assert.True(plansEntered.Task.IsCompleted);
+                Assert.True(spillsEntered.Task.IsCompleted);
+                Assert.Equal(2, node.GetProperty("queries").GetArrayLength());
+            }
+            finally
+            {
+                ClearSpillSeams();
+            }
+        });
+    }
+
     [Fact]
     public async Task ASpillBeforeTheReachFloorIsNotReadAndTheNoteSaysWhatDecidedTheFloor()
     {
