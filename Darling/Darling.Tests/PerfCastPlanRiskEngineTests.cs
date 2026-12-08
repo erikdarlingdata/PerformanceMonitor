@@ -106,9 +106,10 @@ public sealed class PerfCastPlanRiskEngineTests
         var result = Compute(1_000_000,
             Candidate("0xSPILL", fixedGrant, spills: 3),
             Candidate("0xQUIET", fixedGrant, spills: 0),
-            Candidate("0xNOPLAN", null, spills: 2));
+            Candidate("0xNOPLAN", null, spills: 2),
+            Candidate("0xNOSORT", new PlanRiskPlanFacts(0, 0, false, null, false, []), spills: 1));
 
-        Assert.Equal(["0xNOPLAN", "0xSPILL"], result.Queries.Select(q => q.QueryHash).OrderBy(h => h, StringComparer.Ordinal));
+        Assert.Equal(["0xNOPLAN", "0xNOSORT", "0xSPILL"], result.Queries.Select(q => q.QueryHash).OrderBy(h => h, StringComparer.Ordinal));
         foreach (var q in result.Queries)
         {
             Assert.Equal(PlanRiskEngine.EntrySpillsToday, q.State);
@@ -120,7 +121,8 @@ public sealed class PerfCastPlanRiskEngineTests
 
         Assert.Equal(3, result.Queries.Single(q => q.QueryHash == "0xSPILL").SpillExecutions);
         Assert.Contains("A sort or hash in this query spills", result.Queries.Single(q => q.QueryHash == "0xSPILL").Sentence, StringComparison.Ordinal);
-        Assert.Contains("no sort or hash was found", result.Queries.Single(q => q.QueryHash == "0xNOPLAN").Sentence, StringComparison.Ordinal);
+        Assert.Contains("no stored plan of it was read", result.Queries.Single(q => q.QueryHash == "0xNOPLAN").Sentence, StringComparison.Ordinal);
+        Assert.Contains("no sort or hash was found", result.Queries.Single(q => q.QueryHash == "0xNOSORT").Sentence, StringComparison.Ordinal);
         Assert.Equal(1, result.PlansMissing);
     }
 

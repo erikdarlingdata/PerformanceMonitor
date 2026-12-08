@@ -177,6 +177,8 @@ public static class PlanRiskEngine
         {
             string text = operators.Count > 0
                 ? "A sort or hash in this query spills to tempdb today: it already wants more memory than it gets, and more rows make that worse. "
+                : plan is null
+                ? "This query spills to tempdb today, and no stored plan of it was read, so the operator that spills is not named. More rows make it worse. "
                 : "This query spills to tempdb today, and no sort or hash was found in its stored plan, so the spill may be an exchange's. More rows make it worse. ";
             return new PlanRiskEntry(c.QueryHash, c.DatabaseName, c.CpuMs, c.Rank, SignalSpills, EntrySpillsToday, 1.0m,
                 LineItsOwnGrant, null, null, null, null, c.SpillExecutions, c.LastSpillUtc, planKind, operators, text + NotAForecastClause);

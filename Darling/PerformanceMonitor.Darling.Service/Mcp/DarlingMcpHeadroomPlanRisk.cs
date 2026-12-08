@@ -144,7 +144,10 @@ internal static class DarlingMcpHeadroomPlanRisk
                     }
                     else
                     {
-                        facts = PlanRiskFacts.From(ShowPlanParser.Parse(xml, token));
+                        /* The parser never throws on a bad plan: it sets ParseError. One it could read no statement from is not judged,
+                           and counts in plans_missing. */
+                        var parsed = ShowPlanParser.Parse(xml, token);
+                        facts = parsed.ParseError is not null && !parsed.Batches.Any(b => b.Statements.Count > 0) ? null : PlanRiskFacts.From(parsed);
                     }
                 }
 
