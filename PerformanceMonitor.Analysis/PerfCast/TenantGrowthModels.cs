@@ -27,7 +27,44 @@ public sealed record TenantDatabaseInput(
     IReadOnlyList<TenantDatabaseCpuHour> CpuHours,
     long? SizeBytesNow,
     double? GrowthBytesPerDay,
-    bool SizeIncludesLog = true);
+    bool SizeIncludesLog = true)
+{
+    /// <summary>#10539: for the schema unit, the database the schema lives in. <see cref="DatabaseName"/> is then the unit's name,
+    /// <c>database.schema</c>, and <see cref="SchemaName"/> the schema alone. Both null for the database unit.</summary>
+    public string? HostDatabaseName { get; init; }
+
+    /// <summary>#10539: for the schema unit, the schema's own name.</summary>
+    public string? SchemaName { get; init; }
+}
+
+/// <summary>What the tenant unit is (#10539): a database (#10528) or a schema inside a database. Every number rule is the same for
+/// both. The schema unit adds the placement floor before the line check, and its added storage grows its host database's files.</summary>
+public enum TenantUnitKind
+{
+    /// <summary>A database, the #10528 unit.</summary>
+    Database,
+
+    /// <summary>A schema inside a database, its CPU the module CPU procedure stats place in the module's schema.</summary>
+    Schema,
+}
+
+/// <summary>
+/// The schema unit's placement (#10539), over the counted hours that also have statement CPU. <paramref name="PlacedSharePercent"/> is
+/// the CPU tied to schemas over server CPU, <paramref name="PlacedOfStatementPercent"/> the CPU tied to schemas over all statement
+/// CPU, and <paramref name="UnplacedStatementPercent"/> 100 less that, floored at 0: statement CPU outside any module procedure stats
+/// count. <paramref name="Passed"/> is the placement floor, <see cref="TenantGrowthEngine.SchemaPlacedFloorPercent"/>.
+/// <paramref name="LargestUnitName"/> is the schema with the most CPU tied to it over those hours, and
+/// <paramref name="LargestUnitSharePercent"/> its share of the CPU tied to schemas, so a shared-code dbo shows.
+/// </summary>
+public sealed record TenantPlacedShare(
+    double? PlacedSharePercent,
+    double? PlacedOfStatementPercent,
+    double? UnplacedStatementPercent,
+    int CountedHours,
+    bool Passed,
+    string? LargestUnitName,
+    double? LargestUnitSharePercent,
+    string Sentence);
 
 /// <summary>What the size read found for one server (#10528), so a request with no tenant database says why: <paramref name="FilesRead"/>
 /// is every file the size read holds, of any type, and <paramref name="DatabasesLeftOut"/> names the databases other than the system
@@ -53,7 +90,27 @@ public sealed record TenantGrowthRequest(
     string? TemplateDatabaseName = null,
     TenantSizeInventory? SizeInventory = null,
     DateTime? WindowStartUtc = null,
-    DateTime? WindowEndUtc = null);
+    DateTime? WindowEndUtc = null)
+{
+    /// <summary>#10539: the unit <see cref="Databases"/> hold. The database unit is the default.</summary>
+    public TenantUnitKind Unit { get; init; } = TenantUnitKind.Database;
+
+    /// <summary>#10539: names or LIKE patterns (<c>%</c> and <c>_</c>, case-insensitive). When set, only a unit matching one is a
+    /// tenant or a template. A unit left out still counts toward the CPU tied to units.</summary>
+    public IReadOnlyList<string>? Include { get; init; }
+
+    /// <summary>#10539: names or LIKE patterns. A unit matching one is never a tenant or a template, and still counts toward the CPU
+    /// tied to units.</summary>
+    public IReadOnlyList<string>? Exclude { get; init; }
+
+    /// <summary>#10539, the schema unit: the server's statement CPU per hour over every database (the #10528 CPU tied to databases),
+    /// the placement floor's denominator. Null for the database unit.</summary>
+    public IReadOnlyList<TenantDatabaseCpuHour>? StatementCpuHours { get; init; }
+
+    /// <summary>#10539, the schema unit: the database tenant schemas are limited to and that hosts their storage
+    /// (<c>database_name</c>), or null.</summary>
+    public string? HostDatabaseName { get; init; }
+}
 
 /// <summary>A database the tenant unit takes as a tenant (#10528): its mean CPU over the counted hours it was collected in, in percent
 /// of today's CPUs, and how many hours that is.</summary>
@@ -126,6 +183,14 @@ public sealed record TenantStorageGrowth(
 
     /// <summary>The same for the band's upper edge.</summary>
     public bool UpperSizeIncludesLog { get; init; } = true;
+
+    /// <summary>#10539, the schema unit: the database whose data files take the added schemas' size and growth, or null for the
+    /// database unit. It is the template's database, else <c>database_name</c>, else the database of the median schema by size.</summary>
+    public string? HostDatabase { get; init; }
+
+    /// <summary>#10539, the schema unit: how many databases hold tenant schemas. Over 1 with no template and no
+    /// <c>database_name</c>, the host database took schemas that live in other databases too.</summary>
+    public int TenantDatabases { get; init; }
 }
 
 /// <summary>
@@ -148,4 +213,15 @@ public sealed record TenantGrowthResult(
 {
     /// <summary>True when the refusal is a template that matches no tenant database: the request is wrong, not the server's data.</summary>
     public bool TemplateMismatch { get; init; }
+
+    /// <summary>#10539: true when the refusal is the request's include or exclude list: an include that matches no unit, or a
+    /// template the lists leave out.</summary>
+    public bool ListMismatch { get; init; }
+
+    /// <summary>#10539: with <see cref="ListMismatch"/>, the list that left out the template or every unit: <c>tenant_include</c> or
+    /// <c>tenant_exclude</c>.</summary>
+    public string? ListMismatchParameter { get; init; }
+
+    /// <summary>#10539, the schema unit: the placement floor, null for the database unit or with no counted hour.</summary>
+    public TenantPlacedShare? Placed { get; init; }
 }
