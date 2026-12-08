@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
 using PerformanceMonitor.Analysis.Baselines;
@@ -44,9 +45,14 @@ public static class CollectorScheduleRunAtText
     /// <param name="usesDefaultSchedule">The server is on "Use default schedule": the grid then shows the FLEET's schedule, so the
     /// row's cell holds the fleet's own time and not one of the server's. The cell is read as "Use default", which takes the
     /// fleet-wide time and says so. Ignored on a fleet row, which has no such checkbox.</param>
+    /// <param name="scheduleRows">Every schedule row the editor read, or null for none. On a server row, a fleet row in it that sets
+    /// a frequency for this collector makes the server's interval explicit, and the run time is judged on it
+    /// (<see cref="CollectorScheduleOverlay.FleetSetsFrequency"/>, #11037): a server row keeps the grid's frequency, and a server on
+    /// "Use default schedule" runs at the fleet's. Ignored on a fleet row.</param>
     public static string Describe(
         string collector, string runAtText, int frequencyMinutes, int? serverId, int? fleetRunAtMinute,
-        ServerClock? clock, bool azureSqlDatabase, DateTime nowUtc, bool usesDefaultSchedule = false)
+        ServerClock? clock, bool azureSqlDatabase, DateTime nowUtc, bool usesDefaultSchedule = false,
+        IReadOnlyList<CollectorScheduleRow>? scheduleRows = null)
     {
         if (usesDefaultSchedule && serverId is not null)
         {
@@ -90,7 +96,8 @@ public static class CollectorScheduleRunAtText
         }
 
         /* The whole-day rule, judged on the interval the collector really recurs at (an on-load collector re-runs daily). */
-        var interval = CollectorScheduleOverlay.RunAtIntervalMinutes(collector, frequencyMinutes);
+        var interval = CollectorScheduleOverlay.RunAtIntervalMinutes(
+            collector, frequencyMinutes, CollectorScheduleOverlay.FleetSetsFrequency(collector, serverId, scheduleRows ?? []));
         if (!CollectorRunTime.AllowsRunAt(interval))
         {
             return CollectorRunTime.IntervalRefusalMessage(collector, interval);

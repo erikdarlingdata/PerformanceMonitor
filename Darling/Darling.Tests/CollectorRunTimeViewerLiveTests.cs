@@ -542,4 +542,58 @@ public sealed class CollectorRunTimeViewerLiveTests
             await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => { });
         }
     }
+
+    /// <summary>#11037: the server tab's health read resolves each collector's interval from the schedule rows with the run times
+    /// laid on them (<see cref="ViewerDataService.GetCollectorSchedulesWithRunTimesAsync"/>). A <c>server_config</c> run time with no
+    /// schedule row is daily, and the same store with the run time removed reads the shipped hourly cadence.</summary>
+    [Fact]
+    public async Task TheHealthRead_OfAServerConfigRunTimeWithNoScheduleRow_IsDaily()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        const int ServerId = 7;
+        const string ServerName = "run-time-health-read";
+        const string ServerConfig = "server_config";
+
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+
+        var bodySucceeded = false;
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO config_monitored_servers (server_id, name, host, is_enabled) VALUES ($1, $2, $2, TRUE)
+ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE", ServerId, ServerName);
+            await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO collection_log (log_id, collection_time, server_id, server_name, collector_name, status, duration_ms, rows_collected, error_message)
+VALUES ($1, $2, $3, $4, $5, 'SUCCESS', 20, 10, NULL)",
+                PerformanceMonitor.Collectors.CollectionIdGenerator.Next(),
+                DateTime.SpecifyKind(DateTime.UtcNow.AddMinutes(-5), DateTimeKind.Unspecified), ServerId, ServerName, ServerConfig);
+            await ExecAsync(connection, RunTimeRows + $"({ServerId}, '{ServerConfig}', 120)", ct);
+            Assert.Equal(0L, await ScheduleRowCountAsync(connection, ct));
+
+            await using (var viewer = new ViewerDataService(scratch.ConnectionString))
+            {
+                var row = (await viewer.GetCollectionHealthAsync(ServerId, ct)).Single(r => r.CollectorName == ServerConfig);
+                Assert.Equal(1440, row.EffectiveFrequencyMinutes);
+            }
+
+            /* The control: with no run time the same read is the shipped hourly cadence. */
+            await ExecAsync(connection, "DELETE FROM config.config_collector_run_times", ct);
+            await using (var viewer = new ViewerDataService(scratch.ConnectionString))
+            {
+                var row = (await viewer.GetCollectionHealthAsync(ServerId, ct)).Single(r => r.CollectorName == ServerConfig);
+                Assert.Equal(60, row.EffectiveFrequencyMinutes);
+            }
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => { });
+        }
+    }
 }
