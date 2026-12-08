@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -283,7 +284,7 @@ ORDER BY database_name, schema_name, day_utc";
             var rows = await ReadRowsAsync(
                 postgres, StitchedCpuSql.Replace(RollupPlaceholder, plan.Relation, StringComparison.Ordinal)
                     .Replace(MeasuredPlaceholder, MeasuredRowsOf(readsLegacy, stitchFloor), StringComparison.Ordinal),
-                serverId, start, end, timeoutSeconds, ct, plan.From, plan.To, stitchFloor);
+                serverId, start, end, timeoutSeconds, ct, plan.From, plan.To);
             var rollupHours = new List<DateTime>();
             for (var hour = plan.From; hour < plan.To; hour = hour.AddHours(1))
             {
@@ -322,19 +323,15 @@ ORDER BY database_name, schema_name, day_utc";
 
     /// <summary>The rollup arm's predicate for a rollup row built from measured rows only (#10998): every row of the interval and io hourlies,
     /// none of the legacy hourly's, which serves the buckets below <paramref name="stitchFloor"/> when it is stitched and every bucket when
-    /// it is read alone. #11019: the floor is bound as $6, a timestamptz, and read back as the UTC wall time the buckets are keyed by, so
-    /// the predicate does not depend on the session's time zone.</summary>
+    /// it is read alone.</summary>
     private static string MeasuredRowsOf(bool readsLegacy, DateTime? stitchFloor) =>
         !readsLegacy ? "true"
-        : stitchFloor is DateTime ? $"f.bucket >= ({StitchFloorParameter}::timestamptz AT TIME ZONE 'UTC')"
+        : stitchFloor is DateTime floor ? $"f.bucket >= timestamp '{floor.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)}'"
         : "false";
-
-    /// <summary>The stitch floor's parameter in <see cref="MeasuredRowsOf"/>, after the window ($2, $3) and the rollup buckets ($4, $5).</summary>
-    private const string StitchFloorParameter = "$6";
 
     private static async Task<List<SchemaCpuRow>> ReadRowsAsync(
         NpgsqlDataSource postgres, string sql, int serverId, DateTime start, DateTime end, int timeoutSeconds, CancellationToken ct,
-        DateTime? rollupFrom = null, DateTime? rollupTo = null, DateTime? stitchFloor = null)
+        DateTime? rollupFrom = null, DateTime? rollupTo = null)
     {
         await using var command = postgres.CreateCommand(sql);
         command.CommandTimeout = timeoutSeconds;
@@ -345,10 +342,6 @@ ORDER BY database_name, schema_name, day_utc";
         {
             command.Parameters.AddWithValue(DateTime.SpecifyKind(from, DateTimeKind.Unspecified));
             command.Parameters.AddWithValue(DateTime.SpecifyKind(to, DateTimeKind.Unspecified));
-            if (stitchFloor is DateTime floor)
-            {
-                command.Parameters.Add(new NpgsqlParameter { Value = DateTime.SpecifyKind(floor, DateTimeKind.Utc), NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.TimestampTz });
-            }
         }
 
         var rows = new List<SchemaCpuRow>();

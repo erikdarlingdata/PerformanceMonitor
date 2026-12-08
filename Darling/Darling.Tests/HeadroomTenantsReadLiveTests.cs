@@ -280,6 +280,41 @@ CROSS JOIN (VALUES (1, 'alpha', 0.10), (2, 'bravo', 0.15), (3, 'charlie', 0.25))
         });
     }
 
+    /// <summary>#11019: on a case-sensitive instance Master is a user database and master the system one. Each takes 1% of the
+    /// server's CPU and has a data file like the others'.</summary>
+    private static async Task MasterTwinsSeedAsync(NpgsqlConnection c, CancellationToken ct)
+    {
+        await SeedAsync(c, ct);
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
+SELECT (extract(epoch FROM t)::bigint / 3600) * 10 + d.n, t + interval '30 minutes', $1, $2, d.db, '0x0' || d.n::text, '0x1' || d.n::text,
+       round(0.01 * " + ServerPercentSql + @" / 100.0 * 8 * 3600 * 1000000)::bigint, 1000, 10, 3600
+FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval '1 hour') AS t
+CROSS JOIN (VALUES (4, 'Master'), (5, 'master')) AS d(n, db)",
+            BoxId, BoxServer, DarlingMcpTestData.Naive(From), DarlingMcpTestData.Naive(AsOf), DarlingMcpTestData.Naive(BurstDay));
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.database_size_stats (collection_id, collection_time, server_id, server_name, database_name, file_id, file_name, file_type_desc, used_size_mb, total_size_mb, max_size_mb, volume_mount_point, volume_free_mb, auto_growth_mb)
+SELECT 7000 + d.n * 100 + g, $1::timestamp - g * interval '1 day', $2, $3, d.db, 1, d.db || '_data', 'ROWS', 500, 8000, -1, 'D:\', 50000, 64
+FROM generate_series(0, 19) AS g
+CROSS JOIN (VALUES (4, 'Master'), (5, 'master')) AS d(n, db)",
+            DarlingMcpTestData.Naive(AsOf.AddHours(-1)), BoxId, BoxServer);
+    }
+
+    [Fact]
+    public async Task A_user_database_Master_with_rows_is_a_tenant_and_master_never_is()
+    {
+        await WithStoreAsync(MasterTwinsSeedAsync, async (postgres, ct) =>
+        {
+            var root = await AnswerAsync(postgres, 2, "Master", ct);
+            Assert.Equal("Master", root.GetProperty("tenants").GetProperty("tenant").GetProperty("database").GetString());
+
+            // The tenant databases in ordinal order: Master is one, and master (which would sort after charlie) is not.
+            var json = await ToolAsync(postgres, BoxServer, 2, "zulu", ct);
+            Assert.Contains("Master, alpha, bravo, charlie", json, StringComparison.Ordinal);
+            Assert.DoesNotContain("charlie, master", json, StringComparison.Ordinal);
+        });
+    }
+
     [Fact]
     public async Task Tenants_with_a_queries_multiplier_and_a_template_alone_are_refused()
     {

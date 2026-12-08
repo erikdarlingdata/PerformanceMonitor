@@ -881,9 +881,14 @@ public sealed class PerfCastTenantGrowthEngineTests
     [Fact]
     public void Schema_DatabaseNameOfASystemDatabaseNoReadRowCarries_GetsTheSystemDatabaseReason_NotTheNotCollectedRefusal()
     {
-        // #10998: app is collected and tempdb has no row in any read. tempdb is still a system database, in any case.
+        /* #10998: app is collected and tempdb has no row in any read. tempdb is a system database. #11019: TempDB is tempdb's name in
+           another case, which the read cannot tell from a user database, so its reason says no row was read under it. */
         var schemas = FiveSchemas();
-        foreach (var host in new[] { "tempdb", "TempDB" })
+        foreach (var (host, reason) in new[]
+        {
+            ("tempdb", "tempdb is a system database, and no schema in master, model, msdb or tempdb is a tenant"),
+            ("TempDB", "TempDB is the system database name tempdb in another case, and no row was read under TempDB, so there is no tenant schema to add more of: no schema in master, model, msdb or tempdb is a tenant."),
+        })
         {
             var result = TenantGrowthEngine.Project(new TenantGrowthRequest(schemas, Server(schemas), Counts(), AsOf, 1)
             {
@@ -894,7 +899,7 @@ public sealed class PerfCastTenantGrowthEngineTests
             });
             Assert.False(result.ListMismatch, result.RefusalReason);
             Assert.Null(result.ListMismatchParameter);
-            Assert.Contains($"{host} is a system database, and no schema in master, model, msdb or tempdb is a tenant", result.RefusalReason);
+            Assert.StartsWith(reason, result.RefusalReason);
             Assert.DoesNotContain("is not a database collected", result.RefusalReason);
         }
     }

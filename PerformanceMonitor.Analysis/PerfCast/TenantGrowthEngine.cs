@@ -69,7 +69,7 @@ public static class TenantGrowthEngine
             /* #11019: a system database's own name (master, model, msdb, tempdb in lower case) names that system database, so it is never
                rebound to a user database equal to it only without case, nor refused over such twins. It goes on to the system-database
                reason under its own name, and a user database Master stays reachable as Master. */
-            if (!collected.Contains(request.HostDatabaseName, StringComparer.Ordinal) && !IsSystemDatabaseName(request.HostDatabaseName))
+            if (!collected.Contains(request.HostDatabaseName, StringComparer.Ordinal) && !SystemDatabase.IsName(request.HostDatabaseName))
             {
                 if (collected.Count > 1)
                 {
@@ -82,7 +82,7 @@ public static class TenantGrowthEngine
                 {
                     request = request with { HostDatabaseName = collected[0] };
                 }
-                else if (observed.Count > 0 && !SystemDatabaseNames.Contains(request.HostDatabaseName, StringComparer.OrdinalIgnoreCase))
+                else if (observed.Count > 0 && !SystemDatabase.Names.Contains(request.HostDatabaseName, StringComparer.OrdinalIgnoreCase))
                 {
                     /* #10942: a database_name no read row carries is named as not collected, not as a database without tenant schemas.
                        #10998: a system database name no read row carries in any case is the exception. It has no tenant schema whether or
@@ -363,13 +363,6 @@ public static class TenantGrowthEngine
     /// <summary>The longest entry a list may hold: a 128-character database name, a dot and a 128-character schema name.</summary>
     public const int MaxListEntryLength = 257;
 
-    private static readonly string[] SystemDatabaseNames = ["master", "model", "msdb", "tempdb"];
-
-    /// <summary>#11019: <paramref name="name"/> is a system database's own name, in its own lower case. SQL Server names its system
-    /// databases in lower case on every collation, so on a case-sensitive instance a collected <c>Master</c> is a user database.</summary>
-    private static bool IsSystemDatabaseName(string? name) =>
-        name is not null && SystemDatabaseNames.Contains(name, StringComparer.Ordinal);
-
     private static readonly string[] NeverTenantSchemas = ["sys", "INFORMATION_SCHEMA", "guest"];
 
     /// <summary>The words a unit's sentences take.</summary>
@@ -394,7 +387,7 @@ public static class TenantGrowthEngine
 
         // #11019: a host is a system database by its exact lower-case name, so a user database Master on a case-sensitive instance hosts tenants.
         return kind == TenantUnitKind.Schema
-            && (IsSystemDatabaseName(unit.HostDatabaseName)
+            && (SystemDatabase.IsName(unit.HostDatabaseName)
                 || NeverTenantSchemas.Contains(unit.SchemaName ?? "", StringComparer.OrdinalIgnoreCase));
     }
 
@@ -488,14 +481,20 @@ public static class TenantGrowthEngine
     private static string NoSchemaReason(TenantGrowthRequest request)
     {
         /* #10967: a named system database has no tenant schema whatever its rows hold, so its reason comes before the freshness one.
-           #11019: a name equal to a system name only without case is that system database unless a read row carries it exactly, so a
-           user database Master that is collected gets the reasons of a collected database. */
-        if (!string.IsNullOrEmpty(request.HostDatabaseName)
-            && (IsSystemDatabaseName(request.HostDatabaseName)
-                || (SystemDatabaseNames.Contains(request.HostDatabaseName, StringComparer.OrdinalIgnoreCase)
-                    && !ObservedHosts(request).Contains(request.HostDatabaseName, StringComparer.Ordinal))))
+           #11019: a name equal to a system name only without case that no read row carries exactly gets the next reason, and a user
+           database Master that is collected gets the reasons of a collected database. */
+        if (SystemDatabase.IsName(request.HostDatabaseName))
         {
             return string.Create(CultureInfo.InvariantCulture, $"{request.HostDatabaseName} is a system database, and no schema in master, model, msdb or tempdb is a tenant, so there is no tenant schema to add more of.");
+        }
+
+        /* The read cannot tell whether such a name is the system database on a case-insensitive instance or a user database on a
+           case-sensitive one that holds no rows, so the reason says only what was read. */
+        if (!string.IsNullOrEmpty(request.HostDatabaseName)
+            && SystemDatabase.Names.FirstOrDefault(n => string.Equals(n, request.HostDatabaseName, StringComparison.OrdinalIgnoreCase)) is { } systemName
+            && !ObservedHosts(request).Contains(request.HostDatabaseName, StringComparer.Ordinal))
+        {
+            return string.Create(CultureInfo.InvariantCulture, $"{request.HostDatabaseName} is the system database name {systemName} in another case, and no row was read under {request.HostDatabaseName}, so there is no tenant schema to add more of: no schema in master, model, msdb or tempdb is a tenant.");
         }
 
         if (!string.IsNullOrEmpty(request.HostDatabaseName)

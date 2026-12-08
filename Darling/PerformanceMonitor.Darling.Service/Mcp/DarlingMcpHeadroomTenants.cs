@@ -58,8 +58,6 @@ internal static class DarlingMcpHeadroomTenants
 
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
-    private static readonly HashSet<string> SystemDatabases = new(StringComparer.OrdinalIgnoreCase) { "master", "model", "msdb", "tempdb" };
-
     /// <summary>The tenant read and engine for one server. <see cref="Status"/> is ok with <see cref="Result"/>, else not_collected (a
     /// PostgreSQL target), empty (the read found no tenant database), unavailable (the workload group unit's window holds only
     /// resource_governor_stats runs that failed) or failed (the read threw or passed its deadline) with
@@ -279,7 +277,7 @@ internal static class DarlingMcpHeadroomTenants
                 sizes.TryGetValue(name, out var s);
                 return new TenantDatabaseInput(
                     name,
-                    name.Length == 0 || SystemDatabases.Contains(name),
+                    name.Length == 0 || SystemDatabase.IsName(name),
                     hours,
                     Bytes(s?.SizeBytes ?? s?.DataUsedBytes),
                     s?.DataGrowthBytesPerDay is { } g && double.IsFinite(g) ? g : null,
