@@ -28,11 +28,11 @@ public sealed record PlanRiskPlanFacts(
 /// <paramref name="PlanTooLarge"/> then says the store did not keep it for its size (or it passed the section's parse cap).
 /// <paramref name="SpillExecutions"/>, <paramref name="LastSpillUtc"/> and <paramref name="Spills"/> are its spilling query_stats rows in
 /// the spill reach: the executions of the intervals that spilled (not the executions that spilled), the newest such row, and the sum of
-/// their delta_spills.
+/// their delta_spills. They are null when the spills were not read (#11039), and the query is then judged on its grant alone.
 /// </summary>
 public sealed record PlanRiskCandidate(
     string QueryHash, string? DatabaseName, double CpuMs, int Rank, PlanRiskPlanFacts? Plan, bool PlanTooLarge,
-    long SpillExecutions, DateTime? LastSpillUtc, long Spills = 0);
+    long? SpillExecutions, DateTime? LastSpillUtc, long? Spills = 0);
 
 /// <summary>
 /// The engine's input (#10535): the candidates, and <paramref name="StoreLineKb"/>, the per-query grant cap read from the store (null when
@@ -40,11 +40,13 @@ public sealed record PlanRiskCandidate(
 /// is the highest grant among the candidates' newest samples, context only, and never decides a listing. <paramref name="StoreLineSnapshotUtc"/>
 /// is the collection time of the resource semaphore snapshot <paramref name="StoreLineKb"/> was read from. <paramref name="StoreSnapshotRead"/>
 /// says a snapshot was read in the window, so a null <paramref name="StoreLineKb"/> means that snapshot had no default pool regular
-/// semaphore row with a target above 0 rather than no snapshot at all (#10978).
+/// semaphore row with a target above 0 rather than no snapshot at all (#10978). <paramref name="SpillsRead"/> is false when the spills read
+/// did not finish within its own <paramref name="SpillsReadSeconds"/> (#11039): no query is judged on its spills, and no sentence says
+/// one has none.
 /// </summary>
 public sealed record PlanRiskRequest(
     IReadOnlyList<PlanRiskCandidate> Candidates, long? StoreLineKb, long? LargestGrantGivenKb = null, string? SpillReachNote = null,
-    DateTime? StoreLineSnapshotUtc = null, bool StoreSnapshotRead = false);
+    DateTime? StoreLineSnapshotUtc = null, bool StoreSnapshotRead = false, bool SpillsRead = true, int SpillsReadSeconds = 0);
 
 /// <summary>One listed query (#10535). The grant fields are null on a spills_today entry, the spill fields null on a grant entry.
 /// <paramref name="SpillExecutions"/> counts the executions of the intervals that spilled and <paramref name="Spills"/> their spills.
@@ -62,8 +64,10 @@ public sealed record PlanRiskAssumption(string Key, string Sentence);
 
 /// <summary>The engine's answer (#10535). <paramref name="QueriesLeftOff"/> counts flagged queries past the display cap.
 /// <paramref name="PlansParsed"/> counts the plans judged against a line, and <paramref name="PlansWithoutLine"/> the parsed plans with no
-/// line to judge against (no resource semaphore snapshot and no EstimatedAvailableMemoryGrant), which are not judged.</summary>
+/// line to judge against (no resource semaphore snapshot and no EstimatedAvailableMemoryGrant), which are not judged.
+/// <paramref name="SpillsRead"/> is false when the spills were not read (#11039), so no query is listed for its spills.</summary>
 public sealed record PlanRiskResult(
     string State, string Sentence, int QueriesChecked, int PlansParsed, int PlansMissing, int PlansTooLarge,
     IReadOnlyList<PlanRiskEntry> Queries, int QueriesLeftOff, IReadOnlyList<PlanRiskLeftOut> LeftOut,
-    IReadOnlyList<PlanRiskAssumption> Assumptions, long? LargestGrantGivenKb, string? SpillReachNote, int PlansWithoutLine = 0);
+    IReadOnlyList<PlanRiskAssumption> Assumptions, long? LargestGrantGivenKb, string? SpillReachNote, int PlansWithoutLine = 0,
+    bool SpillsRead = true);

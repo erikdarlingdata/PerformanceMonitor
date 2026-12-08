@@ -138,8 +138,10 @@ public sealed partial class ViewerDataService
             /* The read parses up to 10 stored plans (ShowPlanParser), CPU work that would hold the dispatcher, so it runs off the UI thread
                as the CPU engine does. */
             var beforePlanParse = PlanRiskBeforePlanParseOverride;
+            var beforeSpillsRead = PlanRiskBeforeSpillsReadOverride;
             var result = await Task.Run(
-                () => DarlingPlanRiskRead.ComputeAsync(_dataSource, server.ServerId, end, lookbackDays, timeoutSeconds, null, beforePlanParse, deadline.Token),
+                () => DarlingPlanRiskRead.ComputeAsync(_dataSource, server.ServerId, end, lookbackDays, timeoutSeconds, null, beforePlanParse, deadline.Token,
+                    beforeSpillsRead: beforeSpillsRead, spillsReadDeadline: PlanRiskSpillsDeadline(timeoutSeconds)),
                 deadline.Token);
             return new ViewerPerfCastPlanRisk(result.State, result.Sentence, result);
         }
@@ -235,6 +237,19 @@ public sealed partial class ViewerDataService
     /// <summary>Runs just before the plan risk read parses its plans, with the read's token (the tests' seam, #10977). Null in the
     /// product.</summary>
     internal Func<CancellationToken, Task>? PlanRiskBeforePlanParseOverride { get; set; }
+
+    /// <summary>Runs at the start of the plan risk read's spills read, with the spills read's own token (the tests' seam, #11039). Null in
+    /// the product.</summary>
+    internal Func<CancellationToken, Task>? PlanRiskBeforeSpillsReadOverride { get; set; }
+
+    /// <summary>
+    /// #11039, #10977: the plan risk read's spills read deadline in the PerfCast tab, half of the tab's own plan risk deadline
+    /// (<paramref name="timeoutSeconds"/>) rounded up to a whole second, so the plan read and the plan parse keep the other half after a
+    /// slow spills read and the spills_not_read sentence names the deadline the read took. The MCP section passes none and takes
+    /// <see cref="DarlingPlanRiskRead.SpillsReadSeconds"/> of its 10 s.
+    /// </summary>
+    internal static TimeSpan PlanRiskSpillsDeadline(int timeoutSeconds) =>
+        TimeSpan.FromSeconds(Math.Max(1, Math.Ceiling(timeoutSeconds / 2.0)));
 
     /// <summary>The key of the assumption a projection carries when its guardrail could not be read (#10653).</summary>
     internal const string GuardrailUnavailableKey = "guardrail_unavailable";
