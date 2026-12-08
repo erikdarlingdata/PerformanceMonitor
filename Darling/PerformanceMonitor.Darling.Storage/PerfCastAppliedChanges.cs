@@ -1,0 +1,385 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using NpgsqlTypes;
+
+namespace PerformanceMonitor.Darling.Storage;
+
+/// <summary>One recorded applied change (#10536), a row of <see cref="PerfCastAppliedChangeStore.Table"/>. <paramref name="ResultJson"/> is the
+/// hourly pass's last answer (state, reason, counts and, once measured, the effect), null until the pass first reaches the row.</summary>
+public sealed record PerfCastAppliedChange(
+    long AppliedChangeId,
+    int ServerId,
+    string ChangeClass,
+    string ConsumerKind,
+    string? ConsumerKey,
+    DateTime AppliedAt,
+    DateTime RecordedAt,
+    string RecordedBy,
+    string? Note,
+    string State,
+    double? CeilingCores,
+    IReadOnlyList<int>? ControlServerIds,
+    DateTime? ControlsChosenAt,
+    DateTime? MeasuredAt,
+    string? ResultJson);
+
+/// <summary>One change class's counts over the whole store (#10536): how many changes of the class were recorded and how many were measured.</summary>
+public sealed record PerfCastAppliedClassCount(string ChangeClass, int Applied, int Measured);
+
+/// <summary>A declared change window that names servers, <c>[StartsAt, EndsAt)</c>, as the applied-change pass reads it.</summary>
+public sealed record PerfCastNamedChangeWindow(IReadOnlyList<int> ServerIds, DateTime StartsAt, DateTime EndsAt);
+
+/// <summary>
+/// V344 (#10536): <c>config.perfcast_applied_changes</c>, one row per change a user says was applied ("I applied this at T"), written by the
+/// MCP tool <c>record_perfcast_applied_change</c> and measured by the service's hourly applied-change pass against a control set it chooses
+/// once. The one copy of the SQL over the table.
+///
+/// <para><b>Rolling back.</b> A new table an older build never reads, so rolling back past this rung loses only the records, and nothing an
+/// older build reads changes. A row goes with its server (<c>ON DELETE CASCADE</c>).</para>
+/// </summary>
+public static class PerfCastAppliedChangeStore
+{
+    /// <summary>The rung that adds the table.</summary>
+    public const int Version = 344;
+
+    /// <summary>The table, and the viewer probe's sentinel.</summary>
+    public const string Table = "config.perfcast_applied_changes";
+
+    /// <summary>The longest note, in characters.</summary>
+    public const int MaxNoteLength = 500;
+
+    /// <summary>The longest consumer key, in characters: a procedure key is database.schema.name, three 128-character names and two dots.</summary>
+    public const int MaxConsumerKeyLength = 400;
+
+    /// <summary>
+    /// The table and its indexes. The unique constraint treats a NULL consumer key as a value (<c>NULLS NOT DISTINCT</c>), so a retried
+    /// record of the same change after a client timeout writes no second row and starts no second measurement.
+    /// </summary>
+    public const string MigrationSql = @"
+CREATE TABLE IF NOT EXISTS config.perfcast_applied_changes
+(
+    applied_change_id bigint GENERATED ALWAYS AS IDENTITY,
+    server_id integer NOT NULL,
+    change_class text NOT NULL,
+    consumer_kind text NOT NULL,
+    consumer_key text,
+    applied_at timestamptz NOT NULL,
+    recorded_at timestamptz NOT NULL,
+    recorded_by text NOT NULL,
+    note text,
+    state text NOT NULL DEFAULT 'recorded',
+    ceiling_cores double precision,
+    control_server_ids integer[],
+    controls_chosen_at timestamptz,
+    measured_at timestamptz,
+    result jsonb,
+    CONSTRAINT pk_perfcast_applied_changes PRIMARY KEY (applied_change_id),
+    CONSTRAINT fk_perfcast_applied_changes_server FOREIGN KEY (server_id)
+        REFERENCES config.config_monitored_servers (server_id) ON DELETE CASCADE,
+    CONSTRAINT ck_perfcast_applied_changes_class CHECK (change_class IN ('index', 'plan_force', 'query_change', 'config', 'other')),
+    CONSTRAINT ck_perfcast_applied_changes_kind CHECK (consumer_kind IN ('query', 'procedure', 'none')),
+    CONSTRAINT ck_perfcast_applied_changes_key CHECK ((consumer_kind = 'none') = (consumer_key IS NULL)),
+    CONSTRAINT ck_perfcast_applied_changes_state CHECK (state IN ('recorded', 'measuring', 'measured', 'unmeasured')),
+    CONSTRAINT ck_perfcast_applied_changes_recorded_by CHECK (btrim(recorded_by) <> ''),
+    CONSTRAINT ck_perfcast_applied_changes_controls CHECK ((state <> 'recorded' OR control_server_ids IS NULL) AND (state NOT IN ('measuring', 'measured') OR control_server_ids IS NOT NULL)),
+    CONSTRAINT uq_perfcast_applied_changes_record UNIQUE NULLS NOT DISTINCT (server_id, change_class, consumer_kind, consumer_key, applied_at)
+);
+
+CREATE INDEX IF NOT EXISTS ix_perfcast_applied_changes_server
+    ON config.perfcast_applied_changes (server_id, applied_at DESC);
+
+CREATE INDEX IF NOT EXISTS ix_perfcast_applied_changes_open
+    ON config.perfcast_applied_changes (state, applied_at) WHERE state IN ('recorded', 'measuring');";
+
+    private const string Columns =
+        "applied_change_id, server_id, change_class, consumer_kind, consumer_key, applied_at, recorded_at, recorded_by, note, state, " +
+        "ceiling_cores, control_server_ids, controls_chosen_at, measured_at, result::text";
+
+    private const string InsertSql = @"
+INSERT INTO config.perfcast_applied_changes (server_id, change_class, consumer_kind, consumer_key, applied_at, recorded_at, recorded_by, note)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+ON CONFLICT ON CONSTRAINT uq_perfcast_applied_changes_record DO NOTHING
+RETURNING " + Columns;
+
+    private const string ExistingSql = @"
+SELECT " + Columns + @"
+FROM config.perfcast_applied_changes
+WHERE server_id = $1
+  AND change_class = $2
+  AND consumer_kind = $3
+  AND consumer_key IS NOT DISTINCT FROM $4
+  AND applied_at = $5";
+
+    private const string OpenSql = @"
+SELECT " + Columns + @"
+FROM config.perfcast_applied_changes
+WHERE state IN ('recorded', 'measuring')
+ORDER BY applied_change_id
+LIMIT $1";
+
+    private const string ServerPageSql = @"
+SELECT " + Columns + @", count(*) OVER ()::integer
+FROM config.perfcast_applied_changes
+WHERE server_id = $1
+ORDER BY applied_at DESC, applied_change_id DESC
+OFFSET $2
+LIMIT $3";
+
+    private const string ServerCountSql = "SELECT count(*)::integer FROM config.perfcast_applied_changes WHERE server_id = $1";
+
+    private const string ClassCountsSql = @"
+SELECT change_class, count(*)::integer, (count(*) FILTER (WHERE state = 'measured'))::integer
+FROM config.perfcast_applied_changes
+GROUP BY change_class
+ORDER BY change_class";
+
+    private const string AppliedTimesSql = @"
+SELECT server_id, applied_at
+FROM config.perfcast_applied_changes
+WHERE applied_change_id <> $1
+  AND applied_at >= $2
+  AND applied_at < $3";
+
+    private const string NamedWindowsSql = @"
+SELECT server_ids, starts_at, ends_at
+FROM config.investigation_change_windows
+WHERE server_ids IS NOT NULL
+  AND starts_at < $2
+  AND ends_at > $1";
+
+    /* The start writes the control set only on a row still recorded with no set, so a second run, or a second service, never re-chooses it. */
+    private const string StartSql = @"
+UPDATE config.perfcast_applied_changes
+SET state = $2,
+    control_server_ids = $3,
+    controls_chosen_at = $4,
+    ceiling_cores = $5,
+    measured_at = $6,
+    result = $7::jsonb
+WHERE applied_change_id = $1
+  AND state = 'recorded'
+  AND control_server_ids IS NULL";
+
+    /* A measurement never names the control set: the set chosen at start is kept as written. */
+    private const string MeasureSql = @"
+UPDATE config.perfcast_applied_changes
+SET state = $2,
+    measured_at = $3,
+    result = $4::jsonb
+WHERE applied_change_id = $1
+  AND state = 'measuring'";
+
+    /// <summary>
+    /// Records one applied change, or finds it already recorded. The insert skips a row the unique constraint already holds
+    /// (<c>ON CONFLICT DO NOTHING</c>), and then the existing row is read and answered with <c>Inserted</c> false.
+    /// </summary>
+    public static async Task<(PerfCastAppliedChange Row, bool Inserted)> RecordAsync(
+        NpgsqlDataSource postgres, int serverId, string changeClass, string consumerKind, string? consumerKey, DateTime appliedAt,
+        DateTime recordedAt, string recordedBy, string? note, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+        await using (var insert = new NpgsqlCommand(InsertSql, connection) { CommandTimeout = commandTimeoutSeconds })
+        {
+            insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
+            insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = changeClass });
+            insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = consumerKind });
+            insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)consumerKey ?? DBNull.Value });
+            insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = Utc(appliedAt) });
+            insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = Utc(recordedAt) });
+            insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = recordedBy });
+            insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)note ?? DBNull.Value });
+            await using var reader = await insert.ExecuteReaderAsync(cancellationToken);
+            if (await reader.ReadAsync(cancellationToken))
+            {
+                return (Read(reader), true);
+            }
+        }
+
+        await using var existing = new NpgsqlCommand(ExistingSql, connection) { CommandTimeout = commandTimeoutSeconds };
+        existing.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
+        existing.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = changeClass });
+        existing.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = consumerKind });
+        existing.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)consumerKey ?? DBNull.Value });
+        existing.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = Utc(appliedAt) });
+        await using var existingReader = await existing.ExecuteReaderAsync(cancellationToken);
+        if (await existingReader.ReadAsync(cancellationToken))
+        {
+            return (Read(existingReader), false);
+        }
+
+        throw new InvalidOperationException("The applied change was neither written nor found: its row was removed between the insert and the read.");
+    }
+
+    /// <summary>The recorded and measuring rows, oldest record first, at most <paramref name="limit"/>.</summary>
+    public static async Task<IReadOnlyList<PerfCastAppliedChange>> ReadOpenAsync(
+        NpgsqlDataSource postgres, int limit, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        await using var command = postgres.CreateCommand(OpenSql);
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = limit });
+        var rows = new List<PerfCastAppliedChange>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            rows.Add(Read(reader));
+        }
+
+        return rows;
+    }
+
+    /// <summary>One page of a server's rows, newest applied time first, and how many rows the server has in all.</summary>
+    public static async Task<(IReadOnlyList<PerfCastAppliedChange> Rows, int Total)> ReadServerPageAsync(
+        NpgsqlDataSource postgres, int serverId, int offset, int limit, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        var rows = new List<PerfCastAppliedChange>();
+        int total = 0;
+        await using (var command = postgres.CreateCommand(ServerPageSql))
+        {
+            command.CommandTimeout = commandTimeoutSeconds;
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = offset });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = limit });
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                rows.Add(Read(reader));
+                total = reader.GetInt32(15);
+            }
+        }
+
+        if (rows.Count == 0 && offset > 0)
+        {
+            await using var count = postgres.CreateCommand(ServerCountSql);
+            count.CommandTimeout = commandTimeoutSeconds;
+            count.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
+            total = Convert.ToInt32(await count.ExecuteScalarAsync(cancellationToken), System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        return (rows, total);
+    }
+
+    /// <summary>Per change class over the whole store, the recorded and the measured counts, by class name.</summary>
+    public static async Task<IReadOnlyList<PerfCastAppliedClassCount>> ReadClassCountsAsync(
+        NpgsqlDataSource postgres, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        await using var command = postgres.CreateCommand(ClassCountsSql);
+        command.CommandTimeout = commandTimeoutSeconds;
+        var rows = new List<PerfCastAppliedClassCount>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            rows.Add(new PerfCastAppliedClassCount(reader.GetString(0), reader.GetInt32(1), reader.GetInt32(2)));
+        }
+
+        return rows;
+    }
+
+    /// <summary>Every other row's server and applied time inside <c>[from, to)</c>, the row <paramref name="exceptId"/> left out.</summary>
+    public static async Task<IReadOnlyList<(int ServerId, DateTime AppliedAt)>> ReadAppliedTimesAsync(
+        NpgsqlDataSource postgres, long exceptId, DateTime from, DateTime to, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        await using var command = postgres.CreateCommand(AppliedTimesSql);
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = exceptId });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = Utc(from) });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = Utc(to) });
+        var rows = new List<(int, DateTime)>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            rows.Add((reader.GetInt32(0), Utc(reader.GetDateTime(1))));
+        }
+
+        return rows;
+    }
+
+    /// <summary>The declared change windows that name servers (a window over every server is not read) and overlap <c>[from, to)</c>.</summary>
+    public static async Task<IReadOnlyList<PerfCastNamedChangeWindow>> ReadNamedChangeWindowsAsync(
+        NpgsqlDataSource postgres, DateTime from, DateTime to, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        await using var command = postgres.CreateCommand(NamedWindowsSql);
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = Utc(from) });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = Utc(to) });
+        var rows = new List<PerfCastNamedChangeWindow>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            rows.Add(new PerfCastNamedChangeWindow(reader.GetFieldValue<int[]>(0), Utc(reader.GetDateTime(1)), Utc(reader.GetDateTime(2))));
+        }
+
+        return rows;
+    }
+
+    /// <summary>Writes the start of a recorded row: its state, its control set (null for a row unmeasured at start), when it was chosen, the
+    /// ceiling and the first answer. A row no longer recorded, or one that already holds a set, is left as it is, and false is returned.</summary>
+    public static async Task<bool> WriteStartAsync(
+        NpgsqlDataSource postgres, long id, string state, IReadOnlyList<int>? controls, DateTime chosenAt, double? ceilingCores,
+        DateTime? measuredAt, string resultJson, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        await using var command = postgres.CreateCommand(StartSql);
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = id });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = state });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = controls is null ? DBNull.Value : new List<int>(controls).ToArray() });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = Utc(chosenAt) });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Double, Value = ceilingCores is double c && double.IsFinite(c) ? c : DBNull.Value });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = measuredAt is DateTime m ? Utc(m) : DBNull.Value });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = resultJson });
+        return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
+    }
+
+    /// <summary>Writes a measuring row's answer: its state, when it was measured (null while still measuring) and the answer. The control
+    /// set is never written here.</summary>
+    public static async Task<bool> WriteMeasureAsync(
+        NpgsqlDataSource postgres, long id, string state, DateTime? measuredAt, string resultJson, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        await using var command = postgres.CreateCommand(MeasureSql);
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = id });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = state });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = measuredAt is DateTime m ? Utc(m) : DBNull.Value });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = resultJson });
+        return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
+    }
+
+    /// <summary>A time as UTC: a local time is converted, an unspecified one is taken as UTC.</summary>
+    public static DateTime Utc(DateTime value) =>
+        value.Kind == DateTimeKind.Local ? value.ToUniversalTime() : DateTime.SpecifyKind(value, DateTimeKind.Utc);
+
+    private static PerfCastAppliedChange Read(NpgsqlDataReader reader) => new(
+        reader.GetInt64(0),
+        reader.GetInt32(1),
+        reader.GetString(2),
+        reader.GetString(3),
+        reader.IsDBNull(4) ? null : reader.GetString(4),
+        Utc(reader.GetDateTime(5)),
+        Utc(reader.GetDateTime(6)),
+        reader.GetString(7),
+        reader.IsDBNull(8) ? null : reader.GetString(8),
+        reader.GetString(9),
+        reader.IsDBNull(10) ? null : reader.GetDouble(10),
+        reader.IsDBNull(11) ? null : reader.GetFieldValue<int[]>(11),
+        reader.IsDBNull(12) ? null : Utc(reader.GetDateTime(12)),
+        reader.IsDBNull(13) ? null : Utc(reader.GetDateTime(13)),
+        reader.IsDBNull(14) ? null : reader.GetString(14));
+}

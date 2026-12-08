@@ -1138,6 +1138,8 @@ DO $$ BEGIN IF to_regclass('config.perfcast_saved_projections') IS NOT NULL THEN
         new(343, "hasDatabaseSizeStatsObjective", @"DROP VIEW IF EXISTS collect.v_database_size_stats;
 ALTER TABLE IF EXISTS collect.database_size_stats DROP COLUMN IF EXISTS max_size_bytes, DROP COLUMN IF EXISTS service_objective;
 CREATE OR REPLACE VIEW collect.v_database_size_stats AS SELECT * FROM collect.database_size_stats;"),
+        // V344 (#10536): the PerfCast applied changes table, the probe's sentinel. The rewind drops it, so a re-run of V344 creates it again, empty.
+        new(344, "hasPerfCastAppliedChanges", "DROP TABLE IF EXISTS config.perfcast_applied_changes;"),
     ];
 
     /// <summary>
