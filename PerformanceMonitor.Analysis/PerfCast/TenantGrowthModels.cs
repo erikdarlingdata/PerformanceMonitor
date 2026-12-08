@@ -123,6 +123,10 @@ public sealed record TenantGrowthRequest(
     /// <summary>#10967, the schema unit: the newest index_object_stats run the read found at or before as_of, or null when it found
     /// none, so a server with no tenant schema is not told its index collector may not have run when the read found a run.</summary>
     public DateTime? NewestIndexRunUtc { get; init; }
+
+    /// <summary>#10975, the workload group unit: the resource_governor_stats runs logged in the window, any status. Above 0 with no
+    /// group read, the collector ran but no group row for the window is stored. 0 for the other units.</summary>
+    public long CollectorRunsInWindow { get; init; }
 }
 
 /// <summary>A database the tenant unit takes as a tenant (#10528): its mean CPU over the counted hours it was collected in, in percent
