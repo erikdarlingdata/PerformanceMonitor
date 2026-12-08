@@ -215,12 +215,26 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval 
                 await lockCommand.ExecuteNonQueryAsync(ct);
             }
 
+            // TEMP forced condition (#10961): a read the section needs is slow for 2 s, as on a starved runner.
+            await using var slow = await postgres.OpenConnectionAsync(ct);
+            await using var slowTx = await slow.BeginTransactionAsync(ct);
+            await using (var slowLock = new NpgsqlCommand("LOCK TABLE collect.query_stats IN ACCESS EXCLUSIVE MODE", slow, slowTx))
+            {
+                await slowLock.ExecuteNonQueryAsync(ct);
+            }
+
+            var release = Task.Run(async () =>
+            {
+                await Task.Delay(2000, ct);
+                await slowTx.RollbackAsync(ct);
+            }, ct);
             var log = new CapturingTestLogger();
             var section = await DarlingMcpHeadroomResizeSection.ReadSectionAsync(
                 postgres, BoxId, BoxServer, computed.WindowEnd, 21, computed.Request, computed.Projection, 1, log, ct);
             var node = JsonSerializer.SerializeToElement(section.Node, McpHelpers.JsonOptions);
             Assert.True("resize_measured" == node.GetProperty("state").GetString(), node + " | " + log.Joined);
             Assert.Equal(16, node.GetProperty("resize").GetProperty("after").GetProperty("cpu_count").GetInt32());
+            await release;
             await tx.RollbackAsync(ct);
         });
     }
