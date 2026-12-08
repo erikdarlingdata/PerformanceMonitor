@@ -1555,6 +1555,11 @@ public sealed class PerfCastTenantGrowthEngineTests
         Assert.Equal(vendorNote, RunNoUnit(["rdsadmin"], null).RefusalReason);
         Assert.Equal(vendorNote, RunNoUnit(["master", "rdsadmin"], AsOf.AddDays(-5)).RefusalReason);
 
+        // Rows only in a system database are named the same way, with no vendor database in the sentence.
+        Assert.Equal(
+            "Every schema read is in a system database or is sys, INFORMATION_SCHEMA or guest, so there is no tenant schema to add more of.",
+            RunNoUnit(["msdb"], null).RefusalReason);
+
         // A user database seen beside it keeps the reasons that do not call every schema a system or vendor one.
         Assert.Contains("The newest index_object_stats run is older", RunNoUnit(["rdsadmin", "stale"], AsOf.AddDays(-5)).RefusalReason);
     }

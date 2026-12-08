@@ -578,13 +578,12 @@ public static class TenantGrowthEngine
         if (request.Databases.Count == 0)
         {
             /* #11071: when every database the reads saw rows for is a system or vendor-controlled one (an RDS server whose only rows are
-               rdsadmin's baselines), the collectors have run, so the reason names the platform's own database rather than an unrun
-               collector. */
+               rdsadmin's baselines, say), the collectors have run, so the reason names those databases rather than an unrun collector. */
             var observed = ObservedHosts(request);
-            var observedVendors = observed.Where(VendorControlledDatabase.IsName).ToList();
-            if (observedVendors.Count > 0 && observed.All(n => SystemDatabase.IsName(n) || VendorControlledDatabase.IsName(n)))
+            if (observed.Count > 0 && observed.All(n => SystemDatabase.IsName(n) || VendorControlledDatabase.IsName(n)))
             {
-                return VendorSchemaSentence(observedVendors);
+                var observedVendors = observed.Where(VendorControlledDatabase.IsName).ToList();
+                return observedVendors.Count == 0 ? SystemSchemaSentence : VendorSchemaSentence(observedVendors);
             }
 
             /* #10967: when the read found an index run, the index collector has run, and the empty note names that run, so the reason
@@ -601,10 +600,12 @@ public static class TenantGrowthEngine
 
         // #11071: schemas read in the platform's own database are named with it, so the sentence does not call them system schemas.
         var vendors = VendorDatabasesRead(request);
-        return vendors.Count == 0
-            ? "Every schema read is in a system database or is sys, INFORMATION_SCHEMA or guest, so there is no tenant schema to add more of."
-            : VendorSchemaSentence(vendors);
+        return vendors.Count == 0 ? SystemSchemaSentence : VendorSchemaSentence(vendors);
     }
+
+    /// <summary>The empty note when every schema read is in a system database or is sys, INFORMATION_SCHEMA or guest.</summary>
+    private const string SystemSchemaSentence =
+        "Every schema read is in a system database or is sys, INFORMATION_SCHEMA or guest, so there is no tenant schema to add more of.";
 
     /// <summary>#11071: the empty note when the schemas read are in system databases, in vendor-controlled ones, or are sys,
     /// INFORMATION_SCHEMA or guest.</summary>
