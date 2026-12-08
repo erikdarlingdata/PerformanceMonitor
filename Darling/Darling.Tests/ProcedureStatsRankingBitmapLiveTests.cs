@@ -94,7 +94,12 @@ public sealed class ProcedureStatsRankingBitmapLiveTests
 
             /* A store with bitmap scans off (a server, database or role setting): turning plain index scans off too would leave only sequential
                scans, so the grid's read keeps the planner's plan, like the control with the same setting, and returns the same rows. */
-            var bitmapOff = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Options = "-c enable_bitmapscan=off" }.ConnectionString;
+            var bitmapOffBuilder = new NpgsqlConnectionStringBuilder(scratch.ConnectionString);
+            /* Append to any Options the scratch connection string already carries, so its other settings survive (#11070). */
+            bitmapOffBuilder.Options = string.IsNullOrWhiteSpace(bitmapOffBuilder.Options)
+                ? "-c enable_bitmapscan=off"
+                : bitmapOffBuilder.Options + " -c enable_bitmapscan=off";
+            var bitmapOff = bitmapOffBuilder.ConnectionString;
             var afterOffControl = await RunControlAsync(connection, bitmapOff, fromClause, whole, afterGrid.Read, ct);
             Assert.True(afterOffControl.Fetched > afterGrid.Fetched,
                 "With bitmap scans off the planner no longer fetches the zero-interval rows by plain index scans, so this test cannot tell the two plans apart.");
@@ -145,12 +150,21 @@ public sealed class ProcedureStatsRankingBitmapLiveTests
 
     /// <summary>The plain index scan counters so far: the table rows the zero-interval index fetched, the entries it read, and the table rows
     /// fetched through the indexes of the rollup's chunks. Read once the zero-interval index's read counter moved past
-    /// <paramref name="readAbove"/> (a backend reports its counters when it goes idle, so a read right after a statement can lag).</summary>
+    /// <paramref name="readAbove"/> (a backend reports its counters when it goes idle, so a read right after a statement can lag), and then
+    /// stayed the same across two reads in a row: a backend can report its index counters in more than one flush, so the read counter
+    /// rising does not mean the fetch counters of the same phase have landed, and one that lands late would count in the next phase (#11070).</summary>
     private static async Task<Counters> CountersAsync(NpgsqlConnection connection, CancellationToken ct, long readAbove)
     {
         var result = new Counters(0, 0, 0);
+        Counters? previous = null;
         await TestWait.UntilAsync(async () =>
         {
+            if (previous is not null)
+            {
+                /* The gap between the two reads of the settle check, so a second flush has a moment to land between them. */
+                await Task.Delay(SettleGap, ct);
+            }
+
             await Run(connection, "SELECT pg_stat_clear_snapshot()", ct);
             await using var command = new NpgsqlCommand(
                 @"SELECT COALESCE(SUM(idx_tup_fetch), 0)::bigint, COALESCE(SUM(idx_tup_read), 0)::bigint,
@@ -164,10 +178,20 @@ FROM pg_stat_all_indexes WHERE indexrelname LIKE '%idx_procedure_stats_server_re
             await using var reader = await command.ExecuteReaderAsync(ct);
             await reader.ReadAsync(ct);
             result = new Counters(reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2));
-            return result.Read > readAbove;
-        }, "the zero-interval index's counters to move after the ranking read (a read that never uses the index, such as a sequential scan, never moves them)", TimeSpan.FromSeconds(30), ct);
+            if (result.Read <= readAbove)
+            {
+                previous = null;
+                return false;
+            }
+
+            var settled = previous == result;
+            previous = result;
+            return settled;
+        }, "the zero-interval index's counters to move after the ranking read and then stop changing (a read that never uses the index, such as a sequential scan, never moves them)", TimeSpan.FromSeconds(30), ct);
         return result;
     }
+
+    private static readonly TimeSpan SettleGap = TimeSpan.FromMilliseconds(250);
 
     private readonly record struct Counters(long Fetched, long Read, long RollupFetched);
 
