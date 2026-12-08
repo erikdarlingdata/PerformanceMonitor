@@ -54,11 +54,14 @@ public static partial class DarlingHeadroomReader
     public const int PlanRiskPickRounds = 3;
 
     /// <summary>
-    /// Plan content (#10992): any character other than XML whitespace (space, tab, CR, LF). Text holding anything else either parses or
-    /// fails as a plan the same way, so the store's test (<c>~ '[^ \t\r\n]'</c> in <see cref="PlanRiskPlanReadSql"/>, an explicit class
-    /// that no collation changes) and this one agree on every string, U+00A0 included.
+    /// Plan content (#10992): any character other than XML whitespace (space, tab, CR, LF) and the byte order mark U+FEFF (#11011). Text
+    /// holding anything else either parses or fails as a plan the same way, so the store's test (<c>~ '[^ \t\r\n\uFEFF]'</c> in
+    /// <see cref="PlanRiskPlanReadSql"/>, an explicit class that no collation changes) and this one agree on every string, U+00A0 included.
+    /// U+FEFF is blank because the gzip read drops a leading one (<see cref="PayloadDimensions.DecompressContent"/> reads through a UTF-8
+    /// StreamReader): a plan of only a BOM is blank as text exactly as it is blank as gzip. A BOM before a plan is dropped from text the same
+    /// way before the parse (<see cref="DarlingPlanRiskRead.WithoutLeadingBom"/>), so text and gzip with a leading BOM are judged alike.
     /// </summary>
-    internal static bool HasPlanContent(string? text) => text is not null && text.AsSpan().IndexOfAnyExcept(" \t\r\n") >= 0;
+    internal static bool HasPlanContent(string? text) => text is not null && text.AsSpan().IndexOfAnyExcept(" \t\r\n\uFEFF") >= 0;
 
     /// <summary>
     /// The plan read (#10535), one statement for every candidate. $1 server_id, $2 the hashes (text[]), $3 as_of, $4 the capture cap in
@@ -73,9 +76,9 @@ public static partial class DarlingHeadroomReader
     /// <item>picked: the newest of those rows whose plan is still stored (inline xml, or a digest whose plan dimension row holds content), ties
     /// at one collection_time going to the larger max_grant_kb, then the larger digest, then the larger collection_id (#10978). A digest whose
     /// dimension row is gone after a retention gap is passed over, so an older readable sample among the $6 is read instead. Empty content is
-    /// no content (#10992): inline or dimension xml with no character other than space, tab, CR or LF (<see cref="HasPlanContent"/>), and
+    /// no content (#10992): inline or dimension xml with no character other than space, tab, CR, LF or U+FEFF (<see cref="HasPlanContent"/>), and
     /// zero gzip bytes, are passed over the same way, as is a digest in $7. The test reads the first 64 characters of the xml and reads the
-    /// whole text only when those are all whitespace. The 64-character read is a slice for an uncompressed out-of-line or pglz value; an
+    /// whole text only when those are all blank. The 64-character read is a slice for an uncompressed out-of-line or pglz value; an
     /// lz4 value is fetched whole. It sits in the select list and the probe's filter, so the LIMIT read on the index is unchanged. Its
     /// content is the plan dimension's row by digest, one primary key probe per digest row, or, for an inline row, one exact lookup of that
     /// row.</item>
@@ -106,7 +109,7 @@ WITH recent AS MATERIALIZED (
             s.collection_id,
             s.collection_time,
             s.query_plan_digest,
-            s.query_plan_xml IS NOT NULL AND (substr(s.query_plan_xml, 1, 64) ~ '[^ \t\r\n]' OR s.query_plan_xml ~ '[^ \t\r\n]') AS has_inline,
+            s.query_plan_xml IS NOT NULL AND (substr(s.query_plan_xml, 1, 64) ~ '[^ \t\r\n\uFEFF]' OR s.query_plan_xml ~ '[^ \t\r\n\uFEFF]') AS has_inline,
             s.query_plan_xml_bytes,
             s.max_grant_kb,
             s.plan_handle,
@@ -137,7 +140,7 @@ picked AS (
               SELECT 1
               FROM collect.query_plan_dim AS c
               WHERE c.digest = r.query_plan_digest
-              AND   (substr(c.query_plan_xml, 1, 64) ~ '[^ \t\r\n]' OR c.query_plan_xml ~ '[^ \t\r\n]' OR octet_length(c.query_plan_gz) > 0)
+              AND   (substr(c.query_plan_xml, 1, 64) ~ '[^ \t\r\n\uFEFF]' OR c.query_plan_xml ~ '[^ \t\r\n\uFEFF]' OR octet_length(c.query_plan_gz) > 0)
               AND   NOT (c.digest = ANY($7::bytea[]))
           )
     ORDER BY r.query_hash, r.collection_time DESC, r.max_grant_kb DESC NULLS LAST, r.query_plan_digest DESC NULLS LAST, r.collection_id DESC
@@ -166,7 +169,7 @@ backlog AS (
       AND o.statement_start_offset = t.statement_start_offset
       AND o.statement_end_offset = t.statement_end_offset
     WHERE NOT EXISTS (SELECT 1 FROM picked AS p WHERE p.query_hash = t.query_hash)
-    AND   (substr(o.plan_xml, 1, 64) ~ '[^ \t\r\n]' OR o.plan_xml ~ '[^ \t\r\n]')
+    AND   (substr(o.plan_xml, 1, 64) ~ '[^ \t\r\n\uFEFF]' OR o.plan_xml ~ '[^ \t\r\n\uFEFF]')
     AND   o.captured_at <= $3
     AND   o.captured_at > $5
     ORDER BY t.query_hash, o.captured_at DESC
