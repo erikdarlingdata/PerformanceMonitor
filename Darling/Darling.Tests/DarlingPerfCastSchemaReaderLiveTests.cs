@@ -398,6 +398,8 @@ VALUES (1, $1, $2, 'procedure_stats', $3, 5, 'SUCCESS', $4, $4)",
             Assert.Null(old.GrowthBytesPerDay);
             Assert.DoesNotContain(units, u => u.DatabaseName == "legacy.gone");
             Assert.Equal(DateTime.SpecifyKind(Day.AddHours(1), DateTimeKind.Utc), read.NewestIndexRunUtc);
+            // #10967: only app has an index row in the size window.
+            Assert.Equal(new[] { "app" }, read.IndexDatabases);
         });
 
         // With only legacy's rows, the window holds none, and the newest row before it shows when the collector last ran.
@@ -407,5 +409,36 @@ VALUES (1, $1, $2, 'procedure_stats', $3, 5, 'SUCCESS', $4, $4)",
             Assert.Empty(read.SchemaSizes);
             Assert.Equal(DateTime.SpecifyKind(legacyRun, DateTimeKind.Utc), read.NewestIndexRunUtc);
         });
+    }
+
+    /// <summary>#10967: the size window holds no row when its read runs, and an index collection is committed inside the window before
+    /// the newest-run read. The newest run reported is the one before the window, the one the empty sizes agree with, not the run the
+    /// size read did not see.</summary>
+    [Fact]
+    public async Task A_run_committed_in_the_window_after_the_size_read_is_not_reported_beside_its_empty_sizes()
+    {
+        var legacyRun = Day.AddDays(-20).AddHours(1);
+        await WithStoreAsync(
+            (c, ct) => IndexAsync(c, ct, "legacy", "old", 31, 1, legacyRun, 600, 500),
+            async (postgres, cs, ct) =>
+            {
+                int committed = 0;
+                var (rows, newest) = await DarlingPerfCastSchemaReader.ReadSizesAsync(postgres, ServerId, DarlingMcpTestData.Naive(AsOf), 30, ct, async token =>
+                {
+                    await using var c = new NpgsqlConnection(cs);
+                    await c.OpenAsync(token);
+                    await IndexAsync(c, token, "app", "t1", 10, 1, Day.AddHours(4), 120, 90);
+                    committed++;
+                });
+
+                Assert.Equal(1, committed);
+                Assert.Empty(rows);
+                Assert.Equal(DateTime.SpecifyKind(legacyRun, DateTimeKind.Utc), newest);
+
+                // The run the hook committed is in the window, so the next read sees it there.
+                var (again, newestAgain) = await DarlingPerfCastSchemaReader.ReadSizesAsync(postgres, ServerId, DarlingMcpTestData.Naive(AsOf), 30, ct);
+                Assert.NotEmpty(again);
+                Assert.Equal(DateTime.SpecifyKind(Day.AddHours(4), DateTimeKind.Utc), newestAgain);
+            });
     }
 }

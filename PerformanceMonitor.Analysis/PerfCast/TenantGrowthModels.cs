@@ -110,6 +110,11 @@ public sealed record TenantGrowthRequest(
     /// <summary>#10539, the schema unit: the database tenant schemas are limited to and that hosts their storage
     /// (<c>database_name</c>), or null.</summary>
     public string? HostDatabaseName { get; init; }
+
+    /// <summary>#10967, the schema unit: the databases the reads saw index rows for, including those whose rows are too old to give
+    /// any schema a size, so <see cref="HostDatabaseName"/> naming one is a collected database with no tenant schema, not one that is
+    /// not collected. Null or empty when only <see cref="Databases"/> names them.</summary>
+    public IReadOnlyList<string>? ObservedHostDatabaseNames { get; init; }
 }
 
 /// <summary>A database the tenant unit takes as a tenant (#10528): its mean CPU over the counted hours it was collected in, in percent

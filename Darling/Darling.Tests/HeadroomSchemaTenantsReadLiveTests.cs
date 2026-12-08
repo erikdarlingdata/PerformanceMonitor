@@ -331,7 +331,56 @@ FROM generate_series(0, 19) AS g",
             var root = await AnswerAsync(postgres, 2, "schema", ct);
             Assert.Equal("empty", Text(root, "tenants_status"));
             Assert.Contains("No module CPU and no index size tied to a schema were read", Text(root, "tenants_note"), StringComparison.Ordinal);
+            Assert.EndsWith("No index_object_stats run is stored at or before as_of.", Text(root, "tenants_note"), StringComparison.Ordinal);
             Assert.Equal(1.0, root.GetProperty("cpu").GetProperty("queries_multiplier_applied").GetDouble());
+        });
+    }
+
+    /// <summary>#10967: legacy's index rows end 20 days before as_of, before the 15-day size window, and no schema has module CPU, so the
+    /// answer is empty and has no tenants section. Its note still names the newest index run the read found.</summary>
+    [Fact]
+    public async Task With_only_index_rows_before_the_size_window_the_empty_answer_names_the_newest_index_run()
+    {
+        var legacyRun = AsOf.AddDays(-20).AddHours(1);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await CpuAsync(c, ct, BoxId, BoxServer);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.index_object_stats (collection_id, collection_time, server_id, server_name, database_name, database_id, schema_name, object_id, table_name, index_id, reserved_mb, used_mb, row_lock_wait_in_ms, index_lock_promotion_count)
+SELECT 9600 + g, $1::timestamp - g * interval '1 day', $2, $3, 'legacy', 7, 'old', 301, 't301', 1, 100, 100, 0, 0
+FROM generate_series(0, 9) AS g",
+                DarlingMcpTestData.Naive(legacyRun), BoxId, BoxServer);
+        }, async (postgres, ct) =>
+        {
+            var root = await AnswerAsync(postgres, 2, "schema", ct);
+            Assert.Equal("empty", Text(root, "tenants_status"));
+            Assert.False(root.TryGetProperty("tenants", out var section) && section.ValueKind == JsonValueKind.Object);
+            Assert.EndsWith($"The newest index_object_stats run at or before as_of is {legacyRun.ToString("o", CultureInfo.InvariantCulture)}.", Text(root, "tenants_note"), StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#10967: stale's index rows end 5 days before as_of, inside the size window but past the 3 recent days, so none of its
+    /// schemas has a size, and it has no module CPU. database_name stale names a collected database with no tenant schema: the answer is
+    /// empty, not refused as a database that is not collected.</summary>
+    [Fact]
+    public async Task A_database_name_whose_index_rows_are_all_older_than_the_recent_days_answers_empty_not_invalid()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await SeedAsync(c, ct);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.index_object_stats (collection_id, collection_time, server_id, server_name, database_name, database_id, schema_name, object_id, table_name, index_id, reserved_mb, used_mb, row_lock_wait_in_ms, index_lock_promotion_count)
+SELECT 9700 + g, $1::timestamp - g * interval '1 day', $2, $3, 'stale', 8, 'old', 401, 't401', 1, 100, 100, 0, 0
+FROM generate_series(0, 4) AS g",
+                DarlingMcpTestData.Naive(AsOf.AddDays(-5)), BoxId, BoxServer);
+        }, async (postgres, ct) =>
+        {
+            var reply = await ToolAsync(postgres, 2, "schema", ct, database: "stale");
+            Assert.DoesNotContain("Invalid database_name value", reply, StringComparison.Ordinal);
+            var root = Parse(reply);
+            Assert.False(root.TryGetProperty("status", out _), reply);
+            Assert.Equal("empty", Text(root, "tenants_status"));
+            Assert.Contains("stale is collected on this server, but no schema in it has module CPU in the window or an index size in the 3 days before as_of", Text(root, "tenants_note"), StringComparison.Ordinal);
         });
     }
 
@@ -438,15 +487,27 @@ CROSS JOIN generate_series(1, 12) AS n",
     /// <summary>#10942: a 128-character database and 128-character schemas of non-ASCII letters, which the reply writes as \uXXXX
     /// escapes. database_name names it, so its 12 schemas are the tenants and it is the host. Only s01 has index rows, so 11 schemas have
     /// no size and no growth. The host's one data file, under a 128-character non-ASCII logical name, holds 990 of its 1,000 MB max size,
-    /// so with the 40 MB the tenants add it is at its limit, the nearest file at the tenants and at the upper edge. With <paramref name="dotted"/> the database and file
-    /// names are 43 two-letter parts, 128 characters, no part over 16.</summary>
+    /// so with the 40 MB the tenants add it is at its limit, the nearest file at the tenants and at the upper edge. With "dotted" the database and file
+    /// names are 43 two-letter parts, 128 characters, no part over 16. With "ascii" (#10967) the database and file names are 128 ASCII
+    /// letters, whose cut labels are short enough that the section fits at the cut step, so the nearest files keep their cut names.</summary>
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task With_128_character_non_ascii_names_and_a_filling_host_file_the_section_stays_within_its_bytes(bool dotted)
+    [InlineData("whole")]
+    [InlineData("dotted")]
+    [InlineData("ascii")]
+    public async Task With_128_character_non_ascii_names_and_a_filling_host_file_the_section_stays_within_its_bytes(string names)
     {
-        string database = dotted ? string.Join(".", Enumerable.Repeat("дд", 43)) : new string('д', 128);
-        string fileName = dotted ? string.Join(".", Enumerable.Repeat("фф", 43)) : new string('ф', 128);
+        string database = names switch
+        {
+            "dotted" => string.Join(".", Enumerable.Repeat("дд", 43)),
+            "ascii" => new string('d', 128),
+            _ => new string('д', 128),
+        };
+        string fileName = names switch
+        {
+            "dotted" => string.Join(".", Enumerable.Repeat("фф", 43)),
+            "ascii" => new string('f', 128),
+            _ => new string('ф', 128),
+        };
         await WithStoreAsync(async (c, ct) =>
         {
             await SeedAsync(c, ct);
@@ -486,6 +547,18 @@ FROM generate_series(0, 19) AS g",
             Assert.Contains("6,144 bytes", tenants.GetProperty("names_note").GetString(), StringComparison.Ordinal);
             Assert.DoesNotContain(database, text, StringComparison.Ordinal);
             Assert.DoesNotContain(fileName, text, StringComparison.Ordinal);
+            if (names == "ascii")
+            {
+                // #10967: the cut labels fit, so the section stops at the cut step and both nearest files are named by their cut names.
+                Assert.Contains($"cut to its first {DarlingMcpHeadroomTenants.NamePartChars} characters", tenants.GetProperty("names_note").GetString(), StringComparison.Ordinal);
+                Assert.DoesNotContain("name no database or file", tenants.GetProperty("names_note").GetString(), StringComparison.Ordinal);
+                foreach (var key in new[] { "nearest_at_tenants", "nearest_at_upper" })
+                {
+                    var nearest = storage.GetProperty(key);
+                    Assert.Equal(DarlingMcpHeadroomTenants.CutName(database), nearest.GetProperty("database").GetString());
+                    Assert.Equal(DarlingMcpHeadroomTenants.CutName(fileName), nearest.GetProperty("file_name").GetString());
+                }
+            }
         });
     }
 

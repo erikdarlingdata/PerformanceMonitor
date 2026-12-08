@@ -590,15 +590,31 @@ public sealed class StorageHeadroomProjectionTests
     }
 
     [Fact]
-    public void AddedSchemas_WithNoExactHost_GoOnTheOneNameEqualWithoutCase_AndOnNoneOfTwo()
+    public void AddedSchemas_WithNoFileOfTheHostNamedExactly_GoOnNoDatabaseWhoseNameDiffersOnlyInCase()
     {
-        /* #10942: no file names salesdb exactly. With SALESDB alone it stands for the host. With SALESDB and SalesDb neither takes the
-           addition, and added_to_database names both. */
-        var upper = Series("ROWS", 1, 60, _ => 1_000m, -1m, 100_000m, database: "SALESDB");
-        var one = StorageHeadroomProjection.Project(new[] { upper }, AsOf, 30, 1m, addedToDatabase: new StorageDatabaseAddition("salesdb", 400m, 0));
-        Assert.Equal(1_400m, one.Files.Single().CurrentUsedMb);
-        Assert.Equal(1, one.FilesTakingDatabaseAddition);
+        /* #10967: on a case-sensitive instance App holds the tenant schemas and has no file rows, and APP is another database with a
+           file that can take 400 MB. The engine names the host App as collected, so APP takes none of it, and added_to_database names
+           APP as matching only without case. */
+        var other = Series("ROWS", 1, 60, _ => 1_000m, -1m, 100_000m, database: "APP");
 
+        var result = StorageHeadroomProjection.Project(new[] { other }, AsOf, 30, 1m, addedToDatabase: new StorageDatabaseAddition("App", 400m, 2));
+
+        var file = Assert.Single(result.Files);
+        Assert.Equal("APP", file.DatabaseName);
+        Assert.Equal(1_000m, file.CurrentUsedMb);
+        Assert.Null(file.WithoutAddition);
+        Assert.Equal(0, result.FilesTakingDatabaseAddition);
+        Assert.Equal(0, result.FilesMovedByAddition);
+        var sentence = result.Assumptions.Single(a => a.Key == "added_to_database").Sentence;
+        Assert.Contains("which no collected data file names exactly, and 1 database matches it only without case (APP)", sentence, StringComparison.Ordinal);
+        Assert.Contains("were not projected on it.", sentence, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AddedSchemas_WithNoExactHost_GoOnNoneOfTwoNamesEqualWithoutCase()
+    {
+        /* #10942: no file names salesdb exactly. With SALESDB and SalesDb neither takes the addition, and added_to_database names both. */
+        var upper = Series("ROWS", 1, 60, _ => 1_000m, -1m, 100_000m, database: "SALESDB");
         var mixed = Series("ROWS", 1, 60, _ => 1_000m, -1m, 100_000m);
         var two = StorageHeadroomProjection.Project(new[] { upper, mixed }, AsOf, 30, 1m, addedToDatabase: new StorageDatabaseAddition("salesdb", 400m, 0));
         Assert.All(two.Files, f => Assert.Equal(1_000m, f.CurrentUsedMb));

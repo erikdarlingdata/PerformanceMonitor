@@ -620,6 +620,40 @@ public sealed class PerfCastTenantGrowthEngineTests
         Assert.Contains("(App, app)", result.RefusalReason);
     }
 
+    /// <summary>#10967: the five schemas in app, and stale, a database the size read saw whose index rows are all too old for a size
+    /// and which has no module CPU, so it has no unit.</summary>
+    private static TenantGrowthResult RunWithStale(string host)
+    {
+        var schemas = FiveSchemas();
+        return TenantGrowthEngine.Project(new TenantGrowthRequest(schemas, Server(schemas), Counts(), AsOf, 1)
+        {
+            Unit = TenantUnitKind.Schema,
+            StatementCpuHours = Hours().Select(h => new TenantDatabaseCpuHour(h, Ms(20 * 0.5 * Factor(h)))).ToList(),
+            HostDatabaseName = host,
+            ObservedHostDatabaseNames = ["app", "stale"],
+        });
+    }
+
+    [Fact]
+    public void Schema_DatabaseNameOfADatabaseWithOnlyOlderIndexRows_IsEmpty_NotRefusedAsNotCollected()
+    {
+        foreach (var host in new[] { "stale", "STALE" })
+        {
+            var result = RunWithStale(host);
+            Assert.False(result.ListMismatch, result.RefusalReason);
+            Assert.Null(result.ListMismatchParameter);
+            Assert.Contains("stale is collected on this server, but no schema in it has module CPU in the window or an index size in the 3 days before as_of", result.RefusalReason);
+            Assert.DoesNotContain("is not a database collected", result.RefusalReason);
+        }
+
+        // A name no read saw is still refused, and the collected databases it lists include stale.
+        var missing = RunWithStale("nowhere");
+        Assert.True(missing.ListMismatch);
+        Assert.Equal(TenantGrowthEngine.DatabaseNameParameter, missing.ListMismatchParameter);
+        Assert.Contains("database_name nowhere is not a database collected on this server", missing.RefusalReason);
+        Assert.Contains("The collected databases are: app, stale.", missing.RefusalReason);
+    }
+
     [Fact]
     public void Schema_FileSplitAssumption_IsStatedOnlyWhenAHostFileTookTheAddedSchemas()
     {
