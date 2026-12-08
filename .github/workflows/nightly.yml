@@ -1742,6 +1742,16 @@ jobs:
           @{ run_seconds = [math]::Round($watch.Elapsed.TotalSeconds, 1); chunks = $chunks.Count; worst_exit = $worst } | ConvertTo-Json | Set-Content "$env:MAP_OUT\timing.json"
           exit 0
 
+      # #11055: a step stopped at its 60-minute limit never reaches the Get-Content -Tail 8 above, so the hung
+      # chunk's last runner lines would be lost. This prints them when the step before it failed or was stopped.
+      - name: Print the last runner log tail
+        if: failure()
+        shell: pwsh
+        run: |
+          $log = Get-ChildItem "$env:MAP_OUT" -Filter 'altcover-run-*.log' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1
+          if ($log) { Write-Host "$($log.Name):"; Get-Content $log.FullName -Tail 30 }
+          exit 0
+
       # AltCover makes an instrumented async test wait on its own task, so a dynamic skip arrives wrapped in an
       # AggregateException and xunit reports a failure (see altcover-probe.py). There is no plain run to
       # compare with here, so the skip token alone puts the skip back.
