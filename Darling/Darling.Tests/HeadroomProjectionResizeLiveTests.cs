@@ -207,7 +207,9 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval 
             var computed = Assert.IsType<DarlingMcpHeadroomTools.HeadroomComputation>(answer.Computation);
 
             /* Another session holds the CPU count samples. The section places its hours on the projection request's counts, so it reads
-               none of its own and answers at a 1 s deadline. */
+               none of its own and answers. It runs at the section's own deadline, not a short one (#10961): no statement of it reads the held
+               tables, so a held lock cannot fail it, and a 1 s deadline only made a slow runner's first read the failure. A lock wait that
+               did reach it would still fail it, after the full deadline. */
             await using var holder = await postgres.OpenConnectionAsync(ct);
             await using var tx = await holder.BeginTransactionAsync(ct);
             await using (var lockCommand = new NpgsqlCommand("LOCK TABLE collect.cpu_scheduler_stats, collect.server_properties IN ACCESS EXCLUSIVE MODE", holder, tx))
@@ -215,10 +217,11 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval 
                 await lockCommand.ExecuteNonQueryAsync(ct);
             }
 
+            var log = new CapturingTestLogger();
             var section = await DarlingMcpHeadroomResizeSection.ReadSectionAsync(
-                postgres, BoxId, BoxServer, computed.WindowEnd, 21, computed.Request, computed.Projection, 1, null, ct);
+                postgres, BoxId, BoxServer, computed.WindowEnd, 21, computed.Request, computed.Projection, DarlingMcpHeadroomResizeSection.ReadSeconds, log, ct);
             var node = JsonSerializer.SerializeToElement(section.Node, McpHelpers.JsonOptions);
-            Assert.Equal("resize_measured", node.GetProperty("state").GetString());
+            Assert.True("resize_measured" == node.GetProperty("state").GetString(), node + " | " + log.Joined);
             Assert.Equal(16, node.GetProperty("resize").GetProperty("after").GetProperty("cpu_count").GetInt32());
             await tx.RollbackAsync(ct);
         });
