@@ -85,8 +85,10 @@ public enum SqlLimitKind
 /// <param name="SameDatabaseGuidOnBothReads">
 /// On Azure SQL Database, true when the service objective's read and the newest file rows of <paramref name="DatabaseName"/> carry the
 /// same <paramref name="ObjectiveDatabaseGuid"/> and <paramref name="FilesDatabaseGuid"/> (#10935), so both describe one database. Files
-/// that name another objective than the one read then say the database those reads describe was scaled since, not the database under
-/// that name now, which another database may have taken after both reads (#10991). logical_database_guid stays the same across
+/// that name another objective than the one read then say the two reads saw different objectives for one database, which was scaled
+/// between them: the database those reads describe, not the database under that name now, which another database may have taken after
+/// both reads, and in no order, because each collection_time is its run's start and a run that started first may have read last (#10991).
+/// Files that do not confirm the objective read say the two reads may have seen different objectives for one database. logical_database_guid stays the same across
 /// every scale, and a copy, a point-in-time restore and a rename swap each read as another guid (the release's Azure check). The create
 /// date plays no part: a database renamed into the name keeps its own create date, and the Azure check saw a cross-tier scale move
 /// create_date. False when either guid is missing (a row collected before V347, a refused read) or the two differ: the sentences then
@@ -100,11 +102,18 @@ public enum SqlLimitKind
 /// On Azure SQL Database, the <c>logical_database_guid</c> on the newest file rows of <paramref name="DatabaseName"/> (#10935), when every
 /// row of that run carries the same one. Null when any row carries none.
 /// </param>
+/// <param name="FilesOfAnotherDatabase">
+/// On Azure SQL Database, true when the service objective's read is newer than the newest file rows of <paramref name="DatabaseName"/>
+/// and the two carry different database guids, both present (#10991): the database under that name at the newer read is not the one
+/// the files were read in, as when one is renamed into the name or created again under it after both reads, so the files may be another
+/// database's. Like <paramref name="FilesPredateDatabase"/>, the database size and those files then claim no size and no crossing,
+/// whatever their size, and the sentences name the other guid. A missing guid on either read never sets it.
+/// </param>
 public sealed record SqlServerEditionInfo(
     PerfCastPlatform Platform, int? MajorVersion, string? Edition, int? EngineEdition = null, string? ServiceObjective = null,
     string? DatabaseName = null, bool ObjectiveOlderThanFiles = false, bool FilesPredateDatabase = false,
     bool ObjectivePredatesDatabase = false, string? FilesObjective = null, bool SameDatabaseGuidOnBothReads = false,
-    Guid? ObjectiveDatabaseGuid = null, Guid? FilesDatabaseGuid = null)
+    Guid? ObjectiveDatabaseGuid = null, Guid? FilesDatabaseGuid = null, bool FilesOfAnotherDatabase = false)
 {
     /// <summary>
     /// The one service objective these file rows all name, trimmed and compared case-insensitive, or null when some row names none or the

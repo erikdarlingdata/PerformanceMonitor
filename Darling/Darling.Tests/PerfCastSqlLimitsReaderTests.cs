@@ -1028,12 +1028,12 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
         }
 
         // Store to engine, every shape, whole sentences.
-        const string size = "The data files of AppDb total 921,600 MB of the 1,048,576 MB the service objective GP_Gen5_4 allows, the objective the files name: the service objective GP_Gen5_40 was read before they were sized, so the database ";
+        const string size = "The data files of AppDb total 921,600 MB of the 1,048,576 MB the service objective GP_Gen5_4 allows, the objective the files name: ";
         const string scaleUp = "The vCore limit is the most Azure SQL Database General Purpose standard-series (Gen5) allows on scale-up, not the vCores of the service objective GP_Gen5_40";
         const string dropped = " The service objective GP_Gen5_40 was read before the database now under that name was created, so it may be a dropped database's.";
-        var scaled = (Size: size + "those reads describe was scaled since.",
-            ScaleUp: scaleUp + " the database had when it was read. The database's files were sized after that read, so the database those reads describe was scaled since.");
-        var hedged = (Size: size + "was scaled since, or the reads may describe different databases under that name.",
+        var scaled = (Size: size + "the server properties read the service objective GP_Gen5_40, so the two reads saw different objectives for one database, which was scaled between them.",
+            ScaleUp: scaleUp + " the database had when it was read. The database's newest files name another service objective, so the two reads saw different objectives for one database, which was scaled between them.");
+        var hedged = (Size: size + "the service objective GP_Gen5_40 was read before they were sized, so the database was scaled since, or the reads may describe different databases under that name.",
             ScaleUp: scaleUp + " the database had when it was read. The database's files were sized after that read and name another service objective, so it was scaled since, or the reads may describe different databases under that name.");
         foreach (var (server, _, _, _, isScaled, filesPredate, objectivePredates) in shapes)
         {
@@ -1106,6 +1106,17 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
         Assert.Null(DarlingSqlLimitsReader.SingleGuid(new Guid?[] { AppDbGuid, null }));
         Assert.Null(DarlingSqlLimitsReader.SingleGuid(new Guid?[] { null, AppDbGuid }));
         Assert.Null(DarlingSqlLimitsReader.SingleGuid(Array.Empty<Guid?>()));
+
+        // #10991: only a newer properties read with another guid, both present, says the files may be another database's.
+        var sized = AsOf.AddHours(-2);
+        var newer = AsOf.AddHours(-1);
+        Assert.True(DarlingSqlLimitsReader.FilesOfAnotherDatabase(OtherDbGuid, AppDbGuid, newer, sized));
+        Assert.False(DarlingSqlLimitsReader.FilesOfAnotherDatabase(AppDbGuid, AppDbGuid, newer, sized));
+        Assert.False(DarlingSqlLimitsReader.FilesOfAnotherDatabase(OtherDbGuid, AppDbGuid, sized, sized));
+        Assert.False(DarlingSqlLimitsReader.FilesOfAnotherDatabase(OtherDbGuid, AppDbGuid, AsOf.AddHours(-3), sized));
+        Assert.False(DarlingSqlLimitsReader.FilesOfAnotherDatabase(null, AppDbGuid, newer, sized));
+        Assert.False(DarlingSqlLimitsReader.FilesOfAnotherDatabase(OtherDbGuid, null, newer, sized));
+        Assert.False(DarlingSqlLimitsReader.FilesOfAnotherDatabase(OtherDbGuid, AppDbGuid, newer, null));
     }
 
     [Fact]
@@ -1150,8 +1161,9 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
             }
         }
 
-        // The fragments the guid rule turns on, not whole sentences: the database those reads describe was scaled (#10991), or the hedge.
-        const string scaled = "so the database those reads describe was scaled since.";
+        // The fragments the guid rule turns on, not whole sentences: the two reads saw different objectives for one database, in no
+        // order (#10991), or the hedge.
+        const string scaled = "so the two reads saw different objectives for one database, which was scaled between them.";
         const string hedge = "was scaled since, or the reads may describe different databases under that name.";
         foreach (var (server, objective, _, _, isScaled, ownPair) in shapes)
         {
@@ -1181,6 +1193,73 @@ VALUES ($1, $2, $3, $4, 'Sales', 'dbo', 'Orders', 'Id', 'int', 10, $5::numeric, 
             Assert.True(actual.ScaleUp.Contains("not the vCores of the service objective GP_Gen5_40 the database had when it was read.", StringComparison.Ordinal), $"{server} scale-up: {actual.ScaleUp}");
             Assert.True(actual.ScaleUp.EndsWith(says, StringComparison.Ordinal), $"{server} scale-up: {actual.ScaleUp}");
             Assert.False(actual.ScaleUp.Contains(never, StringComparison.Ordinal), $"{server} scale-up: {actual.ScaleUp}");
+        }
+    });
+
+    [Fact]
+    public Task ANewerPropertiesReadWithAnotherGuid_TakesTheSizeVerdictFromTheOlderFiles() => WithStoreAsync(async (ds, ct) =>
+    {
+        /* #10991: AppDb's objective row reads GP_Gen5_40 with AppDb's guid 3 h before as_of, and its newest files, 2 h before, carry the same
+           guid and total 6,000 GB, over every GP_Gen5_40 cap. Then another database takes the name (renamed into it, so its create date, 4 h
+           before as_of, is older than both reads) and the next properties row, 1 h before as_of, carries its guid, with no file collection
+           since. The properties read is the newest row, so the reader sees that row's guid against the files' guid: the files may be the
+           replaced database's, so neither the database size nor a file claims a size or a crossing for the name. With AppDb's guid on the
+           newer row too, the crossing stands. Each shape runs with no max size on the files and with the database's own MaxSizeInBytes
+           and objective pair. */
+        var guidShapes = new (string Server, Guid NewerGuid, bool Replaced)[]
+        {
+            ("sqllimits-name-taken", OtherDbGuid, true),
+            ("sqllimits-name-kept", AppDbGuid, false),
+        };
+        var shapes = guidShapes.Select(g => (g.Server, g.NewerGuid, g.Replaced, OwnPair: false))
+            .Concat(guidShapes.Select(g => (Server: g.Server + "-own", g.NewerGuid, g.Replaced, OwnPair: true)))
+            .ToArray();
+        await using (var c = await ds.OpenConnectionAsync(ct))
+        {
+            foreach (var (server, newerGuid, _, ownPair) in shapes)
+            {
+                object maxBytes = ownPair ? 4L * 1024L * 1024L * 1024L * 1024L : DBNull.Value;
+                await DarlingMcpTestData.RegisterServerAsync(c, IdOf(server), server, ct);
+                await DarlingMcpTestData.ExecAsync(c, ct, GuidPropertiesInsert,
+                    CollectionIdGenerator.Next(), At(TimeSpan.FromHours(3)), IdOf(server), server, AppDbGuid);
+                await DarlingMcpTestData.ExecAsync(c, ct, GuidFileInsert,
+                    CollectionIdGenerator.Next(), At(TimeSpan.FromHours(2)), IdOf(server), server, "AppDb", 1, "ROWS", "AppDb_data", 3000d * 1024d, -1d, "GP_Gen5_40", AppDbGuid, maxBytes);
+                await DarlingMcpTestData.ExecAsync(c, ct, GuidFileInsert,
+                    CollectionIdGenerator.Next(), At(TimeSpan.FromHours(2)), IdOf(server), server, "AppDb", 3, "ROWS", "AppDb_data2", 3000d * 1024d, -1d, "GP_Gen5_40", AppDbGuid, maxBytes);
+                await DarlingMcpTestData.ExecAsync(c, ct, GuidPropertiesInsert,
+                    CollectionIdGenerator.Next(), At(TimeSpan.FromHours(1)), IdOf(server), server, newerGuid);
+                await DarlingMcpTestData.ExecAsync(c, ct,
+                    "INSERT INTO database_protection (collection_id, collection_time, server_id, server_name, database_name, create_date) VALUES ($1, $2, $3, $4, 'AppDb', $5)",
+                    CollectionIdGenerator.Next(), At(TimeSpan.FromMinutes(30)), IdOf(server), server, At(TimeSpan.FromHours(4)));
+            }
+        }
+
+        const string otherGuid = "carry another database guid than the newer server properties read of that name, so they may be another database's";
+        foreach (var (server, newerGuid, replaced, ownPair) in shapes)
+        {
+            var facts = await DarlingSqlLimitsReader.ReadAsync(ds, IdOf(server), server, AsOf, HoursBack, cancellationToken: ct);
+            Assert.Equal(newerGuid, facts.Edition?.ObjectiveDatabaseGuid);
+            Assert.Equal(AppDbGuid, facts.Edition?.FilesDatabaseGuid);
+            Assert.False(facts.Edition?.ObjectiveOlderThanFiles, server);
+            Assert.False(facts.Edition?.FilesPredateDatabase, server);
+            Assert.True(replaced == facts.Edition?.FilesOfAnotherDatabase, server);
+
+            var result = SqlLimitsEngine.Evaluate(facts.ToRequest(1, true, null)!);
+            var size = Assert.Single(result.Findings, f => f.Kind == SqlLimitKind.DatabaseSize);
+            Assert.True(replaced != size.Crossed, $"{server} size: {size.Sentence}");
+            Assert.True(replaced == size.UseUnknown, $"{server} size: {size.Sentence}");
+            Assert.DoesNotContain(result.Findings, f => f.Crossed && replaced);
+            if (replaced)
+            {
+                Assert.Equal("The data files of AppDb " + otherGuid + ", and its size is not known.", size.Sentence);
+                var note = Assert.Single(result.Assumptions, a => a.Key == "database_size_objective_unverified").Sentence;
+                Assert.True(note.StartsWith("The data files of AppDb " + otherGuid + ", and no size of the database and no crossing of ", StringComparison.Ordinal), $"{server} note: {note}");
+            }
+            else
+            {
+                Assert.True(ownPair == size.Sentence.Contains("MaxSizeInBytes", StringComparison.Ordinal), $"{server} size: {size.Sentence}");
+                Assert.DoesNotContain(result.Assumptions, a => a.Key == "database_size_objective_unverified");
+            }
         }
     });
 

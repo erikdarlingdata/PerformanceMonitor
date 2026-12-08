@@ -382,6 +382,18 @@ LIMIT 1";
             objectiveReadAt is { } objective && FilesPredate(createdAt, objective));
     }
 
+    /// <summary>
+    /// #10991: true when the objective row, read at <paramref name="objectiveReadAt"/>, is newer than the database's newest files,
+    /// collected at <paramref name="filesCollectedAt"/>, and the two carry different guids, both present. The objective row is the newest
+    /// properties row at or before as_of, so the guid it carries is the newest the store holds for the name, and files that carry another
+    /// one may be another database's: one renamed into the name or created again under it after both reads keeps or takes another guid,
+    /// whatever its create date. A properties row at or before the files' time sets nothing: the files are then the newer read, and the
+    /// objective's own flags speak for it. A missing guid on either read never sets it.
+    /// </summary>
+    public static bool FilesOfAnotherDatabase(Guid? objectiveGuid, Guid? filesGuid, DateTime? objectiveReadAt, DateTime? filesCollectedAt) =>
+        objectiveGuid is { } objective && filesGuid is { } files && objective != files
+        && objectiveReadAt is { } readAt && filesCollectedAt is { } collectedAt && readAt > collectedAt;
+
     /// <summary>#10935: the one guid every row carries, or null when any row carries none or two rows differ.</summary>
     public static Guid? SingleGuid(IEnumerable<Guid?> guids)
     {
@@ -746,6 +758,10 @@ LIMIT 1";
                 SameDatabaseGuidOnBothReads = sameDatabase,
                 FilesPredateDatabase = filesPredate,
                 ObjectivePredatesDatabase = objectivePredates,
+                // #10991: a newer properties row with another guid than the files says the name may hold another database now.
+                FilesOfAnotherDatabase = FilesOfAnotherDatabase(
+                    info.ObjectiveDatabaseGuid, info.FilesDatabaseGuid, propertiesAt,
+                    objectiveDbAt is { } filesTime ? DateTime.SpecifyKind(filesTime, DateTimeKind.Utc) : null),
             };
         }
 
