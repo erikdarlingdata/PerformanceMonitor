@@ -120,9 +120,9 @@ WHERE extract(dow FROM t) = 3 AND extract(hour FROM t) = 14",
 
     private static JsonElement Parse(string json) => JsonDocument.Parse(json).RootElement;
 
-    internal static async Task<JsonElement> ProjectAsync(NpgsqlDataSource postgres, string server, CancellationToken ct)
+    internal static async Task<JsonElement> ProjectAsync(NpgsqlDataSource postgres, string server, CancellationToken ct, string? asOf = null)
     {
-        var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, server, lookback_days: 21, as_of: AsOfText, cancellationToken: ct));
+        var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, server, lookback_days: 21, as_of: asOf ?? AsOfText, cancellationToken: ct));
         Assert.False(root.TryGetProperty("status", out _), root.ToString());
         return root;
     }
