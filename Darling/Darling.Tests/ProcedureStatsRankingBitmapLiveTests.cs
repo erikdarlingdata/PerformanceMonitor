@@ -165,7 +165,7 @@ FROM pg_stat_all_indexes WHERE indexrelname LIKE '%idx_procedure_stats_server_re
             await reader.ReadAsync(ct);
             result = new Counters(reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2));
             return result.Read > readAbove;
-        }, "the zero-interval index's counters to move after the ranking read", TimeSpan.FromSeconds(30), ct);
+        }, "the zero-interval index's counters to move after the ranking read (a read that never uses the index, such as a sequential scan, never moves them)", TimeSpan.FromSeconds(30), ct);
         return result;
     }
 
