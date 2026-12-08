@@ -95,6 +95,21 @@ public sealed class PerfCastTenantSizesTests
         Assert.Equal((long)(500 * Mb), input.SizeBytesNow);
     }
 
+    [Fact]
+    public void A_read_of_only_rdsadmin_files_with_no_used_size_says_the_platforms_own_database_was_read_not_that_the_size_collector_has_not_run()
+    {
+        /* #11071: rdsadmin's only data file has no used size, so it gives no size row and no unit, and no statement CPU was read. The size
+           read did read a file, so the reason names rdsadmin as the platform's own database rather than an unrun size collector. */
+        var (sizes, inventory) = DarlingPerfCastTenantReader.SizesOf([File("rdsadmin", 1, "ROWS", null, 50m)], AsOf);
+        Assert.Empty(sizes);
+        Assert.Equal("rdsadmin", Assert.Single(inventory.VendorDatabasesRead!));
+        var read = new PerfCastTenantRead([], [], sizes, Facts(), "query_stats") { SizeInventory = inventory };
+        var result = TenantGrowthEngine.Project(new TenantGrowthRequest(DarlingMcpHeadroomTenants.Inputs(read), [], [], AsOf, 1, null, inventory));
+        Assert.Equal(
+            "The only database files read for this server other than the system databases' are those of rdsadmin, the cloud platform's own database, which is never a tenant, and no database statement CPU was read in the window, so there is no tenant to add more of.",
+            result.RefusalReason);
+    }
+
     private static JsonElement CollectorNode(PerfCastTenantCollectorFacts facts)
     {
         var read = new PerfCastTenantRead([], [], [], facts, "query_stats");

@@ -1524,4 +1524,32 @@ public sealed class PerfCastTenantGrowthEngineTests
         var host = RunSchemas(schemas, 1, 40, host: "rdsadmin");
         Assert.Equal("rdsadmin is the cloud platform's own database, and no schema in it is a tenant, so there is no tenant schema to add more of.", host.RefusalReason);
     }
+
+    [Fact]
+    public void An_rds_read_whose_only_schemas_are_in_rdsadmin_names_rdsadmin_in_its_empty_note()
+    {
+        // #11071: with no database_name, the empty note names the platform's own database the schemas were read in, not only the system ones.
+        var schemas = new List<TenantDatabaseInput> { Schema("rdsadmin", "dbo", 3, size: 300 * Mb), Schema("rdsadmin", "ops", 2) };
+        var result = RunSchemas(schemas, 1, 40);
+        Assert.Null(result.Tenant);
+        Assert.Equal(
+            "Every schema read is in a system database, in rdsadmin, the cloud platform's own database, or is sys, INFORMATION_SCHEMA or guest, so there is no tenant schema to add more of.",
+            result.RefusalReason);
+    }
+
+    [Fact]
+    public void A_server_whose_only_other_database_is_a_vendor_database_names_it_in_the_no_tenant_reason()
+    {
+        // #11071: rdsadmin beside master is not a tenant, and the reason names it rather than saying the server has only the system databases.
+        var rds = Run([Db("master", 1, system: true, size: 50 * Mb), Db("rdsadmin", 2, size: 200 * Mb)], 1);
+        Assert.Null(rds.Tenant);
+        Assert.Equal(
+            "The server has no database other than the system databases and rdsadmin, the cloud platform's own database, which is never a tenant, so there is no tenant to add more of.",
+            rds.RefusalReason);
+
+        var both = Run([Db("master", 1, system: true), Db("rdsadmin", 2), Db("gcloud_cloudsqladmin", 3)], 1);
+        Assert.Equal(
+            "The server has no database other than the system databases and gcloud_cloudsqladmin and rdsadmin, the cloud platforms' own databases, which are never tenants, so there is no tenant to add more of.",
+            both.RefusalReason);
+    }
 }
