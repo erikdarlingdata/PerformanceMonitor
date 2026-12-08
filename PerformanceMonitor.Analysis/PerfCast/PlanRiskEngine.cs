@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Analysis.PerfCast;
 
@@ -150,7 +151,7 @@ public static class PlanRiskEngine
         {
             state = StatePlanRisk;
             sentence = string.Create(Inv,
-                $"Of the {candidates.Count} queries with the most CPU in the lookback, {ordered.Count} carry a plan risk: a memory grant that passes the most one query can be granted by 10x data, or a spill today. Risks to tune for before growth, not a forecast of the plans SQL Server picks.");
+                $"Of the {Queries(candidates.Count)} with the most CPU in the lookback, {ordered.Count} {(ordered.Count == 1 ? "carries" : "carry")} a plan risk: a memory grant that passes the most one query can be granted by 10x data, or a spill today. Risks to tune for before growth, not a forecast of the plans SQL Server picks.");
         }
         else if (parsed == 0 && withoutLine > 0)
         {
@@ -159,24 +160,29 @@ public static class PlanRiskEngine
                 ? string.Create(Inv, $", {missing + tooLarge} had no stored plan the section could read ({tooLarge} too large to read, see get_oversized_plan_backlog)")
                 : "";
             sentence = string.Create(Inv,
-                $"No plan of the {candidates.Count} queries with the most CPU could be judged: {withoutLine} parsed with no line to judge against ({NoStoreLine(request)} and no EstimatedAvailableMemoryGrant in the plan){unread}, and {(request.SpillsRead ? "none spills in reach" : "their spills were not read")}, so no plan risk is judged.");
+                $"No plan of the {Queries(candidates.Count)} with the most CPU could be judged: {withoutLine} parsed with no line to judge against ({NoStoreLine(request)} and no EstimatedAvailableMemoryGrant in the plan){unread}, and {(request.SpillsRead ? (candidates.Count == 1 ? "it has no spill in reach" : "none spills in reach") : (candidates.Count == 1 ? "its spills were not read" : "their spills were not read"))}, so no plan risk is judged.");
         }
         else if (parsed == 0)
         {
             state = StateUnavailable;
+            string noneHas = candidates.Count == 1
+                ? "The 1 query with the most CPU has no stored plan"
+                : string.Create(Inv, $"None of the {candidates.Count} queries with the most CPU has a stored plan");
             sentence = tooLarge > 0
-                ? string.Create(Inv, $"None of the {candidates.Count} queries with the most CPU has a stored plan the section could read in its newest {RecentSamples} samples at or before as_of ({tooLarge} too large to read, see get_oversized_plan_backlog), so no plan risk is judged.")
-                : string.Create(Inv, $"None of the {candidates.Count} queries with the most CPU has a stored plan the section could read in its newest {RecentSamples} samples at or before as_of, so no plan risk is judged. Plan content is kept for plan_content_retention_days.");
+                ? string.Create(Inv, $"{noneHas} the section could read in its newest {RecentSamples} samples at or before as_of ({tooLarge} too large to read, see get_oversized_plan_backlog), so no plan risk is judged.")
+                : string.Create(Inv, $"{noneHas} the section could read in its newest {RecentSamples} samples at or before as_of, so no plan risk is judged. Plan content is kept for plan_content_retention_days.");
         }
         else
         {
             /* #11072: with the spills unread, a spilling query goes unlisted, so the state does not say nothing is flagged. */
             state = request.SpillsRead ? StateNothingFlagged : StateSpillsNotRead;
-            sentence = request.SpillsRead
-                ? string.Create(Inv,
-                    $"None of the {parsed} queries whose plan was judged against a line passes the most one query can be granted by 10x data, and none of the {candidates.Count} queries with the most CPU spills in reach. Not a forecast of the plans SQL Server picks.")
-                : string.Create(Inv,
-                    $"None of the {parsed} queries whose plan was judged against a line passes the most one query can be granted by 10x data. Not a forecast of the plans SQL Server picks.");
+            string nonePasses = parsed == 1
+                ? "The 1 query whose plan was judged against a line does not pass the most one query can be granted by 10x data"
+                : string.Create(Inv, $"None of the {parsed} queries whose plan was judged against a line passes the most one query can be granted by 10x data");
+            string noneSpills = candidates.Count == 1
+                ? ", and the 1 query with the most CPU has no spill in reach"
+                : string.Create(Inv, $", and none of the {candidates.Count} queries with the most CPU spills in reach");
+            sentence = nonePasses + (request.SpillsRead ? noneSpills : "") + ". Not a forecast of the plans SQL Server picks.";
         }
 
         if (state != StateUnavailable && missing + tooLarge > 0)
@@ -198,6 +204,9 @@ public static class PlanRiskEngine
         return new PlanRiskResult(state, sentence, candidates.Count, parsed, missing, tooLarge, shown, leftOff, LeftOut, assumptions,
             request.LargestGrantGivenKb, request.SpillReachNote, withoutLine, request.SpillsRead);
     }
+
+    /// <summary>A count of queries with its noun, "1 query" or "3 queries" (#11072).</summary>
+    private static string Queries(int count) => CountText.Plural(count, "query", "queries");
 
     /// <summary>The clause that says how <paramref name="count"/> unjudged plans are judged, in the singular at 1 (#11072).</summary>
     private static string OnlySpills(bool spillsRead, int count) => (spillsRead, count == 1) switch
@@ -293,7 +302,7 @@ public static class PlanRiskEngine
 
         if (candidates.Count > 0)
         {
-            list.Add(new("top_queries_only", string.Create(Inv, $"Only the {candidates.Count} queries with the most CPU in the lookback are checked.")));
+            list.Add(new("top_queries_only", $"Only the {Queries(candidates.Count)} with the most CPU in the lookback {(candidates.Count == 1 ? "is" : "are")} checked."));
         }
 
         return list;

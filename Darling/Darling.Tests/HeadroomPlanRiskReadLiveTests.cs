@@ -171,7 +171,7 @@ VALUES ($3, $4, $1, $2, 'db', $5, $5, $6, $6, 10, 3600, $7, $8, $9)",
             Assert.Equal(1, node.GetProperty("plans_missing").GetInt32());
             Assert.Equal(0, node.GetProperty("queries").GetArrayLength());
             var sentence = node.GetProperty("sentence").GetString();
-            Assert.Contains("None of the 1 queries with the most CPU has a stored plan", sentence, StringComparison.Ordinal);
+            Assert.Contains("The 1 query with the most CPU has no stored plan the section could read", sentence, StringComparison.Ordinal);
             Assert.Contains("plan_content_retention_days", sentence, StringComparison.Ordinal);
         });
     }
