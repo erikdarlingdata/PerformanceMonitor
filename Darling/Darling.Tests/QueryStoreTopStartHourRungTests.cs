@@ -84,7 +84,7 @@ VALUES (TIMESTAMP '2026-01-13 10:00:00', 1, 'db', 1, 1, 'h', 'Regular', 1, 1);",
             await seed.ExecuteNonQueryAsync(ct);
         }
 
-        Assert.Equal(1, await PgMigrations.MigrateAsync(c, ct));
+        Assert.Equal(PgMigrations.Scripts.Count(s => s.Version >= QueryStoreComposeStamp.TopStartHourRungVersion), await PgMigrations.MigrateAsync(c, ct));
         await using var read = new NpgsqlCommand("SELECT count(*) FROM collect.query_store_top_hourly WHERE start_hour IS NULL", c);
         Assert.Equal(1L, Convert.ToInt64(await read.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture));
     }
