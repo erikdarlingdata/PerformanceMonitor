@@ -309,7 +309,7 @@ internal static class QueryStoreTopStartHours
 
     /// <summary>The reason the read scope carries for this statement.</summary>
     internal static string Reason(Plan plan) =>
-        FormattableString.Invariant( $"{plan.SummaryHours.Count} summary hours, {plan.WideHours} wide hours");
+        string.Create(CultureInfo.InvariantCulture, $"{plan.SummaryHours.Count} summary hours, {plan.WideHours} wide hours");
 
     /// <summary>
     /// #10959: how far the server's clock runs ahead of the store's, or null when it does not by more than <see cref="ClockAheadSlack"/>. Both arms
