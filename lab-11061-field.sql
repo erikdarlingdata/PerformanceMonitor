@@ -9,7 +9,7 @@
 --
 --   psql -h <host> -U <user> -d <store database> -v server_id=<server id> -f lab-11061-field.sql > field-out.txt
 --
--- Optional variables: -v top=50 (the grid page size), -v horizon=10 (retention days the served-day lookup clips to),
+-- Optional variables: -v days=30 (the window in days; the store keeps only the horizon, so try 7 or 10 too), -v top=50 (the grid page size), -v horizon=10 (retention days the served-day lookup clips to),
 -- -v slack="interval '1500 minutes'" (the split arms' upper slack: the longest interval span plus an hour; the Viewer reads the span from
 -- the data, 24 h is its fallback). Run it twice and keep both outputs: the first run is the cold read.
 -- Everything runs in one READ ONLY REPEATABLE READ transaction that is rolled back. Send back field-out.txt.
@@ -25,13 +25,17 @@
 \else
   \set top 50
 \endif
+\if :{?days}
+\else
+  \set days 30
+\endif
 \if :{?horizon}
 \else
   \set horizon 10
 \endif
 \if :{?slack}
 \else
-  \set slack 'interval '1500 minutes''
+  \set slack 'interval ''1500 minutes'''
 \endif
 
 \echo '== the split index (valid = the split pair applies; none = use lab-11061-field-plain.sql)'
@@ -40,7 +44,7 @@ SELECT c.relname, i.indisvalid FROM pg_index AS i JOIN pg_class AS c ON c.oid = 
 \echo '== the rows the read can touch for this server'
 SELECT (SELECT count(*) FROM collect.query_store_grid_daily WHERE server_id = :server_id) AS daily_rows,
        (SELECT count(*) FROM collect.query_store_closed_day_built WHERE server_id = :server_id AND NOT removed) AS built_days,
-       (SELECT count(*) FROM collect.query_store_interval_wide WHERE server_id = :server_id AND collection_time >= now() AT TIME ZONE 'UTC' - interval '30 days') AS interval_rows_30d,
+       (SELECT count(*) FROM collect.query_store_interval_wide WHERE server_id = :server_id AND collection_time >= now() AT TIME ZONE 'UTC' - make_interval(days => :days)) AS interval_rows_30d,
        pg_size_pretty(pg_total_relation_size('collect.query_store_grid_daily')) AS daily_size,
        current_setting('work_mem') AS work_mem;
 
@@ -49,10 +53,10 @@ BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SET LOCAL parallel_setup_cost TO 0;
 SET LOCAL parallel_tuple_cost TO 0;
 
--- Past 30 days ending now: the window is [now - 30 days, now) on the UTC clock, and the end is open ($3 is NULL).
-SELECT to_char(now() AT TIME ZONE 'UTC' - interval '30 days', 'YYYY-MM-DD HH24:MI:SS.US') AS read_start,
-       ((now() AT TIME ZONE 'UTC' - interval '30 days')::date
-        + CASE WHEN (now() AT TIME ZONE 'UTC' - interval '30 days')::time > time '00:00' THEN 1 ELSE 0 END) AS first_day,
+-- Past :days days ending now: the window is [now - :days days, now) on the UTC clock, and the end is open ($3 is NULL).
+SELECT to_char(now() AT TIME ZONE 'UTC' - make_interval(days => :days), 'YYYY-MM-DD HH24:MI:SS.US') AS read_start,
+       ((now() AT TIME ZONE 'UTC' - make_interval(days => :days))::date
+        + CASE WHEN (now() AT TIME ZONE 'UTC' - make_interval(days => :days))::time > time '00:00' THEN 1 ELSE 0 END) AS first_day,
        (now() AT TIME ZONE 'UTC')::date AS after_last
 \gset
 

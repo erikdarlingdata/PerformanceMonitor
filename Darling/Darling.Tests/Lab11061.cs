@@ -225,7 +225,7 @@ ORDER BY q / 40, sv", ct, ("s", ServerId), ("day", day), ("dn", d + Retention), 
         await ExecAsync(side, "SELECT pg_stat_statements_reset()", ct);
         await using var viewer = new ViewerDataService(StoreCs());
         var sw = Stopwatch.StartNew();
-        var grid = await viewer.GetQueryStoreTopQueriesWithReachAsync(ServerId, End.AddDays(-30), End, 50, null, null, null, ct);
+        var grid = await viewer.GetQueryStoreTopQueriesWithReachAsync(ServerId, End.AddDays(-int.Parse(Environment.GetEnvironmentVariable("LAB_DAYS") ?? "9")), End, 50, null, null, null, ct);
         var cold = sw.Elapsed.TotalMilliseconds;
         Say($"[{label}] COLD grid {cold:F1} ms rows {grid.Rows.Count} digest {Digest(grid.Rows)} table {grid.Plan?.UseTable} shape {grid.Plan?.Source?.Shape}");
         foreach (var line in await TextRowsAsync(side,
@@ -238,7 +238,7 @@ ORDER BY q / 40, sv", ct, ("s", ServerId), ("day", day), ("dn", d + Retention), 
         for (var i = 0; i < 3; i++)
         {
             sw.Restart();
-            var g2 = await viewer.GetQueryStoreTopQueriesWithReachAsync(ServerId, End.AddDays(-30), End, 50, null, null, null, ct);
+            var g2 = await viewer.GetQueryStoreTopQueriesWithReachAsync(ServerId, End.AddDays(-int.Parse(Environment.GetEnvironmentVariable("LAB_DAYS") ?? "9")), End, 50, null, null, null, ct);
             warm.Add(sw.Elapsed.TotalMilliseconds);
             if (Digest(g2.Rows) != Digest(grid.Rows)) { Say($"[{label}] WARM DIGEST DIFFERS"); }
         }
@@ -253,7 +253,7 @@ ORDER BY q / 40, sv", ct, ("s", ServerId), ("day", day), ("dn", d + Retention), 
         await conn.OpenAsync(ct);
         var runStart = Today0.AddDays(-29);
         var runEnd = Today0;
-        var readStart = End.AddDays(-30);
+        var readStart = End.AddDays(-int.Parse(Environment.GetEnvironmentVariable("LAB_DAYS") ?? "9"));
         var (keysSql, _) = ViewerDataService.QueryStoreTopRollupStatements(splitBuilt: true, TimeSpan.FromHours(24));
         await using var cmd = new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS, TIMING OFF) " + keysSql, conn) { CommandTimeout = 600 };
         cmd.Parameters.Add(new NpgsqlParameter<int> { TypedValue = ServerId });

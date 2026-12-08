@@ -18,7 +18,7 @@ for i in 1 2; do
 done
 "$PGCTL" restart -D "C:/GitHub/worktrees/rigs/$ID/data" -w -s >/dev/null 2>&1 </dev/null
 for i in 1 2; do
-  "$PGBIN/psql.exe" -h 127.0.0.1 -p "$PGPORT" -U darling -d lab11061 -v server_id=-9111283 -f "$ROOT/lab-11061-field.sql" > "C:/runner/lab11061-psql-$LABEL-$i.txt" 2>&1 </dev/null
+  "$PGBIN/psql.exe" -h 127.0.0.1 -p "$PGPORT" -U darling -d lab11061 -v server_id=-9111283 -v days=9 -f "$ROOT/lab-11061-field.sql" > "C:/runner/lab11061-psql-$LABEL-$i.txt" 2>&1 </dev/null
 done
 cp C:/runner/lab11061-out.txt "C:/runner/lab11061-$LABEL.txt"
 grep -E "seed done|rows:|tick built|day 0 |day 10 |COLD|WARM|digest" C:/runner/lab11061-out.txt | sed 's/^/classes: LAB /' | cut -c1-230
