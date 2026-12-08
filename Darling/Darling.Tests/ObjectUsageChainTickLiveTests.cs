@@ -492,7 +492,11 @@ VALUES ($1,$2,$3,'tick-sql1',$4,$5,7,'dbo',100,'Orders',$6,'CLUSTERED',$7,0,0,$8
             return await ObjectUsageChainBuilder.BuildPairAsync(ds, server, database, maxSteps, token);
         }
 
-        var first = ObjectUsageChainTick.RunTickAsync(dataSource, int.MaxValue, TimeSpan.FromMinutes(5), Slow, NullLogger.Instance, ct, new ObjectUsageChainTick.TickState());
+        var first = Task.Run(async () =>
+        {
+            await Task.Delay(500, ct); // TEMP red proof (#10947): a loaded machine starts tick one late
+            return await ObjectUsageChainTick.RunTickAsync(dataSource, int.MaxValue, TimeSpan.FromMinutes(5), Slow, NullLogger.Instance, ct, new ObjectUsageChainTick.TickState());
+        }, ct);
         await Task.Delay(150, ct);
         var second = ObjectUsageChainTick.RunTickAsync(dataSource, int.MaxValue, TimeSpan.FromMinutes(5), Slow, NullLogger.Instance, ct, new ObjectUsageChainTick.TickState());
         var results = await Task.WhenAll(first, second);
