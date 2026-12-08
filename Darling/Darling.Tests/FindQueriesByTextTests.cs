@@ -118,6 +118,8 @@ public sealed class FindQueriesByTextTests
     [InlineData("名前表", true)]
     [InlineData("é)=(", false)]
     [InlineData("(é)", true)]
+    [InlineData("ⅠⅡⅢ", true)]
+    [InlineData("Ⅰ)=(", false)]
     public void PatternHasTrigram_IsAWordOfThreeCharactersOncePadded(string pattern, bool expected) =>
         Assert.Equal(expected, DarlingMcpFindQueriesByTextTools.PatternHasTrigram(pattern));
 
