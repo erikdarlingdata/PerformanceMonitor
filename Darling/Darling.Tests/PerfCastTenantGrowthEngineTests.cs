@@ -496,7 +496,23 @@ public sealed class PerfCastTenantGrowthEngineTests
         // #10983: Bravo and bravo are both left out and BRAVO is neither, so the left-out message names the template as typed.
         var lone = new List<TenantDatabaseInput> { new("alpha", false, [], 100 * Mb, Mb) };
         var result = TenantGrowthEngine.Project(new TenantGrowthRequest(lone, [], Counts(), AsOf, 2, "BRAVO", new TenantSizeInventory(3, ["Bravo", "bravo"])));
-        Assert.Contains("The template database BRAVO is on this server, but it has no statement CPU", result.RefusalReason);
+        Assert.Contains("The template database BRAVO matches Bravo and bravo on this server without case, and none exactly. All 2 have no statement CPU", result.RefusalReason);
+        Assert.DoesNotContain("BRAVO is on this server", result.RefusalReason);
+        Assert.True(result.TemplateMismatch);
+    }
+
+    [Fact]
+    public void A_template_left_out_exactly_is_refused_by_name_when_two_collected_databases_equal_it_only_without_case()
+    {
+        // #10983 round 2: Sample is left out, sample and SAMPLE are collected, and none of them is Sample. The exact one is on the server, so
+        // the answer is the left-out message naming Sample, not the case tie.
+        var dbs = new List<TenantDatabaseInput> { new("alpha", false, [], 100 * Mb, Mb), new("sample", false, [], 100 * Mb, Mb), new("SAMPLE", false, [], 100 * Mb, Mb) };
+        var result = TenantGrowthEngine.Project(new TenantGrowthRequest(dbs, [], Counts(), AsOf, 2, "Sample", new TenantSizeInventory(3, ["Sample"])));
+
+        Assert.Null(result.Tenant);
+        Assert.True(result.TemplateMismatch);
+        Assert.Contains("The template database Sample is on this server, but it has no statement CPU and no file size in the window", result.RefusalReason);
+        Assert.DoesNotContain("only without case", result.RefusalReason);
     }
 
     [Fact]
