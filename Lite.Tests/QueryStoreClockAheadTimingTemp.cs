@@ -23,7 +23,7 @@ public sealed class QueryStoreClockAheadTimingTemp : IDisposable
     {
         Directory.CreateDirectory(_dir);
         var duckDb = new DuckDbInitializer(Path.Combine(_dir, "t.duckdb"));
-        await duckDb.InitializeFromTemplateAsync();
+        await duckDb.InitializeAsync();
         var now = DateTime.SpecifyKind(DateTime.UtcNow.AddTicks(-(DateTime.UtcNow.Ticks % TimeSpan.TicksPerSecond)), DateTimeKind.Unspecified);
 
         using (var connection = duckDb.CreateConnection())
