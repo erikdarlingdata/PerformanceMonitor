@@ -412,13 +412,14 @@ public sealed partial class ViewerDataService
     /// What the daily <c>server_config</c> snapshots say about <c>blocked process threshold (s)</c> over a window (#5098), the three
     /// inputs of <see cref="BlockingThresholdCoverage.Combine"/>: whether the newest snapshot at or before $2 read above zero, the first
     /// snapshot in <c>($2, $3]</c> that did, and whether a snapshot read zero before the threshold was seen on (the newest one at or before $2, or one in the window dated before that first nonzero one; a zero after it means the threshold was turned off later, which is not a late start). $1 server, $2 window start, $3 window
-    /// end. Two bounded reads: the newest row at or before $2 and the rows in the window, riding the config table's server/time index.
+    /// end. Two bounded reads: the newest row at or before $2 and the rows in the window. #11009: the newest-row read is held to the server's newest capture at or before $2, a scalar subquery (an InitPlan) so TimescaleDB drops the older chunks at run time, because the table's only index is on capture_time and the read would otherwise walk every capture the server has written.
     /// </summary>
     public const string BlockedProcessThresholdOnSql = """
         WITH before AS (
             SELECT c.value_in_use
             FROM v_server_config AS c
             WHERE c.server_id = $1 AND c.configuration_name = 'blocked process threshold (s)' AND c.capture_time <= $2
+            AND   c.capture_time = (SELECT MAX(n.capture_time) FROM v_server_config AS n WHERE n.server_id = $1 AND n.capture_time <= $2)
             ORDER BY c.capture_time DESC
             LIMIT 1),
         inside AS (

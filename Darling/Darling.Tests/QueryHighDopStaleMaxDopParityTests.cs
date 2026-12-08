@@ -136,6 +136,8 @@ public sealed class QueryHighDopStaleMaxDopParityTests
         + @"[ \t]*WHERE[ \t]+server_id[ \t]*=[ \t]*\$\d+[ \t]*\r?\n"
         + @"[ \t]*AND[ \t]+configuration_name[ \t]*=[ \t]*'max degree of parallelism'[ \t]*\r?\n"
         + @"[ \t]*AND[ \t]+capture_time[ \t]*<=[ \t]*\$\d+[ \t]*\r?\n"
+        /* #11009: the Darling store's copy also holds the read to the server's newest capture (an optional line, so Lite's copy matches too). */
+        + @"([ \t]*AND[ \t]+capture_time[ \t]*=[ \t]*\(SELECT[ \t]+MAX\(capture_time\)[^\r\n]*\)[ \t]*\r?\n)?"
         + @"[ \t]*ORDER[ \t]+BY[ \t]+capture_time[ \t]+DESC[ \t]*\r?\n"
         + @"[ \t]*LIMIT[ \t]+1[ \t]*\r?\n"
         + @"[ \t]*\)",

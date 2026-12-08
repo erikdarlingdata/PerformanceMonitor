@@ -22,6 +22,9 @@ public sealed partial class PgFactCollector
     // a row per capture, so LIMIT-N-ORDER-BY-time returns the newest N ROWS — which collapses to
     // one config when captures are frequent, silently dropping settings. Partition by name and
     // take rn = 1 so each requested setting is its latest value at or before $2, the analysis window's end.
+    // #11009: the read is held to the server's newest capture at or before $2 (a capture writes every setting), through a
+    // scalar subquery TimescaleDB runs as an InitPlan so it drops the older chunks at run time. Without it the only index is on
+    // capture_time, so the read walked every capture the server had ever written to return seven rows.
     public const string ServerConfigSql = @"
 WITH latest AS (
     SELECT
@@ -31,6 +34,7 @@ WITH latest AS (
     FROM server_config
     WHERE server_id = $1
     AND   capture_time <= $2
+    AND   capture_time = (SELECT MAX(capture_time) FROM server_config WHERE server_id = $1 AND capture_time <= $2)
     AND   configuration_name IN (
         'cost threshold for parallelism',
         'max degree of parallelism',
