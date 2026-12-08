@@ -817,9 +817,11 @@ jobs:
       # that survive; the test's own failure message (the in-place upgrade test appends the
       # upgraded server's own log to its assertion) remains the primary record.
       # #10970: `failure()` is false when only Stop PostgreSQL (continue-on-error) failed, and a runner in that state is when the
-      # logs are wanted, so the Stop step's own outcome also runs this step and the upload below.
+      # logs are wanted, so the Stop step's own outcome also runs this step and the upload below. #11000: both only gather logs, so
+      # their own failure on a faulted runner (it cannot start pwsh) must not turn darling-pg red and stop publish.
       - name: Collect the gated tests' own cluster logs
         if: failure() || steps.stop_pg.outcome == 'failure'
+        continue-on-error: true
         shell: pwsh
         run: |
           $dest = "$env:RUNNER_TEMP\darling-cluster-logs"
@@ -857,6 +859,7 @@ jobs:
 
       - name: Upload PG log and test results on failure
         if: failure() || cancelled() || steps.stop_pg.outcome == 'failure'
+        continue-on-error: true
         uses: actions/upload-artifact@v6
         with:
           name: darling-pg-failure-${{ matrix.shard }}

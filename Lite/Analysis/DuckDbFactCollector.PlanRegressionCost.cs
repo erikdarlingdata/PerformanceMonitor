@@ -1571,9 +1571,15 @@ HAVING bool_or(two_plans)";
 
             if (!first) betweenReads?.Invoke();
             first = false;
+            /* #10673: the lock was let go at the end of the hold before, and this ask follows it by well under a millisecond, which leaves
+               a writer that polls for the lock every 50 ms no gap to land in. With one polling, let it have the lock first: every hold in
+               this loop follows the list's or the first hold. With none, this costs one read of a counter. */
+            /* Taken above the yield so time.Wait counts the yield's wait too: it is time this read spends waiting to hold the lock, and the
+               hold-wait figure left it out (#10673). SizeNextHold sizes from held, which starts at heldFrom, so it is unchanged. */
+            var waitStarted = Stopwatch.GetTimestamp();
+            await duckDb.YieldToPollingWriterAsync(context.CancellationToken);
 
             {
-                var waitStarted = Stopwatch.GetTimestamp();
                 using var readLock = duckDb.AcquireReadLock(context.CancellationToken);
                 var heldFrom = Stopwatch.GetTimestamp();
                 time.Wait += Stopwatch.GetElapsedTime(waitStarted, heldFrom);

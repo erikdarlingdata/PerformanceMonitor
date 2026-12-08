@@ -89,6 +89,19 @@ public sealed class DarlingMcpDataTools
         return node.ToJsonString(McpHelpers.JsonOptions);
     }
 
+    /// <summary>#10959: <paramref name="statusJson"/> with <c>clock_ahead_note</c> when the read measured a clock running ahead of the store's, so an empty answer carries the note a populated one does.</summary>
+    private static string WithClockAheadNote(string statusJson, TimeSpan? clockAhead, string serverName)
+    {
+        if (clockAhead is not { } ahead || JsonNode.Parse(statusJson) is not JsonObject node)
+        {
+            return statusJson;
+        }
+
+        node["clock_ahead_note"] = QueryStoreTopStartHours.ClockAheadNote(serverName, ahead);
+        return node.ToJsonString(McpHelpers.JsonOptions);
+    }
+
+
     /// <summary>
     /// #7010: an <c>empty</c> or <c>unavailable</c> status answer with the window floor under <c>hints</c>, merged into the hints it already
     /// has. Any other status (not_collected, precondition, an error) is permanent or not about the window and is left as it is, as is an
@@ -1866,9 +1879,11 @@ public sealed class DarlingMcpDataTools
             }
 
             if (rows.Count == 0)
-                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, await DarlingRuntimePrecondition.WithQueryStoreNotWritingHintAsync(
+                /* #10959: an empty answer from a server whose clock runs ahead still says so: a read that did not move its floor would have
+                   dropped the rows that clock puts later than their collection, so a caller reading "nothing" sees why that may be wrong. */
+                return WithClockAheadNote(await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, await DarlingRuntimePrecondition.WithQueryStoreNotWritingHintAsync(
                     /* #7010: the empty answer carries the window floor under hints (a null floor: the store holds no row in the window). */
-                    WithWindowHints(await EmptyAnswerAsync(), DarlingMcpWindowNotice.Build(coverageFloor, requestedStart, "query_store_stats", emptyAnswer: true), ranFacts, requestedStart, "query_store_stats"), postgres, resolved.ServerId, resolved.DisplayName, databases, cancellationToken: cancellationToken), cancellationToken, requestedStart);
+                    WithWindowHints(await EmptyAnswerAsync(), DarlingMcpWindowNotice.Build(coverageFloor, requestedStart, "query_store_stats", emptyAnswer: true), ranFacts, requestedStart, "query_store_stats"), postgres, resolved.ServerId, resolved.DisplayName, databases, cancellationToken: cancellationToken), cancellationToken, requestedStart), read.ClockAhead, resolved.DisplayName);
 
             var approximate = read.DailyDaysUsed > 0 && read.DailySpan is not null;
             double Average(double value) => roundAverages ? Math.Round(value, 2) : value;
@@ -1941,6 +1956,13 @@ public sealed class DarlingMcpDataTools
             {
                 await QueryTagReadJoin.AttachAsync(postgres, resolved.ServerId, QueryTagReadJoin.HashKind, storeRows.OfType<JsonObject>(),
                     row => row["query_hash"]?.GetValue<string>(), cancellationToken);
+            }
+
+            /* #10959: this server's clock runs more than an hour ahead of the store's, so its part of the window took the split statement
+               and not the interval-start-hour summary. The rows are the same ones; the answer says why the read was slower. */
+            if (read.ClockAhead is { } clockAhead)
+            {
+                storePayload["clock_ahead_note"] = QueryStoreTopStartHours.ClockAheadNote(resolved.DisplayName, clockAhead);
             }
 
             /* #5984 round 1: the answer names the tag that cut its population (present only when a tag was sent). */
