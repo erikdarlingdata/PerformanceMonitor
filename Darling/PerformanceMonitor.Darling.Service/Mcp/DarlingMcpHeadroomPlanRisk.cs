@@ -84,22 +84,31 @@ internal static class DarlingMcpHeadroomPlanRisk
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(commandTimeoutSeconds));
         var token = deadline.Token;
+        var rollupsOf = DarlingMcpHeadroomCeilings.TestOnlyRollupsOf.Value;
+        var beforePlanParse = TestOnlyBeforePlanParse.Value;
+        var beforePlansRead = TestOnlyBeforePlansRead.Value;
+        var beforeSpillsRead = TestOnlyBeforeSpillsRead.Value;
+        var spillsReadDeadline = TestOnlySpillsReadDeadline.Value;
         try
         {
-            var engineKind = knownEngineKind is { } known
-                ? known.Kind
-                : await DarlingSqlLimitsReader.ReadEngineKindAsync(postgres, serverId, commandTimeoutSeconds, token);
-            if (MonitoredEngineKind.IsPostgres(engineKind))
+            /* #11067: the section stops waiting at its deadline, even on an open the store has not answered. */
+            return await StoreReadDeadline.WithinAsync(async t =>
             {
-                return new(Status(StateNotCollected,
-                    $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}, which collects no SQL Server plans, so no plan risks are given. This is a permanent engine gap, not a collection outage."), null);
-            }
+                var engineKind = knownEngineKind is { } known
+                    ? known.Kind
+                    : await DarlingSqlLimitsReader.ReadEngineKindAsync(postgres, serverId, commandTimeoutSeconds, t);
+                if (MonitoredEngineKind.IsPostgres(engineKind))
+                {
+                    return new PlanRiskSection(Status(StateNotCollected,
+                        $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}, which collects no SQL Server plans, so no plan risks are given. This is a permanent engine gap, not a collection outage."), null);
+                }
 
-            /* #10977: the read is shared with the Viewer's PerfCast tab (DarlingPlanRiskRead), so both answer the same queries. */
-            var result = await DarlingPlanRiskRead.ComputeAsync(
-                postgres, serverId, windowEnd, lookbackDays, commandTimeoutSeconds, DarlingMcpHeadroomCeilings.TestOnlyRollupsOf.Value,
-                TestOnlyBeforePlanParse.Value, token, TestOnlyBeforePlansRead.Value, TestOnlyBeforeSpillsRead.Value, TestOnlySpillsReadDeadline.Value);
-            return new(Fitted(result, SectionBytes), result);
+                /* #10977: the read is shared with the Viewer's PerfCast tab (DarlingPlanRiskRead), so both answer the same queries. */
+                var result = await DarlingPlanRiskRead.ComputeAsync(
+                    postgres, serverId, windowEnd, lookbackDays, commandTimeoutSeconds, rollupsOf,
+                    beforePlanParse, t, beforePlansRead, beforeSpillsRead, spillsReadDeadline);
+                return new PlanRiskSection(Fitted(result, SectionBytes), result);
+            }, token);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
@@ -165,6 +174,11 @@ internal static class DarlingMcpHeadroomPlanRisk
         return node;
     }
 
+    /// <summary>The queries_note when the reply budget lists <paramref name="shown"/> of <paramref name="listed"/> queries, in the singular
+    /// at 1 (#11072).</summary>
+    private static string QueriesNote(int shown, int listed, int leftOff) => string.Create(Inv,
+        $"The reply budget listed {shown} of the {listed} {(listed == 1 ? "query" : "queries")} the section shows, so queries_left_off counts {leftOff} flagged {(leftOff == 1 ? "query" : "queries")} left off the list.");
+
     /// <summary>The engine's answer with its first <paramref name="shown"/> queries listed.</summary>
     internal static object Node(PlanRiskResult result, int shown) => new
     {
@@ -201,7 +215,7 @@ internal static class DarlingMcpHeadroomPlanRisk
         }).ToList(),
         queries_left_off = result.QueriesLeftOff + result.Queries.Count - shown,
         queries_note = shown < result.Queries.Count
-            ? string.Create(Inv, $"The reply budget listed {shown} of the {result.Queries.Count} queries the section shows, so queries_left_off counts {result.QueriesLeftOff + result.Queries.Count - shown} flagged queries left off the list.")
+            ? QueriesNote(shown, result.Queries.Count, result.QueriesLeftOff + result.Queries.Count - shown)
             : null,
         spill_reach_note = result.SpillReachNote,
         /* #11039: false when the spills read passed its own deadline, so no query's spill fields are read. */
