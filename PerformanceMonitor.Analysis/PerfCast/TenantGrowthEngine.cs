@@ -755,7 +755,8 @@ public static class TenantGrowthEngine
         {
             sizeLog = upperSizeLog = template.SizeIncludesLog;
             size = upperSize = template.SizeBytesNow is long s && s >= 0 ? s : null;
-            growth = upperGrowth = template.GrowthBytesPerDay is double g && double.IsFinite(g) ? g : null;
+            // #11086: the template adds the growth the automatic pick would add for the same database, so a slope that shows as 0 adds 0.
+            growth = upperGrowth = template.GrowthBytesPerDay is double g && double.IsFinite(g) ? GrowthRank(g) : null;
             sizeName = upperSizeName = growthName = upperGrowthName = template.DatabaseName;
         }
         else

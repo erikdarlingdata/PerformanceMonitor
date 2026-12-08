@@ -451,6 +451,27 @@ public sealed class PerfCastTenantGrowthEngineTests
     }
 
     [Fact]
+    public void Storage_OneDatabaseAddsTheSameGrowth_PickedOrNamedAsTheTemplate()
+    {
+        // #11086: bravo's 0.004 MB a day shows as 0. Picked as the median it adds 0, and named as tenant_template it adds 0 too, where 100
+        // tenants of its raw slope would add 0.4 MB a day.
+        var tie = new List<TenantDatabaseInput>
+        {
+            Db("alpha", 3, size: 100 * Mb, growth: 0.001 * Mb),
+            Db("bravo", 1, size: 100 * Mb, growth: 0.004 * Mb),
+            Db("charlie", 5, size: 100 * Mb, growth: 0),
+        };
+        var picked = Run(tie, 100);
+        var named = Run(tie, 100, "bravo");
+
+        Assert.Null(named.RefusalReason);
+        Assert.Contains("since bravo, the median database by growth", picked.Storage!.Sentence, StringComparison.Ordinal);
+        Assert.Equal(picked.Storage!.AddedGrowthBytesPerDay, named.Storage!.AddedGrowthBytesPerDay);
+        Assert.Equal(0d, named.Storage.AddedGrowthBytesPerDay);
+        Assert.Equal(0d, named.Storage.UpperAddedGrowthBytesPerDay);
+    }
+
+    [Fact]
     public void TenantMean_RunsOverEveryCountedHour_SoAnHourOfCpuInTenIsATenth()
     {
         // alpha has CPU in every hour, so every hour of the window is counted. bravo has 10% in one hour and no rows in the rest.
