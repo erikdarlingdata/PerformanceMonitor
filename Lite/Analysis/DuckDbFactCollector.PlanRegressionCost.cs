@@ -1571,10 +1571,6 @@ HAVING bool_or(two_plans)";
 
             if (!first) betweenReads?.Invoke();
             first = false;
-            /* #10673: the lock was let go at the end of the hold before, and this ask follows it by well under a millisecond, which leaves
-               a writer that polls for the lock every 50 ms no gap to land in. With one polling, let it have the lock first: every hold in
-               this loop follows the list's or the first hold. With none, this costs one read of a counter. */
-            await duckDb.YieldToPollingWriterAsync(context.CancellationToken);
 
             {
                 var waitStarted = Stopwatch.GetTimestamp();
