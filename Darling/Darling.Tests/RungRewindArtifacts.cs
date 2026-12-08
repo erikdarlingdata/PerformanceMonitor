@@ -1145,6 +1145,12 @@ CREATE OR REPLACE VIEW collect.v_database_size_stats AS SELECT * FROM collect.da
         new(345, "hasQueryStoreTopStartHour", "ALTER TABLE IF EXISTS collect.query_store_top_hourly DROP COLUMN IF EXISTS start_hour; ALTER TABLE IF EXISTS collect.query_store_compose_stamp_built DROP COLUMN IF EXISTS top_start_built_seq;"),
         // V346 (#10536): the PerfCast applied changes table, the probe's sentinel. The rewind drops it, so a re-run of V346 creates it again, empty.
         new(346, "hasPerfCastAppliedChanges", "DROP TABLE IF EXISTS config.perfcast_applied_changes;"),
+        // V347 (#10935): the server_properties and database_size_stats database guid columns, the probe's sentinel. The rewind drops the view, both
+        // columns and re-creates the view (V270's shape), so a re-run of V347 adds them again, NULL on every row.
+        new(347, "hasDatabaseGuidFacts", @"DROP VIEW IF EXISTS collect.v_database_size_stats;
+ALTER TABLE IF EXISTS collect.database_size_stats DROP COLUMN IF EXISTS database_guid;
+ALTER TABLE IF EXISTS collect.server_properties DROP COLUMN IF EXISTS database_guid;
+CREATE OR REPLACE VIEW collect.v_database_size_stats AS SELECT * FROM collect.database_size_stats;"),
     ];
 
     /// <summary>

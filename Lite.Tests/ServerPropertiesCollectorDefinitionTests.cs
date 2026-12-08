@@ -18,8 +18,8 @@ namespace Lite.Tests;
 
 /// <summary>
 /// Pins the parity contract of the extracted server_properties definition: the vCore parse rules,
-/// the Azure-only vCore application, the supplemental WS5 health probe (skipped on Azure,
-/// merge-by-replacement, failure leaves NULLs), and the 23-column payload incl. the
+/// the Azure-only vCore application, the supplemental query (the WS5 health probe off Azure and the
+/// database guid read on Azure SQL Database, #10935; merge-by-replacement, failure leaves NULLs), and the 23-column payload incl. the
 /// enterprise_features placeholder Lite never collects, the utc_offset_minutes the viewer's
 /// Server-time display mode reads, and — since Darling V134 / Lite v63 (#3653 item 13, Q8) — the
 /// time_zone_id beside it: CURRENT_TIMEZONE_ID() read in its own version/edition-gated sp_executesql batch
@@ -44,10 +44,8 @@ public sealed class ServerPropertiesCollectorDefinitionTests
     }
 
     [Fact]
-    public void SupplementalQuery_SkippedOnAzure_PresentOnPrem()
+    public void SupplementalQuery_OnPrem_IsTheHealthProbe()
     {
-        Assert.Null(ServerPropertiesCollector.Instance.BuildSupplementalQuery(CollectorTestContext.Make(s_deltas, isAzureSqlDb: true)));
-
         var plan = ServerPropertiesCollector.Instance.BuildSupplementalQuery(CollectorTestContext.Make(s_deltas));
         Assert.NotNull(plan);
         Assert.Contains("sys.dm_server_services", plan!.Text, StringComparison.Ordinal);
@@ -158,6 +156,43 @@ public sealed class ServerPropertiesCollectorDefinitionTests
         await ServerPropertiesCollector.Instance.ApplySupplementalAsync(rows, emptyReader, context, CancellationToken.None);
         Assert.True(rows[0].LockPagesInMemory);
         await ServerPropertiesCollector.Instance.ApplySupplementalAsync(new System.Collections.Generic.List<ServerPropertiesCollector.Row>(), emptyReader, context, CancellationToken.None);
+    }
+
+    /// <summary>
+    /// #10935: on Azure SQL Database the supplemental is the database guid read. A read guid lands on the row; a refused read (the column
+    /// NULL) or a failed query (no row) leaves only the guid NULL, and every column the main statement read is kept.
+    /// </summary>
+    [Fact]
+    public async Task ApplySupplemental_OnAzure_SetsOnlyTheDatabaseGuid_AndARefusedOrFailedReadLeavesItNull()
+    {
+        var context = CollectorTestContext.Make(s_deltas, isAzureSqlDb: true);
+        var guid = new Guid("3c9d2e71-5a84-4b0f-a6c2-8e1f47b9d033");
+        using var mainReader = new FakeCollectorDataReader(AzureRow("GP_Gen5_6"));
+        var rows = await ServerPropertiesCollector.Instance.ReadAsync(mainReader, context, CancellationToken.None);
+        var read = rows[0];
+        Assert.Null(read.DatabaseGuid);
+
+        using var guidReader = new FakeCollectorDataReader(new object[] { guid });
+        await ServerPropertiesCollector.Instance.ApplySupplementalAsync(rows, guidReader, context, CancellationToken.None);
+        Assert.Equal(read with { DatabaseGuid = guid }, rows[0]);
+
+        var refusedRows = new System.Collections.Generic.List<ServerPropertiesCollector.Row> { read };
+        using var refusedReader = new FakeCollectorDataReader(new object[] { DBNull.Value });
+        await ServerPropertiesCollector.Instance.ApplySupplementalAsync(refusedRows, refusedReader, context, CancellationToken.None);
+        Assert.Equal(read, refusedRows[0]);
+
+        var failedRows = new System.Collections.Generic.List<ServerPropertiesCollector.Row> { read };
+        using var failedReader = new FakeCollectorDataReader();
+        await ServerPropertiesCollector.Instance.ApplySupplementalAsync(failedRows, failedReader, context, CancellationToken.None);
+        Assert.Equal(read, failedRows[0]);
+
+        var writer = new RecordingCollectorRowWriter();
+        ServerPropertiesCollector.Instance.WritePayload(refusedRows[0], writer, context);
+        Assert.Equal(23, writer.Values.Count);
+        Assert.Equal("Azure SQL Database (General Purpose)", writer.Values[0]);
+        Assert.Equal("GP_Gen5_6", writer.Values[13]);
+        Assert.Equal(6, writer.Values[14]);
+        Assert.Equal("Eastern Standard Time", writer.Values[22]);
     }
 
     [Fact]

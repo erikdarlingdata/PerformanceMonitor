@@ -189,7 +189,7 @@ public sealed class PerfCastAppliedChangesLiveTests
     {
         await WithStoreAsync(Servers(0), async (postgres, connection, ct) =>
         {
-            Assert.Equal(PerfCastAppliedChangeStore.Version, PgMigrations.Scripts[^1].Version);
+            Assert.Equal("perfcast-applied-changes", PgMigrations.Scripts.Single(m => m.Version == PerfCastAppliedChangeStore.Version).Name);
             Assert.True(await ScalarAsync<bool>(connection, ct, "SELECT to_regclass('config.perfcast_applied_changes') IS NOT NULL"));
 
             var refusals = new[]
