@@ -71,23 +71,35 @@ RUN_ID = 500
 WORKFLOW_ID = 77
 
 
+HEAD_SHA = "c" * 40
+
+
 def run_object(run_id=RUN_ID, conclusion="failure", attempt=1, branch="fix/x", head_repo=HEAD_REPO, name="PR CI", path=".github/workflows/pr.yml"):
     # The REST workflow run object: `path` is the workflow file, `name` the display name, `repository` the base repository.
     return {"id": run_id, "name": name, "path": path, "conclusion": conclusion, "run_attempt": attempt, "head_branch": branch,
-            "workflow_id": WORKFLOW_ID, "head_repository": {"full_name": head_repo}, "repository": {"full_name": REPO}}
+            "workflow_id": WORKFLOW_ID, "head_sha": HEAD_SHA, "head_repository": {"full_name": head_repo}, "repository": {"full_name": REPO}}
 
 
 def job(job_id, name, conclusion="failure"):
     return {"id": job_id, "name": name, "conclusion": conclusion}
 
 
+def status(state, context="CI result"):
+    return {"context": context, "state": state}
+
+
 class Stub:
     """fetch, fetch_log and rerun, answering from the arguments and recording every call. A paginated jobs read answers as gh
     --paginate --slurp does: a list of pages."""
 
-    def __init__(self, run=None, jobs=None, logs=None, newer=None, log_error=None, newer_later=None, job_pages=None):
+    def __init__(self, run=None, jobs=None, logs=None, newer=None, log_error=None, newer_later=None, job_pages=None,
+                 statuses=None):
         self.run = run or run_object()
-        self.jobs = jobs if jobs is not None else [job(1, "Test leg 11/16")]
+        # #11015: a same-repository run's verdict job succeeds even when it writes a failed `CI result` (pr.yml exits 0 for both
+        # states and only a fork's run exits 1), so the default run is shaped like one: a failed leg, a succeeded verdict job and a
+        # red `CI result` status. The statuses list answers newest first, as the API does.
+        self.jobs = jobs if jobs is not None else [job(1, "Test leg 11/16"), job(9, "CI verdict", "success")]
+        self.statuses = statuses if statuses is not None else [status("failure")]
         self.logs = logs if logs is not None else {1: FAULT_LOG_46923247353}
         self.newer = newer or []
         # What the second and later reads of the workflow's runs answer (a push that landed after the first read).
@@ -107,6 +119,8 @@ class Stub:
             listing = self.newer_later if self.newer_later is not None and self.run_reads > 1 else self.newer
             # Like the API's `branch` filter: only the runs of the branch asked for (an entry with no head_branch is on fix/x).
             return {"workflow_runs": [r for r in listing if r.get("head_branch", "fix/x") == (params or {}).get("branch")]}
+        if path == f"repos/{REPO}/commits/{HEAD_SHA}/statuses":
+            return self.statuses
         if path == f"repos/{REPO}/actions/runs/{RUN_ID}/jobs":
             assert paginate, "the jobs read must paginate"
             if self.job_pages is not None:
@@ -146,12 +160,44 @@ s = Stub(jobs=[job(9, "CI verdict")], logs={})
 check("only the CI verdict job failed: no re-run", s.decide().rerun, False)
 check("only the CI verdict job failed: no log read", s.read_logs(), [])
 
-# ---- #11000: a verdict job that succeeded forgave the failed legs, so a re-run would repeat a passing result ----
-s = Stub(jobs=[job(1, "Test leg 11/16"), job(9, "CI verdict", "success")], logs={1: FAULT_LOG_46923247353})
+# ---- #11015: the run's `CI result` status decides whether the failed legs were forgiven, never the verdict job's conclusion ----
+# A same-repository run: the verdict job succeeded (it exits 0 for both states) and the status is red, so a runner fault re-runs.
+s = Stub(jobs=[job(1, "Test leg 11/16"), job(9, "CI verdict", "success")], statuses=[status("failure")], logs={1: FAULT_LOG_46923247353})
+check("a faulted leg, a succeeded CI verdict job and a red CI result: re-runs", s.decide().rerun, True)
+# A cleanup-only fault: the verdict job forgave it, `CI result` is green, and a re-run would repeat a passing result.
+s = Stub(jobs=[job(1, "Test leg 11/16"), job(9, "CI verdict", "success")], statuses=[status("success")], logs={1: FAULT_LOG_46923247353})
 d = s.decide()
-check("a faulted leg beside a succeeded CI verdict job: no re-run", d.rerun, False)
-check("a faulted leg beside a succeeded CI verdict job: the reason names the verdict job", "CI verdict" in d.reason, True)
-check("a faulted leg beside a succeeded CI verdict job: no log read", s.read_logs(), [])
+check("a faulted leg and a green CI result: no re-run", d.rerun, False)
+check("a green CI result: the reason names the status", "CI result" in d.reason, True)
+check("a green CI result: no log read", s.read_logs(), [])
+s = Stub(jobs=[job(1, "Test leg 11/16"), job(9, "CI verdict")], statuses=[status("success")])
+check("a green CI result beside a failed verdict job: no re-run", s.decide().rerun, False)
+# Missing, pending or error states keep the rules from before #11005.
+for label, listed in (("no statuses", []), ("only another context green", [status("success", "CI full suite")]),
+                      ("pending", [status("pending")]), ("error", [status("error")])):
+    s = Stub(statuses=listed, logs={1: FAULT_LOG_46923247353})
+    check(f"{label}: re-runs", s.decide().rerun, True)
+# The newest `CI result` wins (the list is newest first): a red run after a green one re-runs, a green one after a red does not.
+s = Stub(statuses=[status("failure"), status("success")], logs={1: FAULT_LOG_46923247353})
+check("a red CI result newer than a green one: re-runs", s.decide().rerun, True)
+s = Stub(statuses=[status("success", "CI full suite"), status("success"), status("failure")], logs={1: FAULT_LOG_46923247353})
+check("a green CI result newer than a red one: no re-run", s.decide().rerun, False)
+# The status is read at the run's head sha.
+s = Stub()
+s.decide()
+check("the statuses are read at the run's head sha", [c[0] for c in s.calls if "statuses" in c[0]], [f"repos/{REPO}/commits/{HEAD_SHA}/statuses"])
+# A status read that fails closes the decision like any other read (main reports it and does not re-run).
+class StatusReadFails(Stub):
+    def fetch(self, path, params=None, paginate=False):
+        if "/statuses" in path:
+            raise rr.FetchError("boom")
+        return super().fetch(path, params, paginate)
+try:
+    StatusReadFails().decide()
+    status_read = "decided"
+except rr.FetchError:
+    status_read = "FetchError"
+check("a status read that fails raises FetchError", status_read, "FetchError")
 
 # ---- two failed jobs: every one must be a fault ----
 s = Stub(jobs=[job(1, "Test leg 11/16"), job(2, "Test leg 2/12")], logs={1: FAULT_LOG_46923247353, 2: FAULT_LOG_47211334069})
