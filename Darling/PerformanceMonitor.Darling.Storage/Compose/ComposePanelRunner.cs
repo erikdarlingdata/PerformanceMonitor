@@ -88,6 +88,9 @@ internal static class ComposeReadSources
     internal const string Raw = "raw";
     internal const string IntervalTable = "interval_table";
     internal const string HourlyEdges = "hourly_edges";
+
+    /// <summary>The Query Store top read served from the hourly summary by interval-start hour (#10929).</summary>
+    internal const string HourlySummary = "hourly_summary";
 }
 
     /// <summary>The discriminated outcome of <see cref="RunComposedPanelAsync"/>: the <c>{sql, rows,

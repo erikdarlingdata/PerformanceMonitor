@@ -205,9 +205,6 @@ public sealed class DarlingMcpHeadroomTools
                answer is low confidence, never quiet, and shows its hours with the 95% band only, or with no band when the band was not
                measured, which the guardrail's sentence and band_shown then say (#10653). */
             var guardrail = computed.Guardrail!;
-            var assumptions = AssumptionsOf(computed)
-                .Concat(DarlingMcpHeadroomTenants.CpuAssumptions(tenants, tenantCpu, tenantCpuNotOffered))
-                .Select(a => new { key = a.Key, sentence = a.Sentence }).ToList();
             bool band = projection.BandMeasured;
             object HourNode(CpuProjectionHour h) => new
             {
@@ -245,6 +242,10 @@ public sealed class DarlingMcpHeadroomTools
                 DarlingMcpHeadroomTenants.Addition(tenantStorage), DarlingMcpHeadroomTenants.UpperAddition(tenantStorage),
                 DarlingMcpHeadroomTenants.DatabaseAddition(tenantStorage), DarlingMcpHeadroomTenants.UpperDatabaseAddition(tenantStorage));
             var orderedFiles = storageResult is null ? [] : OrderedFiles(storageResult);
+            // #10942: the tenant assumptions follow the storage projection, which says whether any host file took the added schemas.
+            var assumptions = AssumptionsOf(computed)
+                .Concat(DarlingMcpHeadroomTenants.CpuAssumptions(tenants, tenantCpu, tenantCpuNotOffered, DarlingMcpHeadroomTenants.AddsStorage(tenantStorage) ? storageResult : null))
+                .Select(a => new { key = a.Key, sentence = a.Sentence }).ToList();
             // storage.applied in the section is true only when the tenants added a size or growth to a projection that was made.
             var tenantsNode = DarlingMcpHeadroomTenants.Node(tenants, tenants_to_add ?? 0, tenant_template, tenantCpu, tenantCpuNotOffered,
                 DarlingMcpHeadroomTenants.AddsStorage(tenantStorage) ? storageResult : null, storageUpper);

@@ -53,7 +53,7 @@ public sealed class DarlingMcpSlowReadTools
         + "here, however long the caller waited; get_read_latency counts them. Each row carries surface, route, outcome, total_ms, the server it named (server_name, null for "
         + "a store-wide read), the arguments (short scalars only: numbers, booleans and strings of 128 characters or fewer; "
         + "any longer string or JSON-bearing string is shown as [omitted], and a key naming a secret is [redacted] at any "
-        + "depth; the server replaced by its id, 4,096 bytes at most), window_start and window_end (the window the read ran with, its default included), the source that answered (raw, interval_table, hourly_edges) with its reason "
+        + "depth; the server replaced by its id, 4,096 bytes at most), window_start and window_end (the window the read ran with, its default included), the source that answered (raw, interval_table, hourly_edges, hourly_summary) with its reason "
         + "where the read noted one, error_class (a type name or SQLSTATE, never message text), and statements: the "
         + "slowest 5 by ms, with statements_omitted saying how many more were left out; full_detail=true returns all stored "
         + "statements in the order they ran. A read keeps its 50 SLOWEST statements by ms, not its first 50, so a gap in the "
