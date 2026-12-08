@@ -67,6 +67,32 @@ public sealed class Lab11061
         if (phase == "seed") { await SeedAsync(ct); }
         else if (phase == "read") { await ReadAsync(ct); }
         else if (phase == "explain") { await ExplainAsync(ct); }
+        else if (phase == "dump") { Dump(); }
+    }
+
+    /// <summary>Prints the statements the Viewer sends, gzipped and base64, so a psql file can carry their exact text.</summary>
+    private static void Dump()
+    {
+        var parts = new Dictionary<string, string>
+        {
+            ["served"] = QueryStoreClosedDayRollup.ServedDaysSql,
+            ["keys_split"] = ViewerDataService.QueryStoreTopRollupSplitKeysSqlFor("__SLACK__"),
+            ["top_split"] = ViewerDataService.QueryStoreTopRollupSplitByKeysSqlFor("__SLACK__"),
+            ["keys_plain"] = ViewerDataService.QueryStoreTopRollupKeysSql,
+            ["top_plain"] = ViewerDataService.QueryStoreTopRollupByKeysSql,
+            ["slack"] = QueryStoreIntervalWide.EdgeMarginSqlFor(TimeSpan.FromHours(24) + QueryStoreIntervalWide.IntervalStartSlack),
+            ["horizon"] = QueryStoreIntervalPartitions.WideHorizonDays.ToString(),
+        };
+        var json = System.Text.Json.JsonSerializer.Serialize(parts);
+        using var ms = new MemoryStream();
+        using (var gz = new System.IO.Compression.GZipStream(ms, System.IO.Compression.CompressionLevel.SmallestSize, true))
+        {
+            gz.Write(Encoding.UTF8.GetBytes(json));
+        }
+
+        var b64 = Convert.ToBase64String(ms.ToArray());
+        for (var i = 0; i < b64.Length; i += 2000) { Say("B64 " + i / 2000 + " " + b64.Substring(i, Math.Min(2000, b64.Length - i))); }
+        Say("B64 END " + b64.Length);
     }
 
     private static async Task SeedAsync(CancellationToken ct)
