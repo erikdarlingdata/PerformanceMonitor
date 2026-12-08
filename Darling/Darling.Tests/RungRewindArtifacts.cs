@@ -1151,6 +1151,8 @@ CREATE OR REPLACE VIEW collect.v_database_size_stats AS SELECT * FROM collect.da
 ALTER TABLE IF EXISTS collect.database_size_stats DROP COLUMN IF EXISTS database_guid;
 ALTER TABLE IF EXISTS collect.server_properties DROP COLUMN IF EXISTS database_guid;
 CREATE OR REPLACE VIEW collect.v_database_size_stats AS SELECT * FROM collect.database_size_stats;"),
+        // V348 (#11050): the query_stats spills index, the probe's sentinel. The rewind drops it, so a re-run of V348 builds it again.
+        new(348, "hasQueryStatsSpillsIndex", "DROP INDEX IF EXISTS collect.idx_query_stats_spills;"),
     ];
 
     /// <summary>

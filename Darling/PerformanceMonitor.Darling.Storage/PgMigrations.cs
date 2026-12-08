@@ -4263,6 +4263,10 @@ END $$;";
            logical_database_guid on the objective read and on its file rows. Nullable, no DEFAULT, no backfill. An older build writes NULL there
            and reads nothing different, so no rollback line. */
         new Migration(DatabaseGuidFacts.Version, "database-guid-facts", DatabaseGuidFacts.MigrationSql),
+        /* V348 (#11050): idx_query_stats_spills, the partial covering index on collect.query_stats that holds only the rows that spilled, for the
+           plan_risk spills read. Additive: an older build never reads it, so no rollback line. Runs under V348CommandTimeoutSeconds for a store
+           without TimescaleDB, where the build reads the whole heap. */
+        new Migration(QueryStatsSpillsIndex.Version, "query-stats-spills-index", QueryStatsSpillsIndex.MigrationSql),
     };
 
     /// <summary>
@@ -11726,6 +11730,18 @@ CREATE TABLE IF NOT EXISTS darling_schema_version (
     internal const int V298CommandTimeoutSeconds = 6 * MigrationCommandTimeoutSeconds;
 
     /// <summary>
+    /// V348's command timeout (seconds), #11050: six times the default bound, equal to <see cref="V293CommandTimeoutSeconds"/>, so
+    /// <see cref="MigrationLockWaitTimeoutSeconds"/> stays as it is.
+    ///
+    /// <para><b>Why this rung needs its own.</b> V293's case on <c>collect.query_stats</c>. On a hypertable the build reads only the uncompressed
+    /// chunks. Without TimescaleDB the table is one plain heap, the largest raw table of a store that collects query stats, and the partial index
+    /// build reads all of it in one statement. The statement's lock wait comes out of the same bound (the rung's own <c>lock_timeout</c>,
+    /// <see cref="MigrationCommandTimeoutSeconds"/> less 20 s, is kept). A rung that runs out of time rolls back and fails the start on every
+    /// start.</para>
+    /// </summary>
+    internal const int V348CommandTimeoutSeconds = 6 * MigrationCommandTimeoutSeconds;
+
+    /// <summary>
     /// The rungs that run under a longer command timeout than <see cref="MigrationCommandTimeoutSeconds"/>, by
     /// version, with the bound each one runs under (seconds). The applier reads this for every rung it applies
     /// (<see cref="RungCommandTimeoutSeconds"/>).
@@ -11741,6 +11757,7 @@ CREATE TABLE IF NOT EXISTS darling_schema_version (
         [281] = V281CommandTimeoutSeconds,
         [293] = V293CommandTimeoutSeconds,
         [298] = V298CommandTimeoutSeconds,
+        [348] = V348CommandTimeoutSeconds,
     };
 
     /// <summary>
