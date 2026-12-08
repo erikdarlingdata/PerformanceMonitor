@@ -1050,7 +1050,7 @@ public sealed class LegacyQueryStoreFreezeHealTests
             await using var proxy = new BreakableProxy(connectionString);
             await using var copy = await proxy.OpenAsync(ct);
             var sessionBefore = copy.ProcessID;
-            var probe = new LockProbeLogger(connectionString);
+            var probe = new LockProbeLogger(connectionString, copy, "could not run this pass: budget:");
             var (_, owing) = await OweIntactDay15Async(connection, connectionString, ct, probe.Log, proxy, copy);
 
             Assert.True(copy.State == System.Data.ConnectionState.Open, $"state {copy.State}: {probe.Log.Joined} DIAG {Diag}");
@@ -1059,6 +1059,7 @@ public sealed class LegacyQueryStoreFreezeHealTests
             Assert.True(await LockIsFreeAsync(connectionString, ct), "the copy's lock is still held after the step returned");
             Assert.Equal(TimescaleSupport.QueryStoreDailyCopyBatchDays / 2, owing.BatchDays);
             Assert.Equal(1, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
+            Assert.True(probe.HeldAt("could not run this pass: budget:"), $"the new session did not hold the copy's lock when the failed pass was recorded (null: never logged): {probe.Log.Joined}");
             Assert.Contains("could not run this pass: budget:", probe.Log.Joined, StringComparison.Ordinal);
             Assert.DoesNotContain("Could not make the Query Store corrected daily copy's batch smaller", probe.Log.Joined, StringComparison.Ordinal);
             Assert.DoesNotContain("Could not record the Query Store corrected daily copy's pass", probe.Log.Joined, StringComparison.Ordinal);
@@ -1086,7 +1087,7 @@ public sealed class LegacyQueryStoreFreezeHealTests
             await using var proxy = new BreakableProxy(connectionString);
             await using var copy = await proxy.OpenAsync(ct);
             var sessionBefore = copy.ProcessID;
-            var probe = new LockProbeLogger(connectionString);
+            var probe = new LockProbeLogger(connectionString, copy, "could not run this pass: budget:");
             Assert.Equal(QueryStoreDailyCopyOutcome.Copying, await CutTheStepOnAHeldLockAsync(connection, copy, proxy, connectionString, ct, probe.Log));
 
             Assert.True(copy.State == System.Data.ConnectionState.Open, $"state {copy.State}: {probe.Log.Joined} DIAG {Diag}");
@@ -1098,6 +1099,7 @@ public sealed class LegacyQueryStoreFreezeHealTests
             Assert.Equal(day, stepped.SliceDay);
             Assert.Equal(0, stepped.SliceNext);
             Assert.Equal(1, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
+            Assert.True(probe.HeldAt("could not run this pass: budget:"), $"the new session did not hold the copy's lock when the failed pass was recorded (null: never logged): {probe.Log.Joined}");
             Assert.Equal(0, probe.Log.CountAtLevel(LogLevel.Warning));
         });
 
@@ -1120,7 +1122,7 @@ public sealed class LegacyQueryStoreFreezeHealTests
             await using var proxy = new BreakableProxy(connectionString);
             await using var copy = await proxy.OpenAsync(ct);
             var sessionBefore = copy.ProcessID;
-            var probe = new LockProbeLogger(connectionString);
+            var probe = new LockProbeLogger(connectionString, copy, "to the long-batch step");
             await CutTheStepOnAHeldLockAsync(connection, copy, proxy, connectionString, ct, probe.Log);
 
             Assert.True(copy.State == System.Data.ConnectionState.Open, $"state {copy.State}: {probe.Log.Joined} DIAG {Diag}");
@@ -1128,6 +1130,7 @@ public sealed class LegacyQueryStoreFreezeHealTests
             Assert.False(probe.SecondSessionGotTheLock, $"a second session took the copy's lock right after the reopen (null: the reopen never logged): {probe.Log.Joined} DIAG {Diag}");
             Assert.True(await LockIsFreeAsync(connectionString, ct), "the copy's lock is still held after the step returned");
             Assert.Equal(day, (await MarkerAsync(connection, ct))!.LongDay);
+            Assert.True(probe.HeldAt("to the long-batch step"), $"the new session did not hold the copy's lock when the deferral's marker write ran (null: never logged): {probe.Log.Joined}");
             Assert.Equal(0, probe.Log.CountAtLevel(LogLevel.Warning));
         });
 
@@ -1365,19 +1368,40 @@ public sealed class LegacyQueryStoreFreezeHealTests
     /// </summary>
     private sealed class LockProbeLogger
     {
-        public LockProbeLogger(string connectionString)
+        private readonly Dictionary<string, bool> _heldAt = new();
+
+        /// <param name="connectionString">The test database.</param>
+        /// <param name="copy">The copy's connection: a line that names a write (<see cref="HeldAt"/>) is checked against its backend.</param>
+        /// <param name="writeLines">Fragments of the log lines the copy writes right after its writes, still under its lock.</param>
+        public LockProbeLogger(string connectionString, NpgsqlConnection copy, params string[] writeLines)
         {
             Log = new CapturingTestLogger
             {
                 OnLine = line =>
                 {
+                    using var second = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(connectionString) { Pooling = false }.ConnectionString);
+                    foreach (var fragment in writeLines)
+                    {
+                        if (line.Contains(fragment, StringComparison.Ordinal))
+                        {
+                            /* The copy's backend at the write: a reopen opened a new one, so it is read at the line, not at the start. */
+                            second.Open();
+                            using var held = new NpgsqlCommand("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted AND pid = $1)", second);
+                            held.Parameters.AddWithValue(copy.ProcessID);
+                            _heldAt[fragment] = held.ExecuteScalar() is true;
+                        }
+                    }
+
                     if (!line.Contains("holds the copy's lock again", StringComparison.Ordinal))
                     {
                         return;
                     }
 
-                    using var second = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(connectionString) { Pooling = false }.ConnectionString);
-                    second.Open();
+                    if (second.State != System.Data.ConnectionState.Open)
+                    {
+                        second.Open();
+                    }
+
                     using var probe = new NpgsqlCommand("SELECT pg_try_advisory_lock($1)", second);
                     probe.Parameters.AddWithValue(TimescaleSupport.QueryStoreDailyCopyLockKey);
                     SecondSessionGotTheLock = probe.ExecuteScalar() is true;
@@ -1388,6 +1412,12 @@ public sealed class LegacyQueryStoreFreezeHealTests
         public CapturingTestLogger Log { get; }
 
         public bool? SecondSessionGotTheLock { get; private set; }
+
+        /// <summary>
+        /// True when the copy's backend held an advisory lock (the copy's, the only one the copy takes) at the log line with
+        /// <paramref name="fragment"/>, false when it did not, null when the line was never logged.
+        /// </summary>
+        public bool? HeldAt(string fragment) => _heldAt.TryGetValue(fragment, out var held) ? held : null;
     }
 
     /// <summary>
