@@ -159,8 +159,10 @@ def gh_fetch(path: str, params: "dict[str, str] | None" = None, paginate: bool =
     return data
 
 
-def _verdict_conclusion(repo: str, run_id, fetch) -> "str | None":
-    jobs = (fetch(f"repos/{repo}/actions/runs/{run_id}/jobs", {"per_page": "100"}) or {}).get("jobs") or []
+def _verdict_conclusion(repo: str, run_id, attempt, fetch) -> "str | None":
+    # #11015: the jobs of ONE attempt, the same attempt the forgive script reads, so a slow relay never pairs one attempt's verdict
+    # with another attempt's legs.
+    jobs = (fetch(f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs", {"per_page": "100"}) or {}).get("jobs") or []
     for job in jobs:
         if job.get("name") == VERDICT_JOB:
             return job.get("conclusion")
@@ -272,16 +274,19 @@ def _run_of(event: dict, repo: str, fetch) -> "tuple[dict | None, str]":
     return fetch(f"repos/{repo}/actions/runs/{run_id}") or {}, ""
 
 
-def forgives_failed_legs(repo: str, run_id: str, attempt) -> bool:
+def forgives_failed_legs(repo: str, run_id: str, attempt) -> "bool | None":
     """#11000: True when ci-forgive-cleanup-legs.sh, which pr.yml's verdict job runs on the same jobs, exits 0 for this run
     attempt: every failed test leg passed its tests and failed only in cleanup steps. The script reads the jobs API itself, with
-    the token already in GH_TOKEN. Any other exit, or a script that cannot run, forgives nothing."""
+    the token already in GH_TOKEN. Exit 1 is "checked, not forgiven": False.
+    #11015: None is "could not check" (the script exited 2 or anything but 0 and 1, or could not run), and the caller writes no
+    status then, so a transient API error cannot put a failure over a run that was already green."""
     script_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ci-forgive-cleanup-legs.sh")
-    env = dict(os.environ, GITHUB_REPOSITORY=repo, GITHUB_RUN_ID=run_id, GITHUB_RUN_ATTEMPT=str(attempt or 1))
+    env = dict(os.environ, GITHUB_REPOSITORY=repo, GITHUB_RUN_ID=run_id, GITHUB_RUN_ATTEMPT=str(attempt))
     try:
-        return subprocess.run(["bash", script_path], env=env, timeout=120).returncode == 0
+        code = subprocess.run(["bash", script_path], env=env, timeout=120).returncode
     except (OSError, subprocess.SubprocessError):
-        return False
+        return None
+    return {0: True, 1: False}.get(code)
 
 
 def decide(event: dict, fetch, forgive=forgives_failed_legs) -> Decision:
@@ -313,7 +318,18 @@ def decide(event: dict, fetch, forgive=forgives_failed_legs) -> Decision:
     branch = run.get("head_branch") or ""
     run_id = str(run.get("id"))
 
-    conclusion = _verdict_conclusion(repo, run_id, fetch)
+    # #11015: one attempt for the verdict read and the forgive script. A workflow_run event carries the attempt that completed, and
+    # a re-run since then makes the run's current attempt a later one, whose own event relays its result, so a relay of the older
+    # attempt writes nothing. (A dispatch's run was just read from the API, so its attempt is the current one.)
+    attempt = run.get("run_attempt")
+    if attempt is None:
+        return skip("the run names no run attempt")
+    if event.get("workflow_run") is not None:
+        current = (fetch(f"repos/{repo}/actions/runs/{run_id}") or {}).get("run_attempt")
+        if current != attempt:
+            return skip(f"the event is for attempt {attempt}, but the run is on attempt {current}, and the later attempt's event relays its result")
+
+    conclusion = _verdict_conclusion(repo, run_id, attempt, fetch)
     if conclusion in (None, "skipped"):
         return skip(f"the run has no {VERDICT_JOB} conclusion (the job is missing, skipped or unfinished), so it writes no status")
 
@@ -336,8 +352,14 @@ def decide(event: dict, fetch, forgive=forgives_failed_legs) -> Decision:
     # #11000: pr.yml's verdict job counts the matrix as passed when every failed leg passed its tests and failed only in cleanup
     # steps (#10970). The run still concludes failure then, so the same script decides it here, and a run it does not forgive
     # keeps the failure.
-    if run_conclusion == "failure" and forgive(repo, run_id, run.get("run_attempt")):
-        run_conclusion = "success"
+    if run_conclusion == "failure":
+        forgiven = forgive(repo, run_id, attempt)
+        if forgiven is None:
+            # #11015: the check could not run (a jobs API error), so nothing is known: a repeat relay of a run that was already
+            # green must not write a failure over it.
+            return skip("the failed legs could not be checked (ci-forgive-cleanup-legs.sh did not answer), so it writes no status")
+        if forgiven:
+            run_conclusion = "success"
     if run_conclusion != "success":
         return Decision(write=True, state="failure", description=f"CI failed: the run concluded {run_conclusion}"[:DESCRIPTION_MAX],
                         sha=sha, run_id=run_id, reason=f"the run concluded {run_conclusion} although {VERDICT_JOB} succeeded")
