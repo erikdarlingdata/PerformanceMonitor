@@ -1106,8 +1106,11 @@ VALUES ($1, 'query_stats', $2, $3 || '_SQL', 0, 400, 'db', $3, 600000, $4, $4, $
         {
             DarlingMcpHeadroomCeilings.TestOnlyRollupsOf.Value = Rollups(RollupAvailability.None);
             /* The spills read holds until its token is cancelled, and its own deadline never trips. The plan read throws once the spills
-               read is held, so only the throw path's cancel can end the held read before the section answers. */
+               read is held, so only the throw path's cancel can end the held read before the section answers. After the cancel the
+               hook holds again on a second gate, so a throw path that does not await the spills read answers while the hook is held. */
             var spillsEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var spillsCancelSeen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseSpills = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var spillsEnded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             DarlingMcpHeadroomPlanRisk.TestOnlyBeforeSpillsRead.Value = async token =>
             {
@@ -1118,7 +1121,10 @@ VALUES ($1, 'query_stats', $2, $3 || '_SQL', 0, 400, 'db', $3, 600000, $4, $4, $
                 }
                 finally
                 {
-                    spillsEnded.TrySetResult(token.IsCancellationRequested);
+                    bool cancelled = token.IsCancellationRequested;
+                    spillsCancelSeen.TrySetResult();
+                    await releaseSpills.Task;
+                    spillsEnded.TrySetResult(cancelled);
                 }
             };
             DarlingMcpHeadroomPlanRisk.TestOnlySpillsReadDeadline.Value = Timeout.InfiniteTimeSpan;
@@ -1129,16 +1135,32 @@ VALUES ($1, 'query_stats', $2, $3 || '_SQL', 0, 400, 'db', $3, 600000, $4, $4, $
             };
             try
             {
-                var node = await SectionAsync(postgres, ct);
+                var section = SectionAsync(postgres, ct);
+                /* A read that fails before the spills hook starts answers the section with spillsCancelSeen never set, so the wait races
+                   the hook's cancel against the section and fails the test when the section answers first. */
+                if (await Task.WhenAny(spillsCancelSeen.Task, section).WaitAsync(ct) != spillsCancelSeen.Task)
+                {
+                    var early = await section;
+                    Assert.Fail("the section answered before the held spills read saw its cancel: " + early.GetRawText());
+                }
+
+                /* The second gate opens once the section answers, or after 2 s when it does not: a throw path that awaits the spills
+                   read cannot answer while the hook is held, so it answers only after the gate opens, whatever the wait. */
+                await Task.WhenAny(section, Task.Delay(TimeSpan.FromSeconds(2), ct));
+                bool answeredWhileHeld = section.IsCompleted;
+                releaseSpills.TrySetResult();
+                var node = await section;
                 bool endedWhenReturned = spillsEnded.Task.IsCompleted;
                 Assert.Equal("failed", node.GetProperty("state").GetString());
                 Assert.Equal("The plan risk read failed (InvalidOperationException), so no plan risks are given. The CPU answer is complete.",
                     node.GetProperty("sentence").GetString());
+                Assert.False(answeredWhileHeld, "the section answered while the stopped spills read was still held");
                 Assert.True(endedWhenReturned, "the held spills read was still running when the section answered");
                 Assert.True(await spillsEnded.Task, "the held spills read ended without its token cancelled");
             }
             finally
             {
+                releaseSpills.TrySetResult();
                 ClearSpillSeams();
             }
         });
