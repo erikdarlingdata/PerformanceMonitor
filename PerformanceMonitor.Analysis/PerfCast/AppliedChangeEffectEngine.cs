@@ -153,7 +153,9 @@ public sealed record AppliedChangeControlSet(
 /// (n, the members left after the drops), <paramref name="Dropped"/>, <paramref name="PairedHours"/> and
 /// <paramref name="CountedAfterHours"/>. Measured carries B and A (<paramref name="BeforeMeanCores"/>, <paramref name="AfterMeanCores"/>),
 /// m (<paramref name="MedianRatio"/>), the effect in cores (negative is cores saved), its percent, its percent of the box, and the 80% band.
-/// <paramref name="WithinNoise"/> is true when the band holds 0. <paramref name="SameEngineCandidates"/> is the start's count of
+/// <paramref name="WithinNoise"/> is true when the band holds 0. The members are judged only for too_few_controls and measured: an
+/// answer unmeasured for an earlier reason has <paramref name="ControlCount"/> 0 and no <paramref name="Members"/>, and a measuring one
+/// shows the chosen set. <paramref name="SameEngineCandidates"/> is the start's count of
 /// same-engine servers other than the changed one (<see cref="AppliedChangeControlSet.SameEngineCandidates"/>), shown beside
 /// <see cref="ServersNeeded"/>.
 /// </summary>
@@ -211,7 +213,7 @@ public static class AppliedChangeEffectEngine
         ArgumentNullException.ThrowIfNull(changed);
         ArgumentNullException.ThrowIfNull(candidates);
         var window = Window(appliedAt);
-        int sameEngine = candidates.Count(c => c.ServerId != changed.ServerId
+        int sameEngine = candidates.DistinctBy(c => c.ServerId).Count(c => c.ServerId != changed.ServerId
             && string.Equals(c.EngineKind, changed.EngineKind, StringComparison.OrdinalIgnoreCase)
             && c.AzureSqlDatabase == changed.AzureSqlDatabase);
         if (!IsSqlServer(changed))
@@ -226,7 +228,7 @@ public static class AppliedChangeEffectEngine
 
         var members = new List<int>();
         var excluded = new List<AppliedChangeExclusion>();
-        foreach (var candidate in candidates.OrderBy(c => c.ServerId))
+        foreach (var candidate in candidates.OrderBy(c => c.ServerId).DistinctBy(c => c.ServerId))
         {
             string? reason = StartExclusion(changed, candidate, window);
             if (reason is null && members.Count >= AppliedChangeRules.ControlCap)
@@ -367,7 +369,8 @@ public static class AppliedChangeEffectEngine
         double effect = afterC - Counterfactual(beforeC, m);
         double low = afterC - Counterfactual(beforeC, q90);
         double high = afterC - Counterfactual(beforeC, q10);
-        int? today = changedHours.Values.Select(v => v.CpuCount).FirstOrDefault();
+        // Today's CPU count is the windows' one count: a count change inside them made the answer unmeasured above.
+        int? today = changedHours.Where(h => window.InBefore(h.Key) || window.InAfter(h.Key)).Select(h => h.Value.CpuCount).FirstOrDefault();
         return new AppliedChangeEffect(
             AppliedChangeRules.StateMeasured, null, window, sameEngineCandidates, chosen.Count, members.Count, members, dropped, pairedC, countedAfter,
             BeforeMeanCores: beforeC,
@@ -536,7 +539,7 @@ public static class AppliedChangeEffectEngine
     }
 
     /// <summary>A mean with a compensated sum, so a flat series' mean is the value its hours hold and the floor compares that value.</summary>
-    private static double Mean(IReadOnlyList<double> values)
+    private static double Mean(List<double> values)
     {
         double sum = 0, compensation = 0;
         foreach (double v in values)
