@@ -43,6 +43,7 @@ public sealed class TimingTestCensusTests
         ["ArchiveLockBudgetTests.cs"] = OwnCollection + " (CollectionResetGate); the clock bounds are hang guards (20 s for a pass whose unbounded wait lasts as long as the held read), not a tight limit",
         ["CollectionResetGateTests.cs"] = OwnCollection + "; the 200 ms bound is a lower bound (the reset waited for the gate), which load only lengthens",
         ["DuckDbSentinelConnectionTests.cs"] = OwnCollection + " (CollectionResetGate)",
+        ["PlanRegressionReducedSourceTests.PollingWriter.cs"] = HangGuard + " (the virtual poll clock's Advance stops after 10 s if the writer neither waits nor leaves its poll, #10673)",
         ["PostCollectionCheckpointBudgetTests.cs"] = OwnCollection + " (CollectionResetGate)",
         ["ReadLockWaitLogTests.cs"] = OwnCollection + " (app-logger-statics); the 150 ms is a lower bound the writer holds the lock for, which load only lengthens",
         ["QuerySnapshotPlanOnDemandTests.cs"] = Diagnostic + " (old and new read shapes compared on rows and allocations)",
