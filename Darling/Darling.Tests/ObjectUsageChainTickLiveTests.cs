@@ -482,7 +482,7 @@ VALUES ($1,$2,$3,'tick-sql1',$4,$5,7,'dbo',100,'Orders',$6,'CLUSTERED',$7,0,0,$8
         await connection.OpenAsync(ct);
         await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
 
-        await PlantServerAsync(connection, ServerOne, ["Alpha", "Beta", "Gamma"], 3, ct);
+        await PlantServerAsync(connection, ServerOne, [], 3, ct); // TEMPORARY red proof for #10947: no pairs, so tick one returns without a build call
 
         var calls = new System.Collections.Concurrent.ConcurrentDictionary<string, int>();
         /* #10947: the order of the two ticks comes from signals, not a delay. Tick one's first build call sets `entered` (it holds the store
