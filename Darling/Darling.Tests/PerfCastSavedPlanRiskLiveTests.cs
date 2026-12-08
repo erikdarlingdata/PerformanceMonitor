@@ -36,6 +36,9 @@ public sealed class PerfCastSavedPlanRiskLiveTests
     /// <summary>The whole lookback's CPU, and one query_stats row whose stored plan crosses at 1.3x, so plan_risk lists one query.</summary>
     private static async Task SeedAsync(NpgsqlConnection c, CancellationToken ct)
     {
+        /* A saved projection's header references the server's registry row, as on a service-run store. */
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            "INSERT INTO config.config_monitored_servers (server_id, name, host) VALUES ($1, $2, 'h1')", BoxId, BoxServer);
         await HeadroomCeilingsReadLiveTests.CpuAsync(c, ct, BoxId, BoxServer, 60);
         await DarlingMcpTestData.ExecAsync(c, ct,
             @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds, query_plan_xml, max_grant_kb)
@@ -45,8 +48,14 @@ VALUES (1, $3, $1, $2, 'db', '0xE01', '0xE01', 50000000, 50000000, 10, 3600, $4,
 
     private static JsonElement Parse(string json) => JsonDocument.Parse(json).RootElement;
 
-    private static async Task<JsonElement> SaveAsync(NpgsqlDataSource postgres, CancellationToken ct) =>
-        Parse(await DarlingMcpPerfCastSaveTools.SavePerfCastProjectionAsync(postgres, BoxServer, null, 21, 28, 1.0, null, AsOf, null, ct));
+    /// <summary>A save at 1x as of <see cref="AsOf"/>, asserted saved with the whole reply as the failure text.</summary>
+    private static async Task<JsonElement> SaveAsync(NpgsqlDataSource postgres, CancellationToken ct)
+    {
+        var json = await DarlingMcpPerfCastSaveTools.SavePerfCastProjectionAsync(postgres, BoxServer, null, 21, 28, 1.0, null, AsOf, null, ct);
+        var root = Parse(json);
+        Assert.True(root.TryGetProperty("status", out var status) && status.GetString() == "saved", json);
+        return root;
+    }
 
     private static async Task<JsonElement> SavedDetailAsync(NpgsqlDataSource postgres, long id, CancellationToken ct)
     {
@@ -55,8 +64,14 @@ VALUES (1, $3, $1, $2, 'db', '0xE01', '0xE01', 50000000, 50000000, 10, 3600, $4,
         return Parse((string)(await command.ExecuteScalarAsync(ct))!);
     }
 
-    private static async Task<JsonElement> SavedReadAsync(NpgsqlDataSource postgres, long id, CancellationToken ct) =>
-        Parse(await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, BoxServer, id, AsOf, ct));
+    /// <summary>The one-projection saved read, asserted to carry plan_risk with the whole reply as the failure text.</summary>
+    private static async Task<JsonElement> SavedReadAsync(NpgsqlDataSource postgres, long id, CancellationToken ct)
+    {
+        var json = await DarlingMcpPerfCastSavedTools.GetSavedPerfCastProjectionsAsync(postgres, BoxServer, id, AsOf, ct);
+        var root = Parse(json);
+        Assert.True(root.TryGetProperty("plan_risk", out _), json);
+        return root;
+    }
 
     /// <summary>The JSON with every object's properties in ordinal order: jsonb keeps its own key order, so equal sections are compared
     /// this way.</summary>
