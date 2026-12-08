@@ -20,6 +20,7 @@ public sealed class ProcedureStatsDayReadLab
     private const int ServerId = -110621;
     private const int Procedures = 6000;
     private static string PurgeResult = "";
+    private static string ExtraSet = "";
     private static readonly string RestartPct = Environment.GetEnvironmentVariable("DARLING_LAB_RESTART_PCT") ?? "0.03";
 
     [Fact]
@@ -100,7 +101,11 @@ WHERE random() < 0.93", connection))
 
         var mode = Environment.GetEnvironmentVariable("DARLING_LAB_MODE") ?? "time";
         var runs = 3;
-        for (var arm = 0; arm < 3; arm++)
+        foreach (var variant in (Environment.GetEnvironmentVariable("DARLING_LAB_VARIANTS") ?? "").Split('|'))
+        {
+        ExtraSet = variant;
+        Say("variant: [" + variant + "]");
+        for (var arm = 1; arm < 2; arm++)
         {
             var armName = arm switch { 0 => "grid full", 1 => "pass1+pass2", _ => "slicer" };
             for (var i = 0; i < runs; i++)
@@ -149,6 +154,8 @@ WHERE random() < 0.93", connection))
             }
         }
 
+        }
+
         if (mode == "time")
         {
             await using var viewer = new ViewerDataService(scratch.ConnectionString);
@@ -167,6 +174,7 @@ WHERE random() < 0.93", connection))
         await using var conn = new NpgsqlConnection(cs);
         await conn.OpenAsync(ct);
         await Exec(conn, "SET work_mem = '64MB'", ct);
+        if (ExtraSet.Length > 0) { await Exec(conn, ExtraSet, ct); }
         var databaseKeys = new List<string?>();
         var schemaKeys = new List<string?>();
         var objectKeys = new List<string?>();
