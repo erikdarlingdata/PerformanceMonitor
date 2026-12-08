@@ -205,6 +205,9 @@ public sealed record TenantStorageGrowth(
     /// database unit. It is the template's database, else <c>database_name</c>, else the database of the median schema by size.</summary>
     public string? HostDatabase { get; init; }
 
+    /// <summary>#11040: how many tenants are added, the request's tenants_to_add.</summary>
+    public int TenantsAdded { get; init; }
+
     /// <summary>#10539, the schema unit: how many databases hold tenant schemas. Over 1 with no template and no
     /// <c>database_name</c>, the host database took schemas that live in other databases too.</summary>
     public int TenantDatabases { get; init; }

@@ -395,6 +395,22 @@ public sealed class PerfCastCpuHeadroomEngineTests
         Assert.Contains("for 1.2x queries", ceilings.Sentence, StringComparison.Ordinal);
     }
 
+    /// <summary>#11040: with load on only the last <paramref name="hours"/> hours, the multiplier check counts that many hours and says
+    /// "1 hour has" for one.</summary>
+    [Theory]
+    [InlineData(1, "The queries multiplier is not offered: only 1 hour has both CPU and batch requests, and the check needs 24.")]
+    [InlineData(2, "The queries multiplier is not offered: only 2 hours have both CPU and batch requests, and the check needs 24.")]
+    public void TooFewLoadHours_NameTheirCountInTheSentence(int hours, string expected)
+    {
+        var cpu = Cpu((h, i) => 5.0 + 0.4 * Load(h) + Noise(i));
+        var load = LoadHours().TakeLast(hours).ToList();
+
+        var result = Project(cpu, load: load, multiplier: 1.2);
+
+        Assert.False(result.Multiplier!.Passed);
+        Assert.Equal(expected, result.Multiplier.Sentence);
+    }
+
     [Fact]
     public void LinearServerPassesAndTheMultiplierStopsAtTheHighestLoadShown()
     {
