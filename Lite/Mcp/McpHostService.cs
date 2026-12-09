@@ -301,6 +301,9 @@ public sealed class McpHostService : BackgroundService
            so it is a PostConfigure over the SDK's own options and sees the full tool set. */
         services.AddMcpWritePolicy(allowWrites, serving, allowServerAdmin);
 
+        /* #9563: the task caller (TaskCallerOf) reads the request's bearer token through the accessor. */
+        services.AddHttpContextAccessor();
+
         /* Register MCP server with all tool classes */
         services
             .AddMcpServer(options =>
@@ -316,6 +319,10 @@ public sealed class McpHostService : BackgroundService
                Required for clients like Google Antigravity that don't echo the session id,
                which otherwise connect but list zero tools (issue #1074). */
             .WithHttpTransport(options => options.Stateless = true)
+            /* #9563: analyze_server is served as an MCP Task to a client that sends the Tasks extension, and as a plain call to any other. Before the
+               call-tool filters (AddCallToolFilters), so its filter is the outermost and the task runs through all of them. Task ids are scoped to
+               the caller that made them, and stopping the host cancels the running tasks (McpTasks). */
+            .WithOwnedTasks(TaskTools, TaskCallerOf)
             /* WithGeminiCompatibleTools (not the SDK's WithTools) rewrites parameter schemas into
                the subset Gemini/Antigravity accepts — collapsing nullable type unions and
                dropping the default keyword. The companion to stateless transport for issue #1074. */
@@ -590,6 +597,18 @@ public sealed class McpHostService : BackgroundService
     /// its order, from <c>PerformanceMonitor.Common</c>, so the two SKUs cannot answer differently. Lite's write and
     /// investigation gates are not filters: an unserved tool is absent from the served collection. Registered through this one method so a test can start a server with the REAL list.
     /// </summary>
+    /// <summary>The tools served as MCP Tasks (#9563): the one that runs long. Darling serves two more, compare_analysis and analyze_procedure_plan.</summary>
+    internal static readonly IReadOnlySet<string> TaskTools = new HashSet<string>(StringComparer.Ordinal) { "analyze_server" };
+
+    /// <summary>The caller a task belongs to (#9563): the bearer token the request presented, as a hash so the token is not held. The host admits one
+    /// token, so every admitted caller is the same caller, and a token that is replaced (<see cref="ReplaceToken"/>) is a new one, with no
+    /// view of a task its predecessor started. A host that serves no token has one anonymous caller.</summary>
+    internal static string TaskCallerOf(ModelContextProtocol.Server.MessageContext context)
+    {
+        var authorization = context.Services?.GetService<IHttpContextAccessor>()?.HttpContext?.Request.Headers.Authorization.ToString() ?? "";
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(authorization)));
+    }
+
     internal static void AddCallToolFilters(IMcpRequestFilterBuilder filters) =>
         AddCallToolFiltersWithLookupDeadline(filters, McpDatabaseNameFilter.LookupDeadline);
 

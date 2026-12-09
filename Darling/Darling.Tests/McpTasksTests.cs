@@ -60,8 +60,10 @@ public sealed class McpTasksTests
             builder.Services.Replace(ServiceDescriptor.Singleton<IHttpContextAccessor, DarlingMcpTaskContext.PinnableHttpContextAccessor>());
         }
 
-        var holder = new TestHostSignals();
-        builder.Services.AddSingleton(holder);
+        /* The stand-in tools close over these: McpServerTool.Create binds a parameter as a client argument, not a service, unless it is told the host's services. */
+        var signals = new TestHostSignals();
+        builder.Services.AddSingleton(signals);
+        IHttpContextAccessor? accessor = null;
 
         static string CallerOf(MessageContext context) =>
             context.Services?.GetService<IHttpContextAccessor>()?.HttpContext?.Request.Headers[CallerHeader].ToString() ?? "";
@@ -71,7 +73,7 @@ public sealed class McpTasksTests
             [
                 /* Holds until the test releases it, and says when its token fired. The work of a long tool. */
                 McpServerTool.Create(
-                    async (TestHostSignals signals, CancellationToken cancellationToken) =>
+                    async (CancellationToken cancellationToken) =>
                     {
                         signals.Started.TrySetResult();
                         try
@@ -90,11 +92,11 @@ public sealed class McpTasksTests
                 McpServerTool.Create(() => "quick-result", new McpServerToolCreateOptions { Name = "quick" }),
                 /* Reads the caller's header through the accessor, after the test releases it: for a task, after the request that made it ended. */
                 McpServerTool.Create(
-                    async (TestHostSignals signals, IHttpContextAccessor accessor, CancellationToken cancellationToken) =>
+                    async (CancellationToken cancellationToken) =>
                     {
                         signals.Started.TrySetResult();
                         await signals.Release.Task.WaitAsync(cancellationToken);
-                        return "probe:" + (accessor.HttpContext?.Request.Headers[ProbeHeader].ToString() ?? "no-context");
+                        return "probe:" + (accessor!.HttpContext?.Request.Headers[ProbeHeader].ToString() ?? "no-context");
                     },
                     new McpServerToolCreateOptions { Name = "probe" }),
                 /* Long, but not served as a task: a client that sends the Tasks extension still gets the plain answer. */
@@ -108,6 +110,7 @@ public sealed class McpTasksTests
                 pinContext ? DarlingMcpTaskContext.Pin : null);
 
         var app = builder.Build();
+        accessor = app.Services.GetRequiredService<IHttpContextAccessor>();
         app.MapMcp();
         await app.StartAsync();
 
