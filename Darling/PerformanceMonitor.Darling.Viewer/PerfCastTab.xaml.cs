@@ -130,10 +130,16 @@ public partial class PerfCastTab : UserControl
     /// <summary>The picker's server list read of <see cref="RefreshAsync"/>, null when no store is wired (a test's tab with fixed servers).</summary>
     private Func<Task<IReadOnlyList<DarlingServer>>>? _serverListRead;
 
-    /// <summary>#11075: the load in flight and its server, so a refresh that finds the picked server's load running waits for that load
-    /// instead of starting a second one. Null with no load started.</summary>
+    /// <summary>#11075: the latest load and the picks it read, so a refresh that finds the picked server's load running waits for that
+    /// load instead of starting a second one, and a lane replay that finds it done for the same picks starts none. Null with no load
+    /// started.</summary>
     private Task? _loadInFlight;
-    private int? _loadInFlightServerId;
+    private ViewerPerfCastQuery? _loadInFlightQuery;
+
+    /// <summary>#11075: how many loads the tab has started, the latest being number <see cref="_loadsStarted"/>, and the first load a lane
+    /// replay may take as its answer: the load running at the last <see cref="BeginOpen"/>, else the next one started after it.</summary>
+    private int _loadsStarted;
+    private int _replayAnsweredFrom;
 
     /// <summary>#11075: the clock of a tab open the shell began (<see cref="BeginOpen"/>), taken by the next <see cref="RefreshAsync"/> so
     /// the open's slow-load line counts the wait before the tab's load. Null with no open pending.</summary>
@@ -142,9 +148,17 @@ public partial class PerfCastTab : UserControl
     /// <summary>The phase a tab open's wait before its load is booked as, from the tab's selection to the refresh's start (#11075).</summary>
     internal const string OpenWaitPhase = "wait before the tab's load";
 
+    /// <summary>The phase a refresh that joins the load in flight books its wait for that load as (#11075).</summary>
+    internal const string JoinWaitPhase = "wait for the load in flight";
+
     /// <summary>#11075: the shell calls this as the tab is selected, before it queues the tab's refresh, so a refresh that waits behind
-    /// another tab's load books that wait on the open's slow-load line.</summary>
-    public void BeginOpen() => _openClock = System.Diagnostics.Stopwatch.StartNew();
+    /// another tab's load books that wait on the open's slow-load line. A lane replay after it takes only the load running now or a
+    /// later one as its answer, never one an earlier visit to the tab finished.</summary>
+    public void BeginOpen()
+    {
+        _openClock = System.Diagnostics.Stopwatch.StartNew();
+        _replayAnsweredFrom = _loadInFlight is { IsCompleted: false } ? _loadsStarted : _loadsStarted + 1;
+    }
 
     /// <summary>Wires the data service.</summary>
     public void Initialize(ViewerDataService dataService)
@@ -172,12 +186,31 @@ public partial class PerfCastTab : UserControl
         }
     }
 
-    /// <summary>Reloads the server list and the picked server's projection (the shell calls this when the tab becomes visible).</summary>
-    public async Task RefreshAsync()
+    /// <summary>Reloads the server list and the picked server's projection (the shell calls this when the tab becomes visible, the Refresh
+    /// button when it is pressed).</summary>
+    public Task RefreshAsync() => RefreshAsync(replay: false);
+
+    /// <summary><see cref="RefreshAsync()"/> for the shell's refresh lane: <paramref name="replay"/> is true on a pass a trigger asked for
+    /// while an earlier pass ran (a sidebar click, or the tab left and selected again, during the open's load). A replay that finds the
+    /// latest load done for the picks on screen, and that load running at or started after the last open, starts no load (#11075).</summary>
+    public async Task RefreshAsync(bool replay)
     {
         /* #11075: one clock from the open to the stamp: the wait before this refresh, the server list read and the projection load are
            booked on the timer the load's slow-load line is written from. */
+        var opened = _openClock is not null;
         var timer = OpenTimer();
+        if (replay && LatestLoadAnswersThePicks())
+        {
+            /* The pass before this one already showed the answer for these picks. An open that waited for it still leaves its line. */
+            if (opened)
+            {
+                timer.Surface = PickedSurface();
+                timer.FinishAndLog("PerfCast", SlowLoadSink);
+            }
+
+            return;
+        }
+
         if (_serverListRead == null)
         {
             await LoadOrJoinAsync(timer);
@@ -255,26 +288,59 @@ public partial class PerfCastTab : UserControl
     private Task LoadOrJoinAsync(ViewerLoadTimer timer)
     {
         if (_loadInFlight is { IsCompleted: false } running
-            && _loadInFlightServerId is { } id
+            && _loadInFlightQuery?.Server.ServerId is { } id
             && (ServerComboBox.SelectedItem as DarlingServer)?.ServerId == id)
         {
-            return running;
+            return JoinAsync(timer, running);
         }
 
         return StartLoad(timer);
     }
 
+    /// <summary>#11075: a refresh that joins the load in flight books its wait for that load on its own <paramref name="timer"/> and writes
+    /// its own slow-load line when the load ends: an open that joins a pick's load counts its wait and its server list read from the
+    /// open, since the load's own line starts at the pick.</summary>
+    private async Task JoinAsync(ViewerLoadTimer timer, Task running)
+    {
+        timer.Surface = PickedSurface();
+        try
+        {
+            await ViewerServerTab.Timed(timer, JoinWaitPhase, running);
+        }
+        finally
+        {
+            timer.FinishAndLog("PerfCast", SlowLoadSink);
+        }
+    }
+
+    /// <summary>Whether the latest load is done, ran for the picks on screen (server, lookback, lookahead and multiplier) and is a load a
+    /// lane replay may take as its answer (see <see cref="BeginOpen"/>).</summary>
+    private bool LatestLoadAnswersThePicks() =>
+        _loadInFlight is { IsCompleted: true }
+        && _loadsStarted >= _replayAnsweredFrom
+        && _loadInFlightQuery is { } done
+        && CurrentQuery() is { } now
+        && done.Server.ServerId == now.Server.ServerId
+        && done.LookbackDays == now.LookbackDays
+        && done.LookaheadDays == now.LookaheadDays
+        && done.QueriesMultiplier.Equals(now.QueriesMultiplier);
+
+    /// <summary>The slow-load line's surface for the picked server.</summary>
+    private string PickedSurface() => $"PerfCast > {(ServerComboBox.SelectedItem as DarlingServer)?.DisplayName}";
+
     /// <summary>Reads and shows the projection for the pickers' query. A newer load, including one with no server to read, cancels
     /// this one's read and supersedes its answer.</summary>
     internal Task LoadProjectionAsync() => StartLoad(null);
 
-    /// <summary>Starts a load and keeps it as the load in flight with its server, which <see cref="LoadOrJoinAsync"/> reads.</summary>
+    /// <summary>Starts a load and keeps it as the latest load with its picks, which <see cref="LoadOrJoinAsync"/> and
+    /// <see cref="LatestLoadAnswersThePicks"/> read.</summary>
     private Task StartLoad(ViewerLoadTimer? timer)
     {
-        var serverId = (ServerComboBox.SelectedItem as DarlingServer)?.ServerId;
+        var query = CurrentQuery();
+        _loadsStarted++;
         var load = LoadProjectionCoreAsync(timer);
         _loadInFlight = load;
-        _loadInFlightServerId = serverId;
+        _loadInFlightQuery = query;
         return load;
     }
 

@@ -174,6 +174,104 @@ public sealed class PerfCastTabOneLoadRenderTests
         });
     }
 
+    [Fact]
+    public void ALaneReplayDuringTheOpensLoad_StartsNoSecondLoad_AndTheRefreshButtonStillReadsAgain()
+    {
+        StaTestThread.Run(async () =>
+        {
+            var tab = new PerfCastTab();
+            var reads = new HeldReads();
+            tab.InitializeWith(Servers, reads.Read, serverListRead: () => Task.FromResult<IReadOnlyList<DarlingServer>>(Servers));
+            var lanes = new ViewerRefreshLanes();
+            Task RunLane() => lanes.RunLaneWithReplayAsync(() => false, replay => tab.RefreshAsync(replay));
+
+            tab.BeginOpen();
+            var open = RunLane();
+            Assert.Single(reads.Started);
+
+            /* A sidebar click, or the tab left and selected again, while the open's read is held: the lane is busy, so it asks the
+               running pass to go round once more, and that replay lands after the open's load for the same picks. */
+            var sidebar = RunLane();
+            Assert.True(sidebar.IsCompleted, "the lane did not queue the second trigger behind the open's pass");
+            tab.BeginOpen();
+            var reselected = RunLane();
+            Assert.True(reselected.IsCompleted);
+
+            reads.Release.SetResult(new ViewerPerfCastRead(ViewerPerfCastRead.Data, null, Projection()));
+            await open;
+            Assert.Single(reads.Started);
+            Assert.StartsWith("Last refreshed ", Named<TextBlock>(tab, "LastRefreshedIndicator").Text, StringComparison.Ordinal);
+
+            /* The Refresh button after the load reads again. */
+            await tab.RefreshAsync();
+            Assert.Equal(2, reads.Started.Count);
+        });
+    }
+
+    [Fact]
+    public void AnOpenThatJoinsAPicksLoad_WritesOneLineFromTheOpen()
+    {
+        StaTestThread.Run(async () =>
+        {
+            var tab = new PerfCastTab { SlowThresholdMs = 0 };
+            var lines = new List<string>();
+            tab.SlowLoadSink = lines.Add;
+            var reads = new HeldReads();
+            tab.InitializeWith(Servers, reads.Read, serverListRead: () => Task.FromResult<IReadOnlyList<DarlingServer>>(Servers));
+
+            Named<ComboBox>(tab, "ServerComboBox").SelectedItem = Servers[1];
+            Assert.Single(reads.Started);
+
+            /* The tab is opened while the pick's load is held: the open joins that load. */
+            tab.BeginOpen();
+            var open = tab.RefreshAsync();
+            Assert.Single(reads.Started);
+            Assert.False(open.IsCompleted);
+
+            reads.Release.SetResult(new ViewerPerfCastRead(ViewerPerfCastRead.Data, null, Projection()));
+            await open;
+            Assert.Single(reads.Started);
+
+            /* The pick's load writes its own line from the pick, and the open writes one from the open. */
+            var openLine = Assert.Single(lines, l => l.Contains(PerfCastTab.OpenWaitPhase + " ", StringComparison.Ordinal));
+            Assert.StartsWith("slow load: PerfCast > Billing took ", openLine, StringComparison.Ordinal);
+            Assert.Contains("server list read ", openLine, StringComparison.Ordinal);
+            Assert.Contains(PerfCastTab.JoinWaitPhase + " ", openLine, StringComparison.Ordinal);
+            Assert.Equal(2, lines.Count);
+        });
+    }
+
+    [Fact]
+    public void ARefreshDuringOneServersLoad_ThenAPickOfAnother_ThenARefresh_JoinsTheNewPicksLoad()
+    {
+        StaTestThread.Run(async () =>
+        {
+            var tab = new PerfCastTab();
+            var reads = new HeldReads();
+            tab.InitializeWith(Servers, reads.Read, serverListRead: () => Task.FromResult<IReadOnlyList<DarlingServer>>(Servers));
+            var picker = Named<ComboBox>(tab, "ServerComboBox");
+
+            picker.SelectedItem = Servers[1];
+            var first = tab.RefreshAsync();
+            Assert.Single(reads.Started);
+
+            picker.SelectedItem = Servers[2];
+            Assert.Equal(2, reads.Started.Count);
+            Assert.True(reads.Started[0].Token.IsCancellationRequested, "the older pick's load was not stopped");
+
+            var second = tab.RefreshAsync();
+            Assert.Equal(2, reads.Started.Count);
+            Assert.False(second.IsCompleted, "the refresh returned before the new pick's load it waits for");
+
+            reads.Release.SetResult(new ViewerPerfCastRead(ViewerPerfCastRead.Data, null, Projection()));
+            await first;
+            await second;
+            Assert.Equal(2, reads.Started.Count);
+            Assert.Equal(7, reads.Started[1].Query.Server.ServerId);
+            Assert.False(reads.Started[1].Token.IsCancellationRequested, "the new pick's load was stopped by a refresh of the same pick");
+        });
+    }
+
     private static T Named<T>(PerfCastTab tab, string name) => (T)tab.FindName(name);
 
     /// <summary>Yields to the dispatcher until <paramref name="done"/> holds, at most 200 turns (a bound, not a clock), and fails past

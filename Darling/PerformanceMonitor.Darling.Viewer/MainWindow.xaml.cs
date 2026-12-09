@@ -1357,10 +1357,13 @@ public partial class MainWindow : Window
             return;
         }
 
-        await _refreshLanes.RunLaneAsync(() => MainTabs.SelectedItem is TabItem { Content: ViewerServerTab }, LoadVisibleTabAsync);
+        await _refreshLanes.RunLaneWithReplayAsync(() => MainTabs.SelectedItem is TabItem { Content: ViewerServerTab }, LoadVisibleTabAsync);
     }
 
-    private async Task LoadVisibleTabAsync()
+    /// <summary>Loads the tab on screen. <paramref name="replay"/> is true on a lane pass a trigger asked for while an earlier pass ran
+    /// (<see cref="ViewerRefreshLanes"/>): the PerfCast tab starts no load then when the earlier pass's load already answered its picks
+    /// (#11075).</summary>
+    private async Task LoadVisibleTabAsync(bool replay = false)
     {
         /* The tab whose load this is, read once: the reader may have moved to another tab by the time the load finishes or fails, and
            its stamp or its failure belongs to this one. */
@@ -1408,7 +1411,7 @@ public partial class MainWindow : Window
                     await IdentityCapacityContent.RefreshAsync();
                     break;
                 case TabItem tab when ReferenceEquals(tab, PerfCastTabItem):
-                    await PerfCastContent.RefreshAsync();
+                    await PerfCastContent.RefreshAsync(replay);
                     break;
                 case TabItem tab when ReferenceEquals(tab, AvailabilityGroupsTabItem):
                     await RefreshAvailabilityGroupsAsync();
