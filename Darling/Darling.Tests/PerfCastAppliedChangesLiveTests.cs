@@ -1938,7 +1938,7 @@ public sealed class PerfCastAppliedChangesLiveTests
         await WithStoreAsync(Servers(0), async (postgres, connection, ct) =>
         {
             long id = await StoreRecordAsync(postgres, Changed, Now.AddHours(-2), ct);
-            foreach (var text in new[] { "isolated \u2066text\u2069", "marked \u200Ftext", "marked \u200Etext", "embedded \u202Atext\u202C" })
+            foreach (var text in new[] { "isolated \u2066text\u2069", "marked \u200Ftext", "marked \u200Etext", "arabic marked \u061Ctext", "embedded \u202Atext\u202C" })
             {
                 Assert.Equal("invalid", Parse(await RecordAsync(postgres, ct, note: text)).GetProperty("status").GetString());
                 Assert.Equal("invalid", Parse(await RemoveAsync(postgres, id, ct, reason: text)).GetProperty("status").GetString());

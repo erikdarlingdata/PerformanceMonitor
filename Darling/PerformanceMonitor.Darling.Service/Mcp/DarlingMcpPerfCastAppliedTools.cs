@@ -167,12 +167,12 @@ public sealed class DarlingMcpPerfCastAppliedTools
 
     /// <summary>The note rule, which a remove's reason shares: one line of at most <see cref="PerfCastAppliedChangeStore.MaxNoteLength"/>
     /// characters with no control characters. The Unicode line and paragraph separators (U+2028, U+2029) and the bidi controls (the
-    /// embeddings and overrides U+202A to U+202E, the isolates U+2066 to U+2069 and the marks U+200E and U+200F) count as control
+    /// embeddings and overrides U+202A to U+202E, the isolates U+2066 to U+2069 and the marks U+061C, U+200E and U+200F) count as control
     /// characters here, so a value written to the service log can neither break the line in a viewer nor show the line reversed. Every
     /// other format character is accepted (#11179): the zero-width joiner and non-joiner (U+200D, U+200C) that Persian text and emoji
     /// sequences need, the soft hyphen (U+00AD) and U+FEFF.</summary>
     internal static bool IsOneLine(string text) => text.Length <= PerfCastAppliedChangeStore.MaxNoteLength && !text.Any(static c =>
-        char.IsControl(c) || c is '\u2028' or '\u2029' or '\u200E' or '\u200F' or (>= '\u202A' and <= '\u202E') or (>= '\u2066' and <= '\u2069'));
+        char.IsControl(c) || c is '\u2028' or '\u2029' or '\u061C' or '\u200E' or '\u200F' or (>= '\u202A' and <= '\u202E') or (>= '\u2066' and <= '\u2069'));
 
     /// <summary>How many reopened ids a remove's answer lists. <c>reopened</c> counts them all.</summary>
     internal const int ReopenedIdsListed = 20;
