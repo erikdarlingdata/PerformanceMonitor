@@ -166,8 +166,11 @@ public sealed class DarlingMcpPerfCastAppliedTools
     }
 
     /// <summary>The note rule, which a remove's reason shares: one line of at most <see cref="PerfCastAppliedChangeStore.MaxNoteLength"/>
-    /// characters with no control characters.</summary>
-    internal static bool IsOneLine(string text) => text.Length <= PerfCastAppliedChangeStore.MaxNoteLength && !text.Any(char.IsControl);
+    /// characters with no control characters. The Unicode line and paragraph separators (U+2028, U+2029) and the format characters
+    /// (category Cf, which holds the bidi overrides such as U+202E) count as control characters here, so a value written to the service log
+    /// can neither break the line in a viewer nor show the line reversed.</summary>
+    internal static bool IsOneLine(string text) => text.Length <= PerfCastAppliedChangeStore.MaxNoteLength && !text.Any(static c =>
+        char.IsControl(c) || CharUnicodeInfo.GetUnicodeCategory(c) is UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator or UnicodeCategory.Format);
 
     /// <summary>How many reopened ids a remove's answer lists. <c>reopened</c> counts them all.</summary>
     internal const int ReopenedIdsListed = 20;
@@ -182,6 +185,7 @@ public sealed class DarlingMcpPerfCastAppliedTools
         "In the same transaction, a record that was measured, or unmeasured at measurement for an overlapping change or too few controls, returns to measuring when the removed record " +
         "was on its server or one of its controls inside its windows. The next hourly pass measures it again against the control set it chose at start. " +
         "A control left out at start for the removed record stays out: a set is chosen once and never gains a member. A record unmeasured at start is never reopened. " +
+        "A record whose week before began more than 396 days ago keeps its answer: the hourly CPU rollup it is measured from keeps 396 days. " +
         "The removed record goes from the class counts at once. Recording the same change again writes a new row with a new id. Nothing changes get_headroom_projection. " +
         "Deletes one config.perfcast_applied_changes row and updates only state and measured_at on the reopened rows. " +
         "Answer: {status:\"removed\"|\"unchanged\", server, removed_by, reason, applied_change, reopened, reopened_ids (at most 20), message}. " +
@@ -227,9 +231,10 @@ public sealed class DarlingMcpPerfCastAppliedTools
             }
 
             logger?.LogInformation(
-                "MCP write remove_perfcast_applied_change by {Identity}: {Server} {Id} {Class} {Kind} {Key} {AppliedAt} {State} {RecordedBy} reopened {Count}: {Reason}",
+                "MCP write remove_perfcast_applied_change by {Identity}: {Server} {Id} {Class} {Kind} {Key} applied {AppliedAt} recorded {RecordedAt} by {RecordedBy} state {State} measured {MeasuredAt} note {Note} reopened {Count}: {Reason}",
                 ReadCaller.WriteIdentity(), resolved.DisplayName, row.AppliedChangeId, row.ChangeClass, row.ConsumerKind, row.ConsumerKey,
-                row.AppliedAt.ToString("o", CultureInfo.InvariantCulture), row.State, row.RecordedBy, reopened.Count, why);
+                row.AppliedAt.ToString("o", CultureInfo.InvariantCulture), row.RecordedAt.ToString("o", CultureInfo.InvariantCulture), row.RecordedBy,
+                row.State, row.MeasuredAt?.ToString("o", CultureInfo.InvariantCulture), row.Note, reopened.Count, why);
 
             return JsonSerializer.Serialize(new
             {

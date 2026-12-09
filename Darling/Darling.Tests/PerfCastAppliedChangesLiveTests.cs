@@ -979,9 +979,141 @@ public sealed class PerfCastAppliedChangesLiveTests
             Assert.Equal(AppliedChangeRules.StateMeasuring, (await RowAsync(connection, id, ct)).State);
 
             Assert.Equal("removed", Parse(await RemoveAsync(postgres, id, ct)).GetProperty("status").GetString());
-            Assert.False(await PerfCastAppliedChangeStore.WriteMeasureAsync(postgres, id, AppliedChangeRules.StateMeasured, Now, "{\"state\": \"measured\"}", 30, ct));
+            Assert.False(await PerfCastAppliedChangeStore.WriteMeasureAsync(
+                postgres, id, AppliedChangeRules.StateMeasured, Now, "{\"state\": \"measured\"}", applied.AddDays(-8), Now, [], 30, ct));
             Assert.False(await PerfCastAppliedChangeStore.WriteStartAsync(postgres, id, AppliedChangeRules.StateMeasuring, [Changed + 1], Now, null, null, "{}", 30, ct));
             Assert.Equal(0, await RowCountAsync(connection, ct));
+        });
+    }
+
+    /// <summary>The pass's reads from <paramref name="inner"/>, with <paramref name="hook"/> run once, inside the pass's first hours read: after
+    /// the pass has read the window's records and before it writes, so the test acts on the store while the pass is held there.</summary>
+    private static PerfCastAppliedChangeReads HeldAtFirstHours(PerfCastAppliedChangeReads inner, Func<Task> hook)
+    {
+        bool ran = false;
+        return new PerfCastAppliedChangeReads
+        {
+            Hours = async (serverId, from, to, token) =>
+            {
+                if (!ran)
+                {
+                    ran = true;
+                    await hook();
+                }
+
+                return await inner.Hours(serverId, from, to, token);
+            },
+            Counts = inner.Counts,
+            CeilingCores = inner.CeilingCores,
+        };
+    }
+
+    [Fact]
+    public async Task ARemoveBetweenTheMeasurementsReadAndItsWrite_LeavesTheRowMeasuring_AndTheNextPassMeasuresItWithoutTheRecord()
+    {
+        await WithStoreAsync(Servers(11), async (postgres, connection, ct) =>
+        {
+            var applied = Now.AddDays(-8);
+            long id = await StoreRecordAsync(postgres, Changed, applied, ct);
+            var reads = Reads((server, hour) => server == Changed ? (hour >= applied ? 0.4 : 0.5) : 0.5);
+            await PassAsync(postgres, applied.AddDays(1), reads, ct);
+            Assert.Equal(AppliedChangeRules.StateMeasuring, (await RowAsync(connection, id, ct)).State);
+            long overlapping = await StoreRecordAsync(postgres, Changed, applied.AddDays(2), ct);
+
+            /* The pass has read the window's records, overlapping among them, when the remove lands. The row is still measuring, so the
+               remove's reopen does not name it. */
+            string? removed = null;
+            var held = HeldAtFirstHours(reads, async () => removed = await RemoveAsync(postgres, overlapping, ct));
+            var pass = await PassAsync(postgres, Now, held, ct);
+            var answer = Parse(removed!);
+            Assert.Equal("removed", answer.GetProperty("status").GetString());
+            Assert.Equal(0, answer.GetProperty("reopened").GetInt32());
+
+            var row = await RowAsync(connection, id, ct);
+            Assert.Equal(AppliedChangeRules.StateMeasuring, row.State);
+            Assert.Equal(0, pass.Unmeasured);
+            Assert.Equal(0, pass.Measured);
+            Assert.Equal(1, pass.StillMeasuring);
+
+            var next = await PassAsync(postgres, Now, reads, ct);
+            Assert.Equal(1, next.Measured);
+            var measured = await RowAsync(connection, id, ct);
+            Assert.Equal(AppliedChangeRules.StateMeasured, measured.State);
+            var result = Parse(measured.Result!);
+            Assert.Equal(11, result.GetProperty("control_count").GetInt32());
+            Assert.Equal(JsonValueKind.Null, result.GetProperty("not_measured_reason").ValueKind);
+        });
+    }
+
+    [Fact]
+    public async Task ARowStartedAndMeasuredInOnePass_IsReopenedByTheRemoveOfItsOverlappingRecord()
+    {
+        await WithStoreAsync(Servers(11), async (postgres, connection, ct) =>
+        {
+            /* The first pass to reach the row runs after its week has settled, so it starts and measures it with one time. The overlapping
+               record lands after the start's read, so the start chooses the full set and the measurement in the same pass finds the overlap. */
+            var applied = Now.AddDays(-8);
+            long id = await StoreRecordAsync(postgres, Changed, applied, ct);
+            long overlapping = 0;
+            var reads = Reads((server, hour) => server == Changed ? (hour >= applied ? 0.4 : 0.5) : 0.5);
+            await PassAsync(postgres, Now, HeldAtFirstHours(reads, async () => overlapping = await StoreRecordAsync(postgres, Changed, applied.AddDays(2), ct)), ct);
+            var row = await RowAsync(connection, id, ct);
+            Assert.Equal(AppliedChangeRules.StateUnmeasured, row.State);
+            Assert.Equal(11, row.Controls!.Length);
+            Assert.Equal(AppliedChangeRules.ReasonOverlappingChange, Parse(row.Result!).GetProperty("not_measured_reason").GetString());
+            Assert.True(await ScalarAsync<bool>(connection, ct,
+                "SELECT measured_at = controls_chosen_at FROM config.perfcast_applied_changes WHERE applied_change_id = $1", id));
+
+            var root = Parse(await RemoveAsync(postgres, overlapping, ct));
+            Assert.Equal(new[] { id }, ReopenedIds(root));
+            Assert.Equal(AppliedChangeRules.StateMeasuring, (await RowAsync(connection, id, ct)).State);
+        });
+    }
+
+    [Fact]
+    public async Task ALineOrParagraphSeparatorOrAFormatCharacter_IsRefusedInTheNoteAndTheReason()
+    {
+        await WithStoreAsync(Servers(0), async (postgres, connection, ct) =>
+        {
+            long id = await StoreRecordAsync(postgres, Changed, Now.AddHours(-2), ct);
+            foreach (var text in new[] { "first\u2028second", "first\u2029second", "reversed \u202Etxet" })
+            {
+                Assert.Equal("invalid", Parse(await RecordAsync(postgres, ct, note: text)).GetProperty("status").GetString());
+                Assert.Equal("invalid", Parse(await RemoveAsync(postgres, id, ct, reason: text)).GetProperty("status").GetString());
+            }
+
+            Assert.Equal(1, await RowCountAsync(connection, ct));
+            Assert.Equal(id, await ScalarAsync<long>(connection, ct, "SELECT applied_change_id FROM config.perfcast_applied_changes"));
+        });
+    }
+
+    [Fact]
+    public async Task ARemove_ReopensOnlyRowsWhoseWindowsTheHourlyRollupStillKeeps()
+    {
+        await WithStoreAsync(Servers(1), async (postgres, connection, ct) =>
+        {
+            /* Two measured rows written straight to the store: one whose week before began 380 days ago, inside the rollup's 396 days, and
+               one whose week before began 397 days ago, past them. A mistaken record sits inside each row's windows. */
+            async Task<(long Row, long Mistaken)> MeasuredAsync(int daysAgo)
+            {
+                var applied = Now.AddDays(-daysAgo);
+                long row = await StoreRecordAsync(postgres, Changed, applied, ct);
+                await ExecAsync(connection, ct,
+                    "UPDATE config.perfcast_applied_changes SET state = 'measured', control_server_ids = $2, controls_chosen_at = $3, measured_at = $4, result = $5::jsonb WHERE applied_change_id = $1",
+                    row, new[] { Changed + 1 }, applied.AddDays(1), applied.AddDays(8), "{\"state\": \"measured\"}");
+                return (row, await StoreRecordAsync(postgres, Changed, applied.AddDays(2), ct));
+            }
+
+            var kept = await MeasuredAsync(373);
+            var aged = await MeasuredAsync(390);
+
+            Assert.Equal(new[] { kept.Row }, ReopenedIds(Parse(await RemoveAsync(postgres, kept.Mistaken, ct))));
+            Assert.Equal(AppliedChangeRules.StateMeasuring, (await RowAsync(connection, kept.Row, ct)).State);
+
+            var root = Parse(await RemoveAsync(postgres, aged.Mistaken, ct));
+            Assert.Equal("removed", root.GetProperty("status").GetString());
+            Assert.Equal(0, root.GetProperty("reopened").GetInt32());
+            Assert.Equal(AppliedChangeRules.StateMeasured, (await RowAsync(connection, aged.Row, ct)).State);
         });
     }
 

@@ -330,9 +330,12 @@ internal static class PerfCastAppliedChangePass
         var effect = AppliedChangeEffectEngine.Measure(changed, chosen, controls, row.AppliedAt, now, Math.Max(0, sameEngineServers - 1));
         var result = ResultOf(effect, excludedAtStart);
         var state = effect.State;
-        await PerfCastAppliedChangeStore.WriteMeasureAsync(
-            postgres, row.AppliedChangeId, state, state == AppliedChangeRules.StateMeasuring ? null : now, Json(result), StatementSeconds, token);
-        return state;
+        // The write applies only while the window's other records are the ones read above: a remove or a record in between leaves the
+        // row measuring, and it counts as still measuring.
+        bool written = await PerfCastAppliedChangeStore.WriteMeasureAsync(
+            postgres, row.AppliedChangeId, state, state == AppliedChangeRules.StateMeasuring ? null : now, Json(result),
+            window.BeforeStartUtc, window.AfterEndUtc, appliedTimes.Select(static a => a.Id).ToList(), StatementSeconds, token);
+        return written ? state : AppliedChangeRules.StateMeasuring;
     }
 
     /// <summary>The stored answer of a measurement. Every double that is NaN or infinite is written as null.</summary>
@@ -414,7 +417,7 @@ internal static class PerfCastAppliedChangePass
     /// </summary>
     private static async Task<AppliedChangeServer> BuildAsync(
         PerfCastAppliedServer server, PerfCastAppliedServer changed, DateTime hoursFrom, DateTime hoursTo, DateTime countsTo,
-        IReadOnlyList<(int ServerId, DateTime AppliedAt)> appliedTimes, IReadOnlyList<PerfCastNamedChangeWindow> windows,
+        IReadOnlyList<(long Id, int ServerId, DateTime AppliedAt)> appliedTimes, IReadOnlyList<PerfCastNamedChangeWindow> windows,
         PerfCastAppliedChangeReads reads, bool atStart, CancellationToken token)
     {
         IReadOnlyList<AppliedChangeHour> hours = [];
