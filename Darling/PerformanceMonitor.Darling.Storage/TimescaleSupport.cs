@@ -9488,7 +9488,9 @@ AND   j.hypertable_name = '{relation}'";
     ///
     /// <para><paramref name="batchMetadata"/> (#10567, set from <see cref="BatchMetadataCatalogSql"/>) reads each
     /// unfiltered oldest row through <see cref="OldestRowSql"/>'s compressed batch metadata walk. Every value is the
-    /// plain <c>min</c>'s value either way, and without it the text is the plain <c>min</c> statement.</para>
+    /// plain <c>min</c>'s value either way, and without it the text is the plain <c>min</c> statement. With it, an
+    /// oldest-row expression the statement names more than once (#11141: a leaf slot names its own relation in three
+    /// columns) is read once, from a materialized CTE.</para>
     /// </summary>
     public static string RetentionArmSafetySql(
         string relation, string sourceTimeColumn, IReadOnlyList<string> coverageRelations, IReadOnlySet<string>? absentRelations = null,
