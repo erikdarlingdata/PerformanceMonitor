@@ -115,7 +115,11 @@ public static class ChangeWatchPlanForcing
         return type == Auto ? $"{Prefix}{Auto}: automatic plan correction]" : $"{Prefix}{type}]";
     }
 
-    /// <summary>The forcing type a description names; <c>unknown</c> when it names none.</summary>
+    /// <summary>
+    /// The forcing type a description names: the run of ASCII letters after its last <c>" [forcing type "</c>, through <see cref="Normalize"/>,
+    /// so <c>unknown</c> when it names none. The collector writes only ASCII forcing types. The applied-change suggestions read
+    /// (<c>PerfCastAppliedChangeStore.ReadPlanForceSuggestionsAsync</c>) takes the same token in SQL to leave out AUTO and NONE (#11188).
+    /// </summary>
     public static string Parse(string? description)
     {
         if (description is null)
@@ -131,7 +135,7 @@ public static class ChangeWatchPlanForcing
 
         start += Prefix.Length;
         var end = start;
-        while (end < description.Length && char.IsLetter(description[end]))
+        while (end < description.Length && char.IsAsciiLetter(description[end]))
         {
             end++;
         }

@@ -118,8 +118,8 @@ internal static class DarlingMcpAppliedChangesSection
         return parts.Count == 0 ? null : string.Join(" ", parts);
     }
 
-    /// <summary>The server's suggested records: the newest plan forces read, filtered here by forcing type so the one parser stays the one
-    /// rule. A store error or timeout answers the reason and no suggestion; the caller's own cancellation propagates.</summary>
+    /// <summary>The server's suggested records: the newest offerable plan forces the read takes, which leaves out AUTO and NONE itself by
+    /// the one forcing-type rule. A store error or timeout answers the reason and no suggestion; the caller's own cancellation propagates.</summary>
     private static async Task<Suggestions> ReadSuggestionsAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, DateTime nowUtc, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
@@ -137,19 +137,16 @@ internal static class DarlingMcpAppliedChangesSection
     }
 
     /// <summary>
-    /// The candidates offered as suggested records: a forcing type of MANUAL or unknown (AUTO is automatic plan correction, SQL Server's
-    /// action, and NONE is an unforce). The read already left out the recorded forces and the forces without a query hash, before its
-    /// limit, and took both counts over the whole window (#11185).
+    /// The candidates offered as suggested records, every one the read took: its SQL leaves out the AUTO forces (automatic plan correction,
+    /// SQL Server's action) and the NONE forces (an unforce) by <see cref="ChangeWatchPlanForcing.Parse"/>'s rule, so each candidate's
+    /// forcing type is MANUAL or unknown, and it leaves out the recorded forces and the forces without a query hash, all before its limit,
+    /// and takes both counts over the whole window from the same test (#11185, #11188). Nothing is filtered here.
     /// </summary>
     internal static Suggestions Pick(PerfCastPlanForceSuggestions read, string serverName)
     {
         ArgumentNullException.ThrowIfNull(read);
-        var offered = read.Candidates.Where(c => IsOfferedForcingType(c.Change.PlanForcingType)).ToList();
-        return new Suggestions(offered, read.OfferableTotal, read.WithoutHash, serverName);
+        return new Suggestions(read.Candidates.ToList(), read.OfferableTotal, read.WithoutHash, serverName);
     }
-
-    private static bool IsOfferedForcingType(string? forcingType) =>
-        forcingType is ChangeWatchPlanForcing.Manual or ChangeWatchPlanForcing.Unknown;
 
     /// <summary>One suggested record: the change, the exact <c>record_perfcast_applied_change</c> arguments and a sentence.</summary>
     internal static JsonObject SuggestionEntry(PerfCastPlanForceCandidate candidate, string serverName)
