@@ -13,6 +13,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using NpgsqlTypes;
+using PerformanceMonitor.Analysis.PerfCast;
 
 namespace PerformanceMonitor.Darling.Storage;
 
@@ -32,6 +33,20 @@ public static partial class DarlingHeadroomReader
     /// <summary>The consumer spilled to tempdb, by the rule QUERY_SPILLS counts a spilling query by: a row that ran
     /// (delta_execution_count above 0) and spilled (delta_spills above 0).</summary>
     public const string SpillLinkSource = "spill";
+
+    /// <summary>
+    /// #10536: the change class <c>record_perfcast_applied_change</c> takes for acting on a link of <paramref name="source"/>, so a link
+    /// says which class to record, and the ceilings section ranks a consumer by its links' classes. A forced plan and an automatic tuning
+    /// recommendation (FORCE_LAST_GOOD_PLAN) are plan forces. A spill's direct fix is a memory grant hint or a rewrite, a query change. Any
+    /// other source has no class and never ranks a consumer.
+    /// </summary>
+    public static string? ChangeClassOfLinkSource(string source) => source switch
+    {
+        ForcedPlanLinkSource => AppliedChangeRules.ClassPlanForce,
+        PlanCorrectionLinkSource => AppliedChangeRules.ClassPlanForce,
+        SpillLinkSource => AppliedChangeRules.ClassQueryChange,
+        _ => null,
+    };
 
     /// <summary>
     /// The findings of the query hashes in $2 inside [$3, $4). Forced plans and automatic tuning recommendations are keyed by
