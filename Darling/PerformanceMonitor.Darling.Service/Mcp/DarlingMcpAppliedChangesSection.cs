@@ -118,8 +118,8 @@ internal static class DarlingMcpAppliedChangesSection
         return parts.Count == 0 ? null : string.Join(" ", parts);
     }
 
-    /// <summary>The server's suggested records: the newest plan forces read, filtered here by forcing type so the one parser stays the one
-    /// rule. A store error or timeout answers the reason and no suggestion; the caller's own cancellation propagates.</summary>
+    /// <summary>The server's suggested records: the newest offerable plan forces the read takes, which leaves out AUTO and NONE itself by
+    /// the one forcing-type rule. A store error or timeout answers the reason and no suggestion; the caller's own cancellation propagates.</summary>
     private static async Task<Suggestions> ReadSuggestionsAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, DateTime nowUtc, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
@@ -137,19 +137,16 @@ internal static class DarlingMcpAppliedChangesSection
     }
 
     /// <summary>
-    /// The candidates offered as suggested records: a forcing type of MANUAL or unknown (AUTO is automatic plan correction, SQL Server's
-    /// action, and NONE is an unforce). The read already left out the recorded forces and the forces without a query hash, before its
-    /// limit, and took both counts over the whole window (#11185).
+    /// The candidates offered as suggested records, every one the read took: its SQL leaves out the AUTO forces (automatic plan correction,
+    /// SQL Server's action) and the NONE forces (an unforce) by <see cref="ChangeWatchPlanForcing.Parse"/>'s rule, so each candidate's
+    /// forcing type is MANUAL or unknown, and it leaves out the recorded forces and the forces without a query hash, all before its limit,
+    /// and takes both counts over the whole window from the same test (#11185, #11188). Nothing is filtered here.
     /// </summary>
     internal static Suggestions Pick(PerfCastPlanForceSuggestions read, string serverName)
     {
         ArgumentNullException.ThrowIfNull(read);
-        var offered = read.Candidates.Where(c => IsOfferedForcingType(c.Change.PlanForcingType)).ToList();
-        return new Suggestions(offered, read.OfferableTotal, read.WithoutHash, serverName);
+        return new Suggestions(read.Candidates.ToList(), read.OfferableTotal, read.WithoutHash, serverName);
     }
-
-    private static bool IsOfferedForcingType(string? forcingType) =>
-        forcingType is ChangeWatchPlanForcing.Manual or ChangeWatchPlanForcing.Unknown;
 
     /// <summary>One suggested record: the change, the exact <c>record_perfcast_applied_change</c> arguments and a sentence.</summary>
     internal static JsonObject SuggestionEntry(PerfCastPlanForceCandidate candidate, string serverName)
@@ -345,6 +342,10 @@ internal static class DarlingMcpAppliedChangesSection
         /* #11179: a measuring row answers as the pass's measuring answer does, its whole set counted, none dropped and no reason or paired
            hours, also when a reopen left the stored answer of its last measurement in place until the next pass measures it again. */
         bool isMeasuring = row.State == AppliedChangeRules.StateMeasuring;
+        /* #11193: the start write and every measuring pass store state measuring, and a finished measurement stores measured or
+           unmeasured, so a measuring row whose stored state is another is reopened: its counted_after_hours is its last measurement's
+           count until the next pass counts the after window again, and its sentence says so. */
+        bool isReopened = isMeasuring && Str(result, "state") is string stored && stored != AppliedChangeRules.StateMeasuring;
         string? reason = isMeasuring ? null : Str(result, "not_measured_reason");
         int controlCount = isMeasuring ? row.ControlServerIds?.Distinct().Count() ?? 0 : Int(result, "control_count") ?? 0;
         int sameEngine = Int(result, "same_engine_servers") ?? 0;
@@ -384,14 +385,15 @@ internal static class DarlingMcpAppliedChangesSection
         }
 
         entry["sentence"] = Sentence(row.State, reason, window, Int(result, "counted_after_hours") ?? 0, controlCount, sameEngine,
-            effectCores, effectFraction, ofBox, low, high, result?["within_noise"]?.GetValueKind() == JsonValueKind.True);
+            effectCores, effectFraction, ofBox, low, high, result?["within_noise"]?.GetValueKind() == JsonValueKind.True, isReopened);
         return entry;
     }
 
-    /// <summary>The entry's one sentence: what its state means, in the reply's own numbers.</summary>
+    /// <summary>The entry's one sentence: what its state means, in the reply's own numbers. A reopened measuring row
+    /// (<paramref name="reopened"/>) says its count is its last measurement's, which the next hourly pass counts again.</summary>
     internal static string Sentence(
         string state, string? reason, AppliedChangeWindow window, int countedAfter, int controlCount, int sameEngine,
-        double? effectCores, double? effectFraction, double? ofBox, double? low, double? high, bool withinNoise)
+        double? effectCores, double? effectFraction, double? ofBox, double? low, double? high, bool withinNoise, bool reopened = false)
     {
         var ci = CultureInfo.InvariantCulture;
         if (state == AppliedChangeRules.StateRecorded)
@@ -402,8 +404,11 @@ internal static class DarlingMcpAppliedChangesSection
 
         if (state == AppliedChangeRules.StateMeasuring)
         {
-            return string.Create(ci,
-                $"Measuring: {countedAfter} of {AppliedChangeRules.WindowHours} after-window hours counted. No effect is shown until the after window ends at {window.AfterEndUtc:yyyy-MM-dd HH:mm} UTC and {AppliedChangeRules.SettleHours} hours have passed.");
+            string counted = reopened
+                ? string.Create(ci, $"Measuring again: {countedAfter} of {AppliedChangeRules.WindowHours} after-window hours were counted at its last measurement, and the next hourly pass counts them again.")
+                : string.Create(ci, $"Measuring: {countedAfter} of {AppliedChangeRules.WindowHours} after-window hours counted.");
+            return counted + string.Create(ci,
+                $" No effect is shown until the after window ends at {window.AfterEndUtc:yyyy-MM-dd HH:mm} UTC and {AppliedChangeRules.SettleHours} hours have passed.");
         }
 
         if (state == AppliedChangeRules.StateMeasured && effectCores is double e)

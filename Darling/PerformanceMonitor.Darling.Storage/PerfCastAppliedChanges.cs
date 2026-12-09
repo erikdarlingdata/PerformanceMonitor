@@ -244,9 +244,10 @@ ORDER BY change_class";
     /* The server's plan forces captured in ($2, $3]. The query hash comes through collect.query_store_text on (server_id, database_name,
        query_id), the join the ceilings links read uses; a NULL hash is a text row not filled yet, or no row. Every filter runs in forces,
        before any LIMIT (#11185):
-       - The forcing type rides in the description: a description ending with one of the suffixes in $6, the ones the collector writes
-         for AUTO and NONE, is left out, so automatic forces never crowd out a manual one (#11179). Every row so left out parses as AUTO
-         or NONE, and the caller still filters by the one parser.
+       - The forcing type rides in the description, read with ChangeWatchPlanForcing.Parse's rule: the run of ASCII letters after the
+         last ' [forcing type ' (the greedy .* takes the last marker, and [A-Za-z] keeps it ASCII whatever the store's locale), upper-cased.
+         A force whose token is AUTO or NONE is left out, so automatic forces never crowd out a manual one (#11179), and the count and the
+         page come from this one test (#11188). No marker gives NULL, which COALESCE keeps as unknown, so it is offered.
        - A force is recorded when a plan_force query record of its hash on the server has applied_at within $4 hours of the capture on
          either side (a user may record their own time, earlier than the capture), and a recorded force is left out. A NULL hash matches
          no record, so a force without one stays, to be counted.
@@ -273,12 +274,7 @@ WITH forces AS
       AND c.change_kind = 'plan_force'
       AND c.change_time > $2
       AND c.change_time <= $3
-      AND NOT EXISTS
-      (
-          SELECT 1
-          FROM unnest($6::text[]) AS s(suffix)
-          WHERE right(c.description, char_length(s.suffix)) = s.suffix
-      )
+      AND COALESCE(upper(substring(c.description from '.* \[forcing type ([A-Za-z]*)')), '') NOT IN ('AUTO', 'NONE')
       AND NOT EXISTS
       (
           SELECT 1
@@ -597,17 +593,16 @@ WHERE applied_change_id = $1
     /// recorded.</summary>
     public const int SuggestionMatchHours = 24;
 
-    /// <summary>The most plan forces one suggestions read takes, newest first, after the AUTO, NONE, recorded and no-hash forces are left out.</summary>
+    /// <summary>The most plan forces one suggestions read takes, newest first, after the AUTO, NONE, recorded and no-hash forces are left
+    /// out in SQL by <see cref="ChangeWatchPlanForcing.Parse"/>'s rule, so every row it takes is offered.</summary>
     public const int SuggestionReadRows = 50;
-
-    /* The description endings the collector writes for a force that is never offered. */
-    private static readonly string[] NotOfferedSuffixes = [ChangeWatchPlanForcing.Suffix(ChangeWatchPlanForcing.Auto), ChangeWatchPlanForcing.Suffix("NONE")];
 
     /// <summary>
     /// #10536: the server's offerable plan forces a change watch captured in <c>(now - BackdateDays, now]</c>, the window the record tool
-    /// accepts an applied time in, newest first, at most <paramref name="limit"/>. The AUTO and NONE forces the collector wrote, the
-    /// recorded forces and the forces without a query hash are left out before the limit, and the offerable and no-hash totals are
-    /// counted over the whole window in the same statement (#11185). Nothing is written.
+    /// accepts an applied time in, newest first, at most <paramref name="limit"/>. The AUTO and NONE forces (the forcing type
+    /// <see cref="ChangeWatchPlanForcing.Parse"/> reads, taken in SQL by the same rule, #11188), the recorded forces and the forces without
+    /// a query hash are left out before the limit, and the offerable and no-hash totals are counted over the whole window in the same
+    /// statement (#11185), so the page and the offerable total come from one test. Nothing is written.
     /// </summary>
     public static async Task<PerfCastPlanForceSuggestions> ReadPlanForceSuggestionsAsync(
         NpgsqlDataSource postgres, int serverId, DateTime nowUtc, int limit, int commandTimeoutSeconds, CancellationToken cancellationToken)
@@ -621,7 +616,6 @@ WHERE applied_change_id = $1
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = now });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = SuggestionMatchHours });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = limit });
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = NotOfferedSuffixes });
         var rows = new List<PerfCastPlanForceCandidate>();
         int offerable = 0;
         int withoutHash = 0;

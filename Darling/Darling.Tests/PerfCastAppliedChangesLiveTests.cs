@@ -569,11 +569,16 @@ public sealed class PerfCastAppliedChangesLiveTests
     /// <summary>One plan force row on the changed server in <paramref name="watchId"/>, for query <paramref name="queryId"/> in Sales,
     /// its forcing type in the description as the collector writes it (null writes none, which reads as unknown).</summary>
     private static Task ForceAsync(NpgsqlConnection connection, Guid watchId, string key, DateTime at, long queryId, string? forcing, CancellationToken ct) =>
+        ForceRawAsync(connection, watchId, key, at, queryId, forcing is null ? "" : ChangeWatchPlanForcing.Suffix(forcing), ct);
+
+    /// <summary>As <see cref="ForceAsync"/>, the description ending with <paramref name="ending"/> as given.</summary>
+    private static Task ForceRawAsync(NpgsqlConnection connection, Guid watchId, string key, DateTime at, long queryId, string ending, CancellationToken ct) =>
         ExecAsync(connection, ct,
             "INSERT INTO config.change_watch_changes (server_id, change_key, watch_id, change_kind, change_time, description, database_name, query_id, plan_id) VALUES ($1, $2, $3, 'plan_force', $4, $5, 'Sales', $6, $7)",
-            Changed, key, watchId, at,
-            $"Query Store plan forced: query {queryId} in database Sales now uses plan {queryId + 4000}." + (forcing is null ? "" : ChangeWatchPlanForcing.Suffix(forcing)),
-            queryId, queryId + 4000);
+            Changed, key, watchId, at, ForceDescription(queryId, ending), queryId, queryId + 4000);
+
+    private static string ForceDescription(long queryId, string ending) =>
+        $"Query Store plan forced: query {queryId} in database Sales now uses plan {queryId + 4000}." + ending;
 
     /// <summary>The Query Store text row of <paramref name="queryId"/> in Sales on the changed server, with <paramref name="hash"/> (null: not filled yet).</summary>
     private static Task TextAsync(NpgsqlConnection connection, long queryId, string? hash, CancellationToken ct) =>
@@ -663,6 +668,59 @@ public sealed class PerfCastAppliedChangesLiveTests
 
             var root = await WatchesAsync(postgres, ct);
             Assert.Equal(["pf:manual"], SuggestedKeys(root));
+            Assert.Equal(0, root.GetProperty("applied_suggestions_without_hash").GetInt32());
+        });
+    }
+
+    /// <summary>#11188: the suggestions read leaves out AUTO and NONE by the forcing type ChangeWatchPlanForcing.Parse reads, so for every
+    /// description a force is listed and counted exactly when Parse gives MANUAL or unknown, and the offerable count is the listed one.</summary>
+    [Fact]
+    public async Task EachForcingTypeForm_IsListedAndCountedExactlyWhenTheParserOffersIt()
+    {
+        (string Key, string Ending, string Parsed)[] cases =
+        [
+            ("pf:auto-suffix", ChangeWatchPlanForcing.Suffix(ChangeWatchPlanForcing.Auto), ChangeWatchPlanForcing.Auto),
+            ("pf:auto-bare", " [forcing type AUTO]", ChangeWatchPlanForcing.Auto),
+            ("pf:auto-lower", " [forcing type auto]", ChangeWatchPlanForcing.Auto),
+            ("pf:none-suffix", ChangeWatchPlanForcing.Suffix("NONE"), "NONE"),
+            ("pf:none-lower", " [forcing type none]", "NONE"),
+            ("pf:manual-suffix", ChangeWatchPlanForcing.Suffix(ChangeWatchPlanForcing.Manual), ChangeWatchPlanForcing.Manual),
+            ("pf:no-marker", "", ChangeWatchPlanForcing.Unknown),
+            ("pf:no-space", "[forcing type AUTO]", ChangeWatchPlanForcing.Unknown),
+            ("pf:auto-then-manual", " [forcing type AUTO] [forcing type MANUAL]", ChangeWatchPlanForcing.Manual),
+            ("pf:manual-then-auto", " [forcing type MANUAL] [forcing type AUTO]", ChangeWatchPlanForcing.Auto),
+            ("pf:auto-digit", " [forcing type AUTO2]", ChangeWatchPlanForcing.Auto),
+            ("pf:digit-auto", " [forcing type 2AUTO]", ChangeWatchPlanForcing.Unknown),
+            ("pf:auto-accent", " [forcing type AUTO\u00E9]", ChangeWatchPlanForcing.Auto),
+        ];
+        await WithStoreAsync(Servers(0), async (postgres, connection, ct) =>
+        {
+            var watchId = await BaseWatchAsync(connection, postgres, ct);
+            var offered = new List<string>();
+            for (int i = 0; i < cases.Length; i++)
+            {
+                var (key, ending, parsed) = cases[i];
+                long queryId = 2000 + i;
+                Assert.Equal((key, parsed), (key, ChangeWatchPlanForcing.Parse(ForceDescription(queryId, ending))));
+                await ForceRawAsync(connection, watchId, key, Now.AddMinutes(-10 * (i + 1)), queryId, ending, ct);
+                await TextAsync(connection, queryId, "0x" + queryId.ToString(CultureInfo.InvariantCulture), ct);
+                if (parsed is ChangeWatchPlanForcing.Manual or ChangeWatchPlanForcing.Unknown)
+                {
+                    offered.Add(key);
+                }
+            }
+
+            var root = await WatchesAsync(postgres, ct);
+            Assert.Equal(offered, SuggestedKeys(root));
+            foreach (var entry in root.GetProperty("applied_suggestions").EnumerateArray())
+            {
+                string key = entry.GetProperty("change_key").GetString()!;
+                Assert.Equal(cases.Single(c => c.Key == key).Parsed, entry.GetProperty("forcing_type").GetString());
+            }
+
+            /* The offerable total less those listed: 0 when the count and the list come from one test. */
+            int leftOut = root.TryGetProperty("applied_suggestions_left_out", out var left) ? left.GetInt32() : 0;
+            Assert.Equal(0, leftOut);
             Assert.Equal(0, root.GetProperty("applied_suggestions_without_hash").GetInt32());
         });
     }
@@ -1777,6 +1835,23 @@ public sealed class PerfCastAppliedChangesLiveTests
             {
                 Assert.Equal(first.GetProperty(key).ToString(), reopened.GetProperty(key).ToString());
             }
+
+            /* #11193: the reopened row's count is the one its last measurement stored, and its sentence says so, while a first-time
+               measuring row's sentence is the plain measuring one. */
+            string afterEnd = AppliedChangeEffectEngine.Window(applied).AfterEndUtc.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+            string noEffect = $" No effect is shown until the after window ends at {afterEnd} UTC and {AppliedChangeRules.SettleHours} hours have passed.";
+            int firstCounted = first.GetProperty("counted_after_hours").GetInt32();
+            Assert.Equal(
+                $"Measuring: {firstCounted} of {AppliedChangeRules.WindowHours} after-window hours counted." + noEffect,
+                first.GetProperty("sentence").GetString());
+            using var stored = JsonDocument.Parse((await RowAsync(connection, id, ct)).Result!);
+            Assert.Equal(AppliedChangeRules.StateMeasured, stored.RootElement.GetProperty("state").GetString());
+            int lastCounted = stored.RootElement.GetProperty("counted_after_hours").GetInt32();
+            Assert.Equal(AppliedChangeRules.WindowHours, lastCounted);
+            Assert.Equal(lastCounted, reopened.GetProperty("counted_after_hours").GetInt32());
+            Assert.Equal(
+                $"Measuring again: {lastCounted} of {AppliedChangeRules.WindowHours} after-window hours were counted at its last measurement, and the next hourly pass counts them again." + noEffect,
+                reopened.GetProperty("sentence").GetString());
         });
     }
 
