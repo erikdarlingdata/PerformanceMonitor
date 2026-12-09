@@ -164,10 +164,11 @@ public sealed class DarlingMcpChangeWatchTools
                     postgres, resolved.ServerId, resolved.ServerName, appliedOffset, now ?? DateTime.UtcNow, McpCommandDeadlines.ReadSeconds, cancellationToken)
                 : null;
 
-            /* Empty only when the server has no watch, no applied change and no suggested record and the store has no applied class to
-               count: an applied section or suggestions read the store could not read is answered with its reason, never as empty. */
+            /* Empty only when the server has no watch, no applied change, no suggested record and no plan force counted without a hash,
+               and the store has no applied class to count: an applied section or suggestions read the store could not read is answered
+               with its reason, never as empty. */
             if (watches.Count == 0 && (applied is null || (applied.Total == 0 && applied.Classes.Count == 0 && applied.UnavailableReason is null
-                                                           && applied.Suggested is { UnavailableReason: null, Offered.Count: 0 })))
+                                                           && applied.Suggested is { UnavailableReason: null, Offered.Count: 0, WithoutHash: 0 })))
             {
                 /* The change kinds belong to the target's engine: a PostgreSQL target records settings and extensions, never trace flags or plans. */
                 var (_, engineKind) = await DarlingEngineCapability.PostgresTargetFactsAsync(postgres, resolved.ServerId, cancellationToken);

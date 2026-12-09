@@ -799,6 +799,67 @@ public sealed class PerfCastAppliedChangesLiveTests
         });
     }
 
+    /// <summary>#11179 item 3: the read leaves the AUTO and NONE forces out before its row limit, so a manual force older than a full
+    /// read's worth of automatic ones is still offered.</summary>
+    [Fact]
+    public async Task AManualForceBehindAFullReadOfAutoForces_IsStillOffered()
+    {
+        await WithStoreAsync(Servers(0), async (postgres, connection, ct) =>
+        {
+            var watchId = await BaseWatchAsync(connection, postgres, ct);
+            for (int i = 0; i < PerfCastAppliedChangeStore.SuggestionReadRows; i++)
+            {
+                await ForceAsync(connection, watchId, "pf:auto" + i.ToString(CultureInfo.InvariantCulture), Now.AddMinutes(-(i + 1)), 1300 + i,
+                    i % 2 == 0 ? ChangeWatchPlanForcing.Auto : "NONE", ct);
+            }
+
+            await ForceAsync(connection, watchId, "pf:manual-behind", Now.AddHours(-3), 1399, ChangeWatchPlanForcing.Manual, ct);
+            await TextAsync(connection, 1399, "0xD1", ct);
+
+            var root = await WatchesAsync(postgres, ct);
+            Assert.Equal(["pf:manual-behind"], SuggestedKeys(root));
+            Assert.Equal(0, root.GetProperty("applied_suggestions_without_hash").GetInt32());
+        });
+    }
+
+    /// <summary>#11179 item 2: each count in the suggestions note reads in the singular for 1 and the plural above it.</summary>
+    [Fact]
+    public void TheSuggestionsNote_IsSingularForACountOfOne()
+    {
+        Assert.Equal(
+            "1 plan force is not offered because its Query Store text, which carries the query hash a record needs, is not collected yet. " +
+            "1 more suggested record is left out (at most 10 per call, newest change_time first, cut before any applied change to stay within 8,192 bytes). " +
+            "A recorded suggestion is no longer offered, so the next call shows the next ones.",
+            DarlingMcpAppliedChangesSection.SuggestionsNote(1, 1));
+        Assert.Equal(
+            "2 plan forces are not offered because their Query Store text, which carries the query hash a record needs, is not collected yet. " +
+            "3 more suggested records are left out (at most 10 per call, newest change_time first, cut before any applied change to stay within 8,192 bytes). " +
+            "A recorded suggestion is no longer offered, so the next call shows the next ones.",
+            DarlingMcpAppliedChangesSection.SuggestionsNote(2, 3));
+        Assert.Null(DarlingMcpAppliedChangesSection.SuggestionsNote(0, 0));
+    }
+
+    /// <summary>#11179 item 4: a server with no watch on a store with no applied change, whose one plan force has no query hash yet,
+    /// answers the reply with the count and its note, not status empty.</summary>
+    [Fact]
+    public async Task NoWatchNoRecord_AndOneForceWithoutAHash_AnswersTheCount_NotEmpty()
+    {
+        await WithStoreAsync(Servers(0), async (postgres, connection, ct) =>
+        {
+            var watchId = await BaseWatchAsync(connection, postgres, ct);
+            await ForceAsync(connection, watchId, "pf:no-hash", Now.AddHours(-1), 1401, ChangeWatchPlanForcing.Manual, ct);
+
+            /* The base watch is closed, so state open lists no watch. */
+            var open = await WatchesAsync(postgres, ct, state: "open");
+            Assert.True(open.TryGetProperty("watch_count", out var watchCount), "the reply answered status empty, not the watches");
+            Assert.Equal(0, watchCount.GetInt32());
+            Assert.Empty(SuggestedKeys(open));
+            Assert.Equal(1, open.GetProperty("applied_suggestions_without_hash").GetInt32());
+            Assert.StartsWith("1 plan force is not offered because its Query Store text",
+                open.GetProperty("applied_suggestions_note").GetString(), StringComparison.Ordinal);
+        });
+    }
+
     /// <summary>A measured row written straight to the store on the changed server, <paramref name="hoursAgo"/> hours before now, with a
     /// ceiling of <paramref name="ceiling"/> cores (null for none) and an effect that delivers <paramref name="delivered"/> of a 2-core
     /// ceiling: effect_cores = -delivered x 2.</summary>
@@ -972,6 +1033,27 @@ public sealed class PerfCastAppliedChangesLiveTests
             Assert.Equal(0.245, index.GetProperty("median_delivered_fraction").GetDouble());
             Assert.True(index.GetProperty("far_below").GetBoolean());
             Assert.StartsWith("index changes here deliver a median 24.5% of their ceiling (3 measured). That is far below",
+                index.GetProperty("sentence").GetString(), StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#11169: a median on an effect of exactly 0 is 0 in the reply, not -0. Two rows store effect_cores 0, which the fraction
+    /// negates to -0 in PostgreSQL, and the median of 3 is the middle row's value, so it shows 0 and "a median 0%".</summary>
+    [Fact]
+    public async Task AMedianOnAnEffectOfZero_ShowsZero_NotNegativeZero()
+    {
+        await WithStoreAsync(Servers(1), async (postgres, connection, ct) =>
+        {
+            await MeasuredRowAsync(connection, ct, "index", 30, -0.0);
+            await MeasuredRowAsync(connection, ct, "index", 31, -0.0);
+            await MeasuredRowAsync(connection, ct, "index", 32, 0.3);
+
+            var index = await ClassAsync(postgres, "index", ct);
+            Assert.Equal(3, index.GetProperty("measured_with_ceiling").GetInt32());
+            double median = index.GetProperty("median_delivered_fraction").GetDouble();
+            Assert.Equal(0.0, median);
+            Assert.False(double.IsNegative(median), "median_delivered_fraction is -0");
+            Assert.StartsWith("index changes here deliver a median 0% of their ceiling (3 measured). That is far below",
                 index.GetProperty("sentence").GetString(), StringComparison.Ordinal);
         });
     }

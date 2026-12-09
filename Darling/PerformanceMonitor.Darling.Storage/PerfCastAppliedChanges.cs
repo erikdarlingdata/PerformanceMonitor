@@ -200,7 +200,9 @@ ORDER BY change_class";
     /* The server's plan forces captured in ($2, $3], newest first, at most $5. The query hash comes through collect.query_store_text on
        (server_id, database_name, query_id), the join the ceilings links read uses; a NULL hash is a text row not filled yet. recorded is
        true when a plan_force query record of that hash on the server has applied_at within $4 hours of the capture on either side: a
-       user may record their own time, earlier than the capture. The forcing type rides in the description, so the caller filters by it. */
+       user may record their own time, earlier than the capture. The forcing type rides in the description: a description ending with one
+       of the suffixes in $6, the ones the collector writes for AUTO and NONE, is left out before the LIMIT, so automatic forces never
+       crowd out a manual one (#11179). Every row so left out parses as AUTO or NONE, and the caller still filters by the one parser. */
     private const string PlanForceSuggestionsSql = @"
 SELECT c.change_key,
        c.watch_id,
@@ -230,6 +232,12 @@ WHERE c.server_id = $1
   AND c.change_kind = 'plan_force'
   AND c.change_time > $2
   AND c.change_time <= $3
+  AND NOT EXISTS
+  (
+      SELECT 1
+      FROM unnest($6::text[]) AS s(suffix)
+      WHERE right(c.description, char_length(s.suffix)) = s.suffix
+  )
 ORDER BY c.change_time DESC, c.change_key DESC
 LIMIT $5";
 
@@ -393,8 +401,9 @@ WHERE applied_change_id = $1
         while (await reader.ReadAsync(cancellationToken))
         {
             double? median = reader.IsDBNull(4) ? null : reader.GetDouble(4);
+            /* #11169: PostgreSQL negates an effect of 0 to -0 and Math.Round keeps the sign, so + 0.0 turns -0 into 0 for every reply. */
             rows.Add(new PerfCastAppliedClassRecord(reader.GetString(0), reader.GetInt32(1), reader.GetInt32(2), reader.GetInt32(3),
-                median is double m && double.IsFinite(m) ? Math.Round(m, MedianDigits, MidpointRounding.AwayFromZero) : null));
+                median is double m && double.IsFinite(m) ? Math.Round(m, MedianDigits, MidpointRounding.AwayFromZero) + 0.0 : null));
         }
 
         return rows;
@@ -404,12 +413,15 @@ WHERE applied_change_id = $1
     /// recorded.</summary>
     public const int SuggestionMatchHours = 24;
 
-    /// <summary>The most plan forces one suggestions read takes, newest first, before the caller filters them by forcing type.</summary>
+    /// <summary>The most plan forces one suggestions read takes, newest first, after the AUTO and NONE forces are left out.</summary>
     public const int SuggestionReadRows = 50;
+
+    /* The description endings the collector writes for a force that is never offered. */
+    private static readonly string[] NotOfferedSuffixes = [ChangeWatchPlanForcing.Suffix(ChangeWatchPlanForcing.Auto), ChangeWatchPlanForcing.Suffix("NONE")];
 
     /// <summary>
     /// #10536: the server's plan forces a change watch captured in <c>(now - BackdateDays, now]</c>, the window the record tool accepts an
-    /// applied time in, newest first, at most <paramref name="limit"/>. Each carries its query hash (null until the Query Store text row has
+    /// applied time in, newest first, at most <paramref name="limit"/> after the AUTO and NONE forces the collector wrote are left out. Each carries its query hash (null until the Query Store text row has
     /// one) and whether a record already matches it. Nothing is written.
     /// </summary>
     public static async Task<IReadOnlyList<PerfCastPlanForceCandidate>> ReadPlanForceSuggestionsAsync(
@@ -424,6 +436,7 @@ WHERE applied_change_id = $1
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = now });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = SuggestionMatchHours });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = limit });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = NotOfferedSuffixes });
         var rows = new List<PerfCastPlanForceCandidate>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))

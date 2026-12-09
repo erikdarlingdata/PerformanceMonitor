@@ -93,21 +93,24 @@ internal static class DarlingMcpAppliedChangesSection
     }
 
     /// <summary>What <c>applied_suggestions_note</c> says: why forces without a query hash are not offered, and how left-out ones are
-    /// reached. Null when neither applies.</summary>
-    private static string? SuggestionsNote(int withoutHash, int leftOut)
+    /// reached, each in the singular for a count of 1. Null when neither applies.</summary>
+    internal static string? SuggestionsNote(int withoutHash, int leftOut)
     {
         var ci = CultureInfo.InvariantCulture;
         var parts = new List<string>(2);
         if (withoutHash > 0)
         {
-            parts.Add(string.Create(ci,
-                $"{withoutHash} plan forces are not offered because their Query Store text, which carries the query hash a record needs, is not collected yet."));
+            parts.Add(withoutHash == 1
+                ? "1 plan force is not offered because its Query Store text, which carries the query hash a record needs, is not collected yet."
+                : string.Create(ci,
+                    $"{withoutHash} plan forces are not offered because their Query Store text, which carries the query hash a record needs, is not collected yet."));
         }
 
         if (leftOut > 0)
         {
+            string counted = leftOut == 1 ? "1 more suggested record is" : string.Create(ci, $"{leftOut} more suggested records are");
             parts.Add(string.Create(ci,
-                $"{leftOut} more suggested records are left out (at most {SuggestionsShown} per call, newest change_time first, cut before any applied change to stay within {CapBytes:#,0} bytes). A recorded suggestion is no longer offered, so the next call shows the next ones."));
+                $"{counted} left out (at most {SuggestionsShown} per call, newest change_time first, cut before any applied change to stay within {CapBytes:#,0} bytes). A recorded suggestion is no longer offered, so the next call shows the next ones."));
         }
 
         return parts.Count == 0 ? null : string.Join(" ", parts);
