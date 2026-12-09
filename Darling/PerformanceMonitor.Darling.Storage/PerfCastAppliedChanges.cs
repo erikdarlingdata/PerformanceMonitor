@@ -36,8 +36,9 @@ public sealed record PerfCastAppliedChange(
     string? ResultJson);
 
 /// <summary>One change class's record over the whole store (#10536): how many changes of the class were recorded, how many were measured,
-/// how many measured ones carry a ceiling (<paramref name="MeasuredWithCeiling"/>), and the median over those of the delivered fraction,
-/// cores saved over the ceiling (null when none of them has an effect number and a ceiling above 0, or the median is not finite).</summary>
+/// how many were measured with an effect number and a ceiling above 0 (<paramref name="MeasuredWithCeiling"/>), and the median over
+/// exactly those of the delivered fraction, cores saved over the ceiling, rounded to 3 digits (null with none, or when the median is not
+/// finite).</summary>
 public sealed record PerfCastAppliedClassRecord(string ChangeClass, int Applied, int Measured, int MeasuredWithCeiling, double? MedianDeliveredFraction)
 {
     /// <summary>Whether the class delivers far below its ceilings on this store: a judged class (every class but other) that meets
@@ -169,18 +170,24 @@ LIMIT $3";
     private const string ServerCountSql = "SELECT count(*)::integer FROM config.perfcast_applied_changes WHERE server_id = $1";
 
     /* The class record: the delivered fraction of a measured row is -effect_cores / ceiling_cores, effect_cores from the pass's result.
-       A row with no effect number (the pass writes a non-finite effect as null) or a ceiling of 0 gives no fraction, and the median skips
-       it. NULLIF keeps a ceiling of 0 from raising a division by zero. */
+       The one filter is the CASE: a measured row with an effect number (the pass writes a non-finite effect as null) and a ceiling above
+       0 has a fraction, every other row has none. measured_with_ceiling counts the rows with a fraction and the median reads the same
+       rows, so the count is the number of values the median is over. */
     private const string ClassRecordsSql = @"
 SELECT change_class,
        count(*)::integer,
        (count(*) FILTER (WHERE state = 'measured'))::integer,
-       (count(*) FILTER (WHERE state = 'measured' AND ceiling_cores IS NOT NULL))::integer,
-       percentile_cont(0.5) WITHIN GROUP (ORDER BY
-           -(CASE WHEN jsonb_typeof(result -> 'effect_cores') = 'number' THEN (result ->> 'effect_cores')::double precision END)
-           / NULLIF(ceiling_cores, 0))
-           FILTER (WHERE state = 'measured' AND ceiling_cores IS NOT NULL)
-FROM config.perfcast_applied_changes
+       count(fraction)::integer,
+       percentile_cont(0.5) WITHIN GROUP (ORDER BY fraction)
+FROM
+(
+    SELECT change_class,
+           state,
+           CASE WHEN state = 'measured' AND ceiling_cores > 0 AND jsonb_typeof(result -> 'effect_cores') = 'number'
+                THEN -(result ->> 'effect_cores')::double precision / ceiling_cores
+           END AS fraction
+    FROM config.perfcast_applied_changes
+) AS r
 GROUP BY change_class
 ORDER BY change_class";
 
@@ -325,9 +332,14 @@ WHERE applied_change_id = $1
         return (rows, total);
     }
 
+    /// <summary>The digits the class record's median is rounded to (away from zero) where it is read, so far below and every reply
+    /// judge and show one value.</summary>
+    public const int MedianDigits = 3;
+
     /// <summary>Per change class over the whole store, by class name, its record: the recorded and measured counts, the measured rows with
-    /// a ceiling, their median delivered fraction (a non-finite median is null) and so whether it is far below, in one grouped read. The
-    /// one read of the class record, for every reply that shows or ranks by it.</summary>
+    /// an effect number and a ceiling above 0, their median delivered fraction rounded to <see cref="MedianDigits"/> (a non-finite median
+    /// is null) and so whether it is far below, in one grouped read. The one read of the class record, for every reply that shows or ranks
+    /// by it.</summary>
     public static async Task<IReadOnlyList<PerfCastAppliedClassRecord>> ReadClassRecordsAsync(
         NpgsqlDataSource postgres, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
@@ -340,7 +352,7 @@ WHERE applied_change_id = $1
         {
             double? median = reader.IsDBNull(4) ? null : reader.GetDouble(4);
             rows.Add(new PerfCastAppliedClassRecord(reader.GetString(0), reader.GetInt32(1), reader.GetInt32(2), reader.GetInt32(3),
-                median is double m && double.IsFinite(m) ? m : null));
+                median is double m && double.IsFinite(m) ? Math.Round(m, MedianDigits, MidpointRounding.AwayFromZero) : null));
         }
 
         return rows;

@@ -669,6 +669,67 @@ public sealed class PerfCastAppliedChangesLiveTests
         });
     }
 
+    /// <summary>#10536 class record: measured_with_ceiling counts exactly the rows the median reads. A measured row with a ceiling of 0 has
+    /// no delivered fraction, so two rows at 0.10 and one with a ceiling of 0 are 2 with a ceiling and not far below.</summary>
+    [Fact]
+    public async Task ThreeMeasuredRows_OneWithACeilingOfZero_AreTwoWithACeiling_AndNotFarBelow()
+    {
+        await WithStoreAsync(Servers(1), async (postgres, connection, ct) =>
+        {
+            await MeasuredRowAsync(connection, ct, "index", 30, 0.1);
+            await MeasuredRowAsync(connection, ct, "index", 31, 0.1);
+            await MeasuredRowAsync(connection, ct, "index", 32, 0.1, ceiling: 0.0);
+
+            var index = await ClassAsync(postgres, "index", ct);
+            Assert.Equal(3, index.GetProperty("measured").GetInt32());
+            Assert.Equal(2, index.GetProperty("measured_with_ceiling").GetInt32());
+            Assert.Equal(0.1, index.GetProperty("median_delivered_fraction").GetDouble());
+            Assert.False(index.GetProperty("far_below").GetBoolean());
+            Assert.StartsWith("index changes here deliver a median 10% of their ceiling (2 measured). Far below needs at least 3",
+                index.GetProperty("sentence").GetString(), StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#10536 class record: far_below judges the median the reply shows. A median of 0.2496 shows as 0.25 and 25%, which is not
+    /// under 0.25, so the class is not far below.</summary>
+    [Fact]
+    public async Task AMedianOf0_2496_Shows25Percent_AndIsNotFarBelow()
+    {
+        await WithStoreAsync(Servers(1), async (postgres, connection, ct) =>
+        {
+            await MeasuredRowAsync(connection, ct, "index", 30, 0.1);
+            await MeasuredRowAsync(connection, ct, "index", 31, 0.2496);
+            await MeasuredRowAsync(connection, ct, "index", 32, 0.4);
+
+            var index = await ClassAsync(postgres, "index", ct);
+            Assert.Equal(3, index.GetProperty("measured_with_ceiling").GetInt32());
+            Assert.Equal(0.25, index.GetProperty("median_delivered_fraction").GetDouble());
+            Assert.False(index.GetProperty("far_below").GetBoolean());
+            Assert.StartsWith("index changes here deliver a median 25% of their ceiling (3 measured). That is not far below",
+                index.GetProperty("sentence").GetString(), StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#10536 class record: a median of 0.245 shows as 0.245 and 24.5% in the sentence, under 0.25 with 3 measured, so the class
+    /// is far below.</summary>
+    [Fact]
+    public async Task AMedianOf0_245_Shows24_5Percent_AndIsFarBelow()
+    {
+        await WithStoreAsync(Servers(1), async (postgres, connection, ct) =>
+        {
+            await MeasuredRowAsync(connection, ct, "index", 30, 0.1);
+            await MeasuredRowAsync(connection, ct, "index", 31, 0.245);
+            await MeasuredRowAsync(connection, ct, "index", 32, 0.4);
+
+            var index = await ClassAsync(postgres, "index", ct);
+            Assert.Equal(3, index.GetProperty("measured_with_ceiling").GetInt32());
+            Assert.Equal(0.245, index.GetProperty("median_delivered_fraction").GetDouble());
+            Assert.True(index.GetProperty("far_below").GetBoolean());
+            Assert.StartsWith("index changes here deliver a median 24.5% of their ceiling (3 measured). That is far below",
+                index.GetProperty("sentence").GetString(), StringComparison.Ordinal);
+        });
+    }
+
     [Fact]
     public async Task AStartAnotherServiceWroteFirst_IsCountedApart_AndNothingIsMeasuredOverIt()
     {
