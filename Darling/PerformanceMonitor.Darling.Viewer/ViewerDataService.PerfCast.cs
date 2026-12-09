@@ -122,11 +122,9 @@ public sealed partial class ViewerDataService
     /// <c>get_headroom_projection</c>'s plan_risk section takes, under one deadline. A PostgreSQL target answers
     /// <see cref="ViewerPerfCastPlanRisk.NotCollected"/> without a read, and a read that throws or times out answers
     /// <see cref="ViewerPerfCastPlanRisk.Failed"/> with one warning line, so the CPU projection still shows. Only the caller's own
-    /// cancellation propagates. The warning line is not written here but kept in <paramref name="failureWarning"/> for the caller to write once
-    /// the pick answers with data (#11120): this read starts beside the CPU read, so a pick that then answers unavailable shows no plan
-    /// risks and its log must hold no line about them.
+    /// cancellation propagates.
     /// </summary>
-    private async Task<ViewerPerfCastPlanRisk> ReadPerfCastPlanRiskAsync(DarlingServer server, DateTime end, int lookbackDays, bool spillsBeforePlans, DeferredWarning failureWarning, CancellationToken cancellationToken)
+    private async Task<ViewerPerfCastPlanRisk> ReadPerfCastPlanRiskAsync(DarlingServer server, DateTime end, int lookbackDays, bool spillsBeforePlans, CancellationToken cancellationToken)
     {
         PlanRiskStartedOverride?.Invoke();
         if (MonitoredEngineKind.IsPostgres(server.EngineKind))
@@ -154,15 +152,9 @@ public sealed partial class ViewerDataService
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            failureWarning.Line = ViewerRefreshFailure.LogLine($"{server.DisplayName}: PerfCast", "plan risk read", clock.ElapsedMilliseconds, ex);
+            ViewerLogger.Warn(ViewerRefreshFailure.LogSource, ViewerRefreshFailure.LogLine($"{server.DisplayName}: PerfCast", "plan risk read", clock.ElapsedMilliseconds, ex));
             return ViewerPerfCastPlanRisk.FailedFor(ex, timeoutSeconds);
         }
-    }
-
-    /// <summary>#11120: a warning line a side read of a PerfCast pick builds when it fails, written by the pick only if it answers with data.</summary>
-    private sealed class DeferredWarning
-    {
-        internal volatile string? Line;
     }
 
     /// <summary>
@@ -199,10 +191,7 @@ public sealed partial class ViewerDataService
            smaller than the reads runs them fewer at once instead of queueing them in Npgsql for a connection, and with one permit the plan
            risk read reads its spills and its plans one after the other. Each read's deadline and its phase on the clock start once it holds
            its permits, and a wait at the gate is booked as its own phase. No fan-out width is declared, so each read keeps the interactive
-           deadline.
-           #11120: nothing tells the tab before the CPU read whether the pick will answer unavailable, and waiting for it would undo the
-           point of reading side by side, so the plan risk read starts with the others. A pick that answers unavailable cancels it and waits
-           for it to stop (StopSideReadsAsync), and writes none of its warning lines. */
+           deadline. */
         using var sideReads = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var gate = PerfCastGate();
         var cpuTask = PermittedAsync(gate, 1, timer, "perfcast cpu read",
@@ -224,9 +213,8 @@ public sealed partial class ViewerDataService
 
         /* The plan risk read asks the gate last, so a pool too small for every read runs the one-connection reads first, and its deadline
            and its phase start at its permits as the others' do. */
-        var planRiskWarning = new DeferredWarning();
         var planRiskTask = PermittedAsync(gate, Math.Min(2, gate.Width), timer, "perfcast plan risk read",
-            () => ReadPerfCastPlanRiskAsync(server, end, query.LookbackDays, spillsBeforePlans: gate.Width < 2, planRiskWarning, sideReads.Token), sideReads.Token);
+            () => ReadPerfCastPlanRiskAsync(server, end, query.LookbackDays, spillsBeforePlans: gate.Width < 2, sideReads.Token), sideReads.Token);
 
         HeadroomCpuRead read;
         try
@@ -283,12 +271,6 @@ public sealed partial class ViewerDataService
             limits = await ViewerServerTab.Timed(timer, "perfcast limits judge",
                 JudgePerfCastLimitsAsync(server, limitsFacts, timeoutSeconds, request, projection, cancellationToken));
             planRisk = await planRiskTask;
-            /* #11120: the pick answers with data, so a plan risk read that failed shows its failure and logs its line. */
-            if (planRiskWarning.Line is { } warning)
-            {
-                ViewerLogger.Warn(ViewerRefreshFailure.LogSource, warning);
-            }
-
             clock = await clockTask;
         }
         catch
