@@ -205,10 +205,9 @@ ORDER BY current_duration_seconds DESC";
     /// force at that job's <c>start_time</c>: a job that started before the last daylight-saving change is not
     /// stated an hour off. Same projection as Darling's <c>AnomalousJobsSql</c>, which is the parity this read
     /// is held to.</para>
-    /// <para>#10165: <paramref name="maxMinutes"/> above zero also returns a job whose current run is at least that many minutes, provided it
-    /// has a successful run in the last 30 days (<c>successful_run_count</c> above zero), so a job that never ends is not caught. 0 is off. The test is the
-    /// count and not the average, because the average is a truncated integer and a job whose runs take under a second has an average of 0.
-    /// <c>percent_of_average</c> is NULL when the average is not above 0 (RunningJobsCollector), so such a job returns a NULL percent and the ORDER BY says NULLS LAST.</para>
+    /// <para>#10165: <paramref name="maxMinutes"/> above zero also returns a job whose current run is at least that many minutes, provided its
+    /// average is above zero (it has a successful run in the last 30 days), so a job that never ends is not caught. 0 is off.
+    /// <c>percent_of_average</c> is NULL exactly when the average is not above zero (RunningJobsCollector), so the ORDER BY never sees a NULL.</para>
     /// </summary>
     public async Task<List<AnomalousJobInfo>> GetAnomalousJobsAsync(int serverId, int multiplier, int maxMinutes = 0)
     {
@@ -250,9 +249,9 @@ WHERE server_id = $1
 AND collection_time = (SELECT MAX(collection_time) FROM {jobsRelation} WHERE server_id = $1)
 AND (
         (avg_duration_seconds >= 60 AND percent_of_average >= $2)
-     OR ($3 > 0 AND successful_run_count > 0 AND current_duration_seconds >= $3 * 60)
+     OR ($3 > 0 AND avg_duration_seconds > 0 AND current_duration_seconds >= $3 * 60)
 )
-ORDER BY percent_of_average DESC NULLS LAST, current_duration_seconds DESC
+ORDER BY percent_of_average DESC
 LIMIT 5";
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });

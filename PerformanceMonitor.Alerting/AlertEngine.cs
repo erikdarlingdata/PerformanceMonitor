@@ -4711,30 +4711,17 @@ public sealed class AlertEngine
                    dropped or held as before. JudgeMute is a pure call, so judging jobs that are not chosen has no side effect. */
                 var worst = anomalousJobs[0];                                       /* :578 */
                 var mute = JudgeMute(LongRunningJobMuteContext(serverName, serverId, worst));
-                /* #11170: the detail, the incidents, the sample age and the headline count describe the jobs this fire is about. When the walk
-                   moved past muted jobs those are the unmuted jobs in rank order, so the chosen worst is first and shown, and a muted job is
-                   neither rendered nor counted nor named in an incident. With every job muted the whole list stands. */
-                var fireJobs = anomalousJobs;
                 if (mute.Muted)
                 {
-                    var unmuted = new List<AnomalousJobInfo>();
                     foreach (var candidate in anomalousJobs.Skip(1))
                     {
                         var candidateMute = JudgeMute(LongRunningJobMuteContext(serverName, serverId, candidate));
-                        if (candidateMute.Muted)
-                        {
-                            continue;
-                        }
-                        if (unmuted.Count == 0)
+                        if (!candidateMute.Muted)
                         {
                             worst = candidate;
                             mute = candidateMute;
+                            break;
                         }
-                        unmuted.Add(candidate);
-                    }
-                    if (unmuted.Count > 0)
-                    {
-                        fireJobs = unmuted;
                     }
                 }
 
@@ -4745,8 +4732,8 @@ public sealed class AlertEngine
                     var currentMinutes = worst.CurrentDurationSeconds / 60;         /* :583 — feeds ShortMessage (the toast body) */
                     _lastLongRunningJobAlert[jobKey] = now;                         /* :587 */
 
-                    var jobContext = AlertContextBuilders.BuildAnomalousJobContext(fingerprintServer, fireJobs, jobOccurrences.Decorate); /* :600 */
-                    jobContext = AlertSampleAge.Stamp(jobContext, "running job", AlertSampleAge.Newest(fireJobs.Select(j => j.NewestSampleUtc)), now);
+                    var jobContext = AlertContextBuilders.BuildAnomalousJobContext(fingerprintServer, anomalousJobs, jobOccurrences.Decorate); /* :600 */
+                    jobContext = AlertSampleAge.Stamp(jobContext, "running job", AlertSampleAge.Newest(anomalousJobs.Select(j => j.NewestSampleUtc)), now);
                     var detailText = AlertContextBuilders.ContextToDetailText(jobContext);                     /* :601 */
 
                     /* #10165: a job that crossed the absolute limit and not the multiple is stated in minutes against the limit. The ratio
@@ -4755,8 +4742,8 @@ public sealed class AlertEngine
                         && worst.CurrentDurationSeconds >= jobMaxMinutes * 60L
                         && !(worst.AvgDurationSeconds >= 60 && worst.PercentOfAverage >= jobMultiplier * 100);
                     var jobHeadline = jobMaxMinutes > 0
-                        ? $"{fireJobs.Count} {(fireJobs.Count == 1 ? "job" : "jobs")} exceeding {jobMultiplier}x average or {jobMaxMinutes}m"
-                        : $"{fireJobs.Count} {(fireJobs.Count == 1 ? "job" : "jobs")} exceeding {jobMultiplier}x average";
+                        ? $"{anomalousJobs.Count} {(anomalousJobs.Count == 1 ? "job" : "jobs")} exceeding {jobMultiplier}x average or {jobMaxMinutes}m"
+                        : $"{anomalousJobs.Count} {(anomalousJobs.Count == 1 ? "job" : "jobs")} exceeding {jobMultiplier}x average";
                     var jobThresholdText = jobMaxMinutes > 0 ? $"{jobMultiplier}x historical avg or {jobMaxMinutes}m" : $"{jobMultiplier}x historical avg";
 
                     /* :603-613. ShortMessage = the toast body of :595. */
@@ -4769,9 +4756,7 @@ public sealed class AlertEngine
                         NumericThresholdValue: limitOnly ? jobMaxMinutes : jobMultiplier * 100,
                         Muted: mute.Muted, Hold: mute.Hold, Severity: jobContext?.SeverityOverride,
                         ShortMessage: limitOnly
-                            ? (worst.PercentOfAverage.HasValue
-                                ? $"{worst.JobName} running {currentMinutes}m (limit {jobMaxMinutes}m, {worst.PercentOfAverage:F0}% of avg)"
-                                : $"{worst.JobName} running {currentMinutes}m (limit {jobMaxMinutes}m)")
+                            ? $"{worst.JobName} running {currentMinutes}m (limit {jobMaxMinutes}m, {worst.PercentOfAverage:F0}% of avg)"
                             : $"{worst.JobName} at {worst.PercentOfAverage:F0}% of avg ({currentMinutes}m)"), ct);
 
                     /* #4752: the cooldown is per RUN and there is no second marker to put back. The back-dated

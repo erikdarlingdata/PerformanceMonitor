@@ -1987,11 +1987,9 @@ ORDER BY file_id";
     /// <summary>
     /// Lite's anomalous-jobs read verbatim (running_jobs table). $2 is the threshold percent
     /// (multiplier x 100, as numeric — percent_of_average is numeric(10,1)). $4 is the absolute limit in minutes (#10165, 0 is off): a job
-    /// whose current run is at least that long is read too, but only when it has a successful run in the last 30 days
-    /// (<c>successful_run_count</c> above zero, which a job with no successful run lacks). The test is the count and not the average, because the
-    /// average is a truncated integer and a job whose runs take under a second has an average of 0. <c>percent_of_average</c> is NULL when the
-    /// average is not above 0 (RunningJobsCollector), so such a job comes back with a NULL percent and the ORDER BY says NULLS LAST, which puts it
-    /// after every job that has a percent (PostgreSQL sorts NULLs first on DESC). $3 is the newest snapshot's
+    /// whose current run is at least that long is read too, but only when its average is above zero, which is what a job with no successful
+    /// run in the last 30 days lacks. <c>percent_of_average</c> is NULL exactly when that average is NULL or 0 (RunningJobsCollector), so the
+    /// ORDER BY never sees a NULL from either arm. $3 is the newest snapshot's
     /// <c>collection_time</c>, the one the freshness probe below resolved, bound as a literal so the planner
     /// excludes every other chunk at plan time instead of building a subplan per retained chunk (#8013).
     /// <para><c>start_time</c> is the monitored server's own clock, so the newest snapshot's collected UTC
@@ -2029,9 +2027,9 @@ WHERE server_id = $1
 AND collection_time = $3
 AND (
         (avg_duration_seconds >= 60 AND percent_of_average >= $2)
-     OR ($4 > 0 AND successful_run_count > 0 AND current_duration_seconds >= $4 * 60)
+     OR ($4 > 0 AND avg_duration_seconds > 0 AND current_duration_seconds >= $4 * 60)
 )
-ORDER BY percent_of_average DESC NULLS LAST, current_duration_seconds DESC
+ORDER BY percent_of_average DESC
 LIMIT 5";
 
     /// <summary>The newest <c>running_jobs</c> snapshot inside a window: $1 server_id, $2 window start. Bounded below so
