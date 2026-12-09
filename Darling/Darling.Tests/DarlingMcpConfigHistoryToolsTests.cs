@@ -405,6 +405,24 @@ public sealed class DarlingMcpConfigHistoryToolsSurfaceAndSqlTests
     }
 
     [Fact]
+    public void TraceFlagChanges_CarryThePreviousCapturesTime_AcrossEnableDisableAndModify()
+    {
+        var snapshots = new List<ConfigChangeDiff.TraceFlagSnapshot>
+        {
+            new(T0, 3226, true, true, false),
+            new(T1, 3226, true, true, false),
+            new(T1, 1117, true, true, false),
+            new(T2, 3226, true, false, true),
+        };
+
+        /* #11187: each change names the capture the diff compared it with, so it reads as between the two. */
+        var changes = ConfigChangeDiff.DiffTraceFlagChanges(snapshots, T0, DateTime.MaxValue);
+        Assert.Contains(changes, c => c.TraceFlag == 1117 && c.ChangeType == "enabled" && c.PreviousCaptureTime == T0);
+        Assert.Contains(changes, c => c.TraceFlag == 1117 && c.ChangeType == "disabled" && c.PreviousCaptureTime == T1);
+        Assert.Contains(changes, c => c.TraceFlag == 3226 && c.ChangeType == "modified" && c.PreviousCaptureTime == T1);
+    }
+
+    [Fact]
     public void DatabaseConfigChanges_UnpivotsWideRow_NamesTheChangedColumn()
     {
         const int rcsiIndex = 10; /* is_read_committed_snapshot_on */
@@ -589,6 +607,12 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)",
             var tfChanges = await DarlingMcpConfigHistoryTools.GetTraceFlagChanges(postgres, ServerName);
             DarlingMcpTestData.AssertEnvelope(tfChanges, ServerName, "changes");
             Assert.Contains("disabled", tfChanges, StringComparison.Ordinal);
+            /* #11187: the row names the capture it was diffed against, the older one that still held the flag. */
+            using (var tfDoc = System.Text.Json.JsonDocument.Parse(tfChanges))
+            {
+                var tfChange = tfDoc.RootElement.GetProperty("changes").EnumerateArray().Single(c => c.GetProperty("trace_flag").GetInt32() == 1117);
+                Assert.Equal(older.ToString("o"), tfChange.GetProperty("previous_capture_time").GetString());
+            }
 
             var scoped = await DarlingMcpConfigHistoryTools.GetDatabaseScopedConfig(postgres, ServerName);
             DarlingMcpTestData.AssertEnvelope(scoped, ServerName, "databases");

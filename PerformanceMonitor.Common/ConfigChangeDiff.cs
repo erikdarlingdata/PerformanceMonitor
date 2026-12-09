@@ -110,9 +110,11 @@ public static class ConfigChangeDiff
 
     /// <summary>One trace-flag change. <see cref="Scope"/> and <see cref="ChangeDescription"/> are DERIVED,
     /// matching the Dashboard's <c>report.trace_flag_changes</c> view. <see cref="ChangeType"/> is the set-diff
-    /// outcome (enabled / disabled / modified).</summary>
+    /// outcome (enabled / disabled / modified). <see cref="ChangeTime"/> is the first capture that shows the new state and
+    /// <see cref="PreviousCaptureTime"/> is the capture the diff compared it with, so the change happened between the two
+    /// (#11187). The diff always has a previous capture (the first one yields no change), so it is never null from here.</summary>
     public sealed record TraceFlagChange(
-        DateTime ChangeTime, int TraceFlag, bool? PreviousStatus, bool? NewStatus, bool? IsGlobal, bool? IsSession, string ChangeType)
+        DateTime ChangeTime, int TraceFlag, bool? PreviousStatus, bool? NewStatus, bool? IsGlobal, bool? IsSession, string ChangeType, DateTime? PreviousCaptureTime = null)
     {
         public string PreviousStatusDisplay => StatusText(PreviousStatus);
         public string NewStatusDisplay => StatusText(NewStatus);
@@ -419,6 +421,7 @@ public static class ConfigChangeDiff
         for (var i = 1; i < byCapture.Count; i++)
         {
             var changeTime = byCapture[i].Key;
+            var previousCaptureTime = byCapture[i - 1].Key;
             if (changeTime <= startUtc || changeTime > endUtc)
             {
                 continue;
@@ -431,11 +434,11 @@ public static class ConfigChangeDiff
             {
                 if (!prevSnap.TryGetValue(flag, out var p))
                 {
-                    changes.Add(new TraceFlagChange(changeTime, flag, null, c.Status, c.IsGlobal, c.IsSession, "enabled"));
+                    changes.Add(new TraceFlagChange(changeTime, flag, null, c.Status, c.IsGlobal, c.IsSession, "enabled", previousCaptureTime));
                 }
                 else if (p.Status != c.Status || p.IsGlobal != c.IsGlobal || p.IsSession != c.IsSession)
                 {
-                    changes.Add(new TraceFlagChange(changeTime, flag, p.Status, c.Status, c.IsGlobal, c.IsSession, "modified"));
+                    changes.Add(new TraceFlagChange(changeTime, flag, p.Status, c.Status, c.IsGlobal, c.IsSession, "modified", previousCaptureTime));
                 }
             }
 
@@ -443,7 +446,7 @@ public static class ConfigChangeDiff
             {
                 if (!curSnap.ContainsKey(flag))
                 {
-                    changes.Add(new TraceFlagChange(changeTime, flag, p.Status, null, p.IsGlobal, p.IsSession, "disabled"));
+                    changes.Add(new TraceFlagChange(changeTime, flag, p.Status, null, p.IsGlobal, p.IsSession, "disabled", previousCaptureTime));
                 }
             }
         }

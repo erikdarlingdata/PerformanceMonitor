@@ -294,6 +294,27 @@ public sealed class McpWindowNoticeConfigAndLogToolTests : IDisposable
         AssertTruncatedAt(root, floor, TableOf(tool));
     }
 
+    /// <summary>
+    /// #11187: a trace flag change row names the capture it was diffed against, as the server and database config rows do (#7662), so
+    /// the change reads as having happened between the two captures. The flag turned on at the second capture carries the first one.
+    /// </summary>
+    [Fact]
+    public async Task TraceFlagChange_CarriesThePreviousCaptureTime()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        var baseline = Anchor.AddHours(-5);
+        var at = Anchor.AddHours(-2);
+        await SeedTraceFlagAsync(baseline, 1117);
+        await SeedTraceFlagAsync(at, 1117);
+        await SeedTraceFlagAsync(at, 3226);
+
+        var change = Assert.Single(Root(await CallAsync(Tool.TraceFlags)).GetProperty("changes").EnumerateArray());
+
+        Assert.Equal(3226, change.GetProperty("trace_flag").GetInt32());
+        Assert.Equal(Naive(baseline).ToString("o"), change.GetProperty("previous_capture_time").GetString());
+        Assert.Equal(Naive(at).ToString("o"), change.GetProperty("change_time").GetString());
+    }
+
     /* ───────────────────────── what each probe reads ───────────────────────── */
 
     /// <summary>
