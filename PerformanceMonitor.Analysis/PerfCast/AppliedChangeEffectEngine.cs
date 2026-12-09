@@ -79,6 +79,26 @@ public static class AppliedChangeRules
     /// <summary>The change classes, in this order.</summary>
     public static readonly IReadOnlyList<string> Classes = [ClassIndex, ClassPlanForce, ClassQueryChange, ClassConfig, ClassOther];
 
+    /// <summary>The fewest measured changes of a class with a ceiling that its record judges far below.</summary>
+    public const int FarBelowMinimumMeasured = 3;
+
+    /// <summary>The median delivered fraction (cores saved over the ceiling) under which a class delivers far below its ceilings.</summary>
+    public const double FarBelowFraction = 0.25;
+
+    /// <summary>
+    /// #10536: whether a class's changes on a store deliver far below their ceilings: at least <see cref="FarBelowMinimumMeasured"/>
+    /// measured changes with a ceiling and a finite median delivered fraction under <see cref="FarBelowFraction"/>. A class
+    /// <see cref="IsJudged"/> leaves out is never far below, whatever this answers.
+    /// </summary>
+    public static bool IsFarBelow(int measuredWithCeiling, double? medianDeliveredFraction) =>
+        measuredWithCeiling >= FarBelowMinimumMeasured
+        && medianDeliveredFraction is double median
+        && double.IsFinite(median)
+        && median < FarBelowFraction;
+
+    /// <summary>Whether a class's record is judged far below at all: every class but <see cref="ClassOther"/>, which is counted, never ranked.</summary>
+    public static bool IsJudged(string changeClass) => changeClass != ClassOther;
+
     public const string StateRecorded = "recorded";
     public const string StateMeasuring = "measuring";
     public const string StateMeasured = "measured";

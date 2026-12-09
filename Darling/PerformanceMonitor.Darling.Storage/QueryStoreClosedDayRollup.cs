@@ -810,13 +810,10 @@ SELECT NOT EXISTS
 );";
 
     /// <summary>
-    /// The built days of one server a reader may take, oldest first. $1 server_id, $2 the first day, $3 the day after the last,
-    /// $4 <see cref="FreshFor"/>, $5 the retention days, $6 the store's now (null for its own clock). No row comes back when the server's newest build is older than $4 on the store's
-    /// clock. #9287: only days wholly inside retention on the store's clock come back (<see cref="FirstWholeDay"/>), so a day past the
-    /// edge that the cleanup has not removed yet is never served, and a day near the edge is served from its rollup as collected.
+    /// #11163: the <c>FROM ... WHERE ... ORDER BY</c> that <see cref="ServedDaysSql"/> and <see cref="ServedDaysWithSlicerHourSql"/> share,
+    /// so both statements return the same days under the same parameters and differ only in their select lists.
     /// </summary>
-    public static readonly string ServedDaysSql = $@"
-SELECT b.day_utc
+    private static readonly string ServedDaysFromSql = $@"
 FROM collect.query_store_closed_day_built AS b
 WHERE b.server_id = $1
   AND b.day_utc >= $2
@@ -827,6 +824,24 @@ WHERE b.server_id = $1
   AND (SELECT max(n.built_at) FROM collect.query_store_closed_day_built AS n WHERE n.server_id = $1 AND NOT n.removed)
       >= (now() AT TIME ZONE 'UTC') - $4
 ORDER BY b.day_utc;";
+
+    /// <summary>
+    /// The built days of one server a reader may take, oldest first. $1 server_id, $2 the first day, $3 the day after the last,
+    /// $4 <see cref="FreshFor"/>, $5 the retention days, $6 the store's now (null for its own clock). No row comes back when the server's newest build is older than $4 on the store's
+    /// clock. #9287: only days wholly inside retention on the store's clock come back (<see cref="FirstWholeDay"/>), so a day past the
+    /// edge that the cleanup has not removed yet is never served, and a day near the edge is served from its rollup as collected.
+    /// </summary>
+    public static readonly string ServedDaysSql = @"
+SELECT b.day_utc" + ServedDaysFromSql;
+
+    /// <summary>
+    /// #11138: <see cref="ServedDaysSql"/> with a second column, whether the day's per-hour slicer rows are its current build's
+    /// (<c>slicer_hour_built_at</c> equals <c>built_at</c>), so the slicer learns its per-hour arm's readiness from the served-days read.
+    /// The same body (<see cref="ServedDaysFromSql"/>), so the same parameters and days. On a store at
+    /// <see cref="QueryStoreSlicerHourRollup.Version"/> or above, which has the column.
+    /// </summary>
+    public static readonly string ServedDaysWithSlicerHourSql = @"
+SELECT b.day_utc, (b.slicer_hour_built_at = b.built_at) IS TRUE AS slicer_hour_ready" + ServedDaysFromSql;
 
     /// <summary>
     /// #9148: <see cref="ServedDaysSql"/> for the clutter rollups: the same days, less any whose clutter rows do not come from the day's
@@ -915,6 +930,17 @@ ORDER BY day_utc;";
         ResolveAsync(ServedDaysSql, connection, transaction, serverId, readStart, end, commandTimeoutSeconds, cancellationToken, includePartialFirstDay);
 
     /// <summary>
+    /// #11138: <see cref="ResolveServedDaysWithReasonAsync"/> for the slicer's 60 minute read, from <see cref="ServedDaysWithSlicerHourSql"/>,
+    /// plus <c>SlicerHourReady</c>: true when there is a run and every day of it carries per-hour rows from its current build. The run, the
+    /// reason and the days are the ones <see cref="ResolveServedDaysWithReasonAsync"/> gives, from the same one statement and the heartbeat
+    /// check. On a store at <see cref="QueryStoreSlicerHourRollup.Version"/> or above.
+    /// </summary>
+    public static Task<(ServedDays? Served, SourceReason Reason, IReadOnlyList<DateOnly> BuiltDays, bool SlicerHourReady)> ResolveSlicerServedDaysAsync(
+        NpgsqlConnection connection, NpgsqlTransaction? transaction, int serverId, DateTime readStart, DateTime end, int commandTimeoutSeconds, CancellationToken cancellationToken,
+        bool includePartialFirstDay = false) =>
+        ResolveCoreAsync(ServedDaysWithSlicerHourSql, readsSlicerHour: true, connection, transaction, serverId, readStart, end, commandTimeoutSeconds, cancellationToken, includePartialFirstDay);
+
+    /// <summary>
     /// #9148: <see cref="ResolveServedDaysAsync"/> for the clutter rollups (<see cref="ServedClutterDaysSql"/>), on a store at
     /// <see cref="ClutterVersion"/> or above. The run is of whole days inside <c>[readStart, end)</c>. #9384: <paramref name="foldedDays"/> adds the days
     /// the hourly fold built (<see cref="ServedClutterDaysWithFoldedSql"/>), on a store that has its stamp table.
@@ -928,6 +954,18 @@ ORDER BY day_utc;";
         string servedSql, NpgsqlConnection connection, NpgsqlTransaction? transaction, int serverId, DateTime readStart, DateTime end, int commandTimeoutSeconds, CancellationToken cancellationToken,
         bool includePartialFirstDay = false)
     {
+        var (served, reason, days, _) = await ResolveCoreAsync(servedSql, readsSlicerHour: false, connection, transaction, serverId, readStart, end, commandTimeoutSeconds, cancellationToken, includePartialFirstDay);
+        return (served, reason, days);
+    }
+
+    /// <summary>The served run, the reason, the days the statement returned, and whether every day of the run has a true
+    /// <c>slicer_hour_ready</c> column. #11163: <paramref name="readsSlicerHour"/> says the statement carries that column as its second one
+    /// (<see cref="ServedDaysWithSlicerHourSql"/>), and the caller passes it, so a statement's column count is never read as readiness.
+    /// SlicerHourReady is false when <paramref name="readsSlicerHour"/> is false, or there is no run.</summary>
+    private static async Task<(ServedDays? Served, SourceReason Reason, IReadOnlyList<DateOnly> BuiltDays, bool SlicerHourReady)> ResolveCoreAsync(
+        string servedSql, bool readsSlicerHour, NpgsqlConnection connection, NpgsqlTransaction? transaction, int serverId, DateTime readStart, DateTime end, int commandTimeoutSeconds,
+        CancellationToken cancellationToken, bool includePartialFirstDay = false)
+    {
         ArgumentNullException.ThrowIfNull(connection);
 
         var first = DateOnly.FromDateTime(readStart);
@@ -939,10 +977,11 @@ ORDER BY day_utc;";
         var afterLast = DateOnly.FromDateTime(end);
         if (afterLast <= first)
         {
-            return (null, SourceReason.NoWholeDay, Array.Empty<DateOnly>());
+            return (null, SourceReason.NoWholeDay, Array.Empty<DateOnly>(), false);
         }
 
         var days = new List<DateOnly>();
+        var notReady = new HashSet<DateOnly>();
         await using (var command = new NpgsqlCommand(servedSql, connection, transaction) { CommandTimeout = commandTimeoutSeconds })
         {
             command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
@@ -955,21 +994,31 @@ ORDER BY day_utc;";
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
-                days.Add(reader.GetFieldValue<DateOnly>(0));
+                var day = reader.GetFieldValue<DateOnly>(0);
+                days.Add(day);
+                if (readsSlicerHour && !reader.GetBoolean(1))
+                {
+                    notReady.Add(day);
+                }
             }
         }
 
         var run = LongestRun(days);
         if (run is not { } served)
         {
-            return (null, SourceReason.NoBuiltDays, days);
+            return (null, SourceReason.NoBuiltDays, days, false);
         }
+
+        /* #11138: every day of the run is one the statement returned, so the run is ready when none of its days came back not ready. */
+        var runFirst = DateOnly.FromDateTime(served.Start);
+        var runAfterLast = DateOnly.FromDateTime(served.End);
+        var ready = readsSlicerHour && !notReady.Any(day => day >= runFirst && day < runAfterLast);
 
         /* A server whose tick has not run lately is not known to be current: an older service marks nothing, so its late rows are not marked. */
         await using var stale = new NpgsqlCommand(StaleHeartbeatSql, connection, transaction) { CommandTimeout = commandTimeoutSeconds };
         stale.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
         stale.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = HeartbeatFreshFor });
-        return (bool)(await stale.ExecuteScalarAsync(cancellationToken))! ? (null, SourceReason.HeartbeatStale, days) : (served, SourceReason.Served, days);
+        return (bool)(await stale.ExecuteScalarAsync(cancellationToken))! ? (null, SourceReason.HeartbeatStale, days, false) : (served, SourceReason.Served, days, ready);
     }
 
     /// <summary>#9287: why a read took no day from the rollups, or <see cref="Served"/> when it took a run.</summary>

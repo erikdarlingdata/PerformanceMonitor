@@ -1032,18 +1032,6 @@ public sealed partial class ViewerDataService
         return (QueryStoreTopRollupSplitKeysSqlFor(slackSql), QueryStoreTopRollupSplitByKeysSqlFor(slackSql));
     }
 
-    /// <summary>#11061: <see cref="SlicerHourRollupReadySql"/> for the served run, in the read's snapshot.</summary>
-    private static async Task<bool> SlicerHourRollupReadyAsync(
-        Npgsql.NpgsqlConnection connection, Npgsql.NpgsqlTransaction transaction, int serverId, QueryStoreClosedDayRollup.ServedDays served,
-        CancellationToken cancellationToken)
-    {
-        await using var command = new Npgsql.NpgsqlCommand(SlicerHourRollupReadySql, connection, transaction) { CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds };
-        command.Parameters.Add(new Npgsql.NpgsqlParameter<int> { TypedValue = serverId });
-        command.Parameters.Add(new Npgsql.NpgsqlParameter<DateOnly> { TypedValue = DateOnly.FromDateTime(served.Start) });
-        command.Parameters.Add(new Npgsql.NpgsqlParameter<DateOnly> { TypedValue = DateOnly.FromDateTime(served.End) });
-        return await command.ExecuteScalarAsync(cancellationToken) is true;
-    }
-
     /// <summary>The two parameters a rollup read adds after its statement's own: the built run's first midnight and the midnight after
     /// its last day.</summary>
     private static void AddServedDaysParameters(Npgsql.NpgsqlCommand command, QueryStoreClosedDayRollup.ServedDays served)
@@ -1068,6 +1056,23 @@ public sealed partial class ViewerDataService
 
         return await QueryStoreClosedDayRollup.ResolveServedDaysWithReasonAsync(
             connection, transaction, serverId, readStart, end, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken, includePartialFirstDay);
+    }
+
+    /// <summary>#11138: <see cref="ResolveServedDaysAsync"/> for the slicer, from one statement whatever the bin. With
+    /// <paramref name="readHourStamps"/> (an unfiltered 60 minute read on a store at <see cref="QueryStoreSlicerHourRollup.Version"/> or above) the
+    /// statement also says whether every served day's per-hour rows are its build's
+    /// (<see cref="QueryStoreClosedDayRollup.ResolveSlicerServedDaysAsync"/>). <c>HourRollupReady</c> is false without it.</summary>
+    private async Task<(QueryStoreClosedDayRollup.ServedDays? Served, QueryStoreClosedDayRollup.SourceReason Reason, IReadOnlyList<DateOnly> BuiltDays, bool HourRollupReady)> ResolveSlicerServedDaysAsync(
+        Npgsql.NpgsqlConnection connection, Npgsql.NpgsqlTransaction transaction, int serverId, DateTime readStart, DateTime end, bool readHourStamps, CancellationToken cancellationToken)
+    {
+        if (!readHourStamps)
+        {
+            var (served, reason, builtDays) = await ResolveServedDaysAsync(connection, transaction, serverId, readStart, end, cancellationToken, includePartialFirstDay: true);
+            return (served, reason, builtDays, false);
+        }
+
+        return await QueryStoreClosedDayRollup.ResolveSlicerServedDaysAsync(
+            connection, transaction, serverId, readStart, end, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken, includePartialFirstDay: true);
     }
 
     /// <summary>
@@ -2148,7 +2153,7 @@ public sealed partial class ViewerDataService
     /// #11061: <see cref="QueryStoreSlicerHourBinSql(string)"/> with <c>hourly</c> read from <c>query_store_slicer_hour_rollup</c>, one row
     /// per hour of the run holding the hour's distinct query count and its five sums, built from the same <c>query_store_slicer_hourly</c>
     /// rows by the same aggregate in the day's build. For an unfiltered read ($4 NULL) of a run whose every day carries the per-hour stamp
-    /// (<see cref="SlicerHourRollupReadySql"/>): a distinct count across every database does not recombine under a database filter, so a
+    /// (<see cref="QueryStoreClosedDayRollup.ServedDaysWithSlicerHourSql"/>): a distinct count across every database does not recombine under a database filter, so a
     /// filtered read keeps the per-query rows. The parameters are the same.
     /// </summary>
     internal static string QueryStoreSlicerHourRollupSql(string rollupStatement) =>
@@ -2162,22 +2167,6 @@ public sealed partial class ViewerDataService
         var sumsAndCounts = table[SlicerAnchorAt(table, SlicerSumsAnchor, before: null)..SlicerAnchorAt(table, SlicerPartsAnchor, before: null)];
         return rollupStatement[..separator].TrimEnd() + "\n),\n" + sumsAndCounts + tail;
     }
-
-    /// <summary>
-    /// #11061: whether every day of the served run [$2, $3) carries per-hour rows from its current build: the built row's
-    /// <c>slicer_hour_built_at</c> equals its <c>built_at</c>. A day built before V351, or rebuilt by an older build, does not, and the read
-    /// takes the run from <c>query_store_slicer_hourly</c>. $1 server_id, $2 the run's first day, $3 the day after its last.
-    /// </summary>
-    internal const string SlicerHourRollupReadySql = """
-        SELECT COUNT(*) = ($3::date - $2::date)
-        FROM query_store_closed_day_built
-        WHERE server_id = $1
-        AND   day_utc >= $2::date
-        AND   day_utc < $3::date
-        AND   NOT removed
-        AND   NOT rebuild_needed
-        AND   slicer_hour_built_at = built_at
-        """;
 
     /// <summary>The per-hour <c>hourly</c> and the stacked tail of <see cref="QueryStoreSlicerHourRollupSql"/>.</summary>
     private static readonly string QueryStoreSlicerHourRollupTail = """
@@ -2361,9 +2350,15 @@ public sealed partial class ViewerDataService
             /* #9111: whole built days come from the hourly rollup when the bin is a whole number of hours, in this read's snapshot. */
             var bucketMinutes = SlicerBuckets.MinutesFor(startUtc, endUtc);
             rollupsTried = useRollups && bucketMinutes % 60 == 0 && _cachedStoreSchemaVersion is int rollupVersion && rollupVersion >= QueryStoreClosedDayRollup.Version;
-            var (served, servedReason, builtDays) = rollupsTried
-                ? await ResolveServedDaysAsync(connection, transaction, serverId, plan.ReadStart, endUtc, cancellationToken, includePartialFirstDay: true)
-                : (null, useRollups ? QueryStoreClosedDayRollup.SourceReason.Unavailable : QueryStoreClosedDayRollup.SourceReason.FellBack, Array.Empty<DateOnly>());
+
+            /* #11061, #11138: an unfiltered 60 minute read on a store with the per-hour rows asks the served-days read whether every served
+               day's per-hour rows are its build's, in the same statement. */
+            var readHourStamps = bucketMinutes == 60
+                && (databaseNames is null || databaseNames.Count == 0)
+                && _cachedStoreSchemaVersion is int hourVersion && hourVersion >= QueryStoreSlicerHourRollup.Version;
+            var (served, servedReason, builtDays, hourRollupReady) = rollupsTried
+                ? await ResolveSlicerServedDaysAsync(connection, transaction, serverId, plan.ReadStart, endUtc, readHourStamps, cancellationToken)
+                : (null, useRollups ? QueryStoreClosedDayRollup.SourceReason.Unavailable : QueryStoreClosedDayRollup.SourceReason.FellBack, Array.Empty<DateOnly>(), false);
             rollupsTried = served is not null;
             var source = QueryStoreClosedDayRollup.DescribeSourceFor(connection, plan.ReadStart, endUtc, served, servedReason, builtDays);
             var splitBuilt = false;
@@ -2384,11 +2379,7 @@ public sealed partial class ViewerDataService
 
             /* #11061: an unfiltered 60 minute read whose every served day carries its build's per-hour rows reads one row per hour. Any day
                without them (built before V351, rebuilt by an older build) keeps the run on the per-query hourly rows. */
-            var hourRollup = served is { } stamped
-                && bucketMinutes == 60
-                && (databaseNames is null || databaseNames.Count == 0)
-                && _cachedStoreSchemaVersion is int hourVersion && hourVersion >= QueryStoreSlicerHourRollup.Version
-                && await SlicerHourRollupReadyAsync(connection, transaction, serverId, stamped, cancellationToken);
+            var hourRollup = served is not null && readHourStamps && hourRollupReady;
             var statement = SlicerRollupStatementFor(bucketMinutes, served is not null, splitBuilt, longestSpan, hourRollup);
             await using var command = new Npgsql.NpgsqlCommand(statement, connection, transaction) { CommandTimeout = ViewerCommandDeadlines.CurrentQueryStoreTableReadSeconds };
             command.Parameters.Add(new Npgsql.NpgsqlParameter<int> { TypedValue = serverId });

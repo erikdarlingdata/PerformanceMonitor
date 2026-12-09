@@ -173,10 +173,18 @@ INSERT INTO collect.zz_part SELECT date '2026-01-01' + (g % 85), repeat('p', 100
         Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #8787 live tests.");
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        /* #11180: TimescaleDB's launcher starts a scheduler in every new database, and a scheduler can hold a snapshot across the INSERT's commit.
+           The VACUUM below then cannot remove or freeze anything past that snapshot, marks no page all-visible, and the map reads 0. The scheduler
+           is started here (scheduler: true) so the stop that follows is never sent before the launcher has started it, the order that cannot hang
+           the stop (#7430), and then stopped so nothing in this database holds a snapshot while the test runs. */
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct, scheduler: true);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        if (scratch.TimescaleEnabled)
+        {
+            await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        }
 
         /* Per-day rates need a counters' start the store knows (#8823): a reset of this test database's own statistics gives one. */
         await ExecAsync(connection, "SELECT pg_stat_reset()", ct);

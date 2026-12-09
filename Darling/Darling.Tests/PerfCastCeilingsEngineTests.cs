@@ -510,4 +510,23 @@ public sealed class PerfCastCeilingsEngineTests
         Assert.Contains("1 of the 2 crossing hours of the week has no hour with both a SQL Server CPU sample and consumer CPU above zero", result.Sentence, StringComparison.Ordinal);
         Assert.False(Assert.Single(result.Consumers).Clears);
     }
+
+    /// <summary>#10536: the consumers ranked lower go last, and both groups keep their given order, whatever their ceilings. Each one is
+    /// the same instance, so no ceiling, crossing, clears, CPU or share changes.</summary>
+    [Fact]
+    public void RankLowerLast_IsStable_InBothGroups()
+    {
+        static ConsumerCeiling C(string key, double cpuMs) =>
+            new("query", key, key, cpuMs, cpuMs / 10, cpuMs > 50 ? null : new DateTime(2026, 12, 2, 14, 0, 0, DateTimeKind.Utc), cpuMs > 50, key);
+        var consumers = new[] { C("a", 90), C("b", 80), C("c", 70), C("d", 60), C("e", 40), C("f", 30) };
+        var lower = new HashSet<string>(StringComparer.Ordinal) { "a", "c", "f" };
+
+        var ranked = CeilingsEngine.RankLowerLast(consumers, c => lower.Contains(c.Key));
+
+        Assert.Equal(new[] { "b", "d", "e", "a", "c", "f" }, ranked.Select(c => c.Key).ToArray());
+        Assert.All(ranked, c => Assert.Same(consumers.Single(o => o.Key == c.Key), c));
+        Assert.Equal(consumers.Select(c => c.Key), CeilingsEngine.RankLowerLast(consumers, _ => false).Select(c => c.Key));
+        Assert.Equal(consumers.Select(c => c.Key), CeilingsEngine.RankLowerLast(consumers, _ => true).Select(c => c.Key));
+        Assert.Empty(CeilingsEngine.RankLowerLast([], _ => true));
+    }
 }

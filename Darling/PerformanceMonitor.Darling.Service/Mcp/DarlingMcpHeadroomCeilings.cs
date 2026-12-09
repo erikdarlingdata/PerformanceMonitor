@@ -69,10 +69,13 @@ internal static class DarlingMcpHeadroomCeilings
     /// (<see cref="DarlingMcpSavedCeilings"/>), and <paramref name="LinksNote"/> says which. On a read that
     /// succeeded, <paramref name="LinksNote"/> names the spill source's shorter reach when it has one (<see cref="SpillReachNote"/>) and
     /// counts the listed query consumers with no stored plan when there are any (<see cref="NoStoredPlanNote"/>).
-    /// <paramref name="AsOfUtc"/> is the section's window end, which a spill link passes as its as_of (<see cref="LinkWindow"/>).</summary>
+    /// <paramref name="AsOfUtc"/> is the section's window end, which a spill link passes as its as_of (<see cref="LinkWindow"/>).
+    /// <paramref name="RankedLowerKeys"/> are the query hashes of the listed consumers <see cref="RankByClassAsync"/> lists last (#10536),
+    /// already reordered in <paramref name="Result"/>, so every fit of the section keeps the order. Null is not judged: no links read, or a
+    /// class record that was not read, which <paramref name="ClassRankNote"/> then says.</summary>
     internal sealed record CeilingsFit(
         CeilingsResult Result, IReadOnlyDictionary<string, IReadOnlyList<CeilingConsumerLink>>? Links, string? LinksNote = null,
-        DateTime? AsOfUtc = null, string? ServerName = null);
+        DateTime? AsOfUtc = null, string? ServerName = null, IReadOnlySet<string>? RankedLowerKeys = null, string? ClassRankNote = null);
 
     /// <summary>The most links one consumer lists, newest sighting first. links_left_off counts the rest.</summary>
     internal const int LinksPerConsumer = 3;
@@ -142,7 +145,8 @@ internal static class DarlingMcpHeadroomCeilings
 
             var result = CeilingsEngine.Compute(request);
             var withLinks = await ReadLinksAsync(postgres, serverId, storedServerName ?? serverName, start, end, result, commandTimeoutSeconds, logger, cancellationToken, token);
-            return new(Fitted(withLinks, SectionBytes), withLinks);
+            var ranked = await RankByClassAsync(postgres, serverId, withLinks, commandTimeoutSeconds, logger, cancellationToken, token);
+            return new(Fitted(ranked, SectionBytes), ranked);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
@@ -255,6 +259,102 @@ internal static class DarlingMcpHeadroomCeilings
         }
     }
 
+    /// <summary>Test seam (#10536): runs just before the class record read with the token it reads under, so a test can fail or stall it.</summary>
+    internal static readonly AsyncLocal<Func<CancellationToken, Task>?> TestOnlyBeforeClassRead = new();
+
+    /// <summary>class_rank_note when the class record read failed, timed out, or found no table or grant (#10536).</summary>
+    internal const string ClassRecordNotReadNote = "The applied-change class record was not read, so the consumers are in ceiling order.";
+
+    /// <summary>
+    /// #10536: <paramref name="fit"/>'s listed consumers stably split by the store's applied-change class record. A listed query consumer
+    /// is ranked lower when it has at least one link and every link it has (all the links read, not only the ones the reply lists) maps
+    /// (<see cref="DarlingHeadroomReader.ChangeClassOfLinkSource"/>) to a class whose record is far below
+    /// (<see cref="PerfCastAppliedClassRecord.FarBelow"/>). Those are listed after the rest, each group in the engine's order. No ceiling,
+    /// crossing, clears, cpu_ms or share changes. The class record is read only when a listed query consumer has a link, under the
+    /// section's deadline. A read that fails, times out, or finds no table (42P01) or grant (42501) leaves the engine's order with
+    /// <see cref="ClassRecordNotReadNote"/>, and only the caller's own cancellation propagates. With no links read nothing is judged.
+    /// </summary>
+    private static async Task<CeilingsFit> RankByClassAsync(
+        NpgsqlDataSource postgres, int serverId, CeilingsFit fit, int commandTimeoutSeconds, ILogger? logger, CancellationToken cancellationToken,
+        CancellationToken token)
+    {
+        if (fit.Links is not { } links)
+        {
+            return fit;
+        }
+
+        var consumers = fit.Result.Consumers;
+        IReadOnlyList<CeilingConsumerLink> LinksOfConsumer(ConsumerCeiling c) =>
+            c.Kind == DarlingHeadroomReader.QueryKind && links.TryGetValue(c.Key, out var l) ? l : [];
+        if (!consumers.Any(c => LinksOfConsumer(c).Count > 0))
+        {
+            return fit with { RankedLowerKeys = new HashSet<string>(StringComparer.Ordinal) };
+        }
+
+        IReadOnlyList<PerfCastAppliedClassRecord> records;
+        try
+        {
+            if (TestOnlyBeforeClassRead.Value is { } seam)
+            {
+                await seam(token);
+            }
+
+            records = await StoreReadDeadline.WithinAsync(
+                t => PerfCastAppliedChangeStore.ReadClassRecordsAsync(postgres, commandTimeoutSeconds, t), token);
+        }
+        catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.UndefinedTable or PostgresErrorCodes.InsufficientPrivilege)
+        {
+            logger?.LogInformation("get_headroom_projection: the applied-change class record for server {ServerId} is not readable ({SqlState}); the consumers stay in ceiling order.", serverId, ex.SqlState);
+            return fit with { ClassRankNote = ClassRecordNotReadNote };
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            logger?.LogWarning(ex, "get_headroom_projection: the applied-change class record read for server {ServerId} failed; the consumers stay in ceiling order.", serverId);
+            return fit with { ClassRankNote = ClassRecordNotReadNote };
+        }
+
+        var farBelow = records.Where(r => r.FarBelow).ToDictionary(r => r.ChangeClass, StringComparer.Ordinal);
+        bool RankedLower(ConsumerCeiling c)
+        {
+            var own = LinksOfConsumer(c);
+            return own.Count > 0 && own.All(l => DarlingHeadroomReader.ChangeClassOfLinkSource(l.Source) is { } cls && farBelow.ContainsKey(cls));
+        }
+
+        var lower = consumers.Where(RankedLower).Select(c => c.Key).ToHashSet(StringComparer.Ordinal);
+        if (lower.Count == 0)
+        {
+            return fit with { RankedLowerKeys = lower };
+        }
+
+        bool leadMoved = consumers.Count > 0 && RankedLower(consumers[0]);
+        var classes = consumers.Where(RankedLower)
+            .SelectMany(c => LinksOfConsumer(c))
+            .Select(l => DarlingHeadroomReader.ChangeClassOfLinkSource(l.Source)!)
+            .ToHashSet(StringComparer.Ordinal);
+        var reordered = CeilingsEngine.RankLowerLast(consumers, RankedLower);
+        return fit with
+        {
+            Result = fit.Result with { Consumers = reordered },
+            RankedLowerKeys = lower,
+            ClassRankNote = ClassRankNoteOf(lower.Count, AppliedChangeRules.Classes.Where(classes.Contains).Select(c => farBelow[c]).ToList(), leadMoved),
+        };
+    }
+
+    /// <summary>class_rank_note for <paramref name="moved"/> consumers listed later (#10536), with each far-below class their links name in
+    /// its record's own sentence (<see cref="DarlingMcpAppliedChangesSection.ClassSentence"/>).</summary>
+    private static string ClassRankNoteOf(int moved, List<PerfCastAppliedClassRecord> classes, bool leadMoved)
+    {
+        string names = string.Join(" or ", classes.Select(c => c.ChangeClass));
+        string delivers = classes.Count == 1 ? "that class delivers" : "each of those classes delivers";
+        string head = moved == 1
+            ? $"1 consumer is listed after the others because every link it has is a {names} change, and {delivers} far below its ceilings here."
+            : string.Create(Inv, $"{moved} consumers are listed after the others because every link they have is a {names} change, and {delivers} far below its ceilings here.");
+        string records = string.Join(" ", classes.Select(c => DarlingMcpAppliedChangesSection.ClassSentence(
+            c.ChangeClass, c.Applied, c.Measured, c.MeasuredWithCeiling, c.MedianDeliveredFraction, c.FarBelow)));
+        string lead = leadMoved ? " The section's sentence names the largest ceiling, which is listed later for this reason." : "";
+        return $"{head} {records}{lead} {(moved == 1 ? "Its ceiling is" : "Their ceilings are")} unchanged.";
+    }
+
     /// <summary>A section the engine did not answer, in <see cref="Node"/>'s shape: nothing judged, so no crossing, split or consumer. The
     /// saved projection's section (<see cref="DarlingMcpSavedCeilings"/>) answers its own states in this shape too.</summary>
     internal static object Status(string state, string sentence) => new
@@ -270,6 +370,7 @@ internal static class DarlingMcpHeadroomCeilings
         consumers_left_off = 0,
         consumers_note = (string?)null,
         links_note = (string?)null,
+        class_rank_note = (string?)null,
     };
 
     /// <summary>The most the ceilings section takes in the reply, in bytes (#10686). It is the same in every page, so with long escaped labels
@@ -278,7 +379,7 @@ internal static class DarlingMcpHeadroomCeilings
     internal const int SectionBytes = 6 * 1024;
 
     /// <summary><paramref name="result"/>'s node cut to <paramref name="maxBytes"/>: while it passes them it lists one fewer consumer (the
-    /// last listed, the smallest ceiling), down to <paramref name="floor"/> (one under its own cap, none when the reply cuts it last, after
+    /// last listed, so a consumer ranked lower by its links' class goes first, #10536), down to <paramref name="floor"/> (one under its own cap, none when the reply cuts it last, after
     /// storage and limits list nothing, #10677), and consumers_left_off and consumers_note count the ones the cut left off.</summary>
     internal static object Fitted(CeilingsResult result, int maxBytes, int floor = 1) => Fitted(new CeilingsFit(result, NoLinks), maxBytes, floor);
 
@@ -404,6 +505,7 @@ internal static class DarlingMcpHeadroomCeilings
         return new
         {
             source = link.Source,
+            change_class = DarlingHeadroomReader.ChangeClassOfLinkSource(link.Source),
             tool,
             args = tool switch
             {
@@ -446,12 +548,14 @@ internal static class DarlingMcpHeadroomCeilings
             sentence = c.Sentence,
             links = LinksOf(fit, c),
             links_left_off = LinksLeftOff(fit, c),
+            ranked_lower = fit.RankedLowerKeys is not { } lower ? (bool?)null : c.Kind == DarlingHeadroomReader.QueryKind && lower.Contains(c.Key),
         }).ToList(),
         consumers_left_off = result.ConsumersLeftOff + result.Consumers.Count - shown,
         consumers_note = shown < result.Consumers.Count
             ? string.Create(Inv, $"The reply budget listed {shown} of the {result.Consumers.Count} consumers the section shows, so consumers_left_off counts {result.ConsumersLeftOff + result.Consumers.Count - shown} consumers left off the list.")
             : null,
         links_note = fit.LinksNote,
+        class_rank_note = fit.ClassRankNote,
     };
 
     /// <summary>The engine's sentence without its count of the consumers the display cap left off, for a node that lists fewer: the

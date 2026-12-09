@@ -157,7 +157,13 @@ public sealed record TenantAttributedShare(
     int CountedHours,
     int ServerCpuNotCountedHours,
     int DatabaseCpuNotCollectedHours,
-    string Sentence);
+    string Sentence)
+{
+    /// <summary>#11158: for the workload group unit, the CPU of the groups that can be tenants under the call's include and exclude lists
+    /// (default only when tenant_include names it exactly), in percent of server CPU over the same counted hours. Null for the other
+    /// units, with no counted hour, with server CPU 0, or when it is not finite.</summary>
+    public double? UserGroupsSharePercent { get; init; }
+}
 
 /// <summary>The per-server tenant check (#10528), fixed before any data is read: the server's hourly mean CPU fitted against the CPU
 /// tied to databases on the quieter 80% of hours, judged on the busiest 20%, passing at most

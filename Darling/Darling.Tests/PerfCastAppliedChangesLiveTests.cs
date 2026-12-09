@@ -44,7 +44,12 @@ public sealed class PerfCastAppliedChangesLiveTests
 
     private static JsonElement Parse(string json) => JsonDocument.Parse(json).RootElement;
 
-    private static async Task WithStoreAsync(IReadOnlyList<int> serverIds, Func<NpgsqlDataSource, NpgsqlConnection, CancellationToken, Task> body)
+    private static Task WithStoreAsync(IReadOnlyList<int> serverIds, Func<NpgsqlDataSource, NpgsqlConnection, CancellationToken, Task> body) =>
+        WithStoreAsync(serverIds, (postgres, connection, _, ct) => body(postgres, connection, ct), roleToDrop: null);
+
+    /// <summary>The store, with the scratch connection string for a test that logs in as a probe role, which the cleanup drops.</summary>
+    private static async Task WithStoreAsync(
+        IReadOnlyList<int> serverIds, Func<NpgsqlDataSource, NpgsqlConnection, string, CancellationToken, Task> body, string? roleToDrop)
     {
         var cs = ConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the PerfCast applied changes live tests (they mint their own scratch database).");
@@ -62,12 +67,19 @@ public sealed class PerfCastAppliedChangesLiveTests
         try
         {
             await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
-            await body(postgres, connection, ct);
+            await body(postgres, connection, scratch.ConnectionString, ct);
             bodySucceeded = true;
         }
         finally
         {
-            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (owner, token) =>
+            {
+                if (roleToDrop is not null)
+                {
+                    await using var drop = new NpgsqlCommand($"DROP OWNED BY {roleToDrop}; DROP ROLE IF EXISTS {roleToDrop}", owner);
+                    await drop.ExecuteNonQueryAsync(token);
+                }
+            });
         }
     }
 
@@ -553,6 +565,183 @@ public sealed class PerfCastAppliedChangesLiveTests
         });
     }
 
+    /// <summary>A measured row written straight to the store on the changed server, <paramref name="hoursAgo"/> hours before now, with a
+    /// ceiling of <paramref name="ceiling"/> cores (null for none) and an effect that delivers <paramref name="delivered"/> of a 2-core
+    /// ceiling: effect_cores = -delivered x 2.</summary>
+    private static Task MeasuredRowAsync(NpgsqlConnection connection, CancellationToken ct, string changeClass, int hoursAgo, double delivered, double? ceiling = 2.0)
+    {
+        var at = Now.AddHours(-hoursAgo);
+        string result = "{\"effect_cores\": " + (-delivered * 2.0).ToString("R", CultureInfo.InvariantCulture) + "}";
+        string ceilingSql = ceiling is double c ? c.ToString("R", CultureInfo.InvariantCulture) : "NULL";
+        return ExecAsync(connection, ct,
+            "INSERT INTO config.perfcast_applied_changes (server_id, change_class, consumer_kind, consumer_key, applied_at, recorded_at, recorded_by, state, ceiling_cores, control_server_ids, controls_chosen_at, measured_at, result) " +
+            "VALUES ($1, $2, 'none', NULL, $3, $3, 'mcp:test', 'measured', " + ceilingSql + ", '{1001}', $3, $3, $4::jsonb)",
+            Changed, changeClass, at, result);
+    }
+
+    private static async Task<JsonElement> ClassAsync(NpgsqlDataSource postgres, string changeClass, CancellationToken ct)
+    {
+        var root = Parse(await DarlingMcpChangeWatchTools.GetChangeWatches(postgres, ChangedName, cancellationToken: ct));
+        return root.GetProperty("applied_classes").EnumerateArray().Single(c => c.GetProperty("class").GetString() == changeClass);
+    }
+
+    /// <summary>#10536 class record: 3 measured index changes delivering 0.1, 0.12 and 0.3 of their ceilings give a median of 0.12, under
+    /// 0.25 with 3 measured, so the class is far below, and the sentence states it in those numbers.</summary>
+    [Fact]
+    public async Task ThreeMeasuredIndexChangesAtAMedian12PercentOfTheirCeilings_AreFarBelow_WithTheSentence()
+    {
+        await WithStoreAsync(Servers(1), async (postgres, connection, ct) =>
+        {
+            await MeasuredRowAsync(connection, ct, "index", 30, 0.1);
+            await MeasuredRowAsync(connection, ct, "index", 31, 0.12);
+            await MeasuredRowAsync(connection, ct, "index", 32, 0.3);
+
+            var index = await ClassAsync(postgres, "index", ct);
+            Assert.Equal(3, index.GetProperty("measured").GetInt32());
+            Assert.Equal(3, index.GetProperty("measured_with_ceiling").GetInt32());
+            Assert.Equal(0.12, index.GetProperty("median_delivered_fraction").GetDouble());
+            Assert.True(index.GetProperty("far_below").GetBoolean());
+            Assert.StartsWith("index changes here deliver a median 12% of their ceiling (3 measured). That is far below",
+                index.GetProperty("sentence").GetString(), StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#10536 class record: 2 measured index changes, however low, are fewer than 3, so the class is not far below.</summary>
+    [Fact]
+    public async Task TwoMeasuredIndexChangesWithCeilings_AreNotFarBelow()
+    {
+        await WithStoreAsync(Servers(1), async (postgres, connection, ct) =>
+        {
+            await MeasuredRowAsync(connection, ct, "index", 30, 0.1);
+            await MeasuredRowAsync(connection, ct, "index", 31, 0.12);
+
+            var index = await ClassAsync(postgres, "index", ct);
+            Assert.Equal(2, index.GetProperty("measured_with_ceiling").GetInt32());
+            Assert.Equal(0.11, index.GetProperty("median_delivered_fraction").GetDouble());
+            Assert.False(index.GetProperty("far_below").GetBoolean());
+            Assert.StartsWith("index changes here deliver a median 11% of their ceiling (2 measured). Far below needs at least 3",
+                index.GetProperty("sentence").GetString(), StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#10536 class record: a measured row with no ceiling is counted in measured and not in measured_with_ceiling, so 2 rows with
+    /// a ceiling and 1 without are not far below.</summary>
+    [Fact]
+    public async Task AMeasuredRowWithNoCeiling_IsCountedMeasured_ButNotWithACeiling()
+    {
+        await WithStoreAsync(Servers(1), async (postgres, connection, ct) =>
+        {
+            await MeasuredRowAsync(connection, ct, "index", 30, 0.1);
+            await MeasuredRowAsync(connection, ct, "index", 31, 0.12);
+            await MeasuredRowAsync(connection, ct, "index", 32, 0.05, ceiling: null);
+
+            var index = await ClassAsync(postgres, "index", ct);
+            Assert.Equal(3, index.GetProperty("measured").GetInt32());
+            Assert.Equal(2, index.GetProperty("measured_with_ceiling").GetInt32());
+            Assert.Equal(0.11, index.GetProperty("median_delivered_fraction").GetDouble());
+            Assert.False(index.GetProperty("far_below").GetBoolean());
+        });
+    }
+
+    /// <summary>#10536 class record: 3 measured index changes at a median of 0.3 of their ceilings are at or above 0.25, so not far
+    /// below.</summary>
+    [Fact]
+    public async Task ThreeMeasuredAtAMedian30Percent_AreNotFarBelow()
+    {
+        await WithStoreAsync(Servers(1), async (postgres, connection, ct) =>
+        {
+            await MeasuredRowAsync(connection, ct, "index", 30, 0.2);
+            await MeasuredRowAsync(connection, ct, "index", 31, 0.3);
+            await MeasuredRowAsync(connection, ct, "index", 32, 0.4);
+
+            var index = await ClassAsync(postgres, "index", ct);
+            Assert.Equal(3, index.GetProperty("measured_with_ceiling").GetInt32());
+            Assert.Equal(0.3, index.GetProperty("median_delivered_fraction").GetDouble());
+            Assert.False(index.GetProperty("far_below").GetBoolean());
+            Assert.StartsWith("index changes here deliver a median 30% of their ceiling (3 measured). That is not far below",
+                index.GetProperty("sentence").GetString(), StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#10536 class record: the other class is counted with its median but never far below, however low its 3 rows deliver.</summary>
+    [Fact]
+    public async Task TheOtherClassWithThreeLowRows_IsCountedButNeverFarBelow()
+    {
+        await WithStoreAsync(Servers(1), async (postgres, connection, ct) =>
+        {
+            await MeasuredRowAsync(connection, ct, "other", 30, 0.01);
+            await MeasuredRowAsync(connection, ct, "other", 31, 0.02);
+            await MeasuredRowAsync(connection, ct, "other", 32, 0.03);
+
+            var other = await ClassAsync(postgres, "other", ct);
+            Assert.Equal(3, other.GetProperty("measured_with_ceiling").GetInt32());
+            Assert.Equal(0.02, other.GetProperty("median_delivered_fraction").GetDouble());
+            Assert.False(other.GetProperty("far_below").GetBoolean());
+            Assert.EndsWith("The other class is counted but never judged far below.", other.GetProperty("sentence").GetString(), StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#10536 class record: measured_with_ceiling counts exactly the rows the median reads. A measured row with a ceiling of 0 has
+    /// no delivered fraction, so two rows at 0.10 and one with a ceiling of 0 are 2 with a ceiling and not far below.</summary>
+    [Fact]
+    public async Task ThreeMeasuredRows_OneWithACeilingOfZero_AreTwoWithACeiling_AndNotFarBelow()
+    {
+        await WithStoreAsync(Servers(1), async (postgres, connection, ct) =>
+        {
+            await MeasuredRowAsync(connection, ct, "index", 30, 0.1);
+            await MeasuredRowAsync(connection, ct, "index", 31, 0.1);
+            await MeasuredRowAsync(connection, ct, "index", 32, 0.1, ceiling: 0.0);
+
+            var index = await ClassAsync(postgres, "index", ct);
+            Assert.Equal(3, index.GetProperty("measured").GetInt32());
+            Assert.Equal(2, index.GetProperty("measured_with_ceiling").GetInt32());
+            Assert.Equal(0.1, index.GetProperty("median_delivered_fraction").GetDouble());
+            Assert.False(index.GetProperty("far_below").GetBoolean());
+            Assert.StartsWith("index changes here deliver a median 10% of their ceiling (2 measured). Far below needs at least 3",
+                index.GetProperty("sentence").GetString(), StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#10536 class record: far_below judges the median the reply shows. A median of 0.2496 shows as 0.25 and 25%, which is not
+    /// under 0.25, so the class is not far below.</summary>
+    [Fact]
+    public async Task AMedianOf0_2496_Shows25Percent_AndIsNotFarBelow()
+    {
+        await WithStoreAsync(Servers(1), async (postgres, connection, ct) =>
+        {
+            await MeasuredRowAsync(connection, ct, "index", 30, 0.1);
+            await MeasuredRowAsync(connection, ct, "index", 31, 0.2496);
+            await MeasuredRowAsync(connection, ct, "index", 32, 0.4);
+
+            var index = await ClassAsync(postgres, "index", ct);
+            Assert.Equal(3, index.GetProperty("measured_with_ceiling").GetInt32());
+            Assert.Equal(0.25, index.GetProperty("median_delivered_fraction").GetDouble());
+            Assert.False(index.GetProperty("far_below").GetBoolean());
+            Assert.StartsWith("index changes here deliver a median 25% of their ceiling (3 measured). That is not far below",
+                index.GetProperty("sentence").GetString(), StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#10536 class record: a median of 0.245 shows as 0.245 and 24.5% in the sentence, under 0.25 with 3 measured, so the class
+    /// is far below.</summary>
+    [Fact]
+    public async Task AMedianOf0_245_Shows24_5Percent_AndIsFarBelow()
+    {
+        await WithStoreAsync(Servers(1), async (postgres, connection, ct) =>
+        {
+            await MeasuredRowAsync(connection, ct, "index", 30, 0.1);
+            await MeasuredRowAsync(connection, ct, "index", 31, 0.245);
+            await MeasuredRowAsync(connection, ct, "index", 32, 0.4);
+
+            var index = await ClassAsync(postgres, "index", ct);
+            Assert.Equal(3, index.GetProperty("measured_with_ceiling").GetInt32());
+            Assert.Equal(0.245, index.GetProperty("median_delivered_fraction").GetDouble());
+            Assert.True(index.GetProperty("far_below").GetBoolean());
+            Assert.StartsWith("index changes here deliver a median 24.5% of their ceiling (3 measured). That is far below",
+                index.GetProperty("sentence").GetString(), StringComparison.Ordinal);
+        });
+    }
+
     [Fact]
     public async Task AStartAnotherServiceWroteFirst_IsCountedApart_AndNothingIsMeasuredOverIt()
     {
@@ -734,5 +923,453 @@ public sealed class PerfCastAppliedChangesLiveTests
         Assert.Equal(JsonValueKind.Null, root.GetProperty("effect_percent_of_box").ValueKind);
         Assert.Equal(JsonValueKind.Null, root.GetProperty("band_low_cores").ValueKind);
         Assert.Equal(0.1, root.GetProperty("band_high_cores").GetDouble());
+    }
+
+    private static Task<string> RemoveAsync(NpgsqlDataSource postgres, long id, CancellationToken ct, string? reason = "recorded by mistake", string server = ChangedName) =>
+        DarlingMcpPerfCastAppliedTools.RemoveAsync(postgres, server, id, reason, NullLogger.Instance, ct);
+
+    private static List<long> ReopenedIds(JsonElement root) => root.GetProperty("reopened_ids").EnumerateArray().Select(e => e.GetInt64()).ToList();
+
+    [Fact]
+    public async Task RemoveRefusedForEachRule_WritesNothing()
+    {
+        await WithStoreAsync(Servers(1), async (postgres, connection, ct) =>
+        {
+            long id = await StoreRecordAsync(postgres, Changed, Now.AddHours(-2), ct);
+            foreach (var answer in new[]
+            {
+                await RemoveAsync(postgres, 0, ct),
+                await RemoveAsync(postgres, id, ct, reason: null),
+                await RemoveAsync(postgres, id, ct, reason: "  "),
+                await RemoveAsync(postgres, id, ct, reason: new string('r', PerfCastAppliedChangeStore.MaxNoteLength + 1)),
+                await RemoveAsync(postgres, id, ct, reason: "two\nlines"),
+            })
+            {
+                Assert.Equal("invalid", Parse(answer).GetProperty("status").GetString());
+            }
+
+            /* The id is on the changed server, so naming the control removes nothing. */
+            var other = Parse(await RemoveAsync(postgres, id, ct, server: NameOf(Changed + 1)));
+            Assert.Equal("unchanged", other.GetProperty("status").GetString());
+
+            /* A twin whose display name is the changed server's name: a write refuses the clash. */
+            await ExecAsync(connection, ct,
+                "INSERT INTO servers (server_id, server_name, display_name, is_enabled, created_date, modified_date) VALUES ($1, $2, $3, TRUE, $4, $4)",
+                900, "applied-twin", ChangedName, DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified));
+            var clash = await RemoveAsync(postgres, id, ct);
+            Assert.DoesNotContain("\"removed\"", clash, StringComparison.Ordinal);
+            Assert.Contains("matches 2 monitored servers", Parse(clash).GetProperty("message").GetString(), StringComparison.Ordinal);
+
+            Assert.Equal(1, await RowCountAsync(connection, ct));
+        });
+    }
+
+    [Fact]
+    public async Task RemoveDeletesTheRow_AndAnswersIt()
+    {
+        await WithStoreAsync(Servers(0), async (postgres, connection, ct) =>
+        {
+            long kept = await StoreRecordAsync(postgres, Changed, Now.AddHours(-3), ct);
+            long id = await StoreRecordAsync(postgres, Changed, Now.AddHours(-2), ct);
+            var before = Parse(await DarlingMcpChangeWatchTools.GetChangeWatches(postgres, ChangedName, cancellationToken: ct));
+            Assert.Equal(2, before.GetProperty("applied_classes").EnumerateArray().Single().GetProperty("applied").GetInt32());
+
+            var root = Parse(await RemoveAsync(postgres, id, ct, reason: "  recorded on the wrong server  "));
+            Assert.Equal("removed", root.GetProperty("status").GetString());
+            Assert.Equal(ChangedName, root.GetProperty("server").GetString());
+            Assert.StartsWith("mcp:", root.GetProperty("removed_by").GetString(), StringComparison.Ordinal);
+            Assert.Equal("recorded on the wrong server", root.GetProperty("reason").GetString());
+            var change = root.GetProperty("applied_change");
+            Assert.Equal(id, change.GetProperty("applied_change_id").GetInt64());
+            Assert.Equal("index", change.GetProperty("change_class").GetString());
+            Assert.Equal("recorded", change.GetProperty("state").GetString());
+            Assert.Equal(0, root.GetProperty("reopened").GetInt32());
+            Assert.Empty(ReopenedIds(root));
+            var message = root.GetProperty("message").GetString();
+            Assert.Contains("get_headroom_projection is unchanged", message, StringComparison.Ordinal);
+            Assert.Contains("writes a new row with a new id", message, StringComparison.Ordinal);
+
+            Assert.Equal(kept, await ScalarAsync<long>(connection, ct, "SELECT applied_change_id FROM config.perfcast_applied_changes"));
+            var after = Parse(await DarlingMcpChangeWatchTools.GetChangeWatches(postgres, ChangedName, cancellationToken: ct));
+            Assert.Equal(1, after.GetProperty("applied_classes").EnumerateArray().Single().GetProperty("applied").GetInt32());
+            Assert.Equal(new[] { kept }, AppliedIds(after));
+        });
+    }
+
+    [Fact]
+    public async Task RemovingAControlsMistakenRecord_ReopensTheRowThatDroppedIt_AndTheNextPassCountsTheControlAgain()
+    {
+        await WithStoreAsync(Servers(11), async (postgres, connection, ct) =>
+        {
+            var applied = Now.AddDays(-8);
+            long id = await StoreRecordAsync(postgres, Changed, applied, ct);
+            var reads = Reads((server, hour) => server == Changed ? (hour >= applied ? 0.4 : 0.5) : 0.2 + (server - Changed) * 0.1);
+            await PassAsync(postgres, applied.AddDays(1), reads, ct);
+            long mistaken = await StoreRecordAsync(postgres, Changed + 3, applied.AddDays(2), ct);
+            await PassAsync(postgres, Now, reads, ct);
+            var dropped = Parse((await RowAsync(connection, id, ct)).Result!);
+            Assert.Equal(AppliedChangeRules.StateMeasured, dropped.GetProperty("state").GetString());
+            Assert.Equal(1, dropped.GetProperty("controls_dropped").GetInt32());
+
+            var root = Parse(await RemoveAsync(postgres, mistaken, ct, server: NameOf(Changed + 3)));
+            Assert.Equal("removed", root.GetProperty("status").GetString());
+            Assert.Equal(1, root.GetProperty("reopened").GetInt32());
+            Assert.Equal(new[] { id }, ReopenedIds(root));
+            Assert.Equal(AppliedChangeRules.StateMeasuring, (await RowAsync(connection, id, ct)).State);
+
+            var pass = await PassAsync(postgres, Now, reads, ct);
+            Assert.Equal(1, pass.Measured);
+            var row = await RowAsync(connection, id, ct);
+            Assert.Equal(AppliedChangeRules.StateMeasured, row.State);
+            var result = Parse(row.Result!);
+            Assert.Equal(11, result.GetProperty("control_count").GetInt32());
+            Assert.Equal(0, result.GetProperty("controls_dropped").GetInt32());
+        });
+    }
+
+    [Fact]
+    public async Task RemovingTheOverlappingRecord_ReopensTheRowUnmeasuredForIt()
+    {
+        await WithStoreAsync(Servers(11), async (postgres, connection, ct) =>
+        {
+            var applied = Now.AddDays(-8);
+            long id = await StoreRecordAsync(postgres, Changed, applied, ct);
+            var reads = Reads((server, hour) => server == Changed ? (hour >= applied ? 0.4 : 0.5) : 0.5);
+            await PassAsync(postgres, applied.AddDays(1), reads, ct);
+            long overlapping = await StoreRecordAsync(postgres, Changed, applied.AddDays(2), ct);
+            await PassAsync(postgres, Now, reads, ct);
+            var unmeasured = await RowAsync(connection, id, ct);
+            Assert.Equal(AppliedChangeRules.StateUnmeasured, unmeasured.State);
+            Assert.Equal(AppliedChangeRules.ReasonOverlappingChange, Parse(unmeasured.Result!).GetProperty("not_measured_reason").GetString());
+
+            var root = Parse(await RemoveAsync(postgres, overlapping, ct));
+            Assert.Equal(new[] { id }, ReopenedIds(root));
+            Assert.Equal(AppliedChangeRules.StateMeasuring, (await RowAsync(connection, id, ct)).State);
+
+            await PassAsync(postgres, Now, reads, ct);
+            var row = await RowAsync(connection, id, ct);
+            Assert.Equal(AppliedChangeRules.StateMeasured, row.State);
+            Assert.Equal(11, Parse(row.Result!).GetProperty("control_count").GetInt32());
+        });
+    }
+
+    [Fact]
+    public async Task ARowUnmeasuredAtStart_AndARowWhoseWindowsMissTheRemovedTime_AreNotReopened()
+    {
+        /* Unmeasured at start for too few controls: it holds its 8 controls, and its measured_at is its controls_chosen_at. */
+        await WithStoreAsync(Servers(9), async (postgres, connection, ct) =>
+        {
+            var applied = Now.AddDays(-8);
+            long id = await StoreRecordAsync(postgres, Changed, applied, ct);
+            await PassAsync(postgres, applied.AddDays(1), Reads((server, _) => server == Changed + 9 ? 0.05 : 0.5), ct);
+            var start = await RowAsync(connection, id, ct);
+            Assert.Equal(AppliedChangeRules.StateUnmeasured, start.State);
+            Assert.Equal(8, start.Controls!.Length);
+
+            /* A row the store allows with no control set, unmeasured after its start with a reason the reopen names. It cannot return to
+               measuring: the measuring CHECK needs a set. */
+            long noSet = await StoreRecordAsync(postgres, Changed, applied.AddHours(3), ct);
+            await ExecAsync(connection, ct,
+                "UPDATE config.perfcast_applied_changes SET state = 'unmeasured', controls_chosen_at = $2, measured_at = $3, result = $4::jsonb WHERE applied_change_id = $1",
+                noSet, applied.AddDays(1), Now, "{\"state\": \"unmeasured\", \"not_measured_reason\": \"too_few_controls\"}");
+
+            /* On both rows' server, inside both rows' windows. */
+            long mistaken = await StoreRecordAsync(postgres, Changed, applied.AddDays(1), ct);
+            var root = Parse(await RemoveAsync(postgres, mistaken, ct));
+            Assert.Equal("removed", root.GetProperty("status").GetString());
+            Assert.Equal(0, root.GetProperty("reopened").GetInt32());
+            Assert.Equal(AppliedChangeRules.StateUnmeasured, (await RowAsync(connection, id, ct)).State);
+            Assert.Equal(AppliedChangeRules.StateUnmeasured, (await RowAsync(connection, noSet, ct)).State);
+        });
+
+        /* Measured, and a record on its server just past its after window's end, which the windows do not hold. */
+        await WithStoreAsync(Servers(11), async (postgres, connection, ct) =>
+        {
+            var applied = Now.AddDays(-8);
+            long id = await StoreRecordAsync(postgres, Changed, applied, ct);
+            var reads = Reads((server, hour) => server == Changed ? (hour >= applied ? 0.4 : 0.5) : 0.5);
+            await PassAsync(postgres, applied.AddDays(1), reads, ct);
+            await PassAsync(postgres, Now, reads, ct);
+            Assert.Equal(AppliedChangeRules.StateMeasured, (await RowAsync(connection, id, ct)).State);
+
+            long outside = await StoreRecordAsync(postgres, Changed, AppliedChangeEffectEngine.Window(applied).AfterEndUtc, ct);
+            var root = Parse(await RemoveAsync(postgres, outside, ct));
+            Assert.Equal("removed", root.GetProperty("status").GetString());
+            Assert.Equal(0, root.GetProperty("reopened").GetInt32());
+            Assert.Equal(AppliedChangeRules.StateMeasured, (await RowAsync(connection, id, ct)).State);
+        });
+    }
+
+    [Fact]
+    public async Task ACandidateLeftOutAtStartForTheRemovedRecord_StaysOutOfTheSet()
+    {
+        await WithStoreAsync(Servers(11), async (postgres, connection, ct) =>
+        {
+            var applied = Now.AddDays(-8);
+            /* Recorded before the start, inside the before window: the start leaves this control's server out. */
+            long earlier = await StoreRecordAsync(postgres, Changed + 3, applied.AddDays(-1), ct);
+            long id = await StoreRecordAsync(postgres, Changed, applied, ct);
+            var reads = Reads((server, hour) => server == Changed ? (hour >= applied ? 0.4 : 0.5) : 0.5);
+            await PassAsync(postgres, applied.AddDays(1), reads, ct);
+            await PassAsync(postgres, Now, reads, ct);
+            var measured = await RowAsync(connection, id, ct);
+            Assert.Equal(AppliedChangeRules.StateMeasured, measured.State);
+            Assert.DoesNotContain(Changed + 3, measured.Controls!);
+
+            var root = Parse(await RemoveAsync(postgres, earlier, ct, server: NameOf(Changed + 3)));
+            Assert.Equal("removed", root.GetProperty("status").GetString());
+            Assert.Equal(0, root.GetProperty("reopened").GetInt32());
+            Assert.Contains("stays out", root.GetProperty("message").GetString(), StringComparison.Ordinal);
+
+            await PassAsync(postgres, Now, reads, ct);
+            var after = await RowAsync(connection, id, ct);
+            Assert.Equal(AppliedChangeRules.StateMeasured, after.State);
+            Assert.Equal(measured.Controls, after.Controls);
+            Assert.Equal(measured.Result, after.Result);
+        });
+    }
+
+    [Fact]
+    public async Task RecordingTheSameChangeAfterARemove_WritesANewRow()
+    {
+        await WithStoreAsync(Servers(0), async (postgres, connection, ct) =>
+        {
+            long first = Parse(await RecordAsync(postgres, ct)).GetProperty("applied_change").GetProperty("applied_change_id").GetInt64();
+            Assert.Equal("removed", Parse(await RemoveAsync(postgres, first, ct)).GetProperty("status").GetString());
+
+            var again = Parse(await RecordAsync(postgres, ct));
+            Assert.Equal("recorded", again.GetProperty("status").GetString());
+            long second = again.GetProperty("applied_change").GetProperty("applied_change_id").GetInt64();
+            Assert.NotEqual(first, second);
+            Assert.Equal(1, await RowCountAsync(connection, ct));
+        });
+    }
+
+    [Fact]
+    public async Task APassWriteOnARemovedRow_UpdatesNothing()
+    {
+        await WithStoreAsync(Servers(11), async (postgres, connection, ct) =>
+        {
+            var applied = Now.AddDays(-8);
+            long id = await StoreRecordAsync(postgres, Changed, applied, ct);
+            await PassAsync(postgres, applied.AddDays(1), Reads((_, _) => 0.5), ct);
+            Assert.Equal(AppliedChangeRules.StateMeasuring, (await RowAsync(connection, id, ct)).State);
+
+            Assert.Equal("removed", Parse(await RemoveAsync(postgres, id, ct)).GetProperty("status").GetString());
+            Assert.False(await PerfCastAppliedChangeStore.WriteMeasureAsync(
+                postgres, id, AppliedChangeRules.StateMeasured, Now, "{\"state\": \"measured\"}", applied.AddDays(-8), Now, [], 30, ct));
+            Assert.False(await PerfCastAppliedChangeStore.WriteStartAsync(postgres, id, AppliedChangeRules.StateMeasuring, [Changed + 1], Now, null, null, "{}", 30, ct));
+            Assert.Equal(0, await RowCountAsync(connection, ct));
+        });
+    }
+
+    /// <summary>The pass's reads from <paramref name="inner"/>, with <paramref name="hook"/> run once, inside the pass's first hours read: after
+    /// the pass has read the window's records and before it writes, so the test acts on the store while the pass is held there.</summary>
+    private static PerfCastAppliedChangeReads HeldAtFirstHours(PerfCastAppliedChangeReads inner, Func<Task> hook)
+    {
+        bool ran = false;
+        return new PerfCastAppliedChangeReads
+        {
+            Hours = async (serverId, from, to, token) =>
+            {
+                if (!ran)
+                {
+                    ran = true;
+                    await hook();
+                }
+
+                return await inner.Hours(serverId, from, to, token);
+            },
+            Counts = inner.Counts,
+            CeilingCores = inner.CeilingCores,
+        };
+    }
+
+    [Fact]
+    public async Task ARemoveBetweenTheMeasurementsReadAndItsWrite_LeavesTheRowMeasuring_AndTheNextPassMeasuresItWithoutTheRecord()
+    {
+        await WithStoreAsync(Servers(11), async (postgres, connection, ct) =>
+        {
+            var applied = Now.AddDays(-8);
+            long id = await StoreRecordAsync(postgres, Changed, applied, ct);
+            var reads = Reads((server, hour) => server == Changed ? (hour >= applied ? 0.4 : 0.5) : 0.5);
+            await PassAsync(postgres, applied.AddDays(1), reads, ct);
+            Assert.Equal(AppliedChangeRules.StateMeasuring, (await RowAsync(connection, id, ct)).State);
+            long overlapping = await StoreRecordAsync(postgres, Changed, applied.AddDays(2), ct);
+
+            /* The pass has read the window's records, overlapping among them, when the remove lands. The row is still measuring, so the
+               remove's reopen does not name it. */
+            string? removed = null;
+            var held = HeldAtFirstHours(reads, async () => removed = await RemoveAsync(postgres, overlapping, ct));
+            var pass = await PassAsync(postgres, Now, held, ct);
+            var answer = Parse(removed!);
+            Assert.Equal("removed", answer.GetProperty("status").GetString());
+            Assert.Equal(0, answer.GetProperty("reopened").GetInt32());
+
+            var row = await RowAsync(connection, id, ct);
+            Assert.Equal(AppliedChangeRules.StateMeasuring, row.State);
+            Assert.Equal(0, pass.Unmeasured);
+            Assert.Equal(0, pass.Measured);
+            Assert.Equal(1, pass.StillMeasuring);
+
+            var next = await PassAsync(postgres, Now, reads, ct);
+            Assert.Equal(1, next.Measured);
+            var measured = await RowAsync(connection, id, ct);
+            Assert.Equal(AppliedChangeRules.StateMeasured, measured.State);
+            var result = Parse(measured.Result!);
+            Assert.Equal(11, result.GetProperty("control_count").GetInt32());
+            Assert.Equal(JsonValueKind.Null, result.GetProperty("not_measured_reason").ValueKind);
+        });
+    }
+
+    [Fact]
+    public async Task ARowStartedAndMeasuredInOnePass_IsReopenedByTheRemoveOfItsOverlappingRecord()
+    {
+        await WithStoreAsync(Servers(11), async (postgres, connection, ct) =>
+        {
+            /* The first pass to reach the row runs after its week has settled, so it starts and measures it with one time. The overlapping
+               record lands after the start's read, so the start chooses the full set and the measurement in the same pass finds the overlap. */
+            var applied = Now.AddDays(-8);
+            long id = await StoreRecordAsync(postgres, Changed, applied, ct);
+            long overlapping = 0;
+            var reads = Reads((server, hour) => server == Changed ? (hour >= applied ? 0.4 : 0.5) : 0.5);
+            await PassAsync(postgres, Now, HeldAtFirstHours(reads, async () => overlapping = await StoreRecordAsync(postgres, Changed, applied.AddDays(2), ct)), ct);
+            var row = await RowAsync(connection, id, ct);
+            Assert.Equal(AppliedChangeRules.StateUnmeasured, row.State);
+            Assert.Equal(11, row.Controls!.Length);
+            Assert.Equal(AppliedChangeRules.ReasonOverlappingChange, Parse(row.Result!).GetProperty("not_measured_reason").GetString());
+            Assert.True(await ScalarAsync<bool>(connection, ct,
+                "SELECT measured_at = controls_chosen_at FROM config.perfcast_applied_changes WHERE applied_change_id = $1", id));
+
+            var root = Parse(await RemoveAsync(postgres, overlapping, ct));
+            Assert.Equal(new[] { id }, ReopenedIds(root));
+            Assert.Equal(AppliedChangeRules.StateMeasuring, (await RowAsync(connection, id, ct)).State);
+        });
+    }
+
+    [Fact]
+    public async Task ALineOrParagraphSeparatorOrAFormatCharacter_IsRefusedInTheNoteAndTheReason()
+    {
+        await WithStoreAsync(Servers(0), async (postgres, connection, ct) =>
+        {
+            long id = await StoreRecordAsync(postgres, Changed, Now.AddHours(-2), ct);
+            foreach (var text in new[] { "first\u2028second", "first\u2029second", "reversed \u202Etxet" })
+            {
+                Assert.Equal("invalid", Parse(await RecordAsync(postgres, ct, note: text)).GetProperty("status").GetString());
+                Assert.Equal("invalid", Parse(await RemoveAsync(postgres, id, ct, reason: text)).GetProperty("status").GetString());
+            }
+
+            Assert.Equal(1, await RowCountAsync(connection, ct));
+            Assert.Equal(id, await ScalarAsync<long>(connection, ct, "SELECT applied_change_id FROM config.perfcast_applied_changes"));
+        });
+    }
+
+    [Fact]
+    public async Task ARemove_ReopensOnlyRowsWhoseWindowsTheHourlyRollupStillKeeps()
+    {
+        await WithStoreAsync(Servers(1), async (postgres, connection, ct) =>
+        {
+            /* Two measured rows written straight to the store: one whose week before began 380 days ago, inside the rollup's 396 days, and
+               one whose week before began 397 days ago, past them. A mistaken record sits inside each row's windows. */
+            async Task<(long Row, long Mistaken)> MeasuredAsync(int daysAgo)
+            {
+                var applied = Now.AddDays(-daysAgo);
+                long row = await StoreRecordAsync(postgres, Changed, applied, ct);
+                await ExecAsync(connection, ct,
+                    "UPDATE config.perfcast_applied_changes SET state = 'measured', control_server_ids = $2, controls_chosen_at = $3, measured_at = $4, result = $5::jsonb WHERE applied_change_id = $1",
+                    row, new[] { Changed + 1 }, applied.AddDays(1), applied.AddDays(8), "{\"state\": \"measured\"}");
+                return (row, await StoreRecordAsync(postgres, Changed, applied.AddDays(2), ct));
+            }
+
+            var kept = await MeasuredAsync(373);
+            var aged = await MeasuredAsync(390);
+
+            Assert.Equal(new[] { kept.Row }, ReopenedIds(Parse(await RemoveAsync(postgres, kept.Mistaken, ct))));
+            Assert.Equal(AppliedChangeRules.StateMeasuring, (await RowAsync(connection, kept.Row, ct)).State);
+
+            var root = Parse(await RemoveAsync(postgres, aged.Mistaken, ct));
+            Assert.Equal("removed", root.GetProperty("status").GetString());
+            Assert.Equal(0, root.GetProperty("reopened").GetInt32());
+            Assert.Equal(AppliedChangeRules.StateMeasured, (await RowAsync(connection, aged.Row, ct)).State);
+        });
+    }
+
+    /// <summary>The shipped mcp grants on the applied-change table, lifted from the managed role SQL and pointed at <paramref name="role"/>.</summary>
+    private static string AppliedGrantsFor(string role)
+    {
+        var managed = DarlingManagedRoles.BuildProvisioningSql(
+            ProvisioningTestSecrets.Admin, ProvisioningTestSecrets.Viewer, ProvisioningTestSecrets.Mcp, 15);
+        var statements = System.Text.RegularExpressions.Regex.Matches(managed, @"(?m)^GRANT [^\r\n]* ON config\.perfcast_applied_changes TO mcp;")
+            .Select(m => m.Value.Replace(" mcp;", " " + role + ";", StringComparison.Ordinal)).ToList();
+        Assert.Equal(3, statements.Count);
+        return string.Join("\n", statements);
+    }
+
+    [Fact]
+    public async Task TheMcpRoleCannotUpdateAnyOtherColumn()
+    {
+        var role = "mcp_applied_probe_" + Guid.NewGuid().ToString("N")[..8];
+        /* A login role belongs to the whole cluster, so a run that cannot clean up must not leave a published password behind. */
+        var rolePassword = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16));
+        await WithStoreAsync(Servers(1), async (postgres, connection, connectionString, ct) =>
+        {
+            /* What the mcp role reads with: SELECT on every collect, config and public relation, then the shipped grants on the table. */
+            await ExecAsync(connection, ct, $@"CREATE ROLE {role} LOGIN NOSUPERUSER PASSWORD '{rolePassword}';
+GRANT USAGE ON SCHEMA config, collect, public TO {role};
+GRANT SELECT ON ALL TABLES IN SCHEMA config TO {role};
+GRANT SELECT ON ALL TABLES IN SCHEMA collect TO {role};
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO {role};");
+            await ExecAsync(connection, ct, AppliedGrantsFor(role));
+
+            /* A measured row on the changed server, and a record inside its windows on the same server, as the owner writes them. */
+            var applied = Now.AddDays(-8);
+            long measured = await StoreRecordAsync(postgres, Changed, applied, ct);
+            await ExecAsync(connection, ct,
+                "UPDATE config.perfcast_applied_changes SET state = 'measured', control_server_ids = $2, controls_chosen_at = $3, measured_at = $4, result = '{}'::jsonb WHERE applied_change_id = $1",
+                measured, new[] { Changed + 1 }, applied.AddDays(1), Now.AddHours(-1));
+            long mistaken = await StoreRecordAsync(postgres, Changed, applied.AddDays(2), ct);
+
+            var roleString = new NpgsqlConnectionStringBuilder(connectionString) { Username = role, Password = rolePassword, Pooling = false }.ConnectionString;
+            await using var asMcp = NpgsqlDataSource.Create(roleString);
+            await using var mcpConnection = await asMcp.OpenConnectionAsync(ct);
+
+            var columns = new List<string>();
+            await using (var read = new NpgsqlCommand(
+                "SELECT column_name FROM information_schema.columns WHERE table_schema = 'config' AND table_name = 'perfcast_applied_changes' AND is_identity = 'NO' ORDER BY ordinal_position", connection))
+            await using (var reader = await read.ExecuteReaderAsync(ct))
+            {
+                while (await reader.ReadAsync(ct))
+                {
+                    columns.Add(reader.GetString(0));
+                }
+            }
+
+            Assert.Equal(14, columns.Count);
+            foreach (var column in columns.Where(c => c is not "state" and not "measured_at"))
+            {
+                var refused = await Assert.ThrowsAsync<PostgresException>(async () =>
+                {
+                    await using var update = new NpgsqlCommand($"UPDATE config.perfcast_applied_changes SET {column} = {column} WHERE applied_change_id = $1", mcpConnection);
+                    update.Parameters.Add(new NpgsqlParameter { Value = measured });
+                    await update.ExecuteNonQueryAsync(ct);
+                });
+                Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, refused.SqlState);
+            }
+
+            await using (var allowed = new NpgsqlCommand(
+                "UPDATE config.perfcast_applied_changes SET state = state, measured_at = measured_at WHERE applied_change_id = $1", mcpConnection))
+            {
+                allowed.Parameters.Add(new NpgsqlParameter { Value = measured });
+                Assert.Equal(1, await allowed.ExecuteNonQueryAsync(ct));
+            }
+
+            /* The tool as the role: the delete and the reopen run on the shipped grants alone. */
+            var answer = await RemoveAsync(asMcp, mistaken, ct);
+            Assert.True(answer.StartsWith('{'), answer);
+            var root = Parse(answer);
+            Assert.Equal("removed", root.GetProperty("status").GetString());
+            Assert.Equal(new[] { measured }, ReopenedIds(root));
+            Assert.Equal(AppliedChangeRules.StateMeasuring, (await RowAsync(connection, measured, ct)).State);
+        }, roleToDrop: role);
     }
 }
