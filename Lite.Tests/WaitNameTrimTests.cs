@@ -154,7 +154,7 @@ public sealed class WaitNameTrimTests
     [Fact]
     public async Task QuerySnapshots_ReadAsync_StoresTheTrimmedWaitType()
     {
-        var row = new object[35];
+        var row = new object[36];
         Array.Fill(row, DBNull.Value);
         row[0] = 55;                                                   /* session_id */
         row[8] = "EXTERNAL_GOVERNANCE_ATTR_SYNC_BACKGROUND ";          /* wait_type */

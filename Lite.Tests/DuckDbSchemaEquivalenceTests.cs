@@ -251,6 +251,8 @@ public class DuckDbSchemaEquivalenceTests : IDisposable
         "dmv_blocking_snapshots.blocking_tran_log_bytes_used",
         /* v77 (#6159): the primary replica's name from sys.dm_hadr_availability_group_states. Appended, nullable VARCHAR. */
         "ag_replica_states.primary_replica",
+        /* v93 (#10165): the request command (BACKUP DATABASE, RESTORE VERIFYONLY). Appended last, nullable VARCHAR. */
+        "query_snapshots.command",
     };
 
     [Fact]
