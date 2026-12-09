@@ -30,7 +30,7 @@
             <TextBlock x:Name="MultiplierAppliedLine" Visibility="Collapsed" VerticalAlignment="Center" Margin="6,0,0,0"
                        Foreground="{DynamicResource WarningBrush}"/>
             <Button Content="Refresh" Click="RefreshButton_Click" Margin="12,0,0,0" Padding="10,4" MinWidth="70"
-                    ToolTip="Reads the picked server again. A press while a read is running waits for it and starts no second read, so the result is as of that read's start."/>
+                    ToolTip="Reads the selected server again. If a read is already running, Refresh waits for it and does not start a second one."/>
             <TextBlock x:Name="LastRefreshedIndicator" Text="" Margin="12,0,0,0" VerticalAlignment="Center"
                        FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}"/>
         </WrapPanel>
