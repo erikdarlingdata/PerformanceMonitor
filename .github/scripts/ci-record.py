@@ -12,8 +12,8 @@ attempt to `runs/<YYYY-MM>.jsonl` on an orphan branch, so a reader gets the whol
 `record` is a sweep, not an event handler: it lists the completed runs of the last --days days, skips every run and attempt already on
 the branch, reads the rest oldest first, and publishes one commit. Nothing from the triggering event is read, so it does not matter
 which event started it, and two sweeps that overlap record each run once (the key is run id plus attempt, checked again after every
-push race). A sweep stops reading at --budget API calls, or when the token's hourly quota is nearly gone (see Api.check_reserve), and
-publishes what it has, and the next sweep starts at the oldest run left.
+push race). A sweep stops reading at --budget API calls, when the token's hourly quota is nearly gone (see Api.check_reserve), or at
+a call that keeps failing, and publishes what it has, and the next sweep starts at the oldest run left. A failing call makes it exit 1.
 
 A line holds: run_id, attempt, workflow, event, branch, head_sha, pr (the pull request number, or null), fork, conclusion, created_at,
 finished_at, failed_jobs (the names of the jobs that ended in failure), failed (each failed test's class and method, from the `[FAIL]`
@@ -162,6 +162,10 @@ class Api:
     def __init__(self, budget):
         self.budget = budget
         self.calls = 0
+        # A job log carries ANSI colour codes, and a newer gh refuses to output a response with escape sequences unless it is
+        # passed this flag (#11106). The output is captured, and failed_tests_of_log strips the codes. An older gh has no such
+        # check and does not know the flag, so raw drops it at the first "unknown flag" answer.
+        self.flags = ["--allow-escape-sequences"]
 
     def left(self):
         return self.budget - self.calls
@@ -190,10 +194,13 @@ class Api:
             self.check_reserve()
         self.calls += 1
         for attempt in range(3):
-            p = subprocess.run(["gh", "api", path], capture_output=True)
+            p = subprocess.run(["gh", "api", path] + self.flags, capture_output=True)
             if p.returncode == 0:
                 return p.stdout
             err = p.stderr.decode("utf-8", "replace")
+            if self.flags and "unknown flag: --allow-escape-sequences" in err:
+                self.flags = []
+                continue
             if "rate limit" in err.lower():
                 raise OutOfBudget("GitHub's rate limit answered")
             if "404" in err or "410" in err or "Not Found" in err or "expired" in err.lower():
@@ -447,6 +454,7 @@ def cmd_record(args):
     today = datetime.now(timezone.utc).date()
     since = (today - timedelta(days=args.days)).strftime("%Y-%m-%d")
     recs, pr_cache = [], {}
+    failed = None
     try:
         runs = list_runs(api, args.repo, today - timedelta(days=args.days), today)
         todo = candidates(runs, have)
@@ -471,14 +479,19 @@ def cmd_record(args):
                 recs.append(rec)
     except OutOfBudget as e:
         print("stopping early: %s" % e)
+    except RuntimeError as e:
+        # A call that keeps failing still publishes the records read before it, so the API calls they cost are not lost and the
+        # next sweep starts after them (#11106: one unreadable log threw away a whole sweep). The job still fails, to be seen.
+        failed = e
+        print("stopping early: %s" % e)
     print("%d records, %d API calls" % (len(recs), api.calls))
     if args.dry_run:
         for r in recs[:12]:
             print(json.dumps(r, separators=(",", ":"))[:300])
-        return 0
+        return 1 if failed else 0
     if recs:
         print("wrote %d lines" % publish(args.data_dir, remote, recs))
-    return 0
+    return 1 if failed else 0
 
 
 def cmd_read(args):
