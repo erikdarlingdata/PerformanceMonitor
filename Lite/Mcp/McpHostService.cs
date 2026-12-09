@@ -384,6 +384,10 @@ public sealed class McpHostService : BackgroundService
             .WithGeminiCompatibleTools<McpToolSearchTools>()
             /* #9423: get_slow_mcp_calls, the MCP calls that took 2 seconds or more and the per-tool figures. */
             .WithGeminiCompatibleTools<McpSlowCallTools>()
+            /* #11112: the reading guides as an MCP skill for clients that support Skills, built from the tools registered above and the topic
+               guides, so it stays after the last tool class. get_tool_guide and the instructions are unchanged. The skill rides this route,
+               behind the same token gate as the tools, and its files are swept by the statement filter (AddReadResourceFilter in AddCallToolFilters). */
+            .WithGuideSkill("lite-reading-guides", "Performance Monitor Lite")
             /* The unknown-argument guard (#3870): ONE call-tool filter, registered once, covering
                every tool with no per-tool change. A call carrying an argument no tool parameter
                declares is refused before dispatch — the refusal names the key and lists what the
@@ -627,7 +631,9 @@ public sealed class McpHostService : BackgroundService
         .AddCallToolFilter(McpWriteConfirmationLite.Filter)
         .AddCallToolFilter(McpDatabaseNameFilter.Using(McpDatabaseNames.CandidatesAsync, lookupDeadline))
         .AddCallToolFilter(McpDataDetailFilter.Instance)
-        .AddCallToolFilter(SensitiveStatementOutputFilter.Instance);
+        .AddCallToolFilter(SensitiveStatementOutputFilter.Instance)
+        /* #11112: the same statement filter over a resource read, which is how the reading-guide skill's files are served. */
+        .AddReadResourceFilter(SensitiveStatementOutputFilter.ReadResourceInstance);
 
     public override async Task StopAsync(CancellationToken cancellationToken)
     {

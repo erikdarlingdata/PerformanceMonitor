@@ -37,6 +37,8 @@
     <PackageVersion Include="ModelContextProtocol" Version="2.4.1" />
     <PackageVersion Include="ModelContextProtocol.AspNetCore" Version="2.4.1" />
     <PackageVersion Include="ModelContextProtocol.Extensions.Tasks" Version="2.4.1" />
+    <!-- #11112: serves the MCP reading guides as a skill (SEP-2640). Same version as ModelContextProtocol: it pins that exact version. -->
+    <PackageVersion Include="ModelContextProtocol.Extensions.Skills" Version="2.4.1" />
     <PackageVersion Include="Npgsql" Version="11.0.0" />
     <PackageVersion Include="ScottPlot.WPF" Version="5.1.59" />
     <PackageVersion Include="System.IO.FileSystem.AccessControl" Version="5.0.0" />
