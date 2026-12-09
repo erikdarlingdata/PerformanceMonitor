@@ -2367,6 +2367,7 @@ SELECT
         public int FileGrowthVolumePercent { get; set; } = 60;
         public int FileGrowthLookbackMinutes { get; set; } = 60;
         public int LongRunningJobMultiplier { get; set; } = 3;
+        public int LongRunningJobMaxMinutes { get; set; }
         public int FailedJobLookbackMinutes { get; set; } = 60;
         public int CooldownMinutes { get; set; } = 5;
         public IReadOnlyList<string> ExcludedDatabases { get; } = new List<string>();

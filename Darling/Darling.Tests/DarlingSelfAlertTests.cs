@@ -108,6 +108,7 @@ public sealed class DarlingSelfAlertTests
         public int FileGrowthVolumePercent { get; set; } = 60;
         public int FileGrowthLookbackMinutes { get; set; } = 60;
         public int LongRunningJobMultiplier { get; set; } = 3;
+        public int LongRunningJobMaxMinutes { get; set; }
         public int FailedJobLookbackMinutes { get; set; } = 60;
         public int CooldownMinutes { get; set; } = 5;
         public List<string> ExcludedDatabasesList { get; } = new();
@@ -6186,7 +6187,7 @@ public sealed class DarlingSelfAlertTests
             Task.FromResult<IReadOnlyList<WaitPileupRequest>>(Array.Empty<WaitPileupRequest>());
         public Task<List<PvsPressureInfo>> GetPvsPressureAsync(string serverKey, CancellationToken cancellationToken = default) =>
             Task.FromResult(new List<PvsPressureInfo>());
-        public Task<AnomalousJobsResult> GetAnomalousJobsAsync(string serverKey, int multiplier, CancellationToken cancellationToken = default) =>
+        public Task<AnomalousJobsResult> GetAnomalousJobsAsync(string serverKey, int multiplier, int maxMinutes = 0, CancellationToken cancellationToken = default) =>
             Task.FromResult(new AnomalousJobsResult(SnapshotIsFresh: true, new List<AnomalousJobInfo>()));
         public Task<List<DatabaseStateInfo>?> GetDatabaseStatesAsync(string serverKey, CancellationToken cancellationToken = default) =>
             Task.FromResult<List<DatabaseStateInfo>?>(new List<DatabaseStateInfo>());

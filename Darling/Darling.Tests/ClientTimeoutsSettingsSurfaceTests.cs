@@ -91,7 +91,8 @@ public sealed class ClientTimeoutsSettingsSurfaceTests
         var select = service[start..];
         select = select[(select.IndexOf("SELECT", StringComparison.Ordinal) + 6)..select.IndexOf("FROM config_alert_settings WHERE id = 1", StringComparison.Ordinal)];
         var serviceColumns = select.Split(',').Select(c => c.Trim()).Where(c => c.Length > 0).ToList();
-        Assert.Equal(112, serviceColumns.Count);
+        /* #10165 (V352): the service's and the MCP's reads carry the Long-Running Job limit as a 113th column, which the viewer adds only above V352. */
+        Assert.Equal(113, serviceColumns.Count);
         Assert.Equal(Expected, serviceColumns.Skip(73).Take(3).ToArray());
         Assert.Contains("ClientTimeoutsEnabled = reader.GetBoolean(73),", service, StringComparison.Ordinal);
         Assert.Contains("ClientTimeoutsWarningPerMinute = reader.GetInt32(74),", service, StringComparison.Ordinal);
@@ -101,10 +102,10 @@ public sealed class ClientTimeoutsSettingsSurfaceTests
         var mcpColumns = DarlingAlertReader.AlertSettingsSelectSql
             .Split("FROM config_alert_settings")[0].Replace("SELECT", "", StringComparison.Ordinal)
             .Split(',').Select(c => c.Trim()).Where(c => c.Length > 0).ToList();
-        Assert.Equal(112, mcpColumns.Count);
+        Assert.Equal(113, mcpColumns.Count);
         Assert.Equal(Expected, mcpColumns.Skip(73).Take(3).ToArray());
         var parameters = typeof(DarlingAlertReader.AlertSettingsReadRow).GetConstructors().Single().GetParameters();
-        Assert.Equal(112, parameters.Length);
+        Assert.Equal(113, parameters.Length);
         Assert.Equal(new[] { "ClientTimeoutsEnabled", "ClientTimeoutsWarningPerMinute", "ClientTimeoutsCriticalPerMinute" },
             parameters.Skip(73).Take(3).Select(p => p.Name!).ToArray());
         Assert.Equal(typeof(bool), parameters[73].ParameterType);

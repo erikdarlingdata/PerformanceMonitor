@@ -491,7 +491,8 @@ public sealed partial class McpAlertTools
                 long_running_job = new
                 {
                     enabled = App.AlertLongRunningJobEnabled,
-                    multiplier = App.AlertLongRunningJobMultiplier
+                    multiplier = App.AlertLongRunningJobMultiplier,
+                    max_minutes = App.AlertLongRunningJobMaxMinutes
                 },
                 failed_job = new
                 {

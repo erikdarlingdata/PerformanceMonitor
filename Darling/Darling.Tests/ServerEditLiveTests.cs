@@ -1711,13 +1711,15 @@ public sealed partial class ServerEditLiveTests : IDisposable
         try
         {
             var admin = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("DARLING_TEST_PG")!);
-            MonitoredServer Target(string host, string user, string name) => new()
+            /* Each login connects with its own password, so the connect works on a store that authenticates by password as well as
+               under trust (#11165). */
+            MonitoredServer Target(string host, string user, string? password, string name) => new()
             {
                 Name = name, Host = host, Port = admin.Port, Database = rig.Scratch.DatabaseName, Engine = "postgres", Auth = "sql",
-                Username = user, Password = "unused", EncryptMode = "Optional",
+                Username = user, Password = password ?? "unused", EncryptMode = "Optional",
             };
 
-            var (runtime, stored) = await ConnectAndRegisterAsync(rig, Target("127.0.0.1", admin.Username!, "pg-6339-first"), ct);
+            var (runtime, stored) = await ConnectAndRegisterAsync(rig, Target("127.0.0.1", admin.Username!, admin.Password, "pg-6339-first"), ct);
             var expected = await ScalarAsync<string>(rig.Owner, "SELECT s.system_identifier::text || ':' || current_setting('port') FROM pg_control_system() AS s", ct);
             Assert.Equal(expected, runtime.MachineIdentity);
             Assert.Equal(expected, stored);
@@ -1730,7 +1732,7 @@ public sealed partial class ServerEditLiveTests : IDisposable
             /* The same cluster under another host name: refused, and nothing is written. */
             var json = System.Text.Json.JsonSerializer.Serialize(new[]
             {
-                new { host = "localhost", engine = "postgres", port = admin.Port, database = rig.Scratch.DatabaseName, auth = "sql", username = admin.Username, password = "unused", encrypt_mode = "Optional" },
+                new { host = "localhost", engine = "postgres", port = admin.Port, database = rig.Scratch.DatabaseName, auth = "sql", username = admin.Username, password = admin.Password ?? "unused", encrypt_mode = "Optional" },
             });
             var answer = Parse(await Edit.AddServersAsync(rig.Mcp, json, RealProbe, ct, ring: TestKeyRings.Healthy, policy: DarlingMcpAddServersPolicy.Default));
             var row = answer["results"]!.AsArray().Single()!;
@@ -1741,9 +1743,9 @@ public sealed partial class ServerEditLiveTests : IDisposable
             /* A role that may not call pg_control_system(): the connect works and reads no identity. The registry keeps what the same
                registration stored before, rather than writing NULL over it (#6340 round 2, N1): a swap of the login must not blank it. */
             role = "noctl_" + Guid.NewGuid().ToString("N")[..8];
-            await ExecAsync(rig.Owner, $"CREATE ROLE {role} LOGIN NOSUPERUSER", ct);
+            await ExecAsync(rig.Owner, $"CREATE ROLE {role} LOGIN NOSUPERUSER PASSWORD '{RolePassword}'", ct);
             await ExecAsync(rig.Owner, "REVOKE EXECUTE ON FUNCTION pg_catalog.pg_control_system() FROM PUBLIC", ct);
-            var (blind, blindStored) = await ConnectAndRegisterAsync(rig, Target("127.0.0.1", role, "pg-6339-blind"), ct);
+            var (blind, blindStored) = await ConnectAndRegisterAsync(rig, Target("127.0.0.1", role, RolePassword, "pg-6339-blind"), ct);
             Assert.Null(blind.MachineIdentity);
             Assert.Equal(expected, blindStored);
             Assert.True(blind.Target.PostgresMajorVersion > 0);
@@ -1752,7 +1754,7 @@ public sealed partial class ServerEditLiveTests : IDisposable
                registration holds one: refused (not matched by host text alone), and the message says what grant fixes it. */
             var blindJson = System.Text.Json.JsonSerializer.Serialize(new[]
             {
-                new { host = "localhost", engine = "postgres", port = admin.Port, database = rig.Scratch.DatabaseName, auth = "sql", username = role, password = "unused", encrypt_mode = "Optional" },
+                new { host = "localhost", engine = "postgres", port = admin.Port, database = rig.Scratch.DatabaseName, auth = "sql", username = role, password = RolePassword, encrypt_mode = "Optional" },
             });
             var blindAdd = Parse(await Edit.AddServersAsync(rig.Mcp, blindJson, RealProbe, ct, ring: TestKeyRings.Healthy, policy: DarlingMcpAddServersPolicy.Default))["results"]!.AsArray().Single()!;
             Assert.Equal("collides", blindAdd["status"]!.GetValue<string>());
@@ -1762,7 +1764,7 @@ public sealed partial class ServerEditLiveTests : IDisposable
             /* The same for an edit that moves another registration to that address. */
             await SeedServerAsync(rig.Owner, 7301, "pg-6340-mover", "198.51.100.9", "sql", role, "blob-7301", ct);
             await ExecAsync(rig.Owner, $"UPDATE config_monitored_servers SET engine = 'postgres', port = {admin.Port}, database = '{rig.Scratch.DatabaseName}', encrypt_mode = 'Optional' WHERE server_id = 7301", ct);
-            var blindEdit = Parse(await Edit.EditServerByNameAsync(rig.Mcp, "pg-6340-mover", "{\"host\":\"localhost\",\"password\":\"unused\"}", RealProbe, TestKeyRings.Healthy, null, ct,
+            var blindEdit = Parse(await Edit.EditServerByNameAsync(rig.Mcp, "pg-6340-mover", "{\"host\":\"localhost\",\"password\":\"" + RolePassword + "\"}", RealProbe, TestKeyRings.Healthy, null, ct,
                 policy: DarlingMcpAddServersPolicy.Default));
             Assert.Equal("refused", blindEdit["status"]!.GetValue<string>());
             Assert.Contains("pg_control_system()", blindEdit["message"]!.GetValue<string>(), StringComparison.Ordinal);

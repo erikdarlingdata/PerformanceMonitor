@@ -722,7 +722,9 @@ LIMIT 1";
         bool WaitPileupEnabled,
         int WaitPileupWarningRequests,
         int WaitPileupCriticalRequests,
-        int WaitPileupWindowMinutes);
+        int WaitPileupWindowMinutes,
+        /* #10165 (V352): the Long-Running Job alert's absolute limit in minutes, 0 off. APPENDED, same reason. */
+        int LongRunningJobMaxMinutes = 0);
 
     /// <summary>The single global alert-settings row (id=1) — the viewer's <c>AlertSettingsSelectSql</c>. The
     /// columns are read in the SAME order the service reads them (<c>StoreConfigProvider</c>), and
@@ -772,7 +774,8 @@ SELECT enabled, cpu_enabled, cpu_threshold_percent, cpu_mode, blocking_enabled, 
        instance_restarted_enabled, memory_dumps_enabled,
        self_store_growth_enabled, self_store_growth_floor_gb, self_store_growth_object_floor_gb,
        severe_error_enabled,
-       wait_pileup_enabled, wait_pileup_warning_requests, wait_pileup_critical_requests, wait_pileup_window_minutes
+       wait_pileup_enabled, wait_pileup_warning_requests, wait_pileup_critical_requests, wait_pileup_window_minutes,
+       long_running_job_max_minutes
 FROM config_alert_settings
 WHERE id = 1";
 
@@ -866,7 +869,7 @@ WHERE id = 1";
             /* #8890 (V328): the Severe Error switch at 107. */
             reader.GetBoolean(107),
             /* #10153 (V342): the Wait Pile-up switch, bars and window at 108-111. */
-            reader.GetBoolean(108), reader.GetInt32(109), reader.GetInt32(110), reader.GetInt32(111));
+            reader.GetBoolean(108), reader.GetInt32(109), reader.GetInt32(110), reader.GetInt32(111), reader.GetInt32(112));
     }
 
     /* ─────────────────────── delivery cooldown (a SECOND config table) ─────────────────────── */

@@ -141,6 +141,7 @@ public sealed class AppAlertEngineSettings : IAlertEngineSettings
     public int FileGrowthVolumePercent => Math.Clamp(App.AlertFileGrowthVolumePercent, 0, 100);
     public int FileGrowthLookbackMinutes => Math.Clamp(App.AlertFileGrowthLookbackMinutes, 5, 1440);
     public int LongRunningJobMultiplier => App.AlertLongRunningJobMultiplier;
+    public int LongRunningJobMaxMinutes => Math.Clamp(App.AlertLongRunningJobMaxMinutes, 0, 10080);
     public int FailedJobLookbackMinutes => App.AlertFailedJobLookbackMinutes;
     public int CooldownMinutes => App.AlertCooldownMinutes;
 

@@ -978,6 +978,7 @@ public partial class SettingsWindow : Window
         AlertFileGrowthLookbackMinutesBox.Text = App.AlertFileGrowthLookbackMinutes.ToString();
         AlertLongRunningJobCheckBox.IsChecked = App.AlertLongRunningJobEnabled;
         AlertLongRunningJobMultiplierBox.Text = App.AlertLongRunningJobMultiplier.ToString();
+        AlertLongRunningJobMaxMinutesBox.Text = App.AlertLongRunningJobMaxMinutes.ToString();
         AlertFailedJobCheckBox.IsChecked = App.AlertFailedJobEnabled;
         AlertFailedJobLookbackBox.Text = App.AlertFailedJobLookbackMinutes.ToString();
         AlertDatabaseStateCheckBox.IsChecked = App.AlertDatabaseStateEnabled;
@@ -1184,6 +1185,8 @@ public partial class SettingsWindow : Window
         App.AlertLongRunningJobEnabled = AlertLongRunningJobCheckBox.IsChecked == true;
         if (int.TryParse(AlertLongRunningJobMultiplierBox.Text, out var jobMult) && jobMult >= 2 && jobMult <= 20)
             App.AlertLongRunningJobMultiplier = jobMult;
+        if (int.TryParse(AlertLongRunningJobMaxMinutesBox.Text, out var jobMaxMinutes) && jobMaxMinutes >= 0 && jobMaxMinutes <= 10080)
+            App.AlertLongRunningJobMaxMinutes = jobMaxMinutes;
         App.AlertFailedJobEnabled = AlertFailedJobCheckBox.IsChecked == true;
         if (int.TryParse(AlertFailedJobLookbackBox.Text, out var failedJobLookback) && failedJobLookback >= 1 && failedJobLookback <= 1440)
             App.AlertFailedJobLookbackMinutes = failedJobLookback;
@@ -1319,6 +1322,7 @@ public partial class SettingsWindow : Window
         root["alert_file_growth_lookback_minutes"] = App.AlertFileGrowthLookbackMinutes;
         root["alert_long_running_job_enabled"] = App.AlertLongRunningJobEnabled;
         root["alert_long_running_job_multiplier"] = App.AlertLongRunningJobMultiplier;
+        root["alert_long_running_job_max_minutes"] = App.AlertLongRunningJobMaxMinutes;
         root["alert_failed_job_enabled"] = App.AlertFailedJobEnabled;
         root["alert_failed_job_lookback_minutes"] = App.AlertFailedJobLookbackMinutes;
         root["alert_cooldown_minutes"] = alertCooldownMinutes;
@@ -1370,6 +1374,7 @@ public partial class SettingsWindow : Window
         AlertFileGrowthVolumePercentBox.Text = "60";
         AlertFileGrowthLookbackMinutesBox.Text = "60";
         AlertLongRunningJobMultiplierBox.Text = "3";
+        AlertLongRunningJobMaxMinutesBox.Text = "0";
         AlertFailedJobLookbackBox.Text = "60";
         AlertCooldownBox.Text = "5";
         EmailCooldownBox.Text = "15";
@@ -1467,7 +1472,9 @@ public partial class SettingsWindow : Window
                "10240MB/60m", which was the per-window delta the engine then compared literally. */
             parts.Add($"file growth > {AlertFileGrowthRiseMbBox.Text} {AlertContextBuilders.FileGrowthRiseUnit} over {AlertFileGrowthLookbackMinutesBox.Text}m or volume > {AlertFileGrowthVolumePercentBox.Text}%");
         if (AlertLongRunningJobCheckBox.IsChecked == true)
-            parts.Add($"jobs > {AlertLongRunningJobMultiplierBox.Text}x avg");
+            parts.Add(int.TryParse(AlertLongRunningJobMaxMinutesBox.Text, out var summaryJobMax) && summaryJobMax > 0
+                ? $"jobs > {AlertLongRunningJobMultiplierBox.Text}x avg or > {summaryJobMax}m"
+                : $"jobs > {AlertLongRunningJobMultiplierBox.Text}x avg");
         if (AlertFailedJobCheckBox.IsChecked == true)
             parts.Add($"failed jobs (last {AlertFailedJobLookbackBox.Text}m)");
 
@@ -1527,6 +1534,7 @@ public partial class SettingsWindow : Window
         AlertFileGrowthLookbackMinutesBox.IsEnabled = enabled;
         AlertLongRunningJobCheckBox.IsEnabled = enabled;
         AlertLongRunningJobMultiplierBox.IsEnabled = enabled;
+        AlertLongRunningJobMaxMinutesBox.IsEnabled = enabled;
         AlertFailedJobCheckBox.IsEnabled = enabled;
         AlertFailedJobLookbackBox.IsEnabled = enabled;
         UpdateAlertPreviewText();
