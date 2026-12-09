@@ -419,6 +419,11 @@ public sealed class LiteLogLevelGateTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// One emit site: the call, the level it maps to, the template it emits, and where in the file it sits.
+    /// The offset is carried only to pick the control nearest a timing site.
+    /// </summary>
+    private readonly record struct Site(string Method, LogLevel Level, string Template, int Offset);
 
     /// <summary>
     /// The source scan, done ONCE for the whole class. Four pins ask for it and the file does not change
