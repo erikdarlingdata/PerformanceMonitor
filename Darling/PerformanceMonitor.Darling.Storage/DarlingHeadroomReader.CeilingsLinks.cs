@@ -19,11 +19,25 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>One finding the store holds for a listed ceilings query consumer (#10533): its source, the database and Query Store query id
 /// it names (null where the source has none), its newest sighting in the window, and the hours_back a tool ending at the window's end
-/// reads it with: the whole hours back to that sighting and one more.</summary>
-public sealed record CeilingConsumerLink(string Source, string DatabaseName, long? QueryId, DateTime SeenUtc, int HoursBack);
+/// reads it with: the whole hours back to that sighting and one more. <paramref name="Index"/> is the request a missing_index link
+/// shows (#11159), null for every other source.</summary>
+public sealed record CeilingConsumerLink(string Source, string DatabaseName, long? QueryId, DateTime SeenUtc, int HoursBack, CeilingMissingIndex? Index = null);
+
+/// <summary>The costliest missing-index request of a consumer's newest stored plan in one database (#11159), by the parser's impact, with the
+/// table and column lists as analyze_query_plan's missing_indexes[] names them, and <paramref name="Requests"/> the distinct requests that
+/// plan holds.</summary>
+public sealed record CeilingMissingIndex(
+    string Table, IReadOnlyList<string> EqualityColumns, IReadOnlyList<string> InequalityColumns, IReadOnlyList<string> IncludeColumns, int Requests);
+
+/// <summary>The missing_index links of the listed query hashes (#11159), keyed by hash, and how many listed hashes have no stored plan in
+/// the window, so an absent link is not read as a plan that asks for nothing.</summary>
+public sealed record CeilingsMissingIndexRead(IReadOnlyDictionary<string, IReadOnlyList<CeilingConsumerLink>> Links, int WithoutPlan);
 
 public static partial class DarlingHeadroomReader
 {
+    /// <summary>The consumer's newest stored plan in the window holds a missing-index request (#11159).</summary>
+    public const string MissingIndexLinkSource = "missing_index";
+
     /// <summary>A Query Store force of a plan of the consumer's statement (collect.query_store_forced_plans).</summary>
     public const string ForcedPlanLinkSource = "forced_plan";
 
@@ -37,14 +51,15 @@ public static partial class DarlingHeadroomReader
     /// <summary>
     /// #10536: the change class <c>record_perfcast_applied_change</c> takes for acting on a link of <paramref name="source"/>, so a link
     /// says which class to record, and the ceilings section ranks a consumer by its links' classes. A forced plan and an automatic tuning
-    /// recommendation (FORCE_LAST_GOOD_PLAN) are plan forces. A spill's direct fix is a memory grant hint or a rewrite, a query change. Any
-    /// other source has no class and never ranks a consumer.
+    /// recommendation (FORCE_LAST_GOOD_PLAN) are plan forces. A spill's direct fix is a memory grant hint or a rewrite, a query change. A
+    /// missing index request's fix is an index (#11159). Any other source has no class and never ranks a consumer.
     /// </summary>
     public static string? ChangeClassOfLinkSource(string source) => source switch
     {
         ForcedPlanLinkSource => AppliedChangeRules.ClassPlanForce,
         PlanCorrectionLinkSource => AppliedChangeRules.ClassPlanForce,
         SpillLinkSource => AppliedChangeRules.ClassQueryChange,
+        MissingIndexLinkSource => AppliedChangeRules.ClassIndex,
         _ => null,
     };
 
@@ -137,6 +152,155 @@ ORDER BY 1, 5 DESC, 2, 3, 4";
         }
 
         return links.ToDictionary(p => p.Key, p => (IReadOnlyList<CeilingConsumerLink>)p.Value, StringComparer.Ordinal);
+    }
+
+    /// <summary>
+    /// #11159: the newest stored plan of each query hash in $2 and each database inside [$3, $4). A row holds a plan in its own column or
+    /// through its digest in collect.query_plan_dim, as text or as gzip bytes (#2069), so both forms are projected and the C# side resolves
+    /// text-else-gz (<see cref="PayloadDimensions.ResolveContent"/>). The newest row whose plan content resolves decides, so a recompiled
+    /// plan without a request ends the link, and a row whose digest names a pruned dimension row gives way to the next-older row in the
+    /// window, as analyze_query_plan falls back past it. That tool's oversized-plan backlog fallback is not read here. The rows are first
+    /// grouped by hash, database, digest and whether the row holds its own text, and only each group's newest row is probed: inside one
+    /// group every row resolves or none does (a row's own text always resolves, and a digest-only row resolves exactly when its dimension
+    /// row holds text or gz), so the newest resolving group row per hash and database is the newest resolving row. The probe reads only
+    /// the dimension's null flags, and only the deciding row's plan is joined.
+    /// </summary>
+    internal const string CeilingsNewestPlansSql = @"
+SELECT n.query_hash, n.database_name, n.collection_time,
+       COALESCE(n.query_plan_xml, d.query_plan_xml) AS query_plan_xml, d.query_plan_gz
+FROM
+(
+    SELECT DISTINCT ON (c.query_hash, c.database_name)
+        c.query_hash, c.database_name, c.collection_time, c.query_plan_xml, c.query_plan_digest
+    FROM
+    (
+        SELECT DISTINCT ON (s.query_hash, s.database_name, s.query_plan_digest, s.query_plan_xml IS NOT NULL)
+            s.query_hash, s.database_name, s.collection_time, s.query_plan_xml, s.query_plan_digest
+        FROM collect.query_stats AS s
+        WHERE s.server_id = $1
+        AND   s.collection_time >= $3
+        AND   s.collection_time < $4
+        AND   s.query_hash = ANY($2::text[])
+        AND   s.database_name IS NOT NULL
+        AND   (s.query_plan_xml IS NOT NULL OR s.query_plan_digest IS NOT NULL)
+        ORDER BY s.query_hash, s.database_name, s.query_plan_digest, s.query_plan_xml IS NOT NULL, s.collection_time DESC
+    ) AS c
+    WHERE c.query_plan_xml IS NOT NULL
+    OR    EXISTS
+          (
+              SELECT 1
+              FROM collect.query_plan_dim AS p
+              WHERE p.digest = c.query_plan_digest
+              AND   (p.query_plan_xml IS NOT NULL OR p.query_plan_gz IS NOT NULL)
+          )
+    ORDER BY c.query_hash, c.database_name, c.collection_time DESC
+) AS n
+LEFT JOIN collect.query_plan_dim AS d
+  ON  n.query_plan_xml IS NULL
+  AND d.digest = n.query_plan_digest
+ORDER BY n.query_hash, n.collection_time DESC, n.database_name";
+
+    /// <summary>
+    /// Reads the newest stored plan of each of <paramref name="queryHashes"/> and each database on one server inside
+    /// [<paramref name="start"/>, <paramref name="end"/>) in one statement, and parses each with the shared parser
+    /// (<see cref="PerformanceMonitor.PlanAnalysis.ShowPlanParser"/>). A plan that holds a missing-index request gives one
+    /// <see cref="MissingIndexLinkSource"/> link for that hash and database: the costliest request by impact, and the count of distinct
+    /// requests (keyed on table and request, as <see cref="PerformanceMonitor.PlanAnalysis.PlanAdvisoryAggregator"/> keys them). A plan
+    /// that does not parse links nothing. WithoutPlan counts the listed hashes with no stored plan in any database of the window.
+    /// </summary>
+    public static async Task<CeilingsMissingIndexRead> ReadCeilingsMissingIndexLinksAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, IReadOnlyCollection<string> queryHashes,
+        int commandTimeoutSeconds, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        ArgumentNullException.ThrowIfNull(queryHashes);
+        var hashes = queryHashes.Where(h => !string.IsNullOrEmpty(h)).Distinct(StringComparer.Ordinal).ToArray();
+        var links = hashes.ToDictionary(h => h, _ => new List<CeilingConsumerLink>(), StringComparer.Ordinal);
+        var withPlan = new HashSet<string>(StringComparer.Ordinal);
+        if (hashes.Length == 0)
+        {
+            return new(new Dictionary<string, IReadOnlyList<CeilingConsumerLink>>(StringComparer.Ordinal), 0);
+        }
+
+        var plans = new List<(string Hash, string Database, DateTime Seen, string Xml)>();
+        await using (var command = postgres.CreateCommand(CeilingsNewestPlansSql))
+        {
+            command.CommandTimeout = commandTimeoutSeconds;
+            command.Parameters.AddWithValue(serverId);
+            command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Text, hashes);
+            command.Parameters.AddWithValue(DateTime.SpecifyKind(start, DateTimeKind.Unspecified));
+            command.Parameters.AddWithValue(DateTime.SpecifyKind(end, DateTimeKind.Unspecified));
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                var xml = PayloadDimensions.ResolveContent(
+                    reader.IsDBNull(3) ? null : reader.GetString(3),
+                    reader.IsDBNull(4) ? null : reader.GetFieldValue<byte[]>(4));
+                if (string.IsNullOrEmpty(xml) || !links.ContainsKey(reader.GetString(0)))
+                {
+                    continue;
+                }
+
+                plans.Add((reader.GetString(0), reader.GetString(1), DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc), xml));
+            }
+        }
+
+        /* The parse runs after the reader closes, off the store. */
+        var endUtc = DateTime.SpecifyKind(end, DateTimeKind.Utc);
+        foreach (var (hash, database, seen, xml) in plans)
+        {
+            withPlan.Add(hash);
+            if (CostliestRequest(xml, cancellationToken) is not { } index)
+            {
+                continue;
+            }
+
+            var hoursBack = (int)Math.Floor((endUtc - seen).TotalHours) + 1;
+            links[hash].Add(new CeilingConsumerLink(MissingIndexLinkSource, database, null, seen, hoursBack, index));
+        }
+
+        return new(
+            links.ToDictionary(p => p.Key, p => (IReadOnlyList<CeilingConsumerLink>)p.Value, StringComparer.Ordinal),
+            hashes.Count(h => !withPlan.Contains(h)));
+    }
+
+    /// <summary>The costliest missing-index request of one plan by the parser's impact (the first on a tie), with the count of the plan's
+    /// distinct requests. Null when the plan holds none or does not parse.</summary>
+    internal static CeilingMissingIndex? CostliestRequest(string planXml, CancellationToken cancellationToken)
+    {
+        PerformanceMonitor.PlanAnalysis.ParsedPlan plan;
+        try
+        {
+            plan = PerformanceMonitor.PlanAnalysis.ShowPlanParser.Parse(planXml, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return null;
+        }
+
+        if (plan.ParseError != null)
+        {
+            return null;
+        }
+
+        var distinct = new Dictionary<string, PerformanceMonitor.PlanAnalysis.MissingIndex>(StringComparer.OrdinalIgnoreCase);
+        foreach (var idx in plan.AllMissingIndexes)
+        {
+            var key = $"{idx.Schema}.{idx.Table}|{idx.CreateStatement}";
+            if (!distinct.TryGetValue(key, out var existing) || idx.Impact > existing.Impact)
+            {
+                distinct[key] = idx;
+            }
+        }
+
+        if (distinct.Count == 0)
+        {
+            return null;
+        }
+
+        var top = distinct.Values.Aggregate((best, next) => next.Impact > best.Impact ? next : best);
+        return new CeilingMissingIndex(
+            $"{top.Schema}.{top.Table}", top.EqualityColumns.ToList(), top.InequalityColumns.ToList(), top.IncludeColumns.ToList(), distinct.Count);
     }
 
     /// <summary>
