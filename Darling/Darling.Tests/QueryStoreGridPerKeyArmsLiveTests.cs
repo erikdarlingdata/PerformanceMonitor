@@ -381,12 +381,13 @@ ANALYZE {Wide};", ct);
             {
                 /* At most once per pair, not exactly: the second branch of ranked reads deduped again for the kept keys with a NULL database name
                    or query id, behind an uncorrelated EXISTS that runs once and finds none (a round with such a key reads the by-keys text), so
-                   the leaves of that copy never run. Red with the DISTINCT taken out of the pairs (a leaf runs 3 times for 2 pairs). */
+                   the leaves of that copy never run. Red with the DISTINCT taken out of the pairs, and red with the per-key arms taken out
+                   when the planner then drives a loop per key from the keys join: either way a leaf runs 3 times for 2 pairs. */
                 Assert.True(leaf.Loops <= pairs,
                     $"{statements.Label}: {leaf.Relation} ran {leaf.Loops} times, more than once per distinct pair ({pairs}): {leaf.Conditions}");
                 if (leaf.Loops > 0)
                 {
-                    /* Red with the per-key arms taken out (each leaf then runs once, with the ANY arrays and no pair). */
+                    /* Red with the per-key arms taken out where the planner reads each leaf once, with the ANY arrays and no pair equality. */
                     Assert.True(SearchesByThePair(leaf.Conditions), $"{statements.Label}: {leaf.Relation} does not search by the pair: {leaf.Conditions}");
                 }
             }
