@@ -21,7 +21,7 @@ The brief fills in `<LANE>`, `<ISSUES>`, `<DEADLINE>`, `<RIG_PORT>`, `<RIG_DIR>`
 - Finish before your watchdog's first warning, at 200k. Past about 150k, start no new item.
 - Never end your turn to wait for a background notification: run long commands in the foreground, or poll your own output file.
 - Kill only PIDs you started, never by image name. Never kill VBCSCompiler.exe, Lite or the Viewer. Use absolute paths, never shell env-var paths.
-- Never edit `CHANGELOG.md`, `.github/workflows/claude-review.yml`, `deprecated/`, `install/` or `upgrades/`, not even to mirror a shared fix: name the twin in the PR body. Never run `Installer.Tests`.
+- Never edit `CHANGELOG.md`, `.github/workflows/claude-review.yml`, `deprecated/`, `install/` or `upgrades/`, not even to mirror a shared fix: name the twin in the PR body.
 - No speculative hardening. Before adding code for a race or edge case, name the inputs and state that trigger it. If you can't, leave it out and list it in the PR body under "Considered, not added".
 - Finish, or stop at a committed and pushed checkpoint with a handoff, by `<DEADLINE>`.
 - Don't stop to wait for an answer. If an item needs a decision nobody has made and the choice is small and easy to undo, make the smallest reasonable call and name it in the PR body. Otherwise send the question to the main session and keep working on the rest. If no answer comes before you finish, park the item with the question in your report. If the fix needs a store migration nobody pre-approved, stop and report.
@@ -37,50 +37,11 @@ The brief fills in `<LANE>`, `<ISSUES>`, `<DEADLINE>`, `<RIG_PORT>`, `<RIG_DIR>`
 
 ## PostgreSQL rig
 
-1. Use a current runtime zip at `<PG_RUNTIME_ZIP>`. Never search the disk for it. If it is missing or stale, run `Darling/tools/fetch-pg-runtime.ps1`.
-2. Start the rig with the start helper, never by hand. Use your own `<RIG_PORT>` and a `<RIG_DIR>` under your scratchpad folder or a worktree. `-Owner` is your worktree path:
-
-       pwsh -NoProfile -File C:\GitHub\PerformanceMonitor\.claude\skills\lane-orders\rig-start.ps1 -Port <RIG_PORT> -RigDir <RIG_DIR> -Owner <your worktree path>
-
-   It sets up the cluster with the same `postgresql.conf` settings as CI's `darling-pg` job (UTC time zones, `pg_stat_statements`), starts it, and registers it in `C:\GitHub\worktrees\.rig-registry.tsv` (outside every repo, never committed). A green rig run does not excuse a CI failure: CI decides whose it is.
-3. Never edit `postgresql.conf` and restart during a suite.
-4. Create `darlingtest` for the suite, `probe` for hand-run SQL, and `darling` (the role-provisioning live tests fail with `3D000` without it). Drop and recreate `darlingtest` before the last run.
-5. Set `DARLING_TEST_PG` to `Host=127.0.0.1;Port=<RIG_PORT>;Username=darling;Database=darlingtest`. Set `DARLING_TEST_PGRUNTIME=<RIG_DIR>` only when you touch the managed runtime or role provisioning.
-6. Stop the rig when you finish, and before your wall clock runs out:
-
-       pwsh -NoProfile -File C:\GitHub\PerformanceMonitor\.claude\skills\lane-orders\rig-stop.ps1 -DataDir <RIG_DIR>/data
-
-   It stops only the postmaster that owns that data directory, deletes the rig folder (including any log or output files left in it, so copy out anything you want to keep first) and drops the registry line.
+Before you start a PostgreSQL instance, read `postgres.md` in this folder.
 
 ## Build and test
 
-- Build `Darling/Darling.Tests/Darling.Tests.csproj`, and `Lite.Tests/Lite.Tests.csproj` if you touch Lite. Require `0 Warning(s)`.
-- The tests are MTP executables: run `Darling.Tests.exe` / `Lite.Tests.exe` from `bin/Debug/<tfm>/` with `-class "*Name*"` or `-method "*Name*"`. `dotnet test` does not work.
-- Run targeted classes while iterating, then the gate below. Never run the full suite locally: CI decides the rest.
-- **Run the classes that name what you changed.** `python .github/scripts/ci-select.py local-classes --base origin/dev` lists the test classes that name a symbol your change declares or edits. A class marked `needs rig` runs only with `DARLING_TEST_PG` set.
-- **Filter by every class in every test file you touch.** One file can hold several classes, and filtering on one skips the others.
-- Before you push, grep the test project for source counts your change moves (`Matches(`, `Count(` over a file you edited, `ViewerReadFanOut.Of(`) and run those classes. A new store read in a Viewer tab loader starts inside its fan-out. Run every new or changed Viewer tab read through `ViewerLoadTimer.Track`, so a load over `SlowLoadThresholdMs` names it in the slow-load line.
-- **The gate, before every push.** From the worktree root, run `bash .github/scripts/pre-push.sh`. It builds both test projects, runs the whole `Stage=Guard` trait, then the classes CI's test map selects for your diff plus every class in a test file that names a symbol you changed. It ends in `GATE GREEN`, `GATE RED` or `GATE STOP`. For a diff of documentation files only it runs no Guard stage and builds only a test project that holds a class reading a changed file as text, and with no such class it builds nothing and ends in `GATE GREEN` (CI's docs fast path runs no test either).
-  - Push on `GATE GREEN`. Put its two Guard result lines and its `classes:` line in the PR body.
-  - `GATE STOP` (the selection is the whole suite) or a `symbols dropped` line: push on green Guard lines plus your brief's own classes.
-- **Tests are load-bearing (#5833).** A test earns its place by failing on a real defect.
-  - No assert on how anything is spelled, even inside a behaviour test: no `Assert.Contains("<sql fragment>", Sql)`, no `IndexOf` order checks on source or SQL text, no asserts on a constant's value or a column name. Never add a census, pin, ratchet or parity test that reads source text.
-  - Revert proof comes from a behaviour test. If none can reach a line (for example SQL Server-side SQL, with no SQL Server in the suites), say so in one PR body sentence instead of pinning its text.
-  - A census, pin or ratchet that a correct change breaks is moved only when its rule still holds. A test whose rule is spelling is deleted and named in the PR body.
-  - Answer a review's UNCOVERED line with a behaviour test, or one PR body sentence saying why none is needed. Name in the body any line your change leaves untested (a host loop, a write-back).
-- **Speed rewrites of a store read (#10206).** A PR that rewrites a store read for speed and says the rows stay the same adds a differential test for it.
-  - Use `StoreQueryDifferential.AssertSameRowsAsync` in `Darling.Tests` (PostgreSQL, with `ScratchPostgres`) and the twin in `Lite.Tests` (DuckDB, on a temp file). It runs the old and the new text with one parameter set and fails once, with the first differing row, when they differ.
-  - The old query is a string literal in the test, taken with `git show <merge commit>^1:<file>`, with a comment naming the commit and the PR. The new query is the product's own constant or method. Never read a source file as text.
-  - Seed NULLs in sort and group keys, ties, microsecond-apart timestamps, several snapshots per key, an empty window and a one-row window. Name a float tolerance column and say why, or leave it exact.
-  - Delete the test after the next release. If it fails on a rewrite already merged, do not change the product query: file an issue titled "Store read rewrite changed results: ...", skip the test with that issue as the reason, and say so in the PR body.
-- **Waits (#10075).** Wait on a condition with `TestWait.UntilAsync(condition, what, timeout, ct)`, never a fixed `Task.Delay` or `Thread.Sleep` before a check. Its timeout names what never came true, so `what` says what the test was waiting for.
-- **Loosening a bound (#10075).** Before you loosen a test's bound, timeout or retry count, run that test alone 5 times on a fresh database and put the measured cause in the PR body. A bound raised with no named cause can hide a regression.
-- **Settings that combine.** When a fix's behavior depends on several independent settings (for example store type, raw table or hypertable, default or custom retention, engine version), name those settings in the PR body and cover every pair of their values with a test. With 2 or 3 settings, write out the combinations by hand. No tool is needed.
-- **Live classes:**
-  - Clean up through `LiveStoreCleanup.RunAsync(connectionString, bodySucceeded, ...)`, with `bodySucceeded` set as the body's last statement.
-  - A class that uses `ScratchPostgres` carries the `#1776 own-store` comment.
-  - `ScratchPostgres.CreateAsync` returns a clone of a migrated template, so `MigrateAsync` is a no-op (#7097). A test that applies part of the ladder, stages a store shape first, asserts what `MigrateAsync` applied, or never migrates passes `emptyStore: true`.
-  - A fixture on its own database calls `_timescaledb_functions.stop_background_workers()` so it does not race TimescaleDB's scheduler.
+Before you build or run tests, read `build-and-test.md` in this folder.
 
 ## How to work
 
@@ -115,13 +76,7 @@ While you work:
 
 ## Store migrations
 
-Only a lane pre-approved by name may add one. Take the next free version number when you push, and renumber if dev moved. A version bump also obliges:
-- the sentinel in `ViewerDataService.StoreSchemaProbeSql`, plus its `MapProbedSchemaVersion` arm;
-- the `GetBoolean` list in `GetStoreSchemaVersionAsync`, plus `ViewerSchemaVersionGateTests`;
-- no rung test class needs an edit for a new rung: `MigrationLadderPins` is the one place that says which rung is the top (`Scripts[^1]` equals `StorageVersion.SchemaVersion`). A rung's own class asserts only its name at its version, its SQL and its probe ordinal;
-- a rung that changes how an older build reads existing data: its line in Darling/README.md's "Rolling back to an older build" list, in the same PR, saying what the older build reads differently and what to do before rolling back past it.
-
-Never edit an existing migration.
+Before you add a store migration, read `migrations.md` in this folder.
 
 ## Finish
 

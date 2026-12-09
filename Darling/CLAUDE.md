@@ -18,7 +18,7 @@
 - They are the `Scripts` list in `PerformanceMonitor.Darling.Storage/PgMigrations.cs`.
 - Never edit an existing migration. Append a new one.
 - A new migration takes the next free number. `MigrationLadderPins` in `Darling.Tests` checks the ladder and names the top rung.
-- A version bump has follow-on edits. The "Store migrations" section of `.claude/skills/lane-orders/SKILL.md` lists them.
+- A version bump has follow-on edits. `.claude/skills/lane-orders/migrations.md` lists them.
 
 ## Tests
 - Live test classes need `DARLING_TEST_PG` set to a PostgreSQL connection string. Without it they don't run.
