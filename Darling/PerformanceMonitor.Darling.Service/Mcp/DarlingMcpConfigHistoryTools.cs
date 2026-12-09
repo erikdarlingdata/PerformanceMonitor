@@ -68,7 +68,10 @@ public sealed class DarlingMcpConfigHistoryTools
             /* Unanchored, the tool still reads the full history and only lower-bounds — see UpperEdge, which
                keeps DateTime.MaxValue as the (no-op) upper edge so the shared both-edges diff reproduces the
                prior behaviour exactly. An as_of anchor is what closes the upper edge. */
-            var changes = ConfigChangeDiff.DiffServerConfigChanges(snapshots, windowStart, UpperEdge(as_of, windowEndNaive));
+            /* #11030: the hourly checks that stored nothing saw the old value still in place, so previous_capture_time is the newest of them
+               before the change, the same start the analysis finding and the change watch use. */
+            var noChangeRuns = await DarlingCollectorRunFactsReader.ReadEmptyServerConfigRunsAsync(postgres, resolved.ServerId, windowStart, windowEndNaive, cancellationToken);
+            var changes = ConfigChangeDiff.DiffServerConfigChanges(snapshots, noChangeRuns, windowStart, UpperEdge(as_of, windowEndNaive));
             if (changes.Count == 0)
             {
                 /* Decide not_collected first: it carries no notice, so probing before it would throw the probe away. */

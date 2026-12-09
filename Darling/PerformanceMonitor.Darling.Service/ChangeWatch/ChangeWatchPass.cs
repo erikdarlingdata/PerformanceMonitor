@@ -543,8 +543,11 @@ WHERE after.hit IS NULL";
             changes.Add(new ChangeWatchChange(resize.Key, ChangeWatchRestarts.ResizeKind, Utc(resize.SeenUtc), resize.Description));
         }
 
-        foreach (var c in ConfigChangeDiff.DiffServerConfigChanges(
-                     await DarlingConfigHistoryReader.GetServerConfigSnapshotsAsync(_readSource, serverId, serverMark, cancellationToken), serverMark, naiveEnd)
+        /* #11030: the hourly checks that stored nothing saw the old value in place, so a change's previous capture, which the restart test below reads, is the
+           newest of them. Read from the mark (plus the newest one before it), as the MCP tool does. */
+        var serverSnapshots = await DarlingConfigHistoryReader.GetServerConfigSnapshotsAsync(_readSource, serverId, serverMark, cancellationToken);
+        var noChangeRuns = await DarlingCollectorRunFactsReader.ReadEmptyServerConfigRunsAsync(_readSource, serverId, serverMark, naiveEnd, cancellationToken);
+        foreach (var c in ConfigChangeDiff.DiffServerConfigChanges(serverSnapshots, noChangeRuns, serverMark, naiveEnd)
                      .Where(c => c.ChangeTime > serverMark))
         {
             /* #10253: a setting whose two captures straddle a restart may have moved with it (a resize moves max server memory, a restart applies a pending
