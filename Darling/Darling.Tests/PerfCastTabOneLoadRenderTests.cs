@@ -52,10 +52,13 @@ public sealed class PerfCastTabOneLoadRenderTests
         return new CpuProjection(null, 8, 4, 1, 63, hours, Array.Empty<CpuCountChange>(), null, null, null, summary, true);
     }
 
-    /// <summary>A read that counts each start, keeps its query and token, and answers when the test releases it.</summary>
+    /// <summary>A read that counts each start, keeps its query and token, and answers when the test releases it. #11136: every held read
+    /// of the class completes its awaiters inline, on the test's thread where SetResult runs, so the read's answer reaches the tab's await
+    /// through the dispatcher alone. Released with continuations run asynchronously, the completion of <c>WaitAsync(token)</c> waits for a
+    /// thread pool worker first, and a busy pool can outlast <see cref="WaitUntilAsync"/>'s 200 dispatcher turns.</summary>
     private sealed class HeldReads
     {
-        public TaskCompletionSource<ViewerPerfCastRead> Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<ViewerPerfCastRead> Release { get; } = new();
         public List<(ViewerPerfCastQuery Query, CancellationToken Token)> Started { get; } = new();
 
         public Task<ViewerPerfCastRead> Read(ViewerPerfCastQuery query, CancellationToken token)
@@ -98,7 +101,7 @@ public sealed class PerfCastTabOneLoadRenderTests
         {
             var tab = new PerfCastTab();
             var reads = new HeldReads();
-            var serverList = new TaskCompletionSource<IReadOnlyList<DarlingServer>>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var serverList = new TaskCompletionSource<IReadOnlyList<DarlingServer>>();
             tab.InitializeWith(Servers, reads.Read, serverListRead: () => serverList.Task);
 
             tab.BeginOpen();
@@ -155,7 +158,7 @@ public sealed class PerfCastTabOneLoadRenderTests
             var lines = new List<string>();
             tab.SlowLoadSink = lines.Add;
             var reads = new HeldReads();
-            var serverList = new TaskCompletionSource<IReadOnlyList<DarlingServer>>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var serverList = new TaskCompletionSource<IReadOnlyList<DarlingServer>>();
             tab.InitializeWith(Servers, reads.Read, serverListRead: () => serverList.Task);
 
             tab.BeginOpen();
