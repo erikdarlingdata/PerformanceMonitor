@@ -107,6 +107,7 @@ public sealed class McpAlertSettingsWriteTools
         I("file_growth.lookback_minutes", 5, 1440, () => App.AlertFileGrowthLookbackMinutes, v => App.AlertFileGrowthLookbackMinutes = v),
         B("long_running_job.enabled", () => App.AlertLongRunningJobEnabled, v => App.AlertLongRunningJobEnabled = v),
         I("long_running_job.multiplier", 2, 20, () => App.AlertLongRunningJobMultiplier, v => App.AlertLongRunningJobMultiplier = v),
+        I("long_running_job.max_minutes", 0, 10080, () => App.AlertLongRunningJobMaxMinutes, v => App.AlertLongRunningJobMaxMinutes = v),
         B("failed_job.enabled", () => App.AlertFailedJobEnabled, v => App.AlertFailedJobEnabled = v),
         I("failed_job.lookback_minutes", 1, 1440, () => App.AlertFailedJobLookbackMinutes, v => App.AlertFailedJobLookbackMinutes = v),
         B("database_state.enabled", () => App.AlertDatabaseStateEnabled, v => App.AlertDatabaseStateEnabled = v),

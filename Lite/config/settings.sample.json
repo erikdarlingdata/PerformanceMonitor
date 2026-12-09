@@ -170,6 +170,7 @@
   // ---- Agent jobs -------------------------------------------------------------------------
   "alert_long_running_job_enabled": true,
   "alert_long_running_job_multiplier": 3,     // x the job's own average runtime
+  "alert_long_running_job_max_minutes": 0,    // minutes, 0 = off; only jobs with at least one successful run in the last 30 days
   "alert_failed_job_enabled": true,
   "alert_failed_job_lookback_minutes": 60,    // clamped 1-1440
 

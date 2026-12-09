@@ -406,6 +406,12 @@
                                     <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertLongRunningJobCheckBox}" x:Name="AlertLongRunningJobMultiplierBox" Width="45" Text="3" Margin="6,0,0,0" VerticalAlignment="Center"/>
                                     <TextBlock Text="x historical average" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
+                                    <TextBlock Text="Also alert when a job runs longer than" VerticalAlignment="Center" Margin="12,0,0,0"
+                                               Foreground="{DynamicResource ForegroundBrush}"/>
+                                    <TextBox AutomationProperties.Name="Long-running job absolute limit in minutes" x:Name="AlertLongRunningJobMaxMinutesBox" Width="55" Text="0" Margin="6,0,0,0" VerticalAlignment="Center"
+                                             ToolTip="Alerts when a running job reaches this many minutes. Only jobs with at least one successful run in the last 30 days count. 0 turns this off (range 0 to 10080)."/>
+                                    <TextBlock Text="minutes (0 = off)" VerticalAlignment="Center" Margin="2,0,0,0"
+                                               Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
                                     <CheckBox x:Name="AlertFailedJobCheckBox" Content="Agent job failed in the last" VerticalAlignment="Center"

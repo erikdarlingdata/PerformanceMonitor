@@ -165,6 +165,18 @@ public sealed class AlertThresholdKeyBehaviourTests
                     CurrentDurationSeconds = 3600, AvgDurationSeconds = 900, PercentOfAverage = 400,
                 });
             }, 10),
+        /* #10165: the job breaches the multiple at the global value (the limit is off), and the limit the read is asked for is what the override moves. */
+        AlertThresholdKey.LongRunningJobMaxMinutes => new Fix(
+            h =>
+            {
+                h.Settings.LongRunningJobEnabled = true;
+                h.Adapter.AnomalousJobs.Add(new AnomalousJobInfo
+                {
+                    JobName = "Nightly ETL", JobId = "job-1", StartTime = new DateTime(2026, 7, 1, 11, 0, 0),
+                    CurrentDurationSeconds = 3600, AvgDurationSeconds = 900, PercentOfAverage = 400,
+                });
+            }, 30,
+            Probe: (h, server) => $"{h.Adapter.LastAnomalousJobsMaxMinutes}|{Surface(h, server)}"),
         AlertThresholdKey.FailedJobLookbackMinutes => new Fix(
             h =>
             {

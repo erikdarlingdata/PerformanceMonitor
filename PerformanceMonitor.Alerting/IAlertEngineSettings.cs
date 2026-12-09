@@ -409,6 +409,11 @@ public interface IAlertEngineSettings
     /// <summary>Fire when a running job exceeds this multiple of its historical average duration.</summary>
     int LongRunningJobMultiplier { get; }
 
+    /// <summary>#10165: also fire when a running job has run at least this many minutes and has at least one successful run in the last 30 days
+    /// (an average above zero), whatever its multiple of its average. 0 turns the limit off. A job with no successful history, such as a polling
+    /// loop that never ends, is never caught by it.</summary>
+    int LongRunningJobMaxMinutes { get; }
+
     /// <summary>How many minutes back to look for failed Agent job runs.</summary>
     int FailedJobLookbackMinutes { get; }
 

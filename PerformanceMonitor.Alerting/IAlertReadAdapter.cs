@@ -246,6 +246,10 @@ public interface IAlertReadAdapter
     /// running_jobs snapshot only. Jobs averaging under 60 seconds are excluded (noise floor) —
     /// mirroring Lite's read exactly.
     ///
+    /// <para>#10165: when <paramref name="maxMinutes"/> is above zero, a running job whose current run is at least that many minutes is returned
+    /// too, whatever its multiple, provided it has at least one successful run in its history (an average above zero). That condition keeps a
+    /// job that never ends, with no successful run to average, out of the read. 0 is off, and the read is then the multiplier's alone.</para>
+    ///
     /// <para>#1812: the latest snapshot is only evidence when it is FRESH. Implementations compare
     /// MAX(collection_time) against <see cref="AnomalousJobsResult.MaxSnapshotAge"/> at the server's
     /// effective running_jobs cadence, and return <see cref="AnomalousJobsResult.Stale"/> (no rows,
@@ -253,7 +257,7 @@ public interface IAlertReadAdapter
     /// or a store reset must not let a historical snapshot read as NOW.</para>
     /// </summary>
     Task<AnomalousJobsResult> GetAnomalousJobsAsync(
-        string serverKey, int multiplier, CancellationToken cancellationToken = default);
+        string serverKey, int multiplier, int maxMinutes = 0, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// The databases whose collected state DEVIATES from their expected state in the TWO most recent

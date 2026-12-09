@@ -1420,6 +1420,11 @@ public sealed class AlertsConfig
     [JsonPropertyName("longRunningJobMultiplier")]
     public int LongRunningJobMultiplier { get; set; } = 3;
 
+    /// <summary>#10165: also fire the Long-Running Job alert when a running job that has a successful run in its 30-day history has run at least this
+    /// many minutes. 0 is off.</summary>
+    [JsonPropertyName("longRunningJobMaxMinutes")]
+    public int LongRunningJobMaxMinutes { get; set; } = 0;
+
     [JsonPropertyName("failedJobEnabled")]
     public bool FailedJobEnabled { get; set; } = true;
 

@@ -254,6 +254,30 @@ ON CONFLICT (id) DO UPDATE SET
     wait_pileup_window_minutes = EXCLUDED.wait_pileup_window_minutes,
     modified_at = (now() AT TIME ZONE 'UTC')";
 
+    /* #10165 (V352): the Long-Running Job absolute limit. The base statements above stay as they were and run against a store below V352 (a Viewer
+       can open a store an older service has not migrated yet). At V352 or newer the column is APPENDED to both, the same way every other
+       appended column is. The upsert is derived from the base text so the two cannot drift: the column joins the INSERT list, the VALUES list
+       takes $113, and the ON CONFLICT SET takes the column. */
+    private const string LongRunningJobMaxMinutesColumn = "long_running_job_max_minutes";
+
+    /// <summary>The alert-settings read for a store at V352 or newer: <see cref="AlertSettingsSelectSql"/> plus the Long-Running Job limit at ordinal 112.</summary>
+    public const string AlertSettingsSelectSqlV352 =
+        "SELECT " + AlertSettingsColumns + ", " + LongRunningJobMaxMinutesColumn + " FROM config_alert_settings WHERE id = 1";
+
+    /// <summary>The alert-settings upsert for a store at V352 or newer: <see cref="AlertSettingsUpsertSql"/> plus the Long-Running Job limit at $113.</summary>
+    public static readonly string AlertSettingsUpsertSqlV352 = AlertSettingsUpsertSql
+        .Replace(", modified_at)", ", " + LongRunningJobMaxMinutesColumn + ", modified_at)", StringComparison.Ordinal)
+        .Replace("(now() AT TIME ZONE 'UTC'))", "$113, (now() AT TIME ZONE 'UTC'))", StringComparison.Ordinal)
+        .Replace("modified_at = (now()", LongRunningJobMaxMinutesColumn + " = EXCLUDED." + LongRunningJobMaxMinutesColumn + ", modified_at = (now()", StringComparison.Ordinal);
+
+    /// <summary>Whether the store has <c>long_running_job_max_minutes</c> (V352, #10165). A probe that cannot tell reads as "no", so an unreachable probe
+    /// never makes the viewer name a column an older store lacks. Same rule as <see cref="SupportsMuteRecurrenceAsync"/>.</summary>
+    public async Task<bool> StoreHasLongRunningJobMaxMinutesAsync(CancellationToken cancellationToken = default)
+    {
+        var version = _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
+        return version is int known && known >= LongRunningJobMaxMinutesSetting.Version;
+    }
+
     /// <summary>The two <c>cpu_mode</c> values the service honors (it compares case-insensitively against
     /// <see cref="CpuModeSql"/>; anything else is total).</summary>
     public const string CpuModeSql = "sql";
@@ -263,7 +287,8 @@ ON CONFLICT (id) DO UPDATE SET
     /// (a pre-Stage-1 store, or the service has not started) — the caller then shows viewer defaults.</summary>
     public async Task<AlertSettingsRow?> GetAlertSettingsAsync(CancellationToken cancellationToken = default)
     {
-        await using var command = _dataSource.CreateCommand(AlertSettingsSelectSql);
+        var withMaxMinutes = await StoreHasLongRunningJobMaxMinutesAsync(cancellationToken);
+        await using var command = _dataSource.CreateCommand(withMaxMinutes ? AlertSettingsSelectSqlV352 : AlertSettingsSelectSql);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
         return await reader.ReadAsync(cancellationToken) ? ReadAlertSettingsRow(reader) : null;
@@ -275,9 +300,17 @@ ON CONFLICT (id) DO UPDATE SET
     {
         ArgumentNullException.ThrowIfNull(row);
 
-        await using var command = _dataSource.CreateCommand(AlertSettingsUpsertSql);
+        var withMaxMinutes = await StoreHasLongRunningJobMaxMinutesAsync(cancellationToken);
+        await using var command = _dataSource.CreateCommand(withMaxMinutes ? AlertSettingsUpsertSqlV352 : AlertSettingsUpsertSql);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         BindAlertSettings(command, row);
+        if (withMaxMinutes)
+        {
+            /* #10165 (V352): $113, bound only when the statement names the column so the placeholder count matches. BindAlertSettings stays the
+               112-parameter bind a store below V352 takes. */
+            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = Math.Clamp(row.LongRunningJobMaxMinutes, 0, 10080) });   // $113
+        }
+
         await ExecuteWriteAsync(command, cancellationToken);
     }
 
@@ -568,6 +601,8 @@ ON CONFLICT (id) DO UPDATE SET
         WaitPileupWarningRequests = reader.GetInt32(109),
         WaitPileupCriticalRequests = reader.GetInt32(110),
         WaitPileupWindowMinutes = reader.GetInt32(111),
+        /* #10165 (V352): the Long-Running Job limit at ordinal 112, present only when the V352 SELECT ran. */
+        LongRunningJobMaxMinutes = reader.FieldCount > 112 ? reader.GetInt32(112) : 0,
     };
 
     /// <summary>Maps the Settings window's CPU-mode combo tag ("Total"/"SqlOnly") to the store value.</summary>
@@ -643,6 +678,9 @@ public sealed class AlertSettingsRow
     public int WaitPileupWarningRequests { get; set; } = WaitPileupEvaluator.DefaultWarningRequests;
     public int WaitPileupCriticalRequests { get; set; } = WaitPileupEvaluator.DefaultCriticalRequests;
     public int WaitPileupWindowMinutes { get; set; } = WaitPileupEvaluator.DefaultWindowMinutes;
+    /// <summary>#10165 (V352): the Long-Running Job absolute limit in minutes, 0 = off. Read and written only when the store is at V352 or newer
+    /// (<see cref="ViewerDataService.StoreHasLongRunningJobMaxMinutesAsync"/>), so a row read from an older store holds the default 0.</summary>
+    public int LongRunningJobMaxMinutes { get; set; }
     public int CollectionStaleMinutes { get; set; } = 30;
     public int CollectionFailureThreshold { get; set; } = 10;
     public int DiskCriticalFreePercent { get; set; } = 3;
@@ -981,6 +1019,7 @@ public sealed class AlertSettingsRow
             && WaitPileupEnabled == other.WaitPileupEnabled
             && WaitPileupWarningRequests == other.WaitPileupWarningRequests
             && WaitPileupCriticalRequests == other.WaitPileupCriticalRequests
-            && WaitPileupWindowMinutes == other.WaitPileupWindowMinutes;
+            && WaitPileupWindowMinutes == other.WaitPileupWindowMinutes
+            && LongRunningJobMaxMinutes == other.LongRunningJobMaxMinutes;
     }
 }
