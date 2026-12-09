@@ -1918,12 +1918,15 @@ UNION ALL
     /// newest stored capture. Each one saw the old value still in place, so the attribution starts a change's observation gap at the
     /// newest of them before the change's capture, not at the previous stored capture (up to a day older). The runs inside the window plus
     /// the newest one before it (the baseline capture's own window rule), SUCCESS only (a failed run proves nothing) and
-    /// <c>rows_collected = 0</c> only. <c>$1</c> server_id, <c>$2</c> window start, <c>$3</c> window end. Reads the base
+    /// <c>rows_collected = 0</c> only. Each row is the run's START (the log time minus <c>duration_ms</c>), because the log row is stamped
+    /// when the run ENDS and the check read <c>sys.configurations</c> earlier: a change that landed during the run sits before the end
+    /// stamp, so the start keeps its sp_configure line inside the trace anchor's span and the gap errs wide, not narrow (#11030). The
+    /// bounds stay on the stored log time. <c>$1</c> server_id, <c>$2</c> window start, <c>$3</c> window end. Reads the base
     /// <c>collection_log</c> like <see cref="EmptyTraceFlagRunsForAttributionSql"/>. No retention floor: a run older than the capture the
     /// change is diffed against is never the newest between the two.
     /// </summary>
     public const string EmptyServerConfigRunsForAttributionSql = @"
-(SELECT collection_time
+(SELECT collection_time - make_interval(secs => COALESCE(duration_ms, 0) / 1000.0) AS collection_time
  FROM collection_log
  WHERE server_id = $1
  AND   collector_name = 'server_config'
@@ -1932,7 +1935,7 @@ UNION ALL
  AND   collection_time >= $2
  AND   collection_time <= $3)
 UNION ALL
-(SELECT collection_time
+(SELECT collection_time - make_interval(secs => COALESCE(duration_ms, 0) / 1000.0) AS collection_time
  FROM collection_log
  WHERE server_id = $1
  AND   collector_name = 'server_config'
