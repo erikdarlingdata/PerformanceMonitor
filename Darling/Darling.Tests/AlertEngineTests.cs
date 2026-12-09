@@ -5439,6 +5439,60 @@ public sealed class AlertEngineTests
         Assert.StartsWith("Index Rebuild at 900%", dropped.ShortMessage);
     }
 
+    [Fact]
+    public async Task AnomalousJob_MutedJobsAheadOfTheChosenWorst_AreNotRenderedOrCounted()
+    {
+        /* #11170: the walk named the first unmuted job in the toast, but the detail, the incidents and the headline count were built from the whole
+           list, whose first three jobs are muted. Three muted multiplier jobs rank above one unmuted limit-only job (its percent is small), and the
+           fire is about the unmuted job alone. */
+        var start = new DateTime(2026, 7, 1, 11, 0, 0);
+        AnomalousJobInfo Job(string name, string id, decimal percent, long current) => new()
+        {
+            JobName = name, JobId = id, StartTime = start, CurrentDurationSeconds = current, AvgDurationSeconds = 6000, PercentOfAverage = percent
+        };
+
+        var h = new Harness();
+        h.Settings.LongRunningJobEnabled = true;
+        h.Settings.LongRunningJobMaxMinutes = 120;
+        h.Adapter.AnomalousJobs.Add(Job("Muted A", "job-a", 900, 54000));
+        h.Adapter.AnomalousJobs.Add(Job("Muted B", "job-b", 800, 48000));
+        h.Adapter.AnomalousJobs.Add(Job("Muted C", "job-c", 700, 42000));
+        h.Adapter.AnomalousJobs.Add(Job("Weekly Maintenance", "job-d", 130, 7800));
+        h.IsMuted = ctx => ctx.JobName != "Weekly Maintenance";
+
+        await h.Build().EvaluateServerAsync(Harness.Snapshot());
+
+        var fired = Assert.Single(h.Deliverer.Outcomes);
+        Assert.False(fired.Muted);
+        Assert.StartsWith("Weekly Maintenance running 130m", fired.ShortMessage);
+        Assert.Equal("1 job exceeding 3x average or 120m", fired.CurrentValue);
+        var heading = Assert.Single(fired.Context!.Details).Heading;
+        Assert.Equal("Weekly Maintenance", heading);
+        Assert.DoesNotContain("Muted", fired.DetailText);
+    }
+
+    [Fact]
+    public async Task AnomalousJob_ALimitOnlyJobWithNoPercent_FiresWithoutAnEmptyPercentClause()
+    {
+        /* #11170: a job whose successful runs average under a second has an average of 0 and a NULL percent. It is read on the limit arm and
+           its message states the minutes and the limit, with no "% of avg" clause. */
+        var h = new Harness();
+        h.Settings.LongRunningJobEnabled = true;
+        h.Settings.LongRunningJobMaxMinutes = 60;
+        h.Adapter.AnomalousJobs.Add(new AnomalousJobInfo
+        {
+            JobName = "Heartbeat", JobId = "job-1", StartTime = new DateTime(2026, 7, 1, 11, 0, 0),
+            CurrentDurationSeconds = 3900, AvgDurationSeconds = 0, PercentOfAverage = null
+        });
+
+        await h.Build().EvaluateServerAsync(Harness.Snapshot());
+
+        var fired = Assert.Single(h.Deliverer.Outcomes);
+        Assert.Equal("Heartbeat running 65m (limit 60m)", fired.ShortMessage);
+        Assert.Equal(65d, fired.NumericCurrentValue);
+        Assert.Equal(60d, fired.NumericThresholdValue);
+    }
+
     /* ---------------- failed jobs ---------------- */
 
     [Fact]
