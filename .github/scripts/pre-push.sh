@@ -7,9 +7,12 @@
 #   3. The test classes this diff needs: the classes CI's test map selects (ci-select.py map-select over the newest
 #      nightly test-map artifact, cached under PRE_PUSH_CACHE; FULL whenever a keep-full file changed, as in CI)
 #      UNION every class in a test file that names a CHANGED SYMBOL (a member or type declared on a +/- line of the
-#      diff, or the hunk's enclosing declaration, or an added file's type). Symbols are added in order of how many
-#      test files name them; once the union would pass the cap the rest are dropped and listed, since a symbol named
-#      by most of the suite is the suite (the laptop never runs a full suite: CI decides).
+#      diff, or the hunk's enclosing declaration, or an added file's type). A name is taken only from a line that STARTS
+#      with a declaration modifier (after any attributes), so a call line holding an async/static lambda is no
+#      declaration, and the test projects' own private members are skipped, since a private member is visible only in
+#      its own class (#11196). Every class of each added or modified test file is selected directly. Symbols are added in
+#      order of how many test files name them; once the union would pass the cap the rest are dropped and listed, since
+#      a symbol named by most of the suite is the suite (the laptop never runs a full suite: CI decides).
 #   CI's FULL answer from map-select (a keep-full file changed) counts as a whole-suite selection too (#6336): the gate
 #   ends in GATE STOP, as it does over PRE_PUSH_MAX_CLASSES. It used to fall back to the symbol set there and report GREEN
 #   on a few hundred classes while CI ran them all (#6309: 146 classes).
@@ -150,10 +153,18 @@ fi
 
 # the changed symbols: declarations on +/- lines and hunk headers of the diff, plus added files' type names
 STOP='public|private|protected|internal|static|const|readonly|override|virtual|abstract|sealed|async|partial|record|class|enum|interface|struct|event|delegate|function|export|new|return|var|string|int|long|bool|double|void|if|else|while|for|foreach|using|get|set|init|value|true|false|null|this|base|typeof|nameof|default|params|await|switch|case|throw|catch|try|lock|yield|where|select|from|Task|List|Dictionary|Func|Action|Exception|Guid|DateTime|TimeSpan|Equals|ToString|GetHashCode|Dispose|Main'
-git diff --no-renames -U0 "$base" HEAD -- '*.cs' '*.js' '*.xaml' > "$SCRATCH/diff.txt"
-{ grep -E '^[+-][^+-]' "$SCRATCH/diff.txt" | sed 's/^[+-]//'; grep -E '^@@' "$SCRATCH/diff.txt" | sed -E 's/^@@[^@]*@@ ?//'; } \
+# #11196: a name is taken only from a line that STARTS with a declaration modifier (after any attributes). The old filter matched
+# the word anywhere, so `await WithStoreAsync(async (postgres, _, ct) =>` counted and named its callee. A test project's diff also
+# drops its private declarations: a private member is visible only in its own class, so the other test files that name it name
+# their own member (WithStoreAsync, SeedAsync, Label and the like, 100 to 190 files each, which filled the cap). A shared helper's
+# public or internal member still selects the classes that use it. Product files keep every modifier.
+MOD='public|private|protected|internal|static|const|readonly|override|virtual|abstract|sealed|async|partial|record|class|enum|interface|struct|event|delegate|function|export'
+diff_lines() { grep -E '^[+-][^+-]' "$1" | sed 's/^[+-]//'; grep -E '^@@' "$1" | sed -E 's/^@@[^@]*@@ ?//'; }
+git diff --no-renames -U0 "$base" HEAD -- '*.cs' '*.js' '*.xaml' ':!Darling/Darling.Tests' ':!Lite.Tests' > "$SCRATCH/diff.txt"
+git diff --no-renames -U0 "$base" HEAD -- 'Darling/Darling.Tests/*.cs' 'Lite.Tests/*.cs' > "$SCRATCH/diff-tests.txt"
+{ diff_lines "$SCRATCH/diff.txt"; diff_lines "$SCRATCH/diff-tests.txt" | grep -vE "^\s*(\[[^]]*\]\s*)*(($MOD)\s+)*private\b"; } \
   | grep -vE '^\s*(//|\*|/\*)' \
-  | grep -E '\b(public|private|protected|internal|static|const|readonly|override|virtual|abstract|sealed|async|partial|record|class|enum|interface|struct|event|delegate|function|export)\b' \
+  | grep -E "^\s*(\[[^]]*\]\s*)*($MOD)\b" \
   | grep -oE '\b[A-Za-z_][A-Za-z0-9_]*\s*(\(|\{|=|;|=>|<[A-Za-z0-9_, ]*>\s*\()' | sed -E 's/\s*(\(|\{|=|;|=>|<.*)$//' \
   | grep -vE "^($STOP)$" | grep -E '^.{4,}$' > "$SCRATCH/names.txt"
 git diff --no-renames --name-only --diff-filter=A "$base" HEAD -- '*.cs' | sed -E 's#.*/##; s/\.xaml\.cs$//; s/\.cs$//' >> "$SCRATCH/names.txt"
@@ -182,6 +193,11 @@ if [ "$nnames" -gt 0 ]; then
   [ -s "$SCRATCH/dropped.txt" ] && echo "symbols dropped (over the $CAP-file cap, each named by most of the suite): $(tr '\n' ';' < "$SCRATCH/dropped.txt" | cut -c1-300)"
   files=$(cat "$SCRATCH/files.txt" 2>/dev/null)
 fi
+# #11196: every class of each added or modified test file is selected directly, outside the cap. With a test map, map-select already
+# selects them. Without one (no artifact, map-select failed, --no-map) an edited test class was selected only through its own symbols,
+# and the private-member skip above removes the names that did it.
+changed_tests=$(git diff --no-renames --name-only --diff-filter=AM "$base" HEAD -- 'Darling/Darling.Tests/*.cs' 'Lite.Tests/*.cs')
+if [ -n "$changed_tests" ]; then files=$(printf '%s\n%s\n' "$files" "$changed_tests" | sed '/^$/d' | sort -u); fi
 if [ -n "$files" ]; then
   # ONE awk pass over the kept files for "<file>\t<namespace>.<class>" (a grep per file is minutes on MSYS)
   echo "$files" | xargs -d '\n' -s 28000 awk '
