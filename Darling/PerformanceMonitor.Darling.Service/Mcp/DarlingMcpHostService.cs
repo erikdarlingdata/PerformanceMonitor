@@ -1608,6 +1608,10 @@ public sealed class DarlingMcpHostService : BackgroundService
            accessor. AddHttpContextAccessor is idempotent, so a host that already registers it is unchanged. */
         services.AddHttpContextAccessor();
 
+        /* #9563: the same accessor, plus a context a running task pins (DarlingMcpTaskContext), so a task is served as its caller. Replace
+           keeps the one registration the framework's request factory and every reader resolve. */
+        services.Replace(ServiceDescriptor.Singleton<IHttpContextAccessor, DarlingMcpTaskContext.PinnableHttpContextAccessor>());
+
         /* #4782: run_custom_view_panel records its composed-panel run through the shared runner, which used to
            find the accumulator in a process-wide static that only the web host set -- so the run was dropped
            whenever the web host was off, and was tied to whichever web server was mapped last when several
@@ -1806,6 +1810,11 @@ public sealed class DarlingMcpHostService : BackgroundService
                     return Task.CompletedTask;
                 };
             })
+            /* #9563: analyze_server, compare_analysis and analyze_procedure_plan are served as MCP Tasks to a client that sends the Tasks
+               extension, and as a plain call to any other. Registered before the call-tool filters below, so its filter is the outermost
+               one and the task runs through all of them. Task ids are scoped to the caller that made them, stopping the host cancels the
+               running tasks, and a task is served as its caller (see McpTasks and DarlingMcpTaskContext). */
+            .WithOwnedTasks(DarlingMcpTaskContext.TaskTools, DarlingMcpTaskContext.CallerOf, DarlingMcpTaskContext.Capture, DarlingMcpTaskContext.Pin)
             /* Every tool class in this assembly, found by its [McpServerToolType] attribute (DarlingMcpToolTypes), so a new tool class needs
                no line here. WithGeminiCompatibleTools (not the SDK's WithTools) rewrites parameter schemas into the subset Gemini/Antigravity
                accepts, collapsing nullable type unions and dropping the default keyword: the companion to stateless transport for issue #1074.
