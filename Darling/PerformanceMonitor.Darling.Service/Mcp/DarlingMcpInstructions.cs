@@ -128,8 +128,8 @@ internal static class DarlingMcpInstructions
     private static bool InvestigationsArmServed(IReadOnlyCollection<string> served) =>
         served.Any(DarlingMcpWritePolicy.IsInvestigation) && !WritesArmServed(served);
 
-    /// <summary>The preamble sentence that names <c>purge_now</c>, a write an agent token is never served (#6542).</summary>
-    private const string PurgeSentence = " With writes on, purge_now deletes history older than the retention given.";
+    /// <summary>The preamble sentence that names <c>purge_now</c> (#6542) and <c>remove_perfcast_applied_change</c> (#10536), writes an agent token is never served.</summary>
+    private const string PurgeSentence = " With writes on, purge_now deletes history older than the retention given, and remove_perfcast_applied_change removes a PerfCast applied-change record made by mistake.";
 
     /// <summary>The Workflow line's last step, which names a write tool; <see cref="Compose"/> drops it when that
     /// tool is not served. <c>RenderedInstructions_NameOnlyServedTools</c> fails if this stops matching the line.</summary>
@@ -310,7 +310,7 @@ internal static class DarlingMcpInstructions
 
         ## What this server can and cannot do
 
-        This server reads previously collected performance data. It cannot run SQL on a monitored server or run ad-hoc diagnostics; only the server action tools act on one. With writes on, purge_now deletes history older than the retention given.
+        This server reads previously collected performance data. It cannot run SQL on a monitored server or run ad-hoc diagnostics; only the server action tools act on one. With writes on, purge_now deletes history older than the retention given, and remove_perfcast_applied_change removes a PerfCast applied-change record made by mistake.
 
         """;
 

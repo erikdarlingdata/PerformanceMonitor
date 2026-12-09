@@ -128,11 +128,19 @@ WHERE state IN ('recorded', 'measuring')
 ORDER BY (applied_change_id > $2) DESC, applied_change_id
 LIMIT $1";
 
+    /* The windows of row c, [before start, after end) of AppliedChangeEffectEngine.Window: the applied hour less a week, to the hour after
+       the applied time (the applied hour itself when it is a whole hour) plus a week. $1 is the window in hours. Both reopens test a
+       time against the windows with this one copy. */
+    private static string InsideWindowsOfC(string appliedAt) => @"
+        " + appliedAt + @" AT TIME ZONE 'UTC' >= date_trunc('hour', c.applied_at AT TIME ZONE 'UTC') - make_interval(hours => $1)
+        AND " + appliedAt + @" AT TIME ZONE 'UTC' < date_trunc('hour', c.applied_at AT TIME ZONE 'UTC')
+            + CASE WHEN c.applied_at = date_trunc('hour', c.applied_at AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' THEN interval '0 hours' ELSE interval '1 hour' END
+            + make_interval(hours => $1)";
+
     /* A record made after a change was measured that falls inside its windows, on its server or on one of its controls, reopens it, so
        the pass measures it again and the engine makes it unmeasured (its own server) or drops that control. A record made before the
-       measurement was read by it. The windows are [before start, after end) of AppliedChangeEffectEngine.Window: the applied hour less a
-       week, to the hour after the applied time (the applied hour itself when it is a whole hour) plus a week. */
-    private const string ReopenSql = @"
+       measurement was read by it. */
+    private static readonly string ReopenSql = @"
 UPDATE config.perfcast_applied_changes AS c
 SET state = 'measuring',
     measured_at = NULL
@@ -144,11 +152,34 @@ WHERE c.state = 'measured'
       WHERE r.applied_change_id <> c.applied_change_id
         AND r.recorded_at > c.measured_at
         AND (r.server_id = c.server_id OR r.server_id = ANY (c.control_server_ids))
-        AND r.applied_at AT TIME ZONE 'UTC' >= date_trunc('hour', c.applied_at AT TIME ZONE 'UTC') - make_interval(hours => $1)
-        AND r.applied_at AT TIME ZONE 'UTC' < date_trunc('hour', c.applied_at AT TIME ZONE 'UTC')
-            + CASE WHEN c.applied_at = date_trunc('hour', c.applied_at AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' THEN interval '0 hours' ELSE interval '1 hour' END
-            + make_interval(hours => $1)
+        AND " + InsideWindowsOfC("r.applied_at") + @"
   )";
+
+    /* The remove (#10536). The DELETE names the server as well as the id, so an id from another server removes nothing. */
+    private const string RemoveSql = @"
+DELETE FROM config.perfcast_applied_changes
+WHERE applied_change_id = $1
+  AND server_id = $2
+RETURNING " + Columns;
+
+    /* The reopen after a remove, the inverse of ReopenSql: every row the removed record ($2 its server, $3 its applied time) may have
+       changed returns to measuring, so the pass measures it again against its own control set with the record gone. A row qualifies when
+       it holds a control set (the measuring CHECK needs one), it was measured, or it was unmeasured at measurement (measured_at after
+       controls_chosen_at) for an overlapping change or too few controls, and the removed record was on its server or one of its controls
+       inside its windows. A row unmeasured at start (measured_at = controls_chosen_at) is never reopened. */
+    private static readonly string RemoveReopenSql = @"
+UPDATE config.perfcast_applied_changes AS c
+SET state = 'measuring',
+    measured_at = NULL
+WHERE c.control_server_ids IS NOT NULL
+  AND (c.state = 'measured'
+       OR (c.state = 'unmeasured'
+           AND c.measured_at > c.controls_chosen_at
+           AND c.result ->> 'not_measured_reason' IN ('" + PerformanceMonitor.Analysis.PerfCast.AppliedChangeRules.ReasonOverlappingChange + "', '" +
+        PerformanceMonitor.Analysis.PerfCast.AppliedChangeRules.ReasonTooFewControls + @"')))
+  AND (c.server_id = $2 OR $2 = ANY (c.control_server_ids))
+  AND " + InsideWindowsOfC("$3::timestamptz") + @"
+RETURNING c.applied_change_id";
 
     private const string ServerPageSql = @"
 SELECT " + Columns + @", count(*) OVER ()::integer
@@ -253,6 +284,53 @@ WHERE applied_change_id = $1
         command.CommandTimeout = commandTimeoutSeconds;
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = PerformanceMonitor.Analysis.PerfCast.AppliedChangeRules.WindowHours });
         return await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Removes one row of one server (#10536) and, in the same transaction, returns to measuring every other row whose measurement the
+    /// removed record may have changed. An id that is not on <paramref name="serverId"/> removes nothing
+    /// and answers a null row. The reopened ids come back in id order.
+    /// </summary>
+    public static async Task<(PerfCastAppliedChange? Removed, IReadOnlyList<long> Reopened)> RemoveAsync(
+        NpgsqlDataSource postgres, int serverId, long id, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        PerfCastAppliedChange? removed = null;
+        await using (var delete = new NpgsqlCommand(RemoveSql, connection, transaction) { CommandTimeout = commandTimeoutSeconds })
+        {
+            delete.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = id });
+            delete.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
+            await using var reader = await delete.ExecuteReaderAsync(cancellationToken);
+            if (await reader.ReadAsync(cancellationToken))
+            {
+                removed = Read(reader);
+            }
+        }
+
+        if (removed is null)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return (null, []);
+        }
+
+        var reopened = new List<long>();
+        await using (var reopen = new NpgsqlCommand(RemoveReopenSql, connection, transaction) { CommandTimeout = commandTimeoutSeconds })
+        {
+            reopen.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = PerformanceMonitor.Analysis.PerfCast.AppliedChangeRules.WindowHours });
+            reopen.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = removed.ServerId });
+            reopen.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = removed.AppliedAt });
+            await using var reader = await reopen.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                reopened.Add(reader.GetInt64(0));
+            }
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+        reopened.Sort();
+        return (removed, reopened);
     }
 
     /// <summary>The recorded and measuring rows, at most <paramref name="limit"/>: the rows after <paramref name="resumeAfterId"/> in id

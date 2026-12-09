@@ -44,7 +44,12 @@ public sealed class PerfCastAppliedChangesLiveTests
 
     private static JsonElement Parse(string json) => JsonDocument.Parse(json).RootElement;
 
-    private static async Task WithStoreAsync(IReadOnlyList<int> serverIds, Func<NpgsqlDataSource, NpgsqlConnection, CancellationToken, Task> body)
+    private static Task WithStoreAsync(IReadOnlyList<int> serverIds, Func<NpgsqlDataSource, NpgsqlConnection, CancellationToken, Task> body) =>
+        WithStoreAsync(serverIds, (postgres, connection, _, ct) => body(postgres, connection, ct), roleToDrop: null);
+
+    /// <summary>The store, with the scratch connection string for a test that logs in as a probe role, which the cleanup drops.</summary>
+    private static async Task WithStoreAsync(
+        IReadOnlyList<int> serverIds, Func<NpgsqlDataSource, NpgsqlConnection, string, CancellationToken, Task> body, string? roleToDrop)
     {
         var cs = ConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the PerfCast applied changes live tests (they mint their own scratch database).");
@@ -62,12 +67,19 @@ public sealed class PerfCastAppliedChangesLiveTests
         try
         {
             await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
-            await body(postgres, connection, ct);
+            await body(postgres, connection, scratch.ConnectionString, ct);
             bodySucceeded = true;
         }
         finally
         {
-            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (owner, token) =>
+            {
+                if (roleToDrop is not null)
+                {
+                    await using var drop = new NpgsqlCommand($"DROP OWNED BY {roleToDrop}; DROP ROLE IF EXISTS {roleToDrop}", owner);
+                    await drop.ExecuteNonQueryAsync(token);
+                }
+            });
         }
     }
 
@@ -734,5 +746,321 @@ public sealed class PerfCastAppliedChangesLiveTests
         Assert.Equal(JsonValueKind.Null, root.GetProperty("effect_percent_of_box").ValueKind);
         Assert.Equal(JsonValueKind.Null, root.GetProperty("band_low_cores").ValueKind);
         Assert.Equal(0.1, root.GetProperty("band_high_cores").GetDouble());
+    }
+
+    private static Task<string> RemoveAsync(NpgsqlDataSource postgres, long id, CancellationToken ct, string? reason = "recorded by mistake", string server = ChangedName) =>
+        DarlingMcpPerfCastAppliedTools.RemoveAsync(postgres, server, id, reason, NullLogger.Instance, ct);
+
+    private static List<long> ReopenedIds(JsonElement root) => root.GetProperty("reopened_ids").EnumerateArray().Select(e => e.GetInt64()).ToList();
+
+    [Fact]
+    public async Task RemoveRefusedForEachRule_WritesNothing()
+    {
+        await WithStoreAsync(Servers(1), async (postgres, connection, ct) =>
+        {
+            long id = await StoreRecordAsync(postgres, Changed, Now.AddHours(-2), ct);
+            foreach (var answer in new[]
+            {
+                await RemoveAsync(postgres, 0, ct),
+                await RemoveAsync(postgres, id, ct, reason: null),
+                await RemoveAsync(postgres, id, ct, reason: "  "),
+                await RemoveAsync(postgres, id, ct, reason: new string('r', PerfCastAppliedChangeStore.MaxNoteLength + 1)),
+                await RemoveAsync(postgres, id, ct, reason: "two\nlines"),
+            })
+            {
+                Assert.Equal("invalid", Parse(answer).GetProperty("status").GetString());
+            }
+
+            /* The id is on the changed server, so naming the control removes nothing. */
+            var other = Parse(await RemoveAsync(postgres, id, ct, server: NameOf(Changed + 1)));
+            Assert.Equal("unchanged", other.GetProperty("status").GetString());
+
+            /* A twin whose display name is the changed server's name: a write refuses the clash. */
+            await ExecAsync(connection, ct,
+                "INSERT INTO servers (server_id, server_name, display_name, is_enabled, created_date, modified_date) VALUES ($1, $2, $3, TRUE, $4, $4)",
+                900, "applied-twin", ChangedName, DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified));
+            var clash = await RemoveAsync(postgres, id, ct);
+            Assert.DoesNotContain("\"removed\"", clash, StringComparison.Ordinal);
+            Assert.Contains("matches 2 monitored servers", Parse(clash).GetProperty("message").GetString(), StringComparison.Ordinal);
+
+            Assert.Equal(1, await RowCountAsync(connection, ct));
+        });
+    }
+
+    [Fact]
+    public async Task RemoveDeletesTheRow_AndAnswersIt()
+    {
+        await WithStoreAsync(Servers(0), async (postgres, connection, ct) =>
+        {
+            long kept = await StoreRecordAsync(postgres, Changed, Now.AddHours(-3), ct);
+            long id = await StoreRecordAsync(postgres, Changed, Now.AddHours(-2), ct);
+            var before = Parse(await DarlingMcpChangeWatchTools.GetChangeWatches(postgres, ChangedName, cancellationToken: ct));
+            Assert.Equal(2, before.GetProperty("applied_classes").EnumerateArray().Single().GetProperty("applied").GetInt32());
+
+            var root = Parse(await RemoveAsync(postgres, id, ct, reason: "  recorded on the wrong server  "));
+            Assert.Equal("removed", root.GetProperty("status").GetString());
+            Assert.Equal(ChangedName, root.GetProperty("server").GetString());
+            Assert.StartsWith("mcp:", root.GetProperty("removed_by").GetString(), StringComparison.Ordinal);
+            Assert.Equal("recorded on the wrong server", root.GetProperty("reason").GetString());
+            var change = root.GetProperty("applied_change");
+            Assert.Equal(id, change.GetProperty("applied_change_id").GetInt64());
+            Assert.Equal("index", change.GetProperty("change_class").GetString());
+            Assert.Equal("recorded", change.GetProperty("state").GetString());
+            Assert.Equal(0, root.GetProperty("reopened").GetInt32());
+            Assert.Empty(ReopenedIds(root));
+            var message = root.GetProperty("message").GetString();
+            Assert.Contains("get_headroom_projection is unchanged", message, StringComparison.Ordinal);
+            Assert.Contains("writes a new row with a new id", message, StringComparison.Ordinal);
+
+            Assert.Equal(kept, await ScalarAsync<long>(connection, ct, "SELECT applied_change_id FROM config.perfcast_applied_changes"));
+            var after = Parse(await DarlingMcpChangeWatchTools.GetChangeWatches(postgres, ChangedName, cancellationToken: ct));
+            Assert.Equal(1, after.GetProperty("applied_classes").EnumerateArray().Single().GetProperty("applied").GetInt32());
+            Assert.Equal(new[] { kept }, AppliedIds(after));
+        });
+    }
+
+    [Fact]
+    public async Task RemovingAControlsMistakenRecord_ReopensTheRowThatDroppedIt_AndTheNextPassCountsTheControlAgain()
+    {
+        await WithStoreAsync(Servers(11), async (postgres, connection, ct) =>
+        {
+            var applied = Now.AddDays(-8);
+            long id = await StoreRecordAsync(postgres, Changed, applied, ct);
+            var reads = Reads((server, hour) => server == Changed ? (hour >= applied ? 0.4 : 0.5) : 0.2 + (server - Changed) * 0.1);
+            await PassAsync(postgres, applied.AddDays(1), reads, ct);
+            long mistaken = await StoreRecordAsync(postgres, Changed + 3, applied.AddDays(2), ct);
+            await PassAsync(postgres, Now, reads, ct);
+            var dropped = Parse((await RowAsync(connection, id, ct)).Result!);
+            Assert.Equal(AppliedChangeRules.StateMeasured, dropped.GetProperty("state").GetString());
+            Assert.Equal(1, dropped.GetProperty("controls_dropped").GetInt32());
+
+            var root = Parse(await RemoveAsync(postgres, mistaken, ct, server: NameOf(Changed + 3)));
+            Assert.Equal("removed", root.GetProperty("status").GetString());
+            Assert.Equal(1, root.GetProperty("reopened").GetInt32());
+            Assert.Equal(new[] { id }, ReopenedIds(root));
+            Assert.Equal(AppliedChangeRules.StateMeasuring, (await RowAsync(connection, id, ct)).State);
+
+            var pass = await PassAsync(postgres, Now, reads, ct);
+            Assert.Equal(1, pass.Measured);
+            var row = await RowAsync(connection, id, ct);
+            Assert.Equal(AppliedChangeRules.StateMeasured, row.State);
+            var result = Parse(row.Result!);
+            Assert.Equal(11, result.GetProperty("control_count").GetInt32());
+            Assert.Equal(0, result.GetProperty("controls_dropped").GetInt32());
+        });
+    }
+
+    [Fact]
+    public async Task RemovingTheOverlappingRecord_ReopensTheRowUnmeasuredForIt()
+    {
+        await WithStoreAsync(Servers(11), async (postgres, connection, ct) =>
+        {
+            var applied = Now.AddDays(-8);
+            long id = await StoreRecordAsync(postgres, Changed, applied, ct);
+            var reads = Reads((server, hour) => server == Changed ? (hour >= applied ? 0.4 : 0.5) : 0.5);
+            await PassAsync(postgres, applied.AddDays(1), reads, ct);
+            long overlapping = await StoreRecordAsync(postgres, Changed, applied.AddDays(2), ct);
+            await PassAsync(postgres, Now, reads, ct);
+            var unmeasured = await RowAsync(connection, id, ct);
+            Assert.Equal(AppliedChangeRules.StateUnmeasured, unmeasured.State);
+            Assert.Equal(AppliedChangeRules.ReasonOverlappingChange, Parse(unmeasured.Result!).GetProperty("not_measured_reason").GetString());
+
+            var root = Parse(await RemoveAsync(postgres, overlapping, ct));
+            Assert.Equal(new[] { id }, ReopenedIds(root));
+            Assert.Equal(AppliedChangeRules.StateMeasuring, (await RowAsync(connection, id, ct)).State);
+
+            await PassAsync(postgres, Now, reads, ct);
+            var row = await RowAsync(connection, id, ct);
+            Assert.Equal(AppliedChangeRules.StateMeasured, row.State);
+            Assert.Equal(11, Parse(row.Result!).GetProperty("control_count").GetInt32());
+        });
+    }
+
+    [Fact]
+    public async Task ARowUnmeasuredAtStart_AndARowWhoseWindowsMissTheRemovedTime_AreNotReopened()
+    {
+        /* Unmeasured at start for too few controls: it holds its 8 controls, and its measured_at is its controls_chosen_at. */
+        await WithStoreAsync(Servers(9), async (postgres, connection, ct) =>
+        {
+            var applied = Now.AddDays(-8);
+            long id = await StoreRecordAsync(postgres, Changed, applied, ct);
+            await PassAsync(postgres, applied.AddDays(1), Reads((server, _) => server == Changed + 9 ? 0.05 : 0.5), ct);
+            var start = await RowAsync(connection, id, ct);
+            Assert.Equal(AppliedChangeRules.StateUnmeasured, start.State);
+            Assert.Equal(8, start.Controls!.Length);
+
+            /* A row the store allows with no control set, unmeasured after its start with a reason the reopen names. It cannot return to
+               measuring: the measuring CHECK needs a set. */
+            long noSet = await StoreRecordAsync(postgres, Changed, applied.AddHours(3), ct);
+            await ExecAsync(connection, ct,
+                "UPDATE config.perfcast_applied_changes SET state = 'unmeasured', controls_chosen_at = $2, measured_at = $3, result = $4::jsonb WHERE applied_change_id = $1",
+                noSet, applied.AddDays(1), Now, "{\"state\": \"unmeasured\", \"not_measured_reason\": \"too_few_controls\"}");
+
+            /* On both rows' server, inside both rows' windows. */
+            long mistaken = await StoreRecordAsync(postgres, Changed, applied.AddDays(1), ct);
+            var root = Parse(await RemoveAsync(postgres, mistaken, ct));
+            Assert.Equal("removed", root.GetProperty("status").GetString());
+            Assert.Equal(0, root.GetProperty("reopened").GetInt32());
+            Assert.Equal(AppliedChangeRules.StateUnmeasured, (await RowAsync(connection, id, ct)).State);
+            Assert.Equal(AppliedChangeRules.StateUnmeasured, (await RowAsync(connection, noSet, ct)).State);
+        });
+
+        /* Measured, and a record on its server just past its after window's end, which the windows do not hold. */
+        await WithStoreAsync(Servers(11), async (postgres, connection, ct) =>
+        {
+            var applied = Now.AddDays(-8);
+            long id = await StoreRecordAsync(postgres, Changed, applied, ct);
+            var reads = Reads((server, hour) => server == Changed ? (hour >= applied ? 0.4 : 0.5) : 0.5);
+            await PassAsync(postgres, applied.AddDays(1), reads, ct);
+            await PassAsync(postgres, Now, reads, ct);
+            Assert.Equal(AppliedChangeRules.StateMeasured, (await RowAsync(connection, id, ct)).State);
+
+            long outside = await StoreRecordAsync(postgres, Changed, AppliedChangeEffectEngine.Window(applied).AfterEndUtc, ct);
+            var root = Parse(await RemoveAsync(postgres, outside, ct));
+            Assert.Equal("removed", root.GetProperty("status").GetString());
+            Assert.Equal(0, root.GetProperty("reopened").GetInt32());
+            Assert.Equal(AppliedChangeRules.StateMeasured, (await RowAsync(connection, id, ct)).State);
+        });
+    }
+
+    [Fact]
+    public async Task ACandidateLeftOutAtStartForTheRemovedRecord_StaysOutOfTheSet()
+    {
+        await WithStoreAsync(Servers(11), async (postgres, connection, ct) =>
+        {
+            var applied = Now.AddDays(-8);
+            /* Recorded before the start, inside the before window: the start leaves this control's server out. */
+            long earlier = await StoreRecordAsync(postgres, Changed + 3, applied.AddDays(-1), ct);
+            long id = await StoreRecordAsync(postgres, Changed, applied, ct);
+            var reads = Reads((server, hour) => server == Changed ? (hour >= applied ? 0.4 : 0.5) : 0.5);
+            await PassAsync(postgres, applied.AddDays(1), reads, ct);
+            await PassAsync(postgres, Now, reads, ct);
+            var measured = await RowAsync(connection, id, ct);
+            Assert.Equal(AppliedChangeRules.StateMeasured, measured.State);
+            Assert.DoesNotContain(Changed + 3, measured.Controls!);
+
+            var root = Parse(await RemoveAsync(postgres, earlier, ct, server: NameOf(Changed + 3)));
+            Assert.Equal("removed", root.GetProperty("status").GetString());
+            Assert.Equal(0, root.GetProperty("reopened").GetInt32());
+            Assert.Contains("stays out", root.GetProperty("message").GetString(), StringComparison.Ordinal);
+
+            await PassAsync(postgres, Now, reads, ct);
+            var after = await RowAsync(connection, id, ct);
+            Assert.Equal(AppliedChangeRules.StateMeasured, after.State);
+            Assert.Equal(measured.Controls, after.Controls);
+            Assert.Equal(measured.Result, after.Result);
+        });
+    }
+
+    [Fact]
+    public async Task RecordingTheSameChangeAfterARemove_WritesANewRow()
+    {
+        await WithStoreAsync(Servers(0), async (postgres, connection, ct) =>
+        {
+            long first = Parse(await RecordAsync(postgres, ct)).GetProperty("applied_change").GetProperty("applied_change_id").GetInt64();
+            Assert.Equal("removed", Parse(await RemoveAsync(postgres, first, ct)).GetProperty("status").GetString());
+
+            var again = Parse(await RecordAsync(postgres, ct));
+            Assert.Equal("recorded", again.GetProperty("status").GetString());
+            long second = again.GetProperty("applied_change").GetProperty("applied_change_id").GetInt64();
+            Assert.NotEqual(first, second);
+            Assert.Equal(1, await RowCountAsync(connection, ct));
+        });
+    }
+
+    [Fact]
+    public async Task APassWriteOnARemovedRow_UpdatesNothing()
+    {
+        await WithStoreAsync(Servers(11), async (postgres, connection, ct) =>
+        {
+            var applied = Now.AddDays(-8);
+            long id = await StoreRecordAsync(postgres, Changed, applied, ct);
+            await PassAsync(postgres, applied.AddDays(1), Reads((_, _) => 0.5), ct);
+            Assert.Equal(AppliedChangeRules.StateMeasuring, (await RowAsync(connection, id, ct)).State);
+
+            Assert.Equal("removed", Parse(await RemoveAsync(postgres, id, ct)).GetProperty("status").GetString());
+            Assert.False(await PerfCastAppliedChangeStore.WriteMeasureAsync(postgres, id, AppliedChangeRules.StateMeasured, Now, "{\"state\": \"measured\"}", 30, ct));
+            Assert.False(await PerfCastAppliedChangeStore.WriteStartAsync(postgres, id, AppliedChangeRules.StateMeasuring, [Changed + 1], Now, null, null, "{}", 30, ct));
+            Assert.Equal(0, await RowCountAsync(connection, ct));
+        });
+    }
+
+    /// <summary>The shipped mcp grants on the applied-change table, lifted from the managed role SQL and pointed at <paramref name="role"/>.</summary>
+    private static string AppliedGrantsFor(string role)
+    {
+        var managed = DarlingManagedRoles.BuildProvisioningSql(
+            ProvisioningTestSecrets.Admin, ProvisioningTestSecrets.Viewer, ProvisioningTestSecrets.Mcp, 15);
+        var statements = System.Text.RegularExpressions.Regex.Matches(managed, @"(?m)^GRANT [^\r\n]* ON config\.perfcast_applied_changes TO mcp;")
+            .Select(m => m.Value.Replace(" mcp;", " " + role + ";", StringComparison.Ordinal)).ToList();
+        Assert.Equal(3, statements.Count);
+        return string.Join("\n", statements);
+    }
+
+    [Fact]
+    public async Task TheMcpRoleCannotUpdateAnyOtherColumn()
+    {
+        var role = "mcp_applied_probe_" + Guid.NewGuid().ToString("N")[..8];
+        /* A login role belongs to the whole cluster, so a run that cannot clean up must not leave a published password behind. */
+        var rolePassword = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16));
+        await WithStoreAsync(Servers(1), async (postgres, connection, connectionString, ct) =>
+        {
+            /* What the mcp role reads with: SELECT on every collect, config and public relation, then the shipped grants on the table. */
+            await ExecAsync(connection, ct, $@"CREATE ROLE {role} LOGIN NOSUPERUSER PASSWORD '{rolePassword}';
+GRANT USAGE ON SCHEMA config, collect, public TO {role};
+GRANT SELECT ON ALL TABLES IN SCHEMA config TO {role};
+GRANT SELECT ON ALL TABLES IN SCHEMA collect TO {role};
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO {role};");
+            await ExecAsync(connection, ct, AppliedGrantsFor(role));
+
+            /* A measured row on the changed server, and a record inside its windows on the same server, as the owner writes them. */
+            var applied = Now.AddDays(-8);
+            long measured = await StoreRecordAsync(postgres, Changed, applied, ct);
+            await ExecAsync(connection, ct,
+                "UPDATE config.perfcast_applied_changes SET state = 'measured', control_server_ids = $2, controls_chosen_at = $3, measured_at = $4, result = '{}'::jsonb WHERE applied_change_id = $1",
+                measured, new[] { Changed + 1 }, applied.AddDays(1), Now.AddHours(-1));
+            long mistaken = await StoreRecordAsync(postgres, Changed, applied.AddDays(2), ct);
+
+            var roleString = new NpgsqlConnectionStringBuilder(connectionString) { Username = role, Password = rolePassword, Pooling = false }.ConnectionString;
+            await using var asMcp = NpgsqlDataSource.Create(roleString);
+            await using var mcpConnection = await asMcp.OpenConnectionAsync(ct);
+
+            var columns = new List<string>();
+            await using (var read = new NpgsqlCommand(
+                "SELECT column_name FROM information_schema.columns WHERE table_schema = 'config' AND table_name = 'perfcast_applied_changes' AND is_identity = 'NO' ORDER BY ordinal_position", connection))
+            await using (var reader = await read.ExecuteReaderAsync(ct))
+            {
+                while (await reader.ReadAsync(ct))
+                {
+                    columns.Add(reader.GetString(0));
+                }
+            }
+
+            Assert.Equal(14, columns.Count);
+            foreach (var column in columns.Where(c => c is not "state" and not "measured_at"))
+            {
+                var refused = await Assert.ThrowsAsync<PostgresException>(async () =>
+                {
+                    await using var update = new NpgsqlCommand($"UPDATE config.perfcast_applied_changes SET {column} = {column} WHERE applied_change_id = $1", mcpConnection);
+                    update.Parameters.Add(new NpgsqlParameter { Value = measured });
+                    await update.ExecuteNonQueryAsync(ct);
+                });
+                Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, refused.SqlState);
+            }
+
+            await using (var allowed = new NpgsqlCommand(
+                "UPDATE config.perfcast_applied_changes SET state = state, measured_at = measured_at WHERE applied_change_id = $1", mcpConnection))
+            {
+                allowed.Parameters.Add(new NpgsqlParameter { Value = measured });
+                Assert.Equal(1, await allowed.ExecuteNonQueryAsync(ct));
+            }
+
+            /* The tool as the role: the delete and the reopen run on the shipped grants alone. */
+            var answer = await RemoveAsync(asMcp, mistaken, ct);
+            Assert.True(answer.StartsWith('{'), answer);
+            var root = Parse(answer);
+            Assert.Equal("removed", root.GetProperty("status").GetString());
+            Assert.Equal(new[] { measured }, ReopenedIds(root));
+            Assert.Equal(AppliedChangeRules.StateMeasuring, (await RowAsync(connection, measured, ct)).State);
+        }, roleToDrop: role);
     }
 }

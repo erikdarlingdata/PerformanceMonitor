@@ -50,7 +50,7 @@ public sealed class DarlingMcpPerfCastAppliedTools
         "The service's hourly pass then chooses the control set once, from data before applied_at, and never changes it except to drop a member. get_change_watches lists the record under applied_changes " +
         "with its state: recorded (no control set yet), measuring (the after week is not complete, and no effect number is shown), measured (the effect in cores, its percent and an 80% band) " +
         "or unmeasured (with one reason, never a number). The effect never changes get_headroom_projection. " +
-        "Writes only config.perfcast_applied_changes, one row. Answer: {status:\"recorded\"|\"unchanged\", applied_change}. Needs mcp.allowWrites or a named operator token. An agent investigation can never call it.")]
+        "remove_perfcast_applied_change removes a record made by mistake. Writes only config.perfcast_applied_changes, one row. Answer: {status:\"recorded\"|\"unchanged\", applied_change}. Needs mcp.allowWrites or a named operator token. An agent investigation can never call it.")]
     public static Task<string> RecordPerfCastAppliedChange(
         NpgsqlDataSource postgres,
         [Description("The server (the name list_servers shows, or a unique part of it).")] string server_name,
@@ -117,7 +117,7 @@ public sealed class DarlingMcpPerfCastAppliedTools
             }
 
             var text = string.IsNullOrWhiteSpace(note) ? null : note.Trim();
-            if (text is not null && (text.Length > PerfCastAppliedChangeStore.MaxNoteLength || text.Any(char.IsControl)))
+            if (text is not null && !IsOneLine(text))
             {
                 return DarlingMcpAlertTools.Outcome("invalid",
                     $"note is one line of at most {PerfCastAppliedChangeStore.MaxNoteLength} characters, with no control characters. Nothing was recorded.");
@@ -164,6 +164,101 @@ public sealed class DarlingMcpPerfCastAppliedTools
             return McpHelpers.FormatError("record_perfcast_applied_change", ex);
         }
     }
+
+    /// <summary>The note rule, which a remove's reason shares: one line of at most <see cref="PerfCastAppliedChangeStore.MaxNoteLength"/>
+    /// characters with no control characters.</summary>
+    internal static bool IsOneLine(string text) => text.Length <= PerfCastAppliedChangeStore.MaxNoteLength && !text.Any(char.IsControl);
+
+    /// <summary>How many reopened ids a remove's answer lists. <c>reopened</c> counts them all.</summary>
+    internal const int ReopenedIdsListed = 20;
+
+    [DarlingToolAccess(ToolAccess.Write)]
+    [McpServerTool(Name = "remove_perfcast_applied_change"), Description(
+        "Removes one applied-change record from one server, for a change recorded by mistake, and returns to measuring every other record whose measurement it may have changed. " +
+        "Changes shared configuration. Returns the removed record." +
+        "<<GUIDE>>" +
+        "applied_change_id is the id get_change_watches lists under applied_changes. A record of any state can be removed. An id that is not on server_name removes nothing and answers unchanged. " +
+        "reason is required: one line of at most 500 characters with no control characters, written to the service log beside the removed record. " +
+        "In the same transaction, a record that was measured, or unmeasured at measurement for an overlapping change or too few controls, returns to measuring when the removed record " +
+        "was on its server or one of its controls inside its windows. The next hourly pass measures it again against the control set it chose at start. " +
+        "A control left out at start for the removed record stays out: a set is chosen once and never gains a member. A record unmeasured at start is never reopened. " +
+        "The removed record goes from the class counts at once. Recording the same change again writes a new row with a new id. Nothing changes get_headroom_projection. " +
+        "Deletes one config.perfcast_applied_changes row and updates only state and measured_at on the reopened rows. " +
+        "Answer: {status:\"removed\"|\"unchanged\", server, removed_by, reason, applied_change, reopened, reopened_ids (at most 20), message}. " +
+        "Needs mcp.allowWrites or a named operator token. An agent investigation can never call it.")]
+    public static Task<string> RemovePerfCastAppliedChange(
+        NpgsqlDataSource postgres,
+        [Description("The server (the name list_servers shows, or a unique part of it).")] string server_name,
+        [Description("The record's id, as get_change_watches lists it under applied_changes.")] long applied_change_id,
+        [Description("Why the record is removed: one line, at most 500 characters.")] string reason,
+        ILogger? logger = null,
+        CancellationToken cancellationToken = default) =>
+        RemoveAsync(postgres, server_name, applied_change_id, reason, logger, cancellationToken);
+
+    internal static async Task<string> RemoveAsync(
+        NpgsqlDataSource postgres, string server_name, long applied_change_id, string? reason, ILogger? logger, CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (applied_change_id <= 0)
+            {
+                return DarlingMcpAlertTools.Outcome("invalid", "applied_change_id is the id get_change_watches lists under applied_changes, a number above 0. Nothing was removed.");
+            }
+
+            var why = string.IsNullOrWhiteSpace(reason) ? null : reason.Trim();
+            if (why is null || !IsOneLine(why))
+            {
+                return DarlingMcpAlertTools.Outcome("invalid",
+                    $"reason is required: one line of at most {PerfCastAppliedChangeStore.MaxNoteLength} characters, with no control characters. Nothing was removed.");
+            }
+
+            var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken, NameClash.Refuse);
+            if (error is not null)
+            {
+                return error;
+            }
+
+            var (row, reopened) = await PerfCastAppliedChangeStore.RemoveAsync(
+                postgres, resolved.ServerId, applied_change_id, McpCommandDeadlines.ReadSeconds, cancellationToken);
+            if (row is null)
+            {
+                return DarlingMcpAlertTools.Outcome("unchanged",
+                    $"No applied change {applied_change_id.ToString(CultureInfo.InvariantCulture)} is recorded on {resolved.DisplayName}. Nothing was removed: get_change_watches lists the server's ids.");
+            }
+
+            logger?.LogInformation(
+                "MCP write remove_perfcast_applied_change by {Identity}: {Server} {Id} {Class} {Kind} {Key} {AppliedAt} {State} {RecordedBy} reopened {Count}: {Reason}",
+                ReadCaller.WriteIdentity(), resolved.DisplayName, row.AppliedChangeId, row.ChangeClass, row.ConsumerKind, row.ConsumerKey,
+                row.AppliedAt.ToString("o", CultureInfo.InvariantCulture), row.State, row.RecordedBy, reopened.Count, why);
+
+            return JsonSerializer.Serialize(new
+            {
+                status = "removed",
+                server = resolved.DisplayName,
+                removed_by = DarlingMcpServerActionTools.ActorOf(),
+                reason = why,
+                applied_change = DarlingMcpAppliedChangesSection.Entry(row),
+                reopened = reopened.Count,
+                reopened_ids = reopened.Take(ReopenedIdsListed).ToArray(),
+                message = RemoveMessage(reopened.Count),
+            }, McpHelpers.JsonOptions);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return McpHelpers.FormatError("remove_perfcast_applied_change", ex);
+        }
+    }
+
+    /// <summary>The remove's message: what was reopened, the accepted limit (a control left out at start for the removed record stays out),
+    /// that the projection is unchanged, and that recording the same change again writes a new row.</summary>
+    internal static string RemoveMessage(int reopened) =>
+        "Removed." +
+        (reopened == 0
+            ? " No other record's measurement held it, so none was reopened."
+            : $" {reopened.ToString(CultureInfo.InvariantCulture)} other record{(reopened == 1 ? " was" : "s were")} returned to measuring, and the next hourly pass measures " +
+              (reopened == 1 ? "it" : "them") + " again with this record gone.") +
+        " A control a record's start left out for this record stays out of that record's set, since a set never gains a member." +
+        " get_headroom_projection is unchanged. Recording the same change again writes a new row with a new id.";
 
     /// <summary>The ISO-8601 shapes <c>as_of</c> takes (<see cref="McpHelpers.ResolveAsOf"/>), so a date never reads two ways on two hosts.</summary>
     private static readonly string[] AppliedAtFormats = ["yyyy-MM-dd", "yyyy-MM-ddTHH:mmK", "yyyy-MM-ddTHH:mm:ssK", "yyyy-MM-ddTHH:mm:ss.FFFFFFFK"];
