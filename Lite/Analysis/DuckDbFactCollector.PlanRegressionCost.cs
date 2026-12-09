@@ -1582,7 +1582,7 @@ HAVING bool_or(two_plans)";
                            the key pass is timed apart, so the holds after this one are sized from the hold less it (SizeNextHold). */
                         var keyPassFrom = Stopwatch.GetTimestamp();
                         Listed(keyPass is null
-                            ? await ReadPlanRegressionDatabasesAsync(connection, context, plan, window, source)
+                            ? await ReadPlanRegressionDatabasesAsync(connection, context, plan, window, source, listPriceableCpu)
                             : await keyPass.ReadAsync(connection, context, plan, window ?? PlanRegressionCostWindow.Exact(context), source));
                         if (keyPass is not null)
                         {
@@ -1612,8 +1612,10 @@ HAVING bool_or(two_plans)";
                         firstNoRoom = readBatches && NoDatabaseFits(pending, budget);
                         var (batch, batchRows) = NextBatch();
                         firstBatchRows = batchRows;
-                        /* Every listed database: the statement with no database predicate is the same read, and plans as one. */
-                        if (pending.Count == 0 && onlyDatabases is null) batch = null;
+                        /* Every listed database: the statement with no database predicate is the same read, and plans as one. A list of the
+                           databases that can return a row (#11174) keeps its predicate: the statement would otherwise read every database
+                           the list left out. */
+                        if (pending.Count == 0 && onlyDatabases is null && listPriceableCpu is null) batch = null;
                         var covered = batch is null ? listedRows : batchRows;
                         firstEstimatedHold = heldBefore + EstimatedStatement(covered, firstPriceFactor);
                         firstCovered = covered;
@@ -1777,7 +1779,8 @@ HAVING bool_or(two_plans)";
                 _duckDb, context, plan,
                 (connection, databases, source) => ReadRankedPlanRegressionCandidatesAsync(connection, context, plan, PlanRegressionCostSql, databases, scan, source),
                 AfterPlanRegressionDatabaseReadForTests, null, PlanRegressionHoldTargetForTests, scan,
-                [new QueryStoreReducedSource.Window(scan.ScanStart, scan.ScanEnd)], listPriceableCpu: PlanRegressionPriceableCpuMicroseconds);
+                [new QueryStoreReducedSource.Window(scan.ScanStart, scan.ScanEnd)], firstBatchInListHold: true,
+                listPriceableCpu: PlanRegressionPriceableCpuMicroseconds);
             time.KeepHitsSincePreviousStatement = keep.Store(key, ranked);
         }
         else
