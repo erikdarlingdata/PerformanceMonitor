@@ -699,12 +699,16 @@ public partial class MainWindow : Window
            growth), so polling the whole aggregate tab every NocRefreshIntervalSeconds re-ran its costliest reads
            (including the raw query_stats top-consumer grids and the object-growth bounds scan) for numbers that
            had not moved since the last poll; and the Overview has its OWN timer, so this one skips it (they'd
-           otherwise double-refresh the same grid). Every other aggregate tab still auto-refreshes. */
+           otherwise double-refresh the same grid). PerfCast (#11075) refreshes on tab-activation, its pickers and its
+           own Refresh button ONLY: its projection is made from whole hours of up to 28 days, and a tick that lands
+           while a pick's load runs would queue a second full load behind it. Every other aggregate tab still
+           auto-refreshes. */
         if (ReferenceEquals(MainTabs.SelectedItem, RecommendationsTab)
             || ReferenceEquals(MainTabs.SelectedItem, JobHistoryTabItem)
             || ReferenceEquals(MainTabs.SelectedItem, DatabaseProtectionTabItem)
             || ReferenceEquals(MainTabs.SelectedItem, AgentAlertsTabItem)
             || ReferenceEquals(MainTabs.SelectedItem, FinOpsTab)
+            || ReferenceEquals(MainTabs.SelectedItem, PerfCastTabItem)
             || ReferenceEquals(MainTabs.SelectedItem, OverviewTab))
         {
             return;
@@ -1125,6 +1129,11 @@ public partial class MainWindow : Window
         else if (ReferenceEquals(MainTabs.SelectedItem, FinOpsTab))
         {
             FinOpsContent.BeginFirstOpen();
+        }
+        else if (ReferenceEquals(MainTabs.SelectedItem, PerfCastTabItem))
+        {
+            /* #11075: the open's clock starts here, so a wait behind another tab's refresh counts in a slow open's line. */
+            PerfCastContent.BeginOpen();
         }
         else if (ReferenceEquals(MainTabs.SelectedItem, JobHistoryTabItem))
         {

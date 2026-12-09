@@ -61,7 +61,6 @@ public partial class PerfCastTab : UserControl
     /// <summary>The queries multipliers offered. The engine applies at most what the server offers and says so in an assumption.</summary>
     internal static readonly double[] Multipliers = { 1.0, 1.25, 1.5, 2.0, 3.0 };
 
-    private ViewerDataService? _dataService;
     private Func<ViewerPerfCastQuery, CancellationToken, Task<ViewerPerfCastRead>>? _read;
     private readonly ScopedLoadGenerations _loads = new();
     private CancellationTokenSource? _inFlight;
@@ -128,17 +127,39 @@ public partial class PerfCastTab : UserControl
         Show(null);
     }
 
+    /// <summary>The picker's server list read of <see cref="RefreshAsync"/>, null when no store is wired (a test's tab with fixed servers).</summary>
+    private Func<Task<IReadOnlyList<DarlingServer>>>? _serverListRead;
+
+    /// <summary>#11075: the load in flight and its server, so a refresh that finds the picked server's load running waits for that load
+    /// instead of starting a second one. Null with no load started.</summary>
+    private Task? _loadInFlight;
+    private int? _loadInFlightServerId;
+
+    /// <summary>#11075: the clock of a tab open the shell began (<see cref="BeginOpen"/>), taken by the next <see cref="RefreshAsync"/> so
+    /// the open's slow-load line counts the wait before the tab's load. Null with no open pending.</summary>
+    private System.Diagnostics.Stopwatch? _openClock;
+
+    /// <summary>The phase a tab open's wait before its load is booked as, from the tab's selection to the refresh's start (#11075).</summary>
+    internal const string OpenWaitPhase = "wait before the tab's load";
+
+    /// <summary>#11075: the shell calls this as the tab is selected, before it queues the tab's refresh, so a refresh that waits behind
+    /// another tab's load books that wait on the open's slow-load line.</summary>
+    public void BeginOpen() => _openClock = System.Diagnostics.Stopwatch.StartNew();
+
     /// <summary>Wires the data service.</summary>
     public void Initialize(ViewerDataService dataService)
     {
-        _dataService = dataService;
         _read = dataService.ReadPerfCastCpuAsync;
+        _serverListRead = async () => await dataService.GetPickerServersAsync();
     }
 
-    /// <summary>Wires a read in place of the store, with the servers to pick from (the tests' seam).</summary>
-    internal void InitializeWith(IReadOnlyList<DarlingServer> servers, Func<ViewerPerfCastQuery, CancellationToken, Task<ViewerPerfCastRead>> read)
+    /// <summary>Wires a read in place of the store, with the servers to pick from (the tests' seam). A <paramref name="serverListRead"/>
+    /// stands in for the store's server list read of <see cref="RefreshAsync"/>; without one a refresh keeps the given servers.</summary>
+    internal void InitializeWith(IReadOnlyList<DarlingServer> servers, Func<ViewerPerfCastQuery, CancellationToken, Task<ViewerPerfCastRead>> read,
+        Func<Task<IReadOnlyList<DarlingServer>>>? serverListRead = null)
     {
         _read = read;
+        _serverListRead = serverListRead;
         _binding = true;
         try
         {
@@ -154,17 +175,19 @@ public partial class PerfCastTab : UserControl
     /// <summary>Reloads the server list and the picked server's projection (the shell calls this when the tab becomes visible).</summary>
     public async Task RefreshAsync()
     {
-        if (_dataService == null)
+        /* #11075: one clock from the open to the stamp: the wait before this refresh, the server list read and the projection load are
+           booked on the timer the load's slow-load line is written from. */
+        var timer = OpenTimer();
+        if (_serverListRead == null)
         {
-            await LoadProjectionAsync();
+            await LoadOrJoinAsync(timer);
             return;
         }
 
         var gen = _loads.Claim(nameof(RefreshAsync));
-        var timer = new ViewerLoadTimer();
         try
         {
-            var servers = await ViewerServerTab.Timed(timer, "server list read", _dataService.GetPickerServersAsync());
+            var servers = await ViewerServerTab.Timed(timer, "server list read", _serverListRead());
             if (_loads.Superseded(nameof(RefreshAsync), gen)) return;
 
             var pickedId = (ServerComboBox.SelectedItem as DarlingServer)?.ServerId;
@@ -173,7 +196,7 @@ public partial class PerfCastTab : UserControl
             try
             {
                 ServerComboBox.ItemsSource = servers;
-                ServerComboBox.SelectedItem = picked ?? servers.FirstOrDefault();
+                ServerComboBox.SelectedItem = picked ?? (servers.Count > 0 ? servers[0] : null);
             }
             finally
             {
@@ -187,7 +210,7 @@ public partial class PerfCastTab : UserControl
                 ClearView();
             }
 
-            await LoadProjectionAsync();
+            await LoadOrJoinAsync(timer);
         }
         catch (Exception ex)
         {
@@ -210,9 +233,52 @@ public partial class PerfCastTab : UserControl
                 _levelShift)
             : null;
 
+    /// <summary>The timer of a refresh: started at the shell's <see cref="BeginOpen"/> when one is pending, with the wait since then booked
+    /// as <see cref="OpenWaitPhase"/>, else started now.</summary>
+    private ViewerLoadTimer OpenTimer()
+    {
+        var waitedMs = _openClock?.ElapsedMilliseconds;
+        _openClock = null;
+        if (waitedMs is not { } ms)
+        {
+            return new ViewerLoadTimer(SlowThresholdMs);
+        }
+
+        var timer = new ViewerLoadTimer(SlowThresholdMs, ms);
+        timer.BookPhaseEndingNow(OpenWaitPhase, 0);
+        return timer;
+    }
+
+    /// <summary>#11075: a refresh's load: the picked server's load still in flight when there is one, so a refresh that lands while it
+    /// runs (the Refresh button, a tab reselected) waits for it and starts no second load, else a new load on the refresh's
+    /// <paramref name="timer"/>.</summary>
+    private Task LoadOrJoinAsync(ViewerLoadTimer timer)
+    {
+        if (_loadInFlight is { IsCompleted: false } running
+            && _loadInFlightServerId is { } id
+            && (ServerComboBox.SelectedItem as DarlingServer)?.ServerId == id)
+        {
+            return running;
+        }
+
+        return StartLoad(timer);
+    }
+
     /// <summary>Reads and shows the projection for the pickers' query. A newer load, including one with no server to read, cancels
     /// this one's read and supersedes its answer.</summary>
-    internal async Task LoadProjectionAsync()
+    internal Task LoadProjectionAsync() => StartLoad(null);
+
+    /// <summary>Starts a load and keeps it as the load in flight with its server, which <see cref="LoadOrJoinAsync"/> reads.</summary>
+    private Task StartLoad(ViewerLoadTimer? timer)
+    {
+        var serverId = (ServerComboBox.SelectedItem as DarlingServer)?.ServerId;
+        var load = LoadProjectionCoreAsync(timer);
+        _loadInFlight = load;
+        _loadInFlightServerId = serverId;
+        return load;
+    }
+
+    private async Task LoadProjectionCoreAsync(ViewerLoadTimer? openTimer)
     {
         _inFlight?.Cancel();
         _inFlight?.Dispose();
@@ -228,8 +294,10 @@ public partial class PerfCastTab : UserControl
         var cts = new CancellationTokenSource();
         _inFlight = cts;
         /* #11075: the load's clock goes with the query, so each store read is booked by name, and a load that reaches the slow-load
-           threshold writes one SlowLoad line naming the server and the slow read. */
-        var timer = new ViewerLoadTimer(SlowThresholdMs) { Surface = $"PerfCast > {query.Server.DisplayName}" };
+           threshold writes one SlowLoad line naming the server and the slow read. A refresh's load runs on the refresh's clock, so its
+           line counts the wait and the server list read before the projection read too. */
+        var timer = openTimer ?? new ViewerLoadTimer(SlowThresholdMs);
+        timer.Surface = $"PerfCast > {query.Server.DisplayName}";
         try
         {
             var read = await ViewerServerTab.Timed(timer, "perfcast projection read", _read(query with { Timer = timer }, cts.Token));

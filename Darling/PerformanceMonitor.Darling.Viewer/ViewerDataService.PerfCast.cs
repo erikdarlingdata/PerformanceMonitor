@@ -182,12 +182,10 @@ public sealed partial class ViewerDataService
         var timer = query.Timer;
         var timeoutSeconds = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
 
-        /* #11075: none of the store reads but the limits judge needs another's answer, so the CPU, guardrail, limits and server clock reads
-           start at once, each on its own pooled connection under its own deadline, and the pick waits for the slowest instead of their sum.
-           The plan risk read starts once the CPU read is in and has a counted hour: it fans out to two pooled connections of its own and its
-           deadline runs from its start, so it does not spend that deadline waiting for the pool beside the CPU read's connection. The side
-           reads take a token of their own, cancelled with the caller's or when the CPU read leaves nothing to project, so none outlives the
-           read.
+        /* #11075: none of the store reads but the limits judge needs another's answer, so the CPU, guardrail, limits, server clock and plan
+           risk reads start at once, each on its own pooled connection under its own deadline (the plan risk read on two of its own), and the
+           pick waits for the slowest instead of their sum. The side reads take a token of their own, cancelled with the caller's or when the
+           CPU read leaves nothing to project, so none outlives the read.
            The reads take permits from this data service's PerfCast gate, as wide as its store's pool allows
            (ViewerReadFanOut.ConcurrentReadsFor) and shared by overlapping picks, the plan risk read two for its two connections. A pool
            smaller than the reads runs them fewer at once instead of queueing them in Npgsql for a connection, and with one permit the plan
@@ -213,6 +211,11 @@ public sealed partial class ViewerDataService
         var clockTask = PermittedAsync(gate, 1, timer, "perfcast server clock read",
             () => ReadPerfCastClockAsync(server, sideReads.Token), sideReads.Token);
 
+        /* The plan risk read asks the gate last, so a pool too small for every read runs the one-connection reads first, and its deadline
+           and its phase start at its permits as the others' do. */
+        var planRiskTask = PermittedAsync(gate, Math.Min(2, gate.Width), timer, "perfcast plan risk read",
+            () => ReadPerfCastPlanRiskAsync(server, end, query.LookbackDays, spillsBeforePlans: gate.Width < 2, sideReads.Token), sideReads.Token);
+
         HeadroomCpuRead read;
         try
         {
@@ -220,13 +223,13 @@ public sealed partial class ViewerDataService
         }
         catch
         {
-            await StopSideReadsAsync(sideReads, guardrailTask, limitsFactsTask, clockTask);
+            await StopSideReadsAsync(sideReads, guardrailTask, limitsFactsTask, planRiskTask, clockTask);
             throw;
         }
 
         if (!read.CpuHours.Any(h => h.SampledMinutes >= CpuHeadroomEngine.MinimumSampledMinutes))
         {
-            await StopSideReadsAsync(sideReads, guardrailTask, limitsFactsTask, clockTask);
+            await StopSideReadsAsync(sideReads, guardrailTask, limitsFactsTask, planRiskTask, clockTask);
             var engineGap = ViewerServerTab.EngineGapNote(server.DisplayName, server.EngineEdition, server.EngineKind, "cpu_utilization", awsRdsKind: AwsRdsKind.None);
             if (engineGap is not null)
             {
@@ -238,9 +241,6 @@ public sealed partial class ViewerDataService
                 : string.Create(CultureInfo.InvariantCulture, $"No counted CPU hour in the {query.LookbackDays}-day window ending {end:o}: {read.CpuHours.Count} hours hold CPU samples, but none has {CpuHeadroomEngine.MinimumSampledMinutes} sampled minutes, so there is nothing to project from."),
                 null);
         }
-
-        var planRiskTask = PermittedAsync(gate, Math.Min(2, gate.Width), timer, "perfcast plan risk read",
-            () => ReadPerfCastPlanRiskAsync(server, end, query.LookbackDays, spillsBeforePlans: gate.Width < 2, sideReads.Token), sideReads.Token);
 
         PerfCastGuardrailResult? guardrail;
         PerfCastAssumption? guardrailGap;
