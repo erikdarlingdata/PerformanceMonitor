@@ -88,6 +88,16 @@ public sealed class PerfCastTabUnavailablePickPlanRiskLiveTests : IDisposable
         {
             await HeadroomCeilingsReadLiveTests.CpuAsync(c, ct, BoxId, BoxServer, 60);
         }
+        else
+        {
+            /* Five minutes of CPU samples in the candidate's hour, short of the 30 sampled minutes that make an hour count: the plan risk
+               read ranks the hours holding a CPU sample, so it reaches its plan read, and the pick answers unavailable. */
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization)
+SELECT (extract(epoch FROM t)::bigint / 60) * 1000 + ($1::bigint % 1000 + 1000) % 1000, t, $1, $2, t, 40, 10
+FROM generate_series($3::timestamp, $3::timestamp + interval '4 minutes', interval '1 minute') AS t",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(Matched));
+        }
 
         await DarlingMcpTestData.ExecAsync(c, ct,
             @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds, query_plan_xml, max_grant_kb)
