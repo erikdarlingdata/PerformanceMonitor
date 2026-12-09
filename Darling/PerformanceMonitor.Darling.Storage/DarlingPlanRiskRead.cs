@@ -133,7 +133,7 @@ internal static class DarlingPlanRiskRead
             return PlanRiskEngine.Compute(new PlanRiskRequest([], null));
         }
 
-        var hashes = top.Select(t => t.Hash).ToList();
+        var hashes = top.Select(t => t.QueryHash).ToList();
         /* #11039: the spills read runs beside the plan and semaphore reads, each command on its own pooled connection, under its own
            deadline inside the section's token. Both are awaited before any candidate is built. */
         using var spillsCancel = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -156,8 +156,10 @@ internal static class DarlingPlanRiskRead
                 await beforePlansRead(token);
             }
 
+            /* #11115: each hash's plan is read in its ranked database, so the plan judged and the row's database stay put between calls. */
             read = await DarlingHeadroomReader.ReadPlanRiskPlansAsync(
-                postgres, serverId, hashes, start, end, QueryPlanXmlCaptureLimits.MaxCapturedPlanXmlBytes, commandTimeoutSeconds, token);
+                postgres, serverId, top.Select(t => (t.QueryHash, t.DatabaseName)).ToList(), start, end,
+                QueryPlanXmlCaptureLimits.MaxCapturedPlanXmlBytes, commandTimeoutSeconds, token);
             semaphores = await DarlingResourceSemaphoreReader.GetLatestAsync(postgres, serverId, start, end, commandTimeoutSeconds, token);
             grantCap = await ReadDefaultGroupGrantCapAsync(postgres, serverId, start, end, commandTimeoutSeconds, token);
         }
@@ -188,7 +190,8 @@ internal static class DarlingPlanRiskRead
         for (int i = 0; i < top.Count; i++)
         {
             token.ThrowIfCancellationRequested();
-            var (hash, cpuMs) = top[i];
+            var pick = top[i];
+            var (hash, cpuMs) = (pick.QueryHash, pick.CpuMs);
             plans.TryGetValue(hash, out var stored);
             PlanRiskPlanFacts? facts = null;
             bool tooLarge = stored?.TooLarge == true;
@@ -213,10 +216,12 @@ internal static class DarlingPlanRiskRead
             /* Spills not read are null, never 0: the engine judges no query on them. */
             PlanRiskSpill? spill = null;
             spills?.TryGetValue(hash, out spill);
+            /* #11115: the row's database is the ranked one, the database with the most of the hash's CPU, whether or not a plan was read. */
             candidates.Add(spillsRead
-                ? new PlanRiskCandidate(hash, stored?.DatabaseName, Math.Round(cpuMs, 1), i + 1, facts, tooLarge,
-                    spill?.Executions ?? 0, spill?.LastSpillUtc, spill?.Spills ?? 0)
-                : new PlanRiskCandidate(hash, stored?.DatabaseName, Math.Round(cpuMs, 1), i + 1, facts, tooLarge, null, null, null));
+                ? new PlanRiskCandidate(hash, pick.DatabaseName, Math.Round(cpuMs, 1), i + 1, facts, tooLarge,
+                    spill?.Executions ?? 0, spill?.LastSpillUtc, spill?.Spills ?? 0, pick.OtherDatabases)
+                : new PlanRiskCandidate(hash, pick.DatabaseName, Math.Round(cpuMs, 1), i + 1, facts, tooLarge, null, null, null,
+                    pick.OtherDatabases));
         }
 
         return PlanRiskEngine.Compute(new PlanRiskRequest(candidates, storeLine, read.LargestGrantGivenKb,
@@ -314,12 +319,11 @@ internal static class DarlingPlanRiskRead
 
     /// <summary>The candidates in rank order: the store's picks with a hash, most CPU first, ties to the smaller hash by ordinal, at most
     /// <see cref="DarlingHeadroomReader.PlanRiskCandidates"/>.</summary>
-    internal static List<(string Hash, double CpuMs)> Ranked(IReadOnlyList<PlanRiskCandidateCpu> ranked) =>
+    internal static List<PlanRiskCandidateCpu> Ranked(IReadOnlyList<PlanRiskCandidateCpu> ranked) =>
         ranked
             .Where(c => c.QueryHash.Length > 0)
-            .Select(c => (Hash: c.QueryHash, c.CpuMs))
             .OrderByDescending(c => c.CpuMs)
-            .ThenBy(c => c.Hash, StringComparer.Ordinal)
+            .ThenBy(c => c.QueryHash, StringComparer.Ordinal)
             .Take(DarlingHeadroomReader.PlanRiskCandidates)
             .ToList();
 

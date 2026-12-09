@@ -121,7 +121,7 @@ internal static class DarlingMcpHeadroomPlanRisk
     }
 
     /// <summary>The candidates in rank order (<see cref="DarlingPlanRiskRead.Ranked"/>).</summary>
-    internal static List<(string Hash, double CpuMs)> Ranked(IReadOnlyList<PlanRiskCandidateCpu> ranked) => DarlingPlanRiskRead.Ranked(ranked);
+    internal static List<PlanRiskCandidateCpu> Ranked(IReadOnlyList<PlanRiskCandidateCpu> ranked) => DarlingPlanRiskRead.Ranked(ranked);
 
     /// <summary>The per-query grant cap in KB (<see cref="DarlingPlanRiskRead.LineKb"/>).</summary>
     internal static long? LineKb(IReadOnlyList<ResourceSemaphoreRow> rows) => DarlingPlanRiskRead.LineKb(rows);
@@ -195,6 +195,7 @@ internal static class DarlingMcpHeadroomPlanRisk
         {
             query_hash = q.QueryHash,
             database_name = q.DatabaseName,
+            other_databases = q.OtherDatabases,
             cpu_ms = q.CpuMs,
             cpu_rank = q.Rank,
             signal = q.Signal,

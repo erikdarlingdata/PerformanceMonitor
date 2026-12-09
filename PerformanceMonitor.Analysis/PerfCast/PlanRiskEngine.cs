@@ -85,6 +85,11 @@ public static class PlanRiskEngine
     /// <summary>Every listed sentence ends with this clause.</summary>
     public const string NotAForecastClause = "A risk to tune for before growth, not a forecast of the plan SQL Server will choose.";
 
+    /// <summary>The sentence a listed query whose hash ran in <paramref name="others"/> other databases ends with (#11115). Its database is
+    /// the one with the most of its CPU, and its plan is that database's.</summary>
+    public static string OtherDatabasesSentence(int others) => string.Create(Inv,
+        $"Its CPU and spills are summed across this database and {others} other {(others == 1 ? "database" : "databases")}.");
+
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
     /// <summary>The seek tipping point signal is not judged, always said.</summary>
@@ -145,10 +150,14 @@ public static class PlanRiskEngine
         var flagged = new List<PlanRiskEntry>();
         foreach (var c in candidates)
         {
-            if (Judge(c, storeLineKb, zeroCap) is { } entry)
+            if (Judge(c, storeLineKb, zeroCap) is { } judged)
             {
                 /* The store's line names the snapshot its kb was read from. A plan's own line has no snapshot. */
-                flagged.Add(entry.LineSource == LineSourceSemaphore ? entry with { LineSnapshotUtc = request.StoreLineSnapshotUtc } : entry);
+                var entry = judged.LineSource == LineSourceSemaphore ? judged with { LineSnapshotUtc = request.StoreLineSnapshotUtc } : judged;
+                /* #11115: a hash run in more than one database says its CPU and spills are summed across the others. */
+                flagged.Add(c.OtherDatabases > 0
+                    ? entry with { OtherDatabases = c.OtherDatabases, Sentence = entry.Sentence + " " + OtherDatabasesSentence(c.OtherDatabases) }
+                    : entry);
             }
         }
 
