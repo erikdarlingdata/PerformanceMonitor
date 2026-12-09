@@ -1,0 +1,379 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using NpgsqlTypes;
+using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Darling.Viewer;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #11061: the grid's by-keys statements with every interval-table arm read once per kept (database_name, query_id) pair
+/// (<see cref="ViewerDataService.PerKeyStatement"/>). The per-key text of each of the four statements must return the rows of the by-keys text it
+/// stands in for, column for column and in order, and its plan must search each interval leaf once per distinct pair. The store has day
+/// partitions, as the partition job makes them, so every arm reads several leaves, some of them empty. The seed holds groups in three databases,
+/// groups that share a database name or a query id with a kept key, a key kept with two plans, a group with a NULL database name and one with a
+/// NULL query id, and rows with and without an interval start in the margin arm, the closed-day run and the open arm.
+/// </summary>
+[Collection(ViewerLoggerStaticsCollection.Name)]
+/* #1776 own-store: deliberately NOT [Collection("live-postgres")]. Every test reaches DARLING_TEST_PG only to CREATE and DROP its own database through ScratchPostgres and works entirely inside it, so it cannot race live collection. */
+public sealed class QueryStoreGridPerKeyArmsLiveTests
+{
+    private const string Wide = QueryStoreTopSplitLiveTests.Wide;
+    private const int ServerId = 11061;
+    private const int Top = 500;
+
+    /// <summary>Day zero. The window starts at 06:00 on it, the closed-day run is days 1 to 3, and the window's literal end is noon on day 5.</summary>
+    private static readonly DateTime D0 = new(2026, 9, 15, 0, 0, 0, DateTimeKind.Unspecified);
+    private static readonly DateTime WindowStart = D0.AddHours(6);
+    private static readonly DateTime RunStart = D0.AddDays(1);
+    private static readonly DateTime RunEnd = D0.AddDays(4);
+    private static readonly DateTime LiteralEnd = D0.AddDays(5).AddHours(12);
+
+    private static string? BaseConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+
+    private static Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct) =>
+        QueryStoreIntervalWideBrinIndexLiveTests.ExecAsync(connection, sql, ct);
+
+    private static string Ts(DateTime value) => QueryStoreTopSplitLiveTests.Ts(value);
+
+    /// <summary>One group of the seed: its number (also its plan id), database name, query id, and the average duration of every row.</summary>
+    private sealed record Group(int Number, string? Database, long? QueryId, int AvgDurationUs);
+
+    /// <summary>
+    /// In rank order. 1, 10 and 2 are the heaviest: a limit of three keeps them, and 1 and 10 are one (database, query) pair with two plans. 3 and
+    /// 4 swap the database names and query ids of 1 and 2, so the arrays alone admit their rows. 6 shares 5's database and 9 is a database no
+    /// other group has. 7 has no database name and 8 no query id, and they rank last, so a limit of eight over every database binds the arrays
+    /// and a limit of ten binds them NULL.
+    /// </summary>
+    private static readonly Group[] Groups =
+    [
+        new(1, "Sales", 1, 9000),
+        new(10, "Sales", 1, 8500),
+        new(2, "app", 2, 8000),
+        new(5, "Tenant01", 3, 7000),
+        new(9, "Tenant02", 6, 300),
+        new(6, "Tenant01", 4, 200),
+        new(3, "Sales", 2, 100),
+        new(4, "app", 1, 90),
+        new(7, null, 5, 50),
+        new(8, "Sales", null, 40),
+    ];
+
+    private static string Sql(string? text) => text is null ? "NULL" : $"'{text}'";
+
+    private static string Sql(long? number) => number is { } n ? n.ToString(CultureInfo.InvariantCulture) : "NULL";
+
+    private static string Sql(DateTime? stamp) => stamp is { } s ? $"timestamp '{Ts(s)}'" : "NULL";
+
+    /// <summary>
+    /// The interval table as the partition job leaves it: one leaf per day from two days before day zero to the day after the literal end, and
+    /// a default leaf. The migrated store has one leaf over every value, which a per-leaf plan cannot show.
+    /// </summary>
+    private static Task DayPartitionsAsync(NpgsqlConnection connection, CancellationToken ct) => ExecAsync(connection, $"""
+        DO $$
+        DECLARE r record;
+        BEGIN
+            FOR r IN SELECT inhrelid::regclass AS leaf FROM pg_inherits WHERE inhparent = '{Wide}'::regclass LOOP
+                EXECUTE format('ALTER TABLE {Wide} DETACH PARTITION %s', r.leaf);
+                EXECUTE format('DROP TABLE %s', r.leaf);
+            END LOOP;
+            FOR d IN 0..9 LOOP
+                EXECUTE format('CREATE TABLE {Wide}_p%s PARTITION OF {Wide} FOR VALUES FROM (%L) TO (%L)',
+                    to_char(DATE '{D0.AddDays(-2):yyyy-MM-dd}' + d, 'YYYYMMDD'), DATE '{D0.AddDays(-2):yyyy-MM-dd}' + d, DATE '{D0.AddDays(-2):yyyy-MM-dd}' + d + 1);
+            END LOOP;
+            EXECUTE 'CREATE TABLE {Wide}_default PARTITION OF {Wide} DEFAULT';
+        END $$
+        """, ct);
+
+    /// <summary>Each group's rows: with an interval start in the margin arm, the run's days and the open arm, and without one in the margin arm
+    /// and the open arm. Then 60,000 rows of 3,000 lighter groups over the same days, so each arm's scan has a choice to make.</summary>
+    private static async Task SeedAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        var values = new List<string>();
+        var interval = 0;
+        foreach (var g in Groups)
+        {
+            var rows = new List<(DateTime? Start, DateTime Collected, DateTime First)>();
+            foreach (var start in new[] { D0.AddHours(7).AddMinutes(g.Number), D0.AddDays(2).AddHours(10).AddMinutes(g.Number), RunEnd.AddHours(3).AddMinutes(g.Number) })
+            {
+                rows.Add((start, start.AddHours(1).AddMinutes(5), start.AddMinutes(10)));
+            }
+
+            foreach (var collected in new[] { D0.AddHours(9).AddMinutes(g.Number), RunEnd.AddHours(5).AddMinutes(g.Number) })
+            {
+                rows.Add((null, collected, collected.AddMinutes(-30)));
+            }
+
+            foreach (var (start, collected, first) in rows)
+            {
+                values.Add(string.Create(CultureInfo.InvariantCulture,
+                    $"(timestamp '{Ts(collected)}', {ServerId}, {Sql(g.Database)}, {Sql(g.QueryId)}, {g.Number}, 'Regular', timestamp '{Ts(first)}', timestamp '{Ts(first.AddMinutes(20))}', 'select 1', 10, {g.AvgDurationUs}, {++interval}, {Sql(start)})"));
+            }
+        }
+
+        await ExecAsync(connection, $@"
+INSERT INTO {Wide}
+    (collection_time, server_id, database_name, query_id, plan_id, execution_type_desc, first_execution_time,
+     last_execution_time, query_text, execution_count, avg_duration_us, runtime_stats_interval_id, interval_start_time_utc)
+VALUES
+{string.Join(",\n", values)};
+
+INSERT INTO {Wide}
+    (collection_time, server_id, database_name, query_id, plan_id, execution_type_desc, first_execution_time,
+     last_execution_time, query_text, execution_count, avg_duration_us, runtime_stats_interval_id, interval_start_time_utc)
+SELECT s.t + interval '65 minutes', {ServerId}, CASE WHEN g % 3 = 0 THEN 'Sales' WHEN g % 3 = 1 THEN 'app' ELSE 'Tenant01' END, 1000 + (g % 3000), 1000 + (g % 3000),
+       'Regular', s.t + interval '10 minutes', s.t + interval '30 minutes', 'select 1', 1, 5, 100000 + g, s.t
+FROM generate_series(1, 60000) AS g
+CROSS JOIN LATERAL (SELECT timestamp '{Ts(D0.AddHours(7))}' + (g % 7200) * interval '1 minute' AS t) AS s;
+ANALYZE {Wide};", ct);
+    }
+
+    /// <summary>A store with day partitions, the seed, the background indexes (the split's partial index among them) and the run's days built.</summary>
+    private static async Task<NpgsqlConnection> OpenSeededAsync(ScratchPostgres scratch, CancellationToken ct)
+    {
+        var connection = await QueryStoreTopSplitLiveTests.OpenAsync(scratch, ct);
+        await DayPartitionsAsync(connection, ct);
+        await SeedAsync(connection, ct);
+        await QueryStoreBackgroundIndexesLiveTests.EnsureAllAsync(connection, ct);
+        Assert.True(await QueryStoreBackgroundIndexes.IsBuiltAsync(connection, null, QueryStoreBackgroundIndexes.WideNullStartFirstExec, 30, ct));
+        for (var day = 1; day <= 3; day++)
+        {
+            Assert.True(await QueryStoreClosedDayRollup.BuildDayAsync(connection, ServerId, DateOnly.FromDateTime(D0.AddDays(day)), RunEnd.AddDays(3), ct) >= 0,
+                $"day {day} of the run was not built");
+        }
+
+        await ExecAsync(connection, $"ANALYZE {Wide}; ANALYZE collect.query_store_grid_daily", ct);
+        return connection;
+    }
+
+    /// <summary>One by-keys statement: its keys text, the by-keys text a round with a NULL key reads, its per-key text, and whether it binds the run.</summary>
+    private sealed record Statements(string Label, string KeysSql, string ByKeysSql, ViewerDataService.PerKeyStatement PerKey, bool Rollup);
+
+    private static IEnumerable<Statements> AllStatements()
+    {
+        yield return new("table", ViewerDataService.QueryStoreTopTableKeysSql, ViewerDataService.QueryStoreTopTableByKeysSql, ViewerDataService.QueryStoreTopTablePerKeySql, false);
+        yield return new("table split", ViewerDataService.QueryStoreTopTableSplitKeysSql, ViewerDataService.QueryStoreTopTableSplitByKeysSql, ViewerDataService.QueryStoreTopTableSplitPerKeySql, false);
+        foreach (var (label, splitBuilt) in new[] { ("rollup", false), ("rollup split", true) })
+        {
+            var (keysSql, topSql) = ViewerDataService.QueryStoreTopRollupStatements(splitBuilt, TimeSpan.FromHours(1));
+            yield return new(label, keysSql, topSql, ViewerDataService.QueryStoreTopRollupPerKeyStatement(splitBuilt, TimeSpan.FromHours(1)), true);
+        }
+    }
+
+    private static void AddShared(NpgsqlCommand command, DateTime? end, IReadOnlyList<string>? databases)
+    {
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = ServerId });
+        command.Parameters.Add(QueryStoreTopSplitLiveTests.Timestamp(WindowStart));
+        command.Parameters.Add(end is { } e
+            ? QueryStoreTopSplitLiveTests.Timestamp(e)
+            : new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DBNull.Value });
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = Top });
+        command.Parameters.Add(ViewerDataService.DatabaseFilterParameter(databases));
+    }
+
+    private static void AddRun(NpgsqlCommand command)
+    {
+        command.Parameters.Add(QueryStoreTopSplitLiveTests.Timestamp(RunStart));
+        command.Parameters.Add(QueryStoreTopSplitLiveTests.Timestamp(RunEnd));
+    }
+
+    /// <summary>The by-keys text's parameters, or the per-key text's when <paramref name="perKey"/> is set, as the grid binds them.</summary>
+    private static void Bind(NpgsqlCommand command, Statements statements, ViewerDataService.TableReadKeys keys, DateTime? end, IReadOnlyList<string>? databases, bool perKey)
+    {
+        AddShared(command, end, databases);
+        keys.AddParameters(command);
+        if (statements.Rollup)
+        {
+            AddRun(command);
+        }
+
+        if (!perKey || statements.PerKey.TakesFilterParameters)
+        {
+            keys.AddFilterParameters(command);
+        }
+    }
+
+    private static async Task<(ViewerDataService.TableReadKeys Keys, int Pairs)> ReadKeysAsync(
+        NpgsqlConnection connection, Statements statements, DateTime? end, IReadOnlyList<string>? databases, int limit, CancellationToken ct)
+    {
+        var keys = new ViewerDataService.TableReadKeys();
+        var pairs = new HashSet<(string?, long?)>();
+        await using var command = new NpgsqlCommand(statements.KeysSql, connection) { CommandTimeout = 120 };
+        AddShared(command, end, databases);
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = limit });
+        if (statements.Rollup)
+        {
+            AddRun(command);
+        }
+
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            keys.Add(reader);
+            pairs.Add((reader.IsDBNull(0) ? null : reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetInt64(1)));
+        }
+
+        return (keys, pairs.Count);
+    }
+
+    private static IEnumerable<(string Label, DateTime? End, string[]? Databases)> Shapes() =>
+    [
+        ("closed end", LiteralEnd, null),
+        ("open end", null, null),
+        ("open end, two databases", null, new[] { "Sales", "Tenant01" }),
+    ];
+
+    /// <summary>Every column that identifies or sizes a grid row.</summary>
+    private static string Line(ViewerQueryStoreRow r) => JsonSerializer.Serialize(new object?[]
+    {
+        r.DatabaseName, r.QueryId, r.PlanId, r.ReplicaRole, r.ExecutionTypeDesc, r.TotalExecutions, r.AvgDurationMs, r.MinDurationMs, r.MaxDurationMs,
+        r.FirstExecutionTime, r.LastExecutionTime,
+    });
+
+    /// <summary>
+    /// Each per-key text returns the rows of its by-keys text, every column and in order (<see cref="StoreQueryDifferential"/>), at every window shape
+    /// and at a limit of three (two distinct pairs over three keys), five and eight (the arrays bound). The by-keys text is the statement as it was
+    /// before the per-key arms: the change composes the per-key text beside it and leaves its text as it is. Then the grid's round loop
+    /// (<see cref="ViewerDataService.ReadTablePageByKeysAsync"/>) gives the same page with the per-key text as without it, at limits that keep the
+    /// group with a NULL database name (its rounds read the by-keys text) and ones that do not, over a page short enough to take several rounds.
+    /// </summary>
+    [Fact]
+    public async Task EveryPerKeyText_ReturnsItsByKeysTextsRows_AndTheRoundLoopGivesTheSamePage_WithAndWithoutANullKey()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11061 live test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = await OpenSeededAsync(scratch, ct);
+        await ExecAsync(connection, "SET enable_indexscan = off", ct);
+
+        var compared = 0;
+        var nullKeyRounds = 0;
+        foreach (var statements in AllStatements())
+        {
+            foreach (var (shape, end, databases) in Shapes())
+            {
+                foreach (var limit in new[] { 3, 5, 8 })
+                {
+                    var label = $"{statements.Label}, {shape}, limit {limit}";
+                    var (keys, _) = await ReadKeysAsync(connection, statements, end, databases, limit, ct);
+                    Assert.True(keys.Count > 0, $"{label}: the keys statement kept nothing");
+                    if (keys.FilterArrays().DatabaseNames is null)
+                    {
+                        /* A round with a NULL key reads the by-keys text itself, which the round loop below covers. */
+                        continue;
+                    }
+
+                    var rows = await StoreQueryDifferential.AssertSameRowsAsync(
+                        connection,
+                        statements.ByKeysSql, command => Bind(command, statements, keys, end, databases, perKey: false),
+                        statements.PerKey.Sql, command => Bind(command, statements, keys, end, databases, perKey: true),
+                        cancellationToken: ct);
+                    Assert.True(rows > 1, $"{label}: the page held {rows} rows, so the comparison proves little");
+                    compared++;
+                }
+
+                foreach (var (limit, top) in new[] { (10, Top), (10, 2), (5, 2) })
+                {
+                    var label = $"{statements.Label}, {shape}, round loop, limit {limit}, top {top}";
+                    var (keys, _) = await ReadKeysAsync(connection, statements, end, databases, limit, ct);
+                    nullKeyRounds += keys.FilterArrays().DatabaseNames is null ? 1 : 0;
+                    var served = statements.Rollup ? new QueryStoreClosedDayRollup.ServedDays(RunStart, RunEnd) : (QueryStoreClosedDayRollup.ServedDays?)null;
+                    var (byKeys, byKeysRounds) = await ViewerDataService.ReadTablePageByKeysAsync(
+                        connection, null, statements.ByKeysSql, ServerId, WindowStart, end, top, databases, keys, ct, served);
+                    var (perKey, perKeyRounds) = await ViewerDataService.ReadTablePageByKeysAsync(
+                        connection, null, statements.ByKeysSql, ServerId, WindowStart, end, top, databases, keys, ct, served, statements.PerKey);
+                    Assert.True(byKeys.Count > 0, $"{label}: the page is empty");
+                    Assert.Equal(byKeys.Select(Line).ToList(), perKey.Select(Line).ToList());
+                    Assert.Equal(byKeysRounds, perKeyRounds);
+                }
+            }
+        }
+
+        /* Every limit over every database binds the arrays, and so do three and five over two databases. */
+        Assert.True(compared >= 4 * 2 * 3 + 4 * 2, $"only {compared} statement reads bound the arrays");
+        /* Every shape over every database keeps the group with no database name at a limit of ten, so its rounds read the by-keys text. */
+        Assert.True(nullKeyRounds >= 4 * 2 * 2, $"only {nullKeyRounds} round-loop reads kept a NULL key");
+    }
+
+    /// <summary>
+    /// The plan of each per-key text, run: every scan of an interval-table leaf runs once per distinct kept (database_name, query_id) pair and
+    /// carries that pair's two equalities, so each leaf, the empty ones too, is searched once per pair rather than read once for every key. The
+    /// by-keys text runs each leaf's scan once. At a limit of three the keys are two distinct pairs.
+    /// </summary>
+    [Fact]
+    public async Task EveryPerKeyText_SearchesEachIntervalLeafOncePerDistinctPair()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11061 live test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = await OpenSeededAsync(scratch, ct);
+        await ExecAsync(connection, "SET enable_indexscan = off", ct);
+
+        foreach (var statements in AllStatements())
+        {
+            var (keys, pairs) = await ReadKeysAsync(connection, statements, null, null, 3, ct);
+            Assert.Equal(3, keys.Count);
+            Assert.Equal(2, pairs);
+
+            await using var explain = new NpgsqlCommand("EXPLAIN (ANALYZE, FORMAT JSON) " + statements.PerKey.Sql, connection) { CommandTimeout = 120 };
+            Bind(explain, statements, keys, null, null, perKey: true);
+            using var plan = JsonDocument.Parse(Convert.ToString(await explain.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture)!);
+            var scans = new List<(string Relation, string Conditions, long Loops)>();
+            Collect(plan.RootElement[0].GetProperty("Plan"), scans);
+
+            var leaves = scans.Where(s => s.Relation.StartsWith("query_store_interval_wide", StringComparison.Ordinal)).ToList();
+            Assert.True(leaves.Count >= 2, $"{statements.Label}: {leaves.Count} interval leaf scans in the plan");
+            foreach (var leaf in leaves)
+            {
+                Assert.True(leaf.Loops == pairs,
+                    $"{statements.Label}: {leaf.Relation} ran {leaf.Loops} times, not once per distinct pair ({pairs}): {leaf.Conditions}");
+                Assert.True(leaf.Conditions.Contains("fk.fk_database_name", StringComparison.Ordinal) && leaf.Conditions.Contains("fk.fk_query_id", StringComparison.Ordinal),
+                    $"{statements.Label}: {leaf.Relation} does not search by the pair: {leaf.Conditions}");
+            }
+
+            /* The leaves that hold the seed read them through an index, by the pair, not by a filter over a scan. */
+            Assert.Contains(scans, s => s.Relation.StartsWith("query_store_interval_wide", StringComparison.Ordinal) && s.Conditions.Contains("Index:", StringComparison.Ordinal));
+        }
+    }
+
+    /// <summary>The scans of a plan, by the relation read, with the conditions they carry (a bitmap scan's index conditions marked "Index:") and
+    /// how many times they ran.</summary>
+    private static void Collect(JsonElement node, List<(string Relation, string Conditions, long Loops)> scans)
+    {
+        if (node.TryGetProperty("Relation Name", out var relation))
+        {
+            var present = node;
+            var conditions = string.Join(" ", new[] { "Filter", "Recheck Cond", "Index Cond" }
+                .Where(name => present.TryGetProperty(name, out _))
+                .Select(name => (name == "Filter" ? "" : "Index: ") + present.GetProperty(name).GetString()));
+            scans.Add((relation.GetString()!, conditions, node.GetProperty("Actual Loops").GetInt64()));
+        }
+
+        if (node.TryGetProperty("Plans", out var children))
+        {
+            foreach (var child in children.EnumerateArray())
+            {
+                Collect(child, scans);
+            }
+        }
+    }
+}
