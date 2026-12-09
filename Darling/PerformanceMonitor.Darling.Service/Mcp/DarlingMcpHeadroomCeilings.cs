@@ -72,10 +72,12 @@ internal static class DarlingMcpHeadroomCeilings
     /// <paramref name="AsOfUtc"/> is the section's window end, which a spill link passes as its as_of (<see cref="LinkWindow"/>).
     /// <paramref name="RankedLowerKeys"/> are the query hashes of the listed consumers <see cref="RankByClassAsync"/> lists last (#10536),
     /// already reordered in <paramref name="Result"/>, so every fit of the section keeps the order. Null is not judged: no links read, or a
-    /// class record that was not read, which <paramref name="ClassRankNote"/> then says.</summary>
+    /// class record that was not read, which <paramref name="ClassRankNote"/> then says. <paramref name="Replay"/> is a call that gave
+    /// as_of, whose missing_index links name no tool (<see cref="LinkNode"/>).</summary>
     internal sealed record CeilingsFit(
         CeilingsResult Result, IReadOnlyDictionary<string, IReadOnlyList<CeilingConsumerLink>>? Links, string? LinksNote = null,
-        DateTime? AsOfUtc = null, string? ServerName = null, IReadOnlySet<string>? RankedLowerKeys = null, string? ClassRankNote = null);
+        DateTime? AsOfUtc = null, string? ServerName = null, IReadOnlySet<string>? RankedLowerKeys = null, string? ClassRankNote = null,
+        bool Replay = false);
 
     /// <summary>The most links one consumer lists, newest sighting first. links_left_off counts the rest.</summary>
     internal const int LinksPerConsumer = 3;
@@ -87,11 +89,12 @@ internal static class DarlingMcpHeadroomCeilings
     /// registry's name each link passes as server_name (the display name when null). <paramref name="knownEngineKind"/> is the engine kind
     /// the limits read already read (#10677), so it is not read again. Null reads it here. <paramref name="cpuCounts"/> are the CPU count
     /// samples the projection converted its hours at, so the SQL Server CPU time bound takes each lookback hour at its own count. Null
-    /// bounds every hour at today's count.</summary>
+    /// bounds every hour at today's count. <paramref name="replay"/> is a call that gave as_of (#11159).</summary>
     internal static async Task<CeilingsSection> ReadSectionAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, DateTime windowEnd, int lookbackDays, int lookaheadDays,
         CpuProjection projection, int commandTimeoutSeconds, ILogger? logger, CancellationToken cancellationToken, int? engineEdition = null,
-        string? storedServerName = null, EngineKindRead? knownEngineKind = null, IReadOnlyList<CpuCountSample>? cpuCounts = null)
+        string? storedServerName = null, EngineKindRead? knownEngineKind = null, IReadOnlyList<CpuCountSample>? cpuCounts = null,
+        bool replay = false)
     {
         ArgumentNullException.ThrowIfNull(projection);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -144,7 +147,8 @@ internal static class DarlingMcpHeadroomCeilings
             }
 
             var result = CeilingsEngine.Compute(request);
-            var withLinks = await ReadLinksAsync(postgres, serverId, storedServerName ?? serverName, start, end, result, commandTimeoutSeconds, logger, cancellationToken, token);
+            var withLinks = (await ReadLinksAsync(postgres, serverId, storedServerName ?? serverName, start, end, result, commandTimeoutSeconds, logger, cancellationToken, token))
+                with { Replay = replay };
             var ranked = await RankByClassAsync(postgres, serverId, withLinks, commandTimeoutSeconds, logger, cancellationToken, token);
             return new(Fitted(ranked, SectionBytes), ranked);
         }
@@ -419,7 +423,7 @@ internal static class DarlingMcpHeadroomCeilings
             return [];
         }
 
-        return PickLinks(links).Select(l => LinkNode(l, consumer.Key, fit.AsOfUtc, fit.ServerName)).ToList();
+        return PickLinks(links).Select(l => LinkNode(l, consumer.Key, fit.AsOfUtc, fit.ServerName, fit.Replay)).ToList();
     }
 
     /// <summary>
@@ -468,6 +472,10 @@ internal static class DarlingMcpHeadroomCeilings
     internal const string QueryTrendTool = "get_query_trend";
     internal const string AnalyzeQueryPlanTool = "analyze_query_plan";
 
+    /// <summary>A missing_index link's tool_note on an as_of call (#11159), which names no tool.</summary>
+    internal const string MissingIndexReplayToolNote =
+        "analyze_query_plan reads the newest stored plan, which can be newer than as_of, so it is not offered on a replay. The request shown is from the newest plan before as_of.";
+
     private static int? LinksLeftOff(CeilingsFit fit, ConsumerCeiling consumer) =>
         fit.Links is null ? null
         : consumer.Kind == DarlingHeadroomReader.QueryKind && fit.Links.TryGetValue(consumer.Key, out var links) ? Math.Max(links.Count - LinksPerConsumer, 0)
@@ -476,14 +484,31 @@ internal static class DarlingMcpHeadroomCeilings
     /// <summary>One link as the reply carries it: the source, the tool that reads it, and only argument names that tool takes. Every link
     /// names the server, since a store with more than one target refuses a call without one. A forced plan or plan correction link names
     /// the consumer's Query Store query id, so the tool's default page holds the consumer's rows whatever else its database holds.</summary>
-    private static object LinkNode(CeilingConsumerLink link, string queryHash, DateTime? sectionEndUtc, string? serverName)
+    private static object LinkNode(CeilingConsumerLink link, string queryHash, DateTime? sectionEndUtc, string? serverName, bool replay)
     {
-        /* #11159: a missing_index link shows the request's table and column lists as analyze_query_plan's missing_indexes[] names them,
-           always beside the shared caveat (CONTRIBUTING.md), and never the request as a statement to run. Its change_class is index, as
-           on every link the class its source maps to, so a reader sees why the consumer moved. analyze_query_plan takes no window, so the
-           link passes none. */
+        /* #11159: a missing_index link shows the request of the consumer's newest plan in the section's window, its table and column lists
+           as analyze_query_plan's missing_indexes[] names them, always beside the shared caveat (CONTRIBUTING.md), and never the request as
+           a statement to run. Its change_class is index, as on every link the class its source maps to, so a reader sees why the consumer
+           moved. analyze_query_plan takes no window and reads the newest plan the store holds, so on a call without as_of the link names
+           it with no window, and on an as_of call, where that plan can be newer than as_of, the link names no tool and tool_note says why. */
         if (link.Source == DarlingHeadroomReader.MissingIndexLinkSource && link.Index is { } index)
         {
+            if (replay)
+            {
+                return new
+                {
+                    source = link.Source,
+                    change_class = DarlingHeadroomReader.ChangeClassOfLinkSource(link.Source),
+                    table = index.Table,
+                    equality_columns = index.EqualityColumns,
+                    inequality_columns = index.InequalityColumns,
+                    include_columns = index.IncludeColumns,
+                    requests = index.Requests,
+                    caveat = PerformanceMonitor.PlanAnalysis.McpPlanAnalysisFormatter.MissingIndexCaveat,
+                    tool_note = MissingIndexReplayToolNote,
+                };
+            }
+
             return new
             {
                 source = link.Source,

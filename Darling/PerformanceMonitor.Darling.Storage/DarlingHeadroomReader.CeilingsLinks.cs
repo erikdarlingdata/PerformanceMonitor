@@ -155,11 +155,12 @@ ORDER BY 1, 5 DESC, 2, 3, 4";
     }
 
     /// <summary>
-    /// #11159: the newest stored plan of each query hash in $2 and each database inside [$3, $4), the plan analyze_query_plan reads for
-    /// that hash and database. A row holds a plan in its own column or through its digest in collect.query_plan_dim, as text or as gzip
-    /// bytes (#2069), so both forms are projected and the C# side resolves text-else-gz (<see cref="PayloadDimensions.ResolveContent"/>).
-    /// The newest row that names a plan decides, so a recompiled plan without a request ends the link. Only that row's digest is probed,
-    /// so the dimension is read once per hash and database, and a digest whose dimension row is gone gives no plan.
+    /// #11159: the newest stored plan of each query hash in $2 and each database inside [$3, $4). A row holds a plan in its own column or
+    /// through its digest in collect.query_plan_dim, as text or as gzip bytes (#2069), so both forms are projected and the C# side resolves
+    /// text-else-gz (<see cref="PayloadDimensions.ResolveContent"/>). The newest row whose plan content resolves decides, so a recompiled
+    /// plan without a request ends the link, and a row whose digest names a pruned dimension row gives way to the next-older row in the
+    /// window, as analyze_query_plan falls back past it. That tool's oversized-plan backlog fallback is not read here. The presence probe
+    /// reads only the dimension's null flags, and only the deciding row's plan is joined.
     /// </summary>
     internal const string CeilingsNewestPlansSql = @"
 SELECT n.query_hash, n.database_name, n.collection_time,
@@ -174,7 +175,14 @@ FROM
     AND   s.collection_time < $4
     AND   s.query_hash = ANY($2::text[])
     AND   s.database_name IS NOT NULL
-    AND   (s.query_plan_xml IS NOT NULL OR s.query_plan_digest IS NOT NULL)
+    AND   (s.query_plan_xml IS NOT NULL
+           OR EXISTS
+              (
+                  SELECT 1
+                  FROM collect.query_plan_dim AS p
+                  WHERE p.digest = s.query_plan_digest
+                  AND   (p.query_plan_xml IS NOT NULL OR p.query_plan_gz IS NOT NULL)
+              ))
     ORDER BY s.query_hash, s.database_name, s.collection_time DESC
 ) AS n
 LEFT JOIN collect.query_plan_dim AS d

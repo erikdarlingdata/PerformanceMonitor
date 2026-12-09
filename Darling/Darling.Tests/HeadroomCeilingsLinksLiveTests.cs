@@ -165,6 +165,41 @@ VALUES (987654321, $3::timestamp - interval '3 hours', $1, $2, 'db', '0x01', '0x
         };
     }
 
+    /// <summary>#11159: the ceilings section as a call without as_of gets it. That call's window ends at its own now, past every collected
+    /// row, and its section reads with replay false, so the section is read here with replay false and the window ending at
+    /// <paramref name="end"/> (AsOf when null), past every row the test seeds, on the projection the tool computes at AsOf.</summary>
+    private static async Task<JsonElement> WithoutAsOfAsync(NpgsqlDataSource postgres, CancellationToken ct, DateTime? end = null)
+    {
+        var answer = await DarlingMcpHeadroomTools.ComputeProjectionAsync(postgres, BoxServer, 21, 28, 1.0, null, HeadroomCeilingsReadLiveTests.AsOfText, NameClash.StoredNameWins, ct);
+        var computed = Assert.IsType<DarlingMcpHeadroomTools.HeadroomComputation>(answer.Computation);
+        var section = await DarlingMcpHeadroomCeilings.ReadSectionAsync(
+            postgres, BoxId, computed.Server.DisplayName, end ?? computed.WindowEnd, 21, 28, computed.Projection, DarlingMcpHeadroomCeilings.ReadSeconds, null, ct,
+            computed.Read.EngineEdition, computed.Server.ServerName, cpuCounts: computed.Request.CpuCounts, replay: false);
+        return JsonSerializer.SerializeToElement(section.Node, McpHelpers.JsonOptions);
+    }
+
+    private static JsonElement MissingIndexLink(JsonElement consumer) =>
+        Assert.Single(consumer.GetProperty("links").EnumerateArray(), l => l.GetProperty("source").GetString() == "missing_index");
+
+    /// <summary>Asserts <paramref name="link"/>'s table and column lists are the costliest entry of what analyze_query_plan returns when
+    /// called with the link's own args, and that it shows <paramref name="requests"/> requests.</summary>
+    private static async Task AssertMatchesTheToolAsync(NpgsqlDataSource postgres, JsonElement link, string table, int requests, CancellationToken ct)
+    {
+        var json = await CallAsync(postgres, link, ct);
+        Assert.False(McpHelpers.IsErrorEnvelope(json), json);
+        using var doc = JsonDocument.Parse(json);
+        var shown = MissingIndexes(doc.RootElement).ToList();
+        Assert.Equal(requests, shown.Count);
+        var costliest = shown.OrderByDescending(m => m.GetProperty("impact").GetDouble()).First();
+        Assert.Contains(table, costliest.GetProperty("table").GetString(), StringComparison.Ordinal);
+        Assert.Equal(costliest.GetProperty("table").GetString(), link.GetProperty("table").GetString());
+        foreach (var name in new[] { "equality_columns", "inequality_columns", "include_columns" })
+        {
+            Assert.NotEmpty(Texts(costliest.GetProperty(name)));
+            Assert.Equal(Texts(costliest.GetProperty(name)), Texts(link.GetProperty(name)));
+        }
+    }
+
     /// <summary>The bot's r1 thread and review-bot's four should-fixes: on a store with two targets, every link of every source is a call its
     /// tool accepts, and the tool's answer holds the finding the link names. 0x01's force and recommendation sit 10 days back, inside the
     /// 21-day lookback but past the 168 hours get_forced_plans and get_plan_corrections accept, and 30 other open recommendations with higher
@@ -471,11 +506,12 @@ FROM generate_series(301, 380) AS q",
     private static string[] Sources(JsonElement consumer) =>
         consumer.GetProperty("links").EnumerateArray().Select(l => l.GetProperty("source").GetString()!).ToArray();
 
-    /// <summary>#11159: a listed query whose newest stored plan in the window asks for an index gets one missing_index link per database:
-    /// the costliest request by impact, with the table and column lists exactly as analyze_query_plan's missing_indexes[] shows them when
-    /// called with the link's own args, the count of the plan's requests, and the shared caveat byte for byte. 0x02's plan is stored as
-    /// text on its own row and 0x01's as gzip bytes in the plan dimension. The reply carries no create_statement and no CREATE INDEX. 0x02
-    /// then has four kinds, so its oldest sighting, the spill, is the one links_left_off counts.</summary>
+    /// <summary>#11159: on a call without as_of, a listed query whose newest stored plan in the window asks for an index gets one
+    /// missing_index link per database: the costliest request by impact, with the table and column lists exactly as analyze_query_plan's
+    /// missing_indexes[] shows them when called with the link's own args, the count of the plan's requests, and the shared caveat byte for
+    /// byte. 0x02's plan is stored as text on its own row and 0x01's as gzip bytes in the plan dimension. The section carries no
+    /// create_statement and no CREATE INDEX. 0x02 then has four kinds, so its oldest sighting, the spill, is the one links_left_off
+    /// counts.</summary>
     [Fact]
     public async Task AConsumerWhosePlanAsksForAnIndex_GetsAMissingIndexLink()
     {
@@ -491,11 +527,11 @@ VALUES (987654322, $3::timestamp - interval '30 minutes', $1, $2, 'db', '0x02', 
             await GzipPlanAsync(c, ct, AsOf.AddHours(-3), Plan(("users", 62.25)));
         }, async (postgres, ct) =>
         {
-            var root = await HeadroomCeilingsReadLiveTests.ProjectAsync(postgres, BoxServer, ct);
-            var reply = root.GetRawText();
+            var ceilings = await WithoutAsOfAsync(postgres, ct);
+            var reply = ceilings.GetRawText();
             Assert.DoesNotContain("create_statement", reply, StringComparison.Ordinal);
             Assert.DoesNotContain("CREATE INDEX", reply, StringComparison.OrdinalIgnoreCase);
-            var ceilings = root.GetProperty("ceilings");
+            Assert.DoesNotContain("tool_note", reply, StringComparison.Ordinal);
             Assert.Equal(JsonValueKind.Null, ceilings.GetProperty("links_note").ValueKind);
 
             var big = Assert.Single(Consumers(ceilings), x => x.GetProperty("key").GetString() == "0x02");
@@ -506,7 +542,7 @@ VALUES (987654322, $3::timestamp - interval '30 minutes', $1, $2, 'db', '0x02', 
 
             foreach (var (consumer, table, requests) in new[] { (big, "lines", 2), (small, "users", 1) })
             {
-                var link = Assert.Single(consumer.GetProperty("links").EnumerateArray(), l => l.GetProperty("source").GetString() == "missing_index");
+                var link = MissingIndexLink(consumer);
                 Assert.Equal("analyze_query_plan", link.GetProperty("tool").GetString());
                 var args = link.GetProperty("args");
                 Assert.Equal(new[] { "database_name", "query_hash", "server_name" },
@@ -518,20 +554,77 @@ VALUES (987654322, $3::timestamp - interval '30 minutes', $1, $2, 'db', '0x02', 
                 Assert.Equal(requests, link.GetProperty("requests").GetInt32());
 
                 /* The request as analyze_query_plan shows it, called with the link's own args: the costliest of its missing_indexes[]. */
-                var json = await CallAsync(postgres, link, ct);
-                Assert.False(McpHelpers.IsErrorEnvelope(json), json);
-                using var doc = JsonDocument.Parse(json);
-                var shown = MissingIndexes(doc.RootElement).ToList();
-                Assert.Equal(requests, shown.Count);
-                var costliest = shown.OrderByDescending(m => m.GetProperty("impact").GetDouble()).First();
-                Assert.Contains(table, costliest.GetProperty("table").GetString(), StringComparison.Ordinal);
-                Assert.Equal(costliest.GetProperty("table").GetString(), link.GetProperty("table").GetString());
-                foreach (var name in new[] { "equality_columns", "inequality_columns", "include_columns" })
-                {
-                    Assert.NotEmpty(Texts(costliest.GetProperty(name)));
-                    Assert.Equal(Texts(costliest.GetProperty(name)), Texts(link.GetProperty(name)));
-                }
+                await AssertMatchesTheToolAsync(postgres, link, table, requests, ct);
             }
+        });
+    }
+
+    /// <summary>#11159: on an as_of replay, 0x02's newest plan before as_of asks for an index on lines, and half an hour after as_of the
+    /// query recompiled to a plan that asks for none, which is the plan analyze_query_plan reads. The link keeps the request of the plan
+    /// before as_of, its requests, caveat and change_class, and names no tool or args, its tool_note saying why. The same seed on a call
+    /// without as_of, whose window ends past the newer plan, has no missing_index link: the newest plan decides.</summary>
+    [Fact]
+    public async Task OnAnAsOfReplay_TheMissingIndexLinkKeepsTheRequestBeforeAsOf_AndNamesNoTool()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
+        {
+            await SeedAsync(c, ct);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds, query_plan_xml)
+VALUES (987654322, $3::timestamp - interval '30 minutes', $1, $2, 'db', '0x02', '0x0E', NULL, NULL, 0, 3600, $4),
+       (987654323, $3::timestamp + interval '30 minutes', $1, $2, 'db', '0x02', '0x0E', NULL, NULL, 0, 3600, $5)",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(AsOf), Plan(("orders", 40), ("lines", 91.5)), Plan());
+        }, async (postgres, ct) =>
+        {
+            var ceilings = (await HeadroomCeilingsReadLiveTests.ProjectAsync(postgres, BoxServer, ct)).GetProperty("ceilings");
+            var big = Assert.Single(Consumers(ceilings), x => x.GetProperty("key").GetString() == "0x02");
+            Assert.Equal(new[] { "missing_index", "forced_plan", "plan_correction" }, Sources(big));
+            var link = MissingIndexLink(big);
+            Assert.Contains("lines", link.GetProperty("table").GetString(), StringComparison.Ordinal);
+            Assert.Contains("lines_eq", Assert.Single(Texts(link.GetProperty("equality_columns"))), StringComparison.Ordinal);
+            Assert.Equal(2, link.GetProperty("requests").GetInt32());
+            Assert.Equal("index", link.GetProperty("change_class").GetString());
+            Assert.Equal(PerformanceMonitor.PlanAnalysis.McpPlanAnalysisFormatter.MissingIndexCaveat, link.GetProperty("caveat").GetString());
+            Assert.False(link.TryGetProperty("tool", out _), link.GetRawText());
+            Assert.False(link.TryGetProperty("args", out _), link.GetRawText());
+            Assert.Equal(DarlingMcpHeadroomCeilings.MissingIndexReplayToolNote, link.GetProperty("tool_note").GetString());
+
+            var withoutAsOf = await WithoutAsOfAsync(postgres, ct, AsOf.AddHours(1));
+            var later = Assert.Single(Consumers(withoutAsOf), x => x.GetProperty("key").GetString() == "0x02");
+            Assert.DoesNotContain("missing_index", Sources(later));
+        });
+    }
+
+    /// <summary>#11159: 0x01's newest row in the window names a plan digest whose plan dimension row is gone, and an older row in the window
+    /// stores a plan that asks for an index on users. The read takes the older plan, as analyze_query_plan falls back past the pruned row,
+    /// so the link shows its request, matching what analyze_query_plan returns for the link's own args, and links_note counts no query
+    /// without a stored plan.</summary>
+    [Fact]
+    public async Task ANewestRowWhosePlanWasPruned_LinksTheOlderPlanInTheWindow()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
+        {
+            await SeedAsync(c, ct);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds, query_plan_xml)
+VALUES (987654324, $3::timestamp - interval '4 hours', $1, $2, 'db', '0x01', '0x0F', NULL, NULL, 0, 3600, $4)",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(AsOf), Plan(("users", 62.25)));
+            /* The newest row, three hours before as_of, keeps only a digest, and no dimension row holds it. */
+            await using var row = new NpgsqlCommand(
+                "UPDATE collect.query_stats SET query_plan_xml = NULL, query_plan_digest = $3 WHERE server_id = $1 AND query_hash = '0x01' AND collection_time = $2", c);
+            row.Parameters.AddWithValue(BoxId);
+            row.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DarlingMcpTestData.Naive(AsOf.AddHours(-3)));
+            row.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bytea, Value = PayloadDimensions.Digest(Plan(("pruned", 99))) });
+            Assert.Equal(1, await row.ExecuteNonQueryAsync(ct));
+        }, async (postgres, ct) =>
+        {
+            var ceilings = await WithoutAsOfAsync(postgres, ct);
+            Assert.Equal(JsonValueKind.Null, ceilings.GetProperty("links_note").ValueKind);
+            var small = Assert.Single(Consumers(ceilings), x => x.GetProperty("key").GetString() == "0x01");
+            Assert.Equal(new[] { "missing_index" }, Sources(small));
+            var link = MissingIndexLink(small);
+            Assert.Equal(1, link.GetProperty("requests").GetInt32());
+            await AssertMatchesTheToolAsync(postgres, link, "users", 1, ct);
         });
     }
 
