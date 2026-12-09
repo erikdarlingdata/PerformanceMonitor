@@ -56,17 +56,22 @@ internal static class DarlingMcpHeadroomResizeSection
     /// and the multiplier the gap was asked at (null on a measured resize), so the reply can cut it again.</summary>
     internal sealed record ResizeSection(object Node, ResizeResult? Result, double? GapAskedAt);
 
+    /// <summary>Test seam (#11048): runs on a SQL Server target before the query hours read, on the section's own deadline token. Unset in
+    /// production.</summary>
+    internal static readonly AsyncLocal<Func<CancellationToken, Task>?> TestOnlyBeforeQueryHoursRead = new();
+
     /// <summary>
     /// The section for one live projection. A PostgreSQL target answers <see cref="StateNotCollected"/>, a read that throws or runs past
     /// <paramref name="commandTimeoutSeconds"/> (one deadline over all of the section's statements) answers <see cref="StateFailed"/>, and
     /// only the caller's own cancellation propagates. <paramref name="projectionRequest"/> is the request <paramref name="projection"/> was
     /// run on, the read covers its lookback ending at <paramref name="windowEnd"/>. <paramref name="guardrailTripped"/> is the #10531
     /// guardrail's verdict, which makes the CPU answer low confidence, so it makes the section's low confidence too.
+    /// <paramref name="knownEngineKind"/> is the kind the limits read found (#11048), null to read it here.
     /// </summary>
     internal static async Task<ResizeSection> ReadSectionAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, DateTime windowEnd, int lookbackDays,
         CpuProjectionRequest projectionRequest, CpuProjection projection, int commandTimeoutSeconds, ILogger? logger, CancellationToken cancellationToken,
-        bool guardrailTripped = false)
+        bool guardrailTripped = false, EngineKindRead? knownEngineKind = null)
     {
         ArgumentNullException.ThrowIfNull(projectionRequest);
         ArgumentNullException.ThrowIfNull(projection);
@@ -75,15 +80,23 @@ internal static class DarlingMcpHeadroomResizeSection
         var token = deadline.Token;
         try
         {
-            /* #11067: every store read here is waited for only until the section's deadline, even on an open the store has not answered. */
-            var engineKind = await StoreReadDeadline.WithinAsync<string?>(async t =>
+            /* #11067: every store read here is waited for only until the section's deadline, even on an open the store has not answered.
+               #11048: the engine kind the limits read found is taken as it is, and read here only when that read did not reach it. */
+            var engineKind = knownEngineKind is { } known
+                ? known.Kind
+                : await StoreReadDeadline.WithinAsync<string?>(async t =>
+                {
+                    await using var command = postgres.CreateCommand(DarlingSqlLimitsReader.EngineKindSql);
+                    command.CommandTimeout = commandTimeoutSeconds;
+                    command.Parameters.AddWithValue(serverId);
+                    var value = await command.ExecuteScalarAsync(t);
+                    return value is null or DBNull ? null : (string)value;
+                }, token);
+
+            if (TestOnlyBeforeQueryHoursRead.Value is { } hook)
             {
-                await using var command = postgres.CreateCommand(DarlingSqlLimitsReader.EngineKindSql);
-                command.CommandTimeout = commandTimeoutSeconds;
-                command.Parameters.AddWithValue(serverId);
-                var value = await command.ExecuteScalarAsync(t);
-                return value is null or DBNull ? null : (string)value;
-            }, token);
+                await hook(token);
+            }
 
             if (MonitoredEngineKind.IsPostgres(engineKind))
             {
