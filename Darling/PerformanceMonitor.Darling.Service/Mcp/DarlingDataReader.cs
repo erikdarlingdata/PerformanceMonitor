@@ -5956,6 +5956,31 @@ FROM config.config_collector_schedules";
     }
 
     /// <summary>
+    /// #11044: whether one collector has EVER recorded a <c>SUCCESS</c> run for this server, ignoring any window. A read with nothing stored asks
+    /// it after <see cref="CollectorEverRanSql"/> found a run, to tell a collector whose every run failed (a timeout, an error) from one that ran
+    /// and stored nothing. The same index as <see cref="CollectorEverRanSql"/>: a healthy collector's newest row is a success, so it stops there.
+    /// </summary>
+    public const string CollectorEverSucceededSql = """
+        SELECT 1
+        FROM v_collection_log
+        WHERE server_id = $1
+        AND   collector_name = $2
+        AND   status = 'SUCCESS'
+        LIMIT 1
+        """;
+
+    /// <summary>Runs <see cref="CollectorEverSucceededSql"/>.</summary>
+    public static async Task<bool> CollectorEverSucceededAsync(
+        NpgsqlDataSource postgres, int serverId, string collectorName, CancellationToken cancellationToken = default)
+    {
+        await using var command = postgres.CreateCommand(CollectorEverSucceededSql);
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        AddInt(command, serverId);
+        AddNullableText(command, collectorName);
+        return await command.ExecuteScalarAsync(cancellationToken) is not null;
+    }
+
+    /// <summary>
     /// #8571: the number of log rows that match <see cref="GetCollectionLogAsync"/>'s filters in the window, uncapped, for the page's
     /// <c>runs_total</c>. Asked only when the over-fetch saw more rows than the limit, so a page that holds everything never pays for it.
     /// </summary>

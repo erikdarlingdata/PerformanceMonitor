@@ -119,6 +119,60 @@ public sealed class CollectorScheduleEditorSaveGuardTests
         Assert.False(plan.ClearRunTimes);
     }
 
+    /// <summary>A server's Save of server_config at 02:00 on the hourly default, while another session gave the fleet row a frequency
+    /// of 120 after this window read the rows (#11044). Judged on the rows the window read, the time passes and the service later drops
+    /// it. The Save reads the rows again, sees the fleet rows changed, refuses and sends nothing.</summary>
+    [Fact]
+    public async System.Threading.Tasks.Task ASave_WhoseFleetRowsChangedAfterTheWindowRead_IsRefused_AndSendsNothing()
+    {
+        var grid = Grid();
+        grid.Single(i => i.Name == "server_config").RunAtText = "02:00";
+        var reads = 0;
+
+        var plan = await CollectorScheduleOverlay.PlanSaveAsync(
+            grid, Array.Empty<CollectorRunTimeRow>(), ServerId, usesDefault: false, resetToDefaults: false, schedulesRead: true, runTimesRead: true,
+            scheduleRows: Array.Empty<CollectorScheduleRow>(),
+            readSchedules: () =>
+            {
+                reads++;
+                return System.Threading.Tasks.Task.FromResult(new List<CollectorScheduleRow> { new(null, "server_config", 120, null, null) });
+            });
+
+        Assert.Equal(1, reads);
+        Assert.Equal(CollectorScheduleOverlay.FleetRowsChangedRefusal, plan.Refusal);
+        Assert.Empty(plan.Rows);
+        Assert.Empty(plan.RunTimeChanges);
+        Assert.False(plan.ClearRunTimes);
+    }
+
+    /// <summary>The controls (#11044): with the fleet rows as the window read them, the Save goes on to the run-time check, which
+    /// refuses 02:00 under the fleet's 120 and passes it on the hourly default. A re-read that fails refuses the Save.</summary>
+    [Fact]
+    public async System.Threading.Tasks.Task ASave_WithTheFleetRowsUnchanged_IsCheckedAndPlanned_AndAFailedReReadIsRefused()
+    {
+        var grid = Grid();
+        grid.Single(i => i.Name == "server_config").RunAtText = "02:00";
+        var fleet = new List<CollectorScheduleRow> { new(null, "server_config", 120, null, null) };
+
+        var underFleet = await CollectorScheduleOverlay.PlanSaveAsync(
+            grid, Array.Empty<CollectorRunTimeRow>(), ServerId, usesDefault: false, resetToDefaults: false, schedulesRead: true, runTimesRead: true,
+            scheduleRows: fleet, readSchedules: () => System.Threading.Tasks.Task.FromResult(new List<CollectorScheduleRow>(fleet)));
+        Assert.Equal(global::PerformanceMonitor.Collectors.CollectorRunTime.IntervalRefusalMessage("server_config", 60), underFleet.Refusal);
+
+        var onDefault = await CollectorScheduleOverlay.PlanSaveAsync(
+            grid, Array.Empty<CollectorRunTimeRow>(), ServerId, usesDefault: false, resetToDefaults: false, schedulesRead: true, runTimesRead: true,
+            scheduleRows: Array.Empty<CollectorScheduleRow>(), readSchedules: () => System.Threading.Tasks.Task.FromResult(new List<CollectorScheduleRow>()));
+        Assert.Null(onDefault.Refusal);
+        Assert.Contains(onDefault.RunTimeChanges, c => c.CollectorName == "server_config");
+
+        var failed = await CollectorScheduleOverlay.PlanSaveAsync(
+            grid, Array.Empty<CollectorRunTimeRow>(), ServerId, usesDefault: false, resetToDefaults: false, schedulesRead: true, runTimesRead: true,
+            scheduleRows: Array.Empty<CollectorScheduleRow>(), readSchedules: () => throw new InvalidOperationException("store gone"));
+        Assert.StartsWith("Could not read the schedules again before saving: store gone", failed.Refusal, StringComparison.Ordinal);
+        Assert.Empty(failed.Rows);
+        Assert.Empty(failed.RunTimeChanges);
+    }
+
     /// <summary>The window records a failed read, keeps its warning in front of every later status text, and builds its Save from
     /// the plan. Its status line is written in ONE place, because any other assignment to it is what overwrote the warning.</summary>
     [Fact]
@@ -127,7 +181,7 @@ public sealed class CollectorScheduleEditorSaveGuardTests
         var window = Window();
 
         Assert.Single(Regex.Matches(window, @"StatusText\.Text = "));
-        Assert.Contains("CollectorScheduleOverlay.BuildSavePlan(", window, StringComparison.Ordinal);
+        Assert.Contains("CollectorScheduleOverlay.PlanSaveAsync(", window, StringComparison.Ordinal);
         Assert.Contains("schedulesRead: SchedulesRead", window, StringComparison.Ordinal);
         Assert.Contains("runTimesRead: RunTimesRead", window, StringComparison.Ordinal);
         Assert.Contains(".SaveCollectorScheduleAsync(_scopeServerId, plan.Rows, plan.RunTimeChanges, plan.ClearRunTimes)", window, StringComparison.Ordinal);

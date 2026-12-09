@@ -509,15 +509,6 @@ public partial class CollectorScheduleEditorWindow : Window
 
         var usesDefault = _scopeServerId is not null && UseDefaultCheckBox.IsChecked == true;
 
-        if (!usesDefault && !CollectorScheduleOverlay.ValidateSchedule(_editing, _scopeServerId, _allOverrides, out var error))
-        {
-            /* #6768: the refusal names a collector that the filter may be hiding, so show every row. */
-            FilterBox.Clear();
-            DisabledOnlyCheckBox.IsChecked = false;
-            MessageBox.Show(error, "Collector Schedules", MessageBoxButton.OK, MessageBoxImage.Warning);
-            return;
-        }
-
         SaveButton.IsEnabled = false;
         try
         {
@@ -531,10 +522,16 @@ public partial class CollectorScheduleEditorWindow : Window
                worked out against an empty scope: no delete for a "Use default" cell, and an insert for every time the grid holds.
                No successful read, no write: after a failed run-time read the plan carries no run-time change and no clear, and
                after a failed schedule read the Save is refused (CollectorScheduleOverlay.BuildSavePlan). */
-            var plan = CollectorScheduleOverlay.BuildSavePlan(
-                _editing, _runTimes, _scopeServerId, usesDefault, _resetToDefaults, schedulesRead: SchedulesRead, runTimesRead: RunTimesRead, scheduleRows: _allOverrides);
+            /* #11044: the schedule rows are read again first, and a Save whose fleet-wide rows changed since this window read them is
+               refused, so the run-time check and the server rows are never judged on fleet rows that are no longer stored. */
+            var plan = await CollectorScheduleOverlay.PlanSaveAsync(
+                _editing, _runTimes, _scopeServerId, usesDefault, _resetToDefaults, schedulesRead: SchedulesRead, runTimesRead: RunTimesRead,
+                scheduleRows: _allOverrides, readSchedules: () => _dataService.GetCollectorSchedulesAsync());
             if (plan.Refusal is string refusal)
             {
+                /* #6768: a refusal can name a collector that the filter may be hiding, so show every row. */
+                FilterBox.Clear();
+                DisabledOnlyCheckBox.IsChecked = false;
                 MessageBox.Show(refusal, "Collector Schedules", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }

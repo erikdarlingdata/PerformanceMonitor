@@ -247,6 +247,42 @@ ORDER BY lower(database_name), database_name";
     }
 
     /// <summary>
+    /// #11044: the <c>empty</c> answer of a read with nothing stored, turned <c>unavailable</c> when the collector has logged runs and none of them
+    /// succeeded (every run timed out or failed), so nothing was ever read from the server. Call it after <see cref="NeverRanAsync(NpgsqlDataSource, int, string, string, string, CancellationToken)"/>:
+    /// a collector with no run at all keeps that answer, and any answer that is not <c>empty</c> (an offline server's among them) comes back
+    /// unchanged. A failed probe gives no verdict, so the empty answer stands.
+    /// </summary>
+    public static async Task<string> NoRunSucceededAsync(
+        NpgsqlDataSource postgres,
+        int serverId,
+        string serverName,
+        string collectorName,
+        string answer,
+        CancellationToken cancellationToken = default)
+    {
+        if (!McpHelpers.IsEmptyEnvelope(answer))
+        {
+            return answer;
+        }
+
+        bool succeeded;
+        try
+        {
+            succeeded = await DarlingDataReader.CollectorEverSucceededAsync(postgres, serverId, collectorName, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return answer;
+        }
+
+        return succeeded
+            ? answer
+            : McpHelpers.NeverRanUnavailable(answer, serverName, collectorName,
+                $"Every logged {collectorName} run for {serverName} failed (timed out or errored), so nothing has been read from the server and this is NOT an all-clear. "
+                + "get_collection_log names the failures. Check that the collector can complete against this server before concluding nothing changed.");
+    }
+
+    /// <summary>
     /// #6453: the sentence for a read that found no stored rows while the collector serving it is HEALTHY: its newest
     /// <c>collection_log</c> run is <c>SUCCESS</c> with no note, so the monitored server answered and had nothing for it. Null
     /// when there is no run, the newest run is anything else (a fault, a denial, a missing session, a note that explains the

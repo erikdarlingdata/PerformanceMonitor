@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Threading.Tasks;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Storage;
 
@@ -586,6 +587,73 @@ public static class CollectorScheduleOverlay
             : ToFleetOverrideRows(edited);
 
         return new CollectorScheduleSavePlan(null, rows, runTimeChanges, clearRunTimes);
+    }
+
+    /// <summary>Why a Save is refused when the fleet-wide schedule rows changed after the window read them (#11044): the run-time
+    /// check and the per-server rows a Save writes both read the fleet rows, so a Save judged on the old ones can store a time the
+    /// service then drops.</summary>
+    public const string FleetRowsChangedRefusal =
+        "The fleet-wide default schedule was changed after this window read it (by another session or tool), so this Save would be checked against rows that are no longer stored. " +
+        "Nothing was saved. Close this window and open it again to read the current schedules.";
+
+    /// <summary>
+    /// The Save's decision (#11044): the stored schedule rows are read again at Save, and the Save is refused
+    /// (<see cref="FleetRowsChangedRefusal"/>) when the fleet-wide rows differ from <paramref name="scheduleRows"/>, the ones the
+    /// window read and shows. A failed re-read refuses too: no successful read, no write. Otherwise the edited rows are checked
+    /// (<see cref="ValidateSchedule(IReadOnlyList{CollectorScheduleEditItem}, int?, IReadOnlyList{CollectorScheduleRow}, out string)"/>,
+    /// skipped for a server on "Use default schedule", which writes none) and the plan is <see cref="BuildSavePlan"/>'s.
+    /// </summary>
+    public static async Task<CollectorScheduleSavePlan> PlanSaveAsync(
+        IReadOnlyList<CollectorScheduleEditItem> edited, IReadOnlyList<CollectorRunTimeRow> runTimes, int? serverId,
+        bool usesDefault, bool resetToDefaults, bool schedulesRead, bool runTimesRead, IReadOnlyList<CollectorScheduleRow> scheduleRows,
+        Func<Task<List<CollectorScheduleRow>>> readSchedules)
+    {
+        ArgumentNullException.ThrowIfNull(edited);
+        ArgumentNullException.ThrowIfNull(scheduleRows);
+        ArgumentNullException.ThrowIfNull(readSchedules);
+
+        if (schedulesRead)
+        {
+            List<CollectorScheduleRow> stored;
+            try
+            {
+                stored = await readSchedules().ConfigureAwait(true);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                return CollectorScheduleSavePlan.Refused($"Could not read the schedules again before saving: {ex.Message} Nothing was saved.");
+            }
+
+            if (!SameFleetRows(scheduleRows, stored))
+            {
+                return CollectorScheduleSavePlan.Refused(FleetRowsChangedRefusal);
+            }
+
+            if (!usesDefault && !ValidateSchedule(edited, serverId, scheduleRows, out var error))
+            {
+                return CollectorScheduleSavePlan.Refused(error);
+            }
+        }
+
+        return BuildSavePlan(edited, runTimes, serverId, usesDefault, resetToDefaults, schedulesRead, runTimesRead, scheduleRows);
+    }
+
+    /// <summary>True when both lists hold the same fleet-wide (server_id NULL) rows, in any order, collector names ignoring case.</summary>
+    internal static bool SameFleetRows(IReadOnlyList<CollectorScheduleRow> read, IReadOnlyList<CollectorScheduleRow> stored)
+    {
+        static List<string> Keys(IReadOnlyList<CollectorScheduleRow> rows) => rows
+            .Where(r => r.ServerId is null)
+            .Select(r => string.Join("|",
+                r.CollectorName.ToUpperInvariant(),
+                r.FrequencyMinutes?.ToString(CultureInfo.InvariantCulture) ?? "-",
+                r.RetentionDays?.ToString(CultureInfo.InvariantCulture) ?? "-",
+                r.Enabled is bool enabled ? (enabled ? "1" : "0") : "-",
+                r.Databases is null ? "-" : string.Join("\u001f", r.Databases),
+                r.RunAtMinute?.ToString(CultureInfo.InvariantCulture) ?? "-"))
+            .OrderBy(k => k, StringComparer.Ordinal)
+            .ToList();
+
+        return Keys(read).SequenceEqual(Keys(stored), StringComparer.Ordinal);
     }
 
     /// <summary>True when the Run at cell holds a time or "None", that is anything but "Use default" (a cell that does not parse is
