@@ -330,6 +330,8 @@ public sealed class PgServerConfigPendingRestartLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the #4251 permission round trip.");
         var ct = TestContext.Current.CancellationToken;
         var roleName = "pm_4251_monitor_" + Guid.NewGuid().ToString("N")[..8]; // #4981: unique to the run, roles are cluster-wide
+        /* The role has a password, so the connect works on a store that authenticates by password as well as under trust (#11165). */
+        const string RolePassword = "pm4251-monitor-pw";
         var targetKey = "pg-4251-permissions-" + Guid.NewGuid().ToString("N");
 
         await using var setup = new NpgsqlConnection(cs);
@@ -343,7 +345,7 @@ public sealed class PgServerConfigPendingRestartLiveTests
         {
             /* pg_monitor membership alone (#4251's own premise): the role a real Darling deployment grants,
                which does NOT extend to pg_file_settings — verified against a live 18.6 rig, not assumed. */
-            create.CommandText = $"CREATE ROLE {roleName} LOGIN; GRANT pg_monitor TO {roleName};";
+            create.CommandText = $"CREATE ROLE {roleName} LOGIN PASSWORD '{RolePassword}'; GRANT pg_monitor TO {roleName};";
             await create.ExecuteNonQueryAsync(ct);
         }
 
@@ -352,7 +354,7 @@ public sealed class PgServerConfigPendingRestartLiveTests
         {
             PgFileSettingsCapability.Invalidate(targetKey);
 
-            var roleConnectionString = new NpgsqlConnectionStringBuilder(cs) { Username = roleName, Password = null }.ToString();
+            var roleConnectionString = new NpgsqlConnectionStringBuilder(cs) { Username = roleName, Password = RolePassword }.ToString();
             await using var roleConnection = new NpgsqlConnection(roleConnectionString);
             await roleConnection.OpenAsync(ct);
 

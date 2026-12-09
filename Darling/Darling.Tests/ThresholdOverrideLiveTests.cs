@@ -219,11 +219,13 @@ public sealed class ThresholdOverrideLiveTests
         await RunAsync(async (ds, connection, store, ct) =>
         {
             var role = "ovr_noprov_" + Guid.NewGuid().ToString("N")[..8];
-            await ExecAsync(connection, $"CREATE ROLE {role} LOGIN", ct);
+            /* The role has a password, so the connect works on a store that authenticates by password as well as under trust (#11165). */
+            const string RolePassword = "threshold-noprov-live-pw";
+            await ExecAsync(connection, $"CREATE ROLE {role} LOGIN PASSWORD '{RolePassword}'", ct);
             try
             {
                 await ExecAsync(connection, $"GRANT USAGE ON SCHEMA collect, config TO {role}; GRANT SELECT ON collect.servers TO {role};", ct);
-                var builder = new NpgsqlConnectionStringBuilder(ds.ConnectionString) { Username = role, SearchPath = PgSchemaGenerator.SearchPath };
+                var builder = new NpgsqlConnectionStringBuilder(ds.ConnectionString) { Username = role, Password = RolePassword, SearchPath = PgSchemaGenerator.SearchPath };
                 await using var restricted = NpgsqlDataSource.Create(builder.ConnectionString);
 
                 var answer = await Set(restricted, store, WritesArm, "srv-7", "cpu.threshold_percent", 90);

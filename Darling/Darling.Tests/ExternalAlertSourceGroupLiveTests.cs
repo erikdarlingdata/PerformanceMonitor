@@ -45,6 +45,9 @@ public sealed class ExternalAlertSourceGroupLiveTests
 
     private const string MonitorPassword = "Mon5654Probe";
 
+    /* The owner login has a password, so the connect works on a store that authenticates by password as well as under trust (#11165). */
+    private const string OwnerPassword = "Own11165Probe";
+
     /* A role named all: pg_hba reads the bare word as every role, so each pg_hba line that names it must quote it. */
     private const string KeywordRoleName = "all";
 
@@ -102,7 +105,7 @@ public sealed class ExternalAlertSourceGroupLiveTests
         await ExecAsync(superuser, $"DROP ROLE IF EXISTS {GroupName}", ct);
         await ExecAsync(superuser, DarlingManagedRoles.BuildExternalAlertSubmitFunctionSql("config"), ct);
         await ExecAsync(superuser, $@"
-CREATE ROLE {OwnerName} LOGIN CREATEROLE NOSUPERUSER;
+CREATE ROLE {OwnerName} LOGIN CREATEROLE NOSUPERUSER PASSWORD '{OwnerPassword}';
 GRANT ALL ON DATABASE ""{scratch.DatabaseName}"" TO {OwnerName} WITH GRANT OPTION;
 GRANT ALL ON SCHEMA config, collect TO {OwnerName} WITH GRANT OPTION;
 GRANT ALL ON ALL TABLES IN SCHEMA config, collect TO {OwnerName} WITH GRANT OPTION;
@@ -117,7 +120,7 @@ GRANT ALL ON FUNCTION config.submit_external_alert({DarlingManagedRoles.External
             await ExecAsync(superuser, $"GRANT SET ON PARAMETER pg_stat_statements.track_utility TO {OwnerName}", ct);
         }
 
-        var owner = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Username = OwnerName, Pooling = false }.ConnectionString);
+        var owner = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Username = OwnerName, Password = OwnerPassword, Pooling = false }.ConnectionString);
         await owner.OpenAsync(ct);
         return owner;
     }
@@ -195,7 +198,7 @@ GRANT ALL ON FUNCTION config.submit_external_alert({DarlingManagedRoles.External
             await using var owner = await PrepareAsync(scratch, superuser, ct);
             Assert.SkipWhen(owner is null,
                 "This needs PostgreSQL 16 or later (a creator's implicit membership) and no cluster-wide admin/viewer/mcp role.");
-            var ownerConnectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Username = OwnerName }.ConnectionString;
+            var ownerConnectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Username = OwnerName, Password = OwnerPassword }.ConnectionString;
 
             /* The add verb, run by the CREATEROLE owner on a store with no admin, viewer or mcp role, makes the group and the login
                and sets only what that owner may set. */
@@ -342,7 +345,7 @@ WHERE nspname NOT IN ('pg_catalog', 'information_schema')
             await using var owner = await PrepareAsync(scratch, superuser, ct);
             Assert.SkipWhen(owner is null,
                 "This needs PostgreSQL 16 or later (ADMIN OPTION rules) and no cluster-wide admin/viewer/mcp role.");
-            var ownerConnectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Username = OwnerName }.ConnectionString;
+            var ownerConnectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Username = OwnerName, Password = OwnerPassword }.ConnectionString;
 
             /* A group a superuser made: the owner holds no ADMIN OPTION on it, so it may not change it or grant it. */
             await ExecAsync(superuser, $"CREATE ROLE {GroupName} NOLOGIN NOINHERIT; COMMENT ON ROLE {GroupName} IS '{DarlingManagedRoles.AlertSourceGroupRoleMarker}'", ct);
@@ -414,7 +417,7 @@ WHERE nspname NOT IN ('pg_catalog', 'information_schema')
             Assert.False(await ScalarAsync<bool>(superuser, $"SELECT rolsuper FROM pg_roles WHERE rolname = '{OwnerName}'", ct));
             await ExecAsync(superuser, "CREATE EXTENSION IF NOT EXISTS pg_stat_statements", ct);
             var recorded = $"SELECT count(*) FROM pg_stat_statements WHERE query LIKE '%SCRAM-SHA-256%' AND query LIKE '%{RoleName}%'";
-            var ownerConnectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Username = OwnerName }.ConnectionString;
+            var ownerConnectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Username = OwnerName, Password = OwnerPassword }.ConnectionString;
 
             var add = await RunVerbAsync(owner!, ownerConnectionString, "--add-alert-source", SourceName, new PostgresConfig { Managed = false }, ct);
             Assert.True(add.Exit == 0, add.Error);
@@ -477,7 +480,7 @@ WHERE nspname NOT IN ('pg_catalog', 'information_schema')
             Assert.SkipWhen(owner is null,
                 "This needs PostgreSQL 16 or later (a creator's implicit membership) and no cluster-wide admin/viewer/mcp role.");
             await ExecAsync(superuser, "GRANT CREATE ON SCHEMA public TO PUBLIC", ct);
-            var ownerConnectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Username = OwnerName }.ConnectionString;
+            var ownerConnectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Username = OwnerName, Password = OwnerPassword }.ConnectionString;
             var postgres = new PostgresConfig { Managed = false };
 
             var add = await RunVerbAsync(owner!, ownerConnectionString, "--add-alert-source", SourceName, postgres, ct);
@@ -534,7 +537,7 @@ RESET ROLE", ct);
             await using var owner = await PrepareAsync(scratch, superuser, ct);
             Assert.SkipWhen(owner is null,
                 "This needs PostgreSQL 16 or later (a creator's implicit membership) and no cluster-wide admin/viewer/mcp role.");
-            var ownerConnectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Username = OwnerName }.ConnectionString;
+            var ownerConnectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Username = OwnerName, Password = OwnerPassword }.ConnectionString;
             static Task<IReadOnlyList<string>> Fail(NpgsqlConnection connection, CancellationToken token) =>
                 throw new NpgsqlException("connection lost after the commit");
             string verifier = string.Empty;
@@ -591,7 +594,7 @@ RESET ROLE", ct);
             Assert.SkipWhen(
                 await SettingOrNullAsync(superuser, "pg_stat_statements.track", ct) is null,
                 "pg_stat_statements must be in shared_preload_libraries on this cluster.");
-            var ownerConnectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Username = OwnerName }.ConnectionString;
+            var ownerConnectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Username = OwnerName, Password = OwnerPassword }.ConnectionString;
 
             await ExecAsync(superuser, "CREATE EXTENSION IF NOT EXISTS pg_stat_statements WITH SCHEMA public", ct);
             await ExecAsync(superuser, StoreStatementStats.BuildRevokePublicSql("public", withInfoView: true), ct);
@@ -919,7 +922,7 @@ RESET ROLE", ct);
             await using var owner = await PrepareAsync(scratch, superuser, ct);
             Assert.SkipWhen(owner is null,
                 "This needs PostgreSQL 16 or later (a creator's implicit membership) and no cluster-wide admin/viewer/mcp role.");
-            var ownerConnectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Username = OwnerName }.ConnectionString;
+            var ownerConnectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Username = OwnerName, Password = OwnerPassword }.ConnectionString;
 
             var add = await RunVerbAsync(owner!, ownerConnectionString, "--add-alert-source", SourceName, new PostgresConfig { Managed = false }, ct);
             Assert.True(add.Exit == 0, add.Error);
@@ -965,7 +968,7 @@ RESET ROLE", ct);
             await using var owner = await PrepareAsync(scratch, superuser, ct);
             Assert.SkipWhen(owner is null,
                 "This needs PostgreSQL 16 or later (a creator's implicit membership) and no cluster-wide admin/viewer/mcp role.");
-            var ownerConnectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Username = OwnerName }.ConnectionString;
+            var ownerConnectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Username = OwnerName, Password = OwnerPassword }.ConnectionString;
 
             var add = await RunVerbAsync(owner!, ownerConnectionString, "--add-alert-source", SourceName, new PostgresConfig { Managed = false }, ct);
             Assert.True(add.Exit == 0, add.Error);
@@ -1013,7 +1016,7 @@ RESET ROLE", ct);
             await using var owner = await PrepareAsync(scratch, superuser, ct);
             Assert.SkipWhen(owner is null,
                 "This needs PostgreSQL 16 or later (a creator's implicit membership) and no cluster-wide admin/viewer/mcp role.");
-            var ownerConnectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Username = OwnerName }.ConnectionString;
+            var ownerConnectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Username = OwnerName, Password = OwnerPassword }.ConnectionString;
             var hbaPath = Path.Combine(dataDirectory.FullName, "pg_hba.conf");
             var written = DarlingManagedPostgres.ReconcilePgHba("local all all trust\n",
                 DarlingManagedPostgres.BuildNetworkPgHbaLines(["viewer", DarlingManagedPostgres.AlertSourcesNetworkToken], "192.0.2.0/24"));

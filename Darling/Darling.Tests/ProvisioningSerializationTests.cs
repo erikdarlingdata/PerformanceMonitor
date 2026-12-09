@@ -41,6 +41,9 @@ public sealed class ProvisioningSerializationTests
 {
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
+    /* Every login a test connects as through LoginConnectionString has this password, so the connect works on a store that authenticates by password as well as under trust (#11165). */
+    internal const string LoginPassword = "prov-serial-live-pw";
+
     [Fact]
     public void TheViewerReplay_AimsEveryDatabaseLevelPrivilege_AtTheScratchDatabase_NotTheClustersOwn()
     {
@@ -271,7 +274,7 @@ public sealed class ProvisioningSerializationTests
         new NpgsqlConnectionStringBuilder(scratch.ConnectionString)
         {
             Username = login,
-            Password = null,
+            Password = LoginPassword,
             ApplicationName = application,
             Pooling = false,
         }.ConnectionString;
@@ -301,7 +304,7 @@ public sealed class ProvisioningSerializationTests
         var bodySucceeded = false;
         try
         {
-            await ExecAsync(service, $"CREATE ROLE {holderLogin} LOGIN; CREATE ROLE {ourRole} NOLOGIN", ct);
+            await ExecAsync(service, $"CREATE ROLE {holderLogin} LOGIN PASSWORD '{LoginPassword}'; CREATE ROLE {ourRole} NOLOGIN", ct);
             var held = await HoldTheKeyAsync(scratch, holderLogin, application, ct);
             holder = held.Session;
 
@@ -371,7 +374,7 @@ public sealed class ProvisioningSerializationTests
         var bodySucceeded = false;
         try
         {
-            await ExecAsync(service, $"CREATE ROLE {holderLogin} LOGIN", ct);
+            await ExecAsync(service, $"CREATE ROLE {holderLogin} LOGIN PASSWORD '{LoginPassword}'", ct);
             if (someoneHoldsTheKey)
             {
                 holder = (await HoldTheKeyAsync(scratch, holderLogin, "prov_held_" + suffix, ct)).Session;
@@ -564,7 +567,7 @@ public sealed class ProvisioningSerializationTests
         var bodySucceeded = false;
         try
         {
-            await ExecAsync(owner, $"CREATE ROLE {login} LOGIN", ct);
+            await ExecAsync(owner, $"CREATE ROLE {login} LOGIN PASSWORD '{LoginPassword}'", ct);
 
             /* The scratch store has no config schema: the timeout read and the rules check both fail on a missing relation
                and answer with a default; the batch after them must still run (and commit) in the same transaction. */
@@ -715,7 +718,7 @@ public sealed class ProvisioningBatchLockedTransactionLiveTests
         var bodySucceeded = false;
         try
         {
-            await using (var create = new NpgsqlCommand($"CREATE ROLE {holderLogin} LOGIN", owner))
+            await using (var create = new NpgsqlCommand($"CREATE ROLE {holderLogin} LOGIN PASSWORD '{ProvisioningSerializationTests.LoginPassword}'", owner))
             {
                 await create.ExecuteNonQueryAsync(ct);
             }

@@ -1082,9 +1082,11 @@ VALUES (TIMESTAMP '{at}', 1, 'dbX', 99, 99, 'Regular', TIMESTAMP '{at}', TIMESTA
             await MakeBacklogAsync(a, stuck, ct);
             var windowStart = a.HourNow.AddHours(-168).AddMinutes(17);
             var starts = Servers.ToDictionary(s => s, _ => windowStart);
+            /* Each role has a password, so the connect works on a store that authenticates by password as well as under trust (#11165). */
+            const string RolePassword = "hash-route-live-pw";
             foreach (var role in roles)
             {
-                await ExecAsync(a.Connection, $"CREATE ROLE {role} LOGIN", ct);
+                await ExecAsync(a.Connection, $"CREATE ROLE {role} LOGIN PASSWORD '{RolePassword}'", ct);
                 await ExecAsync(a.Connection, $"GRANT USAGE ON SCHEMA collect TO {role}", ct);
                 await ExecAsync(a.Connection, $"GRANT SELECT ON ALL TABLES IN SCHEMA collect TO {role}", ct);
             }
@@ -1092,7 +1094,7 @@ VALUES (TIMESTAMP '{at}', 1, 'dbX', 99, 99, 'Regular', TIMESTAMP '{at}', TIMESTA
             (writer, open) = await OpenWriterAsync(a, trackActivities: true, ct);
             foreach (var role in roles)
             {
-                var builder = new NpgsqlConnectionStringBuilder(a.Scratch.ConnectionString) { Username = role, Password = null, Pooling = false };
+                var builder = new NpgsqlConnectionStringBuilder(a.Scratch.ConnectionString) { Username = role, Password = RolePassword, Pooling = false };
                 await using var reader = new NpgsqlConnection(builder.ConnectionString);
                 await reader.OpenAsync(ct);
 
