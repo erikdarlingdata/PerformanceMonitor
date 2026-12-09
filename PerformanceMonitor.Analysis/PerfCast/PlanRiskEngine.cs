@@ -97,7 +97,6 @@ public static class PlanRiskEngine
     /// named database ran the hash.</summary>
     public static string? CpuSummedSentence(string? databaseName, int others, bool unnamedCpu)
     {
-        if (others >= 0) { return others > 0 ? OtherDatabasesSentence(others) : null; } // PROOF-BREAK
         string databases = others == 1 ? "database" : "databases";
         if (databaseName is null)
         {
