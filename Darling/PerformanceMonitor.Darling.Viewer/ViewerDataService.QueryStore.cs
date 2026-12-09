@@ -930,8 +930,6 @@ public sealed partial class ViewerDataService
         return (QueryStoreTopRollupSplitKeysSqlFor(slackSql), QueryStoreTopRollupSplitByKeysSqlFor(slackSql));
     }
 
-    /// <summary>The two parameters a rollup read adds after its statement's own: the built run's first midnight and the midnight after
-    /// its last day.</summary>
     /// <summary>#11061: <see cref="SlicerHourRollupReadySql"/> for the served run, in the read's snapshot.</summary>
     private static async Task<bool> SlicerHourRollupReadyAsync(
         Npgsql.NpgsqlConnection connection, Npgsql.NpgsqlTransaction transaction, int serverId, QueryStoreClosedDayRollup.ServedDays served,
@@ -944,6 +942,8 @@ public sealed partial class ViewerDataService
         return await command.ExecuteScalarAsync(cancellationToken) is true;
     }
 
+    /// <summary>The two parameters a rollup read adds after its statement's own: the built run's first midnight and the midnight after
+    /// its last day.</summary>
     private static void AddServedDaysParameters(Npgsql.NpgsqlCommand command, QueryStoreClosedDayRollup.ServedDays served)
     {
         command.Parameters.Add(new Npgsql.NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(served.Start, DateTimeKind.Unspecified) });

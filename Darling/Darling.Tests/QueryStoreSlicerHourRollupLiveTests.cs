@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using NpgsqlTypes;
 using PerformanceMonitor.Common;
@@ -24,8 +25,8 @@ namespace Darling.Tests;
 /// #11061: the unfiltered 60 minute Query Store slicer reads a served run from <c>collect.query_store_slicer_hour_rollup</c>, one row per
 /// hour, and returns the buckets the per-query statement (<see cref="ViewerDataService.QueryStoreSlicerRollupSql"/> over
 /// <c>query_store_slicer_hourly</c>) returns. A filtered read keeps the per-query rows, a day whose per-hour stamp is not its build's is read
-/// from the per-query rows and filled by the next tick, the build writes the per-hour rows in its own transaction, and the tick vacuums the
-/// tables it rebuilt. The store is <see cref="QueryStoreClosedDayRollupLiveTests"/>'s, with one query id in both databases in one hour so the
+/// from the per-query rows and filled by the next tick, the build writes the per-hour rows in its own transaction, the tick vacuums the
+/// tables it rebuilt only while its budget has time left, and a day whose fill fails is left out of the fills for its backoff. The store is <see cref="QueryStoreClosedDayRollupLiveTests"/>'s, with one query id in both databases in one hour so the
 /// distinct query count across databases differs from a count of the (database, query) rows.
 /// </summary>
 [Collection(ViewerLoggerStaticsCollection.Name)]
@@ -235,6 +236,108 @@ CREATE TRIGGER fail_hour_rollup_11061 BEFORE INSERT ON collect.query_store_slice
 
         await QueryStoreClosedDayRollupLiveTests.ExecuteAsync(store.Connection, "DROP TRIGGER fail_hour_rollup_11061 ON collect.query_store_slicer_hour_rollup; DROP FUNCTION collect.fail_hour_rollup_11061();", ct);
         Assert.Equal(before, await QueryStoreClosedDayRollupLiveTests.ScalarAsync<string>(store.Connection, DaySnapshotSql, ct, args));
+    }
+
+    /// <summary>The tick's elapsed clock: no time gone for its first <paramref name="reads"/> reads, the whole budget gone after. A tick with
+    /// no build to start reads it once before its fill plan and once before each fill, so 2 reads let one fill start and leave no time after it.</summary>
+    private static Func<TimeSpan> SpentAfter(int reads)
+    {
+        var count = 0;
+        return () => ++count <= reads ? TimeSpan.Zero : QueryStoreClosedDayRollup.MaxTickDuration;
+    }
+
+    /// <summary>A tick at <paramref name="now"/> on <paramref name="elapsed"/>, which starts no build (the clock's reads count on that).</summary>
+    private static async Task TickOnClockAsync(QueryStoreClosedDayRollupLiveTests.Store store, DateTime now, Func<TimeSpan> elapsed, CancellationToken ct)
+    {
+        var tick = await QueryStoreClosedDayRollup.RunTickAsync(store.Postgres, now, QueryStoreClosedDayRollupLiveTests.KeepEverything, (int?)null, NullLogger.Instance, elapsed, ct);
+        Assert.True(tick is { Built: 0, Failed: 0, Deferred: 0 }, $"the tick at {now:O} built {tick.Built}, failed {tick.Failed} and deferred {tick.Deferred} day(s), so its clock reads are not the ones counted");
+    }
+
+    private static Task<int> UnstampAsync(QueryStoreClosedDayRollupLiveTests.Store store, DateOnly day, CancellationToken ct) =>
+        QueryStoreClosedDayRollupLiveTests.ExecuteAsync(store.Connection,
+            "UPDATE collect.query_store_closed_day_built SET slicer_hour_built_at = NULL WHERE server_id = @server_id AND day_utc = @day", ct, ("server_id", ServerId), ("day", day));
+
+    private static Task<long> StaleAsync(QueryStoreClosedDayRollupLiveTests.Store store, DateOnly day, CancellationToken ct) =>
+        QueryStoreClosedDayRollupLiveTests.ScalarAsync<long>(store.Connection,
+            "SELECT COUNT(*) FROM collect.query_store_closed_day_built WHERE server_id = @server_id AND day_utc = @day AND slicer_hour_built_at IS DISTINCT FROM built_at", ct, ("server_id", ServerId), ("day", day));
+
+    [Fact]
+    public async Task TheVacuumAfterAFill_RunsOnlyWhileTheTickHasTimeLeft()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(QueryStoreClosedDayRollupLiveTests.BaseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the #11061 slicer per-hour live test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await SeedAndTickAsync(ct);
+        var day = DateOnly.FromDateTime(TwinHour);
+
+        /* A tick whose budget is spent once its one fill is done: the fill commits and no VACUUM starts. ANALYZE copies the visibility map's
+           count into relallvisible and sets no bit, so the pages the fill rewrote read as not all-visible. */
+        Assert.Equal(1, await UnstampAsync(store, day, ct));
+        await TickOnClockAsync(store, QueryStoreClosedDayRollupLiveTests.TickNow, SpentAfter(2), ct);
+        Assert.Equal(0L, await StaleAsync(store, day, ct));
+        await QueryStoreClosedDayRollupLiveTests.ExecuteAsync(store.Connection, "ANALYZE collect.query_store_slicer_hour_rollup", ct);
+        var (pages, allVisible) = await PagesAsync(store.Connection, "query_store_slicer_hour_rollup", ct);
+        Assert.True(pages > 0 && allVisible < pages, $"collect.query_store_slicer_hour_rollup: {allVisible} of {pages} page(s) all-visible after a tick whose budget was spent before its VACUUM, so the VACUUM ran past the budget");
+
+        /* The same fill on a tick with time left: the VACUUM runs after it. */
+        Assert.Equal(1, await UnstampAsync(store, day, ct));
+        await TickOnClockAsync(store, QueryStoreClosedDayRollupLiveTests.TickNow, () => TimeSpan.Zero, ct);
+        Assert.Equal(0L, await StaleAsync(store, day, ct));
+        (pages, allVisible) = await PagesAsync(store.Connection, "query_store_slicer_hour_rollup", ct);
+        Assert.True(pages > 0 && allVisible == pages, $"collect.query_store_slicer_hour_rollup: {allVisible} of {pages} page(s) all-visible after a tick with time left, so no VACUUM ran after its fill");
+    }
+
+    [Fact]
+    public async Task AFillThatFails_IsLeftOutForItsBackoff_SoAnOlderDayFills_AndIsTriedAgainAfterIt()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(QueryStoreClosedDayRollupLiveTests.BaseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the #11061 slicer per-hour live test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await SeedAndTickAsync(ct);
+
+        /* The two newest days with hourly rows lose their stamps. The newer one, planned first, fails at its per-hour insert. */
+        var days = new List<DateOnly>();
+        await using (var command = new NpgsqlCommand(
+            "SELECT DISTINCT CAST(date_trunc('day', hour_utc) AS date) AS d FROM collect.query_store_slicer_hourly WHERE server_id = @server_id ORDER BY d DESC LIMIT 2", store.Connection))
+        {
+            command.Parameters.AddWithValue("server_id", ServerId);
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                days.Add(reader.GetFieldValue<DateOnly>(0));
+            }
+        }
+
+        Assert.Equal(2, days.Count);
+        var (faulted, older) = (days[0], days[1]);
+        Assert.Equal(1, await UnstampAsync(store, faulted, ct));
+        Assert.Equal(1, await UnstampAsync(store, older, ct));
+        var from = faulted.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+        await QueryStoreClosedDayRollupLiveTests.ExecuteAsync(store.Connection, $@"
+CREATE FUNCTION collect.fail_day_fill_11061() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'test: this day''s per-hour fill fails'; END $$;
+CREATE TRIGGER fail_day_fill_11061 BEFORE INSERT ON collect.query_store_slicer_hour_rollup FOR EACH ROW
+    WHEN (NEW.hour_utc >= TIMESTAMP '{from}' AND NEW.hour_utc < TIMESTAMP '{from}' + interval '1 day') EXECUTE FUNCTION collect.fail_day_fill_11061();", ct);
+
+        /* Each tick has time for one fill. The first tries the newer day, which fails. */
+        var now = QueryStoreClosedDayRollupLiveTests.TickNow;
+        await TickOnClockAsync(store, now, SpentAfter(2), ct);
+        Assert.Equal(1L, await StaleAsync(store, faulted, ct));
+        Assert.Equal(1L, await StaleAsync(store, older, ct));
+
+        /* The next tick, inside the backoff, leaves the failed day out and fills the older one. */
+        await TickOnClockAsync(store, now.AddMinutes(1), SpentAfter(2), ct);
+        Assert.True(await StaleAsync(store, older, ct) == 0, "the older day was not filled on the tick after the newer day's fill failed, so the failed day took that tick's fill again");
+        Assert.Equal(1L, await StaleAsync(store, faulted, ct));
+
+        /* Once the backoff has passed the failed day is planned again, and with the fault gone it fills. That tick has its whole budget:
+           an hour later another day closes and is built, and the failed day's built_at shows its fill, not a build, stamped it. */
+        await QueryStoreClosedDayRollupLiveTests.ExecuteAsync(store.Connection, "DROP TRIGGER fail_day_fill_11061 ON collect.query_store_slicer_hour_rollup; DROP FUNCTION collect.fail_day_fill_11061();", ct);
+        await TickOnClockAsync(store, now.AddMinutes(1), SpentAfter(2), ct);
+        Assert.Equal(1L, await StaleAsync(store, faulted, ct));
+        const string BuiltAtSql = "SELECT built_at::text FROM collect.query_store_closed_day_built WHERE server_id = @server_id AND day_utc = @day";
+        var builtAt = await QueryStoreClosedDayRollupLiveTests.ScalarAsync<string>(store.Connection, BuiltAtSql, ct, ("server_id", ServerId), ("day", faulted));
+        var last = await QueryStoreClosedDayRollup.RunTickAsync(store.Postgres, now + QueryStoreClosedDayRollup.SlicerHourFillBackoff, QueryStoreClosedDayRollupLiveTests.KeepEverything, (int?)null, NullLogger.Instance, () => TimeSpan.Zero, ct);
+        Assert.Equal(0, last.Failed);
+        Assert.Equal(builtAt, await QueryStoreClosedDayRollupLiveTests.ScalarAsync<string>(store.Connection, BuiltAtSql, ct, ("server_id", ServerId), ("day", faulted)));
+        Assert.True(await StaleAsync(store, faulted, ct) == 0, "the failed day was not filled once its backoff had passed");
     }
 
     private static async Task<(int Pages, int AllVisible)> PagesAsync(NpgsqlConnection connection, string table, CancellationToken ct)
