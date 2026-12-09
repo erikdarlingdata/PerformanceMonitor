@@ -348,3 +348,7 @@ bab1c4114b Darling.Tests.XminHorizonPersistenceReadTests
 bab1c4114b PerformanceMonitor.Darling.Tests.CpuRankingLiveTests
 bab1c4114b PerformanceMonitor.Darling.Tests.DistinctTextsLiveTests
 bab1c4114b PerformanceMonitor.Darling.Tests.HostObjectRollupLiveTests
+# #11104 part 2: the tests that failed these rows asserted on source text and were cut, so the class no longer names the changed files.
+ec5535c1a2 Darling.Tests.QsCaptureModeRouteKnobToastRungTests
+b1a5999ded Darling.Tests.CollectionOutputBesideCostTests
+d9274d2e43 Darling.Tests.CollectionOutputBesideCostTests
