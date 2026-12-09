@@ -696,32 +696,40 @@ RETURNING server_id, day_utc;";
 
     /// <summary>#11147: deletes every per-hour slicer row before the retention edge's first day, whether or not its day has a built row. A
     /// build without the per-hour table removes a day's grid and slicer rows and leaves its per-hour rows, and once that build has pruned the
-    /// day's built row nothing marks the day again. The recursive part walks the primary key one server at a time, so each server's delete is
-    /// a range of the key below the edge. The edge is <see cref="GcMarkRemovedSql"/>'s. $1 now, $2 retention days.</summary>
+    /// day's built row nothing marks the day again. The recursive part walks the primary key one server at a time (one probe per server), and
+    /// the delete takes those servers as an array on the key's leading column, so each server's delete is a range of the key below the edge
+    /// whether or not the store's PostgreSQL has skip scan. The edge is <see cref="GcMarkRemovedSql"/>'s. $1 now, $2 retention days.</summary>
     public const string GcDeleteSlicerHoursBeforeEdgeSql = @"
-WITH RECURSIVE servers AS
-(
-    (
-        SELECT r.server_id
-        FROM collect.query_store_slicer_hour_rollup AS r
-        ORDER BY r.server_id
-        LIMIT 1
-    )
-    UNION ALL
-    SELECT
-    (
-        SELECT r.server_id
-        FROM collect.query_store_slicer_hour_rollup AS r
-        WHERE r.server_id > s.server_id
-        ORDER BY r.server_id
-        LIMIT 1
-    )
-    FROM servers AS s
-    WHERE s.server_id IS NOT NULL
-)
 DELETE FROM collect.query_store_slicer_hour_rollup AS h
-USING servers AS s
-WHERE h.server_id = s.server_id
+WHERE h.server_id = ANY
+      (
+          ARRAY
+          (
+              WITH RECURSIVE servers AS
+              (
+                  (
+                      SELECT r.server_id
+                      FROM collect.query_store_slicer_hour_rollup AS r
+                      ORDER BY r.server_id
+                      LIMIT 1
+                  )
+                  UNION ALL
+                  SELECT
+                  (
+                      SELECT r.server_id
+                      FROM collect.query_store_slicer_hour_rollup AS r
+                      WHERE r.server_id > s.server_id
+                      ORDER BY r.server_id
+                      LIMIT 1
+                  )
+                  FROM servers AS s
+                  WHERE s.server_id IS NOT NULL
+              )
+              SELECT s.server_id
+              FROM servers AS s
+              WHERE s.server_id IS NOT NULL
+          )
+      )
   AND h.hour_utc < CAST(($1 - make_interval(days => $2))::date AS timestamp);";
 
     /// <summary>Keeps only the newest removed day of each server: it is the line no build goes back across.</summary>
