@@ -77,7 +77,7 @@ public sealed class DarlingMcpHeadroomTools
         "An hour counts at 30 or more distinct sampled minutes, each placed by sample_time_utc (collection time on older rows), so a ring-buffer catch-up lands in the hours it sampled and Azure SQL Database 15 second rows count once per minute. Only rows collected before as_of are read (load from collections inside the window too), so an as_of replay reads no row collected later. A window off the hour has partial first and last hours of its own minutes only, counted alike. Each hour's CPU percent becomes cores used at that hour's CPU count (the last sampled before it ends, else the first), shown as a percent of today's (the last sampled before as_of, so a change after the last counted hour still sets it). Count changes are applied, listed in cpu.cpu_count_changes and stated in cpu.cpu_count_sentence, never read as workload changes. " +
         "The CPU count is the stored cpu_count, one per collection, except on an Azure SQL Database, where it is its service objective's vcore_count (the stored cpu_count counts its schedulers, overstating the box), a DTU objective or elastic pool has none, so CPU percent is used as sampled, and the server_properties captures are the count samples: a vCore scale is a count change whenever captured, and a newest capture naming no vCores (DTU or an elastic pool) applies none. Elsewhere, with no cpu_scheduler_stats row in the window, the server_properties cpu_count captures are the samples. cpu.cpu_count_source says which: cpu_count, vcore_count, server_properties, or null. " +
         "Each hour of the week's 95th percentile and mean are that hour's medians over the lookback weeks, falling back to the hour of the day, then every hour. No trend line: a trend needs 8 weeks and this read uses at most 4. " +
-        "The band is around the hourly 95th percentile: each lookback week is predicted from the others, the residuals' 10th and 90th percentiles give the 80% band and the 2.5th and 97.5th the 95% band, widened for week k ahead of n lookback weeks by the square root of 1 + k/n, a starting rule. cpu.guardrail trips when 3 or more of the last 5 cpu_p95 hours checked, as known at as_of (checks written by then of hours ended by then), over the server's saved projections with a decision and a measured band (each hour once, missed when any check of it missed), fell outside their 80% band by more than perfCast.guardrailToleranceCpuPoints (default 2), judged from actual and saved band at the tolerance in force now (a zero-width measured band can miss). Tripped, guardrail.tripped and low_confidence are true and the hours carry only the 95% band (lower_80 and upper_80 null, as guardrail.band_shown says), or none when cpu.band_measured is false (band_shown none, its sentence saying so). Under 5 checks it is not tripped, its sentence giving the count. It never hides the projection. Under 2 lookback weeks, under 14 days of 12 or more used hours, or used hours in under 20 of the 24 hours of the day give no band: cpu.band_measured false, band fields null, low confidence. History whose last counted hour ends over 1 day before as_of (a stopped collector) is low confidence too, the stale_history assumption naming the gap. Hours of the week and of the day, and days, are the server's local clock when its UTC offset was captured, else UTC, where a daylight saving change in the lookback can flatten a daily peak by up to half its height (the utc_hours assumption). On the local clock each hour takes the offset in effect at it, so a daylight saving change keeps a daily peak in its local hour (the local_hours assumption counts the hours on each clock source when only some fall under a capture whose time zone resolves, and names any projected hour under an older capture on the other source). Hours are whole UTC hours, so after a part-hour offset change (as Lord Howe Island's 30-minute daylight saving) each hour on one side spans two local hours and a local peak can split (the part_hour_offset_change assumption). " +
+        "The band is around the hourly 95th percentile: each lookback week is predicted from the others, the residuals' 10th and 90th percentiles give the 80% band and the 2.5th and 97.5th the 95% band, widened for week k ahead of n lookback weeks by the square root of 1 + k/n, a starting rule. cpu.guardrail trips when 3 or more of the last 5 cpu_p95 hours checked, as known at as_of (checks written by then of hours ended by then), over the server's saved projections with a decision and a measured band (each hour once, missed when any check of it missed), fell outside their 80% band by more than perfCast.guardrailToleranceCpuPoints (default 2), judged from actual and saved band at the tolerance in force now (a zero-width measured band can miss). Tripped, guardrail.tripped and low_confidence are true and the hours carry only the 95% band (lower_80 and upper_80 null, as guardrail.band_shown says), or none when cpu.band_measured is false (band_shown none, its sentence saying so). Under 5 checks it is not tripped, its sentence giving the count. It never hides the projection. Under 2 lookback weeks, under 14 days of 12 or more used hours, or used hours in under 20 of the 24 hours of the day give no band: cpu.band_measured false, band fields null, low confidence. History whose last counted hour ends over 1 day before as_of (a stopped collector) is low confidence too, the stale_history assumption naming the gap. Hours of the week and of the day, and days, are the server's local clock when its UTC offset was captured, else UTC, where a daylight saving change in the lookback can flatten a daily peak by up to half its height (the utc_hours assumption). On the local clock each hour takes the offset in effect at it, so a daylight saving change keeps a daily peak in its local hour (the local_hours assumption counts the hours on each clock source when only some fall under a capture whose time zone resolves, and names any projected hour under an older capture on the other source). Hours are whole UTC hours, so after a part-hour offset change (a 30-minute daylight saving) each hour on one side spans two local hours and a local peak can split (the part_hour_offset_change assumption). " +
         "A level step is a window of 5 or more days, after 5 or more baseline days, whose weekday-adjusted daily level differs from the rest by at least 5 points and 25% of the rest's level, with no CPU count change within a day of its edges. By default every week is used and an unresolved step makes the answer low confidence, keeping its hours. level_shift since_step refits from the step's start (its end once it has ended), exclude leaves its window out, and keep_both uses every week and widens the band to cover both levels. " +
         "The queries multiplier is checked per server on hours with both CPU and Batch Requests/sec (at least 24): CPU fitted against load on the quieter 80% of hours by load must predict the busiest 20% within 1.5 times its in-sample error (floored at 0.25 points). A failing server is not offered it, the answer saying why, a passing one up to its highest hourly load over its typical weekly peak load (the measured_load_only assumption), no hour projected past it, a higher ask clamped to it (an assumption says so). The hourly mean moves along that fit, the hourly 95th percentile along its own fit against load, or the larger slope of the two when its own fit fails the same check (the queries_multiplier assumption). multiplier_check carries slope (the mean's), p95_slope (moving the 95th percentile, its band and headroom), p95_fit_holds, p95_fit_failure (slope, busiest_hours or both: the part that failed, null when it holds or was not checked), and in_sample_fit_error_points and busy_hour_fit_error_points (the fit's mean miss in CPU points on each set). With p95_fit_holds false the 95th percentile, band and peak move by p95_slope above 1x and stay at today's below it (drop not known), with no reach with growth, its date or quiet answer past today's queries (a quiet answer then needs no multiplier over 1x applied), and the sentence says why. Where the mean's line crosses the 95th percentile's at a multiplier, the mean is held at it, and an hour whose own mean is over its 95th percentile keeps it. Load hours whose collections carry no sample interval are skipped and those with no finite Batch Requests/sec left out, each counted in an assumption (non_finite_load_hours for the second). " +
         "The limit is 80% of today's CPUs. With lookahead_days under 7, the peak, state, reached_at_multiplier, reached_at_utc and quiet answer are judged on the days asked only, the sentence naming the peak within them, not a weekly peak. reached_at_today: the projected weekly peak at today's queries is at or over the limit (the only state with reached_at_multiplier 1.0), reached_at_utc its first such hour. reached_with_growth: the peak reaches the limit at reached_at_multiplier (1.01 or more), within what the server offers, reached_at_utc the first hour over the limit at the multiplier applied, null while that is under reached_at_multiplier. cpu.headroom.state, reached_at_utc and the sentence agree, judged on the same unrounded projection, and not_reached and quiet carry no date. The sentence gives the date as MM-dd HH:mm UTC and any peak at the multiplier applied, as projected_weekly_peak_percent is. A quiet server (outer band under half the limit at every multiplier offered) gets one plain sentence and no hours, but never on a low confidence answer or with cpu.guardrail tripped. " +
@@ -91,7 +91,7 @@ public sealed class DarlingMcpHeadroomTools
         "resize: the newest CPU count change's before and after, else gap in cores at its queries_multiplier (a best case), or only today_gap at 1x on cannot_be_sized. Never a cost. " +
         "plan_risk is in docs/mcp-server.md. A query's spills is the 8 KB pages spilled (query_stats delta_spills) summed over its spilling rows in the spill reach, not a count of spill events, and executions_in_spill_intervals the executions of those rows. spills_read is false when its read passed its deadline or the spill floor is at or after as_of (no spill row in reach), and a section that would say nothing_flagged says spills_not_read. database_name has the most of a hash's CPU, other_databases the rest with CPU, and with no sample in the hash's newest 100 no plan is judged (plans_missing). " +
         "A problem is a limit crossed or projected to be crossed inside the lookahead at today's queries. CPU raises cpu:crossed on reached_at_today, and each listed data file at or projected to reach its limit raises storage:database:file (its database and logical file name, escaped as mark_perfcast_problem_resolved takes them), unless either name was collected empty. The key holds no date or number, so a problem keeps its key on every read. cpu.problem_key and each file's problem_key name it (null where nothing is raised), and highlighted is false while its mark of resolved is hidden or dismissed_again, true when it came back or has no mark, null with no problem. mark carries mark_id, state (as of as_of, now by default), text (for came_back, marked resolved on MM-DD, still in the data since MM-DD), marked_at, marked_by and the reason's first 80 characters (whole in get_saved_perfcast_projections). With as_of each mark is taken as it stood then, with or without a counted CPU hour: a mark made after as_of is no mark (the problem is highlighted), a sighting or second dismissal after it does not count, and a mark removed since is not shown. When the reasons would make the reply list fewer files, left_out names, limits findings, ceilings consumers or resize's older CPU count changes, or pass its budget, the reasons are left out and marks_note says so. A mark never changes a figure. When the marks read fails or times out every problem is highlighted, mark is null and marks_note says why. The SQL Server limits raise no problem yet. " +
-        "tenants_to_add (a whole number, 1 to 10,000) adds that many databases like the server's, and tenant_template names the one they look like, else the median database by the CPU tied to it. tenants_to_add with a queries_multiplier other than 1 is refused naming both, as is a template matching no tenant database, naming up to 10 of them. CPU takes the tenants only when the tenant check and CPU's own multiplier check pass, else it stays at today's queries and the tenants_not_applied assumption says why, while storage takes them either way. IO is not projected per tenant. tenants_status is null when tenants_to_add is not asked, else ok, not_collected, empty (no tenant database), unavailable (all workload_group runs denied) or failed, every section at today's queries on the last four. tenant_unit schema adds schemas instead: a schema's CPU is the module CPU procedure stats place in it, CPU is offered only when that is at least 50% of the statement CPU and the check passes, dbo is a tenant unless excluded, and the added size grows the host database's data files (the template's database, else database_name, else the median schema's). An include matching no unit, or a template the lists leave out, is refused naming both. The tenants section takes at most 6,144 bytes, name lists cut first (names_note). docs/mcp-server.md has the full tenants section. " +
+        "tenants_to_add (1 to 10,000) adds that many databases like the server's, and tenant_template names the one they look like, else the median database by the CPU tied to it. tenants_to_add with a queries_multiplier other than 1 is refused, as is a template matching no tenant database. CPU takes the tenants only when the tenant check and CPU's own multiplier check pass, else it stays at today's queries and the tenants_not_applied assumption says why, while storage takes them either way. IO is not projected per tenant. tenants_status is null when tenants_to_add is not asked, else ok, not_collected, empty (no tenant database), unavailable (all workload_group runs denied) or failed, every section at today's queries on the last four. tenant_unit schema adds schemas instead: a schema's CPU is the module CPU procedure stats place in it, CPU is offered only when that is at least 50% of the statement CPU and the check passes, dbo is a tenant unless excluded, and the added size grows the host database's data files (the template's database, else database_name, else the median schema's). For workload_group, attributed_share.user_groups_share_percent is the tenant groups' part. An include matching no unit, or a template the lists leave out, is refused naming both. The tenants section takes at most 6,144 bytes, name lists cut first (names_note). docs/mcp-server.md has the full tenants section. " +
         "Sections stand alone: storage is null with storage_note saying why when there are no file size rows, every database with rows was dropped, or its read fails, limits, maintenance and, when asked, tenants are null with their limits_note, maintenance_note or tenants_note saying why on every status but ok, and the rest still returns. " +
         "Status words: unavailable (no counted CPU hour in the window: no cpu or limits section and maintenance not read, but storage and storage_note still return with their problem keys and marks, cut the same way at 20,480 bytes alone), not_collected (the engine has no such data, as on a PostgreSQL target), failed (a section's read threw or passed its deadline).")]
     public static async Task<string> GetHeadroomProjection(
@@ -201,25 +201,34 @@ public sealed class DarlingMcpHeadroomTools
             var tenantStorage = tenants?.Result?.Storage;
             using var together = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             var sectionsToken = together.Token;
+            var sources = new SectionSources();
             // #10677: the ceilings take the engine kind the limits read found, and the CPU counts the projection converted its hours at.
-            var ceilingsTask = TogetherAsync(together, DarlingMcpHeadroomCeilings.ReadSectionAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, lookahead_days, projection, DarlingMcpHeadroomCeilings.ReadSeconds, logger, sectionsToken, read.EngineEdition, resolved.ServerName,
+            var ceilingsTask = TogetherAsync(together, sources, "ceilings", () => DarlingMcpHeadroomCeilings.ReadSectionAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, lookahead_days, projection, DarlingMcpHeadroomCeilings.ReadSeconds, logger, sectionsToken, read.EngineEdition, resolved.ServerName,
                 limits.EngineKind, computed.Request.CpuCounts));
             /* #10534: the resize section reuses the live projection: nothing the adapter reads is removed by a quiet answer, so a quiet
                server still gets it. A tripped #10531 guardrail, read with the projection, makes it low confidence as it makes the CPU answer.
                #11048: it takes the engine kind the limits read found. */
-            var resizeTask = TogetherAsync(together, DarlingMcpHeadroomResizeSection.ReadSectionAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, computed.Request, projection, DarlingMcpHeadroomResizeSection.ReadSeconds, logger, sectionsToken,
+            var resizeTask = TogetherAsync(together, sources, "resize", () => DarlingMcpHeadroomResizeSection.ReadSectionAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, computed.Request, projection, DarlingMcpHeadroomResizeSection.ReadSeconds, logger, sectionsToken,
                 guardrailTripped: computed.Guardrail?.Tripped == true, knownEngineKind: limits.EngineKind));
             /* #10535: the plan risks of the top queries by CPU under data growth, read on every answer (quiet servers included) under the
                section's own deadline, with the engine kind the limits read found. #11048: its ranking takes the hours the CPU read found
                holding a CPU sample over the same window, so the call scans the raw CPU rows once. */
-            var planRiskTask = TogetherAsync(together, DarlingMcpHeadroomPlanRisk.ReadSectionAsync(postgres, resolved.ServerId, resolved.DisplayName, "get_headroom_projection", windowEnd, lookback_days,
+            var planRiskTask = TogetherAsync(together, sources, "plan_risk", () => DarlingMcpHeadroomPlanRisk.ReadSectionAsync(postgres, resolved.ServerId, resolved.DisplayName, "get_headroom_projection", windowEnd, lookback_days,
                 DarlingMcpHeadroomPlanRisk.ReadSeconds, logger, sectionsToken, limits.EngineKind, read.CpuHours.Select(h => h.HourUtc).ToList()));
             /* #10525: the storage section, read after the CPU projection so a storage failure never costs the CPU answer. */
-            var storageTask = TogetherAsync(together, StorageProjectAsync(postgres, resolved.ServerId, DarlingMcpHeadroomTenants.StorageDatabaseName(database_name, tenantStorage), windowEnd, lookahead_days, boxed, cpuAnswered: true, logger, sectionsToken,
+            var storageTask = TogetherAsync(together, sources, "storage", () => StorageProjectAsync(postgres, resolved.ServerId, DarlingMcpHeadroomTenants.StorageDatabaseName(database_name, tenantStorage), windowEnd, lookahead_days, boxed, cpuAnswered: true, logger, sectionsToken,
                 DarlingMcpHeadroomTenants.Addition(tenantStorage), DarlingMcpHeadroomTenants.UpperAddition(tenantStorage),
                 DarlingMcpHeadroomTenants.DatabaseAddition(tenantStorage), DarlingMcpHeadroomTenants.UpperDatabaseAddition(tenantStorage)));
-            var maintenanceTask = TogetherAsync(together, DarlingMcpHeadroomMaintenance.ReadAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, logger, sectionsToken));
-            await AllSectionsAsync(cancellationToken, ceilingsTask, resizeTask, planRiskTask, storageTask, maintenanceTask);
+            var maintenanceTask = TogetherAsync(together, sources, "maintenance", () => DarlingMcpHeadroomMaintenance.ReadAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, logger, sectionsToken));
+            try
+            {
+                await AllSectionsAsync(cancellationToken, ceilingsTask, resizeTask, planRiskTask, storageTask, maintenanceTask);
+            }
+            finally
+            {
+                // #11137: every section has ended here (AllSectionsAsync waits for each first), so each has added its note.
+                sources.NoteSlowest();
+            }
             var ceilingsSection = await ceilingsTask;
             var ceilingsNode = ceilingsSection.Node;
             var resizeSection = await resizeTask;
@@ -727,18 +736,76 @@ public sealed class DarlingMcpHeadroomTools
         }
     }
 
-    /// <summary>#11048: one of the sections that read together. A section that throws cancels <paramref name="together"/>, the token the
-    /// others read on, so they stop instead of reading on for an answer that will not be given.</summary>
-    private static async Task<T> TogetherAsync<T>(CancellationTokenSource together, Task<T> section)
+    /// <summary>#11048: one of the sections that read together, started here. A section that throws cancels <paramref name="together"/>, the
+    /// token the others read on, so they stop instead of reading on for an answer that will not be given. #11137: the section's source
+    /// note goes to <paramref name="sources"/> with its elapsed time, so the call keeps the slowest section's source, not the last one
+    /// noted.</summary>
+    private static async Task<T> TogetherAsync<T>(CancellationTokenSource together, SectionSources sources, string name, Func<Task<T>> section)
     {
+        var capture = ReadScope.CaptureSources();
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
         try
         {
-            return await section;
+            return await section();
         }
         catch
         {
             await together.CancelAsync();
             throw;
+        }
+        finally
+        {
+            sources.Add(name, capture, System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+        }
+    }
+
+    /// <summary>Test seam (#11137): the elapsed time, in milliseconds, each section that reads together is taken to have run, by section
+    /// name (ceilings, resize, plan_risk, storage, maintenance), in place of its measured time. Unset in production.</summary>
+    internal static readonly AsyncLocal<Func<string, double>?> TestOnlySectionElapsedMs = new();
+
+    /// <summary>#11137: the source each section that reads together noted, with its elapsed time. The call's source is the slowest
+    /// section's, as that section is the most of the call's time: the same source for the same call whatever order the sections finish
+    /// in. Equal times keep the section listed first in <see cref="Order"/>.</summary>
+    private sealed class SectionSources
+    {
+        /// <summary>The sections in the order they are started.</summary>
+        internal static readonly string[] Order = ["ceilings", "resize", "plan_risk", "storage", "maintenance"];
+
+        private readonly Func<string, double>? _elapsedOf = TestOnlySectionElapsedMs.Value;
+        private readonly List<(string Name, string Source, string? Reason, double ElapsedMs)> _noted = [];
+
+        internal void Add(string name, ReadScope.SourceCapture capture, double elapsedMs)
+        {
+            string? source;
+            string? reason;
+            lock (capture)
+            {
+                source = capture.Source;
+                reason = capture.Reason;
+            }
+
+            if (source is null)
+                return;
+            lock (_noted)
+                _noted.Add((name, source, reason, _elapsedOf?.Invoke(name) ?? elapsedMs));
+        }
+
+        /// <summary>Notes the slowest section's source on the call's scope. A call whose sections noted none notes nothing, so the source
+        /// the CPU read noted stays.</summary>
+        internal void NoteSlowest()
+        {
+            (string Name, string Source, string? Reason, double ElapsedMs)? slowest = null;
+            lock (_noted)
+            {
+                foreach (var noted in _noted.OrderBy(n => Array.IndexOf(Order, n.Name)))
+                {
+                    if (slowest is null || noted.ElapsedMs > slowest.Value.ElapsedMs)
+                        slowest = noted;
+                }
+            }
+
+            if (slowest is { } kept)
+                ReadScope.NoteSource(kept.Source, kept.Reason);
         }
     }
 
