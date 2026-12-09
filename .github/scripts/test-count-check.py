@@ -7,8 +7,8 @@ Net means [Fact] and [Theory] attribute lines added minus those removed, over
 starts `Tests added:` followed by a reason.
 
 The count matches `[Fact]` or `[Theory]` text anywhere on an added or removed line, so it
-also counts that text inside a raw string or a comment. That only over-counts, so it fails
-safe: a PR is never let through by it.
+also counts that text inside a raw string or a comment. The miscount can go either way: such
+a line added over-counts, and such a line removed under-counts.
 
 HTML comments are stripped from the body before the `Tests added:` match, because GitHub
 hides them: `Tests added: <!-- explain why -->` shows no reason and fails.
