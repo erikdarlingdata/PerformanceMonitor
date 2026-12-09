@@ -228,7 +228,8 @@ FROM generate_series(301, 380) AS q",
                    the section's end and the reach covers none of it. */
                 var note = ceilings.GetProperty("links_note").GetString();
                 Assert.StartsWith("Spill links reach back only to ", note);
-                Assert.EndsWith(", the oldest raw query_stats row get_query_trend still shows a spill from on this store. That is at or after as_of, so no spill row is in reach at this as_of, and no spill in the section's 504 hours is linked. A consumer's empty links then means no forced plan or plan correction in the whole lookback.", note);
+                Assert.Matches(@"^Spill links reach back only to \d\d-\d\d \d\d:\d\d UTC, the oldest raw query statistics row", note);
+                Assert.EndsWith(", the oldest raw query statistics row get_query_trend still shows a spill from on this store. That is at or after as_of, so no spill row is in reach at this as_of, and no spill in the section's 504 hours is linked. A consumer's empty links then means no forced plan or plan correction in the whole lookback.", note);
                 Assert.DoesNotContain("the last 0", note, StringComparison.Ordinal);
                 var big = Assert.Single(Consumers(ceilings), x => x.GetProperty("key").GetString() == "0x02");
                 Assert.Equal(new[] { "forced_plan", "plan_correction" },

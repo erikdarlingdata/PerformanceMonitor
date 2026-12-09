@@ -32,7 +32,7 @@ public sealed record PlanRiskSpill(string QueryHash, long Spills, long Execution
 
 /// <summary>One plan-risk candidate: a query hash and its query_stats CPU over the lookback's hours holding a CPU sample, summed across
 /// its databases (#10535). <paramref name="DatabaseName"/> is the database with the most of that CPU, ties to the name that sorts first
-/// ordinal, and <paramref name="OtherDatabases"/> counts its other databases with CPU in those hours (#11115).</summary>
+/// ordinal, and <paramref name="OtherDatabases"/> counts its other named databases with CPU in those hours (#11115, #11116).</summary>
 public sealed record PlanRiskCandidateCpu(string QueryHash, double CpuMs, string? DatabaseName = null, int OtherDatabases = 0);
 
 public static partial class DarlingHeadroomReader
@@ -428,7 +428,8 @@ WITH hours AS (
     /// database_name, cpu_ms) arms, over the hours holding a CPU sample (<paramref name="hoursCte"/>), summed per hash across its databases
     /// and ranked in the store, the $5 with the most CPU, ties to the smaller hash. Each arm groups by hash and database only, so no per-hour
     /// row is built or carried up. Each hash's database is the one with the most of its CPU, ties to the name that sorts first ordinal, a null
-    /// name last (#11115), and other_databases counts its other databases with CPU above 0, from the same rows.
+    /// name last (#11115), and other_databases counts the NAMED databases with CPU above 0 other than that one, from the same rows (#11116: a
+    /// row with no database name is not a database anyone can name, so it is left out of the count).
     /// </summary>
     private static string PlanRiskRankSql(string per, string hoursCte = PlanRiskRankHours) => hoursCte + $@"
 per AS ({per}
@@ -439,14 +440,21 @@ by_database AS (
     GROUP BY p.consumer_key, p.database_name
 )
 SELECT
-    b.consumer_key,
-    sum(b.cpu_ms) AS cpu_ms,
-    (array_agg(b.database_name ORDER BY b.cpu_ms DESC, b.database_name COLLATE ""C"" NULLS LAST) FILTER (WHERE b.cpu_ms > 0))[1] AS database_name,
-    greatest(count(*) FILTER (WHERE b.cpu_ms > 0) - 1, 0)::integer AS other_databases
-FROM by_database AS b
-GROUP BY b.consumer_key
-HAVING sum(b.cpu_ms) > 0
-ORDER BY sum(b.cpu_ms) DESC, b.consumer_key
+    r.consumer_key,
+    r.cpu_ms,
+    r.database_name,
+    greatest(r.named_databases - CASE WHEN r.database_name IS NULL THEN 0 ELSE 1 END, 0)::integer AS other_databases
+FROM (
+    SELECT
+        b.consumer_key,
+        sum(b.cpu_ms) AS cpu_ms,
+        (array_agg(b.database_name ORDER BY b.cpu_ms DESC, b.database_name COLLATE ""C"" NULLS LAST) FILTER (WHERE b.cpu_ms > 0))[1] AS database_name,
+        count(*) FILTER (WHERE b.cpu_ms > 0 AND b.database_name IS NOT NULL) AS named_databases
+    FROM by_database AS b
+    GROUP BY b.consumer_key
+    HAVING sum(b.cpu_ms) > 0
+) AS r
+ORDER BY r.cpu_ms DESC, r.consumer_key
 LIMIT $5";
 
     /// <summary>

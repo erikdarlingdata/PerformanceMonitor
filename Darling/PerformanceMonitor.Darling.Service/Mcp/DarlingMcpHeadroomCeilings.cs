@@ -172,7 +172,7 @@ internal static class DarlingMcpHeadroomCeilings
 
         int lookbackHours = (int)Math.Round((end - start).TotalHours);
         string source = string.Create(Inv,
-            $"Spill links reach back only to {Format(floor)}, the oldest raw query_stats row get_query_trend still shows a spill from on this store");
+            $"Spill links reach back only to {PlanRiskEngine.Moment(floor)}, the oldest raw query statistics row get_query_trend still shows a spill from on this store");
         // #11073: a floor at or past as_of leaves no spill row in reach, so it does not say "the last 0" hours.
         return floor >= end
             ? string.Create(Inv,

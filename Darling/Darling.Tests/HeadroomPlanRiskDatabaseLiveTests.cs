@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
@@ -25,7 +26,7 @@ namespace Darling.Tests;
 /// <summary>
 /// #11115: a plan_risk query is ranked by its hash's CPU summed across databases, and its row names one database, the one with the most of
 /// that CPU (ties to the name that sorts first by ordinal), whose newest plan is the one judged, whichever database ran the hash last.
-/// other_databases counts the hash's other databases with CPU, and the sentence says the CPU and spills are summed across them.
+/// other_databases counts the hash's other named databases with CPU, and the sentence says the CPU is summed across them.
 /// </summary>
 [Collection("live-postgres")]
 public sealed class HeadroomPlanRiskDatabaseLiveTests
@@ -48,10 +49,10 @@ public sealed class HeadroomPlanRiskDatabaseLiveTests
     /// <summary>One query_stats row with the columns the rank, plan and spill reads take, collected at half past <paramref name="at"/>'s
     /// hour with a one-hour interval, so the whole row counts in that hour.</summary>
     private static Task RowAsync(
-        NpgsqlConnection c, CancellationToken ct, long id, DateTime at, string database, string hash, long cpuMicroseconds, string planXml, long spills) =>
+        NpgsqlConnection c, CancellationToken ct, long id, DateTime at, string? database, string hash, long cpuMicroseconds, string planXml, long spills) =>
         DarlingMcpTestData.ExecAsync(c, ct,
             @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, plan_handle, statement_start_offset, statement_end_offset, delta_worker_time, delta_elapsed_time, delta_execution_count, delta_spills, sample_interval_seconds, query_plan_xml, max_grant_kb)
-VALUES ($3, $4, $1, $2, $5, $6, $6 || '_SQL', $6 || '_' || $5, 0, 400, $7, $7, 10, $9, 3600, $8, 2048)",
+VALUES ($3, $4, $1, $2, $5, $6, $6 || '_SQL', $6 || '_' || coalesce($5::text, ''), 0, 400, $7, $7, 10, $9, 3600, $8, 2048)",
             BoxId, BoxServer, id, DarlingMcpTestData.Naive(at), database, hash, cpuMicroseconds, planXml, spills);
 
     /// <summary>
@@ -113,6 +114,114 @@ VALUES ($3, $4, $1, $2, $5, $6, $6 || '_SQL', $6 || '_' || $5, 0, 400, $7, $7, 1
             Assert.True(query.GetProperty("database_name").GetString() == "Tenant02", section.GetRawText());
             Assert.Equal(1, query.GetProperty("other_databases").GetInt32());
             Assert.Contains(query.GetProperty("memory_operators").EnumerateArray(), o => o.GetString()!.Contains("Sort", StringComparison.Ordinal));
+        });
+    }
+
+    /// <summary>
+    /// 0xD09: a tie between "a" and "B", 10 s each. "B" sorts first by ordinal ('B' is 0x42, 'a' 0x61) and "a" first in a linguistic collation.
+    /// The column is given a linguistic collation, so a rank that orders names by the column's own collation picks "a" and only the
+    /// rank's explicit ordinal collation picks "B" (#11116: the default collation of a store can already be byte order and then shows
+    /// neither). The test skips when the cluster has no linguistic collation.
+    /// </summary>
+    private static async Task SeedLinguisticTieAsync(NpgsqlConnection c, CancellationToken ct)
+    {
+        string? linguistic = null;
+        var candidates = new List<string>();
+        await using (var names = new NpgsqlCommand(
+            "SELECT collname FROM pg_collation WHERE collname NOT IN ('C', 'POSIX', 'ucs_basic', 'default') AND collencoding IN (-1, pg_char_to_encoding('UTF8')) ORDER BY collprovider DESC, collname", c))
+        await using (var reader = await names.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                candidates.Add(reader.GetString(0));
+            }
+        }
+
+        foreach (var name in candidates)
+        {
+            await using var probe = new NpgsqlCommand($"SELECT 'a' < 'B' COLLATE \"{name.Replace("\"", "\"\"", StringComparison.Ordinal)}\"", c);
+            if (await probe.ExecuteScalarAsync(ct) is true)
+            {
+                linguistic = name;
+                break;
+            }
+        }
+
+        Assert.SkipWhen(linguistic is null, "This cluster has no linguistic collation to put on the column, so the tie order cannot be told from byte order.");
+        /* A column's type cannot change under a view that reads it. The rank reads the table, so the views over the column are dropped. */
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            @"DO $$
+DECLARE r record;
+BEGIN
+    FOR r IN
+        SELECT v.oid::regclass::text AS name, v.relkind
+        FROM pg_depend AS d
+        JOIN pg_rewrite AS w ON w.oid = d.objid
+        JOIN pg_class AS v ON v.oid = w.ev_class
+        WHERE d.refobjid = 'collect.query_stats'::regclass
+          AND d.refobjsubid = (SELECT attnum FROM pg_attribute WHERE attrelid = 'collect.query_stats'::regclass AND attname = 'database_name')
+          AND v.oid <> d.refobjid
+    LOOP
+        EXECUTE format('DROP %s %s CASCADE', CASE r.relkind WHEN 'm' THEN 'MATERIALIZED VIEW' ELSE 'VIEW' END, r.name);
+    END LOOP;
+END $$");
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            $"ALTER TABLE collect.query_stats ALTER COLUMN database_name TYPE text COLLATE \"{linguistic!.Replace("\"", "\"\"", StringComparison.Ordinal)}\"");
+        await HeadroomCeilingsReadLiveTests.CpuAsync(c, ct, BoxId, BoxServer, 60);
+        await RowAsync(c, ct, 40, new DateTime(2026, 11, 23, 14, 30, 0, DateTimeKind.Utc), "a", "0xD09", 10_000_000, HeadroomPlanRiskTestData.CrossingPlanXml, 4);
+        await RowAsync(c, ct, 41, new DateTime(2026, 11, 24, 14, 30, 0, DateTimeKind.Utc), "B", "0xD09", 10_000_000, HeadroomPlanRiskTestData.CrossingPlanXml, 4);
+    }
+
+    [Fact]
+    public async Task AHashWithEqualCpuInTwoDatabases_OnAColumnWithALinguisticCollation_StillNamesTheOneThatSortsFirstByOrdinal()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(SeedLinguisticTieAsync, async (postgres, ct) =>
+        {
+            var section = await SectionAsync(postgres, LateAsOf, ct);
+            var query = Query(section, "0xD09");
+            Assert.True(query.GetProperty("database_name").GetString() == "B", section.GetRawText());
+            Assert.Equal(1, query.GetProperty("other_databases").GetInt32());
+        });
+    }
+
+    /// <summary>
+    /// 0xD05: Sales 15 s and rows with no database name 15 s at other times. 0xD06: rows with no database name hold the most CPU (30 s),
+    /// Sales and App 10 s each. Rows with no database name are not a database anyone can name (#11116).
+    /// </summary>
+    private static async Task SeedUnnamedRowsAsync(NpgsqlConnection c, CancellationToken ct)
+    {
+        await HeadroomCeilingsReadLiveTests.CpuAsync(c, ct, BoxId, BoxServer, 60);
+        await RowAsync(c, ct, 50, new DateTime(2026, 11, 23, 14, 30, 0, DateTimeKind.Utc), "Sales", "0xD05", 15_000_000, HeadroomPlanRiskTestData.CrossingPlanXml, 4);
+        await RowAsync(c, ct, 51, new DateTime(2026, 11, 24, 14, 30, 0, DateTimeKind.Utc), null, "0xD05", 15_000_000, HeadroomPlanRiskTestData.CrossingPlanXml, 4);
+        await RowAsync(c, ct, 52, new DateTime(2026, 11, 23, 14, 30, 0, DateTimeKind.Utc), null, "0xD06", 30_000_000, HeadroomPlanRiskTestData.CrossingPlanXml, 4);
+        await RowAsync(c, ct, 53, new DateTime(2026, 11, 24, 14, 30, 0, DateTimeKind.Utc), "Sales", "0xD06", 10_000_000, HeadroomPlanRiskTestData.CrossingPlanXml, 4);
+        await RowAsync(c, ct, 54, new DateTime(2026, 11, 25, 14, 30, 0, DateTimeKind.Utc), "App", "0xD06", 10_000_000, HeadroomPlanRiskTestData.CrossingPlanXml, 4);
+    }
+
+    [Fact]
+    public async Task AHashInOneNamedDatabaseAndRowsWithNoName_CountsNoOtherDatabase_AndAddsNoSentence()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(SeedUnnamedRowsAsync, async (postgres, ct) =>
+        {
+            var section = await SectionAsync(postgres, LateAsOf, ct);
+            var query = Query(section, "0xD05");
+            Assert.Equal("Sales", query.GetProperty("database_name").GetString());
+            Assert.True(query.GetProperty("other_databases").GetInt32() == 0, section.GetRawText());
+            Assert.DoesNotContain("summed across", query.GetProperty("sentence").GetString(), StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public async Task AHashWhoseMostCpuIsInRowsWithNoName_CountsTheNamedDatabasesWithCpu()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(SeedUnnamedRowsAsync, async (postgres, ct) =>
+        {
+            var section = await SectionAsync(postgres, LateAsOf, ct);
+            var query = Query(section, "0xD06");
+            Assert.Equal(JsonValueKind.Null, query.GetProperty("database_name").ValueKind);
+            Assert.True(query.GetProperty("other_databases").GetInt32() == 2, section.GetRawText());
+            Assert.EndsWith(" " + PlanRiskEngine.OtherDatabasesSentence(2) + " " + PlanRiskEngine.NotAForecastClause,
+                query.GetProperty("sentence").GetString(), StringComparison.Ordinal);
         });
     }
 

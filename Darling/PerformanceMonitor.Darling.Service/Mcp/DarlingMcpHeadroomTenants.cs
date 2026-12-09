@@ -632,8 +632,8 @@ internal static class DarlingMcpHeadroomTenants
                 offered = applied is not null,
                 multiplier = applied is null ? (double?)null : Math.Round(r.Cpu!.Multiplier, 4),
                 upper_multiplier = applied is null ? (double?)null : Math.Round(r.Cpu!.UpperMultiplier, 4),
-                multiplier_applied = applied?.Projection.QueriesMultiplierApplied,
-                upper_multiplier_applied = applied?.Upper.QueriesMultiplierApplied,
+                multiplier_applied = applied is null ? (double?)null : Math.Round(applied.Projection.QueriesMultiplierApplied, 4),
+                upper_multiplier_applied = applied is null ? (double?)null : Math.Round(applied.Upper.QueriesMultiplierApplied, 4),
             },
             storage = r.Storage is not { } st ? null : new
             {
@@ -767,8 +767,9 @@ internal static class DarlingMcpHeadroomTenants
                 offered = true,
                 multiplier = Math.Round(r.Cpu!.Multiplier, 4),
                 upper_multiplier = Math.Round(r.Cpu.UpperMultiplier, 4),
-                multiplier_applied = applied.Projection.QueriesMultiplierApplied,
-                upper_multiplier_applied = applied.Upper.QueriesMultiplierApplied,
+                // #11116: to the 4 places multiplier and upper_multiplier beside them show.
+                multiplier_applied = Math.Round(applied.Projection.QueriesMultiplierApplied, 4),
+                upper_multiplier_applied = Math.Round(applied.Upper.QueriesMultiplierApplied, 4),
                 clamped = applied.Clamped,
                 upper_clamped = applied.UpperClamped,
                 upper_state = upperHeadroom is null ? null : Snake(upperHeadroom.State.ToString()),
@@ -971,8 +972,8 @@ internal static class DarlingMcpHeadroomTenants
         schemaRead is null
             ? ""
             : schemaRead.NewestIndexRunUtc is { } newest
-                ? string.Create(Inv, $" The newest index_object_stats run at or before as_of is at {DateTime.SpecifyKind(newest, DateTimeKind.Utc):yyyy-MM-dd HH:mm:ss} UTC.")
-                : " The read found no index_object_stats run at or before as_of.";
+                ? string.Create(Inv, $" The newest index usage collection at or before as_of ran at {DateTime.SpecifyKind(newest, DateTimeKind.Utc):yyyy-MM-dd HH:mm:ss} UTC.")
+                : " The read found no index usage collection at or before as_of.";
 
     private static string? Format(DateTime? t) =>
         t is { } v ? DateTime.SpecifyKind(v, DateTimeKind.Utc).ToString("o", Inv) : null;

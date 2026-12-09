@@ -29,6 +29,20 @@ public sealed class PerfCastSpillReachNoteTests
     }
 
     [Fact]
+    public void TheFloorIsWordedLikeTheRestOfTheReply_AndTheNoteNamesNoRawTableInProse()
+    {
+        /* #11116: month-day and minute in UTC, not the round-trip form with seven fractional digits, and "raw query statistics" in words. */
+        var floor = new DateTime(2026, 11, 25, 10, 8, 1, DateTimeKind.Utc).AddTicks(9706860);
+        var note = DarlingPlanRiskRead.SpillReachNote(floor, Start, End);
+
+        Assert.NotNull(note);
+        Assert.StartsWith("Spills are read from the raw query statistics only, back to 11-25 10:08 UTC:", note, StringComparison.Ordinal);
+        Assert.DoesNotContain("2026-11-25T", note, StringComparison.Ordinal);
+        Assert.DoesNotContain("query_stats", note, StringComparison.Ordinal);
+        Assert.Contains("the raw window that get_query_trend serves", note, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void AFloorUnderAnHourBeforeAsOf_SaysUnderAnHour()
     {
         var note = DarlingPlanRiskRead.SpillReachNote(End.AddMinutes(-20), Start, End);

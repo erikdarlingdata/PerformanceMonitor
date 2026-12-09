@@ -234,6 +234,23 @@ public sealed class StorageHeadroomProjectionTests
         Assert.Throws<ArgumentOutOfRangeException>(() => StorageHeadroomProjection.Project(new[] { file }, AsOf, 0, 1m));
     }
 
+    [Theory]
+    [InlineData(1, "1 day")]
+    [InlineData(2, "2 days")]
+    [InlineData(90, "90 days")]
+    public void TheLookaheadInTheSentences_IsSingularForOneDay(int lookaheadDays, string words)
+    {
+        // #11116: lookahead_days 1 read "No limit reached within 1 days" while the CPU sentence said "within 1 day".
+        var roomy = Series("ROWS", 1, 60, d => 1000m + 10m * d, -1m, 10485760m);
+        var notFull = Assert.Single(StorageHeadroomProjection.Project(new[] { roomy }, AsOf, lookaheadDays, 1m).Files);
+        Assert.StartsWith($"No limit reached within {words}, ", notFull.Summary, StringComparison.Ordinal);
+        Assert.Contains($"is not reached within {words} at up to ", notFull.Headroom.Sentence, StringComparison.Ordinal);
+
+        var shrinking = Series("ROWS", 1, 60, d => 1000m - 2m * d, -1m, 500m);
+        var reached = Assert.Single(StorageHeadroomProjection.Project(new[] { shrinking }, AsOf, lookaheadDays, 1m).Files);
+        Assert.Contains($"is reached within {words} at 1.5x data", reached.Headroom.Sentence, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void AgreementFloor_OnePercentOfTheRoom_LetsSmallMissesAgree()
     {

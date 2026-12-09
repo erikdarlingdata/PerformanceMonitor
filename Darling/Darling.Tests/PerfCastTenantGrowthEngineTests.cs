@@ -1148,7 +1148,7 @@ public sealed class PerfCastTenantGrowthEngineTests
 
         var named = RunNoUnit(AsOf.AddDays(-5));
         Assert.Contains("No module CPU and no index size tied to a schema were read", named.RefusalReason);
-        Assert.Contains("The newest index_object_stats run is older than the recent days that give a schema its size", named.RefusalReason);
+        Assert.Contains("The newest index usage collection is older than the recent days that give a schema its size", named.RefusalReason);
         Assert.DoesNotContain("index_object_stats collectors have not run", named.RefusalReason);
 
         // With no run read, the collector may not have run.
@@ -1435,6 +1435,28 @@ public sealed class PerfCastTenantGrowthEngineTests
             list.Single(a => a.Key == "tenants_clamped").Sentence);
     }
 
+    [Fact]
+    public void TheCpuNode_RoundsTheMultipliersApplied_ToTheFourPlacesTheMultipliersShow()
+    {
+        // #11116: multiplier read 1.0499 while multiplier_applied beside it read 1.0498653187622666.
+        var dbs = FiveWithTempdb();
+        var r = Run(dbs, 2);
+        var (applied, _) = PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.ApplyCpu(r, Today(dbs), 2);
+        Assert.NotNull(applied);
+        var unrounded = applied with
+        {
+            Projection = applied.Projection with { QueriesMultiplierApplied = 1.0498653187622666 },
+            Upper = applied.Upper with { QueriesMultiplierApplied = 1.2345678901234567 },
+        };
+        var answer = new PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.TenantAnswer("ok", r, null, null, null);
+
+        var node = PerformanceMonitor.Darling.Service.Mcp.DarlingMcpHeadroomTenants.Node(answer, 2, null, unrounded, null, null, null);
+        var cpu = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(node)).RootElement.GetProperty("cpu");
+
+        Assert.Equal(1.0499, cpu.GetProperty("multiplier_applied").GetDouble());
+        Assert.Equal(1.2346, cpu.GetProperty("upper_multiplier_applied").GetDouble());
+    }
+
     [Theory]
     [InlineData(1, "The tenant is not offered for CPU: only 1 hour has both server CPU and CPU tied to databases, and the check needs 24. CPU is projected at today's queries. Storage does not use the tenant either: the storage projection was not made, as storage_note says.")]
     [InlineData(2, "The tenants are not offered for CPU: only 1 hour has both server CPU and CPU tied to databases, and the check needs 24. CPU is projected at today's queries. Storage does not use the tenants either: the storage projection was not made, as storage_note says.")]
@@ -1635,7 +1657,7 @@ public sealed class PerfCastTenantGrowthEngineTests
             RunNoUnit(["msdb"], null).RefusalReason);
 
         // A user database seen beside it keeps the reasons that do not call every schema a system or vendor one.
-        Assert.Contains("The newest index_object_stats run is older", RunNoUnit(["rdsadmin", "stale"], AsOf.AddDays(-5)).RefusalReason);
+        Assert.Contains("The newest index usage collection is older", RunNoUnit(["rdsadmin", "stale"], AsOf.AddDays(-5)).RefusalReason);
     }
 
     [Fact]
