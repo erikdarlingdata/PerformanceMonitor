@@ -79,17 +79,18 @@ public sealed class DarlingMcpChangeWatchTools
         "moved_agent_change, moved_auto_plan_correction, no_data) to see only watches that closed with it. A closed watch that measured many queries can run to about 20 KB, " +
         "so ask for a small limit (3 to 5), or pass watch_id to read one watch in any state. The answer is held to the 32,768-byte response budget, whole watches only, newest first: budget_truncated and budget_note say how many watches fit, and a single watch over the budget on its own keeps its newest changes and says changes_left_out. measures, not_measured and " +
         "changes are sent once, at the top of the watch; result_detail holds the rest of the stored result (had_data, notes, window). " +
-        "applied_changes lists the changes record_perfcast_applied_change recorded on this server, newest applied_at first, at most 20 per call (applied_offset pages them, applied_next_offset gives the next page and applied_changes_left_out how many were left out), " +
-        "whatever state is; a watch_id call leaves them out. Paging is by offset, so a change recorded between two calls can shift a page by one and repeat or skip an entry: re-read from applied_offset 0 for a settled list. " +
-        "The applied keys take at most 8,192 bytes of the reply, cut first, and the watches keep the rest. A store whose applied-change table is missing or not readable answers applied_status unavailable and applied_unavailable_reason in their place, and the watches still answer. " +
+        "applied_changes lists this server's record_perfcast_applied_change records, newest applied_at first, at most 20 per call (applied_offset pages them, applied_next_offset and applied_changes_left_out say what follows). " +
+        "A change recorded between two calls can shift an offset page by one: re-read from applied_offset 0 for a settled list. " +
+        "applied_suggestions holds this server's unrecorded MANUAL or unknown plan forces of the last 7 days, at most 10, each with record_args for the record call (nothing is written; also applied_suggestions_without_hash, applied_suggestions_left_out). " +
+        "The applied keys ignore state, a watch_id call leaves them out, and they take at most 8,192 bytes of the reply, cut first (suggestions first); the watches keep the rest. A missing or unreadable applied-change table answers applied_status unavailable and applied_unavailable_reason, and the watches still answer. " +
         "Each entry has applied_change_id, change_class, consumer_kind, consumer_key, applied_at, recorded_by, state, not_measured_reason, before_window and after_window (UTC hour buckets [start, end), a week each; the hour holding a mid-hour change is in neither), " +
         "control_count (controls left after drops; control servers are never named), controls_dropped, paired_hours, counted_after_hours (measuring only), effect_cores (negative is cores saved), effect_percent (against what the controls predict), " +
         "effect_percent_of_box, band_low_cores and band_high_cores (an 80% band from the controls' spread), ceiling_cores (the consumer's mean cores in the before window, null when it is not a listed consumer or the kind is none) and a sentence. " +
         "Its state is recorded (no control set yet: the hourly pass chooses it once, from data before applied_at, 6 hours after the before window ends), measuring (the after window is not complete and settled: no effect number is shown), " +
         "measured (the effect, with its band; within noise when the band holds 0) or unmeasured (exactly one not_measured_reason and no number: engine_not_measured, changed_server_box_changed, changed_server_too_few_hours, changed_server_too_idle, overlapping_change or too_few_controls). " +
-        "A measured change goes back to measuring when a record made later falls inside its windows on its server or on one of its controls, and the next hourly pass measures it again. " +
+        "A measured change goes back to measuring when a later record falls inside its windows on its server or a control, and the next hourly pass measures it again. " +
         "A too_few_controls entry adds same_engine_servers (the store's servers of this engine and Azure SQL Database flag, this one included), servers_needed (10), control_count and controls_needed (9). " +
-        "applied_classes counts, per change class over the whole store (all servers, also when this one has none), the changes recorded (applied) and measured, measured_with_ceiling (measured with an effect number and a ceiling above 0), median_delivered_fraction (their median of -effect_cores / ceiling_cores, null with none), far_below (3 or more of those and a median under 0.25, never for other) and a sentence. applied_note restates the rules: the projection is not changed by this effect. When applied_classes is empty, no applied change is recorded on the store, and applied_note adds a sentence saying so and that record_perfcast_applied_change records one (a write tool, served only with mcp.allowWrites or a named operator token). A server with no watch on a store with no applied change answers status empty, and its message ends with the same sentence. " +
+        "applied_classes counts, per change class over the whole store, the changes recorded (applied) and measured, measured_with_ceiling (measured with an effect number and a ceiling above 0), median_delivered_fraction (their median of -effect_cores / ceiling_cores, null with none), far_below (3 or more of those and a median under 0.25, never for other) and a sentence. applied_note restates the rules: the projection is not changed by this effect. When applied_classes is empty, applied_note adds that no applied change is recorded and that record_perfcast_applied_change (a write tool) records one. A server with no watch on a store with no applied change answers status empty, its message ending with the same sentence. " +
         "A read over the monitoring store; no monitored server is touched.")]
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1068:CancellationToken parameters must come last",
         Justification = "#10536: applied_offset follows the token so the callers that pass the token by position keep binding. The MCP binder names every argument.")]
@@ -112,7 +113,7 @@ public sealed class DarlingMcpChangeWatchTools
         Justification = "#10536: appliedOffset follows the token so the callers that pass the token by position keep binding.")]
     internal static async Task<string> GetChangeWatches(
         NpgsqlDataSource postgres, string? server_name, string? state, int limit, string? watch_id, int? responseByteBudget,
-        CancellationToken cancellationToken = default, int appliedOffset = 0)
+        CancellationToken cancellationToken = default, int appliedOffset = 0, DateTime? now = null)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
@@ -157,14 +158,16 @@ public sealed class DarlingMcpChangeWatchTools
                 return McpHelpers.Status("not_found", $"No change watch{(state is null ? "" : $" matching {state}")} with that watch_id is recorded for {resolved.DisplayName}.");
             }
 
-            /* #10536: the applied changes are listed whatever state is, and a watch_id call leaves them out. */
+            /* #10536: the applied changes and the suggested records are listed whatever state is, and a watch_id call leaves them out. */
             var applied = watchId is null
-                ? await DarlingMcpAppliedChangesSection.ReadAsync(postgres, resolved.ServerId, appliedOffset, McpCommandDeadlines.ReadSeconds, cancellationToken)
+                ? await DarlingMcpAppliedChangesSection.ReadAsync(
+                    postgres, resolved.ServerId, resolved.ServerName, appliedOffset, now ?? DateTime.UtcNow, McpCommandDeadlines.ReadSeconds, cancellationToken)
                 : null;
 
-            /* Empty only when the server has no watch and no applied change and the store has no applied class to count: an applied
-               section the store could not read is answered with its reason, never as empty. */
-            if (watches.Count == 0 && (applied is null || (applied.Total == 0 && applied.Classes.Count == 0 && applied.UnavailableReason is null)))
+            /* Empty only when the server has no watch, no applied change and no suggested record and the store has no applied class to
+               count: an applied section or suggestions read the store could not read is answered with its reason, never as empty. */
+            if (watches.Count == 0 && (applied is null || (applied.Total == 0 && applied.Classes.Count == 0 && applied.UnavailableReason is null
+                                                           && applied.Suggested is { UnavailableReason: null, Offered.Count: 0 })))
             {
                 /* The change kinds belong to the target's engine: a PostgreSQL target records settings and extensions, never trace flags or plans. */
                 var (_, engineKind) = await DarlingEngineCapability.PostgresTargetFactsAsync(postgres, resolved.ServerId, cancellationToken);

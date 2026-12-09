@@ -26,8 +26,9 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 /// #10536: the applied-change keys of <c>get_change_watches</c>: <c>applied_changes</c> (a server's recorded applied changes, newest applied
 /// time first, at most <see cref="PageSize"/>), <c>applied_classes</c> (per change class over the whole store, its record: recorded, measured, the median delivered share of the
 /// ceiling and far_below) and
-/// <c>applied_note</c>. Nothing is computed here: each entry shows what the hourly applied-change pass wrote. The keys take at most
-/// <see cref="CapBytes"/> of the reply, cut first, and control servers are counted, never named.
+/// <c>applied_note</c>, and <c>applied_suggestions</c> (the server's recent manual plan forces offered as records, with the record call's
+/// arguments; nothing is written). Nothing is computed here: each entry shows what the hourly applied-change pass wrote. The keys take at
+/// most <see cref="CapBytes"/> of the reply, cut first, suggestions before applied changes, and control servers are counted, never named.
 /// </summary>
 internal static class DarlingMcpAppliedChangesSection
 {
@@ -48,22 +49,36 @@ internal static class DarlingMcpAppliedChangesSection
     internal const string EmptyStoreNote =
         "No applied change is recorded on this store yet: record_perfcast_applied_change records one, a write tool served only with mcp.allowWrites or a named operator token.";
 
-    /// <summary>What the section read: one page of the server's rows, the server's row count and the store's class counts. A section the
-    /// store could not read carries <paramref name="UnavailableReason"/> and nothing else.</summary>
-    internal sealed record Read(IReadOnlyList<PerfCastAppliedChange> Rows, int Total, IReadOnlyList<PerfCastAppliedClassRecord> Classes, string? UnavailableReason = null);
+    /// <summary>The most suggested records one reply lists, newest capture first.</summary>
+    internal const int SuggestionsShown = 10;
+
+    /// <summary>What the section read: one page of the server's rows, the server's row count, the store's class counts and the server's
+    /// suggested records. A section the store could not read carries <paramref name="UnavailableReason"/> and nothing else.</summary>
+    internal sealed record Read(
+        IReadOnlyList<PerfCastAppliedChange> Rows, int Total, IReadOnlyList<PerfCastAppliedClassRecord> Classes, string? UnavailableReason = null,
+        Suggestions? Suggested = null);
 
     /// <summary>
-    /// Reads one page of the server's rows from <paramref name="offset"/> and the store's class counts, which are read whether or not this
-    /// server has a row. A store with no applied-change table (below V346) or a login with no SELECT on it answers a section that names the
-    /// reason, so the watches still answer.
+    /// #10536: the server's plan forces offered as applied-change records: every one the read kept (newest capture first), the count left
+    /// out for a missing query hash, the server name the record tool takes, and the reason when the read failed (then nothing else).
     /// </summary>
-    internal static async Task<Read> ReadAsync(NpgsqlDataSource postgres, int serverId, int offset, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    internal sealed record Suggestions(IReadOnlyList<PerfCastPlanForceCandidate> Offered, int WithoutHash, string ServerName, string? UnavailableReason = null);
+
+    /// <summary>
+    /// Reads one page of the server's rows from <paramref name="offset"/>, the store's class counts, which are read whether or not this
+    /// server has a row, and the server's suggested records as of <paramref name="nowUtc"/>. A store with no applied-change table (below
+    /// V346) or a login with no SELECT on it answers a section that names the reason, so the watches still answer. A failed suggestions
+    /// read marks only the suggestions unavailable.
+    /// </summary>
+    internal static async Task<Read> ReadAsync(
+        NpgsqlDataSource postgres, int serverId, string serverName, int offset, DateTime nowUtc, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
         try
         {
             var (rows, total) = await PerfCastAppliedChangeStore.ReadServerPageAsync(postgres, serverId, offset, PageSize, commandTimeoutSeconds, cancellationToken);
             var classes = await PerfCastAppliedChangeStore.ReadClassRecordsAsync(postgres, commandTimeoutSeconds, cancellationToken);
-            return new Read(rows, total, classes);
+            var suggested = await ReadSuggestionsAsync(postgres, serverId, serverName, nowUtc, commandTimeoutSeconds, cancellationToken);
+            return new Read(rows, total, classes, Suggested: suggested);
         }
         catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)
         {
@@ -75,6 +90,108 @@ internal static class DarlingMcpAppliedChangesSection
             return new Read([], 0, [],
                 $"The store login has no SELECT on {PerfCastAppliedChangeStore.Table}: re-run provision-roles.sql after the migration, then the applied changes can be read.");
         }
+    }
+
+    /// <summary>What <c>applied_suggestions_note</c> says: why forces without a query hash are not offered, and how left-out ones are
+    /// reached. Null when neither applies.</summary>
+    private static string? SuggestionsNote(int withoutHash, int leftOut)
+    {
+        var ci = CultureInfo.InvariantCulture;
+        var parts = new List<string>(2);
+        if (withoutHash > 0)
+        {
+            parts.Add(string.Create(ci,
+                $"{withoutHash} plan forces are not offered because their Query Store text, which carries the query hash a record needs, is not collected yet."));
+        }
+
+        if (leftOut > 0)
+        {
+            parts.Add(string.Create(ci,
+                $"{leftOut} more suggested records are left out (at most {SuggestionsShown} per call, newest change_time first, cut before any applied change to stay within {CapBytes:#,0} bytes). A recorded suggestion is no longer offered, so the next call shows the next ones."));
+        }
+
+        return parts.Count == 0 ? null : string.Join(" ", parts);
+    }
+
+    /// <summary>The server's suggested records: the newest plan forces read, filtered here by forcing type so the one parser stays the one
+    /// rule. A store error or timeout answers the reason and no suggestion; the caller's own cancellation propagates.</summary>
+    private static async Task<Suggestions> ReadSuggestionsAsync(
+        NpgsqlDataSource postgres, int serverId, string serverName, DateTime nowUtc, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var read = await PerfCastAppliedChangeStore.ReadPlanForceSuggestionsAsync(
+                postgres, serverId, nowUtc, PerfCastAppliedChangeStore.SuggestionReadRows, commandTimeoutSeconds, cancellationToken);
+            return Pick(read, serverName);
+        }
+        catch (NpgsqlException ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            string why = ex is PostgresException pg ? "SQLSTATE " + pg.SqlState : "the read failed or timed out";
+            return new Suggestions([], 0, serverName, $"The change watches' plan forces could not be read ({why}), so no suggested record is offered.");
+        }
+    }
+
+    /// <summary>
+    /// The candidates offered as suggested records: a forcing type of MANUAL or unknown (AUTO is automatic plan correction, SQL Server's
+    /// action, and NONE is an unforce), a query hash (a candidate without one is counted, not offered) and no record already matching it.
+    /// </summary>
+    internal static Suggestions Pick(IReadOnlyList<PerfCastPlanForceCandidate> candidates, string serverName)
+    {
+        ArgumentNullException.ThrowIfNull(candidates);
+        var offered = new List<PerfCastPlanForceCandidate>();
+        int withoutHash = 0;
+        foreach (var candidate in candidates)
+        {
+            if (!IsOfferedForcingType(candidate.Change.PlanForcingType))
+            {
+                continue;
+            }
+
+            if (candidate.QueryHash is null)
+            {
+                withoutHash++;
+                continue;
+            }
+
+            if (!candidate.Recorded)
+            {
+                offered.Add(candidate);
+            }
+        }
+
+        return new Suggestions(offered, withoutHash, serverName);
+    }
+
+    private static bool IsOfferedForcingType(string? forcingType) =>
+        forcingType is ChangeWatchPlanForcing.Manual or ChangeWatchPlanForcing.Unknown;
+
+    /// <summary>One suggested record: the change, the exact <c>record_perfcast_applied_change</c> arguments and a sentence.</summary>
+    internal static JsonObject SuggestionEntry(PerfCastPlanForceCandidate candidate, string serverName)
+    {
+        ArgumentNullException.ThrowIfNull(candidate);
+        var change = candidate.Change;
+        string at = change.ChangeTimeUtc.ToString("o", CultureInfo.InvariantCulture);
+        return new JsonObject
+        {
+            ["change_key"] = change.Key,
+            ["watch_id"] = candidate.WatchId.ToString(),
+            ["change_time"] = at,
+            ["database_name"] = change.DatabaseName,
+            ["query_id"] = change.QueryId,
+            ["plan_id"] = change.PlanId,
+            ["forcing_type"] = change.PlanForcingType,
+            ["consumer_key"] = candidate.QueryHash,
+            ["record_args"] = new JsonObject
+            {
+                ["server_name"] = serverName,
+                ["change_class"] = AppliedChangeRules.ClassPlanForce,
+                ["consumer_kind"] = "query",
+                ["consumer_key"] = candidate.QueryHash,
+                ["applied_at"] = at,
+            },
+            ["sentence"] = string.Create(CultureInfo.InvariantCulture,
+                $"A plan force for query_id {change.QueryId} in {change.DatabaseName} was first captured at {change.ChangeTimeUtc:yyyy-MM-dd HH:mm} UTC. If it was applied on purpose, record_perfcast_applied_change with record_args records it. applied_at is the first capture that shows the force, at or after the force itself."),
+        };
     }
 
     /// <summary>
@@ -106,20 +223,34 @@ internal static class DarlingMcpAppliedChangesSection
 
         var entries = read.Rows.Select(Entry).ToList();
         var classes = new JsonArray(read.Classes.Select(c => (JsonNode)ClassEntry(c)).ToArray());
+        var suggested = read.Suggested;
+        List<JsonObject> suggestions = suggested is null
+            ? []
+            : suggested.Offered.Take(SuggestionsShown).Select(c => SuggestionEntry(c, suggested.ServerName)).ToList();
         int keep = entries.Count;
+        int keepSuggestions = suggestions.Count;
         while (true)
         {
-            var node = Section(entries.Take(keep).ToList(), classes, read.Total, offset, keep);
-            if (keep == 0 || Encoding.UTF8.GetByteCount(node.ToJsonString(McpHelpers.JsonOptions)) <= CapBytes)
+            var node = Section(entries.Take(keep).ToList(), classes, read.Total, offset, keep, suggested, suggestions.Take(keepSuggestions).ToList());
+            if ((keep == 0 && keepSuggestions == 0) || Encoding.UTF8.GetByteCount(node.ToJsonString(McpHelpers.JsonOptions)) <= CapBytes)
             {
                 return node;
             }
 
-            keep--;
+            /* Suggestions are cut before any applied change. */
+            if (keepSuggestions > 0)
+            {
+                keepSuggestions--;
+            }
+            else
+            {
+                keep--;
+            }
         }
     }
 
-    private static JsonObject Section(IReadOnlyList<JsonObject> kept, JsonArray classes, int total, int offset, int keep)
+    private static JsonObject Section(
+        IReadOnlyList<JsonObject> kept, JsonArray classes, int total, int offset, int keep, Suggestions? suggested, List<JsonObject> keptSuggestions)
     {
         int leftOut = Math.Max(0, total - offset - keep);
         var node = new JsonObject
@@ -130,6 +261,26 @@ internal static class DarlingMcpAppliedChangesSection
             ["applied_classes"] = classes.DeepClone(),
             ["applied_note"] = classes.Count == 0 ? Note + " " + EmptyStoreNote : Note,
         };
+        if (suggested?.UnavailableReason is string why)
+        {
+            node["applied_suggestions_status"] = "unavailable";
+            node["applied_suggestions_unavailable_reason"] = why;
+        }
+        else if (suggested is not null)
+        {
+            int suggestionsLeftOut = suggested.Offered.Count - keptSuggestions.Count;
+            node["applied_suggestions"] = new JsonArray(keptSuggestions.Select(e => (JsonNode)e.DeepClone()).ToArray());
+            node["applied_suggestions_without_hash"] = suggested.WithoutHash;
+            if (suggestionsLeftOut > 0)
+            {
+                node["applied_suggestions_left_out"] = suggestionsLeftOut;
+            }
+
+            if (SuggestionsNote(suggested.WithoutHash, suggestionsLeftOut) is string note)
+            {
+                node["applied_suggestions_note"] = note;
+            }
+        }
         if (leftOut > 0)
         {
             node["applied_changes_left_out"] = leftOut;

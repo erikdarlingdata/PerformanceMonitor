@@ -553,6 +553,252 @@ public sealed class PerfCastAppliedChangesLiveTests
         });
     }
 
+    /// <summary>One plan force row on the changed server in <paramref name="watchId"/>, for query <paramref name="queryId"/> in Sales,
+    /// its forcing type in the description as the collector writes it (null writes none, which reads as unknown).</summary>
+    private static Task ForceAsync(NpgsqlConnection connection, Guid watchId, string key, DateTime at, long queryId, string? forcing, CancellationToken ct) =>
+        ExecAsync(connection, ct,
+            "INSERT INTO config.change_watch_changes (server_id, change_key, watch_id, change_kind, change_time, description, database_name, query_id, plan_id) VALUES ($1, $2, $3, 'plan_force', $4, $5, 'Sales', $6, $7)",
+            Changed, key, watchId, at,
+            $"Query Store plan forced: query {queryId} in database Sales now uses plan {queryId + 4000}." + (forcing is null ? "" : ChangeWatchPlanForcing.Suffix(forcing)),
+            queryId, queryId + 4000);
+
+    /// <summary>The Query Store text row of <paramref name="queryId"/> in Sales on the changed server, with <paramref name="hash"/> (null: not filled yet).</summary>
+    private static Task TextAsync(NpgsqlConnection connection, long queryId, string? hash, CancellationToken ct) =>
+        hash is null
+            ? ExecAsync(connection, ct,
+                "INSERT INTO collect.query_store_text (server_id, database_name, query_id, query_sql_text, query_hash, last_seen) VALUES ($1, 'Sales', $2, 'SELECT 1', NULL, $3)",
+                Changed, queryId, DateTime.SpecifyKind(Now, DateTimeKind.Unspecified))
+            : ExecAsync(connection, ct,
+                "INSERT INTO collect.query_store_text (server_id, database_name, query_id, query_sql_text, query_hash, last_seen) VALUES ($1, 'Sales', $2, 'SELECT 1', $3, $4)",
+                Changed, queryId, hash, DateTime.SpecifyKind(Now, DateTimeKind.Unspecified));
+
+    /// <summary>A watch on the changed server whose own change is 20 days old, outside the suggestions window, for force rows to join.</summary>
+    private static Task<Guid> BaseWatchAsync(NpgsqlConnection connection, NpgsqlDataSource postgres, CancellationToken ct) =>
+        RecordWatchAsync(connection, postgres, Now.AddDays(-20), 1, "base", ct);
+
+    /// <summary>get_change_watches on the changed server as of <see cref="Now"/>.</summary>
+    private static async Task<JsonElement> WatchesAsync(NpgsqlDataSource postgres, CancellationToken ct, string? state = null, string? watchId = null) =>
+        Parse(await DarlingMcpChangeWatchTools.GetChangeWatches(postgres, ChangedName, state, 20, watchId, McpResponseBudget.DefaultBytes, ct, 0, Now));
+
+    private static List<string> SuggestedKeys(JsonElement root) =>
+        root.GetProperty("applied_suggestions").EnumerateArray().Select(e => e.GetProperty("change_key").GetString()!).ToList();
+
+    [Fact]
+    public async Task AManualPlanForceInTheLastSevenDays_IsOfferedWithRecordArgs_AndRecordingThemHidesIt()
+    {
+        await WithStoreAsync(Servers(0), async (postgres, connection, ct) =>
+        {
+            var watchId = await BaseWatchAsync(connection, postgres, ct);
+            var manualAt = Now.AddHours(-2).AddMinutes(-10);
+            await ForceAsync(connection, watchId, "pf:manual", manualAt, 501, ChangeWatchPlanForcing.Manual, ct);
+            await ForceAsync(connection, watchId, "pf:unknown", Now.AddHours(-5), 502, null, ct);
+            await TextAsync(connection, 501, "0xA1", ct);
+            await TextAsync(connection, 502, "0xA2", ct);
+
+            var root = await WatchesAsync(postgres, ct);
+            Assert.Equal(["pf:manual", "pf:unknown"], SuggestedKeys(root));
+            Assert.Equal(0, root.GetProperty("applied_suggestions_without_hash").GetInt32());
+            Assert.False(root.TryGetProperty("applied_suggestions_left_out", out _));
+            var entry = root.GetProperty("applied_suggestions")[0];
+            Assert.Equal(watchId, entry.GetProperty("watch_id").GetGuid());
+            Assert.Equal(manualAt.ToString("o", CultureInfo.InvariantCulture), entry.GetProperty("change_time").GetString());
+            Assert.Equal("Sales", entry.GetProperty("database_name").GetString());
+            Assert.Equal(501, entry.GetProperty("query_id").GetInt64());
+            Assert.Equal(4501, entry.GetProperty("plan_id").GetInt64());
+            Assert.Equal("MANUAL", entry.GetProperty("forcing_type").GetString());
+            Assert.Equal("unknown", root.GetProperty("applied_suggestions")[1].GetProperty("forcing_type").GetString());
+            Assert.Equal("0xA1", entry.GetProperty("consumer_key").GetString());
+            Assert.StartsWith("A plan force for query_id 501 in Sales was first captured at " + manualAt.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + " UTC.",
+                entry.GetProperty("sentence").GetString(), StringComparison.Ordinal);
+
+            var args = entry.GetProperty("record_args");
+            Assert.Equal(ChangedName, args.GetProperty("server_name").GetString());
+            Assert.Equal("plan_force", args.GetProperty("change_class").GetString());
+            Assert.Equal("query", args.GetProperty("consumer_kind").GetString());
+            Assert.Equal("0xA1", args.GetProperty("consumer_key").GetString());
+            Assert.Equal(manualAt.ToString("o", CultureInfo.InvariantCulture), args.GetProperty("applied_at").GetString());
+
+            /* The round trip: the record tool takes the entry's own arguments, and the force is no longer offered. Nothing was written before. */
+            Assert.Equal(0, await RowCountAsync(connection, ct));
+            await DarlingMcpPerfCastAppliedTools.RecordAsync(postgres, args.GetProperty("server_name").GetString()!, args.GetProperty("change_class").GetString()!,
+                args.GetProperty("consumer_kind").GetString()!, args.GetProperty("consumer_key").GetString(), args.GetProperty("applied_at").GetString()!, null, Now,
+                NullLogger.Instance, ct);
+            Assert.Equal(1, await RowCountAsync(connection, ct));
+
+            var after = await WatchesAsync(postgres, ct);
+            Assert.Equal(["pf:unknown"], SuggestedKeys(after));
+            var recorded = Assert.Single(after.GetProperty("applied_changes").EnumerateArray());
+            Assert.Equal("plan_force", recorded.GetProperty("change_class").GetString());
+            Assert.Equal("0xA1", recorded.GetProperty("consumer_key").GetString());
+            Assert.Equal(manualAt.ToString("o", CultureInfo.InvariantCulture), recorded.GetProperty("applied_at").GetString());
+        });
+    }
+
+    [Fact]
+    public async Task AnAutoOrUnforcedPlanForce_IsNotOffered()
+    {
+        await WithStoreAsync(Servers(0), async (postgres, connection, ct) =>
+        {
+            var watchId = await BaseWatchAsync(connection, postgres, ct);
+            await ForceAsync(connection, watchId, "pf:auto", Now.AddHours(-1), 601, ChangeWatchPlanForcing.Auto, ct);
+            await ForceAsync(connection, watchId, "pf:none", Now.AddHours(-2), 602, "NONE", ct);
+            await ForceAsync(connection, watchId, "pf:manual", Now.AddHours(-3), 603, ChangeWatchPlanForcing.Manual, ct);
+            foreach (long q in new long[] { 601, 602, 603 })
+            {
+                await TextAsync(connection, q, "0x6" + q.ToString(CultureInfo.InvariantCulture), ct);
+            }
+
+            var root = await WatchesAsync(postgres, ct);
+            Assert.Equal(["pf:manual"], SuggestedKeys(root));
+            Assert.Equal(0, root.GetProperty("applied_suggestions_without_hash").GetInt32());
+        });
+    }
+
+    [Fact]
+    public async Task AForceOlderThanSevenDays_IsNotOffered()
+    {
+        await WithStoreAsync(Servers(0), async (postgres, connection, ct) =>
+        {
+            /* The window is (now - 7 days, now], the applied times the record tool accepts as of now. */
+            var watchId = await BaseWatchAsync(connection, postgres, ct);
+            var edge = Now.AddDays(-AppliedChangeRules.BackdateDays);
+            await ForceAsync(connection, watchId, "pf:at-now", Now, 701, ChangeWatchPlanForcing.Manual, ct);
+            await ForceAsync(connection, watchId, "pf:after-now", Now.AddMinutes(1), 702, ChangeWatchPlanForcing.Manual, ct);
+            await ForceAsync(connection, watchId, "pf:inside-edge", edge.AddMinutes(1), 703, ChangeWatchPlanForcing.Manual, ct);
+            await ForceAsync(connection, watchId, "pf:at-edge", edge, 704, ChangeWatchPlanForcing.Manual, ct);
+            await ForceAsync(connection, watchId, "pf:past-edge", edge.AddHours(-12), 705, ChangeWatchPlanForcing.Manual, ct);
+            foreach (long q in new long[] { 701, 702, 703, 704, 705 })
+            {
+                await TextAsync(connection, q, "0x7" + q.ToString(CultureInfo.InvariantCulture), ct);
+            }
+
+            var root = await WatchesAsync(postgres, ct);
+            Assert.Equal(["pf:at-now", "pf:inside-edge"], SuggestedKeys(root));
+            Assert.Equal(0, root.GetProperty("applied_suggestions_without_hash").GetInt32());
+        });
+    }
+
+    [Fact]
+    public async Task AForceWithNoQueryHashYet_IsCountedNotOffered()
+    {
+        await WithStoreAsync(Servers(0), async (postgres, connection, ct) =>
+        {
+            var watchId = await BaseWatchAsync(connection, postgres, ct);
+            await ForceAsync(connection, watchId, "pf:hash", Now.AddHours(-1), 801, ChangeWatchPlanForcing.Manual, ct);
+            await ForceAsync(connection, watchId, "pf:null-hash", Now.AddHours(-2), 802, ChangeWatchPlanForcing.Manual, ct);
+            await ForceAsync(connection, watchId, "pf:no-text", Now.AddHours(-3), 803, null, ct);
+            await TextAsync(connection, 801, "0x81", ct);
+            await TextAsync(connection, 802, null, ct);
+
+            var root = await WatchesAsync(postgres, ct);
+            Assert.Equal(["pf:hash"], SuggestedKeys(root));
+            Assert.Equal(2, root.GetProperty("applied_suggestions_without_hash").GetInt32());
+            Assert.Contains("2 plan forces are not offered because their Query Store text, which carries the query hash a record needs, is not collected yet.",
+                root.GetProperty("applied_suggestions_note").GetString(), StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public async Task ARecordWithin24HoursOfTheCapture_HidesIt_AndOneAt25HoursDoesNot()
+    {
+        await WithStoreAsync(Servers(0), async (postgres, connection, ct) =>
+        {
+            var watchId = await BaseWatchAsync(connection, postgres, ct);
+            var nearAt = Now.AddHours(-30);
+            var farAt = Now.AddHours(-60);
+            await ForceAsync(connection, watchId, "pf:near", nearAt, 901, ChangeWatchPlanForcing.Manual, ct);
+            await ForceAsync(connection, watchId, "pf:far", farAt, 902, ChangeWatchPlanForcing.Manual, ct);
+            await TextAsync(connection, 901, "0x91", ct);
+            await TextAsync(connection, 902, "0x92", ct);
+            Assert.Equal(["pf:near", "pf:far"], SuggestedKeys(await WatchesAsync(postgres, ct)));
+
+            /* The user's own times, earlier than the captures: 23 hours before the near one hides it, 25 hours before the far one does not.
+               A record of another class with the near hash is not a plan force record. */
+            await PerfCastAppliedChangeStore.RecordAsync(postgres, Changed, "plan_force", "query", "0x91", nearAt.AddHours(-23), Now, "mcp:test", null, 30, ct);
+            await PerfCastAppliedChangeStore.RecordAsync(postgres, Changed, "plan_force", "query", "0x92", farAt.AddHours(-25), Now, "mcp:test", null, 30, ct);
+            await PerfCastAppliedChangeStore.RecordAsync(postgres, Changed, "index", "query", "0x92", farAt, Now, "mcp:test", null, 30, ct);
+            Assert.Equal(["pf:far"], SuggestedKeys(await WatchesAsync(postgres, ct)));
+        });
+    }
+
+    [Fact]
+    public async Task SuggestionsAreCutBeforeAppliedChanges_InThe8KbCap()
+    {
+        await WithStoreAsync(Servers(0), async (postgres, connection, ct) =>
+        {
+            var watchId = await BaseWatchAsync(connection, postgres, ct);
+            var applied = new List<long>();
+            for (int i = 0; i < 3; i++)
+            {
+                applied.Add(await StoreRecordAsync(postgres, Changed, Now.AddHours(-(i + 1)), ct));
+            }
+
+            /* 12 offerable forces, each change key 200 characters long, so 10 of them alone pass 8 KB. */
+            var keys = new List<string>();
+            for (int i = 0; i < 12; i++)
+            {
+                string key = "pf:" + new string('k', 200) + i.ToString("D2", CultureInfo.InvariantCulture);
+                keys.Add(key);
+                await ForceAsync(connection, watchId, key, Now.AddMinutes(-(10 * (i + 1))), 1100 + i, ChangeWatchPlanForcing.Manual, ct);
+                await TextAsync(connection, 1100 + i, "0xB" + i.ToString(CultureInfo.InvariantCulture), ct);
+            }
+
+            var json = await DarlingMcpChangeWatchTools.GetChangeWatches(postgres, ChangedName, null, 20, null, McpResponseBudget.DefaultBytes, ct, 0, Now);
+            Assert.True(Encoding.UTF8.GetByteCount(json) <= McpResponseBudget.DefaultBytes);
+            var root = Parse(json);
+
+            /* Every applied change is kept, and the suggestions give way, newest first. */
+            Assert.Equal(applied, AppliedIds(root));
+            Assert.False(root.TryGetProperty("applied_changes_left_out", out _));
+            var shown = SuggestedKeys(root);
+            Assert.InRange(shown.Count, 1, DarlingMcpAppliedChangesSection.SuggestionsShown - 1);
+            Assert.Equal(keys.Take(shown.Count), shown);
+            Assert.Equal(keys.Count - shown.Count, root.GetProperty("applied_suggestions_left_out").GetInt32());
+            Assert.Contains("cut before any applied change", root.GetProperty("applied_suggestions_note").GetString(), StringComparison.Ordinal);
+
+            int appliedBytes = 0;
+            foreach (var property in root.EnumerateObject().Where(p => p.Name.StartsWith("applied_", StringComparison.Ordinal)))
+            {
+                appliedBytes += Encoding.UTF8.GetByteCount(property.Value.GetRawText()) + property.Name.Length + 4;
+            }
+
+            Assert.True(appliedBytes <= DarlingMcpAppliedChangesSection.CapBytes, $"the applied keys took {appliedBytes} bytes");
+        });
+    }
+
+    [Fact]
+    public async Task AWatchIdCall_LeavesSuggestionsOut_TheStateFilterDoesNot_AndAFailedReadMarksOnlyThem()
+    {
+        await WithStoreAsync(Servers(0), async (postgres, connection, ct) =>
+        {
+            var watchId = await BaseWatchAsync(connection, postgres, ct);
+            await ForceAsync(connection, watchId, "pf:one", Now.AddHours(-1), 1201, ChangeWatchPlanForcing.Manual, ct);
+            await TextAsync(connection, 1201, "0xC1", ct);
+
+            var one = await WatchesAsync(postgres, ct, watchId: watchId.ToString());
+            Assert.Equal(watchId, Assert.Single(one.GetProperty("watches").EnumerateArray()).GetProperty("watch_id").GetGuid());
+            Assert.False(one.TryGetProperty("applied_suggestions", out _));
+            Assert.False(one.TryGetProperty("applied_suggestions_without_hash", out _));
+            Assert.False(one.TryGetProperty("applied_changes", out _));
+
+            /* The base watch is closed, so state open lists no watch, and the suggestion is still offered. */
+            var open = await WatchesAsync(postgres, ct, state: "open");
+            Assert.Equal(0, open.GetProperty("watch_count").GetInt32());
+            Assert.Equal(["pf:one"], SuggestedKeys(open));
+
+            /* Views read the text table, so it is renamed away: the suggestions read names it and fails, and nothing else of the reply reads it. */
+            await ExecAsync(connection, ct, "ALTER TABLE collect.query_store_text RENAME TO query_store_text_gone");
+            var failed = await WatchesAsync(postgres, ct);
+            Assert.Equal("unavailable", failed.GetProperty("applied_suggestions_status").GetString());
+            Assert.Contains("could not be read", failed.GetProperty("applied_suggestions_unavailable_reason").GetString(), StringComparison.Ordinal);
+            Assert.False(failed.TryGetProperty("applied_suggestions", out _));
+            Assert.Single(failed.GetProperty("watches").EnumerateArray());
+            Assert.True(failed.TryGetProperty("applied_changes", out _));
+            Assert.True(failed.TryGetProperty("applied_classes", out _));
+            Assert.False(failed.TryGetProperty("applied_status", out _));
+        });
+    }
+
     /// <summary>A measured row written straight to the store on the changed server, <paramref name="hoursAgo"/> hours before now, with a
     /// ceiling of <paramref name="ceiling"/> cores (null for none) and an effect that delivers <paramref name="delivered"/> of a 2-core
     /// ceiling: effect_cores = -delivered x 2.</summary>

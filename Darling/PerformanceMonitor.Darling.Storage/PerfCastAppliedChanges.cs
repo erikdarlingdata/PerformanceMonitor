@@ -46,6 +46,12 @@ public sealed record PerfCastAppliedClassRecord(string ChangeClass, int Applied,
     public bool FarBelow => AppliedChangeRules.IsJudged(ChangeClass) && AppliedChangeRules.IsFarBelow(MeasuredWithCeiling, MedianDeliveredFraction);
 }
 
+/// <summary>One plan force a change watch captured on a server (#10536), read as a candidate applied-change record: the change and its
+/// watch, the query hash its Query Store text row carries (null when the row has no hash yet, or there is no row) and whether a
+/// <c>plan_force</c> query record of that hash on the server lies within <see cref="PerfCastAppliedChangeStore.SuggestionMatchHours"/>
+/// hours of the capture.</summary>
+public sealed record PerfCastPlanForceCandidate(ChangeWatchChange Change, Guid WatchId, string? QueryHash, bool Recorded);
+
 /// <summary>A declared change window that names servers, <c>[StartsAt, EndsAt)</c>, as the applied-change pass reads it.</summary>
 public sealed record PerfCastNamedChangeWindow(IReadOnlyList<int> ServerIds, DateTime StartsAt, DateTime EndsAt);
 
@@ -190,6 +196,42 @@ FROM
 ) AS r
 GROUP BY change_class
 ORDER BY change_class";
+
+    /* The server's plan forces captured in ($2, $3], newest first, at most $5. The query hash comes through collect.query_store_text on
+       (server_id, database_name, query_id), the join the ceilings links read uses; a NULL hash is a text row not filled yet. recorded is
+       true when a plan_force query record of that hash on the server has applied_at within $4 hours of the capture on either side: a
+       user may record their own time, earlier than the capture. The forcing type rides in the description, so the caller filters by it. */
+    private const string PlanForceSuggestionsSql = @"
+SELECT c.change_key,
+       c.watch_id,
+       c.change_time,
+       c.description,
+       c.database_name,
+       c.query_id,
+       c.plan_id,
+       t.query_hash,
+       t.query_hash IS NOT NULL AND EXISTS
+       (
+           SELECT 1
+           FROM config.perfcast_applied_changes AS a
+           WHERE a.server_id = c.server_id
+             AND a.change_class = 'plan_force'
+             AND a.consumer_kind = 'query'
+             AND a.consumer_key = t.query_hash
+             AND a.applied_at >= c.change_time - make_interval(hours => $4)
+             AND a.applied_at <= c.change_time + make_interval(hours => $4)
+       ) AS recorded
+FROM config.change_watch_changes AS c
+LEFT JOIN collect.query_store_text AS t
+  ON  t.server_id = c.server_id
+  AND t.database_name = c.database_name
+  AND t.query_id = c.query_id
+WHERE c.server_id = $1
+  AND c.change_kind = 'plan_force'
+  AND c.change_time > $2
+  AND c.change_time <= $3
+ORDER BY c.change_time DESC, c.change_key DESC
+LIMIT $5";
 
     private const string AppliedTimesSql = @"
 SELECT server_id, applied_at
@@ -353,6 +395,45 @@ WHERE applied_change_id = $1
             double? median = reader.IsDBNull(4) ? null : reader.GetDouble(4);
             rows.Add(new PerfCastAppliedClassRecord(reader.GetString(0), reader.GetInt32(1), reader.GetInt32(2), reader.GetInt32(3),
                 median is double m && double.IsFinite(m) ? Math.Round(m, MedianDigits, MidpointRounding.AwayFromZero) : null));
+        }
+
+        return rows;
+    }
+
+    /// <summary>The hours either side of a plan force's capture inside which a <c>plan_force</c> record of its query counts as that force
+    /// recorded.</summary>
+    public const int SuggestionMatchHours = 24;
+
+    /// <summary>The most plan forces one suggestions read takes, newest first, before the caller filters them by forcing type.</summary>
+    public const int SuggestionReadRows = 50;
+
+    /// <summary>
+    /// #10536: the server's plan forces a change watch captured in <c>(now - BackdateDays, now]</c>, the window the record tool accepts an
+    /// applied time in, newest first, at most <paramref name="limit"/>. Each carries its query hash (null until the Query Store text row has
+    /// one) and whether a record already matches it. Nothing is written.
+    /// </summary>
+    public static async Task<IReadOnlyList<PerfCastPlanForceCandidate>> ReadPlanForceSuggestionsAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime nowUtc, int limit, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        var now = Utc(nowUtc);
+        await using var command = postgres.CreateCommand(PlanForceSuggestionsSql);
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = now.AddDays(-AppliedChangeRules.BackdateDays) });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = now });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = SuggestionMatchHours });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = limit });
+        var rows = new List<PerfCastPlanForceCandidate>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var change = new ChangeWatchChange(
+                reader.GetString(0), "plan_force", Utc(reader.GetDateTime(2)), reader.GetString(3),
+                reader.IsDBNull(4) ? null : reader.GetString(4),
+                reader.IsDBNull(5) ? null : reader.GetInt64(5),
+                reader.IsDBNull(6) ? null : reader.GetInt64(6));
+            rows.Add(new PerfCastPlanForceCandidate(change, reader.GetGuid(1), reader.IsDBNull(7) ? null : reader.GetString(7), reader.GetBoolean(8)));
         }
 
         return rows;
