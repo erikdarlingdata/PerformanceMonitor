@@ -1482,7 +1482,7 @@ public sealed class AlertsConfig
     [JsonPropertyName("longRunningQueryExcludeWaitFor")]
     public bool LongRunningQueryExcludeWaitFor { get; set; } = true;
 
-    /// <summary>Exclude backups (default true): BACKUP and RESTORE statements, and the BACKUPTHREAD and BACKUPIO waits.</summary>
+    /// <summary>Exclude backups (default true): requests whose command or statement is BACKUP or RESTORE, and the BACKUPTHREAD and BACKUPIO waits.</summary>
     [JsonPropertyName("longRunningQueryExcludeBackups")]
     public bool LongRunningQueryExcludeBackups { get; set; } = true;
 

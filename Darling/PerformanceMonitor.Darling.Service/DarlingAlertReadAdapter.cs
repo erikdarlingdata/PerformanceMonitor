@@ -1194,9 +1194,12 @@ LIMIT $3";
     /* #10169: the switch matches BACKUP and RESTORE statements as well as the two backup waits. A backup sample that is waiting on
        something else (ASYNC_IO_COMPLETION, say) used to stay in the read, so a long backup still raised the alert and one that
        alternated between waits left the read and came back. The statement test is anchored at the start of the text (leading
-       whitespace allowed), so a SELECT that only mentions a backup column or table is kept. NULL text is kept. */
+       whitespace allowed), so a SELECT that only mentions a backup column or table is kept. NULL text is kept.
+       #10165: the request's command (sys.dm_exec_requests.command, BACKUP DATABASE or RESTORE VERIFYONLY) is matched on its first word too, so a
+       backup sample with no statement text, or in any wait, still leaves the read. NULL command (a row stored before V350) is kept: it falls
+       back to the wait and text match. */
     public const string BackupsFilter =
-        "AND (r.wait_type IS NULL OR r.wait_type NOT IN ('BACKUPTHREAD', 'BACKUPIO'))\n    AND (r.query_text IS NULL OR r.query_text !~* '^\\s*(backup|restore)\\y')";
+        "AND (r.wait_type IS NULL OR r.wait_type NOT IN ('BACKUPTHREAD', 'BACKUPIO'))\n    AND (r.query_text IS NULL OR r.query_text !~* '^\\s*(backup|restore)\\y')\n    AND (r.command IS NULL OR r.command !~* '^\\s*(backup|restore)\\y')";
     public const string MiscWaitsFilter = "AND (r.wait_type IS NULL OR r.wait_type NOT IN ('XE_LIVE_TARGET_TVF'))";
     public const string CdcFilter = "AND COALESCE(r.is_cdc_capture, FALSE) = FALSE";
 

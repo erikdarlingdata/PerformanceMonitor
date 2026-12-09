@@ -39,7 +39,7 @@ public sealed class StatementScrubLiveReadTests
 
     private static object[] SnapshotRow(string text, string? estimatedPlan, string? livePlan)
     {
-        var row = new object[35];
+        var row = new object[36];
         Array.Fill(row, DBNull.Value);
         row[0] = 55;                                  /* session_id */
         row[3] = text;                                /* query text */
