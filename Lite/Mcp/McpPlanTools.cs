@@ -44,8 +44,8 @@ public sealed class McpPlanTools
 
     /// <summary>The procedure twin of <see cref="ReadQueryStatsPlanAsync"/> (see there).</summary>
     internal static async Task<string?> ReadProcedurePlanAsync(
-        LocalDataService dataService, int serverId, string planHandle, int maxOutputChars = int.MaxValue) =>
-        FilterStoredPlan(await dataService.GetCachedProcedurePlanAsync(serverId, planHandle), maxOutputChars);
+        LocalDataService dataService, int serverId, string planHandle, int maxOutputChars = int.MaxValue, CancellationToken cancellationToken = default) =>
+        FilterStoredPlan(await dataService.GetCachedProcedurePlanAsync(serverId, planHandle, cancellationToken), maxOutputChars);
 
     /// <summary>The live Query Store fetch of <see cref="ReadQueryStatsPlanAsync"/>'s family (see there).</summary>
     internal static async Task<string?> ReadQueryStorePlanAsync(
@@ -167,7 +167,7 @@ public sealed class McpPlanTools
         "Analyzes an execution plan from procedure stats by plan_handle. " +
         "Use after get_top_procedures_by_cpu to understand why a procedure is expensive. " +
         "Returns warnings, missing indexes (column lists, the optimizer's statement-scoped impact estimate labelled impact_basis, and create_statement, the optimizer's suggested CREATE INDEX for this statement: corroboration for a statement already measured slow, never a diagnosis, and every row carries the fixed caveat, the estimate is per-statement, an index is a per-table commitment with write cost and regression risk for other plans, so test it), parameters, memory grants, and top_operators, a stated cut of the operators_cap most expensive operators per statement, with operators_returned / total_operators / truncated, ranked by operators_ranked_by: measured self_elapsed_ms (the operator's own time, its children's time excluded, null on an exchange, whose elapsed is time waiting on its neighbours rather than work, so it ranks after every operator with an own time) when the plan has runtime statistics, otherwise the optimizer's cost_percent estimate. On an estimated plan, an operator whose own cost cannot be told (its subtree cost is capped at the statement cost, or a child's is) is not ranked by cost: not_ranked_cost_unknown lists it with the reason, and a top_operators row carries a cost_note when its cost_percent of 0 is no measurement. In top_operators, estimated_rows is the optimizer's estimate for one execution and actual_rows is the total across every execution, so set actual_rows beside expected_rows, the estimate times actual_executions on the inner side of a Nested Loops join and the estimate itself everywhere else; expected_rows and actual_executions are null without runtime statistics. " +
-        "Lite never captures plans, so on Lite a miss is always not_collected and never a sign the plan was evicted from the cache: pass the plan XML to analyze_plan_xml, or use Darling, which keeps plans. Each statement also lists statistics_loaded: the statistics the optimizer loaded while compiling the statement (OptimizerStatsUsage; the plan does not say which drove the estimates), most-modified first, capped at statistics_cap, with modification_count, table_rows, modified_percent, stale_at_compile (true when modification_count passed the SQL Server 2016+ automatic update threshold at compatibility level 130 or higher, using the plan's table cardinality n: 500 when n is 500 or less, otherwise the smaller of 500 + 0.2 x n and sqrt(1000 x n): a lead about the statistic's state at compile, not a cause of the estimate or plan shape; approximate, since SQL Server measures rows at the statistic's last update and temp tables use other thresholds, and compatibility levels below 130 use 500 + 20% of the rows; null when table_rows is null), last_update (server local time) and sampling_percent as of compile; statistics_status says recorded, not_in_plan or no_query_plan.")]
+        "Lite never captures plans, so on Lite a miss is always not_collected and never a sign the plan was evicted from the cache: pass the plan XML to analyze_plan_xml, or use Darling, which keeps plans. Each statement also lists statistics_loaded: the statistics the optimizer loaded while compiling the statement (OptimizerStatsUsage; the plan does not say which drove the estimates), most-modified first, capped at statistics_cap, with modification_count, table_rows, modified_percent, stale_at_compile (true when modification_count passed the SQL Server 2016+ automatic update threshold at compatibility level 130 or higher, using the plan's table cardinality n: 500 when n is 500 or less, otherwise the smaller of 500 + 0.2 x n and sqrt(1000 x n): a lead about the statistic's state at compile, not a cause of the estimate or plan shape; approximate, since SQL Server measures rows at the statistic's last update and temp tables use other thresholds, and compatibility levels below 130 use 500 + 20% of the rows; null when table_rows is null), last_update (server local time) and sampling_percent as of compile; statistics_status says recorded, not_in_plan or no_query_plan. Accepts task mode (MCP Tasks): a client that sends the Tasks extension gets a task handle at once and reads this same result with tasks/get, or stops the work with tasks/cancel. Any other client gets the result in the call.")]
     public static async Task<string> AnalyzeProcedurePlan(
         LocalDataService dataService,
         ServerManager serverManager,
@@ -180,7 +180,7 @@ public sealed class McpPlanTools
 
         try
         {
-            var xml = await ReadProcedurePlanAsync(dataService, resolved.ServerId, plan_handle);
+            var xml = await ReadProcedurePlanAsync(dataService, resolved.ServerId, plan_handle, cancellationToken: cancellationToken);
             /* GetCachedProcedurePlanAsync reads the same query_stats.query_plan_xml (matched on plan_handle), which
                Lite never fills, so this miss is "Lite does not keep plans" too. The engine answer stays first. */
             if (string.IsNullOrEmpty(xml))
@@ -188,7 +188,7 @@ public sealed class McpPlanTools
                     ?? PlansNotKept();
 
             // #4530: one store read per call so rule 38 can see the server's edition/MAXDOP.
-            var metadata = await dataService.GetServerMetadataForPlanAnalysisAsync(resolved.ServerId);
+            var metadata = await dataService.GetServerMetadataForPlanAnalysisAsync(resolved.ServerId, cancellationToken: cancellationToken);
             return AnalyzeFilteredPlan(xml, resolved.DisplayName, "procedure_stats", plan_handle, App.AnalyzerConfig, metadata, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

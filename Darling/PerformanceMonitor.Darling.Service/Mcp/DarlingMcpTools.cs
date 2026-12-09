@@ -278,10 +278,14 @@ public sealed class DarlingMcpTools
             /* #10446: the read runs after the drill-downs, so it ends at the pass's last instant like the reads no stage owns.
                One it ends leaves each target's state_note saying the state was not read, and the reply names the read in
                reads_left_out. The findings are whole, so the pass's stored-or-not answer above is unchanged. */
-            using var passEnd = new CancellationTokenSource();
+            /* #9563: the source is linked to the tool's token, so a tasks/cancel that lands here stops the read as well as the
+               instant. The reader reports either end as a read left out for time, so a cancel from the caller is rethrown
+               below and leaves the tool (the catch filter lets it out) rather than becoming a partial answer. */
+            using var passEnd = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             passClock.Arm(passEnd, analysisService.OnDemandPassEndBudget);
             var (forcePlanStates, forcePlanStateNote, forcePlanStateLeftOut) =
                 await DarlingForcePlanTargetStateReader.TryReadByAsync(postgres, resolved.ServerId, findings, McpCommandDeadlines.ReadSeconds, passEnd.Token, logger: logger);
+            cancellationToken.ThrowIfCancellationRequested();
             if (forcePlanStateLeftOut)
             {
                 stageCuts = stageCuts with { Reads = [.. stageCuts.Reads, StageTimeBudget.ForcePlanState] };

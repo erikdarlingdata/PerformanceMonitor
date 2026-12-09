@@ -127,6 +127,27 @@ public sealed class McpTasksTests : IClassFixture<SharedDuckDbFixture>, IDisposa
         Assert.Equal(synchronous, TextOf(finished.Result.Deserialize<CallToolResult>(McpJsonUtilities.DefaultOptions)!));
     }
 
+    /// <summary>
+    /// compare_analysis is one of the three tools Lite serves as a task, as Darling does. Before it joined the list a task-mode call
+    /// answered as a plain synchronous call, so the client got no task handle.
+    /// </summary>
+    [Fact]
+    public async Task CompareAnalysisAsATask_IsAcceptedAsATaskAndFinishesWithTheSynchronousStatus()
+    {
+        await using var app = await StartHostAsync();
+        await using var plain = await ClientAsync(app, "token-one", withTasks: false);
+        await using var tasks = await ClientAsync(app, "token-one", withTasks: true);
+
+        var synchronous = TextOf(await plain.CallToolAsync("compare_analysis", cancellationToken: TestContext.Current.CancellationToken));
+
+        var answer = await tasks.CallToolAsTaskAsync(new CallToolRequestParams { Name = "compare_analysis" }, TestContext.Current.CancellationToken);
+        Assert.True(answer.IsTask, "compare_analysis is served as a task to a client that sent the Tasks extension");
+
+        var finished = Assert.IsType<CompletedTaskResult>(await UntilFinishedAsync(tasks, answer.TaskCreated!.TaskId));
+        var taskText = TextOf(finished.Result.Deserialize<CallToolResult>(McpJsonUtilities.DefaultOptions)!);
+        Assert.Equal(JsonNode.Parse(synchronous)!["status"]?.ToString(), JsonNode.Parse(taskText)!["status"]?.ToString());
+    }
+
     [Fact]
     public async Task ATask_IsReadableOnlyByTheCallerThatMadeIt()
     {

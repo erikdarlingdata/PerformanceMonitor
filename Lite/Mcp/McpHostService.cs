@@ -319,7 +319,7 @@ public sealed class McpHostService : BackgroundService
                Required for clients like Google Antigravity that don't echo the session id,
                which otherwise connect but list zero tools (issue #1074). */
             .WithHttpTransport(options => options.Stateless = true)
-            /* #9563: analyze_server is served as an MCP Task to a client that sends the Tasks extension, and as a plain call to any other. Before the
+            /* #9563: analyze_server, compare_analysis and analyze_procedure_plan are served as MCP Tasks to a client that sends the Tasks extension, and as a plain call to any other. Before the
                call-tool filters (AddCallToolFilters), so its filter is the outermost and the task runs through all of them. Task ids are scoped to
                the caller that made them, and stopping the host cancels the running tasks (McpTasks). */
             .WithOwnedTasks(TaskTools, TaskCallerOf)
@@ -591,14 +591,8 @@ public sealed class McpHostService : BackgroundService
         }
     }
 
-    /// <summary>
-    /// The call-tool filters, in registration order: the unknown-argument guard (#3870), the write confirmation (#9562), the <c>database_name</c> resolution
-    /// (#9065), the data-detail filter (#5820, <c>mcp_data_detail</c>), then the statement filter (#4348). The same objects Darling's host registers, in
-    /// its order, from <c>PerformanceMonitor.Common</c>, so the two SKUs cannot answer differently. Lite's write and
-    /// investigation gates are not filters: an unserved tool is absent from the served collection. Registered through this one method so a test can start a server with the REAL list.
-    /// </summary>
-    /// <summary>The tools served as MCP Tasks (#9563): the one that runs long. Darling serves two more, compare_analysis and analyze_procedure_plan.</summary>
-    internal static readonly IReadOnlySet<string> TaskTools = new HashSet<string>(StringComparer.Ordinal) { "analyze_server" };
+    /// <summary>The tools served as MCP Tasks (#9563): the three that run long, the same three Darling serves.</summary>
+    internal static readonly IReadOnlySet<string> TaskTools = new HashSet<string>(StringComparer.Ordinal) { "analyze_server", "compare_analysis", "analyze_procedure_plan" };
 
     /// <summary>The caller a task belongs to (#9563): the bearer token the request presented, as a hash so the token is not held. The host admits one
     /// token, so every admitted caller is the same caller, and a token that is replaced (<see cref="ReplaceToken"/>) is a new one, with no
@@ -609,6 +603,12 @@ public sealed class McpHostService : BackgroundService
         return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(authorization)));
     }
 
+    /// <summary>
+    /// The call-tool filters, in registration order: the unknown-argument guard (#3870), the write confirmation (#9562), the <c>database_name</c> resolution
+    /// (#9065), the data-detail filter (#5820, <c>mcp_data_detail</c>), then the statement filter (#4348). The same objects Darling's host registers, in
+    /// its order, from <c>PerformanceMonitor.Common</c>, so the two SKUs cannot answer differently. Lite's write and
+    /// investigation gates are not filters: an unserved tool is absent from the served collection. Registered through this one method so a test can start a server with the REAL list.
+    /// </summary>
     internal static void AddCallToolFilters(IMcpRequestFilterBuilder filters) =>
         AddCallToolFiltersWithLookupDeadline(filters, McpDatabaseNameFilter.LookupDeadline);
 
