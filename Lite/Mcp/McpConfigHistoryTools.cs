@@ -259,8 +259,6 @@ public sealed class McpConfigHistoryTools
                 changes = rows.Select(r => new
                 {
                     change_time = r.ChangeTime.ToString("o"),
-                    /* #11187: change_time is the first capture that showed the new state; the change happened after this earlier capture. */
-                    previous_capture_time = r.PreviousCaptureTime?.ToString("o"),
                     trace_flag = r.TraceFlag,
                     previous_status = r.PreviousStatusDisplay,
                     new_status = r.NewStatusDisplay,

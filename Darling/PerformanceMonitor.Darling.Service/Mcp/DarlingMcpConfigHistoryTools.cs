@@ -299,8 +299,6 @@ public sealed class DarlingMcpConfigHistoryTools
             var result = changes.Select(c => new
             {
                 change_time = c.ChangeTime.ToString("o"),
-                /* #11187: change_time is the first capture that showed the new state; the change happened after this earlier capture. Lite's twin. */
-                previous_capture_time = c.PreviousCaptureTime?.ToString("o"),
                 trace_flag = c.TraceFlag,
                 change_type = c.ChangeType,
                 previous_status = c.PreviousStatus,

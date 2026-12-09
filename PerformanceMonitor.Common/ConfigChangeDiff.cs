@@ -434,11 +434,11 @@ public static class ConfigChangeDiff
             {
                 if (!prevSnap.TryGetValue(flag, out var p))
                 {
-                    changes.Add(new TraceFlagChange(changeTime, flag, null, c.Status, c.IsGlobal, c.IsSession, "enabled", previousCaptureTime));
+                    changes.Add(new TraceFlagChange(changeTime, flag, null, c.Status, c.IsGlobal, c.IsSession, "enabled"));
                 }
                 else if (p.Status != c.Status || p.IsGlobal != c.IsGlobal || p.IsSession != c.IsSession)
                 {
-                    changes.Add(new TraceFlagChange(changeTime, flag, p.Status, c.Status, c.IsGlobal, c.IsSession, "modified", previousCaptureTime));
+                    changes.Add(new TraceFlagChange(changeTime, flag, p.Status, c.Status, c.IsGlobal, c.IsSession, "modified"));
                 }
             }
 
@@ -446,7 +446,7 @@ public static class ConfigChangeDiff
             {
                 if (!curSnap.ContainsKey(flag))
                 {
-                    changes.Add(new TraceFlagChange(changeTime, flag, p.Status, null, p.IsGlobal, p.IsSession, "disabled", previousCaptureTime));
+                    changes.Add(new TraceFlagChange(changeTime, flag, p.Status, null, p.IsGlobal, p.IsSession, "disabled"));
                 }
             }
         }
