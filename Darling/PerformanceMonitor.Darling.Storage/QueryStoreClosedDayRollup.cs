@@ -694,6 +694,36 @@ WHERE day_utc < ($1 - make_interval(days => $2))::date
   AND NOT removed
 RETURNING server_id, day_utc;";
 
+    /// <summary>#11147: deletes every per-hour slicer row before the retention edge's first day, whether or not its day has a built row. A
+    /// build without the per-hour table removes a day's grid and slicer rows and leaves its per-hour rows, and once that build has pruned the
+    /// day's built row nothing marks the day again. The recursive part walks the primary key one server at a time, so each server's delete is
+    /// a range of the key below the edge. The edge is <see cref="GcMarkRemovedSql"/>'s. $1 now, $2 retention days.</summary>
+    public const string GcDeleteSlicerHoursBeforeEdgeSql = @"
+WITH RECURSIVE servers AS
+(
+    (
+        SELECT r.server_id
+        FROM collect.query_store_slicer_hour_rollup AS r
+        ORDER BY r.server_id
+        LIMIT 1
+    )
+    UNION ALL
+    SELECT
+    (
+        SELECT r.server_id
+        FROM collect.query_store_slicer_hour_rollup AS r
+        WHERE r.server_id > s.server_id
+        ORDER BY r.server_id
+        LIMIT 1
+    )
+    FROM servers AS s
+    WHERE s.server_id IS NOT NULL
+)
+DELETE FROM collect.query_store_slicer_hour_rollup AS h
+USING servers AS s
+WHERE h.server_id = s.server_id
+  AND h.hour_utc < CAST(($1 - make_interval(days => $2))::date AS timestamp);";
+
     /// <summary>Keeps only the newest removed day of each server: it is the line no build goes back across.</summary>
     public const string GcPruneRemovedSql = @"
 DELETE FROM collect.query_store_closed_day_built AS b
@@ -1445,7 +1475,7 @@ WHERE b.server_id = f.server_id
     }
 
     /// <summary>Removes the days wholly before the retention edge (#9287) from both rollups and leaves each server's newest removed day in the built
-    /// table, in one transaction; returns how many (server, day) went.</summary>
+    /// table, and deletes every per-hour slicer row before the edge (#11147), in one transaction; returns how many (server, day) went.</summary>
     public static async Task<long> GcAsync(
         NpgsqlConnection connection, DateTime nowUtc, int retentionDays, CancellationToken cancellationToken)
     {
@@ -1473,6 +1503,14 @@ WHERE b.server_id = f.server_id
         {
             await using var prune = new NpgsqlCommand(GcPruneRemovedSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds };
             await prune.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        /* #11147: on every pass, also one that marks no day: the per-hour rows a build without that table left behind have no built row to mark. */
+        await using (var hours = new NpgsqlCommand(GcDeleteSlicerHoursBeforeEdgeSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
+        {
+            hours.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(nowUtc) });
+            hours.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = retentionDays });
+            await hours.ExecuteNonQueryAsync(cancellationToken);
         }
 
         await transaction.CommitAsync(cancellationToken);
