@@ -58,7 +58,8 @@ public sealed class CollectorEverSucceededPlanLiveTests
         /* No background policy job reshapes the chunks under the plan assertion. */
         await ExecAsync(connection, ct, "SELECT _timescaledb_functions.stop_background_workers()");
 
-        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        /* No assertion depends on where a chunk boundary falls: 8 days of 1-day chunks leave at least 4 older than 3 days in any layout. */
+        var now = DateTime.SpecifyKind(LiveClock.Now(), DateTimeKind.Unspecified);
         var nextId = 9_110_440_000_000L;
         nextId = await InsertRunsAsync(connection, ct, AllFailedServerId, s_otherCollectors, now, TimeSpan.FromMinutes(15), "SUCCESS", nextId);
         nextId = await InsertRunsAsync(connection, ct, AllFailedServerId, ["server_config"], now, TimeSpan.FromHours(1), "TIMEOUT", nextId);
@@ -89,9 +90,13 @@ public sealed class CollectorEverSucceededPlanLiveTests
         Assert.DoesNotContain("idx_collection_log_status_time", allFailed, StringComparison.Ordinal);
         var removed = Regex.Matches(allFailed, @"Rows Removed by Filter: (\d+)").Sum(m => long.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture));
         Assert.True(removed < s_otherRowsPerDay, $"the all-failed probe rejected {removed} rows, so it read other collectors' rows:\n{allFailed}");
+        /* A compressed chunk gives up only server_config's segment: at most its hourly rows, never the other collectors' 15-minute rows. */
+        var decompressed = Regex.Matches(allFailed, @"(?:DecompressChunk|ColumnarScan)[^\n]*\(actual rows=(\d+)")
+            .Sum(m => long.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture));
+        Assert.True(decompressed <= (Days + 1) * 24, $"the all-failed probe decompressed {decompressed} rows, more than server_config's own:\n{allFailed}");
 
         /* Healthy: the newest chunk holds a success, so the descent stops there and no compressed chunk is decompressed. */
-        Assert.DoesNotMatch(@"DecompressChunk[^\n]*\(actual rows=", healthy);
+        Assert.DoesNotMatch(@"(?:DecompressChunk|ColumnarScan)[^\n]*\(actual rows=", healthy);
         Assert.Contains("idx_collection_log_watermark", healthy, StringComparison.Ordinal);
     }
 
