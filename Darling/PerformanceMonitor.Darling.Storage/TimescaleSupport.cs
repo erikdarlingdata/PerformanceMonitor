@@ -9257,12 +9257,19 @@ AND   j.hypertable_name = '{relation}'";
     /// #10567: does this store's TimescaleDB catalog have the compression settings columns
     /// <see cref="OldestRowSql"/> reads with <c>batchMetadata</c>? One boolean row. When it reads false the gate
     /// statement is built without them and every oldest-row read is the plain <c>min</c>, so a TimescaleDB that
-    /// renames them still parses the gate statement.
+    /// renames them still parses the gate statement. #11141: it also names the catalog table and the two functions
+    /// the walk of a real-time continuous aggregate reads its watermark with, so a TimescaleDB without them builds the
+    /// plain statement too.
     /// </summary>
     internal const string BatchMetadataCatalogSql =
-        "SELECT count(*) = 3 FROM pg_attribute"
+        "SELECT (SELECT count(*) FROM pg_attribute"
         + " WHERE attrelid = to_regclass('_timescaledb_catalog.compression_settings')"
-        + " AND attname IN ('relid', 'compress_relid', 'orderby') AND NOT attisdropped";
+        + " AND attname IN ('relid', 'compress_relid', 'orderby') AND NOT attisdropped) = 3"
+        + " AND (SELECT count(*) FROM pg_attribute"
+        + " WHERE attrelid = to_regclass('_timescaledb_catalog.continuous_agg')"
+        + " AND attname IN ('mat_hypertable_id', 'user_view_schema', 'user_view_name') AND NOT attisdropped) = 3"
+        + " AND to_regprocedure('_timescaledb_functions.cagg_watermark(integer)') IS NOT NULL"
+        + " AND to_regprocedure('_timescaledb_functions.to_timestamp_without_timezone(bigint)') IS NOT NULL";
 
     /// <summary>
     /// #10567: the oldest <paramref name="column"/> value of <c>collect.<paramref name="relation"/></c> that
@@ -9284,8 +9291,15 @@ AND   j.hypertable_name = '{relation}'";
     /// <para>The plain <c>min</c> answers when the walk cannot: a compressed chunk with no metadata column for the
     /// column (not in the orderby, not a <c>timestamp</c>, or a TimescaleDB that names it differently) stops the
     /// walk there, and no chunk at all, every chunk empty, or a relation that is not a hypertable leaves it with no
-    /// row. A real-time continuous aggregate (<c>materialized_only = false</c>, the baseline aggregates) is not
-    /// walked, because its view also aggregates the raw rows above its watermark.</para>
+    /// row.</para>
+    ///
+    /// <para>#11141: a real-time continuous aggregate (<c>materialized_only = false</c>, the baseline aggregates) is
+    /// walked too, but only its materialization hypertable's rows below the aggregate's watermark count. Its view is
+    /// those rows plus raw-computed buckets at or above the watermark (a raw bucket is never below it), so when the walk
+    /// finds a row below the watermark that row's bucket is the view's <c>min</c>: the walk reads the oldest chunk that
+    /// holds a row and every row of a later chunk is newer than every row of that chunk. A walk value at or above the
+    /// watermark is not a row the view shows, and a watermark that is NULL compares as no row, so both leave the
+    /// plain <c>min</c> through the view to answer.</para>
     /// </summary>
     internal static string OldestRowSql(string relation, string column, string filter, bool batchMetadata)
     {
@@ -9308,6 +9322,16 @@ AND   j.hypertable_name = '{relation}'";
             + $" THEN (SELECT min({column}) FROM collect.{relation} WHERE {column} >= {step}.lo AND {column} < {step}.hi) END";
         string Blind(string step) => $"{step}.compressed AND {step}.batch_min IS NULL";
 
+        /* The bound a walked value must be under to be a row the relation shows (#11141): infinity for a hypertable and a
+           materialized-only aggregate (their view is every materialized row), the aggregate's watermark for a real-time one,
+           and infinity when the relation is no aggregate at all. The watermark is read only for a real-time aggregate, as
+           the engine reads it for the view's own rewrite. */
+        var visibleBelow = $"(CASE WHEN EXISTS (SELECT 1 FROM timescaledb_information.continuous_aggregates AS rt"
+            + $" WHERE rt.view_schema = 'collect' AND rt.view_name = '{relation}' AND rt.materialized_only = false)"
+            + $" THEN (SELECT _timescaledb_functions.to_timestamp_without_timezone(_timescaledb_functions.cagg_watermark(cc.mat_hypertable_id))"
+            + $" FROM _timescaledb_catalog.continuous_agg AS cc WHERE cc.user_view_schema = 'collect' AND cc.user_view_name = '{relation}')"
+            + $" ELSE 'infinity'::timestamp END)";
+
         /* Recursive, so the walk stops by construction: each step reads the next chunk only while the step before
            found no row and could read its chunk. A join to the chunk list under ORDER BY ... LIMIT 1 is not lazy,
            because the planner sorts above the join and probes every chunk first. */
@@ -9323,7 +9347,7 @@ AND   j.hypertable_name = '{relation}'";
             + $" WHERE cs.relid = to_regclass(format('%I.%I', ch.chunk_schema, ch.chunk_name)) AND cs.compress_relid IS NOT NULL) AS m ON true"
             + $" WHERE ch.hypertable_schema = COALESCE(ca.materialization_hypertable_schema, 'collect')"
             + $" AND ch.hypertable_name = COALESCE(ca.materialization_hypertable_name, '{relation}')"
-            + $" AND ca.materialized_only IS DISTINCT FROM false),"
+            + $"),"
             + $" walk (lo, mn, blind) AS ("
             + $"SELECT first_chunk.lo, {Probe("first_chunk")}, {Blind("first_chunk")}"
             + $" FROM (SELECT cr.* FROM chunk_ranges AS cr ORDER BY cr.lo LIMIT 1) AS first_chunk"
@@ -9331,7 +9355,7 @@ AND   j.hypertable_name = '{relation}'";
             + $" SELECT next_chunk.lo, {Probe("next_chunk")}, {Blind("next_chunk")}"
             + $" FROM walk CROSS JOIN LATERAL (SELECT cr.* FROM chunk_ranges AS cr WHERE cr.lo > walk.lo ORDER BY cr.lo LIMIT 1) AS next_chunk"
             + $" WHERE walk.mn IS NULL AND NOT walk.blind)"
-            + $" SELECT walk.mn FROM walk WHERE walk.mn IS NOT NULL LIMIT 1),"
+            + $" SELECT walk.mn FROM walk WHERE walk.mn IS NOT NULL AND walk.mn < {visibleBelow} LIMIT 1),"
             + $" {plain})";
     }
 
@@ -9470,10 +9494,58 @@ AND   j.hypertable_name = '{relation}'";
             throw new ArgumentNullException(nameof(coverageRelations));
         }
 
+        if (!batchMetadata)
+        {
+            /* The plain min statement, text unchanged: it is what a catalog without the walk's columns builds. */
+            return BuildRetentionArmSafetySql(relation, sourceTimeColumn, coverageRelations, absentRelations, batchMetadata, expression => expression);
+        }
+
+        /* #11141: an oldest-row expression the statement names more than once is read once. A leaf slot (a baseline
+           aggregate gated on itself) names its relation in source_oldest, source_oldest_0 and coverage_oldest_0, and
+           PostgreSQL runs each copy of an identical subquery. A first pass counts the identical expressions, and the
+           second reads each repeated one from a MATERIALIZED CTE, so it is evaluated once whatever the planner would
+           have inlined. Every reference is the one value the expression gave, so no answer changes. */
+        var uses = new List<(string Expression, int Count)>();
+        BuildRetentionArmSafetySql(relation, sourceTimeColumn, coverageRelations, absentRelations, batchMetadata, expression =>
+        {
+            var at = uses.FindIndex(u => string.Equals(u.Expression, expression, StringComparison.Ordinal));
+            if (at < 0)
+            {
+                uses.Add((expression, 1));
+            }
+            else
+            {
+                uses[at] = (expression, uses[at].Count + 1);
+            }
+
+            return expression;
+        });
+
+        var shared = uses.Where(u => u.Count > 1).Select(u => u.Expression).ToList();
+        var body = BuildRetentionArmSafetySql(relation, sourceTimeColumn, coverageRelations, absentRelations, batchMetadata, expression =>
+        {
+            var at = shared.FindIndex(s => string.Equals(s, expression, StringComparison.Ordinal));
+            return at < 0 ? expression : $"(SELECT mn FROM oldest_{at})";
+        });
+
+        if (shared.Count == 0)
+        {
+            return body;
+        }
+
+        return "WITH " + string.Join("," + Environment.NewLine + "     ", shared.Select((expression, at) => $"oldest_{at} AS MATERIALIZED (SELECT {expression} AS mn)"))
+            + Environment.NewLine + body;
+    }
+
+    private static string BuildRetentionArmSafetySql(
+        string relation, string sourceTimeColumn, IReadOnlyList<string> coverageRelations, IReadOnlySet<string>? absentRelations,
+        bool batchMetadata, Func<string, string> shareOldest)
+    {
+
         /* The FIRST column stays one shared, unfiltered source_oldest — the empty-store check
            (MeasureRetentionCoverageAsync reads column 0 only for that) must see every row regardless of
            any slot's own filter. */
-        var sourceOldest = $"{OldestRowSql(relation, sourceTimeColumn, string.Empty, batchMetadata)} AS source_oldest";
+        var sourceOldest = $"{shareOldest(OldestRowSql(relation, sourceTimeColumn, string.Empty, batchMetadata))} AS source_oldest";
 
         /* Per-slot source filter (#4300, #4423) applies ONLY to query_stats and procedure_stats — the two
            relations whose successors bake IntervalHonestSourceFilter (or an equivalent WHERE) into their
@@ -9547,15 +9619,15 @@ AND   j.hypertable_name = '{relation}'";
                 : string.Empty;
             var successorFloorWhere = successorFilter.Length == 0 ? string.Empty : $" WHERE {successorFilter}";
             var successorFloor = batchMetadata && successorFilter.Length == 0
-                ? OldestRowSql(relation, sourceTimeColumn, string.Empty, batchMetadata: true)
+                ? shareOldest(OldestRowSql(relation, sourceTimeColumn, string.Empty, batchMetadata: true))
                 : $"(SELECT min(src.{sourceTimeColumn}) FROM collect.{relation} AS src{successorFloorWhere})";
             var legacySpan = legacy is null
                 ? string.Empty
                 : batchMetadata
-                    ? $"(SELECT {OldestRowSql(legacy, "bucket", string.Empty, batchMetadata: true)} AS mn, (SELECT max(bucket) FROM collect.{legacy}) AS mx)"
+                    ? $"(SELECT {shareOldest(OldestRowSql(legacy, "bucket", string.Empty, batchMetadata: true))} AS mn, (SELECT max(bucket) FROM collect.{legacy}) AS mx)"
                     : $"(SELECT min(bucket) AS mn, max(bucket) AS mx FROM collect.{legacy})";
             var successorOldest = batchMetadata
-                ? $"(SELECT {OldestRowSql(c, "bucket", string.Empty, batchMetadata: true)} AS mn)"
+                ? $"(SELECT {shareOldest(OldestRowSql(c, "bucket", string.Empty, batchMetadata: true))} AS mn)"
                 : $"(SELECT min(bucket) AS mn FROM collect.{c})";
             var subquery = legacy is not null
                 ? $"(SELECT CASE{Environment.NewLine}"
@@ -9570,8 +9642,8 @@ AND   j.hypertable_name = '{relation}'";
                 + $"           END{Environment.NewLine}"
                 + $"     FROM {legacySpan} l{Environment.NewLine}"
                 + $"     CROSS JOIN {successorOldest} s)"
-                : OldestRowSql(c, "bucket", string.Empty, batchMetadata);
-            var slotSourceOldest = $"    {OldestRowSql(relation, sourceTimeColumn, SlotSourceFilterFor(c), batchMetadata)} AS source_oldest_{i}";
+                : shareOldest(OldestRowSql(c, "bucket", string.Empty, batchMetadata));
+            var slotSourceOldest = $"    {shareOldest(OldestRowSql(relation, sourceTimeColumn, SlotSourceFilterFor(c), batchMetadata))} AS source_oldest_{i}";
             return $"{slotSourceOldest},{Environment.NewLine}    {subquery} AS coverage_oldest_{i}";
         });
 

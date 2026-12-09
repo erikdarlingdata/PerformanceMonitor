@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Linq;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Darling.Storage;
@@ -163,6 +164,100 @@ public sealed class RetentionArmGateOldestRowLiveTests
             await ExecuteAsync(connection, "CALL refresh_continuous_aggregate('collect.batch_hourly', '2026-03-25', '2026-04-14')");
             await AssertSameBucketAsync(connection, "batch_hourly", "bucket", new DateTime(2026, 4, 1, 1, 0, 0), "a compressed continuous aggregate refreshed into its compressed chunk");
         });
+    }
+
+    /// <summary>#11141: a leaf slot (a baseline aggregate gated on itself) names its relation in three columns, and
+    /// the statement reads each repeated oldest-row expression once, from a materialized CTE. The plain statement keeps
+    /// its text.</summary>
+    [Fact]
+    public void RetentionArmSafetySql_LeafSlot_ReadsItsRelationOnce()
+    {
+        var plain = TimescaleSupport.RetentionArmSafetySql(RealtimeView, "bucket", new[] { RealtimeView });
+        Assert.DoesNotContain("WITH ", plain);
+        Assert.Equal(3, Count(plain, "(SELECT min(bucket) FROM collect.rt_baseline)"));
+
+        var shared = TimescaleSupport.RetentionArmSafetySql(RealtimeView, "bucket", new[] { RealtimeView }, null, batchMetadata: true);
+        Assert.StartsWith("WITH oldest_0 AS MATERIALIZED (", shared);
+        Assert.Equal(3, Count(shared, "(SELECT mn FROM oldest_0)"));
+        Assert.Equal(1, Count(shared, "timescaledb_information.chunks"));
+    }
+
+    /// <summary>#11141: the walk of a real-time continuous aggregate gives the plain <c>min</c> through its view in
+    /// every shape: empty, nothing materialized below the watermark with raw rows above it, a populated baseline, and
+    /// materialization rows at or above the watermark that the view does not show.</summary>
+    [Fact]
+    public async Task RealtimeAggregate_OldestRow_MatchesThePlainMin_InEveryShape()
+    {
+        await RunAsync(async connection =>
+        {
+            await ExecuteAsync(connection, "CREATE TABLE collect.rt_raw (collection_time timestamp NOT NULL, server_id int NOT NULL)");
+            await ExecuteAsync(connection, "SELECT create_hypertable('collect.rt_raw', 'collection_time', chunk_time_interval => INTERVAL '1 day')");
+            await ExecuteAsync(connection, $"CREATE MATERIALIZED VIEW collect.{RealtimeView} WITH (timescaledb.continuous, timescaledb.materialized_only = false) AS SELECT time_bucket('1 hour', collection_time) AS bucket, server_id, count(*) AS n FROM collect.rt_raw GROUP BY 1, 2 WITH NO DATA");
+            Assert.True(await ScalarAsync(connection, TimescaleSupport.BatchMetadataCatalogSql) is true,
+                "this TimescaleDB's catalog lacks what the real-time walk reads");
+
+            await AssertRealtimeSameAsync(connection, null, "an empty baseline");
+
+            await ExecuteAsync(connection, "INSERT INTO collect.rt_raw VALUES ('2026-03-02 05:30', 1), ('2026-03-03 07:10', 1)");
+            await AssertRealtimeSameAsync(connection, new DateTime(2026, 3, 2, 5, 0, 0), "nothing materialized, raw rows above the watermark");
+
+            await ExecuteAsync(connection, "INSERT INTO collect.rt_raw VALUES ('2026-03-01 02:15', 1)");
+            await ExecuteAsync(connection, $"CALL refresh_continuous_aggregate('collect.{RealtimeView}', '2026-03-01', '2026-03-04')");
+            await ExecuteAsync(connection, "INSERT INTO collect.rt_raw VALUES ('2026-03-05 09:00', 1)");
+            await AssertRealtimeSameAsync(connection, new DateTime(2026, 3, 1, 2, 0, 0), "a populated baseline");
+
+            /* The materialization keeps only rows at or above the watermark (2026-03-04), the first of them AT it. The view
+               shows none of them, so its oldest bucket is the raw one above the watermark. */
+            var mat = (string)(await ScalarAsync(connection, $"SELECT format('%I.%I', materialization_hypertable_schema, materialization_hypertable_name) FROM timescaledb_information.continuous_aggregates WHERE view_schema = 'collect' AND view_name = '{RealtimeView}'"))!;
+            await ExecuteAsync(connection, $"DELETE FROM {mat}");
+            await ExecuteAsync(connection, $"INSERT INTO {mat} (bucket, server_id, n) VALUES ('2026-03-04 00:00', 1, 5), ('2026-03-06 00:00', 1, 5)");
+            await AssertRealtimeSameAsync(connection, new DateTime(2026, 3, 5, 9, 0, 0), "a watermark at the first materialized bucket, with rows at or above it that the view does not show");
+
+            await ExecuteAsync(connection, $"INSERT INTO {mat} (bucket, server_id, n) VALUES ('2026-03-02 00:00', 1, 5)");
+            await AssertRealtimeSameAsync(connection, new DateTime(2026, 3, 2, 0, 0, 0), "a materialized row below the watermark");
+        });
+    }
+
+    private const string RealtimeView = "rt_baseline";
+
+    private static int Count(string text, string part)
+    {
+        var count = 0;
+        for (var at = text.IndexOf(part, StringComparison.Ordinal); at >= 0; at = text.IndexOf(part, at + part.Length, StringComparison.Ordinal))
+        {
+            count++;
+        }
+
+        return count;
+    }
+
+    /// <summary>The oldest-row expression and the whole leaf-slot statement each read the same value the plain
+    /// <c>min</c> through the view reads, and that value is <paramref name="expected"/>.</summary>
+    private static async Task AssertRealtimeSameAsync(NpgsqlConnection connection, DateTime? expected, string shape)
+    {
+        var plain = await ReadAsync(connection, $"(SELECT min(bucket) FROM collect.{RealtimeView})");
+        var walked = await ReadAsync(connection, TimescaleSupport.OldestRowSql(RealtimeView, "bucket", string.Empty, batchMetadata: true));
+        Assert.True(plain == expected, $"{shape}: expected the plain min to read {expected?.ToString("O") ?? "NULL"}, it read {plain?.ToString("O") ?? "NULL"}");
+        Assert.True(walked == plain, $"{shape}: the walk read {walked?.ToString("O") ?? "NULL"}, the plain min {plain?.ToString("O") ?? "NULL"}");
+
+        var oldStatement = await ReadRowAsync(connection, TimescaleSupport.RetentionArmSafetySql(RealtimeView, "bucket", new[] { RealtimeView }));
+        var newStatement = await ReadRowAsync(connection, TimescaleSupport.RetentionArmSafetySql(RealtimeView, "bucket", new[] { RealtimeView }, null, batchMetadata: true));
+        Assert.True(oldStatement.SequenceEqual(newStatement), $"{shape}: the gate statement read {string.Join(", ", newStatement)}, the plain statement {string.Join(", ", oldStatement)}");
+        Assert.All(newStatement, value => Assert.Equal(expected, value));
+    }
+
+    private static async Task<DateTime?[]> ReadRowAsync(NpgsqlConnection connection, string sql)
+    {
+        await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = SetupTimeoutSeconds };
+        await using var reader = await command.ExecuteReaderAsync();
+        Assert.True(await reader.ReadAsync());
+        var row = new DateTime?[reader.FieldCount];
+        for (var i = 0; i < row.Length; i++)
+        {
+            row[i] = await reader.IsDBNullAsync(i) ? null : reader.GetDateTime(i);
+        }
+
+        return row;
     }
 
     private static async Task AssertSameAsync(NpgsqlConnection connection, string relation, string filter, string shape)
