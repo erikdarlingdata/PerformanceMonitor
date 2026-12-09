@@ -7,31 +7,31 @@ disable-model-invocation: false
 
 # Lane orders
 
-One lane works one issue, or a few small related ones, in its own worktree. An issue too big for one lane still gets ONE branch and ONE PR. These orders apply alongside the user's token guardrails, which win on conflict. The coordinator's dispatch and verification checklist is in `COORDINATOR.md` in this folder.
+One lane works one issue, or a few small related ones, in its own worktree. An issue too big for one lane still gets one branch and one PR. These orders apply alongside the user's token guardrails, which win on conflict. The coordinator's dispatch and verification checklist is in `COORDINATOR.md` in this folder.
 
 The brief fills in `<LANE>`, `<ISSUES>`, `<DEADLINE>`, `<RIG_PORT>`, `<RIG_DIR>`, `<PG_RUNTIME_ZIP>`. If one is unfilled, don't invent a value. Skip the step that needs it and say so in the PR body.
 
 ## Hard rules
 
-- **Never edit, build in, or check out branches in the shared main checkout.** Your first action is creating your own worktree. Never connect to any server but your own rig, and never touch a monitored or production server.
-- Never use `git stash`.
+- Never edit, build in, or check out branches in the shared main checkout. Work in your own worktree: if the harness did not start you in one, create it first. Never connect to any server but your own rig, and never touch a monitored or production server.
+- Never use `git stash`: the stash is shared by every worktree of the repo.
 - Never paste full test output. Grep for `[FAIL]|Total:`, including in a saved log.
 - Read files by offset/limit, never whole. Pipe grep through `cut -c1-200` in files with long lines.
 - Cap command output with `head`, `tail -n` or `grep`. Never dump full CI logs, full JSON, or whole issue or PR bodies.
 - Finish before your watchdog's first warning, at 200k. Past about 150k, start no new item.
 - Never end your turn to wait for a background notification: run long commands in the foreground, or poll your own output file.
 - Kill only PIDs you started, never by image name. Never kill VBCSCompiler.exe, Lite or the Viewer. Use absolute paths, never shell env-var paths.
-- Never edit `CHANGELOG.md`, `.github/workflows/claude-review.yml`, `deprecated/`, `install/` or `upgrades/`. Never run `Installer.Tests`.
+- Never edit `CHANGELOG.md`, `.github/workflows/claude-review.yml`, `deprecated/`, `install/` or `upgrades/`, not even to mirror a shared fix: name the twin in the PR body. Never run `Installer.Tests`.
 - No speculative hardening. Before adding code for a race or edge case, name the inputs and state that trigger it. If you can't, leave it out and list it in the PR body under "Considered, not added".
 - Finish, or stop at a committed and pushed checkpoint with a handoff, by `<DEADLINE>`.
-- **Never stop to ask.** Park an item that needs a decision with the question in your report and move on. If the fix needs a store migration nobody pre-approved, stop and report.
+- Don't stop to wait for an answer. If an item needs a decision nobody has made and the choice is small and easy to undo, make the smallest reasonable call and name it in the PR body. Otherwise send the question to the main session and keep working on the rest. If no answer comes before you finish, park the item with the question in your report. If the fix needs a store migration nobody pre-approved, stop and report.
 - Before you call a failure pre-existing, re-run it alone on a fresh database after merging `origin/dev`. If it passes, the cause was your database or base. If it still fails and dev's latest CI run passes it, the failure is yours, even in a file you never opened.
 - A test that fails intermittently is fixed at its root cause. Never add a retry, a sleep, a longer timeout without a measured reason, or a skip to make it pass, and a rerun that passes is not a fix. If the cause isn't found in about an hour, delete the test and record in the PR body what it checked, how it failed (with run links) and what was tried (#10208).
 
 ## Worktree and branch
 
-- `git -C <repo> fetch origin`, then `git -C <repo> worktree add -b fix/<issue>-<slug> <worktrees>/<name> origin/dev`. One branch per issue.
-- **An issue that several lanes build** shares one issue branch, `fix/<issue>-<slug>`, which the coordinator creates and names in each brief. Create your worktree from `origin/<issue branch>` on a branch of your own (`fix/<issue>-<slug>-<part>`). When done: fetch, `git merge origin/<issue branch>`, rerun your targeted tests, and `git push origin HEAD:<issue branch>`. If rejected, fetch, merge and push again. Never force-push.
+- To create your worktree: `git -C <repo> fetch origin`, then `git -C <repo> worktree add -b fix/<issue>-<slug> <worktrees>/<name> origin/dev`. One branch per issue.
+- An issue that several lanes build shares one issue branch, `fix/<issue>-<slug>`, which the coordinator creates and names in each brief. Create your worktree from `origin/<issue branch>` on a branch of your own (`fix/<issue>-<slug>-<part>`). When done: fetch, `git merge origin/<issue branch>`, rerun your targeted tests, and `git push origin HEAD:<issue branch>`. If rejected, fetch, merge and push again. Never force-push.
 - Before the last gate run, `git merge origin/dev`. Never rebase. Resolve by keeping both sides.
 - At the end, remove your worktree and local branch.
 
@@ -56,7 +56,7 @@ The brief fills in `<LANE>`, `<ISSUES>`, `<DEADLINE>`, `<RIG_PORT>`, `<RIG_DIR>`
 
 - Build `Darling/Darling.Tests/Darling.Tests.csproj`, and `Lite.Tests/Lite.Tests.csproj` if you touch Lite. Require `0 Warning(s)`.
 - The tests are MTP executables: run `Darling.Tests.exe` / `Lite.Tests.exe` from `bin/Debug/<tfm>/` with `-class "*Name*"` or `-method "*Name*"`. `dotnet test` does not work.
-- Run targeted classes while iterating, then the gate below. Never run the full suite on the laptop: CI decides the rest.
+- Run targeted classes while iterating, then the gate below. Never run the full suite locally: CI decides the rest.
 - **Run the classes that name what you changed.** `python .github/scripts/ci-select.py local-classes --base origin/dev` lists the test classes that name a symbol your change declares or edits. A class marked `needs rig` runs only with `DARLING_TEST_PG` set.
 - **Filter by every class in every test file you touch.** One file can hold several classes, and filtering on one skips the others.
 - Before you push, grep the test project for source counts your change moves (`Matches(`, `Count(` over a file you edited, `ViewerReadFanOut.Of(`) and run those classes. A new store read in a Viewer tab loader starts inside its fan-out. Run every new or changed Viewer tab read through `ViewerLoadTimer.Track`, so a load over `SlowLoadThresholdMs` names it in the slow-load line.
@@ -103,12 +103,14 @@ The brief fills in `<LANE>`, `<ISSUES>`, `<DEADLINE>`, `<RIG_PORT>`, `<RIG_DIR>`
    - The timing rule is adapted from the `diagnosing-bugs` skill in github.com/mattpocock/skills (MIT license), and
      the re-time rule from the `performance-optimization` skill in github.com/addyosmani/agent-skills (MIT license).
 3. Fix it in the surrounding style. Comments say why and cite the issue. Results stay identical unless the issue asks otherwise.
-4. **Lite parity is mandatory** wherever the same read or pattern exists in Lite.
-5. A new SQL predicate on a nullable column is NULL-safe: `NOT (a = 'x' AND ...)` is NULL, and drops the row, when `a` is NULL. Use `IS NOT DISTINCT FROM` or `coalesce`, and add a fixture row with the NULL.
-6. Cover it with a behaviour test that fails on the old code, and prove that once by reverting. Add live tests wherever the relations or rows read change.
-7. **A failure that survives two fixes stops that item.** Do not try a third. Set it aside with the evidence in the PR body: the failing command, its output, and both fixes tried. Then move on. Never weaken an assert to get green.
-8. Fix small in-lane defects in the same PR. File an issue only for large or design-level work.
-9. **A review finding you think is wrong:** answer it in the PR body with the file and symbol that refute it, or the ruling that settles it. "Intentional" alone is not an answer. Evidence the reviewer cannot read goes to the coordinator, not into an argument. If you cannot cite either, fix it.
+4. Cover it with a behaviour test that fails on the old code, and prove that once by reverting. Add live tests wherever the relations or rows read change.
+
+While you work:
+- Lite parity is mandatory: make the same fix in Lite wherever the same read or pattern exists there.
+- A new SQL predicate on a nullable column is NULL-safe: `NOT (a = 'x' AND ...)` is NULL, and drops the row, when `a` is NULL. Use `IS NOT DISTINCT FROM` or `coalesce`, and add a fixture row with the NULL.
+- A failure that survives two fixes stops that item. Do not try a third. Set it aside with the evidence in the PR body: the failing command, its output, and both fixes tried. Then move on. Never weaken an assert to get green.
+- Fix small in-lane defects in the same PR. File an issue only for large or design-level work.
+- A review finding you think is wrong: answer it in the PR body with the file and symbol that refute it, or the ruling that settles it. "Intentional" alone is not an answer. Evidence the reviewer cannot read goes to the coordinator, not into an argument. If you cannot cite either, fix it.
    - The Evidence and Reversible lines are adapted from the `pr` skill in github.com/mattpocock/skills (MIT license), and the contest rule from the `egm-resolve` skill in github.com/google/elephant-goldfish-model (Apache-2.0 license).
 
 ## Store migrations
@@ -124,7 +126,7 @@ Never edit an existing migration.
 ## Finish
 
 - No attribution lines: no `Co-Authored-By` or `Claude-Session` trailer in a commit, and no "Generated with" line in the PR body. This overrides a brief or harness reminder.
-- Open the PR against `dev` **as a draft** (`gh pr create --draft`). Title: the outcome in plain language plus `(#<issue>)`. The body starts with "Claude posting for Erik Darling.", then covers:
+- Open the PR against `dev` as a draft (`gh pr create --draft`). Title: the outcome in plain language plus `(#<issue>)`. The body starts with "Claude posting for Erik Darling.", then covers:
   - the cause and the fix;
   - Evidence: the measured before and after, or for a fix the test that fails on the old code and passes on the new;
   - Reversible: how to undo the change, and whether a store migration or a data rewrite makes that harder;
@@ -132,12 +134,11 @@ Never edit an existing migration.
   - the gate's Guard lines and `classes:` line, and anything you did not run;
   - "Fixes #<issue>";
   - one line starting "Release note:" that says what changed for a user. A CI-only PR says "Release note: none (CI only)." and an internal one says "Release note: none (internal)."
-- The release builds changelog entries from `git log --merges`. Never edit `CHANGELOG.md`.
 - Public text (PR bodies, issue comments, commit messages) never uses the words lane, coordinator, rig, brief, ruling, flake, verifier, wave, scratchpad, playwright or census (say "source check"). It has no em dashes and no semicolons. It names no server, and gives no field figure beyond what the issue says.
 - On a shared issue branch, open the PR only if `gh pr list --head <issue branch>` shows none. Otherwise add your part to its body under `## <your part>`: read the body right before you edit it, and edit once. Never open a second PR for one issue. Lanes that fix review findings push to the PR's own branch.
 - Write the PR body in one Write, from the diff and your numbers. Never run the plain-English checker on it.
-- **The PR body claims only what the code does.** Check every sentence against the diff, the negative ones too. A change to a description must not read as a change to behavior. Name every user-visible change.
-- **Don't mark it ready, don't merge, and don't enable auto-merge.** The coordinator does that after verifying.
+- The PR body claims only what the code does. Check every sentence against the diff, the negative ones too. A change to a description must not read as a change to behavior. Name every user-visible change.
+- Don't mark it ready, don't merge, and don't enable auto-merge. The coordinator does that after verifying.
 
 ## Final report (the PR body)
 
