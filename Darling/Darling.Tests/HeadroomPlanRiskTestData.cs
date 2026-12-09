@@ -82,4 +82,5 @@ VALUES ($3, $4, $1, $2, 'db', $5, $5 || '_SQL', $10, 0, 400, $6, $6, 10, $11, 36
         DarlingMcpHeadroomPlanRisk.TestOnlyBeforeSpillsRead.Value = null;
         DarlingMcpHeadroomPlanRisk.TestOnlySpillsReadDeadline.Value = null;
         DarlingMcpHeadroomCeilings.TestOnlyRollupsOf.Value = null;
+    }
 }
