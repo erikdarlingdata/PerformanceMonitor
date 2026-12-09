@@ -6,6 +6,8 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+#pragma warning disable MCPEXP005 // #11112: the Skills package marks its API experimental (SEP-2640 is in public beta)
+
 using System;
 using System.Collections.Generic;
 using System.IO;
