@@ -53,6 +53,8 @@ public sealed class PgClusterObjectCensusTests
     /// <summary>Classes that reach the shared cluster, match a rule, and are safe. Every entry says why.</summary>
     internal static readonly IReadOnlyDictionary<string, string> AllowList = new Dictionary<string, string>(StringComparer.Ordinal)
     {
+        ["ScramTlsCluster"] =
+            "its ALTER SYSTEM runs on the fixture's own cluster (booted from DARLING_TEST_PGRUNTIME on its own port), never on DARLING_TEST_PG",
         ["PgStatementTextScrubLiveTests"] =
             "the ALTER ROLE text is a sample statement fed to the scrubber as data; the class runs no role DDL",
         ["StatementAnalysisReadCutLiveTests"] =
