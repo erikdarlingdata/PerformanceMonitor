@@ -46,6 +46,17 @@ public sealed record PerfCastAppliedClassRecord(string ChangeClass, int Applied,
     public bool FarBelow => AppliedChangeRules.IsJudged(ChangeClass) && AppliedChangeRules.IsFarBelow(MeasuredWithCeiling, MedianDeliveredFraction);
 }
 
+/// <summary>One plan force a change watch captured on a server (#10536), read as a candidate applied-change record: the change, its
+/// watch and the query hash its Query Store text row carries. No <c>plan_force</c> query record of that hash on the server lies within
+/// <see cref="PerfCastAppliedChangeStore.SuggestionMatchHours"/> hours of the capture.</summary>
+public sealed record PerfCastPlanForceCandidate(ChangeWatchChange Change, Guid WatchId, string QueryHash);
+
+/// <summary>One suggestions read (#11185): the newest offerable plan forces, at most the read's limit, and two counts over the whole
+/// window rather than the page. <paramref name="OfferableTotal"/> counts the window's forces that have a query hash and no matching
+/// record, of which <paramref name="Candidates"/> is the newest page. <paramref name="WithoutHash"/> counts the window's forces whose
+/// Query Store text row has no hash yet, or that have no row, and no record can match them.</summary>
+public sealed record PerfCastPlanForceSuggestions(IReadOnlyList<PerfCastPlanForceCandidate> Candidates, int OfferableTotal, int WithoutHash);
+
 /// <summary>A declared change window that names servers, <c>[StartsAt, EndsAt)</c>, as the applied-change pass reads it.</summary>
 public sealed record PerfCastNamedChangeWindow(IReadOnlyList<int> ServerIds, DateTime StartsAt, DateTime EndsAt);
 
@@ -226,6 +237,90 @@ FROM
 ) AS r
 GROUP BY change_class
 ORDER BY change_class";
+
+    /* The server's plan forces captured in ($2, $3]. The query hash comes through collect.query_store_text on (server_id, database_name,
+       query_id), the join the ceilings links read uses; a NULL hash is a text row not filled yet, or no row. Every filter runs in forces,
+       before any LIMIT (#11185):
+       - The forcing type rides in the description: a description ending with one of the suffixes in $6, the ones the collector writes
+         for AUTO and NONE, is left out, so automatic forces never crowd out a manual one (#11179). Every row so left out parses as AUTO
+         or NONE, and the caller still filters by the one parser.
+       - A force is recorded when a plan_force query record of its hash on the server has applied_at within $4 hours of the capture on
+         either side (a user may record their own time, earlier than the capture), and a recorded force is left out. A NULL hash matches
+         no record, so a force without one stays, to be counted.
+       counts takes both totals over forces, the whole window: offerable, the forces with a hash, and without_hash. The page is the
+       newest $5 offerable forces. The LEFT JOIN LATERAL from the one counts row answers the totals with a NULL page row when no force is
+       offerable. */
+    private const string PlanForceSuggestionsSql = @"
+WITH forces AS
+(
+    SELECT c.change_key,
+           c.watch_id,
+           c.change_time,
+           c.description,
+           c.database_name,
+           c.query_id,
+           c.plan_id,
+           t.query_hash
+    FROM config.change_watch_changes AS c
+    LEFT JOIN collect.query_store_text AS t
+      ON  t.server_id = c.server_id
+      AND t.database_name = c.database_name
+      AND t.query_id = c.query_id
+    WHERE c.server_id = $1
+      AND c.change_kind = 'plan_force'
+      AND c.change_time > $2
+      AND c.change_time <= $3
+      AND NOT EXISTS
+      (
+          SELECT 1
+          FROM unnest($6::text[]) AS s(suffix)
+          WHERE right(c.description, char_length(s.suffix)) = s.suffix
+      )
+      AND NOT EXISTS
+      (
+          SELECT 1
+          FROM config.perfcast_applied_changes AS a
+          WHERE a.server_id = c.server_id
+            AND a.change_class = 'plan_force'
+            AND a.consumer_kind = 'query'
+            AND a.consumer_key = t.query_hash
+            AND a.applied_at >= c.change_time - make_interval(hours => $4)
+            AND a.applied_at <= c.change_time + make_interval(hours => $4)
+      )
+),
+counts AS
+(
+    SELECT (count(*) FILTER (WHERE query_hash IS NOT NULL))::integer AS offerable,
+           (count(*) FILTER (WHERE query_hash IS NULL))::integer AS without_hash
+    FROM forces
+)
+SELECT p.change_key,
+       p.watch_id,
+       p.change_time,
+       p.description,
+       p.database_name,
+       p.query_id,
+       p.plan_id,
+       p.query_hash,
+       n.offerable,
+       n.without_hash
+FROM counts AS n
+LEFT JOIN LATERAL
+(
+    SELECT f.change_key,
+           f.watch_id,
+           f.change_time,
+           f.description,
+           f.database_name,
+           f.query_id,
+           f.plan_id,
+           f.query_hash
+    FROM forces AS f
+    WHERE f.query_hash IS NOT NULL
+    ORDER BY f.change_time DESC, f.change_key DESC
+    LIMIT $5
+) AS p ON true
+ORDER BY p.change_time DESC, p.change_key DESC";
 
     private const string AppliedTimesSql = @"
 SELECT applied_change_id, server_id, applied_at
@@ -445,11 +540,66 @@ WHERE applied_change_id = $1
         while (await reader.ReadAsync(cancellationToken))
         {
             double? median = reader.IsDBNull(4) ? null : reader.GetDouble(4);
+            /* #11169: PostgreSQL negates an effect of 0 to -0 and Math.Round keeps the sign, so + 0.0 turns -0 into 0 for every reply. */
             rows.Add(new PerfCastAppliedClassRecord(reader.GetString(0), reader.GetInt32(1), reader.GetInt32(2), reader.GetInt32(3),
-                median is double m && double.IsFinite(m) ? Math.Round(m, MedianDigits, MidpointRounding.AwayFromZero) : null));
+                median is double m && double.IsFinite(m) ? Math.Round(m, MedianDigits, MidpointRounding.AwayFromZero) + 0.0 : null));
         }
 
         return rows;
+    }
+
+    /// <summary>The hours either side of a plan force's capture inside which a <c>plan_force</c> record of its query counts as that force
+    /// recorded.</summary>
+    public const int SuggestionMatchHours = 24;
+
+    /// <summary>The most plan forces one suggestions read takes, newest first, after the AUTO, NONE, recorded and no-hash forces are left out.</summary>
+    public const int SuggestionReadRows = 50;
+
+    /* The description endings the collector writes for a force that is never offered. */
+    private static readonly string[] NotOfferedSuffixes = [ChangeWatchPlanForcing.Suffix(ChangeWatchPlanForcing.Auto), ChangeWatchPlanForcing.Suffix("NONE")];
+
+    /// <summary>
+    /// #10536: the server's offerable plan forces a change watch captured in <c>(now - BackdateDays, now]</c>, the window the record tool
+    /// accepts an applied time in, newest first, at most <paramref name="limit"/>. The AUTO and NONE forces the collector wrote, the
+    /// recorded forces and the forces without a query hash are left out before the limit, and the offerable and no-hash totals are
+    /// counted over the whole window in the same statement (#11185). Nothing is written.
+    /// </summary>
+    public static async Task<PerfCastPlanForceSuggestions> ReadPlanForceSuggestionsAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime nowUtc, int limit, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        var now = Utc(nowUtc);
+        await using var command = postgres.CreateCommand(PlanForceSuggestionsSql);
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = now.AddDays(-AppliedChangeRules.BackdateDays) });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = now });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = SuggestionMatchHours });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = limit });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = NotOfferedSuffixes });
+        var rows = new List<PerfCastPlanForceCandidate>();
+        int offerable = 0;
+        int withoutHash = 0;
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            /* Every row carries the window's totals, and the one row with no offerable force has a NULL page. */
+            offerable = reader.GetInt32(8);
+            withoutHash = reader.GetInt32(9);
+            if (reader.IsDBNull(0))
+            {
+                continue;
+            }
+
+            var change = new ChangeWatchChange(
+                reader.GetString(0), "plan_force", Utc(reader.GetDateTime(2)), reader.GetString(3),
+                reader.IsDBNull(4) ? null : reader.GetString(4),
+                reader.IsDBNull(5) ? null : reader.GetInt64(5),
+                reader.IsDBNull(6) ? null : reader.GetInt64(6));
+            rows.Add(new PerfCastPlanForceCandidate(change, reader.GetGuid(1), reader.GetString(7)));
+        }
+
+        return new PerfCastPlanForceSuggestions(rows, offerable, withoutHash);
     }
 
     /// <summary>Every other row's id, server and applied time inside <c>[from, to)</c>, the row <paramref name="exceptId"/> left out.</summary>
