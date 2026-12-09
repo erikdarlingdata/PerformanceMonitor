@@ -275,7 +275,7 @@ ON CONFLICT (id) DO UPDATE SET
     public async Task<bool> StoreHasLongRunningJobMaxMinutesAsync(CancellationToken cancellationToken = default)
     {
         var version = _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
-        return true;
+        return version is int known && known >= LongRunningJobMaxMinutesSetting.Version;
     }
 
     /// <summary>The two <c>cpu_mode</c> values the service honors (it compares case-insensitively against
