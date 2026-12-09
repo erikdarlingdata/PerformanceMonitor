@@ -402,7 +402,7 @@ SET slicer_hour_built_at = built_at
 WHERE server_id = $1
   AND day_utc = $2;";
 
-    /// <summary>#11061: the built days whose per-hour rows are not the current build's (built before V350, or rebuilt by an older build),
+    /// <summary>#11061: the built days whose per-hour rows are not the current build's (built before V351, or rebuilt by an older build),
     /// newest first, leaving out the (server, day) pairs in $2 and $3 (the days whose fill failed within <see cref="SlicerHourFillBackoff"/>).
     /// Their <c>query_store_slicer_hourly</c> rows are the current build's, so the per-hour rows are filled from them. $1 the limit.</summary>
     private const string PlanSlicerHourFillsSql = @"
@@ -1508,7 +1508,7 @@ WHERE b.server_id = f.server_id
     }
 
     /// <summary>
-    /// #11061: fills the per-hour rows of one built day whose stamp is not its build's (a day built before V350, or rebuilt by an older
+    /// #11061: fills the per-hour rows of one built day whose stamp is not its build's (a day built before V351, or rebuilt by an older
     /// build), each day in its own transaction under its built row. Returns true when the day was filled, false when it was removed,
     /// marked or filled since the plan.
     /// </summary>

@@ -20,7 +20,7 @@ namespace PerformanceMonitor.Darling.Storage;
 public static class QueryStoreSlicerHourRollup
 {
     /// <summary>The rung that creates the table and the stamp column.</summary>
-    public const int Version = 350;
+    public const int Version = 351;
 
     public const string MigrationSql = @"
 CREATE TABLE IF NOT EXISTS collect.query_store_slicer_hour_rollup

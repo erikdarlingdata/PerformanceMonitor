@@ -86,6 +86,26 @@ internal static class DarlingCollectorRunFactsReader
         return times;
     }
 
+    /// <summary>The times of the server_config runs that stored nothing because no value changed (<see cref="DarlingRetentionHorizons.EmptyServerConfigRunsSql"/>),
+    /// for <c>ConfigChangeDiff.DiffServerConfigChanges</c> (#11030).</summary>
+    public static async Task<List<DateTime>> ReadEmptyServerConfigRunsAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime windowStartUtc, DateTime windowEndUtc, CancellationToken cancellationToken = default)
+    {
+        var times = new List<DateTime>();
+        await using var command = postgres.CreateCommand(DarlingRetentionHorizons.EmptyServerConfigRunsSql);
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        DarlingMcpReadParameters.AddInt(command, serverId);
+        DarlingMcpReadParameters.AddTimestamp(command, windowStartUtc);
+        DarlingMcpReadParameters.AddTimestamp(command, windowEndUtc);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            times.Add(reader.GetDateTime(0));
+        }
+
+        return times;
+    }
+
     /// <summary>The run facts for <paramref name="collectorName"/>. Pass a window to also count the runs inside it; pass
     /// null for a read with no window question (the latest-snapshot trace-flag reads). A non-null <paramref name="windowEndUtc"/>
     /// (the read's anchor) also bounds the newest-run read, with or without a start (<see cref="LatestSuccessAtOrBeforeSql"/>).</summary>

@@ -44,12 +44,12 @@ public sealed partial class StatementCollectionCensusTests
         ScrubSessionFactory = StatementScrubHeldJudge.NewSession,
     };
 
-    /// <summary>A reader shaped like <c>query_snapshots</c>' 35 columns: a session id, then the columns the read
+    /// <summary>A reader shaped like <c>query_snapshots</c>' 36 columns: a session id, then the columns the read
     /// guards with IsDBNull. Only the statement text and the two plans are set.</summary>
     private static DataTableReader SnapshotReader(params (string? Text, string? Plan, string? Live)[] rows)
     {
         var table = new DataTable("query_snapshots");
-        for (var i = 0; i < 35; i++)
+        for (var i = 0; i < 36; i++)
         {
             table.Columns.Add("c" + i, typeof(object));
         }
@@ -57,7 +57,7 @@ public sealed partial class StatementCollectionCensusTests
         var id = 1;
         foreach (var (text, plan, live) in rows)
         {
-            var values = new object?[35];
+            var values = new object?[36];
             for (var i = 0; i < values.Length; i++)
             {
                 values[i] = DBNull.Value;

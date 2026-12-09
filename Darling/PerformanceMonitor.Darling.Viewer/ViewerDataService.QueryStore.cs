@@ -2052,7 +2052,7 @@ public sealed partial class ViewerDataService
 
     /// <summary>
     /// #11061: whether every day of the served run [$2, $3) carries per-hour rows from its current build: the built row's
-    /// <c>slicer_hour_built_at</c> equals its <c>built_at</c>. A day built before V350, or rebuilt by an older build, does not, and the read
+    /// <c>slicer_hour_built_at</c> equals its <c>built_at</c>. A day built before V351, or rebuilt by an older build, does not, and the read
     /// takes the run from <c>query_store_slicer_hourly</c>. $1 server_id, $2 the run's first day, $3 the day after its last.
     /// </summary>
     internal const string SlicerHourRollupReadySql = """
@@ -2270,7 +2270,7 @@ public sealed partial class ViewerDataService
             }
 
             /* #11061: an unfiltered 60 minute read whose every served day carries its build's per-hour rows reads one row per hour. Any day
-               without them (built before V350, rebuilt by an older build) keeps the run on the per-query hourly rows. */
+               without them (built before V351, rebuilt by an older build) keeps the run on the per-query hourly rows. */
             var hourRollup = served is { } stamped
                 && bucketMinutes == 60
                 && (databaseNames is null || databaseNames.Count == 0)
