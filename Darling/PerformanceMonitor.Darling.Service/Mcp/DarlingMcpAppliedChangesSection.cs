@@ -24,7 +24,8 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
 /// #10536: the applied-change keys of <c>get_change_watches</c>: <c>applied_changes</c> (a server's recorded applied changes, newest applied
-/// time first, at most <see cref="PageSize"/>), <c>applied_classes</c> (per change class over the whole store, recorded and measured) and
+/// time first, at most <see cref="PageSize"/>), <c>applied_classes</c> (per change class over the whole store, its record: recorded, measured, the median delivered share of the
+/// ceiling and far_below) and
 /// <c>applied_note</c>. Nothing is computed here: each entry shows what the hourly applied-change pass wrote. The keys take at most
 /// <see cref="CapBytes"/> of the reply, cut first, and control servers are counted, never named.
 /// </summary>
@@ -49,7 +50,7 @@ internal static class DarlingMcpAppliedChangesSection
 
     /// <summary>What the section read: one page of the server's rows, the server's row count and the store's class counts. A section the
     /// store could not read carries <paramref name="UnavailableReason"/> and nothing else.</summary>
-    internal sealed record Read(IReadOnlyList<PerfCastAppliedChange> Rows, int Total, IReadOnlyList<PerfCastAppliedClassCount> Classes, string? UnavailableReason = null);
+    internal sealed record Read(IReadOnlyList<PerfCastAppliedChange> Rows, int Total, IReadOnlyList<PerfCastAppliedClassRecord> Classes, string? UnavailableReason = null);
 
     /// <summary>
     /// Reads one page of the server's rows from <paramref name="offset"/> and the store's class counts, which are read whether or not this
@@ -61,7 +62,7 @@ internal static class DarlingMcpAppliedChangesSection
         try
         {
             var (rows, total) = await PerfCastAppliedChangeStore.ReadServerPageAsync(postgres, serverId, offset, PageSize, commandTimeoutSeconds, cancellationToken);
-            var classes = await PerfCastAppliedChangeStore.ReadClassCountsAsync(postgres, commandTimeoutSeconds, cancellationToken);
+            var classes = await PerfCastAppliedChangeStore.ReadClassRecordsAsync(postgres, commandTimeoutSeconds, cancellationToken);
             return new Read(rows, total, classes);
         }
         catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)
@@ -104,12 +105,7 @@ internal static class DarlingMcpAppliedChangesSection
         }
 
         var entries = read.Rows.Select(Entry).ToList();
-        var classes = new JsonArray(read.Classes.Select(c => (JsonNode)new JsonObject
-        {
-            ["class"] = c.ChangeClass,
-            ["applied"] = c.Applied,
-            ["measured"] = c.Measured,
-        }).ToArray());
+        var classes = new JsonArray(read.Classes.Select(c => (JsonNode)ClassEntry(c)).ToArray());
         int keep = entries.Count;
         while (true)
         {
@@ -143,6 +139,57 @@ internal static class DarlingMcpAppliedChangesSection
         }
 
         return node;
+    }
+
+    /// <summary>
+    /// #10536: one class's record over the store: its counts, the median delivered fraction over its changes measured with an effect
+    /// number and a ceiling above 0, <c>far_below</c> (<see cref="PerfCastAppliedClassRecord.FarBelow"/>) and a sentence in those numbers.
+    /// The median is the record's, rounded where it is read, so far_below, median_delivered_fraction and the sentence use one value.
+    /// </summary>
+    internal static JsonObject ClassEntry(PerfCastAppliedClassRecord record)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        double? median = record.MedianDeliveredFraction;
+        bool farBelow = record.FarBelow;
+        return new JsonObject
+        {
+            ["class"] = record.ChangeClass,
+            ["applied"] = record.Applied,
+            ["measured"] = record.Measured,
+            ["measured_with_ceiling"] = record.MeasuredWithCeiling,
+            ["median_delivered_fraction"] = median,
+            ["far_below"] = farBelow,
+            ["sentence"] = ClassSentence(record.ChangeClass, record.Applied, record.Measured, record.MeasuredWithCeiling, median, farBelow),
+        };
+    }
+
+    /// <summary>A class record's sentence, in its own numbers.</summary>
+    internal static string ClassSentence(string changeClass, int applied, int measured, int measuredWithCeiling, double? median, bool farBelow)
+    {
+        var ci = CultureInfo.InvariantCulture;
+        if (median is not double m)
+        {
+            return string.Create(ci,
+                $"{changeClass} changes here: {applied} recorded and {measured} measured, and none measured with a ceiling and an effect number, so no delivered share of the ceiling is shown.");
+        }
+
+        // The median is the record's, rounded to 3 digits where it is read, so the percent has at most one decimal: 0.245 reads 24.5%.
+        string head = string.Create(ci,
+            $"{changeClass} changes here deliver a median {Math.Round(m * 100, 1, MidpointRounding.AwayFromZero):0.#}% of their ceiling ({measuredWithCeiling} measured).");
+        if (!AppliedChangeRules.IsJudged(changeClass))
+        {
+            return head + " The other class is counted but never judged far below.";
+        }
+
+        if (farBelow)
+        {
+            return head + string.Create(ci,
+                $" That is far below: under {AppliedChangeRules.FarBelowFraction * 100:0}% with at least {AppliedChangeRules.FarBelowMinimumMeasured} measured.");
+        }
+
+        return measuredWithCeiling < AppliedChangeRules.FarBelowMinimumMeasured
+            ? head + string.Create(ci, $" Far below needs at least {AppliedChangeRules.FarBelowMinimumMeasured} measured with a ceiling, so it is not judged.")
+            : head + string.Create(ci, $" That is not far below, which needs a median under {AppliedChangeRules.FarBelowFraction * 100:0}%.");
     }
 
     /// <summary>One entry, from the row and the pass's stored answer.</summary>
