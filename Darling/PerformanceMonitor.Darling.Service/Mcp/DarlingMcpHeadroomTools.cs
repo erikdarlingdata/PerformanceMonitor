@@ -764,8 +764,9 @@ public sealed class DarlingMcpHeadroomTools
     internal static readonly AsyncLocal<Func<string, double>?> TestOnlySectionElapsedMs = new();
 
     /// <summary>#11137: the source each section that reads together noted, with its elapsed time. The call's source is the slowest
-    /// section's, as that section is the most of the call's time: the same source for the same call whatever order the sections finish
-    /// in. Equal times keep the section listed first in <see cref="Order"/>.</summary>
+    /// section's, as that section is the most of the call's time: the section that ran longest, which with every section started together
+    /// is the one that ended last, whatever order the sections noted in (#11175). Equal times keep the section listed first in
+    /// <see cref="Order"/>.</summary>
     private sealed class SectionSources
     {
         /// <summary>The sections in the order they are started.</summary>
