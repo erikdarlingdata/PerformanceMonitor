@@ -7,6 +7,9 @@ on:
   pull_request:
     # `edited` is load-bearing: the reason lives in the body, so adding it must re-run the check.
     types: [opened, synchronize, reopened, edited]
+    # Only PRs into dev. A release PR from dev to main carries every test the release added,
+    # each already counted on its own PR, so counting them again would fail every release.
+    branches: [dev]
 
 concurrency:
   group: test-count-check-${{ github.event.pull_request.number || github.run_id }}
