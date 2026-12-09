@@ -367,10 +367,11 @@ def runs_page(runs, path, cap=cr.MAX_QUERY_RESULTS):
     return body
 
 
-def sweep(tmp, name, rate_answers, runs=None, days=2, budget=500):
+def sweep(tmp, name, rate_answers, runs=None, days=2, budget=500, fail_path=None, rc=None):
     """One `record` sweep, with a stubbed `gh`, over `runs` (default: 30 failed runs on the 8th, one jobs call each). rate_answers: the
-    rate_limit reads' replies in order (a (remaining, limit) pair, or None for a read that fails), the last one repeating. Returns (run
-    ids on the branch, the non-rate_limit calls, the rate_limit reads)."""
+    rate_limit reads' replies in order (a (remaining, limit) pair, or None for a read that fails), the last one repeating. A call whose
+    path contains `fail_path` fails every time with an HTTP 500. `rc`, a list, gets the sweep's exit code. Returns (run ids on the
+    branch, the non-rate_limit calls, the rate_limit reads)."""
     remote = os.path.join(tmp, name + ".git")
     sh("git", "init", "-q", "--bare", remote)
     if runs is None:
@@ -390,6 +391,8 @@ def sweep(tmp, name, rate_answers, runs=None, days=2, budget=500):
             body = {"resources": {"core": {"remaining": ans[0], "limit": ans[1]}}}
             return subprocess.CompletedProcess(args, 0, json.dumps(body).encode(), b"")
         api_calls.append(path)
+        if fail_path and fail_path in path:
+            return subprocess.CompletedProcess(args, 1, b"", b"HTTP 500: Server Error")
         if "workflows/pr.yml/runs" in path:
             body = runs_page(runs, path)
         elif "workflows/" in path:
@@ -403,11 +406,15 @@ def sweep(tmp, name, rate_answers, runs=None, days=2, budget=500):
     ns = argparse.Namespace(repo="o/r", days=days, budget=budget, data_dir=os.path.join(tmp, name + "-w"), remote=remote, dry_run=False)
     cr.subprocess.run = gh
     cr.datetime = FixedDT
+    real_sleep, cr.time.sleep = cr.time.sleep, lambda s: None
     try:
-        cr.cmd_record(ns)
+        code = cr.cmd_record(ns)
     finally:
         cr.subprocess.run = real_run
         cr.datetime = datetime
+        cr.time.sleep = real_sleep
+    if rc is not None:
+        rc.append(code)
     lines = [json.loads(x) for x in sh("git", "-C", remote, "show", "ci-data:runs/2026-12.jsonl").splitlines()]
     return sorted(x["run_id"] for x in lines if x.get("kind") != "classes"), api_calls, rate_reads
 
@@ -445,6 +452,44 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     check("list: a window with over 1,000 runs, and a day with over 1,000, loses none", (len(ids), ids == sorted(r["id"] for r in big)),
           (len(big), True))
     check("list: the test's window has a day over the cap", max(per_day.values()) > 1000, True)
+
+    # A call that keeps failing (here run 20's jobs call) stops the sweep, which still publishes the 19 runs it recorded before it and
+    # exits 1. Before #11106's fix the error threw the whole sweep away.
+    rc = []
+    ids, calls, reads = sweep(tmp, "broken", [(900, 1000)], fail_path="runs/20/attempts", rc=rc)
+    check("error: a failing call still publishes the runs recorded before it, and the sweep exits 1", (ids, rc), (list(range(1, 20)), [1]))
+
+
+# A newer gh refuses to output a response with terminal escape sequences, which every job log has, unless it is passed
+# --allow-escape-sequences (#11106). An older gh does not know the flag and answers "unknown flag", and then the call goes without it.
+def gh_stub(knows_flag, seen):
+    def run(args, **kw):
+        seen.append(list(args))
+        if "--allow-escape-sequences" in args:
+            if knows_flag:
+                return subprocess.CompletedProcess(args, 0, b"\x1b[36mlog\x1b[0m", b"")
+            return subprocess.CompletedProcess(args, 1, b"", b"unknown flag: --allow-escape-sequences\n\nUsage:  gh api <endpoint> [flags]")
+        if knows_flag:
+            return subprocess.CompletedProcess(args, 1, b"", b"the response contains terminal escape sequences; pass --allow-escape-sequences")
+        return subprocess.CompletedProcess(args, 0, b"\x1b[36mlog\x1b[0m", b"")
+    return run
+
+
+for knows_flag, label in ((True, "a gh that refuses escape sequences"), (False, "a gh without the flag")):
+    seen = []
+    cr.subprocess.run = gh_stub(knows_flag, seen)
+    real_sleep, cr.time.sleep = cr.time.sleep, lambda s: None
+    try:
+        api = cr.Api(10)
+        api.check_reserve = lambda: None
+        first = api.raw("repos/o/r/actions/jobs/1/logs")
+        second = api.raw("repos/o/r/actions/jobs/2/logs")
+    finally:
+        cr.subprocess.run = real_run
+        cr.time.sleep = real_sleep
+    flagged = ["--allow-escape-sequences" in a for a in seen]
+    check("escapes: %s reads both logs" % label, (first, second), (b"\x1b[36mlog\x1b[0m", b"\x1b[36mlog\x1b[0m"))
+    check("escapes: %s, the calls made" % label, flagged, [True, True] if knows_flag else [True, False, False])
 
 if failures:
     print(f"{len(failures)} check(s) failed:")
