@@ -37,11 +37,17 @@ internal static class DarlingMcpTaskContext
     };
 
     /// <summary>The caller a task belongs to: the named token that made the call (a name is unique among the served tokens), or one shared
-    /// identity for the legacy single token and for a host that serves no token. Two holders of the same token are the same caller.</summary>
-    internal static string CallerOf(MessageContext context) =>
-        DarlingMcpTokenSet.CallerOf(context.Services?.GetService<IHttpContextAccessor>()) is { Name: { Length: > 0 } name }
+    /// identity for the legacy single token and for a host that serves no token, each with the data detail level the request is served at.
+    /// The level is part of the key because a front door narrows it per request (<see cref="DarlingMcpTokenSet.DataDetailHeader"/>): a task made
+    /// at full detail must not be read back by a request served at metadata only, which would return the full result (#9563). A request at
+    /// another level reads the id as an unknown task. Two requests of the same token at the same level are the same caller.</summary>
+    internal static string CallerOf(MessageContext context)
+    {
+        var level = context.Services?.GetService<McpDataDetailSetting>()?.Mode;
+        return (DarlingMcpTokenSet.CallerOf(context.Services?.GetService<IHttpContextAccessor>()) is { Name: { Length: > 0 } name }
             ? "named:" + name
-            : "unnamed";
+            : "unnamed") + "@" + (level is { } l ? McpDataDetailModes.Word(l) : "unset");
+    }
 
     /// <summary>A copy of what the request holds that a tool call reads: the caller the bearer gate stored, the headers and the path. Taken
     /// in the request, because the live context is recycled when it ends.</summary>

@@ -49,12 +49,18 @@ public sealed class McpTasksTests
         public async ValueTask DisposeAsync() => await App.DisposeAsync();
     }
 
-    private static async Task<TestHost> StartHostAsync(bool pinContext = false)
+    private static async Task<TestHost> StartHostAsync(bool pinContext = false, bool productionOwner = false)
     {
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Logging.ClearProviders();
         builder.Services.AddHttpContextAccessor();
+        if (productionOwner)
+        {
+            /* The level a request is served at, resolved per request the way the Darling host does (#7023). */
+            DarlingMcpHostService.RegisterDataDetail(builder.Services, McpDataDetail.Full);
+        }
+
         if (pinContext)
         {
             builder.Services.Replace(ServiceDescriptor.Singleton<IHttpContextAccessor, DarlingMcpTaskContext.PinnableHttpContextAccessor>());
@@ -105,7 +111,7 @@ public sealed class McpTasksTests
             .WithHttpTransport(options => options.Stateless = true)
             .WithOwnedTasks(
                 new HashSet<string>(StringComparer.Ordinal) { "held", "quick", "probe" },
-                CallerOf,
+                productionOwner ? DarlingMcpTaskContext.CallerOf : CallerOf,
                 pinContext ? DarlingMcpTaskContext.Capture : null,
                 pinContext ? DarlingMcpTaskContext.Pin : null);
 
@@ -128,9 +134,14 @@ public sealed class McpTasksTests
     private static TestHostSignals SignalsOf(TestHost host) => host.App.Services.GetRequiredService<TestHostSignals>();
 
     /// <summary>A client for <paramref name="caller"/>. With tasks it declares the Tasks extension in its session capabilities, the way a client that supports Tasks does.</summary>
-    private static Task<McpClient> ClientAsync(TestHost host, string caller, bool withTasks, string? probe = null)
+    private static Task<McpClient> ClientAsync(TestHost host, string caller, bool withTasks, string? probe = null, string? detail = null)
     {
         var headers = new Dictionary<string, string> { [CallerHeader] = caller };
+        if (detail is not null)
+        {
+            headers[DarlingMcpTokenSet.DataDetailHeader] = detail;
+        }
+
         if (probe is not null)
         {
             headers[ProbeHeader] = probe;
@@ -284,5 +295,27 @@ public sealed class McpTasksTests
         var synchronous = TextOf(await plain.CallToolAsync("probe", cancellationToken: TestContext.Current.CancellationToken));
         Assert.Equal("probe:caller-detail", synchronous);
         Assert.Equal(synchronous, TextOf(Assert.IsType<CompletedTaskResult>(finished)));
+    }
+
+    [Fact]
+    public async Task ATask_MadeAtFullDetail_IsUnknownToARequestServedAtMetadataOnly()
+    {
+        /* #9563: the owner key carries the served detail level, so the front door's narrowing header cannot read back a full-detail result. */
+        await using var host = await StartHostAsync(productionOwner: true);
+        var signals = SignalsOf(host);
+        await using var full = await ClientAsync(host, "a", withTasks: true);
+        await using var narrowed = await ClientAsync(host, "a", withTasks: true, detail: "metadataOnly");
+
+        var answer = await full.CallToolAsTaskAsync(new CallToolRequestParams { Name = "held" }, TestContext.Current.CancellationToken);
+        var taskId = answer.TaskCreated!.TaskId;
+        await signals.Started.Task.WaitAsync(Limit, TestContext.Current.CancellationToken);
+        signals.Release.TrySetResult();
+        Assert.Equal("held-result", TextOf(Assert.IsType<CompletedTaskResult>(await UntilFinishedAsync(full, taskId))));
+
+        var unknownId = Guid.NewGuid().ToString("N");
+        var readNarrowed = await Assert.ThrowsAsync<McpProtocolException>(async () => await narrowed.GetTaskAsync(taskId, TestContext.Current.CancellationToken));
+        var readUnknown = await Assert.ThrowsAsync<McpProtocolException>(async () => await narrowed.GetTaskAsync(unknownId, TestContext.Current.CancellationToken));
+        Assert.Equal(readUnknown.ErrorCode, readNarrowed.ErrorCode);
+        await Assert.ThrowsAsync<McpProtocolException>(async () => await narrowed.CancelTaskAsync(taskId, TestContext.Current.CancellationToken));
     }
 }
