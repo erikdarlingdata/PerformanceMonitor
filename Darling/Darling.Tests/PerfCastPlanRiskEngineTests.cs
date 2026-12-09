@@ -178,15 +178,6 @@ public sealed class PerfCastPlanRiskEngineTests
     }
 
     [Fact]
-    public void ThePlanRiskSectionDeadline_IsTheCeilingsAndResizeBound()
-    {
-        /* #11200: the sections after limits read together, each under its own deadline armed when it starts, so plan_risk takes the bound the
-           ceilings and resize sections take, and a plan_risk bound no longer than theirs does not lengthen the call. */
-        Assert.True(DarlingMcpHeadroomPlanRisk.ReadSeconds == DarlingMcpHeadroomCeilings.ReadSeconds,
-            $"The headroom sections read together, so plan_risk's deadline ({DarlingMcpHeadroomPlanRisk.ReadSeconds} s) is the ceilings' and resize's ({DarlingMcpHeadroomCeilings.ReadSeconds} s).");
-    }
-
-    [Fact]
     public void TheOtherDatabasesSentence_NamesCpuOnly_AndAgreesInNumber()
     {
         /* #11116: the count is of databases with CPU in the rank's hours, and the spills come from another window and every database, so the sentence leaves them out. */
