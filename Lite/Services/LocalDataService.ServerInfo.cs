@@ -33,7 +33,7 @@ SELECT edition, product_version, product_level, product_update_level,
        engine_edition, cpu_count, hyperthread_ratio, physical_memory_mb,
        socket_count, cores_per_socket, is_hadr_enabled, is_clustered,
        enterprise_features, service_objective, collection_time,
-       utc_offset_minutes, time_zone_id, vcore_count
+       utc_offset_minutes, time_zone_id, vcore_count, sqlserver_start_time
 FROM {propertiesRelation}
 WHERE server_id = $1
 ORDER BY collection_time DESC
@@ -67,7 +67,10 @@ LIMIT 1";
             TimeZoneId = reader.IsDBNull(16) ? null : reader.GetString(16),
             /* The vCore count parsed from an Azure SQL Database's service objective; null elsewhere and for a
                DTU-model objective or an elastic pool. It is what the database is given, where cpu_count is the schedulers it can see. */
-            VcoreCount = reader.IsDBNull(17) ? null : reader.GetInt32(17)
+            VcoreCount = reader.IsDBNull(17) ? null : reader.GetInt32(17),
+            /* #11197: the instance start in the SERVER's local wall clock, as sys.dm_os_sys_info reports it; null where the engine
+               did not report it. get_server_properties moves it to UTC with this row's own offset and zone. */
+            SqlServerStartTime = reader.IsDBNull(18) ? null : reader.GetDateTime(18)
         };
     }
 
@@ -276,6 +279,10 @@ public class ServerPropertiesRow
     /// <summary>The vCore count parsed from an Azure SQL Database's service objective (null off Azure SQL Database,
     /// and for a DTU-model objective or an elastic pool, which name no vCores).</summary>
     public int? VcoreCount { get; set; }
+
+    /// <summary>The instance start in the monitored server's LOCAL wall clock (<c>sys.dm_os_sys_info.sqlserver_start_time</c>, #11197); null when
+    /// the engine did not report it. Naive: pair it with <see cref="UtcOffsetMinutes"/> and <see cref="TimeZoneId"/> to place it in UTC.</summary>
+    public DateTime? SqlServerStartTime { get; set; }
 }
 
 public class DatabaseSizeStatsRow
