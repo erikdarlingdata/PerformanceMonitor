@@ -166,11 +166,13 @@ public sealed class DarlingMcpPerfCastAppliedTools
     }
 
     /// <summary>The note rule, which a remove's reason shares: one line of at most <see cref="PerfCastAppliedChangeStore.MaxNoteLength"/>
-    /// characters with no control characters. The Unicode line and paragraph separators (U+2028, U+2029) and the format characters
-    /// (category Cf, which holds the bidi overrides such as U+202E) count as control characters here, so a value written to the service log
-    /// can neither break the line in a viewer nor show the line reversed.</summary>
+    /// characters with no control characters. The Unicode line and paragraph separators (U+2028, U+2029) and the bidi controls (the
+    /// embeddings and overrides U+202A to U+202E, the isolates U+2066 to U+2069 and the marks U+200E and U+200F) count as control
+    /// characters here, so a value written to the service log can neither break the line in a viewer nor show the line reversed. Every
+    /// other format character is accepted (#11179): the zero-width joiner and non-joiner (U+200D, U+200C) that Persian text and emoji
+    /// sequences need, the soft hyphen (U+00AD) and U+FEFF.</summary>
     internal static bool IsOneLine(string text) => text.Length <= PerfCastAppliedChangeStore.MaxNoteLength && !text.Any(static c =>
-        char.IsControl(c) || CharUnicodeInfo.GetUnicodeCategory(c) is UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator or UnicodeCategory.Format);
+        char.IsControl(c) || c is '\u2028' or '\u2029' or '\u200E' or '\u200F' or (>= '\u202A' and <= '\u202E') or (>= '\u2066' and <= '\u2069'));
 
     /// <summary>How many reopened ids a remove's answer lists. <c>reopened</c> counts them all.</summary>
     internal const int ReopenedIdsListed = 20;
@@ -185,7 +187,7 @@ public sealed class DarlingMcpPerfCastAppliedTools
         "In the same transaction, a record that was measured, or unmeasured at measurement for an overlapping change or too few controls, returns to measuring when the removed record " +
         "was on its server or one of its controls inside its windows. The next hourly pass measures it again against the control set it chose at start. " +
         "A control left out at start for the removed record stays out: a set is chosen once and never gains a member. A record unmeasured at start is never reopened. " +
-        "A record whose week before began more than 396 days ago keeps its answer: the hourly CPU rollup it is measured from keeps 396 days. " +
+        "A record whose week before began more than 396 days ago, or longer ago than server_properties' retention when that is shorter, keeps its answer: the pass reads the hourly CPU rollup (396 days) and each hour's CPU count from server_properties. " +
         "The removed record goes from the class counts at once. Recording the same change again writes a new row with a new id. Nothing changes get_headroom_projection. " +
         "Deletes one config.perfcast_applied_changes row and updates only state and measured_at on the reopened rows. " +
         "Answer: {status:\"removed\"|\"unchanged\", server, removed_by, reason, applied_change, reopened, reopened_ids (at most 20), message}. " +
@@ -259,7 +261,7 @@ public sealed class DarlingMcpPerfCastAppliedTools
     internal static string RemoveMessage(int reopened) =>
         "Removed." +
         (reopened == 0
-            ? " No other record's measurement held it, so none was reopened."
+            ? " No other record was reopened."
             : $" {reopened.ToString(CultureInfo.InvariantCulture)} other record{(reopened == 1 ? " was" : "s were")} returned to measuring, and the next hourly pass measures " +
               (reopened == 1 ? "it" : "them") + " again with this record gone.") +
         " A control a record's start left out for this record stays out of that record's set, since a set never gains a member." +

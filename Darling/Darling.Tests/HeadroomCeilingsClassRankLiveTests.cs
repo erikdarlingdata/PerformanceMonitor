@@ -256,7 +256,40 @@ VALUES (1, $3::timestamp - interval '2 hours', $1, $2, 'db', 101, 'PR_101')",
             Assert.DoesNotContain("0x02", Keys(cut));
             Assert.Contains("0x01", Keys(cut));
             Assert.Equal(1, cut.GetProperty("consumers_left_off").GetInt32());
-            Assert.Equal(whole.GetProperty("class_rank_note").GetString(), cut.GetProperty("class_rank_note").GetString());
+            Assert.StartsWith("1 consumer is listed after the others", whole.GetProperty("class_rank_note").GetString(), StringComparison.Ordinal);
+            /* #11179: the cut left no ranked-lower consumer listed, so there is no note to give. */
+            Assert.Equal(JsonValueKind.Null, cut.GetProperty("class_rank_note").ValueKind);
+        });
+    }
+
+    /// <summary>#11179: with two consumers ranked lower, a cut that drops the later one leaves a note that counts and names only the one
+    /// still listed.</summary>
+    [Fact]
+    public async Task ACutThatDropsOneOfTwoRankedLowerConsumers_CountsAndNamesOnlyTheOneStillListed()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(Seed(Link.BigForced | Link.SmallSpill), async (postgres, ct) =>
+        {
+            await MeasuredAsync(postgres, ct, "plan_force", 0.10, 0.12, 0.30);
+            await MeasuredAsync(postgres, ct, "query_change", 0.10, 0.12, 0.30);
+            var answer = await DarlingMcpHeadroomTools.ComputeProjectionAsync(postgres, BoxServer, 21, 28, 1.0, null, HeadroomCeilingsReadLiveTests.AsOfText, NameClash.StoredNameWins, ct);
+            var computed = Assert.IsType<DarlingMcpHeadroomTools.HeadroomComputation>(answer.Computation);
+            var section = await DarlingMcpHeadroomCeilings.ReadSectionAsync(
+                postgres, BoxId, BoxServer, computed.WindowEnd, 21, 28, computed.Projection, DarlingMcpHeadroomCeilings.ReadSeconds, null, ct);
+            var fit = Assert.IsType<DarlingMcpHeadroomCeilings.CeilingsFit>(section.Result);
+
+            var whole = JsonSerializer.SerializeToElement(DarlingMcpHeadroomCeilings.Fitted(fit, int.MaxValue), McpHelpers.JsonOptions);
+            var wholeKeys = Keys(whole);
+            Assert.Equal(new[] { "0x02", "0x01" }, wholeKeys[^2..]);
+            string wholeNote = whole.GetProperty("class_rank_note").GetString()!;
+            Assert.StartsWith("2 consumers are listed after the others because every link they have is a plan_force or query_change change", wholeNote, StringComparison.Ordinal);
+
+            int bytes = JsonSerializer.SerializeToUtf8Bytes(DarlingMcpHeadroomCeilings.Fitted(fit, int.MaxValue), McpHelpers.JsonOptions).Length;
+            var cut = JsonSerializer.SerializeToElement(DarlingMcpHeadroomCeilings.Fitted(fit, bytes - 1), McpHelpers.JsonOptions);
+            Assert.Equal(wholeKeys[..^1], Keys(cut));
+            string note = cut.GetProperty("class_rank_note").GetString()!;
+            Assert.StartsWith("1 consumer is listed after the others because every link it has is a plan_force change, and that class delivers far below its ceilings here.", note, StringComparison.Ordinal);
+            Assert.DoesNotContain("query_change", note, StringComparison.Ordinal);
+            Assert.EndsWith("Its ceiling is unchanged.", note, StringComparison.Ordinal);
         });
     }
 }

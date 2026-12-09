@@ -178,8 +178,10 @@ RETURNING " + Columns;
        tells a measurement from a start, so a row started and measured in one pass (one time in both columns) is told apart too: a start
        unmeasured for an overlapping change writes no set, and a start unmeasured for too few controls chose fewer than it needs, while a
        measurement's controls_chosen is the set it started with, at least the controls needed. A row unmeasured at start is never reopened.
-       Only a row whose before window starts inside the hourly CPU rollup's retention (CpuHourlyRollup.RetentionInterval) is reopened: the
-       pass measures from that rollup, so an older row keeps its answer rather than lose it to hours that are gone. */
+       Only a row whose before window starts inside the hourly CPU rollup's retention (CpuHourlyRollup.RetentionInterval) and inside the
+       fleet retention collect.server_properties is purged at (DarlingRetentionHorizons.FleetRetentionDaysSql, the purge's own rule) is
+       reopened: the pass measures from that rollup and takes each hour's CPU count from server_properties, so an older row keeps its answer
+       rather than lose it to hours or counts that are gone (#11179). */
     private static readonly string RemoveReopenSql = @"
 UPDATE config.perfcast_applied_changes AS c
 SET state = 'measuring',
@@ -193,6 +195,7 @@ WHERE c.control_server_ids IS NOT NULL
   AND (c.server_id = $2 OR $2 = ANY (c.control_server_ids))
   AND " + InsideWindowsOfC("$3::timestamptz") + @"
   AND date_trunc('hour', c.applied_at AT TIME ZONE 'UTC') - make_interval(hours => $1) >= now() AT TIME ZONE 'UTC' - interval '" + CpuHourlyRollup.RetentionInterval + @"'
+  AND date_trunc('hour', c.applied_at AT TIME ZONE 'UTC') - make_interval(hours => $1) >= now() AT TIME ZONE 'UTC' - make_interval(days => " + DarlingRetentionHorizons.FleetRetentionDaysSql("server_properties") + @")
 RETURNING c.applied_change_id";
 
     private const string ServerPageSql = @"
@@ -254,11 +257,16 @@ WHERE applied_change_id = $1
   AND state = 'recorded'
   AND control_server_ids IS NULL";
 
+    /* #11179: the one lock a record's insert, a remove and a measure write each take first, in their own transaction, so the three never
+       interleave. No other caller takes this key. */
+    private const string WriteLockSql = "SELECT pg_advisory_xact_lock(hashtextextended('perfcast_applied_change_write', 10536))";
+
     /* A measurement never names the control set: the set chosen at start is kept as written. It writes only while the other records in
-       the row's windows [$5, $6) are the ids it read ($7, in id order). A remove or a record that lands between the pass's read and this
-       write changes the set, so nothing is written, the row stays measuring and the next pass measures it again. FOR KEY SHARE holds those
-       rows until the write commits: a remove whose DELETE comes first is waited for and its row is then gone from the set, and a remove
-       whose DELETE comes after waits for this write, so its reopen sees the written row. */
+       the row's windows [$5, $6) are the ids it read ($7, in id order). It runs after WriteLockSql, so a record or a remove that held the
+       lock has committed and is in the set it compares: one that landed after the pass's read changes the set, nothing is written, the row
+       stays measuring and the next pass measures it again. A record that takes the lock after this write commits is counted by the next
+       pass's reopen when its recorded_at is after this measured_at, and a remove that does reopens the written row itself. FOR KEY SHARE
+       holds the window's rows until the write commits. */
     private const string MeasureSql = @"
 UPDATE config.perfcast_applied_changes
 SET state = $2,
@@ -284,7 +292,10 @@ WHERE applied_change_id = $1
     {
         ArgumentNullException.ThrowIfNull(postgres);
         await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
-        await using (var insert = new NpgsqlCommand(InsertSql, connection) { CommandTimeout = commandTimeoutSeconds })
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await LockWritesAsync(connection, transaction, commandTimeoutSeconds, cancellationToken);
+        PerfCastAppliedChange? written = null;
+        await using (var insert = new NpgsqlCommand(InsertSql, connection, transaction) { CommandTimeout = commandTimeoutSeconds })
         {
             insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
             insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = changeClass });
@@ -297,23 +308,45 @@ WHERE applied_change_id = $1
             await using var reader = await insert.ExecuteReaderAsync(cancellationToken);
             if (await reader.ReadAsync(cancellationToken))
             {
-                return (Read(reader), true);
+                written = Read(reader);
             }
         }
 
-        await using var existing = new NpgsqlCommand(ExistingSql, connection) { CommandTimeout = commandTimeoutSeconds };
-        existing.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
-        existing.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = changeClass });
-        existing.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = consumerKind });
-        existing.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)consumerKey ?? DBNull.Value });
-        existing.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = Utc(appliedAt) });
-        await using var existingReader = await existing.ExecuteReaderAsync(cancellationToken);
-        if (await existingReader.ReadAsync(cancellationToken))
+        if (written is not null)
         {
-            return (Read(existingReader), false);
+            await transaction.CommitAsync(cancellationToken);
+            return (written, true);
+        }
+
+        PerfCastAppliedChange? found = null;
+        await using (var existing = new NpgsqlCommand(ExistingSql, connection, transaction) { CommandTimeout = commandTimeoutSeconds })
+        {
+            existing.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
+            existing.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = changeClass });
+            existing.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = consumerKind });
+            existing.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)consumerKey ?? DBNull.Value });
+            existing.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = Utc(appliedAt) });
+            await using var existingReader = await existing.ExecuteReaderAsync(cancellationToken);
+            if (await existingReader.ReadAsync(cancellationToken))
+            {
+                found = Read(existingReader);
+            }
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+        if (found is not null)
+        {
+            return (found, false);
         }
 
         throw new InvalidOperationException("The applied change was neither written nor found: its row was removed between the insert and the read.");
+    }
+
+    /// <summary>Takes <see cref="WriteLockSql"/> in <paramref name="transaction"/>, held until it ends (#11179).</summary>
+    private static async Task LockWritesAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(WriteLockSql, connection, transaction) { CommandTimeout = commandTimeoutSeconds };
+        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     /// <summary>Returns to measuring every measured row that a record made after its measurement falls inside the windows of, on the row's
@@ -338,6 +371,9 @@ WHERE applied_change_id = $1
         ArgumentNullException.ThrowIfNull(postgres);
         await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        /* #11179: the lock comes before the DELETE, so two removes, or a remove and a measure write, queue on it instead of taking row
+           locks in opposite orders. */
+        await LockWritesAsync(connection, transaction, commandTimeoutSeconds, cancellationToken);
         PerfCastAppliedChange? removed = null;
         await using (var delete = new NpgsqlCommand(RemoveSql, connection, transaction) { CommandTimeout = commandTimeoutSeconds })
         {
@@ -522,16 +558,24 @@ WHERE applied_change_id = $1
         ArgumentNullException.ThrowIfNull(windowIds);
         var ids = new List<long>(windowIds);
         ids.Sort();
-        await using var command = postgres.CreateCommand(MeasureSql);
-        command.CommandTimeout = commandTimeoutSeconds;
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = id });
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = state });
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = measuredAt is DateTime m ? Utc(m) : DBNull.Value });
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = resultJson });
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = Utc(windowFrom) });
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = Utc(windowTo) });
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = ids.ToArray() });
-        return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
+        await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await LockWritesAsync(connection, transaction, commandTimeoutSeconds, cancellationToken);
+        int written;
+        await using (var command = new NpgsqlCommand(MeasureSql, connection, transaction) { CommandTimeout = commandTimeoutSeconds })
+        {
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = id });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = state });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = measuredAt is DateTime m ? Utc(m) : DBNull.Value });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = resultJson });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = Utc(windowFrom) });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = Utc(windowTo) });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = ids.ToArray() });
+            written = await command.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+        return written == 1;
     }
 
     /// <summary>A time as UTC: a local time is converted, an unspecified one is taken as UTC.</summary>

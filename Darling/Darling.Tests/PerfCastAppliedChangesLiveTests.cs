@@ -17,6 +17,7 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
+using NpgsqlTypes;
 using PerformanceMonitor.Analysis.PerfCast;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
@@ -986,6 +987,7 @@ public sealed class PerfCastAppliedChangesLiveTests
             Assert.Equal(0, root.GetProperty("reopened").GetInt32());
             Assert.Empty(ReopenedIds(root));
             var message = root.GetProperty("message").GetString();
+            Assert.StartsWith("Removed. No other record was reopened. ", message, StringComparison.Ordinal);
             Assert.Contains("get_headroom_projection is unchanged", message, StringComparison.Ordinal);
             Assert.Contains("writes a new row with a new id", message, StringComparison.Ordinal);
 
@@ -1291,6 +1293,226 @@ public sealed class PerfCastAppliedChangesLiveTests
             Assert.Equal("removed", root.GetProperty("status").GetString());
             Assert.Equal(0, root.GetProperty("reopened").GetInt32());
             Assert.Equal(AppliedChangeRules.StateMeasured, (await RowAsync(connection, aged.Row, ct)).State);
+        });
+    }
+
+    /// <summary>#11179: a remove leaves a row whose week before is older than server_properties' fleet retention as it is, when that
+    /// retention is shorter than the hourly rollup's 396 days: the pass would read no CPU count for those hours.</summary>
+    [Fact]
+    public async Task ARemove_ReopensOnlyRowsWhoseWindowsServerPropertiesStillKeeps_WhenItsRetentionIsShorterThanTheRollups()
+    {
+        await WithStoreAsync(Servers(1), async (postgres, connection, ct) =>
+        {
+            await ExecAsync(connection, ct, "DELETE FROM config.config_collector_schedules WHERE server_id IS NULL AND lower(collector_name) = 'server_properties'");
+            await ExecAsync(connection, ct,
+                "INSERT INTO config.config_collector_schedules (server_id, collector_name, frequency_minutes, retention_days, enabled) VALUES (NULL, 'server_properties', 0, 100, TRUE)");
+
+            /* Two measured rows: one whose week before began 57 days ago, inside the 100 days, and one whose week before began 117 days
+               ago, inside the rollup's 396 days and past the 100. A mistaken record sits inside each row's windows. */
+            async Task<(long Row, long Mistaken)> MeasuredAsync(int daysAgo)
+            {
+                var applied = Now.AddDays(-daysAgo);
+                long row = await StoreRecordAsync(postgres, Changed, applied, ct);
+                await ExecAsync(connection, ct,
+                    "UPDATE config.perfcast_applied_changes SET state = 'measured', control_server_ids = $2, controls_chosen_at = $3, measured_at = $4, result = $5::jsonb WHERE applied_change_id = $1",
+                    row, new[] { Changed + 1 }, applied.AddDays(1), applied.AddDays(8), "{\"state\": \"measured\"}");
+                return (row, await StoreRecordAsync(postgres, Changed, applied.AddDays(2), ct));
+            }
+
+            var kept = await MeasuredAsync(50);
+            var aged = await MeasuredAsync(110);
+
+            Assert.Equal(new[] { kept.Row }, ReopenedIds(Parse(await RemoveAsync(postgres, kept.Mistaken, ct))));
+            Assert.Equal(AppliedChangeRules.StateMeasuring, (await RowAsync(connection, kept.Row, ct)).State);
+
+            var root = Parse(await RemoveAsync(postgres, aged.Mistaken, ct));
+            Assert.Equal("removed", root.GetProperty("status").GetString());
+            Assert.Equal(0, root.GetProperty("reopened").GetInt32());
+            Assert.Equal(AppliedChangeRules.StateMeasured, (await RowAsync(connection, aged.Row, ct)).State);
+        });
+    }
+
+    private static JsonElement AppliedEntryOf(JsonElement root, long id) =>
+        Assert.Single(root.GetProperty("applied_changes").EnumerateArray(), e => e.GetProperty("applied_change_id").GetInt64() == id);
+
+    /// <summary>#11179: a measured row a remove reopens answers in get_change_watches as a first-time measuring row does, its whole set in
+    /// control_count, 0 dropped and no paired hours, not its last measurement's counts.</summary>
+    [Fact]
+    public async Task AReopenedRow_AnswersAsAFirstTimeMeasuringRow_NotWithItsLastMeasurementsCounts()
+    {
+        await WithStoreAsync(Servers(11), async (postgres, connection, ct) =>
+        {
+            var applied = Now.AddDays(-8);
+            long id = await StoreRecordAsync(postgres, Changed, applied, ct);
+            var reads = Reads((server, hour) => server == Changed ? (hour >= applied ? 0.4 : 0.5) : 0.2 + (server - Changed) * 0.1);
+            await PassAsync(postgres, applied.AddDays(1), reads, ct);
+            var first = AppliedEntryOf(Parse(await DarlingMcpChangeWatchTools.GetChangeWatches(postgres, ChangedName, cancellationToken: ct)), id);
+            Assert.Equal(AppliedChangeRules.StateMeasuring, first.GetProperty("state").GetString());
+            Assert.Equal(11, first.GetProperty("control_count").GetInt32());
+            Assert.Equal(0, first.GetProperty("controls_dropped").GetInt32());
+            Assert.Equal(JsonValueKind.Null, first.GetProperty("paired_hours").ValueKind);
+
+            long mistaken = await StoreRecordAsync(postgres, Changed + 3, applied.AddDays(2), ct);
+            await PassAsync(postgres, Now, reads, ct);
+            var measured = AppliedEntryOf(Parse(await DarlingMcpChangeWatchTools.GetChangeWatches(postgres, ChangedName, cancellationToken: ct)), id);
+            Assert.Equal(AppliedChangeRules.StateMeasured, measured.GetProperty("state").GetString());
+            Assert.Equal(10, measured.GetProperty("control_count").GetInt32());
+            Assert.Equal(1, measured.GetProperty("controls_dropped").GetInt32());
+            Assert.Equal(JsonValueKind.Number, measured.GetProperty("paired_hours").ValueKind);
+
+            Assert.Equal(new[] { id }, ReopenedIds(Parse(await RemoveAsync(postgres, mistaken, ct, server: NameOf(Changed + 3)))));
+            var reopened = AppliedEntryOf(Parse(await DarlingMcpChangeWatchTools.GetChangeWatches(postgres, ChangedName, cancellationToken: ct)), id);
+            Assert.Equal(AppliedChangeRules.StateMeasuring, reopened.GetProperty("state").GetString());
+            foreach (var key in new[] { "control_count", "controls_dropped", "paired_hours", "not_measured_reason", "effect_cores" })
+            {
+                Assert.Equal(first.GetProperty(key).ToString(), reopened.GetProperty(key).ToString());
+            }
+        });
+    }
+
+    /// <summary>#11179: a record's insert that holds the write lock when a measure write starts makes the write wait for its commit, so the
+    /// write sees the new record in the window, writes nothing, and the row stays measuring.</summary>
+    [Fact]
+    public async Task AMeasureWriteThatStartsWhileARecordHoldsTheLock_WaitsForIt_AndLeavesTheRowMeasuring()
+    {
+        await WithStoreAsync(Servers(11), async (postgres, connection, ct) =>
+        {
+            var applied = Now.AddDays(-8);
+            long id = await StoreRecordAsync(postgres, Changed, applied, ct);
+            await PassAsync(postgres, applied.AddDays(1), Reads((_, _) => 0.5), ct);
+            Assert.Equal(AppliedChangeRules.StateMeasuring, (await RowAsync(connection, id, ct)).State);
+
+            await using var held = await postgres.OpenConnectionAsync(ct);
+            await using var transaction = await held.BeginTransactionAsync(ct);
+            await using (var take = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended('perfcast_applied_change_write', 10536))", held, transaction))
+            {
+                await take.ExecuteNonQueryAsync(ct);
+            }
+
+            await using (var insert = new NpgsqlCommand(
+                "INSERT INTO config.perfcast_applied_changes (server_id, change_class, consumer_kind, applied_at, recorded_at, recorded_by) VALUES ($1, 'index', 'none', $2, $2, 'mcp:test')",
+                held, transaction))
+            {
+                insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = Changed });
+                insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = applied.AddHours(1) });
+                Assert.Equal(1, await insert.ExecuteNonQueryAsync(ct));
+            }
+
+            var write = PerfCastAppliedChangeStore.WriteMeasureAsync(
+                postgres, id, AppliedChangeRules.StateMeasured, Now, "{\"state\": \"measured\"}", applied.AddDays(-8), Now, [], 30, ct);
+            string? waitEvent = await LockWaitAsync(connection, write, ct);
+
+            Assert.False(write.IsCompleted, "the measure write did not wait for the record's lock");
+            Assert.Equal("advisory", waitEvent);
+            await transaction.CommitAsync(ct);
+            Assert.False(await write);
+            Assert.Equal(AppliedChangeRules.StateMeasuring, (await RowAsync(connection, id, ct)).State);
+        });
+    }
+
+    /// <summary>The first lock wait the store shows in this database while <paramref name="task"/> runs, its wait_event, or null once the
+    /// task completes with no wait seen. The test's own connections never wait, so a wait is the task's.</summary>
+    private static async Task<string?> LockWaitAsync(NpgsqlConnection connection, Task task, CancellationToken ct)
+    {
+        while (!task.IsCompleted)
+        {
+            await using var probe = new NpgsqlCommand(
+                "SELECT wait_event FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' ORDER BY wait_event LIMIT 1",
+                connection);
+            if (await probe.ExecuteScalarAsync(ct) is string waitEvent)
+            {
+                return waitEvent;
+            }
+
+            await Task.Yield();
+        }
+
+        return null;
+    }
+
+    /// <summary>#11179: two removes, each removing a record the other's reopen would update, queue on the write lock instead of
+    /// deadlocking. The held transaction stands in for the first remove: it takes the lock and deletes its record, the second remove
+    /// waits on the lock (not on the first's row), and once the first reopens the second's row and commits, the second runs.</summary>
+    [Fact]
+    public async Task TwoRemovesThatEachReopenTheOthersRow_QueueOnTheWriteLock_AndBothComplete()
+    {
+        await WithStoreAsync(Servers(1), async (postgres, connection, ct) =>
+        {
+            /* Two measured rows two hours apart on one server, each inside the other's windows, so each one's remove reopens the other. */
+            async Task<long> MeasuredAsync(DateTime applied)
+            {
+                long row = await StoreRecordAsync(postgres, Changed, applied, ct);
+                await ExecAsync(connection, ct,
+                    "UPDATE config.perfcast_applied_changes SET state = 'measured', control_server_ids = $2, controls_chosen_at = $3, measured_at = $4, result = $5::jsonb WHERE applied_change_id = $1",
+                    row, new[] { Changed + 1 }, applied.AddDays(1), Now.AddHours(-1), "{\"state\": \"measured\"}");
+                return row;
+            }
+
+            var applied = Now.AddDays(-9);
+            long first = await MeasuredAsync(applied);
+            long second = await MeasuredAsync(applied.AddHours(2));
+
+            await using var held = await postgres.OpenConnectionAsync(ct);
+            await using var transaction = await held.BeginTransactionAsync(ct);
+            await using (var take = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended('perfcast_applied_change_write', 10536))", held, transaction))
+            {
+                await take.ExecuteNonQueryAsync(ct);
+            }
+
+            await using (var delete = new NpgsqlCommand("DELETE FROM config.perfcast_applied_changes WHERE applied_change_id = $1", held, transaction))
+            {
+                delete.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = first });
+                Assert.Equal(1, await delete.ExecuteNonQueryAsync(ct));
+            }
+
+            var remove = RemoveAsync(postgres, second, ct);
+            string? waitEvent = await LockWaitAsync(connection, remove, ct);
+            Assert.False(remove.IsCompleted, "the second remove did not wait for the first remove's lock");
+            Assert.Equal("advisory", waitEvent);
+
+            /* The first remove's reopen of the second's row, which would wait on the second's DELETE if that had run. */
+            await using (var reopen = new NpgsqlCommand(
+                "UPDATE config.perfcast_applied_changes SET state = 'measuring', measured_at = NULL WHERE applied_change_id = $1 AND state = 'measured'", held, transaction))
+            {
+                reopen.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = second });
+                Assert.Equal(1, await reopen.ExecuteNonQueryAsync(ct));
+            }
+
+            await transaction.CommitAsync(ct);
+            var root = Parse(await remove);
+            Assert.Equal("removed", root.GetProperty("status").GetString());
+            Assert.Equal(second, root.GetProperty("applied_change").GetProperty("applied_change_id").GetInt64());
+            Assert.Equal(0, root.GetProperty("reopened").GetInt32());
+            Assert.Equal(0, await RowCountAsync(connection, ct));
+        });
+    }
+
+    /// <summary>#11179: the joiners, the soft hyphen and U+FEFF are format characters that a Persian note or an emoji sequence holds, and
+    /// the note and the reason accept them. The bidi isolates and marks are refused with the overrides.</summary>
+    [Fact]
+    public async Task AJoinerASoftHyphenOrAByteOrderMark_IsAcceptedInTheNoteAndTheReason_AndABidiIsolateOrMarkIsRefused()
+    {
+        await WithStoreAsync(Servers(0), async (postgres, connection, ct) =>
+        {
+            long id = await StoreRecordAsync(postgres, Changed, Now.AddHours(-2), ct);
+            foreach (var text in new[] { "isolated \u2066text\u2069", "marked \u200Ftext", "marked \u200Etext", "embedded \u202Atext\u202C" })
+            {
+                Assert.Equal("invalid", Parse(await RecordAsync(postgres, ct, note: text)).GetProperty("status").GetString());
+                Assert.Equal("invalid", Parse(await RemoveAsync(postgres, id, ct, reason: text)).GetProperty("status").GetString());
+            }
+
+            Assert.Equal(1, await RowCountAsync(connection, ct));
+
+            var accepted = new[] { "می\u200Cخواهم", "family \U0001F468\u200D\U0001F469\u200D\U0001F467", "soft\u00ADhyphen", "byte\uFEFForder mark" };
+            for (int i = 0; i < accepted.Length; i++)
+            {
+                var root = Parse(await RecordAsync(postgres, ct, appliedAt: Now.AddHours(-3 - i).ToString("o", CultureInfo.InvariantCulture), note: accepted[i]));
+                Assert.Equal("recorded", root.GetProperty("status").GetString());
+                Assert.Equal(accepted[i], root.GetProperty("applied_change").GetProperty("note").GetString());
+            }
+
+            Assert.Equal("removed", Parse(await RemoveAsync(postgres, id, ct, reason: accepted[1])).GetProperty("status").GetString());
+            Assert.Equal(accepted.Length, await RowCountAsync(connection, ct));
         });
     }
 

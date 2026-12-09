@@ -204,8 +204,11 @@ internal static class DarlingMcpAppliedChangesSection
         }
 
         bool isMeasured = row.State == AppliedChangeRules.StateMeasured;
-        string? reason = Str(result, "not_measured_reason");
-        int controlCount = Int(result, "control_count") ?? 0;
+        /* #11179: a measuring row answers as the pass's measuring answer does, its whole set counted, none dropped and no reason or paired
+           hours, also when a reopen left the stored answer of its last measurement in place until the next pass measures it again. */
+        bool isMeasuring = row.State == AppliedChangeRules.StateMeasuring;
+        string? reason = isMeasuring ? null : Str(result, "not_measured_reason");
+        int controlCount = isMeasuring ? row.ControlServerIds?.Distinct().Count() ?? 0 : Int(result, "control_count") ?? 0;
         int sameEngine = Int(result, "same_engine_servers") ?? 0;
         double? effectCores = isMeasured ? Num(result, "effect_cores") : null;
         double? effectFraction = isMeasured ? Num(result, "effect_percent") : null;
@@ -225,7 +228,7 @@ internal static class DarlingMcpAppliedChangesSection
             ["before_window"] = Span(window.BeforeStartUtc, window.BeforeEndUtc),
             ["after_window"] = Span(window.AfterStartUtc, window.AfterEndUtc),
             ["control_count"] = row.State == AppliedChangeRules.StateRecorded ? null : controlCount,
-            ["controls_dropped"] = row.State == AppliedChangeRules.StateRecorded ? null : Int(result, "controls_dropped") ?? 0,
+            ["controls_dropped"] = row.State == AppliedChangeRules.StateRecorded ? null : isMeasuring ? 0 : Int(result, "controls_dropped") ?? 0,
             ["paired_hours"] = isMeasured || reason is not null ? Int(result, "paired_hours") : null,
             ["counted_after_hours"] = row.State == AppliedChangeRules.StateMeasuring ? Int(result, "counted_after_hours") ?? 0 : null,
             ["effect_cores"] = Round(effectCores, 3),

@@ -71,10 +71,13 @@ internal static class DarlingMcpHeadroomCeilings
     /// <paramref name="AsOfUtc"/> is the section's window end, which a spill link passes as its as_of (<see cref="LinkWindow"/>).
     /// <paramref name="RankedLowerKeys"/> are the query hashes of the listed consumers <see cref="RankByClassAsync"/> lists last (#10536),
     /// already reordered in <paramref name="Result"/>, so every fit of the section keeps the order. Null is not judged: no links read, or a
-    /// class record that was not read, which <paramref name="ClassRankNote"/> then says.</summary>
+    /// class record that was not read, which <paramref name="ClassRankNote"/> then says. <paramref name="FarBelowClasses"/> are the far-below
+    /// class records the ranking read, by class, and <paramref name="LeadRankedLowerKey"/> the engine's first consumer's key when it is
+    /// ranked lower, so each fit's class_rank_note is written from the consumers it still lists (#11179).</summary>
     internal sealed record CeilingsFit(
         CeilingsResult Result, IReadOnlyDictionary<string, IReadOnlyList<CeilingConsumerLink>>? Links, string? LinksNote = null,
-        DateTime? AsOfUtc = null, string? ServerName = null, IReadOnlySet<string>? RankedLowerKeys = null, string? ClassRankNote = null);
+        DateTime? AsOfUtc = null, string? ServerName = null, IReadOnlySet<string>? RankedLowerKeys = null, string? ClassRankNote = null,
+        IReadOnlyDictionary<string, PerfCastAppliedClassRecord>? FarBelowClasses = null, string? LeadRankedLowerKey = null);
 
     /// <summary>The most links one consumer lists, newest sighting first. links_left_off counts the rest.</summary>
     internal const int LinksPerConsumer = 3;
@@ -302,18 +305,38 @@ internal static class DarlingMcpHeadroomCeilings
             return fit with { RankedLowerKeys = lower };
         }
 
-        bool leadMoved = consumers.Count > 0 && RankedLower(consumers[0]);
-        var classes = consumers.Where(RankedLower)
-            .SelectMany(c => LinksOfConsumer(c))
-            .Select(l => DarlingHeadroomReader.ChangeClassOfLinkSource(l.Source)!)
-            .ToHashSet(StringComparer.Ordinal);
         var reordered = CeilingsEngine.RankLowerLast(consumers, RankedLower);
         return fit with
         {
             Result = fit.Result with { Consumers = reordered },
             RankedLowerKeys = lower,
-            ClassRankNote = ClassRankNoteOf(lower.Count, AppliedChangeRules.Classes.Where(classes.Contains).Select(c => farBelow[c]).ToList(), leadMoved),
+            FarBelowClasses = farBelow,
+            LeadRankedLowerKey = consumers.Count > 0 && RankedLower(consumers[0]) ? consumers[0].Key : null,
         };
+    }
+
+    /// <summary>class_rank_note for the consumers a node lists (#11179): a byte cut drops a ranked-lower consumer first, so the note counts
+    /// only the ranked-lower consumers still listed and names only the classes of their links, and with none still listed there is no
+    /// note. A section the ranking did not judge keeps <see cref="CeilingsFit.ClassRankNote"/>, null or the class record's not-read note.</summary>
+    private static string? ClassRankNoteOf(CeilingsFit fit, IEnumerable<ConsumerCeiling> listed)
+    {
+        if (fit.RankedLowerKeys is not { Count: > 0 } lower || fit.FarBelowClasses is not { } farBelow || fit.Links is not { } links)
+        {
+            return fit.ClassRankNote;
+        }
+
+        var still = listed.Where(c => c.Kind == DarlingHeadroomReader.QueryKind && lower.Contains(c.Key)).ToList();
+        if (still.Count == 0)
+        {
+            return null;
+        }
+
+        var classes = still
+            .SelectMany(c => links.TryGetValue(c.Key, out var own) ? own : Array.Empty<CeilingConsumerLink>())
+            .Select(l => DarlingHeadroomReader.ChangeClassOfLinkSource(l.Source)!)
+            .ToHashSet(StringComparer.Ordinal);
+        bool leadMoved = fit.LeadRankedLowerKey is { } lead && still.Any(c => string.Equals(c.Key, lead, StringComparison.Ordinal));
+        return ClassRankNoteOf(still.Count, AppliedChangeRules.Classes.Where(classes.Contains).Select(c => farBelow[c]).ToList(), leadMoved);
     }
 
     /// <summary>class_rank_note for <paramref name="moved"/> consumers listed later (#10536), with each far-below class their links name in
@@ -511,7 +534,7 @@ internal static class DarlingMcpHeadroomCeilings
             ? string.Create(Inv, $"The reply budget listed {shown} of the {result.Consumers.Count} consumers the section shows, so consumers_left_off counts {result.ConsumersLeftOff + result.Consumers.Count - shown} consumers left off the list.")
             : null,
         links_note = fit.LinksNote,
-        class_rank_note = fit.ClassRankNote,
+        class_rank_note = ClassRankNoteOf(fit, result.Consumers.Take(shown)),
     };
 
     /// <summary>The engine's sentence without its count of the consumers the display cap left off, for a node that lists fewer: the
