@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json;
@@ -338,18 +339,7 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval 
         /* #11048: the plan_risk ranking takes the hours the CPU read found holding a CPU sample, so its statement is the one over the
            given hours and the call reads the raw CPU rows only in the CPU read. A Wednesday 14:00 CPU peak with hourly query CPU gives
            the ranking a query to rank. Counted through the statement capture every MCP read runs under. */
-        await WithStoreAsync(tagged: true, async (c, ct) =>
-        {
-            await DarlingMcpTestData.ExecAsync(c, ct,
-                "UPDATE collect.cpu_utilization_stats SET sqlserver_cpu_utilization = 95 WHERE server_id = $1 AND extract(dow FROM collection_time) = 3 AND extract(hour FROM collection_time) = 14",
-                ServerId);
-            await DarlingMcpTestData.ExecAsync(c, ct,
-                @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
-SELECT extract(epoch FROM t)::bigint * 10 + p.n, t + interval '30 minutes', $1, $2, 'db', p.q, '0x0' || p.n::text, p.cpu * 274, p.cpu * 274, 10, 3600
-FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval '1 hour') AS t
-CROSS JOIN (VALUES (1, '0x01', 30000000::bigint), (2, '0x02', 70000000::bigint)) AS p(n, q, cpu)",
-                ServerId, ServerName, DarlingMcpTestData.Naive(AsOf.AddDays(-14)), DarlingMcpTestData.Naive(AsOf));
-        }, async (postgres, ct) =>
+        await WithStoreAsync(tagged: true, PeakAndQueryCpuAsync, async (postgres, ct) =>
         {
             ReadStatementCapture.Register();
             using var opened = ReadScope.Open(null);
@@ -365,6 +355,268 @@ CROSS JOIN (VALUES (1, '0x01', 30000000::bigint), (2, '0x02', 70000000::bigint))
             Assert.Equal(1, statements.Count(s => s.Hash == StatementLabel.Hash(DarlingHeadroomReader.CpuHoursSql)));
             Assert.Equal(1, statements.Count(s => s.Hash == StatementLabel.Hash(DarlingHeadroomReader.PlanRiskRankRawGivenHoursSql)));
             Assert.Equal(0, statements.Count(s => s.Hash == StatementLabel.Hash(DarlingHeadroomReader.PlanRiskRankRawSql)));
+        });
+    }
+
+    /// <summary>A Wednesday 14:00 CPU peak over the class store's CPU and hourly query CPU for two hashes over the 14-day lookback, so the
+    /// ceilings section lists query consumers and plan_risk ranks queries.</summary>
+    private static async Task PeakAndQueryCpuAsync(NpgsqlConnection c, CancellationToken ct)
+    {
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            "UPDATE collect.cpu_utilization_stats SET sqlserver_cpu_utilization = 95 WHERE server_id = $1 AND extract(dow FROM collection_time) = 3 AND extract(hour FROM collection_time) = 14",
+            ServerId);
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
+SELECT extract(epoch FROM t)::bigint * 10 + p.n, t + interval '30 minutes', $1, $2, 'db', p.q, '0x0' || p.n::text, p.cpu * 274, p.cpu * 274, 10, 3600
+FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval '1 hour') AS t
+CROSS JOIN (VALUES (1, '0x01', 30000000::bigint), (2, '0x02', 70000000::bigint)) AS p(n, q, cpu)",
+            ServerId, ServerName, DarlingMcpTestData.Naive(AsOf.AddDays(-14)), DarlingMcpTestData.Naive(AsOf));
+    }
+
+    /// <summary>The rollup coverage of a TimescaleDB store whose hourlies hold the buckets from <paramref name="floor"/> to below
+    /// <paramref name="ceiling"/>, as the plan_risk section's rollup lookup answers it.</summary>
+    private static async Task<RollupCoverage> HourlyCoverageAsync(NpgsqlDataSource postgres, DateTime floor, DateTime ceiling, CancellationToken ct) =>
+        await HeadroomCeilingsReadLiveTests.CoverageOf(floor, ceiling)(postgres, ct);
+
+    /// <summary>The ranking statement over the stitched hourly as the store runs it for [<paramref name="start"/>, <paramref name="end"/>]
+    /// on <paramref name="coverage"/>: <paramref name="stitchedSql"/> with the relation the route plans in place of its placeholder.</summary>
+    private static string StitchedHash(string stitchedSql, RollupCoverage coverage, DateTime start, DateTime end)
+    {
+        var plan = PerfCastConsumerReader.PlanHourly(coverage, TimescaleSupport.QueryStatsHourlyView, start, end).Plan;
+        Assert.NotNull(plan);
+        return StatementLabel.Hash(stitchedSql.Replace("$ROLLUP$", plan.Relation, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task OneCall_OnAStoreWithRollups_RanksOverTheGivenHoursOnTheStitchedRoute()
+    {
+        /* #11048: a store with rollup coverage (every TimescaleDB store) ranks over the stitched hourly. The ranking still takes the CPU
+           read's hours, so the call runs the stitched statement over the given hours and reads the raw CPU rows only in the CPU read. The
+           io hourly is a table built from the raw rows, and the coverage serves its buckets up to a day and a half before as_of. */
+        var floor = new DateTime(2026, 11, 10, 0, 0, 0, DateTimeKind.Utc);
+        var ceiling = new DateTime(2026, 11, 29, 0, 0, 0, DateTimeKind.Utc);
+        await WithStoreAsync(tagged: true, async (c, ct) =>
+        {
+            await PeakAndQueryCpuAsync(c, ct);
+            await DarlingMcpTestData.ExecAsync(c, ct, HeadroomCeilingsReadLiveTests.MaterializedRollup(TimescaleSupport.CreateQueryStatsIoHourlySql));
+        }, async (postgres, ct) =>
+        {
+            var coverage = await HourlyCoverageAsync(postgres, floor, ceiling, ct);
+            DarlingMcpHeadroomCeilings.TestOnlyRollupsOf.Value = (_, _) => ValueTask.FromResult((RollupAvailability.All, coverage));
+            ReadStatementCapture.Register();
+            using var opened = ReadScope.Open(null);
+            var scope = opened.Scope;
+            scope.CaptureStatements = true;
+            JsonElement root;
+            try
+            {
+                root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, ServerName, lookback_days: 14, as_of: AsOfText, cancellationToken: ct));
+            }
+            finally
+            {
+                DarlingMcpHeadroomCeilings.TestOnlyRollupsOf.Value = null;
+            }
+
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            var planRisk = root.GetProperty("plan_risk");
+            Assert.NotEqual("failed", planRisk.GetProperty("state").GetString());
+            Assert.True(planRisk.GetProperty("queries_checked").GetInt32() > 0, planRisk.ToString());
+            var statements = scope.Snapshot();
+            var start = AsOf.AddDays(-14);
+            Assert.Equal(1, statements.Count(s => s.Hash == StatementLabel.Hash(DarlingHeadroomReader.CpuHoursSql)));
+            Assert.Equal(1, statements.Count(s => s.Hash == StitchedHash(DarlingHeadroomReader.PlanRiskRankStitchedGivenHoursSql, coverage, start, AsOf)));
+            Assert.Equal(0, statements.Count(s => s.Hash == StitchedHash(DarlingHeadroomReader.PlanRiskRankStitchedSql, coverage, start, AsOf)));
+            Assert.Equal(0, statements.Count(s => s.Hash == StatementLabel.Hash(DarlingHeadroomReader.PlanRiskRankRawGivenHoursSql)));
+            Assert.Equal(0, statements.Count(s => s.Hash == StatementLabel.Hash(DarlingHeadroomReader.PlanRiskRankRawSql)));
+        });
+    }
+
+    [Fact]
+    public async Task TheGivenHoursRank_IsTheComputedHoursRank_OnTheRawAndTheStitchedRoute()
+    {
+        /* #11048: plan_risk ranked over the CPU read's hours ranks the same queries as plan_risk ranking over the hours it reads itself. The
+           window ends at 11:30, so it starts mid-hour, one hour's CPU rows hold a NULL SQL Server CPU and one hour has no CPU row. 0x01 and
+           0x02 run every hour, 0x0A only in the start's hour (after the start), 0x0B only in the NULL hour and 0x0C only in the hour with no
+           CPU row, each with a crossing plan, so a query the two hour sets disagree on changes the queries checked or listed. The raw route
+           reads with no rollup, then the stitched route over an io hourly built from the raw rows whose coverage ends below the hour with no
+           CPU row, so that hour is read from the raw rows and the NULL hour from the hourly. */
+        var end = AsOf.AddMinutes(-30);
+        const int lookbackDays = 7;
+        var start = end.AddDays(-lookbackDays);
+        var nullHour = new DateTime(2026, 11, 26, 5, 0, 0, DateTimeKind.Utc);
+        var missingHour = new DateTime(2026, 11, 29, 5, 0, 0, DateTimeKind.Utc);
+        await WithStoreAsync(tagged: false, async (c, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "UPDATE collect.cpu_utilization_stats SET sqlserver_cpu_utilization = NULL WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3",
+                ServerId, DarlingMcpTestData.Naive(nullHour), DarlingMcpTestData.Naive(nullHour.AddHours(1)));
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "DELETE FROM collect.cpu_utilization_stats WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3",
+                ServerId, DarlingMcpTestData.Naive(missingHour), DarlingMcpTestData.Naive(missingHour.AddHours(1)));
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, statement_start_offset, statement_end_offset, delta_worker_time, delta_elapsed_time, delta_execution_count, delta_spills, sample_interval_seconds, query_plan_xml, max_grant_kb)
+SELECT extract(epoch FROM t)::bigint * 10 + p.n, t + interval '30 minutes', $1, $2, 'db', p.q, p.q || '_SQL', 0, 400, p.cpu, p.cpu, 10, 0, 3600, $5, 2048
+FROM generate_series($3::timestamp, $4::timestamp, interval '1 hour') AS t
+CROSS JOIN (VALUES (1, '0x01', 30000000::bigint), (2, '0x02', 70000000::bigint)) AS p(n, q, cpu)",
+                ServerId, ServerName, DarlingMcpTestData.Naive(new DateTime(2026, 11, 23, 11, 0, 0, DateTimeKind.Utc)), DarlingMcpTestData.Naive(new DateTime(2026, 11, 30, 11, 0, 0, DateTimeKind.Utc)),
+                HeadroomPlanRiskTestData.CrossingPlanXml);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, statement_start_offset, statement_end_offset, delta_worker_time, delta_elapsed_time, delta_execution_count, delta_spills, sample_interval_seconds, query_plan_xml, max_grant_kb)
+SELECT p.n, p.at, $1, $2, 'db', p.q, p.q || '_SQL', 0, 400, 500000000, 500000000, 10, 0, 3600, $6, 2048
+FROM (VALUES (7, '0x0A', $3::timestamp), (8, '0x0B', $4::timestamp), (9, '0x0C', $5::timestamp)) AS p(n, q, at)",
+                ServerId, ServerName, DarlingMcpTestData.Naive(start.AddMinutes(15)), DarlingMcpTestData.Naive(nullHour.AddMinutes(30)),
+                DarlingMcpTestData.Naive(missingHour.AddMinutes(30)), HeadroomPlanRiskTestData.CrossingPlanXml);
+        }, async (postgres, ct) =>
+        {
+            var cpuRead = await DarlingHeadroomReader.ReadAsync(postgres, ServerId, start, end, 30, ct);
+            var cpuHours = cpuRead.CpuHours.Select(h => h.HourUtc).ToList();
+            Assert.DoesNotContain(nullHour, cpuHours);
+            Assert.DoesNotContain(missingHour, cpuHours);
+
+            ReadStatementCapture.Register();
+
+            async Task<string> RankAsync(
+                Func<NpgsqlDataSource, CancellationToken, ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)>> rollupsOf,
+                IReadOnlyCollection<DateTime>? given, string expectedHash)
+            {
+                using var opened = ReadScope.Open(null);
+                var scope = opened.Scope;
+                scope.CaptureStatements = true;
+                var result = await DarlingPlanRiskRead.ComputeAsync(postgres, ServerId, end, lookbackDays, 30, rollupsOf, null, ct, cpuSampleHours: given);
+                Assert.Equal(1, scope.Snapshot().Count(s => s.Hash == expectedHash));
+                Assert.True(result.QueriesChecked >= 2, result.Sentence);
+                Assert.DoesNotContain(result.Queries, q => q.QueryHash is "0x0B" or "0x0C");
+                return string.Create(CultureInfo.InvariantCulture, $"checked {result.QueriesChecked}: ")
+                    + string.Join(", ", result.Queries.Select(q => string.Create(CultureInfo.InvariantCulture, $"{q.Rank} {q.QueryHash} {q.CpuMs:R}")));
+            }
+
+            var noRollups = HeadroomPlanRiskTestData.Rollups(RollupAvailability.None);
+            var rawComputed = await RankAsync(noRollups, null, StatementLabel.Hash(DarlingHeadroomReader.PlanRiskRankRawSql));
+            var rawGiven = await RankAsync(noRollups, cpuHours, StatementLabel.Hash(DarlingHeadroomReader.PlanRiskRankRawGivenHoursSql));
+            Assert.Equal(rawComputed, rawGiven);
+
+            await using (var c = await postgres.OpenConnectionAsync(ct))
+            {
+                await DarlingMcpTestData.ExecAsync(c, ct, HeadroomCeilingsReadLiveTests.MaterializedRollup(TimescaleSupport.CreateQueryStatsIoHourlySql));
+            }
+
+            var coverage = await HourlyCoverageAsync(postgres, new DateTime(2026, 11, 20, 0, 0, 0, DateTimeKind.Utc), new DateTime(2026, 11, 29, 0, 0, 0, DateTimeKind.Utc), ct);
+            Func<NpgsqlDataSource, CancellationToken, ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)>> rollups =
+                (_, _) => ValueTask.FromResult((RollupAvailability.All, coverage));
+            var stitchedComputed = await RankAsync(rollups, null, StitchedHash(DarlingHeadroomReader.PlanRiskRankStitchedSql, coverage, start, end));
+            var stitchedGiven = await RankAsync(rollups, cpuHours, StitchedHash(DarlingHeadroomReader.PlanRiskRankStitchedGivenHoursSql, coverage, start, end));
+            Assert.Equal(stitchedComputed, stitchedGiven);
+        });
+    }
+
+    /// <summary>A section held at its seam until the token it reads on is cancelled. <see cref="Entered"/> completes when the section reaches
+    /// the seam, <see cref="Ended"/> once the wait has ended, true when it ended on a cancelled token.</summary>
+    private sealed class Hold
+    {
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource<bool> Ended { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task WaitAsync(CancellationToken token)
+        {
+            Entered.TrySetResult();
+            try
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            }
+            finally
+            {
+                Ended.TrySetResult(token.IsCancellationRequested);
+            }
+        }
+    }
+
+    /// <summary>Holds ceilings at its links read, resize before its query hours read, plan_risk before its plan read and maintenance at its
+    /// registry read, and runs <paramref name="storage"/> at the start of the storage section.</summary>
+    private static void HoldSections(Hold ceilings, Hold resize, Hold planRisk, Func<CancellationToken, Task> storage, Hold maintenance)
+    {
+        DarlingMcpHeadroomCeilings.TestOnlyBeforeLinksRead.Value = ceilings.WaitAsync;
+        DarlingMcpHeadroomResizeSection.TestOnlyBeforeQueryHoursRead.Value = resize.WaitAsync;
+        DarlingMcpHeadroomPlanRisk.TestOnlyBeforePlansRead.Value = planRisk.WaitAsync;
+        DarlingMcpHeadroomTools.TestOnlyBeforeStorageRead.Value = storage;
+        DarlingEngineCapability.ReasonsReadSeam.Value = (collector, t) => collector == "job_history" ? maintenance.WaitAsync(t) : Task.CompletedTask;
+    }
+
+    private static void ReleaseSections()
+    {
+        DarlingMcpHeadroomCeilings.TestOnlyBeforeLinksRead.Value = null;
+        DarlingMcpHeadroomResizeSection.TestOnlyBeforeQueryHoursRead.Value = null;
+        DarlingMcpHeadroomPlanRisk.TestOnlyBeforePlansRead.Value = null;
+        DarlingMcpHeadroomTools.TestOnlyBeforeStorageRead.Value = null;
+        DarlingEngineCapability.ReasonsReadSeam.Value = null;
+    }
+
+    [Fact]
+    public async Task ASectionThatThrows_CancelsTheHeldSections_AndTheCallAnswersItsOwnError()
+    {
+        /* #11048: storage throws once ceilings, resize, plan_risk and maintenance are each held at a seam that waits on the section's
+           token. The call cancels the four, which end on that cancel and not on their own deadlines (no section logs a failed read), and
+           the call answers storage's own error, not the cancellation it caused in the others. */
+        const string Fault = "the storage section's own fault";
+        await WithStoreAsync(tagged: true, PeakAndQueryCpuAsync, async (postgres, ct) =>
+        {
+            Hold ceilings = new(), resize = new(), planRisk = new(), maintenance = new();
+            var held = new[] { ceilings, resize, planRisk, maintenance };
+            HoldSections(ceilings, resize, planRisk, async t =>
+            {
+                /* The bound only turns a section that never reaches its seam into a failure instead of a hang. */
+                await Task.WhenAll(held.Select(h => h.Entered.Task)).WaitAsync(TimeSpan.FromMinutes(2), t);
+                throw new InvalidOperationException(Fault);
+            }, maintenance);
+            var log = new CapturingTestLogger();
+            string json;
+            try
+            {
+                json = await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, ServerName, lookback_days: 14, as_of: AsOfText, logger: log, cancellationToken: ct);
+            }
+            finally
+            {
+                ReleaseSections();
+            }
+
+            var root = Parse(json);
+            Assert.Equal("error", root.GetProperty("status").GetString());
+            Assert.Equal("Error during get_headroom_projection: " + Fault, root.GetProperty("message").GetString());
+            var endedOnCancel = await Task.WhenAll(held.Select(h => h.Ended.Task)).WaitAsync(ct);
+            Assert.All(endedOnCancel, onCancel => Assert.True(onCancel));
+            Assert.DoesNotContain(log.Lines, l => l.Contains("read for server", StringComparison.Ordinal) && l.Contains("failed", StringComparison.Ordinal));
+        });
+    }
+
+    [Fact]
+    public async Task TheCallersCancel_WhileEverySectionIsHeld_ThrowsTheCallersCancellation_AndEndsEverySection()
+    {
+        /* #11048: the caller cancels while all five sections are held at a seam that waits on the section's token. The call throws the
+           caller's own cancellation, not a section's. The ceilings, resize and storage seams are awaited by their sections, so they have
+           ended when the call throws. plan_risk and maintenance wait at a seam StoreReadDeadline stops waiting for, so each is shown to end
+           on the cancel. */
+        await WithStoreAsync(tagged: true, PeakAndQueryCpuAsync, async (postgres, ct) =>
+        {
+            using var caller = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            Hold ceilings = new(), resize = new(), planRisk = new(), storage = new(), maintenance = new();
+            var all = new[] { ceilings, resize, planRisk, storage, maintenance };
+            HoldSections(ceilings, resize, planRisk, storage.WaitAsync, maintenance);
+            try
+            {
+                var call = DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, ServerName, lookback_days: 14, as_of: AsOfText, cancellationToken: caller.Token);
+                var everyEntered = Task.WhenAll(all.Select(h => h.Entered.Task));
+                await Task.WhenAny(everyEntered, call);
+                Assert.True(everyEntered.IsCompletedSuccessfully, call.IsCompleted ? await call : "a section never reached its seam");
+                await caller.CancelAsync();
+                var ex = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => call);
+                Assert.Equal(caller.Token, ex.CancellationToken);
+                Assert.All(new[] { ceilings, resize, storage }, h => Assert.True(h.Ended.Task.IsCompleted));
+                Assert.All(await Task.WhenAll(all.Select(h => h.Ended.Task)).WaitAsync(ct), onCancel => Assert.True(onCancel));
+            }
+            finally
+            {
+                ReleaseSections();
+            }
         });
     }
 

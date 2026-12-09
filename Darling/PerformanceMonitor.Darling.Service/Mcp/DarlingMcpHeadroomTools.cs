@@ -196,7 +196,7 @@ public sealed class DarlingMcpHeadroomTools
 
             /* #11048: the sections after limits need nothing from each other, so they read together, each on its own pooled connection and
                under its own deadline, armed when it starts. A section that throws cancels the others, and every one is awaited before the
-               call returns or throws, so no section's read outlives the call. */
+               call returns or throws. A store open a section stops waiting for (StoreReadDeadline) is left to its connection Timeout. */
             var boxed = BoxedSqlServer(read);
             var tenantStorage = tenants?.Result?.Storage;
             using var together = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -742,8 +742,9 @@ public sealed class DarlingMcpHeadroomTools
         }
     }
 
-    /// <summary>#11048: waits for every section that reads together, whether or not one throws, so none is left running past the call.
-    /// The caller's cancellation is thrown first, then the first section's own failure (not the cancellations it caused in the others).</summary>
+    /// <summary>#11048: waits for every section that reads together, whether or not one throws, so no section task is left running past
+    /// the call. The caller's cancellation is thrown first, then the first section's own failure (not the cancellations it caused in the
+    /// others).</summary>
     private static async Task AllSectionsAsync(CancellationToken cancellationToken, params Task[] sections)
     {
         await Task.WhenAll(sections).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
@@ -759,6 +760,10 @@ public sealed class DarlingMcpHeadroomTools
         }
     }
 
+    /// <summary>Test seam (#11048): runs at the start of the storage section, before its catch, on the token the section reads on, so a
+    /// test can hold the section or make it throw out of the call. Unset in production.</summary>
+    internal static readonly AsyncLocal<Func<CancellationToken, Task>?> TestOnlyBeforeStorageRead = new();
+
     /// <summary>#10525: the storage projection of <c>get_headroom_projection</c>, or null with a note saying why. A read that
     /// throws or times out gives null and a note naming that, never the whole call's error. <paramref name="cpuAnswered"/> is
     /// whether the reply carries a CPU answer: only then does the note say the CPU answer is complete (#10630). With
@@ -772,6 +777,11 @@ public sealed class DarlingMcpHeadroomTools
     {
         var database = string.IsNullOrWhiteSpace(databaseName) ? null : databaseName.Trim();
         var asOf = DateTime.SpecifyKind(windowEnd, DateTimeKind.Utc);
+        if (TestOnlyBeforeStorageRead.Value is { } hook)
+        {
+            await hook(cancellationToken);
+        }
+
         try
         {
             var (series, dropped) = await DarlingPerfCastStorageReader.ReadFileSeriesAsync(postgres, serverId, database, asOf, McpCommandDeadlines.ReadSeconds, cancellationToken, logger);
