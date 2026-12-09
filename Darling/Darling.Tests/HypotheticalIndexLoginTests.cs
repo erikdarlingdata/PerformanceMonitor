@@ -383,16 +383,16 @@ public sealed class HypotheticalIndexPasswordReferenceTests : IDisposable
 /// <summary>
 /// #6170: against a real cluster, a function another role created and a statement that calls it with constant arguments runs under the
 /// check's own login, not under the monitoring login, in a read-only transaction, and the grant set the docs list (CONNECT, USAGE, SELECT)
-/// is enough to plan. The cluster is the SCRAM-and-TLS one <see cref="PostgresKillLiveTests.ScramTlsCluster"/> boots, because the check signs in
+/// is enough to plan. The cluster is the SCRAM-and-TLS one <see cref="ScramTlsCluster"/> boots, because the check signs in
 /// with SCRAM-SHA-256 only, as the remediation login does: a server that asks for MD5 is refused before the password is sent.
 /// </summary>
 [Collection("darling-owned-secrets")]
-public sealed class HypotheticalIndexLoginLiveTests : IClassFixture<PostgresKillLiveTests.ScramTlsCluster>, IDisposable
+public sealed class HypotheticalIndexLoginLiveTests : IClassFixture<ScramTlsCluster>, IDisposable
 {
-    private readonly PostgresKillLiveTests.ScramTlsCluster cluster;
+    private readonly ScramTlsCluster cluster;
     private readonly DarlingOwnedSet _ownedBefore = DarlingOwnedSecrets.Current;
 
-    public HypotheticalIndexLoginLiveTests(PostgresKillLiveTests.ScramTlsCluster cluster)
+    public HypotheticalIndexLoginLiveTests(ScramTlsCluster cluster)
     {
         this.cluster = cluster;
         /* A loaded configuration that owns nothing, so the password reference is not refused for want of a configuration (#5240). */

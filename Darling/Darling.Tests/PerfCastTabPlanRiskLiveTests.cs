@@ -60,7 +60,7 @@ public sealed class PerfCastTabPlanRiskLiveTests
             @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds, query_plan_xml, max_grant_kb)
 VALUES (1, $3, $1, $2, 'db', '0xE01', '0xE01', 50000000, 50000000, 10, 3600, $4, 2048),
        (2, $3, $1, $2, 'db', '0xE02', '0xE02', 40000000, 40000000, 10, 3600, $4, 2048)",
-            BoxId, BoxServer, DarlingMcpTestData.Naive(Matched.AddMinutes(30)), HeadroomPlanRiskReadLiveTests.CrossingPlanXml);
+            BoxId, BoxServer, DarlingMcpTestData.Naive(Matched.AddMinutes(30)), HeadroomPlanRiskTestData.CrossingPlanXml);
     }
 
     private static ViewerPerfCastQuery Query() =>

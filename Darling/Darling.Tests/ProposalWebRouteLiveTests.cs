@@ -37,7 +37,7 @@ namespace Darling.Tests;
 /// a write route answers before the store is touched, and the route check behind the route page's nobody-can-approve sentence.
 /// </summary>
 /* #1776 own-store: each test mints its own scratch store database through ScratchPostgres and its own roles on the cluster. */
-public sealed class ProposalWebRouteLiveTests(PostgresKillLiveTests.ScramTlsCluster target) : IClassFixture<PostgresKillLiveTests.ScramTlsCluster>
+public sealed class ProposalWebRouteLiveTests(ScramTlsCluster target) : IClassFixture<ScramTlsCluster>
 {
     private static string? Cluster => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
@@ -56,14 +56,14 @@ public sealed class ProposalWebRouteLiveTests(PostgresKillLiveTests.ScramTlsClus
         public List<string> StoreRoles { get; } = [];
 
         /// <summary>Opens a victim backend and has the agent propose its kill. Answers the backend and the proposal id.</summary>
-        public async Task<(NpgsqlConnection Connection, int Pid, Guid ProposalId)> ProposeKillAsync(PostgresKillLiveTests.ScramTlsCluster target)
+        public async Task<(NpgsqlConnection Connection, int Pid, Guid ProposalId)> ProposeKillAsync(ScramTlsCluster target)
         {
             var builder = new NpgsqlConnectionStringBuilder(target.ConnectionString(Victim, VictimPassword)) { ApplicationName = "pm7109-web-victim" };
             var connection = PostgresTlsChainPolicy.CreateConnection(builder.ConnectionString);
             await connection.OpenAsync(Ct);
             await using var pidCommand = new NpgsqlCommand("SELECT pg_backend_pid()", connection);
             var pid = Convert.ToInt32(await pidCommand.ExecuteScalarAsync(Ct), CultureInfo.InvariantCulture);
-            await using var read = new NpgsqlCommand(PostgresKillLiveTests.CollectorBackendIdSql, Admin);
+            await using var read = new NpgsqlCommand(ScramTlsCluster.CollectorBackendIdSql, Admin);
             read.Parameters.Add(new NpgsqlParameter { Value = pid, NpgsqlDbType = NpgsqlDbType.Integer });
             var backendId = (string)(await read.ExecuteScalarAsync(Ct))!;
             var answer = JsonNode.Parse(await DarlingMcpPlanForceTools.RunKillAsync(Source, Source, null, "pg-7", pid, null, backendId, Arg, false, Ct))!;

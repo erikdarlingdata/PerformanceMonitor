@@ -18,7 +18,7 @@ namespace Darling.Tests;
 /// <summary>
 /// #10258: the interval floor warm-up's WAL flush commits with <c>synchronous_commit = local</c> so a store whose
 /// <c>synchronous_standby_names</c> names a standby that is down does not hold the purge slot. The cluster is this class's own
-/// (<see cref="PostgresKillLiveTests.ScramTlsCluster"/>, which skips without <c>DARLING_TEST_PG</c> and a
+/// (<see cref="ScramTlsCluster"/>, which skips without <c>DARLING_TEST_PG</c> and a
 /// <c>DARLING_TEST_PGRUNTIME</c> runtime), because the setting is cluster-wide and the shared test cluster must keep committing
 /// at once. It signs in with SCRAM-SHA-256, so the ordinary role the flush runs as also covers that method.
 ///
@@ -29,8 +29,8 @@ namespace Darling.Tests;
 /// </summary>
 /* #1776 own-store: the cluster is this class's own, and nothing here touches a ScratchPostgres store or any other class's database. */
 [Collection("timing")]
-public sealed class QueryStoreWarmUpFlushStandbyLiveTests(PostgresKillLiveTests.ScramTlsCluster target)
-    : IClassFixture<PostgresKillLiveTests.ScramTlsCluster>
+public sealed class QueryStoreWarmUpFlushStandbyLiveTests(ScramTlsCluster target)
+    : IClassFixture<ScramTlsCluster>
 {
     /// <summary>The flush's transaction with the one setting the product changed: <c>on</c> waits for the standbys.</summary>
     private const string FlushWithSynchronousCommitOn =
