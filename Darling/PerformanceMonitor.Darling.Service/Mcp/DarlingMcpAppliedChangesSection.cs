@@ -42,6 +42,11 @@ internal static class DarlingMcpAppliedChangesSection
         "A measuring entry shows only its counted after-window hours: no effect number is shown until the after window is complete and 6 hours have passed. " +
         "An unmeasured entry carries one reason and no number. A measured entry's effect is negative when cores were saved. The projection is not changed by this effect.";
 
+    /// <summary>#11110: the sentence <c>applied_note</c> adds after <see cref="Note"/> when <c>applied_classes</c> is empty, so an empty
+    /// store says that nothing is recorded and how a change gets recorded.</summary>
+    internal const string EmptyStoreNote =
+        "No applied change is recorded on this store yet: record_perfcast_applied_change records one, a write tool served only with mcp.allowWrites or a named operator token.";
+
     /// <summary>What the section read: one page of the server's rows, the server's row count and the store's class counts. A section the
     /// store could not read carries <paramref name="UnavailableReason"/> and nothing else.</summary>
     internal sealed record Read(IReadOnlyList<PerfCastAppliedChange> Rows, int Total, IReadOnlyList<PerfCastAppliedClassCount> Classes, string? UnavailableReason = null);
@@ -127,7 +132,7 @@ internal static class DarlingMcpAppliedChangesSection
             ["applied_changes_total"] = total,
             ["applied_offset"] = offset,
             ["applied_classes"] = classes.DeepClone(),
-            ["applied_note"] = Note,
+            ["applied_note"] = classes.Count == 0 ? Note + " " + EmptyStoreNote : Note,
         };
         if (leftOut > 0)
         {

@@ -89,7 +89,7 @@ public sealed class DarlingMcpChangeWatchTools
         "measured (the effect, with its band; within noise when the band holds 0) or unmeasured (exactly one not_measured_reason and no number: engine_not_measured, changed_server_box_changed, changed_server_too_few_hours, changed_server_too_idle, overlapping_change or too_few_controls). " +
         "A measured change goes back to measuring when a record made later falls inside its windows on its server or on one of its controls, and the next hourly pass measures it again. " +
         "A too_few_controls entry adds same_engine_servers (the store's servers of this engine and Azure SQL Database flag, this one included), servers_needed (10), control_count and controls_needed (9). " +
-        "applied_classes counts, per change class over the whole store (every server, also when this server has none), the changes recorded (applied) and measured. applied_note restates the rules: the projection is not changed by this effect. " +
+        "applied_classes counts, per change class over the whole store (every server, also when this server has none), the changes recorded (applied) and measured. applied_note restates the rules: the projection is not changed by this effect. When applied_classes is empty, no applied change is recorded anywhere on the store, and applied_note adds a sentence saying so and that record_perfcast_applied_change records one (a write tool, served only with mcp.allowWrites or a named operator token). A server with no watch on a store with no applied change answers status empty, and its message ends with the same sentence. " +
         "A read over the monitoring store; no monitored server is touched.")]
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1068:CancellationToken parameters must come last",
         Justification = "#10536: applied_offset follows the token so the callers that pass the token by position keep binding. The MCP binder names every argument.")]
@@ -171,10 +171,12 @@ public sealed class DarlingMcpChangeWatchTools
                 var kinds = MonitoredEngineKind.IsPostgres(engineKind)
                     ? "a server setting, a per-database or per-role setting, or an extension install, drop or version change"
                     : "a server, database or database-scoped configuration change, a trace flag change, a Query Store plan force or unforce, a Query Store hint change, an instance restart or an instance resize";
+                /* #11110: a store with no applied class says so here too, as applied_note does when the watches answer. */
                 return McpHelpers.Status(
                     "empty",
                     $"No change watch{(state is null ? "" : $" matching {state}")} is recorded for {resolved.DisplayName}. A watch opens when {kinds} " +
-                    "is recorded; none has been since change watching began, or the 90 day retention removed it.");
+                    "is recorded; none has been since change watching began, or the 90 day retention removed it." +
+                    (applied is null ? "" : " " + DarlingMcpAppliedChangesSection.EmptyStoreNote));
             }
 
             var payload = JsonSerializer.SerializeToNode(new

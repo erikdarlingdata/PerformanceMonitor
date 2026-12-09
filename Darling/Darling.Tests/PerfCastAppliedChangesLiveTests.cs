@@ -493,6 +493,66 @@ public sealed class PerfCastAppliedChangesLiveTests
         });
     }
 
+    /// <summary>#11110: a store with no applied-change row answers an empty applied_classes, and applied_note says nothing is recorded
+    /// and names the write tool that records one. The server's one watch keeps the reply from answering status empty.</summary>
+    [Fact]
+    public async Task AStoreWithNoAppliedRecord_AddsTheEmptyStoreSentenceToTheNote()
+    {
+        await WithStoreAsync(Servers(0), async (postgres, connection, ct) =>
+        {
+            await RecordWatchAsync(connection, postgres, Now.AddHours(-5), 3, "w", ct);
+            Assert.Equal(0L, await RowCountAsync(connection, ct));
+
+            var root = Parse(await DarlingMcpChangeWatchTools.GetChangeWatches(postgres, ChangedName, cancellationToken: ct));
+            Assert.Single(root.GetProperty("watches").EnumerateArray());
+            Assert.Equal(0, root.GetProperty("applied_changes_total").GetInt32());
+            Assert.Empty(root.GetProperty("applied_classes").EnumerateArray());
+            Assert.Equal(
+                DarlingMcpAppliedChangesSection.Note + " No applied change is recorded on this store yet: record_perfcast_applied_change records one, a write tool served only with mcp.allowWrites or a named operator token.",
+                root.GetProperty("applied_note").GetString());
+        });
+    }
+
+    /// <summary>#11110: a fresh store, whose server has no watch and no applied row, answers status empty, and the message ends with the
+    /// sentence that says no applied change is recorded and names the write tool that records one.</summary>
+    [Fact]
+    public async Task AServerWithNoWatchOnAStoreWithNoAppliedRecord_AnswersEmptyEndingWithTheEmptyStoreSentence()
+    {
+        await WithStoreAsync(Servers(0), async (postgres, connection, ct) =>
+        {
+            Assert.Equal(0L, await RowCountAsync(connection, ct));
+
+            var root = Parse(await DarlingMcpChangeWatchTools.GetChangeWatches(postgres, ChangedName, cancellationToken: ct));
+            Assert.Equal("empty", root.GetProperty("status").GetString());
+            var message = root.GetProperty("message").GetString();
+            Assert.StartsWith("No change watch is recorded for " + ChangedName + ".", message, StringComparison.Ordinal);
+            Assert.EndsWith(
+                ". No applied change is recorded on this store yet: record_perfcast_applied_change records one, a write tool served only with mcp.allowWrites or a named operator token.",
+                message, StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#11110: once one change is recorded on the store, applied_note is the standing note alone, on the server that holds the
+    /// record and on a server that holds none.</summary>
+    [Fact]
+    public async Task AStoreWithOneRecordedChange_AnswersTheNoteUnchanged()
+    {
+        await WithStoreAsync(Servers(1), async (postgres, connection, ct) =>
+        {
+            await StoreRecordAsync(postgres, Changed, Now.AddHours(-2), ct);
+
+            var holder = Parse(await DarlingMcpChangeWatchTools.GetChangeWatches(postgres, ChangedName, cancellationToken: ct));
+            Assert.Equal(1, holder.GetProperty("applied_changes_total").GetInt32());
+            Assert.Single(holder.GetProperty("applied_classes").EnumerateArray());
+            Assert.Equal(DarlingMcpAppliedChangesSection.Note, holder.GetProperty("applied_note").GetString());
+
+            var other = Parse(await DarlingMcpChangeWatchTools.GetChangeWatches(postgres, NameOf(Changed + 1), cancellationToken: ct));
+            Assert.Equal(0, other.GetProperty("applied_changes_total").GetInt32());
+            Assert.Single(other.GetProperty("applied_classes").EnumerateArray());
+            Assert.Equal(DarlingMcpAppliedChangesSection.Note, other.GetProperty("applied_note").GetString());
+        });
+    }
+
     [Fact]
     public async Task AStartAnotherServiceWroteFirst_IsCountedApart_AndNothingIsMeasuredOverIt()
     {
