@@ -13,6 +13,10 @@ name: CI record
 #   copy and takes a longer window for a catch-up. There is no `schedule`: it would run main's copy too and add nothing the other
 #   triggers do not cover.
 #
+# A reserve is left for the other workflows: GITHUB_TOKEN gets 1,000 REST calls an hour for the whole repository, so the script reads
+# `gh api rate_limit` (free) every 25 calls and stops early, publishing what it has, when fewer than a fifth of them are left (200 at
+# the least).
+#
 # What keeps a pull request's code away from the write token:
 # - the only checkout is the commit GitHub started this workflow from (a dev commit, or main's), never a pull request's head, and it
 #   holds only .github/scripts. Nothing of any run is built, executed or extracted: the script reads the run list, the jobs, the failed

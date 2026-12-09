@@ -3,6 +3,7 @@
 
 No check talks to GitHub: the API is a stub and the `ci-data` remote is a bare repository in a temp folder. The failed-test log lines are
 copied from the failed job of run 48199067436 (the shard scripts tag each runner line with `[darling 6-main] ` after the time stamp)."""
+import argparse
 import importlib.util
 import io
 import json
@@ -242,6 +243,66 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         check("publish: a push that loses every try raises", "no error", "an error")
     except RuntimeError:
         pass
+
+# -- the rate-limit reserve for the other workflows (#11106) ---------------------------------------------------------------------------
+# GITHUB_TOKEN's hourly quota is shared by every workflow in the repository. A sweep reads `gh api rate_limit` (free) before its first
+# call and every 25 calls, stops when what is left is under the reserve, and still publishes what it recorded. `gh` is stubbed in
+# subprocess; git is real, against a bare remote in a temp folder.
+real_run = subprocess.run
+
+
+def sweep(tmp, name, rate_answers):
+    """One `record` sweep over 30 failed runs (one jobs call each) with a stubbed `gh`. rate_answers: the rate_limit reads' replies in
+    order (a (remaining, limit) pair, or None for a read that fails), the last one repeating. Returns (run ids on the branch, the
+    non-rate_limit calls, the rate_limit reads)."""
+    remote = os.path.join(tmp, name + ".git")
+    sh("git", "init", "-q", "--bare", remote)
+    runs = [{"id": i, "run_attempt": 1, "event": "push", "conclusion": "failure", "created_at": "2026-12-08T00:%02d:00Z" % i}
+            for i in range(1, 31)]
+    api_calls, rate_reads = [], []
+
+    def gh(args, **kw):
+        if args[0] != "gh":
+            return real_run(args, **kw)
+        path = args[2]
+        if path == "rate_limit":
+            ans = rate_answers[min(len(rate_reads), len(rate_answers) - 1)]
+            rate_reads.append(ans)
+            if ans is None:
+                return subprocess.CompletedProcess(args, 1, b"", b"HTTP 500")
+            body = {"resources": {"core": {"remaining": ans[0], "limit": ans[1]}}}
+            return subprocess.CompletedProcess(args, 0, json.dumps(body).encode(), b"")
+        api_calls.append(path)
+        if "workflows/pr.yml/runs" in path:
+            body = {"workflow_runs": runs}
+        elif "workflows/" in path:
+            body = {"workflow_runs": []}
+        elif "/jobs" in path:
+            body = {"total_count": 0, "jobs": []}
+        else:
+            body = {}
+        return subprocess.CompletedProcess(args, 0, json.dumps(body).encode(), b"")
+
+    ns = argparse.Namespace(repo="o/r", days=2, budget=500, data_dir=os.path.join(tmp, name + "-w"), remote=remote, dry_run=False)
+    cr.subprocess.run = gh
+    try:
+        cr.cmd_record(ns)
+    finally:
+        cr.subprocess.run = real_run
+    lines = [json.loads(x) for x in sh("git", "-C", remote, "show", "ci-data:runs/2026-12.jsonl").splitlines()]
+    return sorted(x["run_id"] for x in lines if x.get("kind") != "classes"), api_calls, rate_reads
+
+
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+    # Plenty of quota at the first read, little at the second (call 25): the sweep stops there and publishes the runs it recorded. Two
+    # list calls and 23 jobs calls are 25 calls, and the 24th run's jobs call is the one the second read stops.
+    ids, calls, reads = sweep(tmp, "low", [(900, 1000), (150, 1000)])
+    check("reserve: the sweep stops when the quota left is under the reserve", (len(calls), reads), (25, [(900, 1000), (150, 1000)]))
+    check("reserve: and publishes what it recorded before that", ids, list(range(1, 24)))
+
+    # A rate_limit read that fails changes nothing: the sweep records all 30 runs on its own budget.
+    ids, calls, reads = sweep(tmp, "failing", [None])
+    check("reserve: a failed rate_limit read does not stop the sweep", (ids, len(reads) > 0), (list(range(1, 31)), True))
 
 if failures:
     print(f"{len(failures)} check(s) failed:")

@@ -12,7 +12,8 @@ attempt to `runs/<YYYY-MM>.jsonl` on an orphan branch, so a reader gets the whol
 `record` is a sweep, not an event handler: it lists the completed runs of the last --days days, skips every run and attempt already on
 the branch, reads the rest oldest first, and publishes one commit. Nothing from the triggering event is read, so it does not matter
 which event started it, and two sweeps that overlap record each run once (the key is run id plus attempt, checked again after every
-push race). A sweep stops reading at --budget API calls and publishes what it has, and the next sweep starts at the oldest run left.
+push race). A sweep stops reading at --budget API calls, or when the token's hourly quota is nearly gone (see Api.check_reserve), and
+publishes what it has, and the next sweep starts at the oldest run left.
 
 A line holds: run_id, attempt, workflow, event, branch, head_sha, pr (the pull request number, or null), fork, conclusion, created_at,
 finished_at, failed_jobs (the names of the jobs that ended in failure), failed (each failed test's class and method, from the `[FAIL]`
@@ -51,6 +52,11 @@ MAX_MEMBER_BYTES = 60 * 1024 * 1024
 # The artifacts expire after 7 days (retention-days in pr.yml and nightly.yml), so the classes pass looks no further back than this.
 ARTIFACT_DAYS = 6
 PUSH_TRIES = 5
+# The sweep reads the rate limit before its first call and then every RATE_CHECK_EVERY calls, and stops when the REST calls left are under
+# max(RATE_RESERVE_MIN, limit // RATE_RESERVE_DIVISOR): the rest of the quota belongs to the other workflows (#11106).
+RATE_CHECK_EVERY = 25
+RATE_RESERVE_MIN = 200
+RATE_RESERVE_DIVISOR = 5
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 # A job log line is `<UTC time stamp> <text>`, and the shard scripts add a `[darling 6-main] ` tag in front of the runner's own line. That
@@ -120,9 +126,28 @@ class Api:
     def left(self):
         return self.budget - self.calls
 
+    def check_reserve(self):
+        """Raise OutOfBudget when the token's hourly quota is nearly gone. In Actions every workflow in the repository shares the
+        GITHUB_TOKEN's 1,000 REST calls an hour, and a sweep may spend --budget of them, so two or three busy merges in an hour could
+        leave the other workflows' `gh` calls with none (#11106). `gh api rate_limit` costs nothing against the quota and does not
+        count toward self.calls. A read that fails changes nothing: the sweep carries on with its own budget."""
+        p = subprocess.run(["gh", "api", "rate_limit"], capture_output=True)
+        if p.returncode != 0:
+            return
+        try:
+            core = json.loads(p.stdout)["resources"]["core"]
+            remaining, limit = int(core["remaining"]), int(core["limit"])
+        except (ValueError, KeyError, TypeError):
+            return
+        reserve = max(RATE_RESERVE_MIN, limit // RATE_RESERVE_DIVISOR)
+        if remaining < reserve:
+            raise OutOfBudget("%d REST calls are left of %d, and %d are kept for the other workflows" % (remaining, limit, reserve))
+
     def raw(self, path):
         if self.calls >= self.budget:
             raise OutOfBudget("the call budget is spent")
+        if self.calls % RATE_CHECK_EVERY == 0:
+            self.check_reserve()
         self.calls += 1
         for attempt in range(3):
             p = subprocess.run(["gh", "api", path], capture_output=True)
