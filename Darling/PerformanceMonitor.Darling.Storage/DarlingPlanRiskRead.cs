@@ -242,7 +242,7 @@ internal static class DarlingPlanRiskRead
 
     /// <summary>The spills read's own deadline in seconds, from its start, when the caller passes none (#11039). get_headroom_projection's
     /// plan_risk section takes it: the rank, then the plan and semaphore reads beside the spills read, then the plan parse share the
-    /// section's 10 s, and 5 s here leaves the plan parse its time after a slow spills read. The Viewer's PerfCast tab passes half its own
+    /// section's own deadline (the ceilings' bound), and 5 s here leaves the plan parse its time after a slow spills read. The Viewer's PerfCast tab passes half its own
     /// plan risk deadline for the same reason (ViewerDataService.PlanRiskSpillsDeadline). Past the deadline the answer keeps its ranking,
     /// plans, line and judgements, and says the spills were not read.</summary>
     internal const int SpillsReadSeconds = 5;

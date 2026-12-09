@@ -35,9 +35,10 @@ internal static class DarlingMcpHeadroomPlanRisk
     /// <summary>The read threw or ran past its own deadline. The rest of the answer is complete.</summary>
     internal const string StateFailed = "failed";
 
-    /// <summary>The section's own deadline in seconds: one bound over every statement and every parse, shorter than the ceilings' 15 s
-    /// because the sections run one after another.</summary>
-    internal const int ReadSeconds = 10;
+    /// <summary>The section's own deadline in seconds: one bound over every statement and every parse. The sections after limits read
+    /// together (#11048), each under its own deadline armed when it starts, so plan_risk takes the ceilings' and the resize section's bound
+    /// and does not lengthen the call past theirs (#11200).</summary>
+    internal const int ReadSeconds = DarlingMcpHeadroomCeilings.ReadSeconds;
 
     /// <summary>The most the section takes in the reply, in bytes. Past it the section lists one fewer query at a time.</summary>
     internal const int SectionBytes = 4 * 1024;
