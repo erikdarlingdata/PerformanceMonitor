@@ -148,6 +148,23 @@ VALUES ($3, $4, $1, $2, $5, $6, $6 || '_SQL', $6 || '_' || coalesce($5::text, ''
         }
 
         Assert.SkipWhen(linguistic is null, "This cluster has no linguistic collation to put on the column, so the tie order cannot be told from byte order.");
+        /* A column's type cannot change under a view that reads it. The rank reads the table, so the views over the column are dropped. */
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            @"DO $$
+DECLARE r record;
+BEGIN
+    FOR r IN
+        SELECT v.oid::regclass::text AS name, v.relkind
+        FROM pg_depend AS d
+        JOIN pg_rewrite AS w ON w.oid = d.objid
+        JOIN pg_class AS v ON v.oid = w.ev_class
+        WHERE d.refobjid = 'collect.query_stats'::regclass
+          AND d.refobjsubid = (SELECT attnum FROM pg_attribute WHERE attrelid = 'collect.query_stats'::regclass AND attname = 'database_name')
+          AND v.oid <> d.refobjid
+    LOOP
+        EXECUTE format('DROP %s %s CASCADE', CASE r.relkind WHEN 'm' THEN 'MATERIALIZED VIEW' ELSE 'VIEW' END, r.name);
+    END LOOP;
+END $$");
         await DarlingMcpTestData.ExecAsync(c, ct,
             $"ALTER TABLE collect.query_stats ALTER COLUMN database_name TYPE text COLLATE \"{linguistic!.Replace("\"", "\"\"", StringComparison.Ordinal)}\"");
         await HeadroomCeilingsReadLiveTests.CpuAsync(c, ct, BoxId, BoxServer, 60);
