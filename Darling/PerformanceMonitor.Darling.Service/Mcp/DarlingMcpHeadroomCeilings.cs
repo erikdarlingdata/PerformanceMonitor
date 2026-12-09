@@ -345,10 +345,12 @@ internal static class DarlingMcpHeadroomCeilings
     private static string ClassRankNoteOf(int moved, List<PerfCastAppliedClassRecord> classes, bool leadMoved)
     {
         string names = string.Join(" or ", classes.Select(c => c.ChangeClass));
+        // "an index change", "a plan_force change": the article goes by the first class named.
+        string article = "aeiou".Contains(names[0], StringComparison.Ordinal) ? "an" : "a";
         string delivers = classes.Count == 1 ? "that class delivers" : "each of those classes delivers";
         string head = moved == 1
-            ? $"1 consumer is listed after the others because every link it has is a {names} change, and {delivers} far below its ceilings here."
-            : string.Create(Inv, $"{moved} consumers are listed after the others because every link they have is a {names} change, and {delivers} far below its ceilings here.");
+            ? $"1 consumer is listed after the others because every link it has is {article} {names} change, and {delivers} far below its ceilings here."
+            : string.Create(Inv, $"{moved} consumers are listed after the others because every link they have is {article} {names} change, and {delivers} far below its ceilings here.");
         string records = string.Join(" ", classes.Select(c => DarlingMcpAppliedChangesSection.ClassSentence(
             c.ChangeClass, c.Applied, c.Measured, c.MeasuredWithCeiling, c.MedianDeliveredFraction, c.FarBelow)));
         string lead = leadMoved ? " The section's sentence names the largest ceiling, which is listed later for this reason." : "";
@@ -477,13 +479,15 @@ internal static class DarlingMcpHeadroomCeilings
     private static object LinkNode(CeilingConsumerLink link, string queryHash, DateTime? sectionEndUtc, string? serverName)
     {
         /* #11159: a missing_index link shows the request's table and column lists as analyze_query_plan's missing_indexes[] names them,
-           always beside the shared caveat (CONTRIBUTING.md), and never the request as a statement to run. analyze_query_plan takes no
-           window, so the link passes none. */
+           always beside the shared caveat (CONTRIBUTING.md), and never the request as a statement to run. Its change_class is index, as
+           on every link the class its source maps to, so a reader sees why the consumer moved. analyze_query_plan takes no window, so the
+           link passes none. */
         if (link.Source == DarlingHeadroomReader.MissingIndexLinkSource && link.Index is { } index)
         {
             return new
             {
                 source = link.Source,
+                change_class = DarlingHeadroomReader.ChangeClassOfLinkSource(link.Source),
                 table = index.Table,
                 equality_columns = index.EqualityColumns,
                 inequality_columns = index.InequalityColumns,

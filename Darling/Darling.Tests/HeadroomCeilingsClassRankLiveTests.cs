@@ -46,6 +46,7 @@ public sealed class HeadroomCeilingsClassRankLiveTests
         BigCorrection = 2,
         BigSpill = 4,
         SmallSpill = 8,
+        BigMissingIndex = 16,
     }
 
     /// <summary>The ceilings fixture, with Query Store statement 101 for 0x02 and only the links <paramref name="links"/> names.</summary>
@@ -84,6 +85,14 @@ VALUES (1, $3::timestamp - interval '2 hours', $1, $2, 'db', 101, 'PR_101')",
                     "UPDATE collect.query_stats SET delta_spills = 8 WHERE server_id = $1 AND query_hash = $2 AND collection_time = $3",
                     BoxId, hash, DarlingMcpTestData.Naive(SpillRow));
             }
+        }
+
+        /* #11159: every 0x02 row stores a plan that asks for an index, so its newest stored plan gives it a missing_index link. */
+        if (links.HasFlag(Link.BigMissingIndex))
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "UPDATE collect.query_stats SET query_plan_xml = $2 WHERE server_id = $1 AND query_hash = '0x02'",
+                BoxId, HeadroomCeilingsLinksLiveTests.Plan(("orders", 80)));
         }
     };
 
@@ -199,6 +208,68 @@ VALUES (1, $3::timestamp - interval '2 hours', $1, $2, 'db', 101, 'PR_101')",
                 .Select(l => (l.GetProperty("source").GetString(), l.GetProperty("change_class").GetString()))
                 .ToArray();
             Assert.Equal(new (string?, string?)[] { ("forced_plan", "plan_force"), ("plan_correction", "plan_force"), ("spill", "query_change") }, links);
+        });
+    }
+
+    private static string[] Sources(JsonElement consumer) =>
+        consumer.GetProperty("links").EnumerateArray().Select(l => l.GetProperty("source").GetString()!).ToArray();
+
+    /// <summary>#11159: a missing index request's fix is an index, so a consumer whose only link is missing_index, on a store whose index
+    /// record is far below (3 measured with a ceiling, median 12%), is listed after every consumer with no such link, and the note names
+    /// the index class.</summary>
+    [Fact]
+    public async Task AConsumerWhoseOnlyLinkIsAMissingIndex_ListsLast_WhenTheIndexClassIsFarBelow()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(Seed(Link.BigMissingIndex), async (postgres, ct) =>
+        {
+            var before = await CeilingsAsync(postgres, ct);
+            var engineOrder = Keys(before);
+            Assert.Equal(4, engineOrder.Length);
+            Assert.NotEqual("0x02", engineOrder[^1]);
+            Assert.Equal(new[] { "missing_index" }, Sources(ConsumerOf(before, "0x02")));
+            Assert.All(Consumers(before), x => Assert.Equal("false", RankedLower(x)));
+
+            await MeasuredAsync(postgres, ct, "index", 0.10, 0.12, 0.30);
+            var after = await CeilingsAsync(postgres, ct);
+
+            Assert.Equal(engineOrder.Where(k => k != "0x02").Append("0x02").ToArray(), Keys(after));
+            Assert.Equal("true", RankedLower(ConsumerOf(after, "0x02")));
+            Assert.All(Consumers(after).Where(x => x.GetProperty("key").GetString() != "0x02"), x => Assert.Equal("false", RankedLower(x)));
+            string note = after.GetProperty("class_rank_note").GetString()!;
+            Assert.StartsWith("1 consumer is listed after the others because every link it has is an index change", note, StringComparison.Ordinal);
+            Assert.Contains("index changes here deliver a median 12% of their ceiling (3 measured).", note, StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#11159: a consumer with a missing_index link and a forced plan link keeps its place while only the index class is far
+    /// below, as the plan_force record (3 measured, median 70%) is not.</summary>
+    [Fact]
+    public async Task AConsumerWithAMissingIndexLinkAndALinkNotFarBelow_KeepsItsPlace()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(Seed(Link.BigMissingIndex | Link.BigForced), async (postgres, ct) =>
+        {
+            var engineOrder = Keys(await CeilingsAsync(postgres, ct));
+            await MeasuredAsync(postgres, ct, "index", 0.10, 0.12, 0.30);
+            await MeasuredAsync(postgres, ct, "plan_force", 0.60, 0.70, 0.80);
+
+            var after = await CeilingsAsync(postgres, ct);
+            Assert.Equal(engineOrder, Keys(after));
+            var big = ConsumerOf(after, "0x02");
+            Assert.Equal(new[] { "forced_plan", "missing_index" }, Sources(big).Order(StringComparer.Ordinal).ToArray());
+            Assert.All(Consumers(after), x => Assert.Equal("false", RankedLower(x)));
+            Assert.Equal(JsonValueKind.Null, after.GetProperty("class_rank_note").ValueKind);
+        });
+    }
+
+    /// <summary>#11159: the missing_index link names its change class, index, as every other link names its own.</summary>
+    [Fact]
+    public async Task AMissingIndexLinkNamesTheIndexClass()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(Seed(Link.BigMissingIndex), async (postgres, ct) =>
+        {
+            var link = Assert.Single(ConsumerOf(await CeilingsAsync(postgres, ct), "0x02").GetProperty("links").EnumerateArray());
+            Assert.Equal("missing_index", link.GetProperty("source").GetString());
+            Assert.Equal("index", link.GetProperty("change_class").GetString());
         });
     }
 

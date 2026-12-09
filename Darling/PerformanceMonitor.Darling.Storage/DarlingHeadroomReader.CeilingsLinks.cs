@@ -51,14 +51,15 @@ public static partial class DarlingHeadroomReader
     /// <summary>
     /// #10536: the change class <c>record_perfcast_applied_change</c> takes for acting on a link of <paramref name="source"/>, so a link
     /// says which class to record, and the ceilings section ranks a consumer by its links' classes. A forced plan and an automatic tuning
-    /// recommendation (FORCE_LAST_GOOD_PLAN) are plan forces. A spill's direct fix is a memory grant hint or a rewrite, a query change. Any
-    /// other source has no class and never ranks a consumer.
+    /// recommendation (FORCE_LAST_GOOD_PLAN) are plan forces. A spill's direct fix is a memory grant hint or a rewrite, a query change. A
+    /// missing index request's fix is an index (#11159). Any other source has no class and never ranks a consumer.
     /// </summary>
     public static string? ChangeClassOfLinkSource(string source) => source switch
     {
         ForcedPlanLinkSource => AppliedChangeRules.ClassPlanForce,
         PlanCorrectionLinkSource => AppliedChangeRules.ClassPlanForce,
         SpillLinkSource => AppliedChangeRules.ClassQueryChange,
+        MissingIndexLinkSource => AppliedChangeRules.ClassIndex,
         _ => null,
     };
 

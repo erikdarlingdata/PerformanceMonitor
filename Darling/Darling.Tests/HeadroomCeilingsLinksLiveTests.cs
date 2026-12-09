@@ -83,7 +83,7 @@ VALUES (987654321, $3::timestamp - interval '3 hours', $1, $2, 'db', '0x01', '0x
 
     /// <summary>A one-statement plan holding one missing-index group per request, each an equality column on its table plus an
     /// inequality and an included column, at its impact. No request gives a plan that asks for no index.</summary>
-    private static string Plan(params (string Table, double Impact)[] requests) =>
+    internal static string Plan(params (string Table, double Impact)[] requests) =>
         "<ShowPlanXML xmlns=\"http://schemas.microsoft.com/sqlserver/2004/07/showplan\" Version=\"1.564\" Build=\"16.0.4215.2\">"
         + "<BatchSequence><Batch><Statements>"
         + "<StmtSimple StatementText=\"SELECT * FROM dbo.t WHERE c = 1\" StatementId=\"1\" StatementCompId=\"1\" StatementType=\"SELECT\" "
