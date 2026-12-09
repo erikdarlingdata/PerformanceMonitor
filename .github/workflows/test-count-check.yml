@@ -2,7 +2,8 @@ name: Test count check
 
 # #11107: test methods grew from 8,416 to 49,783 in three months, and most never caught a
 # defect. A PR that adds more than 5 test methods net must say why in a `Tests added:` line
-# of its body. Separate from pr.yml so a body edit re-runs only this check and not the build.
+# of its body. Branch protection does not require it, but merge flows treat a red test-count
+# as blocking. Separate from pr.yml so a body edit re-runs only this check and not the build.
 on:
   pull_request:
     # `edited` is load-bearing: the reason lives in the body, so adding it must re-run the check.

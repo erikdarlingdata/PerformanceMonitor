@@ -6,6 +6,13 @@ Net means [Fact] and [Theory] attribute lines added minus those removed, over
 (any path containing "Tests"). A PR over the limit passes when its body has a line that
 starts `Tests added:` followed by a reason.
 
+The count matches `[Fact]` or `[Theory]` text anywhere on an added or removed line, so it
+also counts that text inside a raw string or a comment. That only over-counts, so it fails
+safe: a PR is never let through by it.
+
+HTML comments are stripped from the body before the `Tests added:` match, because GitHub
+hides them: `Tests added: <!-- explain why -->` shows no reason and fails.
+
 The PR body arrives only through the PR_BODY environment variable. Nothing here executes
 or interpolates it.
 
@@ -23,6 +30,8 @@ REMOVED = re.compile(r"^-\s*\[(Fact|Theory)\b")
 # [ \t]* and not \s*: \s would cross the line break and accept an empty `Tests added:` line
 # followed by any text on the next one.
 REASON = re.compile(r"^Tests added:[ \t]*\S", re.MULTILINE)
+# GitHub hides an unterminated `<!--` through the end of the body, so it ends at \Z too.
+HTML_COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
 
 
 def git(*args):
@@ -41,7 +50,9 @@ def test_files(base, head):
 def net_added(base, head):
     added = removed = 0
     for path in test_files(base, head):
-        for line in git("diff", "--no-renames", "-U0", f"{base}...{head}", "--", path).splitlines():
+        # --literal-pathspecs: a file name with `*`, `?` or `[` must match itself, not as a glob.
+        diff = git("--literal-pathspecs", "diff", "--no-renames", "-U0", f"{base}...{head}", "--", path)
+        for line in diff.splitlines():
             if ADDED.match(line):
                 added += 1
             elif REMOVED.match(line):
@@ -54,7 +65,7 @@ def main():
         print(__doc__)
         return 2
     base, head = sys.argv[1], sys.argv[2]
-    body = os.environ.get("PR_BODY") or ""
+    body = HTML_COMMENT.sub("", os.environ.get("PR_BODY") or "")
     added, removed = net_added(base, head)
     net = added - removed
     print(f"Test methods: +{added} -{removed}, net {net} (limit {LIMIT}).")

@@ -89,7 +89,7 @@ Before you add a store migration, read `migrations.md` in this folder.
   - the gate's Guard lines and `classes:` line, and anything you did not run;
   - "Fixes #<issue>";
   - one line starting "Release note:" that says what changed for a user. A CI-only PR says "Release note: none (CI only)." and an internal one says "Release note: none (internal)."
-- A PR that adds more than 5 test methods net needs a `Tests added: <why>` line in its body or the test-count check fails (#11107). A fix normally adds one behaviour test that fails on the old code.
+- A PR that adds more than 5 test methods net needs a `Tests added: <why>` line in its body or the test-count check fails (#11107). Branch protection does not require it, but merge flows treat a red test-count as blocking. A fix normally adds one behaviour test that fails on the old code.
 - Public text (PR bodies, issue comments, commit messages) never uses the words lane, coordinator, rig, brief, ruling, flake, verifier, wave, scratchpad, playwright or census (say "source check"). It has no em dashes and no semicolons. It names no server, and gives no field figure beyond what the issue says.
 - On a shared issue branch, open the PR only if `gh pr list --head <issue branch>` shows none. Otherwise add your part to its body under `## <your part>`: read the body right before you edit it, and edit once. Never open a second PR for one issue. Lanes that fix review findings push to the PR's own branch.
 - Write the PR body in one Write, from the diff and your numbers. Never run the plain-English checker on it.
