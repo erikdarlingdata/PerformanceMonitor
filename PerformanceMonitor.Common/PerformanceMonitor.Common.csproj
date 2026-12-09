@@ -18,6 +18,8 @@
     <!-- MCP SDK: required by Mcp/McpSchemaCompat.cs (Gemini-compatible tool registration, issue #1074).
          Brings ModelContextProtocol.Core + Microsoft.Extensions.AI.Abstractions transitively. -->
     <PackageReference Include="ModelContextProtocol" />
+    <!-- #11112: the reading-guide skill (Mcp/McpGuideSkill.cs). -->
+    <PackageReference Include="ModelContextProtocol.Extensions.Skills" />
     <!-- Windows Credential Manager (DPAPI) for the shared CredentialStore; version matches Dashboard/Lite. -->
     <PackageReference Include="CredentialManagement" />
     <!-- ILogger abstraction used by CredentialStore; version matches the apps' logging stack. -->

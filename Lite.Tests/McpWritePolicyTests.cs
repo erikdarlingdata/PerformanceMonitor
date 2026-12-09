@@ -128,7 +128,8 @@ public sealed class McpWritePolicyTests
 
     /// <summary>The host's own registration (<see cref="McpHostService.RegisterMcpServer"/>) and JSON guard behind a
     /// test web server: what a client reaches when it calls a tool on the real endpoint.</summary>
-    internal static async Task<TestServer> BuildServer(bool allowWrites, McpHostService.McpServing? serving = null, bool serverAdmin = false)
+    internal static async Task<TestServer> BuildServer(bool allowWrites, McpHostService.McpServing? serving = null, bool serverAdmin = false,
+        bool throughHostPipeline = false, Action<IServiceCollection>? configure = null)
     {
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
@@ -150,9 +151,21 @@ public sealed class McpWritePolicyTests
 
         McpHostService.RegisterMcpServer(builder.Services, allowWrites, serving: serving, allowServerAdmin: serverAdmin);
 
+        /* #11112: a case adds its own registrations (a skill of its own) beside the host's. */
+        configure?.Invoke(builder.Services);
+
         var app = builder.Build();
-        McpHostService.UseJsonPostGuard(app);
-        app.MapMcp();
+        if (throughHostPipeline)
+        {
+            /* The host's own pipeline: the Host guard, the token gate (serving's token), the JSON guard, MapMcp. */
+            McpHostService.ConfigurePipeline(app, serving ?? throw new ArgumentNullException(nameof(serving)));
+        }
+        else
+        {
+            McpHostService.UseJsonPostGuard(app);
+            app.MapMcp();
+        }
+
         await app.StartAsync();
         return app.GetTestServer();
     }

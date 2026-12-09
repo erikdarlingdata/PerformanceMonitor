@@ -267,18 +267,37 @@ public sealed class McpToolGuideCatalog
 {
     private readonly Dictionary<string, string?> _tails = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _canonical = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string> _heads = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Records one registered tool. A second registration of the same name is a host defect and throws.</summary>
     public void Register(string name, string? description)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
-        var tail = description is null ? null : McpToolGuide.Split(description).Tail;
+        var (head, tail) = description is null ? (null, null) : McpToolGuide.Split(description);
         if (!_tails.TryAdd(name, tail))
         {
             throw new InvalidOperationException($"MCP tool '{name}' is registered twice.");
         }
 
         _canonical[name] = name;
+        if (head is not null)
+        {
+            _heads[name] = head;
+        }
+    }
+
+    /// <summary>The registered tool's served head (its description before the guide marker), for the one-line
+    /// entry the guide skill lists it under (#11112). False for an unknown tool or one with no description.</summary>
+    public bool TryGetHead(string name, out string head)
+    {
+        if (_heads.TryGetValue(name, out var found))
+        {
+            head = found;
+            return true;
+        }
+
+        head = "";
+        return false;
     }
 
     /// <summary>Every registered tool name, ordinal order.</summary>

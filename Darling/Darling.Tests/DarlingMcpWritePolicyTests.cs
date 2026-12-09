@@ -543,7 +543,8 @@ public sealed class DarlingMcpWritePolicyTests
     internal static async Task<TestServer> BuildServer(
         McpConfig mcp, string bearerToken, string postgresConnection = "Host=localhost;Database=postgres;Username=darling",
         DarlingMcpTokenSet? tokens = null, bool? requireToken = null, StoreOwnerSource? owner = null,
-        DarlingPersonalTokenSeat? personalSeat = null, DarlingFrontDoorRouter? frontDoor = null, PostgresConfig? postgresConfig = null)
+        DarlingPersonalTokenSeat? personalSeat = null, DarlingFrontDoorRouter? frontDoor = null, PostgresConfig? postgresConfig = null,
+        Action<IServiceCollection>? configure = null)
     {
         var builder = DarlingMcpHostService.CreateHostBuilder();
         builder.WebHost.UseTestServer();
@@ -578,6 +579,9 @@ public sealed class DarlingMcpWritePolicyTests
             builder.Services, DarlingPeerDirectory.Snapshot.Empty, writes: writes,
             addServers: new DarlingMcpAddServersPolicy(mcp.AllowWindowsAuthOverUnverifiedTls), tokens: tokens,
             agentMuteRules: mcp.AllowAgentMuteRules, frontDoor: frontDoor);
+
+        /* #11112: a case adds its own registrations (a skill of its own) beside the host's. */
+        configure?.Invoke(builder.Services);
 
         var app = builder.Build();
 
