@@ -232,6 +232,8 @@ PerformanceMonitor Darling collection loop started
 
 These are the lines of the managed store. On a store that you bring (`postgres.managed` off), the lines about the bundled runtime, the cluster, `Managed Postgres started`, `Creating the 'darling' database` and `Least-privilege roles ready` do not appear. [Step 9 of the Linux page](linux.md#step-9-proof-that-it-collects) lists the lines for that shape.
 
+The store folder this start makes is written all the time. If antivirus real-time scanning runs on this machine, see [Antivirus on the collection server](managed-postgresql.md#antivirus-on-the-collection-server) for the folders to exclude and how to check first that the scanner is the cost.
+
 Two things look wrong on a first start and are not:
 
 - One-time `discarding and regenerating` warnings about the role `.dpapi` credential files. A role password can be asserted again, so the service does that. The ownership check is working.

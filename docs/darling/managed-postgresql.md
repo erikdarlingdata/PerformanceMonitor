@@ -45,3 +45,57 @@ Lines below the include survive a major PostgreSQL upgrade. A major-version upgr
 **When a package ships a new runtime.** Every start compares the shipped `pg-runtime.zip` with a record of the one it extracted (`pg-runtime\pg-runtime.sha256`). A difference swaps the runtime: the current one is rescued to `pg-runtime-prev`, the new one is extracted, and a store on an older PostgreSQL major is upgraded in place with `pg_upgrade`. When the new runtime also moves TimescaleDB, the store's extension is moved **before the store opens** (#3908). The service starts the store on a private loopback port with TimescaleDB's background workers off, runs `ALTER EXTENSION timescaledb UPDATE` as the first statement of a session of its own, verifies it, stops the store, and only then starts it normally. Nothing else can connect in that window, so no session and no background job ever sees the extension change under it. It costs one extra start and stop of the store, only on a start where the extension has to move or has not been read yet. The version the store ended on is recorded in `darling-timescaledb.version` in the data directory. The runtime also carries the libraries of the TimescaleDB versions earlier releases shipped. So a store whose update fails still opens on its own version: the service raises a Critical **`Store Runtime Upgrade`** alert with the reason, and retries on its next start. **Rolling back** to an earlier release keeps this runtime in place. Releases before 3.3 never swap an extracted runtime, 3.3 through 3.8 find `pg-runtime\pg-runtime.stamp` pinned to the package they shipped, and this release will not swap in, or extract, a package that has no libraries for the store's recorded TimescaleDB. Keep the `pg-runtime` folder when you roll back: a clean reinstall of 3.8 or earlier extracts that release's own runtime, which cannot open a store already on TimescaleDB 2.30.1. One cost of a rollback past 3.9: 3.8.0's hourly store-size sweep does not understand TimescaleDB 2.29+ ([#3918](https://github.com/erikdarlingdata/PerformanceMonitor/issues/3918)), so that series stops until you upgrade again. Collection is unaffected.
 
 **Server log.** The bundled server's own log is `pg.log` beside the data directory — that's where PostgreSQL explains a refused start; bootstrap errors in the service log quote its tail.
+
+## Antivirus on the collection server
+
+The bundled store writes its files all the time: every collector batch, the rollups, TimescaleDB's compression jobs and autovacuum. Real-time scanning can read each file again as it changes. On a busy store this shows as CPU for the Antimalware Service Executable (`MsMpEng.exe`) next to `postgres.exe` in Task Manager. The service never changes antivirus settings. The steps below are yours to take, and every command runs in an elevated PowerShell.
+
+**Confirm the scanner is the cost first.** Microsoft Defender's performance analyzer records what real-time scanning spends its time on. Run it while the CPU is high. This records for five minutes:
+
+```powershell
+New-MpPerformanceRecording -RecordTo "$env:TEMP\defender-scans.etl" -Seconds 300
+```
+
+Then list the files and the processes that cost the scanner the most time:
+
+```powershell
+Get-MpPerformanceReport -Path "$env:TEMP\defender-scans.etl" -TopFiles 10 -TopProcesses 10
+```
+
+When the top files sit under the data directory and the top process is `postgres.exe`, the exclusions below are worth adding. When they do not, the exclusions do not help, so leave scanning as it is. Microsoft notes that the analyzer does not suggest exclusions and that every exclusion lowers protection ([New-MpPerformanceRecording](https://learn.microsoft.com/en-us/powershell/module/defenderperformance/new-mpperformancerecording), [Get-MpPerformanceReport](https://learn.microsoft.com/en-us/powershell/module/defenderperformance/get-mpperformancereport)).
+
+**The folders to exclude.** Two folders take the steady writes:
+
+| Folder | Default | What writes to it |
+|---|---|---|
+| The data directory | `%ProgramData%\PerformanceMonitorDarling\pg`, or the folder `postgres.dataDirectory` names | PostgreSQL. The table and index files under `base` change with every collector batch, rollup, compression job and autovacuum. The write-ahead log is in `pg_wal`, sort and hash spill files are in `base\pgsql_tmp`, and the server's log ring is in `log`. All three sit inside the data directory, so one exclusion covers them. |
+| The service's logs folder | `%ProgramData%\PerformanceMonitorDarling\logs` | The service. It flushes its log, `darling-service_<yyyyMMdd>.log`, every 5 seconds, and writes the MCP request timing log while MCP serves requests. |
+
+Leave the folder above them, `%ProgramData%\PerformanceMonitorDarling`, scanned. The files in it beside the data directory, such as `pg.log` and the `.dpapi` credential files, change only when the service starts or stops the store or writes a credential, so they need no exclusion.
+
+**The process, optionally.** You can also exclude the bundled `postgres.exe`, which is `pg-runtime\pgsql\bin\postgres.exe` in the install folder (`C:\Program Files\PerformanceMonitorDarling` by default). The trade-off is that Defender's real-time scanning then skips every file `postgres.exe` opens, in any folder, so add it only when the folder exclusions are not enough.
+
+**Add the exclusions and read them back.** Put your own folders in place of the defaults if `postgres.dataDirectory` names another folder or the service is installed elsewhere.
+
+```powershell
+Add-MpPreference -ExclusionPath "$env:ProgramData\PerformanceMonitorDarling\pg", "$env:ProgramData\PerformanceMonitorDarling\logs"
+```
+
+The optional process exclusion:
+
+```powershell
+Add-MpPreference -ExclusionProcess "C:\Program Files\PerformanceMonitorDarling\pg-runtime\pgsql\bin\postgres.exe"
+```
+
+Read the lists back:
+
+```powershell
+(Get-MpPreference).ExclusionPath
+(Get-MpPreference).ExclusionProcess
+```
+
+`Add-MpPreference` adds to each list and keeps what is there. `Set-MpPreference` replaces the whole list, so do not use it for this. A policy can hide exclusions from local administrators, and then `Get-MpPreference` does not show them. See [Add-MpPreference](https://learn.microsoft.com/en-us/powershell/module/defender/add-mppreference), [Get-MpPreference](https://learn.microsoft.com/en-us/powershell/module/defender/get-mppreference) and [Configure custom exclusions for Microsoft Defender Antivirus](https://learn.microsoft.com/en-us/defender-endpoint/microsoft-defender-antivirus-exclusions-configure).
+
+**Group Policy and Intune can override local settings.** When a Group Policy object sets exclusion lists, it wins over a conflicting local list, and Group Policy or Intune can turn off the merge so that local exclusions do not apply at all ([Configure local overrides for Microsoft Defender Antivirus settings](https://learn.microsoft.com/en-us/defender-endpoint/configure-local-policy-overrides-microsoft-defender-antivirus)). Exclusions from Intune or Configuration Manager overwrite conflicting Group Policy and PowerShell settings at startup ([Configure custom exclusions](https://learn.microsoft.com/en-us/defender-endpoint/microsoft-defender-antivirus-exclusions-configure)). On a managed machine, ask whoever owns that policy to add the folders there. Other antivirus products have their own way to exclude folders and processes. Use the same folders with theirs.
+
+**What the exclusion does not change.** PostgreSQL's own CPU stays what it is. To see what the store is busy with, read it rather than guess. `get_store_query_stats` ranks the store's own statements by server time, split by the role that ran them, and `get_store_query_history` gives the same figures hour by hour (see [The web viewer or MCP tools are slow](troubleshooting.md)). `get_collector_cost` covers the collectors' `COPY` ingest, which those two do not track. `get_store_job_runs` lists each run of TimescaleDB's compression, retention and refresh jobs with its start, end and outcome. `get_store_host` says whether the store's memory and worker settings still match this host. The [MCP tool tables](mcp-tool-tables.md) list what each read draws on.
