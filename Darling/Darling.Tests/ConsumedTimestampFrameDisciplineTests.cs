@@ -854,6 +854,12 @@ public sealed class ConsumedTimestampFrameDisciplineTests
         (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs",
             "cached_time", "procedure_stats", 1,
             "get_top_procedures_by_cpu detail=full; converted per row through the server's clock at the read (DarlingDataReader.ReadTopProcedureDetail)"),
+        (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs",
+            "sqlserver_start_time", "index_object_stats+server_properties", 1,
+            "get_server_properties (#11197); converted through the snapshot's own zone, else offset, in ServerPropertiesPayload, and null when the row has neither"),
+        (SiteLabel.DeSkewedAtRead, "Lite/Mcp/McpServerInfoTools.cs",
+            "sqlserver_start_time", "index_object_stats+server_properties", 1,
+            "Lite get_server_properties (#11197); converted through the snapshot's own zone, else offset, in ServerPropertiesPayload, and null when the row has neither"),
         (SiteLabel.DeSkewedAtRead, "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpSessionTools.cs",
             "tran_start_time", "query_snapshots", 1,
             "get_active_queries (#10350); converted per row through the server's clock at the read (DarlingSessionReader)"),
@@ -1811,6 +1817,10 @@ public sealed class ConsumedTimestampFrameDisciplineTests
                 "UtcOrNull(r.OffrowCleanerEndTime)"),
             ("tran_start_time", "Lite/Mcp/McpSessionTools.cs",
                 "UtcOrNull(r.TranStartTime)"),
+            ("sqlserver_start_time", "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs",
+                "ServerClock.Resolve(row.TimeZoneId, row.UtcOffsetMinutes).ToUtc(started)"),
+            ("sqlserver_start_time", "Lite/Mcp/McpServerInfoTools.cs",
+                "ServerClock.Resolve(row.TimeZoneId, row.UtcOffsetMinutes).ToUtc(started)"),
         };
 
         Assert.Equal(

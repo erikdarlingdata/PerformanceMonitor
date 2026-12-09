@@ -329,8 +329,8 @@ public sealed class TimeHonestyRungTests
     {
         var sql = DarlingDataReader.LatestServerPropertiesSql.Replace("\r\n", "\n", StringComparison.Ordinal);
         /* The clock pair still follows the pre-rung columns; vcore_count (what an Azure SQL Database is given, where
-           cpu_count is the schedulers it can see) is projected after it, so the pair's position is unchanged. */
-        Assert.Contains("service_objective,\n    utc_offset_minutes,\n    time_zone_id,\n    vcore_count\nFROM server_properties", Dedent(sql), StringComparison.Ordinal);
+           cpu_count is the schedulers it can see) and sqlserver_start_time (#11197) are projected after it, so the pair's position is unchanged. */
+        Assert.Contains("service_objective,\n    utc_offset_minutes,\n    time_zone_id,\n    vcore_count,\n    sqlserver_start_time\nFROM server_properties", Dedent(sql), StringComparison.Ordinal);
 
         Assert.Equal(typeof(int?), typeof(DarlingDataReader.ServerPropertiesReadRow).GetProperty("UtcOffsetMinutes")!.PropertyType);
         Assert.Equal(typeof(string), typeof(DarlingDataReader.ServerPropertiesReadRow).GetProperty("TimeZoneId")!.PropertyType);
