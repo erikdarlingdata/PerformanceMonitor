@@ -22,17 +22,21 @@ expired, or "none" when no job failed).
 
 Reading a run's xunit XML costs one list call and up to about 20 downloads, so it is a second pass that runs only on the calls left after
 every run is recorded, newest runs first (the artifacts expire after 7 days). Its result is a separate line for the same run and attempt,
-`{"kind":"classes","run_id":..,"attempt":..,"created_at":..,"classes_ran":[..]}`: the distinct classes whose tests passed or failed in the
-run's xunit XML, `[]` when XML was read and no test in it passed or failed, or null when the run uploaded none that can still be read.
-A reader joins it to the run's line on run_id and attempt. A run line has no "kind". A run whose classes line is missing was not reached
-yet, or its artifacts expired first.
+`{"kind":"classes","run_id":..,"attempt":..,"created_at":..,"classes_ran":[..],"skipped_artifacts":N}`: the distinct classes whose tests
+passed or failed in the run's xunit XML, `[]` when XML was read and no test in it passed or failed, or null when the run uploaded none
+that can still be read. `skipped_artifacts` counts the result artifacts left unread for size (over MAX_ARTIFACT_BYTES, or a zip whose
+XML is over MAX_ZIP_XML_BYTES), so a reader can tell a classes_ran that lacks those artifacts' classes (a failed Darling shard that
+uploaded a crash dump is the likely one) from a complete one. It is 0 when none were skipped. A reader joins the line to the run's line
+on run_id and attempt. A run line has no "kind". A run whose classes line is missing was not reached yet, or its artifacts expired first.
 
 Limits a reader should know:
-  * The classes line holds only what the run's artifacts hold. A green Nightly run uploads no Darling XML (nightly.yml uploads the Darling
-    shards' results only as `darling-pg-failure-N` when a shard fails), so its classes line holds Lite classes only.
-  * Artifacts belong to the run and a re-run overwrites each by name, so only the latest attempt's classes line can be written. After a
-    partial re-run (only the failed jobs), the artifacts of legs that were not re-run still hold attempt 1's XML, so the latest attempt's
-    classes line is the union of both attempts' legs.
+  * The classes line holds only what the run's artifacts hold. A green Nightly run usually uploads no Darling XML (nightly.yml uploads the
+    Darling shards' results only as `darling-pg-failure-N` when a shard fails, or when its `stop_pg` step ends in failure, which is
+    continue-on-error, so a shard whose tests passed can upload too), so its classes line usually holds Lite classes only.
+  * Artifacts belong to the run and a re-run overwrites each by name, so only the latest attempt's classes line can be written. The XML
+    files carry their attempt in the name (`-a<attempt>.xml`), and only the latest attempt's files are read. After a partial re-run (only
+    the failed jobs), the artifacts of legs that were not re-run hold only attempt 1's files, so the latest attempt's classes line holds
+    the classes of the legs that ran in that attempt and nothing from attempt 1.
   * A run is found while it is inside the `--days` window of a sweep. A run that is re-run after it left the window gets no line for the
     new attempt, because the window is by creation date and the sweep never lists it again.
 
@@ -66,8 +70,6 @@ MAX_MEMBER_BYTES = 60 * 1024 * 1024
 MAX_ZIP_XML_BYTES = 200 * 1024 * 1024
 # The runs endpoint answers at most this many results for one filtered query: later pages come back empty, which reads as the end.
 MAX_QUERY_RESULTS = 1000
-# The artifacts expire after 7 days (retention-days in pr.yml and nightly.yml), so the classes pass looks no further back than this.
-ARTIFACT_DAYS = 6
 PUSH_TRIES = 5
 # The sweep reads the rate limit before its first call and then every RATE_CHECK_EVERY calls, and stops when the REST calls left are under
 # max(RATE_RESERVE_MIN, limit // RATE_RESERVE_DIVISOR): the rest of the quota belongs to the other workflows (#11106).
@@ -84,10 +86,16 @@ _FAIL_LINE = re.compile(r"^ {4}(?P<name>\S.*?)\s+\[FAIL\]\s*$")
 _TEST_TAG = re.compile(r"<test\s[^>]*>")
 _ATTR_RESULT = re.compile(r'\sresult="([^"]*)"')
 _ATTR_TYPE = re.compile(r'\stype="([^"]*)"')
+# The shard scripts name each timing file `...-a<run attempt>.xml`.
+_ATTEMPT_SUFFIX = re.compile(r"-a(\d+)\.xml$")
 
 
 class OutOfBudget(Exception):
     """The sweep's API call budget is spent, or the API's rate limit answered."""
+
+
+class ArtifactTooLarge(Exception):
+    """An artifact's XML files hold more than MAX_ZIP_XML_BYTES in total, so none of it is read."""
 
 
 def split_test_name(raw):
@@ -120,20 +128,31 @@ def classes_of_xunit(text):
     return out
 
 
-def classes_of_artifact_zip(data):
-    """The classes whose tests ran, from the XML files inside one result artifact's zip bytes (timing files: `*timing*.xml`). None when
-    the zip holds no such file to read, or holds more of them than MAX_ZIP_XML_BYTES (the artifact is skipped, with a note)."""
+def _of_attempt(name, attempt):
+    """True when the file `name` belongs to run attempt `attempt`: its name ends `-a<attempt>.xml`, or it carries no attempt, or no
+    attempt is asked for."""
+    m = _ATTEMPT_SUFFIX.search(name)
+    return attempt is None or m is None or int(m.group(1)) == attempt
+
+
+def classes_of_artifact_zip(data, attempt=None):
+    """The classes whose tests ran, from the XML files inside one result artifact's zip bytes (timing files: `*timing*.xml`, and with
+    `attempt` only the files of that run attempt, see _of_attempt). A file counts as read only when it holds `</assembly>`: one cut
+    off by a runner that died mid-write is left out, so it cannot read as a run where every test was skipped. None when the zip holds no
+    such file to read. Raises ArtifactTooLarge when the files to read hold more than MAX_ZIP_XML_BYTES (the artifact is skipped)."""
     out, read = set(), False
     with zipfile.ZipFile(io.BytesIO(data)) as z:
         members = [i for i in z.infolist() if "timing" in i.filename.rsplit("/", 1)[-1] and i.filename.endswith(".xml")
-                   and i.file_size <= MAX_MEMBER_BYTES]
+                   and i.file_size <= MAX_MEMBER_BYTES and _of_attempt(i.filename, attempt)]
         if sum(i.file_size for i in members) > MAX_ZIP_XML_BYTES:
             print("skipping an artifact: its XML files hold more than %d bytes" % MAX_ZIP_XML_BYTES)
-            return None
+            raise ArtifactTooLarge()
         for info in members:
-            read = True
             with z.open(info) as f:
-                out |= classes_of_xunit(f.read(MAX_MEMBER_BYTES + 1).decode("utf-8", "replace"))
+                text = f.read(MAX_MEMBER_BYTES + 1).decode("utf-8", "replace")
+            if "</assembly>" in text:
+                out |= classes_of_xunit(text)
+                read = True
     return out if read else None
 
 
@@ -345,22 +364,29 @@ def attempt_record(api, repo, run, attempt, latest, pr_cache):
 
 def classes_record(api, repo, run):
     """The classes line of a run's latest attempt, or None when the budget cannot cover every download. Artifacts belong to a run
-    and a re-run overwrites them, so only the latest attempt can be read."""
+    and a re-run overwrites them, so only the latest attempt can be read. `skipped_artifacts` counts the unexpired result artifacts
+    left unread for size (over MAX_ARTIFACT_BYTES, or XML over MAX_ZIP_XML_BYTES): their classes are missing from `classes_ran`."""
+    attempt = int(run["run_attempt"])
     arts = api.json("repos/%s/actions/runs/%d/artifacts?per_page=100" % (repo, run["id"])) or {}
-    want = [a for a in arts.get("artifacts", []) if XUNIT_ARTIFACT.match(a["name"]) and not a.get("expired")
-            and a.get("size_in_bytes", 0) <= MAX_ARTIFACT_BYTES]
+    named = [a for a in arts.get("artifacts", []) if XUNIT_ARTIFACT.match(a["name"]) and not a.get("expired")]
+    want = [a for a in named if a.get("size_in_bytes", 0) <= MAX_ARTIFACT_BYTES]
+    skipped = len(named) - len(want)
     if len(want) > api.left():
         return None
     classes, read = set(), False
     for a in want:
         data = api.raw("repos/%s/actions/artifacts/%d/zip" % (repo, a["id"]))
-        got = None if data is None else classes_of_artifact_zip(data)
+        try:
+            got = None if data is None else classes_of_artifact_zip(data, attempt)
+        except ArtifactTooLarge:
+            skipped += 1
+            continue
         if got is not None:
             classes |= got
             read = True
     # [] is XML read with no passed or failed test in it (all skipped), null is no XML read at all.
-    return {"kind": "classes", "run_id": run["id"], "attempt": int(run["run_attempt"]), "created_at": run["created_at"],
-            "classes_ran": sorted(classes) if read else None}
+    return {"kind": "classes", "run_id": run["id"], "attempt": attempt, "created_at": run["created_at"],
+            "classes_ran": sorted(classes) if read else None, "skipped_artifacts": skipped}
 
 
 def _stamp(t):
@@ -432,10 +458,11 @@ def cmd_record(args):
                 if run is None or run.get("status") != "completed":
                     continue
             recs.append(attempt_record(api, args.repo, run, attempt, latest, pr_cache))
-        # The classes pass: what is left of the budget, newest runs first.
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=ARTIFACT_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        # The classes pass: what is left of the budget, newest runs first. A run is not skipped for its age: most artifacts expire after
+        # 7 days, but `darling-pg-failure-N` sets no retention-days, so an older run can still hold one. classes_record skips each
+        # artifact by its own `expired` flag, and a run whose artifacts have all expired costs one list call.
         for run in sorted(runs, key=lambda r: (r["created_at"], r["id"]), reverse=True):
-            if run["created_at"] < cutoff or run.get("conclusion") not in ("success", "failure"):
+            if run.get("conclusion") not in ("success", "failure"):
                 continue
             if ("classes", run["id"], int(run["run_attempt"])) in have:
                 continue

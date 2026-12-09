@@ -78,9 +78,9 @@ def make_zip(files):
 
 
 zdata = make_zip({
-    "P/TestResults/darling-timing-0-main-1-a1.xml": XML,
-    "P/TestResults/lite-timing-0-main-1-a1.xml": XML.replace("A.B", "L.M"),
-    "P/TestResults/darling-timing-0-main-1-a1.xml.cpu.json": "{}",
+    "P/TestResults/darling-timing-0-main-1-a2.xml": XML,
+    "P/TestResults/lite-timing-0-main-1-a2.xml": XML.replace("A.B", "L.M"),
+    "P/TestResults/darling-timing-0-main-1-a2.xml.cpu.json": "{}",
     "P/TestResults/darling-ci-0-main-1.trx": XML.replace("A.B", "NotRead.Trx"),
     "_temp/darling-pg.log": "text",
 })
@@ -93,12 +93,35 @@ check("artifact zip: XML whose tests were all skipped gives an empty set", cr.cl
 real_zip_cap = cr.MAX_ZIP_XML_BYTES
 cr.MAX_ZIP_XML_BYTES = len(XML) * 2 - 1
 try:
-    check("artifact zip: XML members over the total budget skip the artifact",
-          cr.classes_of_artifact_zip(make_zip({"a-timing.xml": XML, "b-timing.xml": XML.replace("A.B", "L.M")})), None)
+    try:
+        cr.classes_of_artifact_zip(make_zip({"a-timing.xml": XML, "b-timing.xml": XML.replace("A.B", "L.M")}))
+        too_large = False
+    except cr.ArtifactTooLarge:
+        too_large = True
+    check("artifact zip: XML members over the total budget skip the artifact", too_large, True)
     check("artifact zip: XML members within the budget are read",
           sorted(cr.classes_of_artifact_zip(make_zip({"a-timing.xml": XML}))), ["A.B", "E.F"])
 finally:
     cr.MAX_ZIP_XML_BYTES = real_zip_cap
+
+# A file cut off before its `</assembly>` (a runner that died mid-write) is not read: cut before any test it would read as an all-skipped
+# run ([]), and cut after some tests it would hold part of its classes.
+CUT_BEFORE_TESTS = XML[:XML.index("<test ")]
+CUT_AFTER_ONE = XML[:XML.index('<test id="2"')]
+check("artifact zip: a file cut off before any test is not read, so it is not []",
+      cr.classes_of_artifact_zip(make_zip({"a-timing.xml": CUT_BEFORE_TESTS})), None)
+check("artifact zip: a file cut off after some tests is not read",
+      cr.classes_of_artifact_zip(make_zip({"a-timing.xml": CUT_AFTER_ONE})), None)
+check("artifact zip: a complete file beside a cut-off one is read alone",
+      sorted(cr.classes_of_artifact_zip(make_zip({"a-timing.xml": CUT_AFTER_ONE, "b-timing.xml": XML.replace("A.B", "L.M")}))), ["E.F", "L.M"])
+
+# Timing files carry their run attempt in the name: only the asked attempt's files are read, and a file with no attempt is read for any.
+MIXED = make_zip({"T/darling-timing-1-1-a1.xml": XML.replace("A.B", "First.Attempt"), "T/darling-timing-1-2-a2.xml": XML.replace("A.B", "Second.Attempt"),
+                  "T/odd-timing.xml": XML.replace("A.B", "No.Attempt")})
+check("artifact zip: with an attempt, only that attempt's files and unnumbered ones are read",
+      sorted(cr.classes_of_artifact_zip(MIXED, 2)), ["E.F", "No.Attempt", "Second.Attempt"])
+check("artifact zip: an artifact left from an earlier attempt gives None, not []",
+      cr.classes_of_artifact_zip(make_zip({"T/darling-timing-1-1-a1.xml": XML}), 2), None)
 
 # -- one run attempt's record, with a stub for the API ---------------------------------------------------------------------------------
 
@@ -182,6 +205,7 @@ api4 = StubApi({"repos/o/r/actions/runs/11/artifacts": ARTS, "repos/o/r/actions/
 c = cr.classes_record(api4, REPO, dict(RUN, run_attempt=2))
 check("classes: the classes that ran, from the readable results artifacts only", (c["kind"], c["attempt"], c["classes_ran"]), ("classes", 2, ["A.B", "E.F", "L.M"]))
 check("classes: no read of a build artifact, an expired one or an oversize one", [x for x in api4.calls if "artifacts/5" in x], ["repos/o/r/actions/artifacts/50/zip"])
+check("classes: an artifact over the size cap is counted as skipped, an expired one is not", c.get("skipped_artifacts"), 1)
 check("classes: a run with no result artifact gets a null line, so it is not looked at again",
       cr.classes_record(StubApi({"repos/o/r/actions/runs/12/artifacts": {"artifacts": []}}), REPO, dict(ok_run, run_attempt=1))["classes_ran"], None)
 check("classes: too little budget for every download gives no line",
@@ -199,6 +223,24 @@ api4b = StubApi({"repos/o/r/actions/runs/11/artifacts": ARTS2,
 cb = cr.classes_record(api4b, REPO, dict(RUN, run_attempt=1))
 check("classes: pinned-hours-results and darling-pg-failure-N are read", cb["classes_ran"], ["D.Failed", "E.F", "H.Pinned"])
 check("classes: a runner log artifact is not downloaded", [x for x in api4b.calls if "artifacts/62" in x], [])
+check("classes: a run with nothing skipped says 0", cb.get("skipped_artifacts"), 0)
+# A zip whose XML is over the total budget is skipped and counted, and the classes of the other artifacts stay.
+cr.MAX_ZIP_XML_BYTES = len(XML) * 2 - 1
+try:
+    api4e = StubApi({"repos/o/r/actions/runs/11/artifacts": {"artifacts": ARTS2["artifacts"][:2]},
+                     "repos/o/r/actions/artifacts/60/zip": make_zip({"a-timing.xml": XML, "b-timing.xml": XML.replace("A.B", "L.M")}),
+                     "repos/o/r/actions/artifacts/61/zip": make_zip({"TestResults/darling-timing-1-main-1-a1.xml": XML.replace("A.B", "D.Failed")})})
+    ce = cr.classes_record(api4e, REPO, dict(RUN, run_attempt=1))
+finally:
+    cr.MAX_ZIP_XML_BYTES = real_zip_cap
+check("classes: a zip whose XML is over the budget is counted as skipped and the others are read",
+      (ce.get("skipped_artifacts"), ce["classes_ran"]), (1, ["D.Failed", "E.F"]))
+# A re-run's classes line holds the latest attempt's files only: darling-pg-failure-N from attempt 1 stays in the run.
+api4f = StubApi({"repos/o/r/actions/runs/11/artifacts": {"artifacts": ARTS2["artifacts"][:2]},
+                 "repos/o/r/actions/artifacts/60/zip": make_zip({"P/darling-timing-0-main-1-a2.xml": XML.replace("A.B", "H.Rerun")}),
+                 "repos/o/r/actions/artifacts/61/zip": make_zip({"TestResults/darling-timing-1-main-1-a1.xml": XML.replace("A.B", "D.Attempt1")})})
+check("classes: a re-run does not take the classes of an earlier attempt's failure artifact",
+      cr.classes_record(api4f, REPO, dict(RUN, run_attempt=2))["classes_ran"], ["E.F", "H.Rerun"])
 api4c = StubApi({"repos/o/r/actions/runs/11/artifacts": {"artifacts": ARTS["artifacts"][:1]},
                  "repos/o/r/actions/artifacts/50/zip": make_zip({"a-timing.xml": SKIPPED_XML})})
 check("classes: XML with no test that ran gives [], not null", cr.classes_record(api4c, REPO, dict(RUN, run_attempt=1))["classes_ran"], [])
@@ -381,6 +423,13 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     # A rate_limit read that fails changes nothing: the sweep records all 30 runs on its own budget.
     ids, calls, reads = sweep(tmp, "failing", [None])
     check("reserve: a failed rate_limit read does not stop the sweep", (ids, len(reads) > 0), (list(range(1, 31)), True))
+
+    # The classes pass does not skip a run for its age: darling-pg-failure-N sets no retention-days, so a run from before the 7 days most
+    # artifacts live can still hold one. The run is 7 days old here, and its artifact list is read.
+    old_run = [{"id": 7, "run_attempt": 1, "event": "push", "conclusion": "failure", "created_at": "2026-12-02T00:00:00Z"}]
+    ids, calls, reads = sweep(tmp, "older", [(900, 1000)], runs=old_run, days=8)
+    check("classes pass: a run older than the 7 days most artifacts live is still asked for its artifacts",
+          [c for c in calls if "/artifacts" in c], ["repos/o/r/actions/runs/7/artifacts?per_page=100"])
 
     # The runs endpoint answers 1,000 results at most for a filtered query and then empty pages. A catch-up window of 4 days holds 2,000
     # runs here (1,200 of them on one day), so a single query for the window drops the oldest 1,000: every run is recorded only when the
