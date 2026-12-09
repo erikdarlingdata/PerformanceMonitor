@@ -4665,10 +4665,12 @@ public sealed class AlertEngine
         }
 
         int jobMultiplier = Threshold(AlertThresholdKey.LongRunningJobMultiplier, key);
+        /* #10165: the absolute limit, 0 off. */
+        int jobMaxMinutes = Threshold(AlertThresholdKey.LongRunningJobMaxMinutes, key);
         var readClock = Stopwatch.StartNew();
         try
         {
-            var jobsResult = await _readAdapter.GetAnomalousJobsAsync(key, jobMultiplier, ct); /* :562 */
+            var jobsResult = await _readAdapter.GetAnomalousJobsAsync(key, jobMultiplier, jobMaxMinutes, ct); /* :562 */
             readClock.Restart();
 
             /* #1812: a stale latest snapshot is NO evidence, in either direction. Firing on it re-alerts
@@ -4704,30 +4706,58 @@ public sealed class AlertEngine
             if (anomalousJobs.Count > 0)
             {
                 _activeLongRunningJobAlert[key] = true;                             /* :577 */
+                /* #10165: the mute is judged for each job in rank order and the first job that is not muted is the fire's worst, so muting one
+                   job no longer hides every other job on the server. When every job is muted the first job stands, which is the fire that is
+                   dropped or held as before. JudgeMute is a pure call, so judging jobs that are not chosen has no side effect. */
                 var worst = anomalousJobs[0];                                       /* :578 */
+                var mute = JudgeMute(LongRunningJobMuteContext(serverName, serverId, worst));
+                if (mute.Muted)
+                {
+                    foreach (var candidate in anomalousJobs.Skip(1))
+                    {
+                        var candidateMute = JudgeMute(LongRunningJobMuteContext(serverName, serverId, candidate));
+                        if (!candidateMute.Muted)
+                        {
+                            worst = candidate;
+                            mute = candidateMute;
+                            break;
+                        }
+                    }
+                }
+
                 var jobKey = $"{key}:{worst.JobId}:{worst.StartTime:O}";            /* :579 */
 
                 if (!suppressed && CooldownElapsed(_lastLongRunningJobAlert, jobKey, now, alertCooldown)) /* :581 */
                 {
                     var currentMinutes = worst.CurrentDurationSeconds / 60;         /* :583 — feeds ShortMessage (the toast body) */
-                    var muteCtx = new AlertMuteContext { ServerName = serverName, ServerId = serverId, MetricName = "Long-Running Job", JobName = worst.JobName }; /* :585 */
-                    var mute = JudgeMute(muteCtx);                          /* :586 */
                     _lastLongRunningJobAlert[jobKey] = now;                         /* :587 */
 
                     var jobContext = AlertContextBuilders.BuildAnomalousJobContext(fingerprintServer, anomalousJobs, jobOccurrences.Decorate); /* :600 */
                     jobContext = AlertSampleAge.Stamp(jobContext, "running job", AlertSampleAge.Newest(anomalousJobs.Select(j => j.NewestSampleUtc)), now);
                     var detailText = AlertContextBuilders.ContextToDetailText(jobContext);                     /* :601 */
 
+                    /* #10165: a job that crossed the absolute limit and not the multiple is stated in minutes against the limit. The ratio
+                       reads exactly as before for every other fire, and with the limit off the fire is the one the multiple always gave. */
+                    var limitOnly = jobMaxMinutes > 0
+                        && worst.CurrentDurationSeconds >= jobMaxMinutes * 60L
+                        && !(worst.AvgDurationSeconds >= 60 && worst.PercentOfAverage >= jobMultiplier * 100);
+                    var jobHeadline = jobMaxMinutes > 0
+                        ? $"{anomalousJobs.Count} {(anomalousJobs.Count == 1 ? "job" : "jobs")} exceeding {jobMultiplier}x average or {jobMaxMinutes}m"
+                        : $"{anomalousJobs.Count} {(anomalousJobs.Count == 1 ? "job" : "jobs")} exceeding {jobMultiplier}x average";
+                    var jobThresholdText = jobMaxMinutes > 0 ? $"{jobMultiplier}x historical avg or {jobMaxMinutes}m" : $"{jobMultiplier}x historical avg";
+
                     /* :603-613. ShortMessage = the toast body of :595. */
                     var delivery = await FireAsync(new AlertOutcome(
                         key, serverName, "Long-Running Job",
-                        $"{anomalousJobs.Count} {(anomalousJobs.Count == 1 ? "job" : "jobs")} exceeding {jobMultiplier}x average",
-                        $"{jobMultiplier}x historical avg",
+                        jobHeadline,
+                        jobThresholdText,
                         jobContext, detailText,
-                        NumericCurrentValue: (double)(worst.PercentOfAverage ?? 0),
-                        NumericThresholdValue: jobMultiplier * 100,
+                        NumericCurrentValue: limitOnly ? worst.CurrentDurationSeconds / 60.0 : (double)(worst.PercentOfAverage ?? 0),
+                        NumericThresholdValue: limitOnly ? jobMaxMinutes : jobMultiplier * 100,
                         Muted: mute.Muted, Hold: mute.Hold, Severity: jobContext?.SeverityOverride,
-                        ShortMessage: $"{worst.JobName} at {worst.PercentOfAverage:F0}% of avg ({currentMinutes}m)"), ct);
+                        ShortMessage: limitOnly
+                            ? $"{worst.JobName} running {currentMinutes}m (limit {jobMaxMinutes}m, {worst.PercentOfAverage:F0}% of avg)"
+                            : $"{worst.JobName} at {worst.PercentOfAverage:F0}% of avg ({currentMinutes}m)"), ct);
 
                     /* #4752: the cooldown is per RUN and there is no second marker to put back. The back-dated
                        stamp of a fire nobody received is dropped by the stale-entry pass above once
@@ -4761,6 +4791,9 @@ public sealed class AlertEngine
             _readFailures?.RecordReadFailure(key, "anomalous jobs", readClock.ElapsedMilliseconds);
         }
     }
+
+    private static AlertMuteContext LongRunningJobMuteContext(string serverName, int? serverId, AnomalousJobInfo job) /* :585 */
+        => new() { ServerName = serverName, ServerId = serverId, MetricName = "Long-Running Job", JobName = job.JobName };
 
     /* ---------------- failed Agent jobs (Lite AlertEngine.cs:634-717) ---------------- */
 

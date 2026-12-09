@@ -58,6 +58,7 @@ public enum AlertThresholdKey
     FileGrowthVolumePercent,
     FileGrowthLookbackMinutes,
     LongRunningJobMultiplier,
+    LongRunningJobMaxMinutes,
     FailedJobLookbackMinutes
 }
 
@@ -100,6 +101,7 @@ public static class AlertThresholdKeys
             [AlertThresholdKey.FileGrowthVolumePercent] = AlertThresholdScope.ServerAndDatabase,
             [AlertThresholdKey.FileGrowthLookbackMinutes] = AlertThresholdScope.Server,
             [AlertThresholdKey.LongRunningJobMultiplier] = AlertThresholdScope.Server,
+            [AlertThresholdKey.LongRunningJobMaxMinutes] = AlertThresholdScope.Server,
             [AlertThresholdKey.FailedJobLookbackMinutes] = AlertThresholdScope.Server,
         };
 
@@ -194,6 +196,7 @@ public static class AlertThresholdKeys
         AlertThresholdKey.FileGrowthVolumePercent => settings.FileGrowthVolumePercent,
         AlertThresholdKey.FileGrowthLookbackMinutes => settings.FileGrowthLookbackMinutes,
         AlertThresholdKey.LongRunningJobMultiplier => settings.LongRunningJobMultiplier,
+        AlertThresholdKey.LongRunningJobMaxMinutes => settings.LongRunningJobMaxMinutes,
         AlertThresholdKey.FailedJobLookbackMinutes => settings.FailedJobLookbackMinutes,
         _ => throw new ArgumentOutOfRangeException(nameof(key), key, "Not in the threshold registry."),
     };

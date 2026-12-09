@@ -351,6 +351,7 @@ public sealed class DarlingAlertSettings : IAlertEngineSettings, IAlertSettings
     public int FileGrowthVolumePercent => Math.Clamp(_config.Alerts.FileGrowthVolumePercent, 0, 100);
     public int FileGrowthLookbackMinutes => Math.Clamp(_config.Alerts.FileGrowthLookbackMinutes, 5, 1440);
     public int LongRunningJobMultiplier => _config.Alerts.LongRunningJobMultiplier;
+    public int LongRunningJobMaxMinutes => _config.Alerts.LongRunningJobMaxMinutes;
     public int FailedJobLookbackMinutes => Math.Clamp(_config.Alerts.FailedJobLookbackMinutes, 1, 1440);
     public int CooldownMinutes => Math.Clamp(_config.Alerts.CooldownMinutes, 1, 120);
 

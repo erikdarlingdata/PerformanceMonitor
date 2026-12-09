@@ -114,6 +114,7 @@ public sealed class AlertEngineTests
         public int FileGrowthVolumePercent { get; set; } = 60;
         public int FileGrowthLookbackMinutes { get; set; } = 60;
         public int LongRunningJobMultiplier { get; set; } = 3;
+        public int LongRunningJobMaxMinutes { get; set; }
         public int FailedJobLookbackMinutes { get; set; } = 60;
         public int CooldownMinutes { get; set; } = 5;
         public List<string> ExcludedDatabasesList { get; } = new();
@@ -307,10 +308,16 @@ public sealed class AlertEngineTests
            meaning; the staleness tests flip SnapshotIsStale to model a dead collector. */
         public bool SnapshotIsStale { get; set; }
 
-        public Task<AnomalousJobsResult> GetAnomalousJobsAsync(string serverKey, int multiplier, CancellationToken cancellationToken = default) =>
-            Task.FromResult(SnapshotIsStale
+        /// <summary>#10165: the limit the engine passed to the last anomalous-jobs read.</summary>
+        public int LastAnomalousJobsMaxMinutes { get; private set; }
+
+        public Task<AnomalousJobsResult> GetAnomalousJobsAsync(string serverKey, int multiplier, int maxMinutes = 0, CancellationToken cancellationToken = default)
+        {
+            LastAnomalousJobsMaxMinutes = maxMinutes;
+            return Task.FromResult(SnapshotIsStale
                 ? AnomalousJobsResult.Stale
                 : new AnomalousJobsResult(SnapshotIsFresh: true, new List<AnomalousJobInfo>(AnomalousJobs)));
+        }
 
         /* Database-state deviations the engine should fire on — the store's baseline/ignore comparison
            is already applied, so tests set the deviating rows directly. */
@@ -5338,6 +5345,100 @@ public sealed class AlertEngineTests
         Assert.Equal("2 jobs exceeding 3x average", Assert.Single(h.Deliverer.Outcomes).CurrentValue);
     }
 
+    [Fact]
+    public async Task AnomalousJob_AJobOverTheAbsoluteLimitOnly_FiresWithTheLimitHeadlineAndValues()
+    {
+        /* #10165: a job that is always long never reaches the multiple of its own average, so the limit is the bar for it. The read is asked
+           for the limit, and a job it returns that crossed the limit and not the multiple is stated in minutes against the limit. */
+        var h = new Harness();
+        h.Settings.LongRunningJobEnabled = true;
+        h.Settings.LongRunningJobMaxMinutes = 120;
+        h.Adapter.AnomalousJobs.Add(new AnomalousJobInfo
+        {
+            JobName = "Weekly Maintenance", JobId = "job-1", StartTime = new DateTime(2026, 7, 1, 11, 0, 0),
+            CurrentDurationSeconds = 7800, AvgDurationSeconds = 6000, PercentOfAverage = 130
+        });
+
+        await h.Build().EvaluateServerAsync(Harness.Snapshot());
+
+        Assert.Equal(120, h.Adapter.LastAnomalousJobsMaxMinutes);
+        var fired = Assert.Single(h.Deliverer.Outcomes);
+        Assert.Equal("1 job exceeding 3x average or 120m", fired.CurrentValue);
+        Assert.Equal("3x historical avg or 120m", fired.ThresholdValue);
+        Assert.Equal(130d, fired.NumericCurrentValue);
+        Assert.Equal(120d, fired.NumericThresholdValue);
+        Assert.Equal("Weekly Maintenance running 130m (limit 120m, 130% of avg)", fired.ShortMessage);
+    }
+
+    [Fact]
+    public async Task AnomalousJob_AJobOverTheMultiple_KeepsTheRatioValues_WhateverTheLimit()
+    {
+        /* #10165: with the limit off the fire is the one the multiple always gave, headline and values. With the limit on, a job that also crossed
+           the multiple still reads as a ratio fire, and only the headline names the limit. */
+        var off = new Harness();
+        off.Settings.LongRunningJobEnabled = true;
+        var both = new Harness();
+        both.Settings.LongRunningJobEnabled = true;
+        both.Settings.LongRunningJobMaxMinutes = 30;
+        foreach (var h in new[] { off, both })
+        {
+            h.Adapter.AnomalousJobs.Add(new AnomalousJobInfo
+            {
+                JobName = "Nightly ETL", JobId = "job-1", StartTime = new DateTime(2026, 7, 1, 11, 0, 0),
+                CurrentDurationSeconds = 3600, AvgDurationSeconds = 900, PercentOfAverage = 400
+            });
+            await h.Build().EvaluateServerAsync(Harness.Snapshot());
+        }
+
+        Assert.Equal(0, off.Adapter.LastAnomalousJobsMaxMinutes);
+        var withoutLimit = Assert.Single(off.Deliverer.Outcomes);
+        Assert.Equal("1 job exceeding 3x average", withoutLimit.CurrentValue);
+        Assert.Equal("3x historical avg", withoutLimit.ThresholdValue);
+
+        var withLimit = Assert.Single(both.Deliverer.Outcomes);
+        Assert.Equal("1 job exceeding 3x average or 30m", withLimit.CurrentValue);
+        Assert.Equal(400d, withLimit.NumericCurrentValue);
+        Assert.Equal(300d, withLimit.NumericThresholdValue);
+        Assert.Equal(withoutLimit.ShortMessage, withLimit.ShortMessage);
+    }
+
+    [Fact]
+    public async Task AnomalousJob_MutingTheWorstJob_DoesNotHideTheNextOne()
+    {
+        /* #10165: the mute was judged on the worst job only, so muting one job hid every other job on the server. The first job that is not muted
+           is the fire's worst, and when every job is muted the first job stands and the fire is muted as before. */
+        var start = new DateTime(2026, 7, 1, 11, 0, 0);
+        AnomalousJobInfo Job(string name, string id, decimal percent) => new()
+        {
+            JobName = name, JobId = id, StartTime = start, CurrentDurationSeconds = 3600, AvgDurationSeconds = 900, PercentOfAverage = percent
+        };
+
+        var h = new Harness();
+        h.Settings.LongRunningJobEnabled = true;
+        h.Adapter.AnomalousJobs.Add(Job("Index Rebuild", "job-a", 900));
+        h.Adapter.AnomalousJobs.Add(Job("Nightly ETL", "job-b", 400));
+        h.IsMuted = ctx => ctx.JobName == "Index Rebuild";
+
+        await h.Build().EvaluateServerAsync(Harness.Snapshot());
+
+        var fired = Assert.Single(h.Deliverer.Outcomes);
+        Assert.False(fired.Muted);
+        Assert.Equal(400d, fired.NumericCurrentValue);
+        Assert.StartsWith("Nightly ETL at 400%", fired.ShortMessage);
+
+        var allMuted = new Harness();
+        allMuted.Settings.LongRunningJobEnabled = true;
+        allMuted.Adapter.AnomalousJobs.Add(Job("Index Rebuild", "job-a", 900));
+        allMuted.Adapter.AnomalousJobs.Add(Job("Nightly ETL", "job-b", 400));
+        allMuted.IsMuted = _ => true;
+
+        await allMuted.Build().EvaluateServerAsync(Harness.Snapshot());
+
+        var dropped = Assert.Single(allMuted.Deliverer.Outcomes);
+        Assert.True(dropped.Muted);
+        Assert.StartsWith("Index Rebuild at 900%", dropped.ShortMessage);
+    }
+
     /* ---------------- failed jobs ---------------- */
 
     [Fact]
@@ -5845,7 +5946,7 @@ public sealed class AlertEngineTests
             Task.FromResult<IReadOnlyList<WaitPileupRequest>>(Array.Empty<WaitPileupRequest>());
         public Task<List<PvsPressureInfo>> GetPvsPressureAsync(string serverKey, CancellationToken cancellationToken = default) =>
             throw new InvalidOperationException("store down");
-        public Task<AnomalousJobsResult> GetAnomalousJobsAsync(string serverKey, int multiplier, CancellationToken cancellationToken = default) =>
+        public Task<AnomalousJobsResult> GetAnomalousJobsAsync(string serverKey, int multiplier, int maxMinutes = 0, CancellationToken cancellationToken = default) =>
             throw new InvalidOperationException("store down");
         public Task<List<DatabaseStateInfo>?> GetDatabaseStatesAsync(string serverKey, CancellationToken cancellationToken = default) =>
             throw new InvalidOperationException("store down");

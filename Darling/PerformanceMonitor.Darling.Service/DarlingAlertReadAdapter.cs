@@ -1986,7 +1986,10 @@ ORDER BY file_id";
 
     /// <summary>
     /// Lite's anomalous-jobs read verbatim (running_jobs table). $2 is the threshold percent
-    /// (multiplier x 100, as numeric — percent_of_average is numeric(10,1)). $3 is the newest snapshot's
+    /// (multiplier x 100, as numeric — percent_of_average is numeric(10,1)). $4 is the absolute limit in minutes (#10165, 0 is off): a job
+    /// whose current run is at least that long is read too, but only when its average is above zero, which is what a job with no successful
+    /// run in the last 30 days lacks. <c>percent_of_average</c> is NULL exactly when that average is NULL or 0 (RunningJobsCollector), so the
+    /// ORDER BY never sees a NULL from either arm. $3 is the newest snapshot's
     /// <c>collection_time</c>, the one the freshness probe below resolved, bound as a literal so the planner
     /// excludes every other chunk at plan time instead of building a subplan per retained chunk (#8013).
     /// <para><c>start_time</c> is the monitored server's own clock, so the newest snapshot's collected UTC
@@ -2022,8 +2025,10 @@ SELECT
 FROM running_jobs
 WHERE server_id = $1
 AND collection_time = $3
-AND avg_duration_seconds >= 60
-AND percent_of_average >= $2
+AND (
+        (avg_duration_seconds >= 60 AND percent_of_average >= $2)
+     OR ($4 > 0 AND avg_duration_seconds > 0 AND current_duration_seconds >= $4 * 60)
+)
 ORDER BY percent_of_average DESC
 LIMIT 5";
 
@@ -2037,7 +2042,7 @@ LIMIT 5";
     public const string RunningJobsLatestSnapshotFallbackProbeSql = "SELECT MAX(collection_time) FROM running_jobs WHERE server_id = $1";
 
     public Task<AnomalousJobsResult> GetAnomalousJobsAsync(
-        string serverKey, int multiplier, CancellationToken cancellationToken = default)
+        string serverKey, int multiplier, int maxMinutes = 0, CancellationToken cancellationToken = default)
     {
         /* #3848: every read in this type goes out through the one retry seam, which re-asks
            the store once two seconds later when this read crosses its own 10 s command
@@ -2046,14 +2051,14 @@ LIMIT 5";
            same one the engine's own catch arm records a failure under, so one read has one name
            across both counts. */
         return ExecuteWithOneRetryAsync(
-            ct => GetAnomalousJobsCoreAsync(serverKey, multiplier, ct),
+            ct => GetAnomalousJobsCoreAsync(serverKey, multiplier, maxMinutes, ct),
             serverKey,
             "anomalous jobs",
             cancellationToken);
     }
 
     private async Task<AnomalousJobsResult> GetAnomalousJobsCoreAsync(
-        string serverKey, int multiplier, CancellationToken cancellationToken)
+        string serverKey, int multiplier, int maxMinutes, CancellationToken cancellationToken)
     {
         var serverId = ParseServerKey(serverKey);
         var thresholdPercent = (decimal)(multiplier * 100);
@@ -2099,6 +2104,7 @@ LIMIT 5";
         command.Parameters.AddWithValue(thresholdPercent);
         /* The store's naive stamp, bound as it came back, so the equality is timestamp against timestamp. */
         command.Parameters.AddWithValue(DateTime.SpecifyKind(snapshotTime, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(maxMinutes);
 
         ServerClock? clock = null;
         using var reader = await command.ExecuteReaderAsync(cancellationToken);

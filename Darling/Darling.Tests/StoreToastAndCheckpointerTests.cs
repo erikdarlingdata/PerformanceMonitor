@@ -1845,6 +1845,7 @@ public sealed class StoreToastAndCheckpointerTests
         public int FileGrowthVolumePercent { get; set; } = 60;
         public int FileGrowthLookbackMinutes { get; set; } = 60;
         public int LongRunningJobMultiplier { get; set; } = 3;
+        public int LongRunningJobMaxMinutes { get; set; }
         public int FailedJobLookbackMinutes { get; set; } = 60;
         public int CooldownMinutes { get; set; } = 5;
         public List<string> ExcludedDatabasesList { get; } = new();

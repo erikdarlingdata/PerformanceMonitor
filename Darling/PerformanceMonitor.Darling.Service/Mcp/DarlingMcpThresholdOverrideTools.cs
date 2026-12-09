@@ -518,6 +518,7 @@ public sealed class DarlingMcpThresholdOverrideTools
         "file_growth.volume_percent" => s.FileGrowthVolumePercent,
         "file_growth.lookback_minutes" => s.FileGrowthLookbackMinutes,
         "long_running_job.multiplier" => s.LongRunningJobMultiplier,
+        "long_running_job.max_minutes" => s.LongRunningJobMaxMinutes,
         "failed_job.lookback_minutes" => s.FailedJobLookbackMinutes,
         DarlingThresholdKeys.PgBlockingCount => s.PgBlockingCountThreshold,
         DarlingThresholdKeys.PgDeadlockCount => s.PgDeadlockCountThreshold,

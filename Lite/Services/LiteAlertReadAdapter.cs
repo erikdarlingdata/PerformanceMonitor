@@ -206,7 +206,7 @@ public sealed class LiteAlertReadAdapter : IAlertReadAdapter
     }
 
     public async Task<AnomalousJobsResult> GetAnomalousJobsAsync(
-        string serverKey, int multiplier, CancellationToken cancellationToken = default)
+        string serverKey, int multiplier, int maxMinutes = 0, CancellationToken cancellationToken = default)
     {
         var serverId = ParseServerKey(serverKey);
 
@@ -222,7 +222,7 @@ public sealed class LiteAlertReadAdapter : IAlertReadAdapter
             return AnomalousJobsResult.Stale;
         }
 
-        var jobs = await Task.Run(() => _dataService.GetAnomalousJobsAsync(serverId, multiplier), cancellationToken);
+        var jobs = await Task.Run(() => _dataService.GetAnomalousJobsAsync(serverId, multiplier, maxMinutes), cancellationToken);
         /* #5642: the snapshot time read above is the newest collection_time this check reads; the rows come from that
            same newest snapshot, so it is each row's newest-sample instant for the alert's age line. */
         foreach (var job in jobs)

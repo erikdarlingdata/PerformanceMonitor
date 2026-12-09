@@ -4276,6 +4276,9 @@ END $$;";
         /* V351 (#11061): the slicer's per-hour rollup and its stamp on the built table, created empty. The service's tick fills them. An older
            build ignores both: it reads query_store_slicer_hourly as it always did. */
         new Migration(QueryStoreSlicerHourRollup.Version, "query-store-slicer-hour-rollup", QueryStoreSlicerHourRollup.MigrationSql),
+        /* V352 (#10165): config.config_alert_settings.long_running_job_max_minutes, the Long-Running Job alert's absolute limit, NOT NULL DEFAULT 0 (off).
+           An older build never names the column, so rolling back past it changes nothing it reads and needs no rollback line. */
+        new Migration(LongRunningJobMaxMinutesSetting.Version, "long-running-job-max-minutes", LongRunningJobMaxMinutesSetting.MigrationSql),
     };
 
     /// <summary>

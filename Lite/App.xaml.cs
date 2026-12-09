@@ -310,6 +310,7 @@ public partial class App : Application
     public static int AlertFileGrowthLookbackMinutes { get; set; } = 60;// the window the rise rate is averaged over
     public static bool AlertLongRunningJobEnabled { get; set; } = true;
     public static int AlertLongRunningJobMultiplier { get; set; } = 3;
+    public static int AlertLongRunningJobMaxMinutes { get; set; } = 0;   // #10165: also fire when a job with a successful run in its history has run this long (0 = off)
     public static bool AlertFailedJobEnabled { get; set; } = true;
     public static int AlertFailedJobLookbackMinutes { get; set; } = 60;  // Look back this many minutes for failed Agent job runs
     /* Database-state alert: fire when a database's current state deviates from its expected
@@ -1704,6 +1705,7 @@ public partial class App : Application
             if (read.TryGetProperty("alert_pvs_floor_gb", out v)) AlertPvsFloorGb = v.WholeNumber(AlertPvsFloorGb, 0, int.MaxValue);
             if (read.TryGetProperty("alert_long_running_job_enabled", out v)) AlertLongRunningJobEnabled = v.Bool(AlertLongRunningJobEnabled);
             if (read.TryGetProperty("alert_long_running_job_multiplier", out v)) AlertLongRunningJobMultiplier = v.WholeNumber(AlertLongRunningJobMultiplier);
+            if (read.TryGetProperty("alert_long_running_job_max_minutes", out v)) AlertLongRunningJobMaxMinutes = v.WholeNumber(AlertLongRunningJobMaxMinutes, 0, 10080);
             if (read.TryGetProperty("alert_failed_job_enabled", out v)) AlertFailedJobEnabled = v.Bool(AlertFailedJobEnabled);
             if (read.TryGetProperty("alert_failed_job_lookback_minutes", out v)) AlertFailedJobLookbackMinutes = v.WholeNumber(AlertFailedJobLookbackMinutes, 1, 1440);
             if (read.TryGetProperty("alert_database_state_enabled", out v)) AlertDatabaseStateEnabled = v.Bool(AlertDatabaseStateEnabled);

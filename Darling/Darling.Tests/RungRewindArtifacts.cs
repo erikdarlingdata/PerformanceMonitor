@@ -1163,6 +1163,9 @@ CREATE OR REPLACE VIEW collect.v_query_snapshots AS SELECT * FROM collect.query_
         // V351 (#11061): the slicer's per-hour rollup table and the built table's slicer_hour_built_at column, the probe's sentinel. The rewind drops
         // both, so a re-run of V351 creates the table again, empty, and adds the column again, NULL on every row.
         new(351, "hasQueryStoreSlicerHourRollup", "DROP TABLE IF EXISTS collect.query_store_slicer_hour_rollup; ALTER TABLE IF EXISTS collect.query_store_closed_day_built DROP COLUMN IF EXISTS slicer_hour_built_at;"),
+        // V352 (#10165): the alert settings' long_running_job_max_minutes column, the probe's sentinel. The rewind drops it, so a re-run of V352 adds it
+        // again, 0 (off) on the settings row.
+        new(352, "hasLongRunningJobMaxMinutes", "ALTER TABLE IF EXISTS config.config_alert_settings DROP COLUMN IF EXISTS long_running_job_max_minutes;"),
     ];
 
     /// <summary>

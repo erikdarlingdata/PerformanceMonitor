@@ -612,7 +612,7 @@ public sealed class DarlingAlertReadAdapterTests
             Assert.Equal(55, tempDb.TopConsumerSessionId);
 
             /* --- anomalous jobs: threshold + the 60-second average noise floor --- */
-            var jobs = await adapter.GetAnomalousJobsAsync(TestServerKey, multiplier: 3, ct);
+            var jobs = await adapter.GetAnomalousJobsAsync(TestServerKey, multiplier: 3, cancellationToken: ct);
             Assert.True(jobs.SnapshotIsFresh);
             var job = Assert.Single(jobs.Jobs);
             Assert.Equal("Nightly ETL", job.JobName);
@@ -656,14 +656,14 @@ public sealed class DarlingAlertReadAdapterTests
                 "INSERT INTO running_jobs (collection_time, server_id, server_name, job_name, job_id, start_time, current_duration_seconds, avg_duration_seconds, p95_duration_seconds, percent_of_average) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
                 agedTime, TestServerId, TestServerName, "Fast Job", "job-guid-2",
                 utcNow.AddMinutes(-2), 90L, 30L, 40L, 999.0m);
-            var stale = await adapter.GetAnomalousJobsAsync(TestServerKey, multiplier: 3, ct);
+            var stale = await adapter.GetAnomalousJobsAsync(TestServerKey, multiplier: 3, cancellationToken: ct);
             Assert.False(stale.SnapshotIsFresh);
             Assert.Empty(stale.Jobs);
 
             /* And the cadence hook genuinely widens the bound: a relaxed profile's 60-minute cadence
                makes the same 2-hour-old snapshot CURRENT (bound 180 minutes). */
             var relaxed = new DarlingAlertReadAdapter(postgres, _ => 60);
-            var slowProfile = await relaxed.GetAnomalousJobsAsync(TestServerKey, multiplier: 3, ct);
+            var slowProfile = await relaxed.GetAnomalousJobsAsync(TestServerKey, multiplier: 3, cancellationToken: ct);
             Assert.True(slowProfile.SnapshotIsFresh);
             Assert.Single(slowProfile.Jobs);
 

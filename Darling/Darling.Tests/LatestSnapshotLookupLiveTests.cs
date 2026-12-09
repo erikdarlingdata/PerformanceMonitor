@@ -194,13 +194,13 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
 
             var adapter = new DarlingAlertReadAdapter(postgres);
 
-            var fresh = await adapter.GetAnomalousJobsAsync(FreshId.ToString(CultureInfo.InvariantCulture), 2, ct);
+            var fresh = await adapter.GetAnomalousJobsAsync(FreshId.ToString(CultureInfo.InvariantCulture), 2, cancellationToken: ct);
             Assert.True(fresh.SnapshotIsFresh);
             Assert.Equal(Tag(freshStamps[^1]), Assert.Single(fresh.Jobs).JobName);
 
             /* Twenty days old resolves, and the freshness rule then reports it stale rather than serving it as current. */
-            Assert.False((await adapter.GetAnomalousJobsAsync(StaleId.ToString(CultureInfo.InvariantCulture), 2, ct)).SnapshotIsFresh);
-            Assert.False((await adapter.GetAnomalousJobsAsync(EmptyId.ToString(CultureInfo.InvariantCulture), 2, ct)).SnapshotIsFresh);
+            Assert.False((await adapter.GetAnomalousJobsAsync(StaleId.ToString(CultureInfo.InvariantCulture), 2, cancellationToken: ct)).SnapshotIsFresh);
+            Assert.False((await adapter.GetAnomalousJobsAsync(EmptyId.ToString(CultureInfo.InvariantCulture), 2, cancellationToken: ct)).SnapshotIsFresh);
         });
 
     [Fact]
