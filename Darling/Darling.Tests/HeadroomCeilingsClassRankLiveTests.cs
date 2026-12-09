@@ -53,6 +53,9 @@ public sealed class HeadroomCeilingsClassRankLiveTests
     {
         await HeadroomCeilingsReadLiveTests.CpuAsync(c, ct, BoxId, BoxServer, 95);
         await HeadroomCeilingsReadLiveTests.ConsumersAsync(c, ct, HeadroomCeilingsReadLiveTests.CoveringScale);
+        /* The applied-change rows name the box, so it is a registered server, as every recorded change's server is. */
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            "INSERT INTO config.config_monitored_servers (server_id, name, host) VALUES ($1, $2, 'h1') ON CONFLICT DO NOTHING", BoxId, BoxServer);
         await DarlingMcpTestData.ExecAsync(c, ct,
             @"INSERT INTO collect.query_store_text (server_id, database_name, query_id, query_sql_text, query_hash, last_seen)
 VALUES ($1, 'db', 101, 'SELECT 2', '0x02', $2)",
