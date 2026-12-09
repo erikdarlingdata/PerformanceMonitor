@@ -11,8 +11,10 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using PerformanceMonitor.Analysis.PerfCast;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
@@ -174,16 +176,106 @@ FROM generate_series(1, $4) AS i",
         });
     }
 
-    [Fact]
-    public async Task ThePlanRead_WalksAtMostWalkRowsOfAHash_WhoseRankedDatabaseHoldsFewSamples()
+    /// <summary>
+    /// 0xD07: Sales holds 3 samples inside the lookback with no plan, 10 s each, and 3 older samples before the lookback start with the
+    /// crossing plan. App does not run it. Sales is ranked on its samples inside the lookback.
+    /// </summary>
+    private static async Task SeedPlanBeforeTheLookbackAsync(NpgsqlConnection c, CancellationToken ct)
     {
-        await HeadroomCeilingsReadLiveTests.WithStoreAsync(SeedFewInRankedDatabaseAsync, async (postgres, ct) =>
+        await HeadroomCeilingsReadLiveTests.CpuAsync(c, ct, BoxId, BoxServer, 60);
+        for (int i = 0; i < 3; i++)
+        {
+            await RowAsync(c, ct, 20 + i, HeadroomCeilingsReadLiveTests.From.AddDays(-3 + i).AddHours(14.5), "Sales", "0xD07", 10_000_000,
+                HeadroomPlanRiskTestData.CrossingPlanXml, 4);
+        }
+
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, plan_handle, statement_start_offset, statement_end_offset, delta_worker_time, delta_elapsed_time, delta_execution_count, delta_spills, sample_interval_seconds, query_plan_xml, max_grant_kb)
+SELECT 30 + i, $3::timestamp + i * interval '1 day', $1, $2, 'Sales', '0xD07', '0xD07_SQL', '0xD07_Sales', 0, 400, 10000000, 10000000, 10, 4, 3600, NULL, 2048
+FROM generate_series(0, 2) AS i",
+            BoxId, BoxServer, DarlingMcpTestData.Naive(new DateTime(2026, 11, 24, 14, 30, 0, DateTimeKind.Utc)));
+    }
+
+    [Fact]
+    public async Task ARankedDatabaseWhosePlanIsOnlyBeforeTheLookbackStart_ReadsNoPlan_AndCountsInPlansMissing()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(SeedPlanBeforeTheLookbackAsync, async (postgres, ct) =>
+        {
+            var section = await SectionAsync(postgres, LateAsOf, ct);
+            var query = Query(section, "0xD07");
+            Assert.True(query.GetProperty("database_name").GetString() == "Sales", section.GetRawText());
+            /* The samples before the lookback start are not read, so their Sort is not named and no plan is judged. */
+            Assert.True(section.GetProperty("plans_missing").GetInt32() == 1, section.GetRawText());
+            Assert.Empty(query.GetProperty("memory_operators").EnumerateArray());
+        });
+    }
+
+    /// <summary>
+    /// A store as the field runs it: query_stats a hypertable of one-day chunks with the service's compression settings and tuning indexes,
+    /// and its chunks older than a day before as_of compressed. 0xD08: Sales holds 5 samples on 11-23 with the crossing plan, and App
+    /// <see cref="NewestChunkRows"/> samples on 11-24 and as many on 11-29, one a minute, with no plan. Ten other hashes run at each of
+    /// App's minutes on the same server.
+    /// </summary>
+    private static async Task WithCompressedStoreAsync(Func<NpgsqlDataSource, CancellationToken, Task> body)
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the plan risk database live tests (they mint their own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var c = new NpgsqlConnection(scratch.ConnectionString);
+        await c.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(c, ct);
+        Assert.SkipUnless(await TimescaleSupport.TryEnableAsync(c, null, ct), "The compressed plan read test needs TimescaleDB.");
+        await TimescaleSupport.ConvertToHypertablesAsync(c, null, ct);
+        await DarlingMcpTestData.ExecAsync(c, ct, "SELECT _timescaledb_functions.stop_background_workers()");
+        await DarlingMcpTestData.ExecAsync(c, ct, "SELECT set_chunk_time_interval('collect.query_stats', INTERVAL '1 day')");
+        await DarlingMcpTestData.ExecAsync(c, ct, TimescaleSupport.EnableCompressionSql(QueryStatsCollector.Instance));
+        await PgTableTuning.ApplyAsync(c, NullLogger.Instance, ct);
+        await DarlingMcpTestData.RegisterServerAsync(c, BoxId, BoxServer, ct);
+        var bodySucceeded = false;
+        try
+        {
+            for (int i = 0; i < 5; i++)
+            {
+                await RowAsync(c, ct, 10 + i, new DateTime(2026, 11, 23, 10 + i, 30, 0, DateTimeKind.Utc), "Sales", "0xD08",
+                    i == 0 ? 500_000_000 : 1_000_000, HeadroomPlanRiskTestData.CrossingPlanXml, 4);
+            }
+
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, plan_handle, statement_start_offset, statement_end_offset, delta_worker_time, delta_elapsed_time, delta_execution_count, delta_spills, sample_interval_seconds, query_plan_xml, max_grant_kb)
+SELECT 1000 + b.n * 10000 + q.n * 1000 + i, b.at + i * interval '1 minute', $1, $2, 'App', q.hash, q.hash || '_SQL', q.hash || '_App', 0, 400, 1000, 1000, 1, 0, 60, NULL, 1024
+FROM (VALUES (0, $3::timestamp), (1, $4::timestamp)) AS b(n, at)
+CROSS JOIN (SELECT 0 AS n, '0xD08' AS hash UNION ALL SELECT k, '0xE0' || (k - 1)::text FROM generate_series(1, 10) AS k) AS q
+CROSS JOIN generate_series(1, $5) AS i",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(new DateTime(2026, 11, 24, 0, 0, 0, DateTimeKind.Utc)),
+                DarlingMcpTestData.Naive(new DateTime(2026, 11, 29, 12, 0, 0, DateTimeKind.Utc)), NewestChunkRows);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "SELECT compress_chunk(k, if_not_compressed => true) FROM show_chunks('collect.query_stats', older_than => $1::timestamp) AS k",
+                DarlingMcpTestData.Naive(LateAsOf.AddDays(-1)));
+            await DarlingMcpTestData.ExecAsync(c, ct, "ANALYZE collect.query_stats");
+            await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+            await body(postgres, ct);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>0xD08's samples in its newest chunk, more than <see cref="DarlingHeadroomReader.PlanRiskRecentRows"/>.</summary>
+    private const int NewestChunkRows = DarlingHeadroomReader.PlanRiskRecentRows + 50;
+
+    [Fact]
+    public async Task ThePlanRead_OnACompressedStore_TakesTheHashIndex_AndReadsNoCompressedChunk_ForAHashWhoseRankedDatabaseHoldsFewSamples()
+    {
+        await WithCompressedStoreAsync(async (postgres, ct) =>
         {
             var asOf = DateTime.SpecifyKind(LateAsOf, DateTimeKind.Unspecified);
             await using var command = postgres.CreateCommand("EXPLAIN (ANALYZE, FORMAT JSON) " + DarlingHeadroomReader.PlanRiskPlanReadSql);
             command.CommandTimeout = 120;
             command.Parameters.AddWithValue(BoxId);
-            command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, new[] { "0xD04" });
+            command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, new[] { "0xD08" });
             command.Parameters.AddWithValue(asOf);
             command.Parameters.AddWithValue(2_000_000L);
             command.Parameters.AddWithValue(asOf.AddDays(-21));
@@ -194,13 +286,30 @@ FROM generate_series(1, $4) AS i",
             var json = (string)(await command.ExecuteScalarAsync(ct))!;
             var plan = JsonDocument.Parse(json).RootElement[0].GetProperty("Plan");
             /* Every query_stats row a scan read, kept or removed by a filter, over all its loops: the table itself or a chunk of it, a
-               compressed chunk counted at its decompressing node. Each such scan may read one row past the walk's last: the incremental
-               sort on the tie keys reads the next collection_time's first row to close its group. */
+               compressed chunk counted at its decompressing node. The walk reads the hash's rows chunk by chunk, newest first, each
+               chunk's rows sorted on the tie keys, so it stops in the newest chunk, which holds more than the walk's rows of the hash. A
+               wider walk crosses into the compressed chunks and decompresses the server's batches there. */
             var (walked, scans) = Walked(plan);
             Assert.True(walked > 0, json);
-            Assert.True(walked <= DarlingHeadroomReader.PlanRiskWalkRows + scans,
-                $"the plan read walked {walked} query_stats rows in {scans} scans for one hash, over {DarlingHeadroomReader.PlanRiskWalkRows} + {scans}: {json}");
+            Assert.True(walked <= NewestChunkRows,
+                $"the plan read walked {walked} query_stats rows in {scans} scans for one hash, over the {NewestChunkRows} of its newest chunk: {json}");
+            Assert.False(Ran(plan, n => n.TryGetProperty("Custom Plan Provider", out var p) && p.GetString() is "DecompressChunk" or "ColumnarScan"),
+                "the plan read decompressed a chunk: " + json);
+            Assert.True(Ran(plan, n => n.TryGetProperty("Index Name", out var i) && (i.GetString() ?? "").EndsWith("idx_query_stats_server_hash_time", StringComparison.Ordinal)),
+                json);
         });
+    }
+
+    /// <summary>True when a node of the plan that ran (a chunk's index name carries the chunk's name in front) matches
+    /// <paramref name="match"/>.</summary>
+    private static bool Ran(JsonElement node, Func<JsonElement, bool> match)
+    {
+        if (match(node) && node.TryGetProperty("Actual Loops", out var loops) && loops.GetDouble() > 0)
+        {
+            return true;
+        }
+
+        return node.TryGetProperty("Plans", out var plans) && plans.EnumerateArray().Any(child => Ran(child, match));
     }
 
     /// <summary>The query_stats rows the plan's scans of it read over all their loops, and how many such scans ran.</summary>

@@ -18,8 +18,8 @@ using PerformanceMonitor.Analysis.PerfCast;
 
 namespace PerformanceMonitor.Darling.Storage;
 
-/// <summary>The plan of one query hash read from its newest <see cref="DarlingHeadroomReader.PlanRiskRecentRows"/> samples in its ranked
-/// database among the hash's newest <see cref="DarlingHeadroomReader.PlanRiskWalkRows"/> at or before as_of (#10535, #11115). <paramref name="Xml"/> is null when none was read, and <paramref name="TooLarge"/> then says one of those samples was not
+/// <summary>The plan of one query hash read from the samples of its ranked database among the hash's newest
+/// <see cref="DarlingHeadroomReader.PlanRiskWalkRows"/> inside the lookback (#10535, #11115). <paramref name="Xml"/> is null when none was read, and <paramref name="TooLarge"/> then says one of those samples was not
 /// stored for its size and no backlog copy was read.</summary>
 public sealed record PlanRiskStoredPlan(string QueryHash, string? Xml, string? DatabaseName, bool FromBacklog, bool TooLarge);
 
@@ -41,20 +41,22 @@ public static partial class DarlingHeadroomReader
     public const int PlanRiskCandidates = 10;
 
     /// <summary>
-    /// How many of a candidate's newest query_stats samples in its ranked database the plan read looks at (#10535, #11115), taken from
-    /// the hash's newest <see cref="PlanRiskWalkRows"/> samples at or before as_of. A hash whose newest 100 samples carry no plan has its
-    /// plan capture off or its plan too large for the store, and an older plan would be the plan of a query that has since changed.
+    /// How many of a candidate's newest query_stats samples the plan read looks at (#10535, #11115): the samples of its ranked database
+    /// among the hash's newest <see cref="PlanRiskWalkRows"/> inside the lookback, (lookback start, as_of]. A hash whose newest 100 samples
+    /// carry no plan has its plan capture off or its plan too large for the store, and an older plan would be the plan of a query that has
+    /// since changed.
     /// </summary>
     public const int PlanRiskRecentRows = 100;
 
     /// <summary>
-    /// The most index rows the plan read walks per candidate (#11115): the hash's newest samples at or before as_of across all its
-    /// databases, in the read's tie order, among which its ranked database's newest <see cref="PlanRiskRecentRows"/> are kept. The
-    /// database is not in idx_query_stats_server_hash_time, so without this bound a ranked database with few samples walks the hash's
-    /// whole raw history, compressed chunks included. A ranked database with no sample among these rows has no plan read: the hash counts
-    /// in plans_missing and its row still names that database.
+    /// How many rows the plan read walks per candidate (#11115): the hash's newest samples inside the lookback across all its databases,
+    /// in the read's tie order, among which its ranked database's are kept. It is <see cref="PlanRiskRecentRows"/>, so a candidate costs
+    /// what one walk of the hash's newest rows costs. The database is not in idx_query_stats_server_hash_time, so a wider walk reaches
+    /// older chunks for every hash whose ranked database holds fewer than the kept rows among them, and on a compressed chunk that
+    /// decompresses the server's batches (query_stats compresses segmented by server_id). A ranked database with no sample among these
+    /// rows has no plan read: the hash counts in plans_missing and its row still names that database.
     /// </summary>
-    public const int PlanRiskWalkRows = 10 * PlanRiskRecentRows;
+    public const int PlanRiskWalkRows = PlanRiskRecentRows;
 
     /// <summary>
     /// How many times the plan read runs for a hash whose picked plan is gzip content that inflates to no content (#10992). The store cannot
@@ -85,10 +87,12 @@ public static partial class DarlingHeadroomReader
     /// earlier read of this call (bytea[], empty on the first), $8 each hash's database (text[], in $2's order, a null element for rows
     /// with no database name), $9 <see cref="PlanRiskWalkRows"/>.
     /// <list type="bullet">
-    /// <item>recent: each hash's newest $6 query_stats rows in its database among the hash's newest $9 rows at or before as_of (#11115).
-    /// The inner walk is one LIMIT $9 read per hash on idx_query_stats_server_hash_time across all its databases, so each candidate costs
-    /// at most $9 index rows however few samples its database holds. The database is a filter on those rows, then LIMIT $6. A database
-    /// with no sample among them reads no plan, and the hash counts in plans_missing. No content test runs in the inner walk: the xml
+    /// <item>recent: each hash's rows in its database among the hash's newest $9 rows in ($5, $3] (#11115), at most $6. The inner walk is
+    /// one LIMIT $9 read per hash over (server_id, query_hash, collection_time) across all its databases, on
+    /// idx_query_stats_server_hash_time where the store has it, so each candidate reads no further back than the hash's newest $9 rows
+    /// however few samples its database holds (on a hypertable, the hash's rows in each chunk the walk crosses, newest chunk first, until
+    /// it holds $9), and none from before the lookback start. The database is a filter on those rows, then LIMIT $6. A database with no sample
+    /// among them reads no plan, and the hash counts in plans_missing. No content test runs in the inner walk: the xml
     /// column passes through it unread, and the content test reads the first toast chunk of each kept row's inline xml (below), at most $6
     /// per hash. Rows at one collection_time keep picked's tie order (#10978), in both walks: one
     /// hash can hold more than $6 rows at its newest time (one per cached plan of an unparameterized query), and the cut keeps the larger
@@ -155,6 +159,7 @@ WITH recent AS MATERIALIZED (
                 FROM collect.query_stats AS s
                 WHERE s.server_id = $1
                 AND   s.query_hash = h.query_hash
+                AND   s.collection_time > $5
                 AND   s.collection_time <= $3
                 ORDER BY s.collection_time DESC, s.max_grant_kb DESC NULLS LAST, s.query_plan_digest DESC NULLS LAST, s.collection_id DESC
                 LIMIT $9
@@ -266,9 +271,9 @@ AND   s.delta_spills > 0
 GROUP BY s.query_hash";
 
     /// <summary>
-    /// The plans of <paramref name="queries"/> from each hash's newest <see cref="PlanRiskRecentRows"/> samples in its database (a null
-    /// database matches rows with no database name) among the hash's newest <see cref="PlanRiskWalkRows"/> samples collected at or before
-    /// <paramref name="asOf"/>, the backlog copy for a hash with no plan among them and a too-large row, and the highest grant among those
+    /// The plans of <paramref name="queries"/> from each hash's samples in its database (a null database matches rows with no database
+    /// name) among the hash's newest <see cref="PlanRiskWalkRows"/> samples collected after <paramref name="lookbackStart"/> and at or
+    /// before <paramref name="asOf"/>, the backlog copy for a hash with no plan among them and a too-large row, and the highest grant among those
     /// samples (<see cref="PlanRiskPlanReadSql"/>). One statement for every hash, run again only for the hashes whose picked gzip content
     /// inflated to no content, at most <see cref="PlanRiskPickRounds"/> times in all. The grant is the first read's, over every hash.
     /// </summary>
