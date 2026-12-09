@@ -99,7 +99,9 @@ BOLD_TITLE = re.compile(r"^- \*\*(.+?)\*\*")
 LAYOUT_NOTE_BEGIN = "<!-- changelog-layout:begin -->"
 LAYOUT_NOTE_END = "<!-- changelog-layout:end -->"
 
-INDEX_CEILING = 750 * 1024
+# The archives are allowed 1 MiB and are read in the same GitHub view, so the index takes the same bound.
+# It was 750 KiB (#3387), and dev was at 764,112 bytes before 3.15.0 added its link definitions.
+INDEX_CEILING = 1024 * 1024
 ARCHIVE_CEILING = 1024 * 1024
 
 
