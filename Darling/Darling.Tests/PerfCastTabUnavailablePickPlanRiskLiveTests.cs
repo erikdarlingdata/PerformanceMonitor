@@ -111,14 +111,9 @@ VALUES (1, $3, $1, $2, 'db', '0xE01', '0xE01', 50000000, 50000000, 10, 3600, $4,
                 planRiskFailed = true;
                 return Task.FromException(new InvalidOperationException("seam"));
             };
-            viewer.CpuReadBeforeOverride = async token =>
-            {
-                /* Each read is booked once it has ended, so the plan risk read's phase says it has failed and answered. */
-                for (var check = 0; check < 400 && !timer.PhaseNames.Contains("perfcast plan risk read"); check++)
-                {
-                    await Task.Delay(50, token);
-                }
-            };
+            /* Each read is booked once it has ended, so the plan risk read's phase says it has failed and answered. */
+            viewer.CpuReadBeforeOverride = token => TestWait.UntilAsync(
+                () => timer.PhaseNames.Contains("perfcast plan risk read"), "the plan risk read to fail", TimeSpan.FromSeconds(20), token);
 
             var query = new ViewerPerfCastQuery(new DarlingServer(BoxId, BoxServer, BoxServer, true, null), AsOf, LookbackDays, 28, 1.0, LevelShiftChoice.Unresolved)
             {
