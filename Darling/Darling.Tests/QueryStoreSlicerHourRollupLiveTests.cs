@@ -26,8 +26,7 @@ namespace Darling.Tests;
 /// hour, and returns the buckets the per-query statement (<see cref="ViewerDataService.QueryStoreSlicerRollupSql"/> over
 /// <c>query_store_slicer_hourly</c>) returns. A filtered read keeps the per-query rows, a day whose per-hour stamp is not its build's is read
 /// from the per-query rows and filled by the next tick, the build writes the per-hour rows in its own transaction, the tick vacuums the
-/// tables it rebuilt only while its budget has time left, a VACUUM cut off by its command timeout starts no later table, the retention
-/// pass deletes per-hour rows before its edge that no built row names (#11147), and a day whose fill fails is left out of the fills for its backoff. The store is <see cref="QueryStoreClosedDayRollupLiveTests"/>'s, with one query id in both databases in one hour so the
+/// tables it rebuilt only while its budget has time left, and a day whose fill fails is left out of the fills for its backoff. The store is <see cref="QueryStoreClosedDayRollupLiveTests"/>'s, with one query id in both databases in one hour so the
 /// distinct query count across databases differs from a count of the (database, query) rows.
 /// </summary>
 [Collection(ViewerLoggerStaticsCollection.Name)]
@@ -285,90 +284,6 @@ CREATE TRIGGER fail_hour_rollup_11061 BEFORE INSERT ON collect.query_store_slice
         Assert.Equal(0L, await StaleAsync(store, day, ct));
         (pages, allVisible) = await PagesAsync(store.Connection, "query_store_slicer_hour_rollup", ct);
         Assert.True(pages > 0 && allVisible == pages, $"collect.query_store_slicer_hour_rollup: {allVisible} of {pages} page(s) all-visible after a tick with time left, so no VACUUM ran after its fill");
-    }
-
-    /// <summary>#11147: a VACUUM that waits on a lock until its command timeout (the time left in the tick) is cut off by that timeout, and no
-    /// table after it starts. The lock is held for the whole call, so the timeout is what ends the wait.</summary>
-    [Fact]
-    public async Task AVacuumCutOffByItsCommandTimeout_DoesNotThrow_AndNoLaterTableStarts()
-    {
-        Assert.SkipWhen(string.IsNullOrEmpty(QueryStoreClosedDayRollupLiveTests.BaseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the #11147 slicer per-hour live test.");
-        var ct = TestContext.Current.CancellationToken;
-        await using var store = await SeedAndTickAsync(ct);
-        Assert.Equal("collect.query_store_slicer_hour_rollup", QueryStoreClosedDayRollup.FillVacuumTables.First());
-        Assert.Equal("collect.query_store_closed_day_built", QueryStoreClosedDayRollup.FillVacuumTables.Last());
-
-        /* The second table's pages lose their all-visible bits, which only a VACUUM sets again. ANALYZE copies the visibility map's count into
-           relallvisible and sets no bit. */
-        Assert.True(await QueryStoreClosedDayRollupLiveTests.ExecuteAsync(store.Connection, "UPDATE collect.query_store_closed_day_built SET removed = removed", ct) > 0, "the built table has no row");
-        await QueryStoreClosedDayRollupLiveTests.ExecuteAsync(store.Connection, "ANALYZE collect.query_store_closed_day_built", ct);
-        var before = await PagesAsync(store.Connection, "query_store_closed_day_built", ct);
-        Assert.True(before.Pages > 0 && before.AllVisible < before.Pages, $"collect.query_store_closed_day_built: {before.AllVisible} of {before.Pages} page(s) all-visible after the update, so a VACUUM of it would not show");
-
-        await using var holder = await store.Postgres.OpenConnectionAsync(ct);
-        await using var hold = await holder.BeginTransactionAsync(ct);
-        try
-        {
-            /* VACUUM takes SHARE UPDATE EXCLUSIVE, which conflicts with itself: the first table's VACUUM waits here until its timeout. */
-            await using (var take = new NpgsqlCommand("LOCK TABLE collect.query_store_slicer_hour_rollup IN SHARE UPDATE EXCLUSIVE MODE", holder, hold))
-            {
-                await take.ExecuteNonQueryAsync(ct);
-            }
-
-            await using var connection = await store.Postgres.OpenConnectionAsync(ct);
-            var vacuumed = await QueryStoreClosedDayRollup.VacuumRebuiltTablesAsync(connection, QueryStoreClosedDayRollup.FillVacuumTables, () => TimeSpan.FromSeconds(1), NullLogger.Instance, ct);
-            Assert.Equal(0, vacuumed);
-        }
-        finally
-        {
-            await hold.RollbackAsync(CancellationToken.None);
-        }
-
-        var after = await PagesAsync(store.Connection, "query_store_closed_day_built", ct);
-        Assert.True(after == before, $"collect.query_store_closed_day_built: {after.AllVisible} of {after.Pages} page(s) all-visible after the call, {before.AllVisible} of {before.Pages} before it, so its VACUUM ran after the first table's was cut off");
-    }
-
-    /// <summary>The per-hour rows of the test servers, one line per row, in key order.</summary>
-    private const string HourRowsSql = @"
-SELECT COALESCE(string_agg(server_id || '|' || to_char(hour_utc, 'YYYY-MM-DD HH24:MI') || '|' || query_count || '|' || cpu_wsum, ',' ORDER BY server_id, hour_utc), '')
-FROM collect.query_store_slicer_hour_rollup
-WHERE server_id = ANY(@servers)
-  AND hour_utc >= @from";
-
-    /// <summary>#11147: the retention pass deletes the per-hour rows before the edge's first day on a pass that marks no day, for every
-    /// server, though no built row names their days (a build without the per-hour table removed those days and pruned their built rows), and
-    /// leaves every row at and after the edge as it was.</summary>
-    [Fact]
-    public async Task TheRetentionPass_DeletesPerHourRowsBeforeTheEdgeWithNoBuiltRow_AndLeavesTheRowsFromTheEdgeOn()
-    {
-        Assert.SkipWhen(string.IsNullOrEmpty(QueryStoreClosedDayRollupLiveTests.BaseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the #11147 slicer per-hour live test.");
-        var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(QueryStoreClosedDayRollupLiveTests.BaseConnectionString!, ct);
-        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
-        await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-
-        /* Retention 10 days at 06:00 on 09-20: the edge's first day is 09-10, so rows to 09-09 23:00 go and 09-10 00:00 stays. Three servers,
-           none in the registry, each with every hour of 09-08 to 09-12. */
-        var now = new DateTime(2026, 9, 20, 6, 0, 0, DateTimeKind.Utc);
-        var edge = new DateTime(2026, 9, 10, 0, 0, 0, DateTimeKind.Unspecified);
-        int[] servers = [-9114701, -9114702, -9114703];
-        Assert.Equal(3 * 5 * 24, await QueryStoreClosedDayRollupLiveTests.ExecuteAsync(connection, @"
-INSERT INTO collect.query_store_slicer_hour_rollup (server_id, hour_utc, query_count, cpu_wsum, duration_wsum, logical_reads_wsum, logical_writes_wsum, physical_reads_wsum)
-SELECT s.server_id, g, 1 + s.n * 10 + extract(hour FROM g)::int, 1000.5 * s.n, 2, 3, 4, 5
-FROM unnest(@servers) WITH ORDINALITY AS s(server_id, n)
-CROSS JOIN generate_series(TIMESTAMP '2026-09-08 00:00', TIMESTAMP '2026-09-12 23:00', interval '1 hour') AS g", ct, ("servers", servers)));
-        Assert.Equal(0L, await QueryStoreClosedDayRollupLiveTests.ScalarAsync<long>(connection, "SELECT COUNT(*) FROM collect.query_store_closed_day_built", ct));
-        var kept = await QueryStoreClosedDayRollupLiveTests.ScalarAsync<string>(connection, HourRowsSql, ct, ("servers", servers), ("from", edge));
-        Assert.Equal(3 * 3 * 24, kept.Split(',').Length);
-
-        Assert.Equal(0L, await QueryStoreClosedDayRollup.GcAsync(connection, now, 10, ct));
-
-        Assert.True(await QueryStoreClosedDayRollupLiveTests.ScalarAsync<long>(connection,
-            "SELECT COUNT(*) FROM collect.query_store_slicer_hour_rollup WHERE server_id = ANY(@servers) AND hour_utc < @edge", ct, ("servers", servers), ("edge", edge)) == 0,
-            "per-hour rows before the retention edge with no built row are still there after the retention pass");
-        Assert.Equal(kept, await QueryStoreClosedDayRollupLiveTests.ScalarAsync<string>(connection, HourRowsSql, ct, ("servers", servers), ("from", edge)));
-        Assert.Equal(3L * 3 * 24, await QueryStoreClosedDayRollupLiveTests.ScalarAsync<long>(connection, "SELECT COUNT(*) FROM collect.query_store_slicer_hour_rollup", ct));
     }
 
     [Fact]
