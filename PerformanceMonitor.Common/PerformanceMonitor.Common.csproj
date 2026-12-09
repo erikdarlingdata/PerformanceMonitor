@@ -18,6 +18,8 @@
     <!-- MCP SDK: required by Mcp/McpSchemaCompat.cs (Gemini-compatible tool registration, issue #1074).
          Brings ModelContextProtocol.Core + Microsoft.Extensions.AI.Abstractions transitively. -->
     <PackageReference Include="ModelContextProtocol" />
+    <!-- #9563: MCP Tasks (alternate-result call-tool filter, tasks/get, tasks/cancel, in-memory store), shared by both SKUs through Mcp/McpTasks.cs. -->
+    <PackageReference Include="ModelContextProtocol.Extensions.Tasks" />
     <!-- Windows Credential Manager (DPAPI) for the shared CredentialStore; version matches Dashboard/Lite. -->
     <PackageReference Include="CredentialManagement" />
     <!-- ILogger abstraction used by CredentialStore; version matches the apps' logging stack. -->
