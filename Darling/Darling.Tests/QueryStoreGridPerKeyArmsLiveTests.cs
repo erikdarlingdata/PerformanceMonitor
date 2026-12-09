@@ -313,9 +313,9 @@ ANALYZE {Wide};", ct);
     }
 
     /// <summary>
-    /// The plan of each per-key text, run: every scan of an interval-table leaf runs once per distinct kept (database_name, query_id) pair and
-    /// carries that pair's two equalities, so each leaf, the empty ones too, is searched once per pair rather than read once for every key. The
-    /// by-keys text runs each leaf's scan once. At a limit of three the keys are two distinct pairs.
+    /// The plan of each per-key text, run: no scan of an interval-table leaf runs more than once per distinct kept (database_name, query_id) pair,
+    /// every scan that runs carries that pair's two equalities, and the leaves that hold the seed are read through an index on the pair, so each
+    /// leaf, the empty ones too, is searched once per pair rather than read once for every key. At a limit of three the keys are two distinct pairs.
     /// </summary>
     [Fact]
     public async Task EveryPerKeyText_SearchesEachIntervalLeafOncePerDistinctPair()
@@ -341,22 +341,35 @@ ANALYZE {Wide};", ct);
             Collect(plan.RootElement[0].GetProperty("Plan"), scans);
 
             var leaves = scans.Where(s => s.Relation.StartsWith("query_store_interval_wide", StringComparison.Ordinal)).ToList();
-            Assert.True(leaves.Count >= 2, $"{statements.Label}: {leaves.Count} interval leaf scans in the plan");
+            TestContext.Current.TestOutputHelper?.WriteLine($"{statements.Label}: " + string.Join(" | ", leaves.Select(l => $"{l.Relation} x{l.Loops}: {l.Conditions}")));
+            var ran = leaves.Where(s => s.Loops > 0).ToList();
+            Assert.True(ran.Count >= 2, $"{statements.Label}: {ran.Count} interval leaf scans ran, of {leaves.Count} in the plan");
             foreach (var leaf in leaves)
             {
-                Assert.True(leaf.Loops == pairs,
-                    $"{statements.Label}: {leaf.Relation} ran {leaf.Loops} times, not once per distinct pair ({pairs}): {leaf.Conditions}");
-                /* EXPLAIN names the pair by the DISTINCT's own columns (fk.fk_*) or by the unnest under it (u.*). */
-                Assert.True(
-                    (leaf.Conditions.Contains("(database_name = fk.fk_database_name)", StringComparison.Ordinal) || leaf.Conditions.Contains("(database_name = u.database_name)", StringComparison.Ordinal))
-                    && (leaf.Conditions.Contains("(query_id = fk.fk_query_id)", StringComparison.Ordinal) || leaf.Conditions.Contains("(query_id = u.query_id)", StringComparison.Ordinal)),
-                    $"{statements.Label}: {leaf.Relation} does not search by the pair: {leaf.Conditions}");
+                /* At most once per pair, not exactly: the second branch of ranked reads deduped again for the kept keys with a NULL database name
+                   or query id, behind an uncorrelated EXISTS that runs once and finds none (a round with such a key reads the by-keys text), so
+                   the leaves of that copy never run. */
+                Assert.True(leaf.Loops <= pairs,
+                    $"{statements.Label}: {leaf.Relation} ran {leaf.Loops} times, more than once per distinct pair ({pairs}): {leaf.Conditions}");
+                if (leaf.Loops > 0)
+                {
+                    Assert.True(SearchesByThePair(leaf.Conditions), $"{statements.Label}: {leaf.Relation} does not search by the pair: {leaf.Conditions}");
+                }
             }
 
-            /* The leaves that hold the seed read them through an index, by the pair, not by a filter over a scan. */
-            Assert.Contains(scans, s => s.Relation.StartsWith("query_store_interval_wide", StringComparison.Ordinal) && s.Conditions.Contains("Index:", StringComparison.Ordinal));
+            Assert.True(leaves.Any(s => s.Loops == pairs), $"{statements.Label}: no interval leaf ran once per distinct pair ({pairs})");
+
+            /* The leaves that hold the seed read them through an index whose condition is the pair, not by a filter over a scan. */
+            Assert.True(ran.Any(s => s.Conditions.IndexOf("Index: ", StringComparison.Ordinal) is var at && at >= 0 && SearchesByThePair(s.Conditions[at..])),
+                $"{statements.Label}: no interval leaf that ran reads by an index condition on the pair");
         }
     }
+
+    /// <summary>Whether <paramref name="conditions"/> hold the pair's two equalities. EXPLAIN names the pair by the DISTINCT's own columns
+    /// (fk.fk_*) or by the unnest under it (u.*, u_1.* for a second copy of the arm).</summary>
+    private static bool SearchesByThePair(string conditions) =>
+        System.Text.RegularExpressions.Regex.IsMatch(conditions, @"\(database_name = (?:fk\.fk_database_name|u(?:_\d+)?\.database_name)\)")
+        && System.Text.RegularExpressions.Regex.IsMatch(conditions, @"\(query_id = (?:fk\.fk_query_id|u(?:_\d+)?\.query_id)\)");
 
     /// <summary>The scans of a plan, by the relation read, with the conditions they carry (a bitmap scan's index conditions marked "Index:") and
     /// how many times they ran.</summary>
