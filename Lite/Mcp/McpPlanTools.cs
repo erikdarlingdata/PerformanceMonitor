@@ -149,7 +149,7 @@ public sealed class McpPlanTools
                     ?? PlansNotKept();
 
             // #4530: one store read per call so rule 38 can see the server's edition/MAXDOP.
-            var metadata = await dataService.GetServerMetadataForPlanAnalysisAsync(resolved.ServerId);
+            var metadata = await dataService.GetServerMetadataForPlanAnalysisAsync(resolved.ServerId, cancellationToken: cancellationToken);
             return AnalyzeFilteredPlan(xml, resolved.DisplayName, "query_stats", query_hash, App.AnalyzerConfig, metadata, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -242,7 +242,7 @@ public sealed class McpPlanTools
                         $"No plan found for plan_id {plan_id} in database '{database_name}'. Query Store may not be enabled or the plan may have been purged.");
 
             // #4530: one store read per call so rule 38 can see the server's edition/MAXDOP.
-            var metadata = await dataService.GetServerMetadataForPlanAnalysisAsync(resolved.ServerId);
+            var metadata = await dataService.GetServerMetadataForPlanAnalysisAsync(resolved.ServerId, cancellationToken: cancellationToken);
             return AnalyzeFilteredPlan(xml, resolved.DisplayName, "query_store", $"{database_name}:{plan_id}", App.AnalyzerConfig, metadata, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
