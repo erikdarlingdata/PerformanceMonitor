@@ -307,6 +307,38 @@ VALUES (TIMESTAMP '2026-01-13 20:50:00', 1, 'db0', 9901, 9901, 'Regular', TIMEST
         });
     }
 
+    /// <summary>
+    /// #11203: the interval-start arm of a partial edge bounds <c>collection_time</c> on both sides, and neither bound drops a row the split statement
+    /// keeps. A row whose interval started inside the leading partial hour and was collected near the far end of the reach (just under the window's
+    /// first whole hour plus the edge margin) is still counted, and so is one collected a whole <c>CollectionFloorSlack</c> before its start.
+    /// </summary>
+    [Fact]
+    public async Task TheEdgeArmsCollectionBounds_KeepARowCollectedAtTheFarEndOfTheReach_AndOneCollectedAnHourBeforeItsStart()
+    {
+        await RunLiveAsync(async (connection, source, ct) =>
+        {
+            var start = H(13, 10).AddMinutes(17);
+            var end = H(14, 10).AddMinutes(17);
+            var lateCollected = H(13, 11) + QueryStoreIntervalWide.PurgeEdgeMargin - TimeSpan.FromMinutes(30);
+            await ExecAsync(connection, $@"
+INSERT INTO collect.query_store_interval_wide
+(collection_time, server_id, database_name, query_id, plan_id, execution_type_desc, first_execution_time, last_execution_time,
+ query_hash, execution_count, avg_duration_us, avg_cpu_time_us, avg_logical_io_reads, avg_logical_io_writes, avg_physical_io_reads,
+ avg_rowcount, query_plan_hash, runtime_stats_interval_id, interval_start_time_utc)
+VALUES
+('{At(lateCollected)}', 1, 'db0', 9911, 9911, 'Regular', TIMESTAMP '2026-01-13 10:35:00', TIMESTAMP '2026-01-13 10:50:00',
+ 'h9911', 1000, 90000000, 5, 5, 5, 5, 'edge', 9911, TIMESTAMP '2026-01-13 10:30:00'),
+(TIMESTAMP '2026-01-13 09:30:00', 1, 'db0', 9912, 9912, 'Regular', TIMESTAMP '2026-01-13 10:35:00', TIMESTAMP '2026-01-13 10:50:00',
+ 'h9912', 1000, 80000000, 5, 5, 5, 5, 'edge', 9912, TIMESTAMP '2026-01-13 10:30:00')", ct);
+
+            var answer = await ReadAsync(connection, source, start, end, null, null, null, ct);
+            Assert.Equal(ReadScope.SourceHourlySummary, answer.Source);
+            Assert.Contains(answer.Split, r => r.StartsWith("db0|9911|", StringComparison.Ordinal));
+            Assert.Contains(answer.Split, r => r.StartsWith("db0|9912|", StringComparison.Ordinal));
+            Assert.Equal(answer.Split, answer.Rows);
+        });
+    }
+
     /// <summary>The top rows of the given hours as a build that does not know <c>start_hour</c> writes them: one row per (hour, key) with
     /// <c>start_hour</c> NULL, <c>top_built_seq</c> level with <c>late_seq</c> and <c>top_start_built_seq</c> NULL, the state the rung leaves every
     /// hour in and the state an older build leaves an hour it rebuilds after a roll back.</summary>

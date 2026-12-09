@@ -219,6 +219,12 @@ internal static class QueryStoreTopStartHours
     /// <c>collection_time</c>. The arm with a start also bounds <c>first_execution_time</c> above by <c>from + longest span + the hour slack</c>
     /// (an interval that starts before <c>to</c> holds its executions by then), so the leading edge does not read the window's rows again; the
     /// split statement's own ceiling follows as a residual, so the arm never keeps a row the split statement drops.
+    /// <para>The arm with a start also bounds <c>collection_time</c> (#11203): an interval is collected after it starts, at the earliest within
+    /// <see cref="QueryStoreIntervalWide.CollectionFloorSlackSql"/> of its start, and at the latest within the reach of its start, which is the reach
+    /// <see cref="Needed"/> rests on. The bound keeps the planner off an index-order read of <c>(server_id, first_execution_time)</c> over the whole
+    /// range, and lets it AND the <c>collection_time</c> index with that one. The ceiling is
+    /// <see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/>, so the caller's <see cref="QueryStoreIntervalWide.WithEdgeMargin"/> narrows it to the
+    /// route's margin as it does the other arms. The clock-ahead case turns this route off before the statement is built.</para>
     /// </summary>
     private static string EdgeArms(string from, string to, string startFloor, TimeSpan longestSpan)
     {
@@ -229,6 +235,8 @@ internal static class QueryStoreTopStartHours
             + $"            AND   interval_start_time_utc < {to}\n"
             + $"            AND   first_execution_time >= {startFloor} - {QueryStoreIntervalWide.IntervalStartSlackSql}\n"
             + $"            AND   first_execution_time <= {to} + {upper}\n"
+            + $"            AND   collection_time >= {from} - {QueryStoreIntervalWide.CollectionFloorSlackSql}\n"
+            + $"            AND   collection_time < {to} + {QueryStoreIntervalWide.PurgeEdgeMarginSql}\n"
             + SplitFloors + Trailing
             + "            UNION ALL\n"
             + RawColumns
