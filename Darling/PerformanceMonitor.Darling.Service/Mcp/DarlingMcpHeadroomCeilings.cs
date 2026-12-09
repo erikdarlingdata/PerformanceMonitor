@@ -321,12 +321,13 @@ internal static class DarlingMcpHeadroomCeilings
     private static string ClassRankNoteOf(int moved, IReadOnlyList<PerfCastAppliedClassRecord> classes, bool leadMoved)
     {
         string names = string.Join(" or ", classes.Select(c => c.ChangeClass));
+        string delivers = classes.Count == 1 ? "that class delivers" : "each of those classes delivers";
         string head = moved == 1
-            ? $"1 consumer is listed after the others because every link it has is a {names} change, and that class delivers far below its ceilings here."
-            : string.Create(Inv, $"{moved} consumers are listed after the others because every link they have is a {names} change, and that class delivers far below its ceilings here.");
+            ? $"1 consumer is listed after the others because every link it has is a {names} change, and {delivers} far below its ceilings here."
+            : string.Create(Inv, $"{moved} consumers are listed after the others because every link they have is a {names} change, and {delivers} far below its ceilings here.");
         string records = string.Join(" ", classes.Select(c => DarlingMcpAppliedChangesSection.ClassSentence(
             c.ChangeClass, c.Applied, c.Measured, c.MeasuredWithCeiling, c.MedianDeliveredFraction, c.FarBelow)));
-        string lead = leadMoved ? " The section's sentence names the largest ceiling, which is among them." : "";
+        string lead = leadMoved ? " The section's sentence names the largest ceiling, which is listed later for this reason." : "";
         return $"{head} {records}{lead} {(moved == 1 ? "Its ceiling is" : "Their ceilings are")} unchanged.";
     }
 
