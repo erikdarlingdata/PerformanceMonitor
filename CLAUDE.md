@@ -20,6 +20,7 @@
 
 ## Tests, comments and T-SQL
 - A test earns its place by failing on a real defect (#5833). Don't add a census, pin, ratchet or parity test that reads source text. Cover a change with a behaviour test that fails on the old code.
+- A PR that adds more than 5 test methods net needs a `Tests added: <why>` line in its body, or the test-count check fails (#11107).
 - Comments say why, cite the issue and describe current behaviour in the present tense.
 - T-SQL follows the style guide in the DarlingData repository's CLAUDE.md: https://github.com/erikdarlingdata/DarlingData/blob/main/CLAUDE.md
 
