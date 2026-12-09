@@ -17,13 +17,24 @@ publishes what it has, and the next sweep starts at the oldest run left.
 
 A line holds: run_id, attempt, workflow, event, branch, head_sha, pr (the pull request number, or null), fork, conclusion, created_at,
 finished_at, failed_jobs (the names of the jobs that ended in failure), failed (each failed test's class and method, from the `[FAIL]`
-lines of those jobs' logs) and logs ("ok", "expired", or "none" when no job failed).
+lines of those jobs' logs) and logs ("ok", "expired" when no failed job's log could be read, "partial" when some could and some had
+expired, or "none" when no job failed).
 
-Reading a run's xunit XML costs one list call and up to 16 downloads, so it is a second pass that runs only on the calls left after
+Reading a run's xunit XML costs one list call and up to about 20 downloads, so it is a second pass that runs only on the calls left after
 every run is recorded, newest runs first (the artifacts expire after 7 days). Its result is a separate line for the same run and attempt,
 `{"kind":"classes","run_id":..,"attempt":..,"created_at":..,"classes_ran":[..]}`: the distinct classes whose tests passed or failed in the
-run's xunit XML, or null when the run uploaded none that can still be read. A reader joins it to the run's line on run_id and attempt.
-A run line has no "kind". A run whose classes line is missing was not reached yet, or its artifacts expired first.
+run's xunit XML, `[]` when XML was read and no test in it passed or failed, or null when the run uploaded none that can still be read.
+A reader joins it to the run's line on run_id and attempt. A run line has no "kind". A run whose classes line is missing was not reached
+yet, or its artifacts expired first.
+
+Limits a reader should know:
+  * The classes line holds only what the run's artifacts hold. A green Nightly run uploads no Darling XML (nightly.yml uploads the Darling
+    shards' results only as `darling-pg-failure-N` when a shard fails), so its classes line holds Lite classes only.
+  * Artifacts belong to the run and a re-run overwrites each by name, so only the latest attempt's classes line can be written. After a
+    partial re-run (only the failed jobs), the artifacts of legs that were not re-run still hold attempt 1's XML, so the latest attempt's
+    classes line is the union of both attempts' legs.
+  * A run is found while it is inside the `--days` window of a sweep. A run that is re-run after it left the window gets no line for the
+    new attempt, because the window is by creation date and the sweep never lists it again.
 
 What it reads is data and never code: the run's metadata, its jobs, the failed jobs' log text (matched with a regex) and the xunit XML
 inside the run's result artifacts (matched with a regex, size-capped, never handed to an XML parser, and never extracted to disk).
@@ -44,11 +55,17 @@ BRANCH = "ci-data"
 # The workflows recorded, by file. A run of the `schedule` event only re-dispatches the real run, so it holds no results.
 WORKFLOWS = ("pr.yml", "nightly.yml")
 SKIP_EVENTS = ("schedule",)
-# The artifacts that hold xunit XML: PR CI's per-leg results and Nightly's Lite timing files. A pull request controls what is inside
-# them, so the size is capped before a download and again while reading.
-XUNIT_ARTIFACT = re.compile(r"^(?:ci-test-results-\d+|lite-tests-timing-nightly-\d+)$")
+# The artifacts that hold xunit XML: PR CI's per-leg results and its pinned-hours job's results (pr.yml), and Nightly's Lite timing files
+# and the Darling shards' results when a shard fails (nightly.yml). A pull request controls what is inside them, so the size is capped
+# before a download and again while reading.
+XUNIT_ARTIFACT = re.compile(r"^(?:ci-test-results-\d+|pinned-hours-results|lite-tests-timing-nightly-\d+|darling-pg-failure-\d+)$")
 MAX_ARTIFACT_BYTES = 25 * 1024 * 1024
 MAX_MEMBER_BYTES = 60 * 1024 * 1024
+# The most XML one artifact's zip may hold in total (the sizes its headers declare for the members that are read), so many members that
+# are each under MAX_MEMBER_BYTES cannot add up. An artifact over it is skipped.
+MAX_ZIP_XML_BYTES = 200 * 1024 * 1024
+# The runs endpoint answers at most this many results for one filtered query: later pages come back empty, which reads as the end.
+MAX_QUERY_RESULTS = 1000
 # The artifacts expire after 7 days (retention-days in pr.yml and nightly.yml), so the classes pass looks no further back than this.
 ARTIFACT_DAYS = 6
 PUSH_TRIES = 5
@@ -104,16 +121,20 @@ def classes_of_xunit(text):
 
 
 def classes_of_artifact_zip(data):
-    """The classes whose tests ran, from the XML files inside one result artifact's zip bytes (timing files: `*timing*.xml`)."""
-    out = set()
+    """The classes whose tests ran, from the XML files inside one result artifact's zip bytes (timing files: `*timing*.xml`). None when
+    the zip holds no such file to read, or holds more of them than MAX_ZIP_XML_BYTES (the artifact is skipped, with a note)."""
+    out, read = set(), False
     with zipfile.ZipFile(io.BytesIO(data)) as z:
-        for info in z.infolist():
-            base = info.filename.rsplit("/", 1)[-1]
-            if "timing" not in base or not base.endswith(".xml") or info.file_size > MAX_MEMBER_BYTES:
-                continue
+        members = [i for i in z.infolist() if "timing" in i.filename.rsplit("/", 1)[-1] and i.filename.endswith(".xml")
+                   and i.file_size <= MAX_MEMBER_BYTES]
+        if sum(i.file_size for i in members) > MAX_ZIP_XML_BYTES:
+            print("skipping an artifact: its XML files hold more than %d bytes" % MAX_ZIP_XML_BYTES)
+            return None
+        for info in members:
+            read = True
             with z.open(info) as f:
                 out |= classes_of_xunit(f.read(MAX_MEMBER_BYTES + 1).decode("utf-8", "replace"))
-    return out
+    return out if read else None
 
 
 class Api:
@@ -309,15 +330,16 @@ def attempt_record(api, repo, run, attempt, latest, pr_cache):
         bad = [j for j in jobs if j.get("conclusion") == "failure"]
         rec["failed_jobs"] = sorted({j["name"] for j in bad})
         if bad:
-            tests, expired = set(), False
+            tests, expired = set(), 0
             for j in bad:
                 text = api.raw("repos/%s/actions/jobs/%d/logs" % (repo, j["id"]))
                 if text is None:
-                    expired = True
+                    expired += 1
                 else:
                     tests |= set(failed_tests_of_log(text.decode("utf-8", "replace")))
             rec["failed"] = [{"class": c, "method": m} for c, m in sorted(tests)]
-            rec["logs"] = "expired" if expired and not tests else "ok"
+            # `partial`: some failed job's log expired, so `failed` may lack tests that failed in it.
+            rec["logs"] = "ok" if not expired else "expired" if expired == len(bad) else "partial"
     return rec
 
 
@@ -329,28 +351,53 @@ def classes_record(api, repo, run):
             and a.get("size_in_bytes", 0) <= MAX_ARTIFACT_BYTES]
     if len(want) > api.left():
         return None
-    classes = set()
+    classes, read = set(), False
     for a in want:
         data = api.raw("repos/%s/actions/artifacts/%d/zip" % (repo, a["id"]))
-        if data is not None:
-            classes |= classes_of_artifact_zip(data)
+        got = None if data is None else classes_of_artifact_zip(data)
+        if got is not None:
+            classes |= got
+            read = True
+    # [] is XML read with no passed or failed test in it (all skipped), null is no XML read at all.
     return {"kind": "classes", "run_id": run["id"], "attempt": int(run["run_attempt"]), "created_at": run["created_at"],
-            "classes_ran": sorted(classes) if classes else None}
+            "classes_ran": sorted(classes) if read else None}
 
 
-def list_runs(api, repo, since):
-    """Every completed run of the recorded workflows created since `since` (a date), the scheduled re-dispatches left out."""
+def _stamp(t):
+    return t.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _runs_in_range(api, repo, wf, lo, hi, out):
+    """Add to `out` the completed runs of `wf` created from `lo` to `hi` (both datetimes, both ends included). The runs endpoint answers
+    at most MAX_QUERY_RESULTS results for a filtered query (later pages are empty), so a range whose total_count is over that is split
+    in halves until each is under it (#11106). A range of one second is read as far as the endpoint goes."""
+    base = "repos/%s/actions/workflows/%s/runs?status=completed&created=%s..%s&per_page=100" % (repo, wf, _stamp(lo), _stamp(hi))
+    page, seen = 1, 0
+    while True:
+        got = api.json("%s&page=%d" % (base, page)) or {}
+        if page == 1 and got.get("total_count", 0) > MAX_QUERY_RESULTS and hi > lo:
+            mid = lo + (hi - lo) // 2
+            _runs_in_range(api, repo, wf, lo, mid, out)
+            _runs_in_range(api, repo, wf, mid + timedelta(seconds=1), hi, out)
+            return
+        runs = got.get("workflow_runs", [])
+        out += [r for r in runs if r.get("event") not in SKIP_EVENTS]
+        seen += len(runs)
+        if len(runs) < 100 or seen >= got.get("total_count", 0):
+            return
+        page += 1
+
+
+def list_runs(api, repo, first_day, last_day):
+    """Every completed run of the recorded workflows created from the UTC day `first_day` to `last_day` (dates), the scheduled
+    re-dispatches left out. One query per day and workflow, so a window of several busy days does not hit the endpoint's cap (#11106)."""
     out = []
     for wf in WORKFLOWS:
-        page = 1
-        while True:
-            got = api.json("repos/%s/actions/workflows/%s/runs?status=completed&created=%%3E%%3D%s&per_page=100&page=%d"
-                           % (repo, wf, since, page))
-            runs = (got or {}).get("workflow_runs", [])
-            out += [r for r in runs if r.get("event") not in SKIP_EVENTS]
-            if len(runs) < 100:
-                break
-            page += 1
+        day = first_day
+        while day <= last_day:
+            lo = datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
+            _runs_in_range(api, repo, wf, lo, lo + timedelta(days=1, seconds=-1), out)
+            day += timedelta(days=1)
     return out
 
 
@@ -371,10 +418,11 @@ def cmd_record(args):
     remote = args.remote or "https://github.com/%s.git" % args.repo
     exists = sync(args.data_dir, remote)
     have = recorded_keys(args.data_dir)
-    since = (datetime.now(timezone.utc) - timedelta(days=args.days)).strftime("%Y-%m-%d")
+    today = datetime.now(timezone.utc).date()
+    since = (today - timedelta(days=args.days)).strftime("%Y-%m-%d")
     recs, pr_cache = [], {}
     try:
-        runs = list_runs(api, args.repo, since)
+        runs = list_runs(api, args.repo, today - timedelta(days=args.days), today)
         todo = candidates(runs, have)
         print("branch %s, %d runs and attempts to record since %s" % ("exists" if exists else "is new", len(todo), since))
         for run, attempt, latest in todo:

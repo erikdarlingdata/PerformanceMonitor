@@ -11,7 +11,9 @@ import os
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 import zipfile
+from datetime import date, datetime, timedelta
 
 here = os.path.dirname(os.path.abspath(__file__))
 script = os.path.join(here, "..", "ci-record.py")
@@ -83,6 +85,20 @@ zdata = make_zip({
     "_temp/darling-pg.log": "text",
 })
 check("artifact zip: only the timing XML files are read", sorted(cr.classes_of_artifact_zip(zdata)), ["A.B", "E.F", "L.M"])
+check("artifact zip: no timing XML to read gives None, not an empty set", cr.classes_of_artifact_zip(make_zip({"_temp/darling-pg.log": "text"})), None)
+SKIPPED_XML = XML.replace('result="Pass"', 'result="Skip"').replace('result="Fail"', 'result="Skip"')
+check("artifact zip: XML whose tests were all skipped gives an empty set", cr.classes_of_artifact_zip(make_zip({"a-timing.xml": SKIPPED_XML})), set())
+
+# The XML of one artifact is capped in total: members that are each small add up (the bound is lowered here to keep the test small).
+real_zip_cap = cr.MAX_ZIP_XML_BYTES
+cr.MAX_ZIP_XML_BYTES = len(XML) * 2 - 1
+try:
+    check("artifact zip: XML members over the total budget skip the artifact",
+          cr.classes_of_artifact_zip(make_zip({"a-timing.xml": XML, "b-timing.xml": XML.replace("A.B", "L.M")})), None)
+    check("artifact zip: XML members within the budget are read",
+          sorted(cr.classes_of_artifact_zip(make_zip({"a-timing.xml": XML}))), ["A.B", "E.F"])
+finally:
+    cr.MAX_ZIP_XML_BYTES = real_zip_cap
 
 # -- one run attempt's record, with a stub for the API ---------------------------------------------------------------------------------
 
@@ -145,6 +161,17 @@ api3b = StubApi({"repos/o/r/actions/runs/11/attempts/1/jobs": {"total_count": 1,
 rec3b = cr.attempt_record(api3b, REPO, dict(RUN, pull_requests=[{"number": 1}]), 1, 1, {})
 check("record: an expired log", (rec3b["logs"], rec3b["failed_jobs"], rec3b["failed"]), ("expired", ["Test leg 1/2"], []))
 
+# One failed job's log expired and another's did not: the tests of the readable one are kept and the line says `partial`.
+api3c = StubApi({"repos/o/r/actions/runs/11/attempts/1/jobs": {"total_count": 2, "jobs": [
+                     {"id": 1, "name": "Test leg 1/2", "conclusion": "failure"}, {"id": 2, "name": "Test leg 2/2", "conclusion": "failure"}]},
+                 "repos/o/r/actions/jobs/1/logs": LOG.encode(), "repos/o/r/actions/jobs/2/logs": None})
+rec3c = cr.attempt_record(api3c, REPO, dict(RUN, pull_requests=[{"number": 1}]), 1, 1, {})
+check("record: one expired log among failed jobs is partial", (rec3c["logs"], len(rec3c["failed"])), ("partial", 4))
+api3d = StubApi({"repos/o/r/actions/runs/11/attempts/1/jobs": {"total_count": 2, "jobs": [
+                     {"id": 1, "name": "Test leg 1/2", "conclusion": "failure"}, {"id": 2, "name": "Test leg 2/2", "conclusion": "failure"}]},
+                 "repos/o/r/actions/jobs/1/logs": None, "repos/o/r/actions/jobs/2/logs": None})
+check("record: every failed job's log expired is expired", cr.attempt_record(api3d, REPO, dict(RUN, pull_requests=[{"number": 1}]), 1, 1, {})["logs"], "expired")
+
 # -- the classes line --------------------------------------------------------------------------------------------------------------------
 ARTS = {"artifacts": [
     {"id": 50, "name": "ci-test-results-1", "size_in_bytes": 10, "expired": False},
@@ -159,15 +186,34 @@ check("classes: a run with no result artifact gets a null line, so it is not loo
       cr.classes_record(StubApi({"repos/o/r/actions/runs/12/artifacts": {"artifacts": []}}), REPO, dict(ok_run, run_attempt=1))["classes_ran"], None)
 check("classes: too little budget for every download gives no line",
       cr.classes_record(StubApi({"repos/o/r/actions/runs/11/artifacts": {"artifacts": ARTS["artifacts"][:1] * 3}}, left=2), REPO, dict(RUN, run_attempt=1)), None)
+
+# PR CI's pinned-hours-results and Nightly's darling-pg-failure-N hold xunit XML too (pr.yml, nightly.yml): their classes are recorded.
+ARTS2 = {"artifacts": [
+    {"id": 60, "name": "pinned-hours-results", "size_in_bytes": 10, "expired": False},
+    {"id": 61, "name": "darling-pg-failure-1", "size_in_bytes": 10, "expired": False},
+    {"id": 62, "name": "darling-runner-log-nightly-1", "size_in_bytes": 10, "expired": False}]}
+api4b = StubApi({"repos/o/r/actions/runs/11/artifacts": ARTS2,
+                 "repos/o/r/actions/artifacts/60/zip": make_zip({"P/TestResults/darling-timing-0-main-1-a1.xml": XML.replace("A.B", "H.Pinned")}),
+                 "repos/o/r/actions/artifacts/61/zip": make_zip({"TestResults/darling-timing-1-main-1-a1.xml": XML.replace("A.B", "D.Failed"),
+                                                                 "_temp/darling-pg.log": "text"})})
+cb = cr.classes_record(api4b, REPO, dict(RUN, run_attempt=1))
+check("classes: pinned-hours-results and darling-pg-failure-N are read", cb["classes_ran"], ["D.Failed", "E.F", "H.Pinned"])
+check("classes: a runner log artifact is not downloaded", [x for x in api4b.calls if "artifacts/62" in x], [])
+api4c = StubApi({"repos/o/r/actions/runs/11/artifacts": {"artifacts": ARTS["artifacts"][:1]},
+                 "repos/o/r/actions/artifacts/50/zip": make_zip({"a-timing.xml": SKIPPED_XML})})
+check("classes: XML with no test that ran gives [], not null", cr.classes_record(api4c, REPO, dict(RUN, run_attempt=1))["classes_ran"], [])
+api4d = StubApi({"repos/o/r/actions/runs/11/artifacts": {"artifacts": ARTS["artifacts"][:1]},
+                 "repos/o/r/actions/artifacts/50/zip": make_zip({"_temp/darling-pg.log": "text"})})
+check("classes: an artifact with no XML gives null", cr.classes_record(api4d, REPO, dict(RUN, run_attempt=1))["classes_ran"], None)
 check("keys: a classes line and a run line of one attempt do not collide", cr.run_key(c) != cr.run_key(rec), True)
 
 # -- which attempts a sweep reads ------------------------------------------------------------------------------------------------------
-listing = {"workflow_runs": [
+listing = {"total_count": 3, "workflow_runs": [
     {"id": 30, "run_attempt": 2, "event": "pull_request", "created_at": "2026-12-09T02:00:00Z"},
     {"id": 20, "run_attempt": 1, "event": "schedule", "created_at": "2026-12-09T01:00:00Z"},
     {"id": 10, "run_attempt": 1, "event": "push", "created_at": "2026-12-09T00:00:00Z"}]}
 api5 = StubApi({"repos/o/r/actions/workflows/pr.yml/runs": listing, "repos/o/r/actions/workflows/nightly.yml/runs": {"workflow_runs": []}})
-runs = cr.list_runs(api5, REPO, "2026-12-08")
+runs = cr.list_runs(api5, REPO, date(2026, 12, 9), date(2026, 12, 9))
 check("list: a scheduled re-dispatch is left out", [r["id"] for r in runs], [30, 10])
 todo = cr.candidates(runs, {("run", 30, 1)})
 check("candidates: oldest first, an attempt already recorded left out",
@@ -251,14 +297,43 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
 real_run = subprocess.run
 
 
-def sweep(tmp, name, rate_answers):
-    """One `record` sweep over 30 failed runs (one jobs call each) with a stubbed `gh`. rate_answers: the rate_limit reads' replies in
-    order (a (remaining, limit) pair, or None for a read that fails), the last one repeating. Returns (run ids on the branch, the
-    non-rate_limit calls, the rate_limit reads)."""
+NOW = datetime(2026, 12, 9, 12, 0, 0)
+
+
+class FixedDT(datetime):
+    """cr.datetime with a fixed `now`, so a sweep's window is the same on every day the test runs."""
+
+    @classmethod
+    def now(cls, tz=None):
+        return NOW.replace(tzinfo=tz)
+
+
+def runs_page(runs, path, cap=cr.MAX_QUERY_RESULTS):
+    """The reply of the runs endpoint: the runs matching `created` (`>=DATE` or `LO..HI`, a date or a time stamp), a page of
+    `per_page`, and at most `cap` results across the pages (a later page is empty) while total_count says how many match."""
+    q = urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)
+    created = q["created"][0]
+    if created.startswith(">="):
+        lo, hi = created[2:], "9999-12-31T23:59:59Z"
+    else:
+        lo, hi = created.split("..")
+    lo = lo if "T" in lo else lo + "T00:00:00Z"
+    hi = hi if "T" in hi else hi + "T23:59:59Z"
+    match = [r for r in runs if lo <= r["created_at"] <= hi]
+    per, page = int(q["per_page"][0]), int(q["page"][0])
+    body = {"total_count": len(match), "workflow_runs": match[:cap][(page - 1) * per:page * per]}
+    return body
+
+
+def sweep(tmp, name, rate_answers, runs=None, days=2, budget=500):
+    """One `record` sweep, with a stubbed `gh`, over `runs` (default: 30 failed runs on the 8th, one jobs call each). rate_answers: the
+    rate_limit reads' replies in order (a (remaining, limit) pair, or None for a read that fails), the last one repeating. Returns (run
+    ids on the branch, the non-rate_limit calls, the rate_limit reads)."""
     remote = os.path.join(tmp, name + ".git")
     sh("git", "init", "-q", "--bare", remote)
-    runs = [{"id": i, "run_attempt": 1, "event": "push", "conclusion": "failure", "created_at": "2026-12-08T00:%02d:00Z" % i}
-            for i in range(1, 31)]
+    if runs is None:
+        runs = [{"id": i, "run_attempt": 1, "event": "push", "conclusion": "failure", "created_at": "2026-12-08T00:%02d:00Z" % i}
+                for i in range(1, 31)]
     api_calls, rate_reads = [], []
 
     def gh(args, **kw):
@@ -274,35 +349,53 @@ def sweep(tmp, name, rate_answers):
             return subprocess.CompletedProcess(args, 0, json.dumps(body).encode(), b"")
         api_calls.append(path)
         if "workflows/pr.yml/runs" in path:
-            body = {"workflow_runs": runs}
+            body = runs_page(runs, path)
         elif "workflows/" in path:
-            body = {"workflow_runs": []}
+            body = {"total_count": 0, "workflow_runs": []}
         elif "/jobs" in path:
             body = {"total_count": 0, "jobs": []}
         else:
             body = {}
         return subprocess.CompletedProcess(args, 0, json.dumps(body).encode(), b"")
 
-    ns = argparse.Namespace(repo="o/r", days=2, budget=500, data_dir=os.path.join(tmp, name + "-w"), remote=remote, dry_run=False)
+    ns = argparse.Namespace(repo="o/r", days=days, budget=budget, data_dir=os.path.join(tmp, name + "-w"), remote=remote, dry_run=False)
     cr.subprocess.run = gh
+    cr.datetime = FixedDT
     try:
         cr.cmd_record(ns)
     finally:
         cr.subprocess.run = real_run
+        cr.datetime = datetime
     lines = [json.loads(x) for x in sh("git", "-C", remote, "show", "ci-data:runs/2026-12.jsonl").splitlines()]
     return sorted(x["run_id"] for x in lines if x.get("kind") != "classes"), api_calls, rate_reads
 
 
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-    # Plenty of quota at the first read, little at the second (call 25): the sweep stops there and publishes the runs it recorded. Two
-    # list calls and 23 jobs calls are 25 calls, and the 24th run's jobs call is the one the second read stops.
+    # Plenty of quota at the first read, little at the second (call 25): the sweep stops there and publishes the runs it recorded. Six
+    # list calls (a window of 3 days, 2 workflows) and 19 jobs calls are 25 calls, and the 20th run's jobs call is the one the second
+    # read stops.
     ids, calls, reads = sweep(tmp, "low", [(900, 1000), (150, 1000)])
     check("reserve: the sweep stops when the quota left is under the reserve", (len(calls), reads), (25, [(900, 1000), (150, 1000)]))
-    check("reserve: and publishes what it recorded before that", ids, list(range(1, 24)))
+    check("reserve: and publishes what it recorded before that", ids, list(range(1, 20)))
 
     # A rate_limit read that fails changes nothing: the sweep records all 30 runs on its own budget.
     ids, calls, reads = sweep(tmp, "failing", [None])
     check("reserve: a failed rate_limit read does not stop the sweep", (ids, len(reads) > 0), (list(range(1, 31)), True))
+
+    # The runs endpoint answers 1,000 results at most for a filtered query and then empty pages. A catch-up window of 4 days holds 2,000
+    # runs here (1,200 of them on one day), so a single query for the window drops the oldest 1,000: every run is recorded only when the
+    # sweep asks for each day, and splits the day that is over the cap.
+    big = [{"id": i, "run_attempt": 1, "event": "pull_request", "conclusion": "cancelled", "pull_requests": [{"number": 1}],
+            "created_at": (datetime(2026, 12, 6) + timedelta(seconds=n * 72)).strftime("%Y-%m-%dT%H:%M:%SZ")}
+           for i, n in enumerate(list(range(0, 100)) + list(range(1200, 1900)) + list(range(2000, 3200)), start=1)]
+    # Run n is created n * 72 seconds after midnight on the 6th (1,200 runs a day): 100 runs on the 6th, 1,100 on the 7th, 800 on the 8th.
+    per_day = {}
+    for r in big:
+        per_day[r["created_at"][:10]] = per_day.get(r["created_at"][:10], 0) + 1
+    ids, calls, reads = sweep(tmp, "big", [(900, 1000)], runs=big, days=3, budget=100000)
+    check("list: a window with over 1,000 runs, and a day with over 1,000, loses none", (len(ids), ids == sorted(r["id"] for r in big)),
+          (len(big), True))
+    check("list: the test's window has a day over the cap", max(per_day.values()) > 1000, True)
 
 if failures:
     print(f"{len(failures)} check(s) failed:")
