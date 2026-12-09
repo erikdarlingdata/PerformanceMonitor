@@ -75,6 +75,11 @@ public sealed class QueryHighDopStaleMaxDopParityTests
         "THEN COALESCE(v.database_name, '') || '/' || COALESCE(v.query_hash, '') END) AS high_dop_queries";
 
 
+    /// <summary>
+    /// Copies of the cross-check in LITE's analysis tree. Lite's twin declares the same number for its
+    /// own half and reads this constant back out of this file, so neither side can be raised alone.
+    /// </summary>
+    internal const int LiteGuardCopies = 1;
 
     /// <summary>
     /// The cross-check, per file, across BOTH stores — a floor and a ceiling — with the config source

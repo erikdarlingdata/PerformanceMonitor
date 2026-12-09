@@ -86,6 +86,11 @@ public sealed class ParameterSensitivityFiringSignatureParityTests
         "AND max_worker_time::DOUBLE PRECISION / NULLIF(min_worker_time, 0) >= 10";
 
 
+    /// <summary>
+    /// Copies of the signature in LITE's analysis tree. Lite's twin declares the same number for its own
+    /// half and reads this constant back out of this file, so neither side can be raised alone.
+    /// </summary>
+    internal const int LiteSignatureCopies = 3;
 
     /// <summary>
     /// The signature, per file, across BOTH stores — a floor and a ceiling. Naming the count per file is
