@@ -159,31 +159,41 @@ ORDER BY 1, 5 DESC, 2, 3, 4";
     /// through its digest in collect.query_plan_dim, as text or as gzip bytes (#2069), so both forms are projected and the C# side resolves
     /// text-else-gz (<see cref="PayloadDimensions.ResolveContent"/>). The newest row whose plan content resolves decides, so a recompiled
     /// plan without a request ends the link, and a row whose digest names a pruned dimension row gives way to the next-older row in the
-    /// window, as analyze_query_plan falls back past it. That tool's oversized-plan backlog fallback is not read here. The presence probe
-    /// reads only the dimension's null flags, and only the deciding row's plan is joined.
+    /// window, as analyze_query_plan falls back past it. That tool's oversized-plan backlog fallback is not read here. The rows are first
+    /// grouped by hash, database, digest and whether the row holds its own text, and only each group's newest row is probed: inside one
+    /// group every row resolves or none does (a row's own text always resolves, and a digest-only row resolves exactly when its dimension
+    /// row holds text or gz), so the newest resolving group row per hash and database is the newest resolving row. The probe reads only
+    /// the dimension's null flags, and only the deciding row's plan is joined.
     /// </summary>
     internal const string CeilingsNewestPlansSql = @"
 SELECT n.query_hash, n.database_name, n.collection_time,
        COALESCE(n.query_plan_xml, d.query_plan_xml) AS query_plan_xml, d.query_plan_gz
 FROM
 (
-    SELECT DISTINCT ON (s.query_hash, s.database_name)
-        s.query_hash, s.database_name, s.collection_time, s.query_plan_xml, s.query_plan_digest
-    FROM collect.query_stats AS s
-    WHERE s.server_id = $1
-    AND   s.collection_time >= $3
-    AND   s.collection_time < $4
-    AND   s.query_hash = ANY($2::text[])
-    AND   s.database_name IS NOT NULL
-    AND   (s.query_plan_xml IS NOT NULL
-           OR EXISTS
-              (
-                  SELECT 1
-                  FROM collect.query_plan_dim AS p
-                  WHERE p.digest = s.query_plan_digest
-                  AND   (p.query_plan_xml IS NOT NULL OR p.query_plan_gz IS NOT NULL)
-              ))
-    ORDER BY s.query_hash, s.database_name, s.collection_time DESC
+    SELECT DISTINCT ON (c.query_hash, c.database_name)
+        c.query_hash, c.database_name, c.collection_time, c.query_plan_xml, c.query_plan_digest
+    FROM
+    (
+        SELECT DISTINCT ON (s.query_hash, s.database_name, s.query_plan_digest, s.query_plan_xml IS NOT NULL)
+            s.query_hash, s.database_name, s.collection_time, s.query_plan_xml, s.query_plan_digest
+        FROM collect.query_stats AS s
+        WHERE s.server_id = $1
+        AND   s.collection_time >= $3
+        AND   s.collection_time < $4
+        AND   s.query_hash = ANY($2::text[])
+        AND   s.database_name IS NOT NULL
+        AND   (s.query_plan_xml IS NOT NULL OR s.query_plan_digest IS NOT NULL)
+        ORDER BY s.query_hash, s.database_name, s.query_plan_digest, s.query_plan_xml IS NOT NULL, s.collection_time DESC
+    ) AS c
+    WHERE c.query_plan_xml IS NOT NULL
+    OR    EXISTS
+          (
+              SELECT 1
+              FROM collect.query_plan_dim AS p
+              WHERE p.digest = c.query_plan_digest
+              AND   (p.query_plan_xml IS NOT NULL OR p.query_plan_gz IS NOT NULL)
+          )
+    ORDER BY c.query_hash, c.database_name, c.collection_time DESC
 ) AS n
 LEFT JOIN collect.query_plan_dim AS d
   ON  n.query_plan_xml IS NULL

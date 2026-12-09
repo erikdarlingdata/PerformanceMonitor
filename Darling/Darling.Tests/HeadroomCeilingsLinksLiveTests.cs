@@ -628,6 +628,126 @@ VALUES (987654324, $3::timestamp - interval '4 hours', $1, $2, 'db', '0x01', '0x
         });
     }
 
+    /// <summary>#11159: in one database 0x01's newest row in the window names a digest whose dimension row is gone, an older row names a
+    /// second digest whose gzip plan asks for an index on users, and an inline-plan row older still asks for one on orders. The newest row
+    /// whose plan resolves decides, so the link reads the second digest's plan, matching what analyze_query_plan returns for its args.</summary>
+    [Fact]
+    public async Task APrunedNewestDigest_GivesWayToAnOlderResolvingDigest_BeforeAnOlderInlinePlan()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
+        {
+            await SeedAsync(c, ct);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds, query_plan_xml)
+VALUES (987654325, $3::timestamp - interval '4 hours', $1, $2, 'db', '0x01', '0x0F', NULL, NULL, 0, 3600, $4),
+       (987654326, $3::timestamp - interval '5 hours', $1, $2, 'db', '0x01', '0x0F', NULL, NULL, 0, 3600, $5)",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(AsOf), Plan(), Plan(("orders", 30)));
+            /* The row four hours back keeps only the second digest, its plan as gzip bytes in the dimension. */
+            await GzipPlanAsync(c, ct, AsOf.AddHours(-4), Plan(("users", 62.25)));
+            /* The newest row, three hours back, keeps only a digest no dimension row holds. */
+            await using var row = new NpgsqlCommand(
+                "UPDATE collect.query_stats SET query_plan_xml = NULL, query_plan_digest = $3 WHERE server_id = $1 AND query_hash = '0x01' AND collection_time = $2", c);
+            row.Parameters.AddWithValue(BoxId);
+            row.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DarlingMcpTestData.Naive(AsOf.AddHours(-3)));
+            row.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bytea, Value = PayloadDimensions.Digest(Plan(("pruned", 99))) });
+            Assert.Equal(1, await row.ExecuteNonQueryAsync(ct));
+        }, async (postgres, ct) =>
+        {
+            var ceilings = await WithoutAsOfAsync(postgres, ct);
+            Assert.Equal(JsonValueKind.Null, ceilings.GetProperty("links_note").ValueKind);
+            var small = Assert.Single(Consumers(ceilings), x => x.GetProperty("key").GetString() == "0x01");
+            var link = MissingIndexLink(small);
+            Assert.Contains("users", link.GetProperty("table").GetString(), StringComparison.Ordinal);
+            Assert.Equal(1, link.GetProperty("requests").GetInt32());
+            await AssertMatchesTheToolAsync(postgres, link, "users", 1, ct);
+        });
+    }
+
+    /// <summary>0x02's newest plan, half an hour before as_of, asks for indexes on orders and lines.</summary>
+    private static async Task SeedWithAMissingIndexAsync(NpgsqlConnection c, CancellationToken ct)
+    {
+        await SeedAsync(c, ct);
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds, query_plan_xml)
+VALUES (987654322, $3::timestamp - interval '30 minutes', $1, $2, 'db', '0x02', '0x0E', NULL, NULL, 0, 3600, $4)",
+            BoxId, BoxServer, DarlingMcpTestData.Naive(AsOf), Plan(("orders", 40), ("lines", 91.5)));
+    }
+
+    /// <summary>The section without as_of on the projection the tool computes at AsOf, under a 30 s section deadline.</summary>
+    private static async Task<JsonElement> SectionAsync(NpgsqlDataSource postgres, CancellationToken ct)
+    {
+        var answer = await DarlingMcpHeadroomTools.ComputeProjectionAsync(postgres, BoxServer, 21, 28, 1.0, null, HeadroomCeilingsReadLiveTests.AsOfText, NameClash.StoredNameWins, ct);
+        var computed = Assert.IsType<DarlingMcpHeadroomTools.HeadroomComputation>(answer.Computation);
+        return JsonSerializer.SerializeToElement(await DarlingMcpHeadroomCeilings.ReadAsync(
+            postgres, BoxId, BoxServer, computed.WindowEnd, 21, 28, computed.Projection, 30, null, ct), McpHelpers.JsonOptions);
+    }
+
+    /// <summary>#11159: the missing_index read throws. The store links stand on every consumer, no consumer shows a missing_index link, and
+    /// links_note says the missing_index read failed. The same seed without the throw gives 0x02 its missing_index link.</summary>
+    [Fact]
+    public async Task AFailedMissingIndexRead_KeepsTheStoreLinks_AndTheNoteSaysSo()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(SeedWithAMissingIndexAsync, async (postgres, ct) =>
+        {
+            var control = await SectionAsync(postgres, ct);
+            Assert.Equal(new[] { "missing_index", "forced_plan", "plan_correction" },
+                Sources(Assert.Single(Consumers(control), x => x.GetProperty("key").GetString() == "0x02")));
+
+            DarlingMcpHeadroomCeilings.TestOnlyBeforeMissingIndexRead.Value = _ => throw new InvalidOperationException("the missing_index read fails");
+            try
+            {
+                var node = await SectionAsync(postgres, ct);
+                Assert.Equal("ceilings", node.GetProperty("state").GetString());
+                var big = Assert.Single(Consumers(node), x => x.GetProperty("key").GetString() == "0x02");
+                Assert.Equal(new[] { "forced_plan", "plan_correction", "spill" }, Sources(big));
+                Assert.All(Consumers(node), x => Assert.DoesNotContain("missing_index", Sources(x)));
+                Assert.Equal(DarlingMcpHeadroomCeilings.MissingIndexFailedNote(new InvalidOperationException()), node.GetProperty("links_note").GetString());
+                Assert.Contains("(InvalidOperationException)", node.GetProperty("links_note").GetString(), StringComparison.Ordinal);
+            }
+            finally
+            {
+                DarlingMcpHeadroomCeilings.TestOnlyBeforeMissingIndexRead.Value = null;
+            }
+        });
+    }
+
+    /// <summary>#11159: the missing_index read waits until its own bound (shortened here) cancels it, inside a 30 s section deadline. The
+    /// store links stand, no consumer shows a missing_index link, links_note says the read timed out, and the class rank read after it
+    /// still runs on a token the section's deadline has not cancelled, so the consumers are judged (ranked_lower false, not null).</summary>
+    [Fact]
+    public async Task ATimedOutMissingIndexRead_KeepsTheStoreLinks_AndTheClassRankStillRuns()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(SeedWithAMissingIndexAsync, async (postgres, ct) =>
+        {
+            bool? classReadTokenLive = null;
+            DarlingMcpHeadroomCeilings.TestOnlyMissingIndexBound.Value = TimeSpan.FromMilliseconds(200);
+            DarlingMcpHeadroomCeilings.TestOnlyBeforeMissingIndexRead.Value = token => Task.Delay(Timeout.Infinite, token);
+            DarlingMcpHeadroomCeilings.TestOnlyBeforeClassRead.Value = token =>
+            {
+                classReadTokenLive = !token.IsCancellationRequested;
+                return Task.CompletedTask;
+            };
+            try
+            {
+                var node = await SectionAsync(postgres, ct);
+                Assert.Equal("ceilings", node.GetProperty("state").GetString());
+                var big = Assert.Single(Consumers(node), x => x.GetProperty("key").GetString() == "0x02");
+                Assert.Equal(new[] { "forced_plan", "plan_correction", "spill" }, Sources(big));
+                Assert.All(Consumers(node), x => Assert.DoesNotContain("missing_index", Sources(x)));
+                Assert.Equal(DarlingMcpHeadroomCeilings.MissingIndexTimedOutNote, node.GetProperty("links_note").GetString());
+                Assert.True(classReadTokenLive, "the class rank read did not run, or ran on a cancelled token");
+                Assert.False(big.GetProperty("ranked_lower").GetBoolean());
+                Assert.Equal(JsonValueKind.Null, node.GetProperty("class_rank_note").ValueKind);
+            }
+            finally
+            {
+                DarlingMcpHeadroomCeilings.TestOnlyMissingIndexBound.Value = null;
+                DarlingMcpHeadroomCeilings.TestOnlyBeforeMissingIndexRead.Value = null;
+                DarlingMcpHeadroomCeilings.TestOnlyBeforeClassRead.Value = null;
+            }
+        });
+    }
+
     /// <summary>#11159: the newest stored plan decides. 0x02's oldest crossing-hour row in the lookback (Wednesday 11-11 14:30) stored a
     /// plan that asked for an index, and every newer row's plan asks for none, as after a recompile with the index in place, so no
     /// missing_index link is given.</summary>
@@ -700,7 +820,7 @@ VALUES (987654324, $3::timestamp - interval '4 hours', $1, $2, 'db', '0x01', '0x
             var hashes = new[] { "0x02" }.Concat(Enumerable.Range(0, 9).Select(i => "0x" + (0x30 + i).ToString("X2", CultureInfo.InvariantCulture))).ToList();
             foreach (var listed in new[] { 1, 10 })
             {
-                using var counter = new NpgsqlCommandCounter(database, "DISTINCT ON (s.query_hash, s.database_name)", "query_plan_dim");
+                using var counter = new NpgsqlCommandCounter(database, "DISTINCT ON (c.query_hash, c.database_name)", "query_plan_dim");
                 var read = await DarlingHeadroomReader.ReadCeilingsMissingIndexLinksAsync(
                     postgres, BoxId, HeadroomCeilingsReadLiveTests.From, AsOf, hashes.Take(listed).ToList(), 30, ct);
                 Assert.Equal(1, counter.Count);

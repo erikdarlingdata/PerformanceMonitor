@@ -68,7 +68,8 @@ internal static class DarlingMcpHeadroomCeilings
     /// <paramref name="Links"/> is no links read: one that failed or timed out, or a saved projection's section, which reads none
     /// (<see cref="DarlingMcpSavedCeilings"/>), and <paramref name="LinksNote"/> says which. On a read that
     /// succeeded, <paramref name="LinksNote"/> names the spill source's shorter reach when it has one (<see cref="SpillReachNote"/>) and
-    /// counts the listed query consumers with no stored plan when there are any (<see cref="NoStoredPlanNote"/>).
+    /// counts the listed query consumers with no stored plan when there are any (<see cref="NoStoredPlanNote"/>), or says the
+    /// missing_index read failed or timed out (<see cref="MissingIndexTimedOutNote"/>, <see cref="MissingIndexFailedNote"/>).
     /// <paramref name="AsOfUtc"/> is the section's window end, which a spill link passes as its as_of (<see cref="LinkWindow"/>).
     /// <paramref name="RankedLowerKeys"/> are the query hashes of the listed consumers <see cref="RankByClassAsync"/> lists last (#10536),
     /// already reordered in <paramref name="Result"/>, so every fit of the section keeps the order. Null is not judged: no links read, or a
@@ -209,9 +210,10 @@ internal static class DarlingMcpHeadroomCeilings
 
     /// <summary>
     /// The findings the store holds for <paramref name="result"/>'s listed query consumers (#10533), read only when it lists one, under
-    /// the section's own deadline (<paramref name="token"/>). No source keys a procedure, so a procedure's links are always empty. A read
-    /// that throws or runs past the deadline leaves the consumers listed with null links and a links_note, and only the caller's own
-    /// cancellation propagates.
+    /// the section's own deadline (<paramref name="token"/>). No source keys a procedure, so a procedure's links are always empty. A store
+    /// links or spill floor read that throws or runs past the deadline leaves the consumers listed with null links and a links_note. The
+    /// missing_index read runs last, isolated (<see cref="ReadMissingIndexLinksAsync"/>), so its failure keeps the store links. Only the
+    /// caller's own cancellation propagates.
     /// </summary>
     private static async Task<CeilingsFit> ReadLinksAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, DateTime start, DateTime end, CeilingsResult result, int commandTimeoutSeconds,
@@ -236,21 +238,22 @@ internal static class DarlingMcpHeadroomCeilings
             var rollupsOf = TestOnlyRollupsOf.Value;
             var read = await StoreReadDeadline.WithinAsync(
                 t => DarlingHeadroomReader.ReadCeilingsLinksAsync(postgres, serverId, start, end, hashes, commandTimeoutSeconds, t), token);
-            var missingIndex = await StoreReadDeadline.WithinAsync(
-                t => DarlingHeadroomReader.ReadCeilingsMissingIndexLinksAsync(postgres, serverId, start, end, hashes, commandTimeoutSeconds, t), token);
             var spillFloor = await StoreReadDeadline.WithinAsync(
                 t => DarlingHeadroomReader.ReadSpillReachFloorAsync(postgres, start, DateTime.UtcNow, rollupsOf, t), token);
+            var (missingIndex, missingIndexNote) = await ReadMissingIndexLinksAsync(
+                postgres, serverId, start, end, hashes, commandTimeoutSeconds, logger, cancellationToken, token);
             /* A spill older than the spill reach links to an answer that does not hold it, so it is not linked, and the note says so. The
                missing_index links join each consumer's list newest sighting first, after a store link seen at the same instant. */
             var links = read.ToDictionary(
                 p => p.Key,
                 p => (IReadOnlyList<CeilingConsumerLink>)p.Value
                     .Where(l => spillFloor is not { } floor || l.Source != DarlingHeadroomReader.SpillLinkSource || l.SeenUtc >= floor)
-                    .Concat(missingIndex.Links.TryGetValue(p.Key, out var mi) ? mi : [])
+                    .Concat(missingIndex is not null && missingIndex.Links.TryGetValue(p.Key, out var mi) ? mi : [])
                     .OrderByDescending(l => l.SeenUtc)
                     .ToList(),
                 StringComparer.Ordinal);
-            return new(result, links, LinksNote(SpillReachNote(spillFloor, start, end), NoStoredPlanNote(missingIndex.WithoutPlan)),
+            return new(result, links,
+                LinksNote(SpillReachNote(spillFloor, start, end), NoStoredPlanNote(missingIndex?.WithoutPlan ?? 0), missingIndexNote),
                 AsOfUtc: end, ServerName: serverName);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
@@ -260,6 +263,56 @@ internal static class DarlingMcpHeadroomCeilings
             return new(result, null, timedOut
                 ? string.Create(Inv, $"The findings read timed out inside the section's {commandTimeoutSeconds} s, so links is null on every consumer. The consumers are complete.")
                 : $"The findings read failed ({ex.GetType().Name}), so links is null on every consumer. The consumers are complete.");
+        }
+    }
+
+    /// <summary>The missing_index read's own bound in seconds (#11159). The read also stops at the section's deadline when that comes
+    /// first, so a slow plan read leaves the class rank read after it its time.</summary>
+    internal const int MissingIndexReadSeconds = 5;
+
+    /// <summary>Test seam (#11159): runs just before the missing_index read with the token it reads under, so a test can fail or stall it.</summary>
+    internal static readonly AsyncLocal<Func<CancellationToken, Task>?> TestOnlyBeforeMissingIndexRead = new();
+
+    /// <summary>Test seam (#11159): the missing_index read's bound in place of <see cref="MissingIndexReadSeconds"/>. Null keeps it.</summary>
+    internal static readonly AsyncLocal<TimeSpan?> TestOnlyMissingIndexBound = new();
+
+    /// <summary>links_note's sentence when the missing_index read timed out (#11159).</summary>
+    internal const string MissingIndexTimedOutNote =
+        "The missing_index plan read timed out, so no consumer shows a missing_index link. The other links are complete.";
+
+    /// <summary>links_note's sentence when the missing_index read failed (#11159).</summary>
+    internal static string MissingIndexFailedNote(Exception ex) =>
+        $"The missing_index plan read failed ({ex.GetType().Name}), so no consumer shows a missing_index link. The other links are complete.";
+
+    /// <summary>
+    /// The missing_index links of <paramref name="hashes"/> (#11159), read after the store links and the spill floor, in a try of its own,
+    /// under <see cref="MissingIndexReadSeconds"/> linked to the section's deadline (<paramref name="token"/>). A read that throws or runs
+    /// past either bound gives a null read and its links_note sentence, so the store links stand, and only the caller's own cancellation
+    /// propagates.
+    /// </summary>
+    private static async Task<(CeilingsMissingIndexRead? Read, string? Note)> ReadMissingIndexLinksAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, IReadOnlyCollection<string> hashes, int commandTimeoutSeconds,
+        ILogger? logger, CancellationToken cancellationToken, CancellationToken token)
+    {
+        using var bound = CancellationTokenSource.CreateLinkedTokenSource(token);
+        bound.CancelAfter(TestOnlyMissingIndexBound.Value ?? TimeSpan.FromSeconds(MissingIndexReadSeconds));
+        try
+        {
+            if (TestOnlyBeforeMissingIndexRead.Value is { } seam)
+            {
+                await seam(bound.Token);
+            }
+
+            return (await StoreReadDeadline.WithinAsync(
+                t => DarlingHeadroomReader.ReadCeilingsMissingIndexLinksAsync(
+                    postgres, serverId, start, end, hashes, Math.Min(commandTimeoutSeconds, MissingIndexReadSeconds), t), bound.Token), null);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            logger?.LogWarning(ex, "get_headroom_projection: the missing_index read for server {ServerId} failed; the consumers list without missing_index links.", serverId);
+            return (null, ex is TimeoutException || ex.InnerException is TimeoutException || ex is OperationCanceledException
+                ? MissingIndexTimedOutNote
+                : MissingIndexFailedNote(ex));
         }
     }
 
