@@ -553,6 +553,122 @@ public sealed class PerfCastAppliedChangesLiveTests
         });
     }
 
+    /// <summary>A measured row written straight to the store on the changed server, <paramref name="hoursAgo"/> hours before now, with a
+    /// ceiling of <paramref name="ceiling"/> cores (null for none) and an effect that delivers <paramref name="delivered"/> of a 2-core
+    /// ceiling: effect_cores = -delivered x 2.</summary>
+    private static Task MeasuredRowAsync(NpgsqlConnection connection, CancellationToken ct, string changeClass, int hoursAgo, double delivered, double? ceiling = 2.0)
+    {
+        var at = Now.AddHours(-hoursAgo);
+        string result = "{\"effect_cores\": " + (-delivered * 2.0).ToString("R", CultureInfo.InvariantCulture) + "}";
+        string ceilingSql = ceiling is double c ? c.ToString("R", CultureInfo.InvariantCulture) : "NULL";
+        return ExecAsync(connection, ct,
+            "INSERT INTO config.perfcast_applied_changes (server_id, change_class, consumer_kind, consumer_key, applied_at, recorded_at, recorded_by, state, ceiling_cores, control_server_ids, controls_chosen_at, measured_at, result) " +
+            "VALUES ($1, $2, 'none', NULL, $3, $3, 'mcp:test', 'measured', " + ceilingSql + ", '{1001}', $3, $3, $4::jsonb)",
+            Changed, changeClass, at, result);
+    }
+
+    private static async Task<JsonElement> ClassAsync(NpgsqlDataSource postgres, string changeClass, CancellationToken ct)
+    {
+        var root = Parse(await DarlingMcpChangeWatchTools.GetChangeWatches(postgres, ChangedName, cancellationToken: ct));
+        return root.GetProperty("applied_classes").EnumerateArray().Single(c => c.GetProperty("class").GetString() == changeClass);
+    }
+
+    /// <summary>#10536 class record: 3 measured index changes delivering 0.1, 0.12 and 0.3 of their ceilings give a median of 0.12, under
+    /// 0.25 with 3 measured, so the class is far below, and the sentence states it in those numbers.</summary>
+    [Fact]
+    public async Task ThreeMeasuredIndexChangesAtAMedian12PercentOfTheirCeilings_AreFarBelow_WithTheSentence()
+    {
+        await WithStoreAsync(Servers(1), async (postgres, connection, ct) =>
+        {
+            await MeasuredRowAsync(connection, ct, "index", 30, 0.1);
+            await MeasuredRowAsync(connection, ct, "index", 31, 0.12);
+            await MeasuredRowAsync(connection, ct, "index", 32, 0.3);
+
+            var index = await ClassAsync(postgres, "index", ct);
+            Assert.Equal(3, index.GetProperty("measured").GetInt32());
+            Assert.Equal(3, index.GetProperty("measured_with_ceiling").GetInt32());
+            Assert.Equal(0.12, index.GetProperty("median_delivered_fraction").GetDouble());
+            Assert.True(index.GetProperty("far_below").GetBoolean());
+            Assert.StartsWith("index changes here deliver a median 12% of their ceiling (3 measured). That is far below",
+                index.GetProperty("sentence").GetString(), StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#10536 class record: 2 measured index changes, however low, are fewer than 3, so the class is not far below.</summary>
+    [Fact]
+    public async Task TwoMeasuredIndexChangesWithCeilings_AreNotFarBelow()
+    {
+        await WithStoreAsync(Servers(1), async (postgres, connection, ct) =>
+        {
+            await MeasuredRowAsync(connection, ct, "index", 30, 0.1);
+            await MeasuredRowAsync(connection, ct, "index", 31, 0.12);
+
+            var index = await ClassAsync(postgres, "index", ct);
+            Assert.Equal(2, index.GetProperty("measured_with_ceiling").GetInt32());
+            Assert.Equal(0.11, index.GetProperty("median_delivered_fraction").GetDouble());
+            Assert.False(index.GetProperty("far_below").GetBoolean());
+            Assert.StartsWith("index changes here deliver a median 11% of their ceiling (2 measured). Far below needs at least 3",
+                index.GetProperty("sentence").GetString(), StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#10536 class record: a measured row with no ceiling is counted in measured and not in measured_with_ceiling, so 2 rows with
+    /// a ceiling and 1 without are not far below.</summary>
+    [Fact]
+    public async Task AMeasuredRowWithNoCeiling_IsCountedMeasured_ButNotWithACeiling()
+    {
+        await WithStoreAsync(Servers(1), async (postgres, connection, ct) =>
+        {
+            await MeasuredRowAsync(connection, ct, "index", 30, 0.1);
+            await MeasuredRowAsync(connection, ct, "index", 31, 0.12);
+            await MeasuredRowAsync(connection, ct, "index", 32, 0.05, ceiling: null);
+
+            var index = await ClassAsync(postgres, "index", ct);
+            Assert.Equal(3, index.GetProperty("measured").GetInt32());
+            Assert.Equal(2, index.GetProperty("measured_with_ceiling").GetInt32());
+            Assert.Equal(0.11, index.GetProperty("median_delivered_fraction").GetDouble());
+            Assert.False(index.GetProperty("far_below").GetBoolean());
+        });
+    }
+
+    /// <summary>#10536 class record: 3 measured index changes at a median of 0.3 of their ceilings are at or above 0.25, so not far
+    /// below.</summary>
+    [Fact]
+    public async Task ThreeMeasuredAtAMedian30Percent_AreNotFarBelow()
+    {
+        await WithStoreAsync(Servers(1), async (postgres, connection, ct) =>
+        {
+            await MeasuredRowAsync(connection, ct, "index", 30, 0.2);
+            await MeasuredRowAsync(connection, ct, "index", 31, 0.3);
+            await MeasuredRowAsync(connection, ct, "index", 32, 0.4);
+
+            var index = await ClassAsync(postgres, "index", ct);
+            Assert.Equal(3, index.GetProperty("measured_with_ceiling").GetInt32());
+            Assert.Equal(0.3, index.GetProperty("median_delivered_fraction").GetDouble());
+            Assert.False(index.GetProperty("far_below").GetBoolean());
+            Assert.StartsWith("index changes here deliver a median 30% of their ceiling (3 measured). That is not far below",
+                index.GetProperty("sentence").GetString(), StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#10536 class record: the other class is counted with its median but never far below, however low its 3 rows deliver.</summary>
+    [Fact]
+    public async Task TheOtherClassWithThreeLowRows_IsCountedButNeverFarBelow()
+    {
+        await WithStoreAsync(Servers(1), async (postgres, connection, ct) =>
+        {
+            await MeasuredRowAsync(connection, ct, "other", 30, 0.01);
+            await MeasuredRowAsync(connection, ct, "other", 31, 0.02);
+            await MeasuredRowAsync(connection, ct, "other", 32, 0.03);
+
+            var other = await ClassAsync(postgres, "other", ct);
+            Assert.Equal(3, other.GetProperty("measured_with_ceiling").GetInt32());
+            Assert.Equal(0.02, other.GetProperty("median_delivered_fraction").GetDouble());
+            Assert.False(other.GetProperty("far_below").GetBoolean());
+            Assert.EndsWith("The other class is counted but never judged far below.", other.GetProperty("sentence").GetString(), StringComparison.Ordinal);
+        });
+    }
+
     [Fact]
     public async Task AStartAnotherServiceWroteFirst_IsCountedApart_AndNothingIsMeasuredOverIt()
     {
