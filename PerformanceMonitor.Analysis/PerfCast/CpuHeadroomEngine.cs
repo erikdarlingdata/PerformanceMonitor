@@ -49,6 +49,37 @@ public static class CpuHeadroomEngine
     /// a larger one, a non-finite one and one at or under 0). The engine applies at most what the server offers.</summary>
     public const double MaxQueriesMultiplier = 10.0;
 
+    /// <summary>#11073: a queries multiplier as the answers and sentences show it: to the hundredth, or, for a positive one that would
+    /// show as 0, to its first two significant digits (0.004 shows as 0.004), so a load that is applied never reads as 0.</summary>
+    public static double ShownMultiplier(double multiplier)
+    {
+        double hundredth = Math.Round(multiplier, 2, MidpointRounding.AwayFromZero);
+        if (hundredth != 0 || !(multiplier > 0) || !double.IsFinite(multiplier))
+            return hundredth;
+        return double.Parse(SmallMultiplierText(multiplier), CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>#11073: <see cref="ShownMultiplier"/> as the sentences write it, with at least <paramref name="minDecimals"/> decimals (0 to
+    /// 2) and never in exponent notation, so the sentence and the reply's number agree and a positive multiplier never reads as 0x, however
+    /// small (1e-16 shows as 0.0000000000000001).</summary>
+    public static string ShownMultiplierText(double multiplier, int minDecimals = 0)
+    {
+        double hundredth = Math.Round(multiplier, 2, MidpointRounding.AwayFromZero);
+        if (hundredth != 0 || !(multiplier > 0) || !double.IsFinite(multiplier))
+            return hundredth.ToString(minDecimals switch { >= 2 => "0.00", 1 => "0.0#", _ => "0.##" }, CultureInfo.InvariantCulture);
+        return SmallMultiplierText(multiplier);
+    }
+
+    /// <summary>A positive multiplier under 0.005 to its first two significant digits, written out with no exponent: the digits of its
+    /// one-decimal scientific form, after the zeros its exponent places before them, with a trailing zero digit dropped.</summary>
+    private static string SmallMultiplierText(double multiplier)
+    {
+        string scientific = multiplier.ToString("E1", CultureInfo.InvariantCulture);
+        int exponent = int.Parse(scientific.AsSpan(scientific.IndexOf('E') + 1), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture);
+        string digits = scientific[2] == '0' ? scientific[..1] : scientific[..1] + scientific[2];
+        return "0." + new string('0', -exponent - 1) + digits;
+    }
+
     /// <summary>The CPU limit by default, in percent of today's CPUs.</summary>
     public const double DefaultLimitPercent = 80.0;
 
@@ -370,12 +401,12 @@ public static class CpuHeadroomEngine
         string? clampSentence = !clamped
             ? null
             : ReferenceEquals(label, CpuLoadLabel.BatchRequests)
-                ? string.Create(CultureInfo.InvariantCulture, $"The queries multiplier {requestedMultiplier:0.0#}x is past the highest the server offers, so the projection is at {highestOffered:0.0#}x.")
-                : string.Create(CultureInfo.InvariantCulture, $"The tenant load comes to {requestedMultiplier:0.0#}x {label.Load}, past the highest the server offers, so the projection is at {highestOffered:0.0#}x.");
+                ? string.Create(CultureInfo.InvariantCulture, $"The queries multiplier {ShownMultiplierText(requestedMultiplier, 1)}x is past the highest the server offers, so the projection is at {ShownMultiplierText(highestOffered, 1)}x.")
+                : string.Create(CultureInfo.InvariantCulture, $"The tenant load comes to {ShownMultiplierText(requestedMultiplier, 1)}x {label.Load}, past the highest the server offers, so the projection is at {ShownMultiplierText(highestOffered, 1)}x.");
         assumptions.Add(new("queries_multiplier", check.Sentence));
         if (!check.Passed && requestedMultiplier != 1.0)
         {
-            assumptions.Add(new("queries_multiplier_ignored", string.Create(CultureInfo.InvariantCulture, $"The queries multiplier {requestedMultiplier:0.##}x was not applied, because the multiplier is not offered for this server.")));
+            assumptions.Add(new("queries_multiplier_ignored", string.Create(CultureInfo.InvariantCulture, $"The queries multiplier {ShownMultiplierText(requestedMultiplier)}x was not applied, because the multiplier is not offered for this server.")));
         }
 
         if (clampSentence is not null)
@@ -500,9 +531,9 @@ public static class CpuHeadroomEngine
             : string.Create(CultureInfo.InvariantCulture, $"{lookaheadDays} day{(lookaheadDays == 1 ? "" : "s")}");
         // A lookahead under a week has no weekly peak: its peak is over the days asked.
         string peakName = lookaheadDays >= 7 ? "projected weekly CPU peak" : string.Create(CultureInfo.InvariantCulture, $"projected CPU peak within {lookaheadWords}");
-        string atApplied = multiplier == 1.0 ? "at today's queries" : string.Create(CultureInfo.InvariantCulture, $"at {multiplier:0.0#}x queries");
+        string atApplied = multiplier == 1.0 ? "at today's queries" : string.Create(CultureInfo.InvariantCulture, $"at {ShownMultiplierText(multiplier, 1)}x queries");
         // The multiplier whose drop is not known, in full when 2 places show 1.0 (0.999x), so it never reads as today's queries.
-        string dropAt = multiplier.ToString("0.0#", CultureInfo.InvariantCulture) == "1.0"
+        string dropAt = ShownMultiplierText(multiplier, 1) == "1.0"
             ? string.Create(CultureInfo.InvariantCulture, $"at {multiplier:R}x queries")
             : atApplied;
         double? reachedAt = null;
@@ -552,8 +583,8 @@ public static class CpuHeadroomEngine
             else
             {
                 headroomSentence = thin
-                    ? string.Create(CultureInfo.InvariantCulture, $"The {peakName} is {peakAtMultiplier:0.#}% {atApplied}. It stays under the {limitPercent:0.#}% limit at up to {highestOffered:0.0#}x queries, the highest load the server has shown.")
-                    : string.Create(CultureInfo.InvariantCulture, $"The {peakName} is {peakAtMultiplier:0.#}% {atApplied}. The CPU limit ({limitPercent:0.#}%) is not reached within {lookaheadWords} at up to {highestOffered:0.0#}x queries, the highest load the server has shown.");
+                    ? string.Create(CultureInfo.InvariantCulture, $"The {peakName} is {peakAtMultiplier:0.#}% {atApplied}. It stays under the {limitPercent:0.#}% limit at up to {ShownMultiplierText(highestOffered, 1)}x queries, the highest load the server has shown.")
+                    : string.Create(CultureInfo.InvariantCulture, $"The {peakName} is {peakAtMultiplier:0.#}% {atApplied}. The CPU limit ({limitPercent:0.#}%) is not reached within {lookaheadWords} at up to {ShownMultiplierText(highestOffered, 1)}x queries, the highest load the server has shown.");
             }
         }
         else if (check.Passed)
@@ -594,7 +625,7 @@ public static class CpuHeadroomEngine
         {
             // Below 1x on a weak fit the quiet is judged at today's queries, and the sentence keeps the caveat that the drop is not known.
             quietSentence = growthHolds
-                ? string.Create(CultureInfo.InvariantCulture, $"No CPU limit within {lookaheadWords} at up to {highestOffered:0.0#}x queries.")
+                ? string.Create(CultureInfo.InvariantCulture, $"No CPU limit within {lookaheadWords} at up to {ShownMultiplierText(highestOffered, 1)}x queries.")
                 : dropNotKnown
                     ? string.Create(CultureInfo.InvariantCulture, $"No CPU limit within {lookaheadWords} at today's queries. The CPU drop {dropAt} is not known, because {p95Reason}.")
                     : string.Create(CultureInfo.InvariantCulture, $"No CPU limit within {lookaheadWords} at today's queries.");
@@ -1027,7 +1058,7 @@ public static class CpuHeadroomEngine
             ? string.Create(CultureInfo.InvariantCulture, $" The hourly 95th percentile moves along its own fit, {p95Slope:0.###} points per {label.PerUnit} against {slope:0.###} for the mean.")
             : string.Create(CultureInfo.InvariantCulture, $" The hourly 95th percentile does not move along its own fit, because {P95FitFailureWords.Words(p95Line.Failure, label)} ({p95Figures}). Above today's queries it moves by the larger of its slope and the mean's, {p95Slope:0.###} points per {label.PerUnit}, and below them it stays at today's.");
         string sentence = passed
-            ? string.Create(CultureInfo.InvariantCulture, $"CPU fitted against {label.Load} on the quieter 80% of hours predicts the busiest 20% within {BusyErrorRatioLimit:0.#} times its in-sample error ({busyError:0.##} against {inError:0.##} points), so the queries multiplier scales CPU along that line up to {highestMultiplier:0.0#}x, the highest load the server has shown.{p95Words}")
+            ? string.Create(CultureInfo.InvariantCulture, $"CPU fitted against {label.Load} on the quieter 80% of hours predicts the busiest 20% within {BusyErrorRatioLimit:0.#} times its in-sample error ({busyError:0.##} against {inError:0.##} points), so the queries multiplier scales CPU along that line up to {ShownMultiplierText(highestMultiplier, 1)}x, the highest load the server has shown.{p95Words}")
             : slope <= 0
                 ? $"The queries multiplier is not offered: CPU does not rise with {label.Load} on this server."
                 : string.Create(CultureInfo.InvariantCulture, $"The queries multiplier is not offered: CPU fitted against {label.Load} on the quieter 80% of hours misses the busiest 20% by {busyError:0.##} points against {inError:0.##} in sample, more than {BusyErrorRatioLimit:0.#} times.");

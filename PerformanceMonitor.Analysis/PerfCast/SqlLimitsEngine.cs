@@ -422,7 +422,7 @@ public static class SqlLimitsEngine
             sentence,
             null,
             null,
-            null));
+            null) { UsedShown = applied == 1d ? peak : shown });
     }
 
     /// <summary>#10651: true for the database an Azure SQL Database's service objective describes when it was created after its newest file
@@ -1787,7 +1787,7 @@ public static class SqlLimitsEngine
 
     private static string Capital(string s) => s.Length == 0 ? s : char.ToUpperInvariant(s[0]) + s[1..];
 
-    private static string Multiplier(double m) => m.ToString("0.##", Inv) + "x";
+    private static string Multiplier(double m) => CpuHeadroomEngine.ShownMultiplierText(m) + "x";
 
     private static string Mb(double mb) => mb.ToString("N0", Inv) + " MB";
 

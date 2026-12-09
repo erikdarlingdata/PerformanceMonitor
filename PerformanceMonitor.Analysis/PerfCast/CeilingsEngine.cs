@@ -319,7 +319,7 @@ public static class CeilingsEngine
         : string.Create(CultureInfo.InvariantCulture, $"{days} day{(days == 1 ? "" : "s")}");
 
     private static string NothingSentence(double multiplier, int lookaheadDays) =>
-        string.Create(CultureInfo.InvariantCulture, $"No change needed for {multiplier:0.0#}x queries within {LookaheadWords(lookaheadDays)}: the limit is not reached.");
+        string.Create(CultureInfo.InvariantCulture, $"No change needed for {CpuHeadroomEngine.ShownMultiplierText(multiplier, 1)}x queries within {LookaheadWords(lookaheadDays)}: the limit is not reached.");
 
     private static string Busier(CeilingSplit? split, string hoursPhrase) => split is { BoxBusier: true, OtherProcessSharePercent: double other }
         ? " " + BusierSentence(other, hoursPhrase)

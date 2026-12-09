@@ -534,6 +534,26 @@ LIMIT 1";
         return value is null or DBNull ? null : (string)value;
     }
 
+    /// <summary>#11073: the engine edition and SQL Server major version of the newest server properties row at or before
+    /// <paramref name="asOf"/> (<see cref="PropertiesSql"/>), each null when the store has no such row or the row has none.</summary>
+    public static async Task<(int? EngineEdition, int? MajorVersion)> ReadEditionAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime asOf, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        await using var command = postgres.CreateCommand(PropertiesSql);
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(StoreInstant(asOf));
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return (null, null);
+        }
+
+        int? engineEdition = reader.IsDBNull(2) ? null : Convert.ToInt32(reader.GetValue(2), CultureInfo.InvariantCulture);
+        return (engineEdition, MajorVersionOf(reader.IsDBNull(1) ? null : reader.GetString(1)));
+    }
+
     /// <summary><see cref="ReadAsync"/> for a server whose <paramref name="engineKind"/> the caller already read with
     /// <see cref="ReadEngineKindAsync"/> (#10677), so a caller that needs the kind for another section reads it once.</summary>
     public static async Task<SqlLimitsStoreFacts> ReadForEngineKindAsync(
