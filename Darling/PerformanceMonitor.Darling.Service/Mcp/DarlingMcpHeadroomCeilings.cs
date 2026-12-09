@@ -318,7 +318,7 @@ internal static class DarlingMcpHeadroomCeilings
 
     /// <summary>class_rank_note for <paramref name="moved"/> consumers listed later (#10536), with each far-below class their links name in
     /// its record's own sentence (<see cref="DarlingMcpAppliedChangesSection.ClassSentence"/>).</summary>
-    private static string ClassRankNoteOf(int moved, IReadOnlyList<PerfCastAppliedClassRecord> classes, bool leadMoved)
+    private static string ClassRankNoteOf(int moved, List<PerfCastAppliedClassRecord> classes, bool leadMoved)
     {
         string names = string.Join(" or ", classes.Select(c => c.ChangeClass));
         string delivers = classes.Count == 1 ? "that class delivers" : "each of those classes delivers";
