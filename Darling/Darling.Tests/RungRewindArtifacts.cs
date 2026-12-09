@@ -1156,6 +1156,10 @@ CREATE OR REPLACE VIEW collect.v_database_size_stats AS SELECT * FROM collect.da
         // V349 (#11042): the resource_governor_stats request_max_memory_grant_percent column, the probe's sentinel. The rewind drops it, so a re-run of
         // V349 adds it again, NULL on every row.
         new(349, "hasResourceGovernorGrantPercent", "ALTER TABLE IF EXISTS collect.resource_governor_stats DROP COLUMN IF EXISTS request_max_memory_grant_percent;"),
+        // V350 (#10165): the query_snapshots command column, the probe's sentinel. The rewind drops it, so a re-run of V350 adds it again, NULL on every row.
+        new(350, "hasQuerySnapshotCommand", @"DROP VIEW IF EXISTS collect.v_query_snapshots;
+ALTER TABLE IF EXISTS collect.query_snapshots DROP COLUMN IF EXISTS command;
+CREATE OR REPLACE VIEW collect.v_query_snapshots AS SELECT * FROM collect.query_snapshots;"),
     ];
 
     /// <summary>
