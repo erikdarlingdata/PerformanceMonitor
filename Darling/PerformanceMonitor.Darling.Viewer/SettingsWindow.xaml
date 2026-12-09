@@ -466,11 +466,11 @@
                                     <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertLongRunningJobCheckBox}" x:Name="AlertLongRunningJobMultiplierBox" Width="45" Text="3" Margin="6,0,0,0" VerticalAlignment="Center"/>
                                     <TextBlock Text="x historical average" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
-                                    <TextBlock Text="Also alert when a job runs longer than" VerticalAlignment="Center" Margin="12,0,0,0"
+                                    <TextBlock x:Name="AlertLongRunningJobMaxMinutesLabel" TextWrapping="Wrap" Text="Also alert when a job runs longer than" VerticalAlignment="Center" Margin="12,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
-                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertLongRunningJobCheckBox}" AutomationProperties.Name="Long-running job limit in minutes" x:Name="AlertLongRunningJobMaxMinutesBox" Width="55" Text="0" Margin="6,0,0,0" VerticalAlignment="Center"
+                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertLongRunningJobMaxMinutesLabel}" x:Name="AlertLongRunningJobMaxMinutesBox" Width="55" Text="0" Margin="6,0,0,0" VerticalAlignment="Center"
                                              ToolTip="Only jobs with at least one successful run in the last 30 days count. A job with no successful run in that time never fires on this limit."/>
-                                    <TextBlock Text="minutes (0 = off)" VerticalAlignment="Center" Margin="2,0,0,0"
+                                    <TextBlock TextWrapping="Wrap" Text="minutes (0 = off)" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
