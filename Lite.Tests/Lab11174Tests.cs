@@ -69,7 +69,7 @@ CROSS JOIN range({Dbs}) AS dd(d) CROSS JOIN range({Qs}) AS qq(q) CROSS JOIN (VAL
 
     private static string Hash(IEnumerable<DuckDbFactCollector.PlanRegressionCandidate> rows, int leftOut)
     {
-        var json = JsonSerializer.Serialize(rows.ToList()) + "|" + leftOut;
+        var json = JsonSerializer.Serialize(rows.ToList());
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(json)))[..16];
     }
 
@@ -130,7 +130,7 @@ CROSS JOIN range({Dbs}) AS dd(d) CROSS JOIN range({Qs}) AS qq(q) CROSS JOIN (VAL
                 var t0 = Stopwatch.GetTimestamp();
                 var (rows, time) = await collector.ReadPlanRegressionCostAsync(ctx, plan);
                 var ms = (long)Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
-                return (ms, time, Hash(rows, time.LeftOut), tally.Builds, rows.Count + time.LeftOut);
+                return (ms, time, Hash(rows, time.LeftOut) + " left " + time.LeftOut, tally.Builds, rows.Count + time.LeftOut);
             }
 
             foreach (var (id, _, _) in Servers)
