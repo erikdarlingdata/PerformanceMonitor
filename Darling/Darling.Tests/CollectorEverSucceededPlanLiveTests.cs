@@ -36,8 +36,9 @@ public sealed class CollectorEverSucceededPlanLiveTests
     private static readonly string[] s_otherCollectors =
         ["wait_stats", "cpu_utilization", "memory_stats", "file_io_stats", "perfmon_stats", "query_stats", "procedure_stats", "blocking", "deadlocks", "tempdb_stats"];
 
-    /// <summary>The other collectors write every 15 minutes, so one day holds this many of their SUCCESS rows for the all-failed server.</summary>
-    private static readonly int s_otherRowsPerDay = s_otherCollectors.Length * 96;
+    /// <summary>The other collectors write every minute, as the per-minute collectors of a store do, so one day holds this many of their
+    /// SUCCESS rows for the all-failed server, beside server_config's 24.</summary>
+    private static readonly int s_otherRowsPerDay = s_otherCollectors.Length * 1440;
 
     [Fact]
     public async Task TheProbe_SeeksTheWatermarkIndex_ForOneCollector_AndStopsBeforeACompressedChunk_AgainstDevPostgres()
@@ -61,7 +62,7 @@ public sealed class CollectorEverSucceededPlanLiveTests
         /* No assertion depends on where a chunk boundary falls: 8 days of 1-day chunks leave at least 4 older than 3 days in any layout. */
         var now = DateTime.SpecifyKind(LiveClock.Now(), DateTimeKind.Unspecified);
         var nextId = 9_110_440_000_000L;
-        nextId = await InsertRunsAsync(connection, ct, AllFailedServerId, s_otherCollectors, now, TimeSpan.FromMinutes(15), "SUCCESS", nextId);
+        nextId = await InsertRunsAsync(connection, ct, AllFailedServerId, s_otherCollectors, now, TimeSpan.FromMinutes(1), "SUCCESS", nextId);
         nextId = await InsertRunsAsync(connection, ct, AllFailedServerId, ["server_config"], now, TimeSpan.FromHours(1), "TIMEOUT", nextId);
         await InsertRunsAsync(connection, ct, HealthyServerId, ["server_config"], now, TimeSpan.FromHours(1), "SUCCESS", nextId);
 
@@ -88,6 +89,8 @@ public sealed class CollectorEverSucceededPlanLiveTests
            row is fetched and rejected. The status-keyed index walks the server's SUCCESS rows and rejects every other collector's. */
         Assert.Contains("idx_collection_log_watermark", allFailed, StringComparison.Ordinal);
         Assert.DoesNotContain("idx_collection_log_status_time", allFailed, StringComparison.Ordinal);
+        /* Nor (server_id, collection_time), which holds no collector and walks every row the server logged in the chunk. */
+        Assert.DoesNotContain("idx_collection_log_time ", allFailed, StringComparison.Ordinal);
         var removed = Regex.Matches(allFailed, @"Rows Removed by Filter: (\d+)").Sum(m => long.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture));
         Assert.True(removed < s_otherRowsPerDay, $"the all-failed probe rejected {removed} rows, so it read other collectors' rows:\n{allFailed}");
         /* A compressed chunk gives up only server_config's segment: at most its hourly rows, never the other collectors' 15-minute rows. */
