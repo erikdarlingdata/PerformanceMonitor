@@ -797,6 +797,8 @@ internal static class DarlingMcpHeadroomTenants
                 attributed_share = r.Share is not { } gs ? null : new
                 {
                     share_percent = gs.SharePercent,
+                    // #11158: the part of share_percent in the groups that can be tenants under this call's include and exclude lists.
+                    user_groups_share_percent = gs.UserGroupsSharePercent,
                     counted_hours = gs.CountedHours,
                     server_cpu_not_counted_hours = gs.ServerCpuNotCountedHours,
                     workload_group_cpu_not_collected_hours = gs.DatabaseCpuNotCollectedHours,

@@ -336,7 +336,23 @@ public static class TenantGrowthEngine
         var counted = new HashSet<DateTime>(countedHours);
         int serverNotCounted = attributedByHour.Keys.Count(h => !serverByHour.ContainsKey(h));
         int databaseNotCollected = serverByHour.Keys.Count(h => !attributedByHour.ContainsKey(h));
-        var share = AttributedShare(countedHours, attributedByHour, serverByHour, serverNotCounted, databaseNotCollected, w);
+        /* #11158: for workload groups the share is split into the groups that can be tenants under this call's include and exclude lists
+           (default among them only when tenant_include names it exactly) and the rest: internal, default when it is not a tenant, and any
+           group a list leaves out. */
+        GroupSplit? split = null;
+        if (request.Unit == TenantUnitKind.WorkloadGroup)
+        {
+            var userGroups = new HashSet<TenantDatabaseInput>(candidates, ReferenceEqualityComparer.Instance);
+            var userByHour = byDatabase
+                .Where(d => userGroups.Contains(d.Database))
+                .SelectMany(d => d.Hours)
+                .GroupBy(kv => kv.Key)
+                .ToDictionary(g => g.Key, g => g.Sum(kv => kv.Value));
+            bool defaultIsUser = all.Any(d => string.Equals(d.DatabaseName, DefaultGroupName, StringComparison.OrdinalIgnoreCase));
+            split = new GroupSplit(userByHour, candidates.Count, all.Count - candidates.Count, defaultIsUser);
+        }
+
+        var share = AttributedShare(countedHours, attributedByHour, serverByHour, serverNotCounted, databaseNotCollected, w, split);
 
         /* #10539: the schema unit's placement floor, over the counted hours that also have statement CPU. Every schema counts toward the
            CPU tied to schemas, a never-tenant or listed-out one too. */
@@ -781,23 +797,57 @@ public static class TenantGrowthEngine
     /// <summary>The 0-based index of the nearest rank at <paramref name="fraction"/> of <paramref name="count"/> ascending values.</summary>
     private static int NearestRank(int count, double fraction) => Math.Clamp((int)Math.Ceiling(fraction * count - 1e-9) - 1, 0, count - 1);
 
+    /// <summary>The name of the Resource Governor group that is a tenant only when tenant_include names it exactly.</summary>
+    private const string DefaultGroupName = "default";
+
+    /// <summary>#11158: the workload group share's split. <paramref name="UserByHour"/> is the CPU of the groups that can be tenants under
+    /// the call's lists, per hour in percent of today's CPUs, <paramref name="UserGroups"/> how many such groups, <paramref name="ListedOut"/>
+    /// how many other groups the lists leave out, and <paramref name="DefaultIsUser"/> whether default is among the groups that can be tenants.</summary>
+    private sealed record GroupSplit(Dictionary<DateTime, double> UserByHour, int UserGroups, int ListedOut, bool DefaultIsUser);
+
+    /// <summary>A percent as the share sentence shows it, to one decimal, with a value above 0 that rounds to 0 shown as under 0.1%.</summary>
+    private static string SharePart(double percent) => percent > 0 && Math.Round(percent, 1) == 0
+        ? "under 0.1%"
+        : string.Create(CultureInfo.InvariantCulture, $"{percent:0.#}%");
+
     private static TenantAttributedShare AttributedShare(
         List<DateTime> countedHours,
         Dictionary<DateTime, double> attributedByHour,
         Dictionary<DateTime, double> serverByHour,
         int serverNotCounted,
         int databaseNotCollected,
-        Words w)
+        Words w,
+        GroupSplit? split = null)
     {
         double attributed = countedHours.Sum(h => attributedByHour[h]);
         double server = countedHours.Sum(h => serverByHour[h]);
-        double? share = countedHours.Count > 0 && server > 0 ? attributed / server * 100.0 : null;
+        double? share = countedHours.Count > 0 && server > 0 && double.IsFinite(attributed / server) ? attributed / server * 100.0 : null;
+        /* #11158: the user groups' part over the same counted hours and the same server CPU, and the rest of the share beside it. */
+        double? userShare = null;
+        if (split is not null && share is not null)
+        {
+            double u = countedHours.Sum(h => split.UserByHour.GetValueOrDefault(h)) / server * 100.0;
+            userShare = double.IsFinite(u) ? u : null;
+        }
+        string splitText = "";
+        if (split is not null && share is double whole && userShare is double user)
+        {
+            string rest = split.DefaultIsUser ? "the internal group" : "the internal and default groups";
+            if (split.ListedOut > 0)
+                rest += string.Create(CultureInfo.InvariantCulture, $" and the {CountText.Plural(split.ListedOut, "group")} tenant_include and tenant_exclude leave out");
+            string users = string.Create(CultureInfo.InvariantCulture, $"the {CountText.Plural(split.UserGroups, "user group")}");
+            splitText = $"{SharePart(Math.Max(0, whole - user))} in {rest}, and {SharePart(user)} in {users}";
+            if (user == 0)
+                splitText += ". No user group used CPU in those hours";
+        }
+
         /* The sentence names no cause for the CPU not tied to a database: the store does not say what it is. Over 100%, the statement CPU
            and the server's CPU disagree on this server, so the share is not a fraction of anything and the projection leans on the line. */
         string measured = share is double s
             ? s > 100.0
                 ? string.Create(CultureInfo.InvariantCulture, $"The CPU tied to {w.Tied} is {s:0.#}% of server CPU over the {CountText.Plural(countedHours.Count, "hour")} both measured, more than the server's CPU, so the two measures do not compare hour for hour on this server. The projection follows the checked line, not the share.")
-                : string.Create(CultureInfo.InvariantCulture, $"The CPU tied to {w.Tied} is {s:0.#}% of server CPU over the {CountText.Plural(countedHours.Count, "hour")} both measured. The CPU not tied to a {w.Noun} moves with the checked line.")
+                    + (splitText.Length == 0 ? "" : $" Of the share, {splitText}.")
+                : string.Create(CultureInfo.InvariantCulture, $"The CPU tied to {w.Tied} is {s:0.#}% of server CPU over the {CountText.Plural(countedHours.Count, "hour")} both measured{(splitText.Length == 0 ? "" : ": " + splitText)}. The CPU not tied to a {w.Noun} moves with the checked line.")
             : countedHours.Count == 0
                 ? $"No hour has both a counted server CPU hour and {w.Noun} CPU, so no share of server CPU is tied to {w.Tied}."
                 : string.Create(CultureInfo.InvariantCulture, $"Server CPU is 0 over the {CountText.Plural(countedHours.Count, "hour")} both measured, so no share of it is tied to {w.Tied}.");
@@ -813,7 +863,10 @@ public static class TenantGrowthEngine
         }
 
         string sentence = leftOut.Count == 0 ? measured : measured + " Left out: " + string.Join(", and ", leftOut) + ".";
-        return new TenantAttributedShare(share is double v ? Math.Round(v, 2) : null, countedHours.Count, serverNotCounted, databaseNotCollected, sentence);
+        return new TenantAttributedShare(share is double v ? Math.Round(v, 2) : null, countedHours.Count, serverNotCounted, databaseNotCollected, sentence)
+        {
+            UserGroupsSharePercent = userShare is double us ? Math.Round(us, 2) : null,
+        };
     }
 
     private static TenantCpuCheck Check(List<DateTime> countedHours, Dictionary<DateTime, double> attributedByHour, Dictionary<DateTime, double> serverByHour, Words w)

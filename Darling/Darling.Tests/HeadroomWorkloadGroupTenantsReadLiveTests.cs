@@ -502,6 +502,68 @@ FROM unnest(string_to_array($4, ',')) WITH ORDINALITY AS s(status, n)",
         });
     }
 
+    /// <summary>#11158: internal at 30% and default at 20% of server CPU every hour, and the one user group g1 at
+    /// <paramref name="userGroupShare"/> of it, each collected at half past over its hour.</summary>
+    private static Task SplitGroupCpuAsync(NpgsqlConnection c, CancellationToken ct, double userGroupShare) =>
+        DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.resource_governor_stats
+    (collection_id, collection_time, server_id, server_name, group_id, group_name, pool_id, statistics_start_time, total_cpu_usage_ms,
+     total_request_count, delta_cpu_usage_ms, delta_request_count, delta_pool_cpu_usage_ms, sample_interval_seconds)
+SELECT (extract(epoch FROM t)::bigint / 3600) * 100 + d.n, t + interval '30 minutes', $1, $2, d.n, d.g, 2, $3::timestamp - interval '1 day', 0, 0,
+       round(d.share * " + ServerPercentSql + @" / 100.0 * 8 * 3600 * 1000)::bigint, 10, 0, 3600
+FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval '1 hour') AS t
+CROSS JOIN (VALUES (1, 'internal', 0.30::float8), (2, 'default', 0.20::float8), (256, 'g1', $6::float8)) AS d(n, g, share)",
+            BoxId, BoxServer, DarlingMcpTestData.Naive(From), DarlingMcpTestData.Naive(AsOf), DarlingMcpTestData.Naive(BurstDay), userGroupShare);
+
+    /// <summary>#11158: the attributed share is split into internal and default and the one user group, each part in its own numbers,
+    /// over the 504 counted hours. With g1 at 0% the whole 50% is internal and default and the sentence says no user group used CPU, and
+    /// with g1 at 30% the share is 80%, 50% of it internal and default and 30% g1.</summary>
+    [Theory]
+    [InlineData(0.0, 50.0, 0.0, "The CPU tied to workload groups is 50% of server CPU over the 504 hours both measured: 50% in the internal and default groups, and 0% in the 1 user group. No user group used CPU in those hours. The CPU not tied to a workload group moves with the checked line.")]
+    [InlineData(0.30, 80.0, 30.0, "The CPU tied to workload groups is 80% of server CPU over the 504 hours both measured: 50% in the internal and default groups, and 30% in the 1 user group. The CPU not tied to a workload group moves with the checked line.")]
+    public async Task The_attributed_share_splits_internal_and_default_from_the_user_group(double userGroupShare, double share, double userShare, string sentence)
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await CpuAsync(c, ct, BoxId, BoxServer);
+            await SplitGroupCpuAsync(c, ct, userGroupShare);
+        }, async (postgres, ct) =>
+        {
+            var root = await AnswerAsync(postgres, 1, ct);
+            Assert.Equal("ok", Text(root, "tenants_status"));
+            var attributed = root.GetProperty("tenants").GetProperty("attributed_share");
+            Assert.Equal(504, attributed.GetProperty("counted_hours").GetInt32());
+            Assert.Equal(share, attributed.GetProperty("share_percent").GetDouble(), 2);
+            Assert.Equal(userShare, attributed.GetProperty("user_groups_share_percent").GetDouble(), 2);
+            Assert.Equal(sentence, attributed.GetProperty("sentence").GetString());
+        });
+    }
+
+    /// <summary>#11158: a tenant_include entry of exactly default makes default a user group, so its 20% moves to the user part, and a
+    /// group the include leaves out (g1 under an include of default alone) stays in the other part beside internal.</summary>
+    [Fact]
+    public async Task A_tenant_include_of_default_counts_default_as_a_user_group_in_the_split()
+    {
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await CpuAsync(c, ct, BoxId, BoxServer);
+            await SplitGroupCpuAsync(c, ct, 0.30);
+        }, async (postgres, ct) =>
+        {
+            var both = (await AnswerAsync(postgres, 1, ct, include: "default,g1")).GetProperty("tenants").GetProperty("attributed_share");
+            Assert.Equal(80.0, both.GetProperty("share_percent").GetDouble(), 2);
+            Assert.Equal(50.0, both.GetProperty("user_groups_share_percent").GetDouble(), 2);
+            Assert.Equal("The CPU tied to workload groups is 80% of server CPU over the 504 hours both measured: 30% in the internal group, and 50% in the 2 user groups. The CPU not tied to a workload group moves with the checked line.",
+                both.GetProperty("sentence").GetString());
+
+            var defaultOnly = (await AnswerAsync(postgres, 1, ct, include: "default")).GetProperty("tenants").GetProperty("attributed_share");
+            Assert.Equal(80.0, defaultOnly.GetProperty("share_percent").GetDouble(), 2);
+            Assert.Equal(20.0, defaultOnly.GetProperty("user_groups_share_percent").GetDouble(), 2);
+            Assert.Equal("The CPU tied to workload groups is 80% of server CPU over the 504 hours both measured: 60% in the internal group and the 1 group tenant_include and tenant_exclude leave out, and 20% in the 1 user group. The CPU not tied to a workload group moves with the checked line.",
+                defaultOnly.GetProperty("sentence").GetString());
+        });
+    }
+
     /// <summary>#10975: with as_of on the hour, as_of's hour holds only the row stamped at as_of, whose interval lies in the hour
     /// before. 60 requests at 04:30 and 60 at 05:00, each over half an hour, in (04:00, 05:00] are 120 an hour, not 60.</summary>
     [Fact]
