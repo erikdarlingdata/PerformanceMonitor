@@ -769,7 +769,8 @@
           "CredentialManagement": "[1.0.2, )",
           "Microsoft.Extensions.Logging.Abstractions": "[11.0.0, )",
           "ModelContextProtocol": "[2.4.1, )",
-          "ModelContextProtocol.Extensions.Skills": "[2.4.1, )"
+          "ModelContextProtocol.Extensions.Skills": "[2.4.1, )",
+          "ModelContextProtocol.Extensions.Tasks": "[2.4.1, )"
         }
       },
       "performancemonitor.notifications": {
@@ -982,6 +983,15 @@
         "requested": "[2.4.1, )",
         "resolved": "2.4.1",
         "contentHash": "9Z+54Tbz8ohwphcn9uvU5yGyokpSBHA+tSbheG/XQ138b+Sn0M/Zn0F18uEM5yKNB/3eCS+OGzBLZuejwYW71A==",
+        "dependencies": {
+          "ModelContextProtocol": "[2.4.1]"
+        }
+      },
+      "ModelContextProtocol.Extensions.Tasks": {
+        "type": "CentralTransitive",
+        "requested": "[2.4.1, )",
+        "resolved": "2.4.1",
+        "contentHash": "bEsz5Vxr3LjqqlciMIAHLsYvpWO1p7mUVIEHbd6on39zekixY6Wa2pCDAOswx6jV7npSP1XFgPd6NfL8kyc7Yg==",
         "dependencies": {
           "ModelContextProtocol": "[2.4.1]"
         }

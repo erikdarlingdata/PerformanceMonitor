@@ -201,25 +201,34 @@ public sealed class DarlingMcpHeadroomTools
             var tenantStorage = tenants?.Result?.Storage;
             using var together = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             var sectionsToken = together.Token;
+            var sources = new SectionSources();
             // #10677: the ceilings take the engine kind the limits read found, and the CPU counts the projection converted its hours at.
-            var ceilingsTask = TogetherAsync(together, DarlingMcpHeadroomCeilings.ReadSectionAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, lookahead_days, projection, DarlingMcpHeadroomCeilings.ReadSeconds, logger, sectionsToken, read.EngineEdition, resolved.ServerName,
+            var ceilingsTask = TogetherAsync(together, sources, "ceilings", () => DarlingMcpHeadroomCeilings.ReadSectionAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, lookahead_days, projection, DarlingMcpHeadroomCeilings.ReadSeconds, logger, sectionsToken, read.EngineEdition, resolved.ServerName,
                 limits.EngineKind, computed.Request.CpuCounts));
             /* #10534: the resize section reuses the live projection: nothing the adapter reads is removed by a quiet answer, so a quiet
                server still gets it. A tripped #10531 guardrail, read with the projection, makes it low confidence as it makes the CPU answer.
                #11048: it takes the engine kind the limits read found. */
-            var resizeTask = TogetherAsync(together, DarlingMcpHeadroomResizeSection.ReadSectionAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, computed.Request, projection, DarlingMcpHeadroomResizeSection.ReadSeconds, logger, sectionsToken,
+            var resizeTask = TogetherAsync(together, sources, "resize", () => DarlingMcpHeadroomResizeSection.ReadSectionAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, computed.Request, projection, DarlingMcpHeadroomResizeSection.ReadSeconds, logger, sectionsToken,
                 guardrailTripped: computed.Guardrail?.Tripped == true, knownEngineKind: limits.EngineKind));
             /* #10535: the plan risks of the top queries by CPU under data growth, read on every answer (quiet servers included) under the
                section's own deadline, with the engine kind the limits read found. #11048: its ranking takes the hours the CPU read found
                holding a CPU sample over the same window, so the call scans the raw CPU rows once. */
-            var planRiskTask = TogetherAsync(together, DarlingMcpHeadroomPlanRisk.ReadSectionAsync(postgres, resolved.ServerId, resolved.DisplayName, "get_headroom_projection", windowEnd, lookback_days,
+            var planRiskTask = TogetherAsync(together, sources, "plan_risk", () => DarlingMcpHeadroomPlanRisk.ReadSectionAsync(postgres, resolved.ServerId, resolved.DisplayName, "get_headroom_projection", windowEnd, lookback_days,
                 DarlingMcpHeadroomPlanRisk.ReadSeconds, logger, sectionsToken, limits.EngineKind, read.CpuHours.Select(h => h.HourUtc).ToList()));
             /* #10525: the storage section, read after the CPU projection so a storage failure never costs the CPU answer. */
-            var storageTask = TogetherAsync(together, StorageProjectAsync(postgres, resolved.ServerId, DarlingMcpHeadroomTenants.StorageDatabaseName(database_name, tenantStorage), windowEnd, lookahead_days, boxed, cpuAnswered: true, logger, sectionsToken,
+            var storageTask = TogetherAsync(together, sources, "storage", () => StorageProjectAsync(postgres, resolved.ServerId, DarlingMcpHeadroomTenants.StorageDatabaseName(database_name, tenantStorage), windowEnd, lookahead_days, boxed, cpuAnswered: true, logger, sectionsToken,
                 DarlingMcpHeadroomTenants.Addition(tenantStorage), DarlingMcpHeadroomTenants.UpperAddition(tenantStorage),
                 DarlingMcpHeadroomTenants.DatabaseAddition(tenantStorage), DarlingMcpHeadroomTenants.UpperDatabaseAddition(tenantStorage)));
-            var maintenanceTask = TogetherAsync(together, DarlingMcpHeadroomMaintenance.ReadAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, logger, sectionsToken));
-            await AllSectionsAsync(cancellationToken, ceilingsTask, resizeTask, planRiskTask, storageTask, maintenanceTask);
+            var maintenanceTask = TogetherAsync(together, sources, "maintenance", () => DarlingMcpHeadroomMaintenance.ReadAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, logger, sectionsToken));
+            try
+            {
+                await AllSectionsAsync(cancellationToken, ceilingsTask, resizeTask, planRiskTask, storageTask, maintenanceTask);
+            }
+            finally
+            {
+                // #11137: every section has ended here (AllSectionsAsync waits for each first), so each has added its note.
+                sources.NoteSlowest();
+            }
             var ceilingsSection = await ceilingsTask;
             var ceilingsNode = ceilingsSection.Node;
             var resizeSection = await resizeTask;
@@ -727,18 +736,76 @@ public sealed class DarlingMcpHeadroomTools
         }
     }
 
-    /// <summary>#11048: one of the sections that read together. A section that throws cancels <paramref name="together"/>, the token the
-    /// others read on, so they stop instead of reading on for an answer that will not be given.</summary>
-    private static async Task<T> TogetherAsync<T>(CancellationTokenSource together, Task<T> section)
+    /// <summary>#11048: one of the sections that read together, started here. A section that throws cancels <paramref name="together"/>, the
+    /// token the others read on, so they stop instead of reading on for an answer that will not be given. #11137: the section's source
+    /// note goes to <paramref name="sources"/> with its elapsed time, so the call keeps the slowest section's source, not the last one
+    /// noted.</summary>
+    private static async Task<T> TogetherAsync<T>(CancellationTokenSource together, SectionSources sources, string name, Func<Task<T>> section)
     {
+        var capture = ReadScope.CaptureSources();
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
         try
         {
-            return await section;
+            return await section();
         }
         catch
         {
             await together.CancelAsync();
             throw;
+        }
+        finally
+        {
+            sources.Add(name, capture, System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+        }
+    }
+
+    /// <summary>Test seam (#11137): the elapsed time, in milliseconds, each section that reads together is taken to have run, by section
+    /// name (ceilings, resize, plan_risk, storage, maintenance), in place of its measured time. Unset in production.</summary>
+    internal static readonly AsyncLocal<Func<string, double>?> TestOnlySectionElapsedMs = new();
+
+    /// <summary>#11137: the source each section that reads together noted, with its elapsed time. The call's source is the slowest
+    /// section's, as that section is the most of the call's time: the same source for the same call whatever order the sections finish
+    /// in. Equal times keep the section listed first in <see cref="Order"/>.</summary>
+    private sealed class SectionSources
+    {
+        /// <summary>The sections in the order they are started.</summary>
+        internal static readonly string[] Order = ["ceilings", "resize", "plan_risk", "storage", "maintenance"];
+
+        private readonly Func<string, double>? _elapsedOf = TestOnlySectionElapsedMs.Value;
+        private readonly List<(string Name, string Source, string? Reason, double ElapsedMs)> _noted = [];
+
+        internal void Add(string name, ReadScope.SourceCapture capture, double elapsedMs)
+        {
+            string? source;
+            string? reason;
+            lock (capture)
+            {
+                source = capture.Source;
+                reason = capture.Reason;
+            }
+
+            if (source is null)
+                return;
+            lock (_noted)
+                _noted.Add((name, source, reason, _elapsedOf?.Invoke(name) ?? elapsedMs));
+        }
+
+        /// <summary>Notes the slowest section's source on the call's scope. A call whose sections noted none notes nothing, so the source
+        /// the CPU read noted stays.</summary>
+        internal void NoteSlowest()
+        {
+            (string Name, string Source, string? Reason, double ElapsedMs)? slowest = null;
+            lock (_noted)
+            {
+                foreach (var noted in _noted.OrderBy(n => Array.IndexOf(Order, n.Name)))
+                {
+                    if (slowest is null || noted.ElapsedMs > slowest.Value.ElapsedMs)
+                        slowest = noted;
+                }
+            }
+
+            if (slowest is { } kept)
+                ReadScope.NoteSource(kept.Source, kept.Reason);
         }
     }
 

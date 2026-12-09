@@ -916,7 +916,7 @@ LIMIT 1";
         return result as string;
     }
 
-    public async Task<string?> GetCachedProcedurePlanAsync(int serverId, string planHandle)
+    public async Task<string?> GetCachedProcedurePlanAsync(int serverId, string planHandle, CancellationToken cancellationToken = default)
     {
         const string query = @"
 SELECT query_plan_xml
@@ -928,12 +928,12 @@ AND   query_plan_xml <> ''
 ORDER BY collection_time DESC
 LIMIT 1";
 
-        using var connection = await OpenConnectionAsync();
+        using var connection = await OpenConnectionAsync(timer: null, cancellationToken);
         using var cmd = connection.CreateCommand();
         cmd.CommandText = query;
         cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = serverId });
         cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = planHandle });
-        var result = await cmd.ExecuteScalarAsync();
+        var result = await cmd.ExecuteScalarAsync(cancellationToken);
         return result as string;
     }
 

@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -24,10 +25,17 @@ namespace Darling.Tests;
 /// #11045: a server with one server_config capture answers empty, and the answer says how captures are stored on each schedule:
 /// hourly by default, and every successful run on a daily or slower one. A frequency of 2,880 minutes stores one capture every two
 /// days, so "once a day" overstates it.
+///
+/// <para>#11135: <c>ServerConfigChangeGate.ShouldWriteAsync</c> stores every run of an on-load-only schedule (frequency 0
+/// with no run time) too, so the empty answer and both served descriptions define a daily or slower schedule in the same words,
+/// with that case named.</para>
 /// </summary>
 [Collection("live-postgres")]
 public sealed class ServerConfigChangesCadenceNoteLiveTests
 {
+    /// <summary>The definition of a daily or slower schedule, as every place that gives it words it.</summary>
+    private const string DailyOrSlowerSchedule = "daily or slower schedule (a run time, a frequency of a day or more, or on-load only)";
+
     private const string ServerName = "darling-mcp-confighist-cadence";
     private static readonly int ServerId = ServerIdHelper.GetDeterministicHashCode(ServerName);
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
@@ -67,7 +75,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
             var message = root.GetProperty("message").GetString()!;
             Assert.StartsWith("Only one server configuration capture is stored", message, StringComparison.Ordinal);
             Assert.Contains("checks the configuration hourly by default", message, StringComparison.Ordinal);
-            Assert.Contains("A daily or slower schedule (a run time, or a frequency of a day or more) stores every successful run.", message, StringComparison.Ordinal);
+            Assert.Contains("A " + DailyOrSlowerSchedule + " stores every successful run.", message, StringComparison.Ordinal);
             Assert.DoesNotContain("once a day", message, StringComparison.Ordinal);
             bodySucceeded = true;
         }
@@ -75,6 +83,17 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
         {
             await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, DeleteAsync);
         }
+    }
+
+    /// <summary>#11135: the description each tool serves in tools/list defines a daily or slower schedule with the on-load-only case.</summary>
+    [Theory]
+    [InlineData("get_server_config_changes")]
+    [InlineData("get_server_config")]
+    public void ServedDescription_DefinesADailyOrSlowerScheduleWithTheOnLoadOnlyCase(string toolName)
+    {
+        var served = McpToolsListBudgetTests.Measure().Tools.Single(t => string.Equals(t.Name, toolName, StringComparison.Ordinal)).Served;
+
+        Assert.Contains(DailyOrSlowerSchedule, served, StringComparison.Ordinal);
     }
 
     private static async Task DeleteAsync(NpgsqlConnection connection, CancellationToken ct)
