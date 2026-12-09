@@ -27,6 +27,7 @@ namespace Darling.Tests;
 /// and pg_hba lines for 127.0.0.1 only. A role whose name starts <c>pmk_md5_</c> signs in with MD5 instead, for the refusal test. Stopped and
 /// deleted when the class ends. Its superuser connection pins search_path, so a test's own reads never run a planted operator.
 /// </summary>
+/* #1776 own-store: this fixture boots its own cluster on its own port and never writes to the shared DARLING_TEST_PG store. */
 public sealed class ScramTlsCluster : IAsyncLifetime
 {
     public const string Superuser = "darling";
