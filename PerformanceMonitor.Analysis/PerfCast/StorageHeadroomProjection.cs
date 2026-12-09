@@ -730,7 +730,7 @@ public static class StorageHeadroomProjection
             var fullBy = asOfUtc.AddDays(Math.Max(daysToLimit, 0));
             return (StorageProjectionStatus.FullBy, fullBy, $"Full by {fullBy.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)} at the {limitName}, {Mb(headroom)} left.");
         }
-        return (StorageProjectionStatus.NotFullWithinLookahead, null, $"No limit reached within {DaysWords(lookaheadDays)},{Mb(headroom)} left to the {limitName}.");
+        return (StorageProjectionStatus.NotFullWithinLookahead, null, $"No limit reached within {DaysWords(lookaheadDays)}, {Mb(headroom)} left to the {limitName}.");
     }
 
     /// <summary>When the projection at <paramref name="multiplier"/>, a straight line from the latest reading along the
