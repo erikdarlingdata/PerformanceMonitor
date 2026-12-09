@@ -980,11 +980,13 @@ public static class PgTableTuning
         "ALTER TABLE collect.query_store_hash_daily SET (autovacuum_vacuum_scale_factor = 0.05, autovacuum_vacuum_threshold = 10000)",
         "ALTER TABLE collect.query_store_top_daily SET (autovacuum_vacuum_scale_factor = 0.05, autovacuum_vacuum_threshold = 10000)",
         "ALTER TABLE collect.plan_regression_daily SET (autovacuum_vacuum_scale_factor = 0.05, autovacuum_vacuum_threshold = 10000)",
-        /* #9111: the Query Store closed-day rollups. query_store_grid_daily and query_store_slicer_hourly clear a day and insert it again on every build and
-           every rebuild of a marked day, and both age out the days below the retention floor, so they follow query_store_top_daily. The built-days table and
-           the tick heartbeat are one row per (server, day) and per server, updated in place; they take the smaller trigger. */
+        /* #9111: the Query Store closed-day rollups. query_store_grid_daily, query_store_slicer_hourly and (#11061) query_store_slicer_hour_rollup clear a
+           day and insert it again on every build and every rebuild of a marked day, and all three age out the days below the retention floor, so they follow
+           query_store_top_daily. The built-days table and the tick heartbeat are one row per (server, day) and per server, updated in place; they take the
+           smaller trigger. */
         "ALTER TABLE collect.query_store_grid_daily SET (autovacuum_vacuum_scale_factor = 0.05, autovacuum_vacuum_threshold = 10000)",
         "ALTER TABLE collect.query_store_slicer_hourly SET (autovacuum_vacuum_scale_factor = 0.05, autovacuum_vacuum_threshold = 10000)",
+        "ALTER TABLE collect.query_store_slicer_hour_rollup SET (autovacuum_vacuum_scale_factor = 0.05, autovacuum_vacuum_threshold = 10000)",
         "ALTER TABLE collect.query_store_closed_day_built SET (autovacuum_vacuum_scale_factor = 0.02, autovacuum_vacuum_threshold = 1000)",
         "ALTER TABLE collect.query_store_closed_day_tick SET (autovacuum_vacuum_scale_factor = 0.02, autovacuum_vacuum_threshold = 1000)",
         /* #9482: the clutter plan rollups are plain tables, so the hypertable insert sweep never reaches them. They are written an hour or a

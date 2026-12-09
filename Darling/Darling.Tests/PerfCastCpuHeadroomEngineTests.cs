@@ -533,16 +533,31 @@ public sealed class PerfCastCpuHeadroomEngineTests
     }
 
     [Fact]
-    public void TenantLoadClampSpeaksOfTheTenantsNotTheQueriesMultiplier()
+    public void TenantLoadSentenceSpeaksOfTheTenantsAddedLoad_NotOfQueries()
     {
-        // #11073: on a tenant load the multiplier comes from tenants_to_add, so the clamp names what the tenants come to.
+        // #11116: with tenants_to_add the CPU sentence read "at 1.1x queries" though the caller multiplied no queries.
+        var cpu = Cpu((h, i) => 5.0 + 0.4 * LoadWithSpike(h) + Noise(i));
+        var result = CpuHeadroomEngine.Project(new CpuProjectionRequest(cpu, FourCpus, LoadHours(), AsOf, QueriesMultiplier: 1.1)
+            with { LoadLabel = CpuLoadLabel.DatabaseCpu });
+
+        string sentence = result.Summary!.Headroom.Sentence;
+        Assert.Contains(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"is {result.ProjectedWeeklyPeak:0.#}% at the tenants' added load, 1.1x the CPU tied to databases."), sentence, StringComparison.Ordinal);
+        Assert.Contains("at up to 1.2x the CPU tied to databases", sentence, StringComparison.Ordinal);
+        Assert.DoesNotContain("x queries", sentence, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TenantLoadClamp_IsToldOnlyByTheTenantsAnswer_NotAlsoByTheEngine()
+    {
+        // #11116: the engine's queries_multiplier_clamped (2.0x) and the tenants answer's tenants_clamped (2.00x) said one clamp twice.
         var cpu = Cpu((h, i) => 5.0 + 0.4 * LoadWithSpike(h) + Noise(i));
         var result = CpuHeadroomEngine.Project(new CpuProjectionRequest(cpu, FourCpus, LoadHours(), AsOf, QueriesMultiplier: 2.0)
             with { LoadLabel = CpuLoadLabel.DatabaseCpu });
 
-        var clamp = Assert.Single(result.Summary!.Assumptions, a => a.Key == "queries_multiplier_clamped");
-        Assert.Equal("The tenant load comes to 2.0x the CPU tied to databases, past the highest the server offers, so the projection is at 1.2x.", clamp.Sentence);
-        Assert.DoesNotContain("queries multiplier 2.0x", result.Summary.Headroom.Sentence, StringComparison.Ordinal);
+        Assert.Equal(1.2, result.QueriesMultiplierApplied);
+        Assert.DoesNotContain(result.Summary!.Assumptions, a => a.Key == "queries_multiplier_clamped");
+        Assert.DoesNotContain("past the highest the server offers", result.Summary.Headroom.Sentence, StringComparison.Ordinal);
+        Assert.Contains("at the tenants' added load, 1.2x the CPU tied to databases", result.Summary.Headroom.Sentence, StringComparison.Ordinal);
     }
 
     [Fact]

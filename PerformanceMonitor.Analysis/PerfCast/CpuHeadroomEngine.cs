@@ -396,13 +396,13 @@ public static class CpuHeadroomEngine
         double highestOffered = check.Passed ? check.HighestMultiplier : 1.0;
         double multiplier = check.Passed ? Math.Min(Math.Max(0, requestedMultiplier), highestOffered) : 1.0;
         bool clamped = check.Passed && requestedMultiplier > highestOffered;
-        // A tenant load (any label but batch requests) comes from tenants_to_add, not from a queries multiplier the caller set, so the clamp
-        // speaks of the multiplier the tenants come to (#11073).
-        string? clampSentence = !clamped
+        // A tenant load (any label but batch requests) comes from tenants_to_add, not from a queries multiplier the caller set (#11073).
+        // #11116: on a tenant load the tenants answer's own tenants_clamped says the clamp, to the hundredth, so the engine says it only for a
+        // queries ask: the same clamp told twice, as 1.5x and 1.50x, read as two facts.
+        bool tenantLoad = !ReferenceEquals(label, CpuLoadLabel.BatchRequests);
+        string? clampSentence = !clamped || tenantLoad
             ? null
-            : ReferenceEquals(label, CpuLoadLabel.BatchRequests)
-                ? string.Create(CultureInfo.InvariantCulture, $"The queries multiplier {ShownMultiplierText(requestedMultiplier, 1)}x is past the highest the server offers, so the projection is at {ShownMultiplierText(highestOffered, 1)}x.")
-                : string.Create(CultureInfo.InvariantCulture, $"The tenant load comes to {ShownMultiplierText(requestedMultiplier, 1)}x {label.Load}, past the highest the server offers, so the projection is at {ShownMultiplierText(highestOffered, 1)}x.");
+            : string.Create(CultureInfo.InvariantCulture, $"The queries multiplier {ShownMultiplierText(requestedMultiplier, 1)}x is past the highest the server offers, so the projection is at {ShownMultiplierText(highestOffered, 1)}x.");
         assumptions.Add(new("queries_multiplier", check.Sentence));
         if (!check.Passed && requestedMultiplier != 1.0)
         {
@@ -531,10 +531,14 @@ public static class CpuHeadroomEngine
             : string.Create(CultureInfo.InvariantCulture, $"{lookaheadDays} day{(lookaheadDays == 1 ? "" : "s")}");
         // A lookahead under a week has no weekly peak: its peak is over the days asked.
         string peakName = lookaheadDays >= 7 ? "projected weekly CPU peak" : string.Create(CultureInfo.InvariantCulture, $"projected CPU peak within {lookaheadWords}");
-        string atApplied = multiplier == 1.0 ? "at today's queries" : string.Create(CultureInfo.InvariantCulture, $"at {ShownMultiplierText(multiplier, 1)}x queries");
+        // #11116: a multiplier in words. A tenants ask speaks of the load the tenants add, as the tenants notes do, not of queries the caller
+        // never multiplied. With tenants the load is the label's own (the CPU tied to databases), whose multiplier is the tenants' share of it.
+        string LoadWords(string shown) => tenantLoad ? shown + "x " + label.Load : shown + "x queries";
+        string AtLoad(string shown) => tenantLoad ? "at the tenants' added load, " + LoadWords(shown) : "at " + LoadWords(shown);
+        string atApplied = multiplier == 1.0 ? "at today's queries" : AtLoad(ShownMultiplierText(multiplier, 1));
         // The multiplier whose drop is not known, in full when 2 places show 1.0 (0.999x), so it never reads as today's queries.
         string dropAt = ShownMultiplierText(multiplier, 1) == "1.0"
-            ? string.Create(CultureInfo.InvariantCulture, $"at {multiplier:R}x queries")
+            ? AtLoad(multiplier.ToString("R", CultureInfo.InvariantCulture))
             : atApplied;
         double? reachedAt = null;
         DateTime? reachedAtUtc = null;
@@ -577,14 +581,14 @@ public static class CpuHeadroomEngine
                 // The date comes with the reach given: a multiplier under it (1.205x under a 1.21x reach) has none.
                 reachedAtUtc = multiplier >= reach ? FirstHourOver(multiplier) : null;
                 headroomSentence = reachedAtUtc is DateTime r
-                    ? string.Create(CultureInfo.InvariantCulture, $"The {peakName} reaches the {limitPercent:0.#}% limit at {reach:0.0#}x queries. It is {peakAtMultiplier:0.#}% {atApplied}, first over the limit at {r:MM-dd HH:mm} UTC.")
-                    : string.Create(CultureInfo.InvariantCulture, $"The {peakName} reaches the {limitPercent:0.#}% limit at {reach:0.0#}x queries. It is {peakAtMultiplier:0.#}% {atApplied}.");
+                    ? string.Create(CultureInfo.InvariantCulture, $"The {peakName} reaches the {limitPercent:0.#}% limit at {LoadWords(reach.ToString("0.0#", CultureInfo.InvariantCulture))}. It is {peakAtMultiplier:0.#}% {atApplied}, first over the limit at {r:MM-dd HH:mm} UTC.")
+                    : string.Create(CultureInfo.InvariantCulture, $"The {peakName} reaches the {limitPercent:0.#}% limit at {LoadWords(reach.ToString("0.0#", CultureInfo.InvariantCulture))}. It is {peakAtMultiplier:0.#}% {atApplied}.");
             }
             else
             {
                 headroomSentence = thin
-                    ? string.Create(CultureInfo.InvariantCulture, $"The {peakName} is {peakAtMultiplier:0.#}% {atApplied}. It stays under the {limitPercent:0.#}% limit at up to {ShownMultiplierText(highestOffered, 1)}x queries, the highest load the server has shown.")
-                    : string.Create(CultureInfo.InvariantCulture, $"The {peakName} is {peakAtMultiplier:0.#}% {atApplied}. The CPU limit ({limitPercent:0.#}%) is not reached within {lookaheadWords} at up to {ShownMultiplierText(highestOffered, 1)}x queries, the highest load the server has shown.");
+                    ? string.Create(CultureInfo.InvariantCulture, $"The {peakName} is {peakAtMultiplier:0.#}% {atApplied}. It stays under the {limitPercent:0.#}% limit at up to {LoadWords(ShownMultiplierText(highestOffered, 1))}, the highest load the server has shown.")
+                    : string.Create(CultureInfo.InvariantCulture, $"The {peakName} is {peakAtMultiplier:0.#}% {atApplied}. The CPU limit ({limitPercent:0.#}%) is not reached within {lookaheadWords} at up to {LoadWords(ShownMultiplierText(highestOffered, 1))}, the highest load the server has shown.");
             }
         }
         else if (check.Passed)
@@ -625,7 +629,7 @@ public static class CpuHeadroomEngine
         {
             // Below 1x on a weak fit the quiet is judged at today's queries, and the sentence keeps the caveat that the drop is not known.
             quietSentence = growthHolds
-                ? string.Create(CultureInfo.InvariantCulture, $"No CPU limit within {lookaheadWords} at up to {ShownMultiplierText(highestOffered, 1)}x queries.")
+                ? string.Create(CultureInfo.InvariantCulture, $"No CPU limit within {lookaheadWords} at up to {LoadWords(ShownMultiplierText(highestOffered, 1))}.")
                 : dropNotKnown
                     ? string.Create(CultureInfo.InvariantCulture, $"No CPU limit within {lookaheadWords} at today's queries. The CPU drop {dropAt} is not known, because {p95Reason}.")
                     : string.Create(CultureInfo.InvariantCulture, $"No CPU limit within {lookaheadWords} at today's queries.");

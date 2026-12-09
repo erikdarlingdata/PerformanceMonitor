@@ -185,6 +185,7 @@ query_store_interval_wide_pending,internal,no,rows waiting to be applied
 query_store_plan_map,internal,no,plan key cache
 query_store_self_keys,internal,no,keys of the monitor own Query Store statements
 query_store_self_keys_state,internal,no,progress
+query_store_slicer_hour_rollup,derived,derived,hourly Query Store slicer sums by server
 query_store_slicer_hourly,derived,derived,hourly Query Store slicer sums by query
 query_store_stats,collected,yes,
 query_store_stats_corrected_daily,derived,derived,rollup view

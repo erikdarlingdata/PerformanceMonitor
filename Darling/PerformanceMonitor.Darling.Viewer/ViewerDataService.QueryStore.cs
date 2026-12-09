@@ -237,6 +237,68 @@ public sealed partial class ViewerDataService
     /// <summary>#9373: <paramref name="prefix"/> with <see cref="ByKeysSlot"/> left empty, for the statements that rank (the keys statements) and the one-statement read.</summary>
     private static string WithoutByKeysFilter(string prefix) => prefix.Replace(ByKeysSlot, "", StringComparison.Ordinal);
 
+    /// <summary>One <c>query_store_interval_wide</c> arm of a prefix, from its <c>FROM</c> line to its <see cref="ByKeysSlot"/>, with no other
+    /// <c>FROM</c> between them, so an arm without a slot never reaches the next arm's.</summary>
+    private static readonly System.Text.RegularExpressions.Regex IntervalArm = new(
+        @"(?<indent>[ \t]*)FROM query_store_interval_wide\r?\n(?<where>(?:(?!\bFROM\b)[\s\S])*?)[ \t]*/\*BYKEYS\*/",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// #11061: <paramref name="prefix"/> with every <c>query_store_interval_wide</c> arm read once per distinct kept (database_name, query_id)
+    /// pair: a LATERAL subquery over the arm's own predicates plus the two equalities, under the distinct pairs of the keys' $6 and $7. Each
+    /// arm is then one search per key on the (server_id, database_name, query_id, first_execution_time) index of every leaf. With the two
+    /// <c>ANY</c> arrays of <see cref="WithByKeysFilter"/> a PostgreSQL 18 planner can read each leaf in one pass of the unique identity index
+    /// instead, where query_id sits behind the interval id, so the search reads the index pages of every row of the kept databases in the
+    /// leaf, the edge leaves that return no row included. <c>OFFSET 0</c> keeps the subquery from being pulled up, so the join stays a per-key nested loop, and
+    /// the arm's whole WHERE sits inside it because the subquery takes no qual from outside. The pairs are distinct so a key kept with two
+    /// plans reads its rows once. Every row such an arm drops has a database name or query id outside the kept keys', which no
+    /// <see cref="KeyMatch"/> can match, so the page is the same. A NULL in either column matches no equality: a round with such a key reads
+    /// the <see cref="WithByKeysFilter"/> text (<see cref="ReadTablePageByKeysAsync"/>). The <c>query_store_grid_daily</c> arm keeps its slot.
+    /// <para>Every <c>FROM query_store_interval_wide</c> of <paramref name="prefix"/> must be rewritten, and no interval arm may keep its slot
+    /// afterwards, or it throws: an arm the pattern misses (an aliased <c>FROM</c>, a slot gone) would read its rows with no key filter
+    /// at all, and the page would still look right.</para>
+    /// </summary>
+    internal static string WithPerKeyIntervalArms(string prefix)
+    {
+        ArgumentNullException.ThrowIfNull(prefix);
+        var expected = IntervalFrom.Count(prefix);
+        var arms = 0;
+        var text = IntervalArm.Replace(prefix, match =>
+        {
+            arms++;
+            var indent = match.Groups["indent"].Value;
+            var where = string.Concat(match.Groups["where"].Value.Split('\n').Select(line => line.TrimEnd('\r')).Where(line => line.Length > 0).Select(line => "    " + line + "\n"));
+            return indent + "FROM (SELECT DISTINCT u.database_name AS fk_database_name, u.query_id AS fk_query_id FROM unnest($6::text[], $7::bigint[]) AS u(database_name, query_id)) AS fk\n"
+                + indent + "CROSS JOIN LATERAL (\n"
+                + indent + "    SELECT *\n"
+                + indent + "    FROM query_store_interval_wide\n"
+                + where
+                + indent + "    AND   database_name = fk.fk_database_name\n"
+                + indent + "    AND   query_id = fk.fk_query_id\n"
+                + indent + "    OFFSET 0\n"
+                + indent + ") AS query_store_interval_wide";
+        });
+        if (arms == 0 || arms != expected || IntervalArm.IsMatch(text))
+        {
+            throw new InvalidOperationException(
+                $"#11061: the prefix has {expected} query_store_interval_wide arms and {arms} were read per key; every arm needs a plain FROM line and a by-keys slot.");
+        }
+
+        return text;
+    }
+
+    /// <summary>Every <c>FROM query_store_interval_wide</c> of a prefix, aliased or not, for <see cref="WithPerKeyIntervalArms"/>'s count.</summary>
+    private static readonly System.Text.RegularExpressions.Regex IntervalFrom = new(
+        @"\bFROM\s+(?:collect\.)?query_store_interval_wide\b", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// #11061: the per-key text of a by-keys statement (<see cref="WithPerKeyIntervalArms"/>), for a round whose kept keys have no NULL
+    /// database name or query id. <paramref name="TakesFilterParameters"/> is whether it still reads the filter arrays of
+    /// <see cref="TableReadKeys.AddFilterParameters"/>: a rollup text does (its <c>query_store_grid_daily</c> arm), a table text has no arm left
+    /// that does, and a bind with more parameters than the text names is refused.
+    /// </summary>
+    internal readonly record struct PerKeyStatement(string Sql, bool TakesFilterParameters);
+
     /// <summary>The first free parameter of a table by-keys statement after its keys ($1 to $5, $6 to $11).</summary>
     private const int TableByKeysFilterParameter = 12;
 
@@ -276,7 +338,7 @@ public sealed partial class ViewerDataService
     private static readonly string QueryStoreTopTablePrefix = $$"""
         WITH deduped AS NOT MATERIALIZED (
             SELECT
-                *,
+                query_store_interval_wide.*,
                 1 AS rn
             FROM query_store_interval_wide
             WHERE server_id = $1
@@ -293,8 +355,9 @@ public sealed partial class ViewerDataService
 
         """;
 
-    /// <summary>The select list both arms of <see cref="QueryStoreTopTableSplitPrefix"/> project: every column, and the literal <c>rn</c> of <see cref="QueryStoreTopTablePrefix"/>.</summary>
-    private const string QueryStoreTopTableSplitSelect = "*, 1 AS rn";
+    /// <summary>The select list both arms of <see cref="QueryStoreTopTableSplitPrefix"/> project: every column, and the literal <c>rn</c> of <see cref="QueryStoreTopTablePrefix"/>.
+    /// #11061: qualified, so an arm read per key (<see cref="WithPerKeyIntervalArms"/>) projects the interval row's columns alone, not the pair it joined.</summary>
+    private const string QueryStoreTopTableSplitSelect = "query_store_interval_wide.*, 1 AS rn";
 
     /// <summary>The predicates both arms repeat: the database list ($5) and the by-keys slot (<see cref="ByKeysSlot"/>). The grid has no execution outcome filter.</summary>
     private const string QueryStoreTopTableSplitTrailing = "            AND   ($5::text[] IS NULL OR database_name = ANY($5))\n            " + ByKeysSlot;
@@ -716,7 +779,16 @@ public sealed partial class ViewerDataService
     /// </summary>
     public static readonly string QueryStoreTopTableSplitByKeysSql = TableByKeysSql(QueryStoreTopTableSplitPrefix);
 
-    private static string TableByKeysSql(string prefix) => WithByKeysFilter(prefix, TableByKeysFilterParameter, TableByKeysFilterParameter + 1)
+    /// <summary>#11061: <see cref="QueryStoreTopTableByKeysSql"/> with its interval arm read per key (<see cref="WithPerKeyIntervalArms"/>).
+    /// $1 to $11 as that statement's, no filter parameters.</summary>
+    internal static readonly PerKeyStatement QueryStoreTopTablePerKeySql = new(TableByKeysTail(WithoutByKeysFilter(WithPerKeyIntervalArms(QueryStoreTopTablePrefix))), false);
+
+    /// <summary>#11061: <see cref="QueryStoreTopTableSplitByKeysSql"/> with both interval arms read per key; $1 to $11 as that statement's.</summary>
+    internal static readonly PerKeyStatement QueryStoreTopTableSplitPerKeySql = new(TableByKeysTail(WithoutByKeysFilter(WithPerKeyIntervalArms(QueryStoreTopTableSplitPrefix))), false);
+
+    private static string TableByKeysSql(string prefix) => TableByKeysTail(WithByKeysFilter(prefix, TableByKeysFilterParameter, TableByKeysFilterParameter + 1));
+
+    private static string TableByKeysTail(string filledPrefix) => filledPrefix
         + "keys AS (\n"
         + "    SELECT *\n"
         + "    FROM unnest($6::text[], $7::bigint[], $8::bigint[], $9::text[], $10::text[], $11::text[])\n"
@@ -797,7 +869,13 @@ public sealed partial class ViewerDataService
     /// #9111: <see cref="QueryStoreTopTableByKeysSql"/> over <see cref="QueryStoreTopRollupPrefix"/>. $1 to $11 as that statement's, $12 the
     /// first midnight of the built run, $13 the midnight after its last day, $14 and $15 the kept keys' distinct database names and query ids (#9373).
     /// </summary>
-    public static readonly string QueryStoreTopRollupByKeysSql = WithByKeysFilter(QueryStoreTopRollupPrefix("$12", "$13"), RollupByKeysFilterParameter, RollupByKeysFilterParameter + 1)
+    public static readonly string QueryStoreTopRollupByKeysSql = RollupByKeysTail(QueryStoreTopRollupPrefix("$12", "$13"));
+
+    /// <summary>#11061: <see cref="QueryStoreTopRollupByKeysSql"/> with both interval arms read per key (<see cref="WithPerKeyIntervalArms"/>).
+    /// Same parameters: the <c>query_store_grid_daily</c> arm still reads $14 and $15.</summary>
+    internal static readonly PerKeyStatement QueryStoreTopRollupPerKeySql = new(RollupByKeysTail(WithPerKeyIntervalArms(QueryStoreTopRollupPrefix("$12", "$13"))), true);
+
+    private static string RollupByKeysTail(string prefix) => WithByKeysFilter(prefix, RollupByKeysFilterParameter, RollupByKeysFilterParameter + 1)
         + "keys AS (\n"
         + "    SELECT *\n"
         + "    FROM unnest($6::text[], $7::bigint[], $8::bigint[], $9::text[], $10::text[], $11::text[])\n"
@@ -904,14 +982,38 @@ public sealed partial class ViewerDataService
 
     /// <summary>#9287: <see cref="QueryStoreTopRollupByKeysSql"/> over <see cref="QueryStoreTopRollupSplitPrefix"/>; same parameters, rows and order.</summary>
     internal static string QueryStoreTopRollupSplitByKeysSqlFor(string startUpperSlackSql) =>
-        WithByKeysFilter(QueryStoreTopRollupSplitPrefix("$12", "$13", startUpperSlackSql), RollupByKeysFilterParameter, RollupByKeysFilterParameter + 1)
-        + "keys AS (\n"
-        + "    SELECT *\n"
-        + "    FROM unnest($6::text[], $7::bigint[], $8::bigint[], $9::text[], $10::text[], $11::text[])\n"
-        + "         AS k(database_name, query_id, plan_id, query_hash, execution_type_desc, replica_role)\n"
-        + "),\n"
-        + OverRollupParts(QueryStoreTopTableRankedCte)
-        + ",\n" + QueryStoreTopTail;
+        RollupByKeysTail(QueryStoreTopRollupSplitPrefix("$12", "$13", startUpperSlackSql));
+
+    /// <summary>#11061: <see cref="QueryStoreTopRollupSplitByKeysSqlFor"/> with its four interval arms read per key; same parameters.</summary>
+    internal static PerKeyStatement QueryStoreTopRollupSplitPerKeySqlFor(string startUpperSlackSql) =>
+        new(RollupByKeysTail(WithPerKeyIntervalArms(QueryStoreTopRollupSplitPrefix("$12", "$13", startUpperSlackSql))), true);
+
+    /// <summary>
+    /// #11061: the per-key text of the grid's by-keys statement (<paramref name="rollup"/> for a read with a served run), or null while
+    /// <see cref="QueryStoreBackgroundIndexes.WideDatabaseQueryFirstExec"/> is not built and valid. Each per-key arm is one search per pair,
+    /// and without that index each search is a range scan of the server's window, up to <see cref="TopFill.FinalCandidates"/> times a round,
+    /// where the by-keys text reads the window once. Until the background step builds it (and on a store that never does) every round
+    /// reads the by-keys text. Read in the caller's transaction, never cached, as <c>splitBuilt</c> is.
+    /// </summary>
+    internal static async Task<PerKeyStatement?> ResolvePerKeyStatementAsync(
+        Npgsql.NpgsqlConnection connection, Npgsql.NpgsqlTransaction? transaction, bool rollup, bool splitBuilt, TimeSpan longestSpan, CancellationToken cancellationToken)
+    {
+        if (!await QueryStoreBackgroundIndexes.IsBuiltAsync(
+                connection, transaction, QueryStoreBackgroundIndexes.WideDatabaseQueryFirstExec, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken))
+        {
+            return null;
+        }
+
+        return rollup
+            ? QueryStoreTopRollupPerKeyStatement(splitBuilt, longestSpan)
+            : splitBuilt ? QueryStoreTopTableSplitPerKeySql : QueryStoreTopTablePerKeySql;
+    }
+
+    /// <summary>#11061: the per-key twin of <see cref="QueryStoreTopRollupStatements"/>'s by-keys text, for the same two arguments.</summary>
+    internal static PerKeyStatement QueryStoreTopRollupPerKeyStatement(bool splitBuilt, TimeSpan longestSpan) =>
+        splitBuilt
+            ? QueryStoreTopRollupSplitPerKeySqlFor(QueryStoreIntervalWide.EdgeMarginSqlFor(longestSpan + QueryStoreIntervalWide.IntervalStartSlack))
+            : QueryStoreTopRollupPerKeySql;
 
     /// <summary>
     /// #9287: the two statements of a read served from the closed-day rollup. With <paramref name="splitBuilt"/> (the partial index of
@@ -928,6 +1030,18 @@ public sealed partial class ViewerDataService
 
         var slackSql = QueryStoreIntervalWide.EdgeMarginSqlFor(longestSpan + QueryStoreIntervalWide.IntervalStartSlack);
         return (QueryStoreTopRollupSplitKeysSqlFor(slackSql), QueryStoreTopRollupSplitByKeysSqlFor(slackSql));
+    }
+
+    /// <summary>#11061: <see cref="SlicerHourRollupReadySql"/> for the served run, in the read's snapshot.</summary>
+    private static async Task<bool> SlicerHourRollupReadyAsync(
+        Npgsql.NpgsqlConnection connection, Npgsql.NpgsqlTransaction transaction, int serverId, QueryStoreClosedDayRollup.ServedDays served,
+        CancellationToken cancellationToken)
+    {
+        await using var command = new Npgsql.NpgsqlCommand(SlicerHourRollupReadySql, connection, transaction) { CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds };
+        command.Parameters.Add(new Npgsql.NpgsqlParameter<int> { TypedValue = serverId });
+        command.Parameters.Add(new Npgsql.NpgsqlParameter<DateOnly> { TypedValue = DateOnly.FromDateTime(served.Start) });
+        command.Parameters.Add(new Npgsql.NpgsqlParameter<DateOnly> { TypedValue = DateOnly.FromDateTime(served.End) });
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
     }
 
     /// <summary>The two parameters a rollup read adds after its statement's own: the built run's first midnight and the midnight after
@@ -1231,6 +1345,8 @@ public sealed partial class ViewerDataService
             var (keysSql, topSql) = served is not null
                 ? QueryStoreTopRollupStatements(splitBuilt, longestSpan)
                 : splitBuilt ? (QueryStoreTopTableSplitKeysSql, QueryStoreTopTableSplitByKeysSql) : (QueryStoreTopTableKeysSql, QueryStoreTopTableByKeysSql);
+            /* #11061: the text a round without a NULL key reads, its interval arms one search per key, once the pair index is built. */
+            var perKeySql = await ResolvePerKeyStatementAsync(connection, transaction, served is not null, splitBuilt, longestSpan, cancellationToken);
             /* #9287: the slow-load line says which shape this read got, so a cold read can be told apart without a store read. */
             source = source with { Shape = QueryStoreClosedDayRollup.DescribeShape(edgeMargin, longestSpan, splitBuilt) };
             if (edgeMargin < QueryStoreIntervalWide.PurgeEdgeMargin)
@@ -1238,6 +1354,7 @@ public sealed partial class ViewerDataService
                 var marginSql = QueryStoreIntervalWide.EdgeMarginSqlFor(edgeMargin);
                 keysSql = QueryStoreIntervalWide.WithEdgeMargin(keysSql, marginSql);
                 topSql = QueryStoreIntervalWide.WithEdgeMargin(topSql, marginSql);
+                perKeySql = perKeySql is { } perKey ? perKey with { Sql = QueryStoreIntervalWide.WithEdgeMargin(perKey.Sql, marginSql) } : null;
             }
 
             /* The tag filter and the self-statement slot belong to the keys statement alone: they decide which keys are kept. */
@@ -1275,7 +1392,7 @@ public sealed partial class ViewerDataService
                ends with it. */
             await SetPerKeyFetchPlanAsync(connection, transaction, cancellationToken);
 
-            (rows, _) = await ReadTablePageByKeysAsync(connection, transaction, topSql, serverId, plan.ReadStart, literalEndUtc, top, databaseNames, keys, cancellationToken, served);
+            (rows, _) = await ReadTablePageByKeysAsync(connection, transaction, topSql, serverId, plan.ReadStart, literalEndUtc, top, databaseNames, keys, cancellationToken, served, perKeySql);
 
             return (rows, plan with { Source = source });
         }
@@ -1310,11 +1427,15 @@ public sealed partial class ViewerDataService
     /// first rows. The candidate count of the old fetch was never read by the grid, so none is returned.
     /// Run inside the transaction that read <paramref name="keys"/>, after <see cref="SetPerKeyFetchPlanAsync"/>. <paramref name="served"/> is the
     /// built run a rollup statement (<see cref="QueryStoreTopRollupByKeysSql"/>) reads, bound after the keys (#9111).
+    /// <para>#11061: <paramref name="perKeySql"/> is <paramref name="topSql"/>'s per-key text (<see cref="WithPerKeyIntervalArms"/>). Each round
+    /// whose fetched keys have no NULL database name or query id reads it, and a round with such a key reads <paramref name="topSql"/>. Null
+    /// reads <paramref name="topSql"/> every round.</para>
     /// </summary>
     /// <returns>The page's rows, and how many keys each round fetched.</returns>
     internal static async Task<(List<ViewerQueryStoreRow> Rows, List<int> KeysPerRound)> ReadTablePageByKeysAsync(
         Npgsql.NpgsqlConnection connection, Npgsql.NpgsqlTransaction? transaction, string topSql, int serverId, DateTime readStart, DateTime? literalEndUtc,
-        int top, IReadOnlyList<string>? databaseNames, TableReadKeys keys, CancellationToken cancellationToken, QueryStoreClosedDayRollup.ServedDays? served = null)
+        int top, IReadOnlyList<string>? databaseNames, TableReadKeys keys, CancellationToken cancellationToken, QueryStoreClosedDayRollup.ServedDays? served = null,
+        PerKeyStatement? perKeySql = null)
     {
         var keysPerRound = new List<int>();
         var limit = TopFill.FirstCandidates(top);
@@ -1322,8 +1443,9 @@ public sealed partial class ViewerDataService
         {
             var fetched = keys.First(limit);
             keysPerRound.Add(fetched.Count);
+            var perKey = perKeySql is { } candidate && fetched.FilterArrays().DatabaseNames is not null ? candidate : (PerKeyStatement?)null;
             List<ViewerQueryStoreRow> rows;
-            await using (var command = new Npgsql.NpgsqlCommand(topSql, connection, transaction) { CommandTimeout = ViewerCommandDeadlines.CurrentQueryStoreTableReadSeconds })
+            await using (var command = new Npgsql.NpgsqlCommand(perKey?.Sql ?? topSql, connection, transaction) { CommandTimeout = ViewerCommandDeadlines.CurrentQueryStoreTableReadSeconds })
             {
                 AddTableReadParameters(command, serverId, readStart, literalEndUtc, top, databaseNames);
                 fetched.AddParameters(command);
@@ -1333,7 +1455,10 @@ public sealed partial class ViewerDataService
                 }
 
                 /* #9373: after the served run's two parameters, where a rollup statement's filter parameters start. */
-                fetched.AddFilterParameters(command);
+                if (perKey is not { TakesFilterParameters: false })
+                {
+                    fetched.AddFilterParameters(command);
+                }
 
                 await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
                 (rows, _) = await TopFill.ReadPageAsync(reader, QueryStorePageOrdinal, ReadQueryStoreTopRow, cancellationToken);
@@ -2016,14 +2141,62 @@ public sealed partial class ViewerDataService
     /// starts at its first day's midnight before the read start leaves the first of them empty. So each bin's totals and count come from
     /// one side, and they are the stacked statement's. The parameters are the same.
     /// </summary>
-    internal static string QueryStoreSlicerHourBinSql(string rollupStatement)
+    internal static string QueryStoreSlicerHourBinSql(string rollupStatement) =>
+        QueryStoreSlicerHourBinSql(rollupStatement, QueryStoreSlicerHourBinTail);
+
+    /// <summary>
+    /// #11061: <see cref="QueryStoreSlicerHourBinSql(string)"/> with <c>hourly</c> read from <c>query_store_slicer_hour_rollup</c>, one row
+    /// per hour of the run holding the hour's distinct query count and its five sums, built from the same <c>query_store_slicer_hourly</c>
+    /// rows by the same aggregate in the day's build. For an unfiltered read ($4 NULL) of a run whose every day carries the per-hour stamp
+    /// (<see cref="SlicerHourRollupReadySql"/>): a distinct count across every database does not recombine under a database filter, so a
+    /// filtered read keeps the per-query rows. The parameters are the same.
+    /// </summary>
+    internal static string QueryStoreSlicerHourRollupSql(string rollupStatement) =>
+        QueryStoreSlicerHourBinSql(rollupStatement, QueryStoreSlicerHourRollupTail);
+
+    private static string QueryStoreSlicerHourBinSql(string rollupStatement, string tail)
     {
         var rollupFrom = SlicerAnchorAt(rollupStatement, SlicerHourlyFromAnchor, before: null);
         var separator = SlicerAnchorAt(rollupStatement, SlicerArmSeparatorAnchor, before: rollupFrom);
         var table = QueryStoreSlicerTableSql;
         var sumsAndCounts = table[SlicerAnchorAt(table, SlicerSumsAnchor, before: null)..SlicerAnchorAt(table, SlicerPartsAnchor, before: null)];
-        return rollupStatement[..separator].TrimEnd() + "\n),\n" + sumsAndCounts + QueryStoreSlicerHourBinTail;
+        return rollupStatement[..separator].TrimEnd() + "\n),\n" + sumsAndCounts + tail;
     }
+
+    /// <summary>
+    /// #11061: whether every day of the served run [$2, $3) carries per-hour rows from its current build: the built row's
+    /// <c>slicer_hour_built_at</c> equals its <c>built_at</c>. A day built before V351, or rebuilt by an older build, does not, and the read
+    /// takes the run from <c>query_store_slicer_hourly</c>. $1 server_id, $2 the run's first day, $3 the day after its last.
+    /// </summary>
+    internal const string SlicerHourRollupReadySql = """
+        SELECT COUNT(*) = ($3::date - $2::date)
+        FROM query_store_closed_day_built
+        WHERE server_id = $1
+        AND   day_utc >= $2::date
+        AND   day_utc < $3::date
+        AND   NOT removed
+        AND   NOT rebuild_needed
+        AND   slicer_hour_built_at = built_at
+        """;
+
+    /// <summary>The per-hour <c>hourly</c> and the stacked tail of <see cref="QueryStoreSlicerHourRollupSql"/>.</summary>
+    private static readonly string QueryStoreSlicerHourRollupTail = """
+        hourly AS (
+            /* #11061: one row per hour of the run, the hour's distinct query count and sums as built from query_store_slicer_hourly. */
+            SELECT
+                hour_utc AS bucket,
+                query_count,
+                cpu_wsum AS cpu,
+                duration_wsum AS dur,
+                logical_reads_wsum AS reads,
+                logical_writes_wsum AS writes,
+                physical_reads_wsum AS preads
+            FROM query_store_slicer_hour_rollup
+            WHERE server_id = $1
+            AND   hour_utc >= $6::timestamp
+            AND   hour_utc < $7::timestamp
+        ),
+        """ + "\n" + QueryStoreSlicerHourBinTail[QueryStoreSlicerHourBinTail.IndexOf("parts AS (", StringComparison.Ordinal)..];
 
     /// <summary>The rollup arm of the statement <see cref="QueryStoreSlicerHourBinSql"/> rewrites, found once in it.</summary>
     internal const string SlicerHourlyFromAnchor = "FROM query_store_slicer_hourly";
@@ -2099,9 +2272,10 @@ public sealed partial class ViewerDataService
     /// With one, <see cref="QueryStoreSlicerRollupSql"/>, or <see cref="QueryStoreSlicerRollupSplitSql"/> with the upper slack from
     /// <paramref name="longestSpan"/> when <paramref name="splitBuilt"/>. #10111: at a 60 minute bin that statement takes its hour-bin form
     /// (<see cref="QueryStoreSlicerHourBinSql"/>). Any other bin keeps it unchanged: a wider whole-hour bin holds several of the rollup's
-    /// hours, so its rows are not one bin each.
+    /// hours, so its rows are not one bin each. #11061: with <paramref name="hourRollup"/> (an unfiltered read whose run is wholly stamped),
+    /// the 60 minute form reads <c>query_store_slicer_hour_rollup</c> (<see cref="QueryStoreSlicerHourRollupSql"/>).
     /// </summary>
-    internal static string SlicerRollupStatementFor(int bucketMinutes, bool served, bool splitBuilt, TimeSpan longestSpan)
+    internal static string SlicerRollupStatementFor(int bucketMinutes, bool served, bool splitBuilt, TimeSpan longestSpan, bool hourRollup = false)
     {
         if (!served)
         {
@@ -2109,7 +2283,12 @@ public sealed partial class ViewerDataService
         }
 
         var stacked = splitBuilt ? QueryStoreSlicerRollupSplitSql(longestSpan) : QueryStoreSlicerRollupSql;
-        return bucketMinutes == 60 ? QueryStoreSlicerHourBinSql(stacked) : stacked;
+        if (bucketMinutes != 60)
+        {
+            return stacked;
+        }
+
+        return hourRollup ? QueryStoreSlicerHourRollupSql(stacked) : QueryStoreSlicerHourBinSql(stacked);
     }
 
     /// <summary>Query Store slicer buckets over [<paramref name="startUtc"/>, <paramref name="endUtc"/>], at the width <see cref="SlicerBuckets"/> picks for it ($5 minutes).
@@ -2203,7 +2382,14 @@ public sealed partial class ViewerDataService
                 }
             }
 
-            var statement = SlicerRollupStatementFor(bucketMinutes, served is not null, splitBuilt, longestSpan);
+            /* #11061: an unfiltered 60 minute read whose every served day carries its build's per-hour rows reads one row per hour. Any day
+               without them (built before V351, rebuilt by an older build) keeps the run on the per-query hourly rows. */
+            var hourRollup = served is { } stamped
+                && bucketMinutes == 60
+                && (databaseNames is null || databaseNames.Count == 0)
+                && _cachedStoreSchemaVersion is int hourVersion && hourVersion >= QueryStoreSlicerHourRollup.Version
+                && await SlicerHourRollupReadyAsync(connection, transaction, serverId, stamped, cancellationToken);
+            var statement = SlicerRollupStatementFor(bucketMinutes, served is not null, splitBuilt, longestSpan, hourRollup);
             await using var command = new Npgsql.NpgsqlCommand(statement, connection, transaction) { CommandTimeout = ViewerCommandDeadlines.CurrentQueryStoreTableReadSeconds };
             command.Parameters.Add(new Npgsql.NpgsqlParameter<int> { TypedValue = serverId });
             command.Parameters.Add(new Npgsql.NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(plan.ReadStart, DateTimeKind.Unspecified) });

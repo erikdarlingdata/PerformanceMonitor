@@ -94,9 +94,6 @@ internal static class DarlingPlanRiskRead
 
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
-    private static string? Format(DateTime? t) =>
-        t is { } v ? DateTime.SpecifyKind(v, DateTimeKind.Utc).ToString("o", Inv) : null;
-
     /// <summary>The engine's answer over [<paramref name="windowEnd"/> - <paramref name="lookbackDays"/>, <paramref name="windowEnd"/>]. Every
     /// statement runs under <paramref name="commandTimeoutSeconds"/> and <paramref name="token"/>, and a failure throws.</summary>
     /// <param name="rollupsOf">The rollup probe the ranking and the spill floor take. Null reads the store's.</param>
@@ -106,12 +103,15 @@ internal static class DarlingPlanRiskRead
     /// <param name="spillsReadDeadline">The spills read's own deadline. Null takes <see cref="SpillsReadSeconds"/>.</param>
     /// <param name="spillsBeforePlans">True reads the spills, then the plans and semaphores, one after the other, for a caller that holds
     /// one pooled connection for the read (#11075). False reads them side by side.</param>
+    /// <param name="cpuSampleHours">The UTC hours holding a SQL Server CPU sample over the same [start, end), as the projection's CPU read
+    /// (<see cref="DarlingHeadroomReader.CpuHoursSql"/>) found them (#11048). Given, the ranking takes them and does not read the raw CPU
+    /// rows again. Null ranks over the hours the statement reads itself.</param>
     internal static async Task<PlanRiskResult> ComputeAsync(
         NpgsqlDataSource postgres, int serverId, DateTime windowEnd, int lookbackDays, int commandTimeoutSeconds,
         Func<NpgsqlDataSource, CancellationToken, ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)>>? rollupsOf,
         Func<CancellationToken, Task>? beforePlanParse, CancellationToken token,
         Func<CancellationToken, Task>? beforePlansRead = null, Func<CancellationToken, Task>? beforeSpillsRead = null,
-        TimeSpan? spillsReadDeadline = null, bool spillsBeforePlans = false)
+        TimeSpan? spillsReadDeadline = null, bool spillsBeforePlans = false, IReadOnlyCollection<DateTime>? cpuSampleHours = null)
     {
         var end = DateTime.SpecifyKind(windowEnd, DateTimeKind.Utc);
         var start = end.AddDays(-lookbackDays);
@@ -119,21 +119,29 @@ internal static class DarlingPlanRiskRead
             .Select(i => CpuHeadroomEngine.HourOf(start).AddHours(i))
             .Where(h => h < end)
             .ToList();
+        if (cpuSampleHours is not null)
+        {
+            var sampled = cpuSampleHours.Select(h => DateTime.SpecifyKind(h, DateTimeKind.Utc)).ToHashSet();
+            hours = hours.Where(sampled.Contains).ToList();
+        }
+
         /* One ranking statement in the store over the hours holding a CPU sample: no other section reads the query kind at every hour
            of the lookback (ceilings reads only the crossing hours of the week), so there is no read to share. */
-        var ranked = rollupsOf is null
+        Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> coverageOf = rollupsOf is null
+            ? async (source, ct) => (await ComposeStoreAvailability.GetRollupsAsync(source, ct)).Coverage
+            : async (source, ct) => (await rollupsOf(source, ct)).Coverage;
+        var ranked = cpuSampleHours is null
             ? await DarlingHeadroomReader.ReadPlanRiskCandidatesAsync(
-                postgres, serverId, start, end, hours, DarlingHeadroomReader.PlanRiskCandidates, commandTimeoutSeconds, token)
-            : await DarlingHeadroomReader.ReadPlanRiskCandidatesAsync(
-                postgres, serverId, start, end, hours, DarlingHeadroomReader.PlanRiskCandidates, commandTimeoutSeconds,
-                async (source, ct) => (await rollupsOf(source, ct)).Coverage, token);
+                postgres, serverId, start, end, hours, DarlingHeadroomReader.PlanRiskCandidates, commandTimeoutSeconds, coverageOf, token)
+            : await DarlingHeadroomReader.ReadPlanRiskCandidatesOverCpuHoursAsync(
+                postgres, serverId, start, end, hours, DarlingHeadroomReader.PlanRiskCandidates, commandTimeoutSeconds, coverageOf, token);
         var top = Ranked(ranked);
         if (top.Count == 0)
         {
             return PlanRiskEngine.Compute(new PlanRiskRequest([], null));
         }
 
-        var hashes = top.Select(t => t.Hash).ToList();
+        var hashes = top.Select(t => t.QueryHash).ToList();
         /* #11039: the spills read runs beside the plan and semaphore reads, each command on its own pooled connection, under its own
            deadline inside the section's token. Both are awaited before any candidate is built. */
         using var spillsCancel = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -156,8 +164,10 @@ internal static class DarlingPlanRiskRead
                 await beforePlansRead(token);
             }
 
+            /* #11115: each hash's plan is read in its ranked database, so the plan judged and the row's database stay put between calls. */
             read = await DarlingHeadroomReader.ReadPlanRiskPlansAsync(
-                postgres, serverId, hashes, start, end, QueryPlanXmlCaptureLimits.MaxCapturedPlanXmlBytes, commandTimeoutSeconds, token);
+                postgres, serverId, top.Select(t => (t.QueryHash, t.DatabaseName)).ToList(), start, end,
+                QueryPlanXmlCaptureLimits.MaxCapturedPlanXmlBytes, commandTimeoutSeconds, token);
             semaphores = await DarlingResourceSemaphoreReader.GetLatestAsync(postgres, serverId, start, end, commandTimeoutSeconds, token);
             grantCap = await ReadDefaultGroupGrantCapAsync(postgres, serverId, start, end, commandTimeoutSeconds, token);
         }
@@ -188,7 +198,8 @@ internal static class DarlingPlanRiskRead
         for (int i = 0; i < top.Count; i++)
         {
             token.ThrowIfCancellationRequested();
-            var (hash, cpuMs) = top[i];
+            var pick = top[i];
+            var (hash, cpuMs) = (pick.QueryHash, pick.CpuMs);
             plans.TryGetValue(hash, out var stored);
             PlanRiskPlanFacts? facts = null;
             bool tooLarge = stored?.TooLarge == true;
@@ -213,10 +224,12 @@ internal static class DarlingPlanRiskRead
             /* Spills not read are null, never 0: the engine judges no query on them. */
             PlanRiskSpill? spill = null;
             spills?.TryGetValue(hash, out spill);
+            /* #11115: the row's database is the ranked one, the database with the most of the hash's CPU, whether or not a plan was read. */
             candidates.Add(spillsRead
-                ? new PlanRiskCandidate(hash, stored?.DatabaseName, Math.Round(cpuMs, 1), i + 1, facts, tooLarge,
-                    spill?.Executions ?? 0, spill?.LastSpillUtc, spill?.Spills ?? 0)
-                : new PlanRiskCandidate(hash, stored?.DatabaseName, Math.Round(cpuMs, 1), i + 1, facts, tooLarge, null, null, null));
+                ? new PlanRiskCandidate(hash, pick.DatabaseName, Math.Round(cpuMs, 1), i + 1, facts, tooLarge,
+                    spill?.Executions ?? 0, spill?.LastSpillUtc, spill?.Spills ?? 0, pick.OtherDatabases)
+                : new PlanRiskCandidate(hash, pick.DatabaseName, Math.Round(cpuMs, 1), i + 1, facts, tooLarge, null, null, null,
+                    pick.OtherDatabases));
         }
 
         return PlanRiskEngine.Compute(new PlanRiskRequest(candidates, storeLine, read.LargestGrantGivenKb,
@@ -314,12 +327,11 @@ internal static class DarlingPlanRiskRead
 
     /// <summary>The candidates in rank order: the store's picks with a hash, most CPU first, ties to the smaller hash by ordinal, at most
     /// <see cref="DarlingHeadroomReader.PlanRiskCandidates"/>.</summary>
-    internal static List<(string Hash, double CpuMs)> Ranked(IReadOnlyList<PlanRiskCandidateCpu> ranked) =>
+    internal static List<PlanRiskCandidateCpu> Ranked(IReadOnlyList<PlanRiskCandidateCpu> ranked) =>
         ranked
             .Where(c => c.QueryHash.Length > 0)
-            .Select(c => (Hash: c.QueryHash, c.CpuMs))
             .OrderByDescending(c => c.CpuMs)
-            .ThenBy(c => c.Hash, StringComparer.Ordinal)
+            .ThenBy(c => c.QueryHash, StringComparer.Ordinal)
             .Take(DarlingHeadroomReader.PlanRiskCandidates)
             .ToList();
 
@@ -353,7 +365,7 @@ internal static class DarlingPlanRiskRead
 
         int lookbackHours = (int)Math.Round((end - start).TotalHours);
         string source = string.Create(Inv,
-            $"Spills are read from raw query_stats only, back to {Format(floor)}: the later of the oldest raw row this store keeps (else its raw retention back from now) and the raw window get_query_trend serves, as the ceilings spill links read them.");
+            $"Spills are read from the raw query statistics only, back to {PlanRiskEngine.Moment(floor)}: the later of the oldest raw row this store keeps (else its raw retention back from now) and the raw window that get_query_trend serves, as the ceilings spill links read them.");
         // #11073: a floor at or past as_of leaves no spill row in reach, so it does not say "the last 0" hours.
         return floor >= end
             ? string.Create(Inv, $"{source} That is at or after as_of, so no spill row is in reach at this as_of, and no spill in the section's {lookbackHours} hours is judged.")

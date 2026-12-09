@@ -89,7 +89,7 @@ public sealed class DarlingMcpHeadroomTools
         "storage and limits are the same in every page and together take at most 20,480 bytes, less while a page of one day beside the other sections would pass the reply budget: over their share, the larger drops its file, database or identity column farthest from its limit, one at a time, and once storage lists no file, storage.left_out names one fewer file per reason, down to none, storage.files_note and limits.findings_note saying so and counting the rest. A storage section cut to no file keeps its state and low_confidence, its sentence naming the byte budget. Only when both list nothing and the page still passes the reply budget does ceilings list fewer consumers, down to none, which consumers_note says. " +
         "ceilings says which work is behind a CPU crossing and the most removing it could buy, on the hours cpu.headroom judged (ceilings.crossing_utc is cpu.headroom.reached_at_utc): query_stats CPU by query hash and procedure_stats CPU by database.schema.name in the lookback's UTC hours at the crossing hours of the week (the projection's clock) holding a cpu_utilization_stats sample, the 25 of each kind with the most CPU there by name, the rest of each kind counted. A consumer's share is of its own kind's CPU, as query CPU already holds the statements inside procedures. A listed consumer's crossing_utc is the first hour still at or over the limit with its share of each crossing hour removed, a proportional scenario, not a bound, null when it clears (clears true). At most 10 are listed (clearing first, then latest crossing, then most CPU), consumers_left_off counting the rest. ceilings.split is SQL Server's and other processes' mean percent of the box over those hours, context only (split.cpu_scope box, or database_quota on an Azure SQL Database: percent of its CPU quota, no other-process CPU), and the sentence says the box is busier than the projection shows when other processes hold 25% or more. ceilings.state is ceilings, nothing_to_recommend (no hour reaches the limit, the store is not read), consumers_not_collected (no consumer CPU in those hours), consumers_measured_zero (collected and all zero), projection_unavailable, not_collected or failed (15 s deadline), every state with the same fields. The section takes at most 6,144 bytes, listing fewer consumers past that, consumers_note then counting every one left off and the sentence giving no count of its own. attribution_unknown_hours_of_week counts the crossing hours of the week no consumer CPU above zero explains, which no ceiling lowers. Each listed consumer's links names the findings the store holds for its query hash in the lookback (forced_plan and plan_correction through its Query Store statement, each such link naming its query_id, spill as QUERY_SPILLS counts one, its link naming the query_hash), as source, tool and args to call it with, at most 3, each source with a link keeping its newest, listed newest first, links_left_off counting the rest: empty when none is in reach (always for a procedure, and links_note names a spill reach shorter than the lookback), null with links_note when that read fails or passes the deadline. " +
         "resize: the newest CPU count change's before and after, else gap in cores at its queries_multiplier (a best case), or only today_gap at 1x on cannot_be_sized. Never a cost. " +
-        "plan_risk is in docs/mcp-server.md. A listed query's spills is the 8 KB pages spilled (query_stats delta_spills, from total_spills) summed over its spilling rows in the spill reach, not a count of spill events, and executions_in_spill_intervals the executions of those rows. spills_read is false when the spills read passed its own deadline or the spill floor is at or after as_of (no spill row in reach), and a section that would say nothing_flagged then says spills_not_read. " +
+        "plan_risk is in docs/mcp-server.md. A query's spills is the 8 KB pages spilled (query_stats delta_spills) summed over its spilling rows in the spill reach, not a count of spill events, and executions_in_spill_intervals the executions of those rows. spills_read is false when its read passed its deadline or the spill floor is at or after as_of (no spill row in reach), and a section that would say nothing_flagged says spills_not_read. database_name has the most of a hash's CPU, other_databases the rest with CPU, and with no sample in the hash's newest 100 no plan is judged (plans_missing). " +
         "A problem is a limit crossed or projected to be crossed inside the lookahead at today's queries. CPU raises cpu:crossed on reached_at_today, and each listed data file at or projected to reach its limit raises storage:database:file (its database and logical file name, escaped as mark_perfcast_problem_resolved takes them), unless either name was collected empty. The key holds no date or number, so a problem keeps its key on every read. cpu.problem_key and each file's problem_key name it (null where nothing is raised), and highlighted is false while its mark of resolved is hidden or dismissed_again, true when it came back or has no mark, null with no problem. mark carries mark_id, state (as of as_of, now by default), text (for came_back, marked resolved on MM-DD, still in the data since MM-DD), marked_at, marked_by and the reason's first 80 characters (whole in get_saved_perfcast_projections). With as_of each mark is taken as it stood then, with or without a counted CPU hour: a mark made after as_of is no mark (the problem is highlighted), a sighting or second dismissal after it does not count, and a mark removed since is not shown. When the reasons would make the reply list fewer files, left_out names, limits findings, ceilings consumers or resize's older CPU count changes, or pass its budget, the reasons are left out and marks_note says so. A mark never changes a figure. When the marks read fails or times out every problem is highlighted, mark is null and marks_note says why. The SQL Server limits raise no problem yet. " +
         "tenants_to_add (a whole number, 1 to 10,000) adds that many databases like the server's, and tenant_template names the one they look like, else the median database by the CPU tied to it. tenants_to_add with a queries_multiplier other than 1 is refused naming both, as is a template matching no tenant database, naming up to 10 of them. CPU takes the tenants only when the tenant check and CPU's own multiplier check pass, else it stays at today's queries and the tenants_not_applied assumption says why, while storage takes them either way. IO is not projected per tenant. tenants_status is null when tenants_to_add is not asked, else ok, not_collected, empty (no tenant database), unavailable (all workload_group runs denied) or failed, every section at today's queries on the last four. tenant_unit schema adds schemas instead: a schema's CPU is the module CPU procedure stats place in it, CPU is offered only when that is at least 50% of the statement CPU and the check passes, dbo is a tenant unless excluded, and the added size grows the host database's data files (the template's database, else database_name, else the median schema's). An include matching no unit, or a template the lists leave out, is refused naming both. The tenants section takes at most 6,144 bytes, name lists cut first (names_note). docs/mcp-server.md has the full tenants section. " +
         "Sections stand alone: storage is null with storage_note saying why when there are no file size rows, every database with rows was dropped, or its read fails, limits, maintenance and, when asked, tenants are null with their limits_note, maintenance_note or tenants_note saying why on every status but ok, and the rest still returns. " +
@@ -193,20 +193,41 @@ public sealed class DarlingMcpHeadroomTools
 
             var (resolved, windowEnd, read, projection) = computed;
             var limits = await DarlingMcpHeadroomLimits.ReadAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, computed.Request, projection, database_name, logger, cancellationToken);
+
+            /* #11048: the sections after limits need nothing from each other, so they read together, each on its own pooled connection and
+               under its own deadline, armed when it starts. A section that throws cancels the others, and every one is awaited before the
+               call returns or throws. A store open a section stops waiting for (StoreReadDeadline) is left to its connection Timeout. */
+            var boxed = BoxedSqlServer(read);
+            var tenantStorage = tenants?.Result?.Storage;
+            using var together = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            var sectionsToken = together.Token;
             // #10677: the ceilings take the engine kind the limits read found, and the CPU counts the projection converted its hours at.
-            var ceilingsSection = await DarlingMcpHeadroomCeilings.ReadSectionAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, lookahead_days, projection, DarlingMcpHeadroomCeilings.ReadSeconds, logger, cancellationToken, read.EngineEdition, resolved.ServerName,
-                limits.EngineKind, computed.Request.CpuCounts);
-            var ceilingsNode = ceilingsSection.Node;
+            var ceilingsTask = TogetherAsync(together, DarlingMcpHeadroomCeilings.ReadSectionAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, lookahead_days, projection, DarlingMcpHeadroomCeilings.ReadSeconds, logger, sectionsToken, read.EngineEdition, resolved.ServerName,
+                limits.EngineKind, computed.Request.CpuCounts));
             /* #10534: the resize section reuses the live projection: nothing the adapter reads is removed by a quiet answer, so a quiet
-               server still gets it. A tripped #10531 guardrail, read with the projection, makes it low confidence as it makes the CPU answer. */
-            var resizeSection = await DarlingMcpHeadroomResizeSection.ReadSectionAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, computed.Request, projection, DarlingMcpHeadroomResizeSection.ReadSeconds, logger, cancellationToken,
-                guardrailTripped: computed.Guardrail?.Tripped == true);
-            var resizeNode = resizeSection.Node;
+               server still gets it. A tripped #10531 guardrail, read with the projection, makes it low confidence as it makes the CPU answer.
+               #11048: it takes the engine kind the limits read found. */
+            var resizeTask = TogetherAsync(together, DarlingMcpHeadroomResizeSection.ReadSectionAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, computed.Request, projection, DarlingMcpHeadroomResizeSection.ReadSeconds, logger, sectionsToken,
+                guardrailTripped: computed.Guardrail?.Tripped == true, knownEngineKind: limits.EngineKind));
             /* #10535: the plan risks of the top queries by CPU under data growth, read on every answer (quiet servers included) under the
-               section's own deadline, with the engine kind the limits read found. */
-            var planRiskSection = await DarlingMcpHeadroomPlanRisk.ReadSectionAsync(postgres, resolved.ServerId, resolved.DisplayName, "get_headroom_projection", windowEnd, lookback_days,
-                DarlingMcpHeadroomPlanRisk.ReadSeconds, logger, cancellationToken, limits.EngineKind);
+               section's own deadline, with the engine kind the limits read found. #11048: its ranking takes the hours the CPU read found
+               holding a CPU sample over the same window, so the call scans the raw CPU rows once. */
+            var planRiskTask = TogetherAsync(together, DarlingMcpHeadroomPlanRisk.ReadSectionAsync(postgres, resolved.ServerId, resolved.DisplayName, "get_headroom_projection", windowEnd, lookback_days,
+                DarlingMcpHeadroomPlanRisk.ReadSeconds, logger, sectionsToken, limits.EngineKind, read.CpuHours.Select(h => h.HourUtc).ToList()));
+            /* #10525: the storage section, read after the CPU projection so a storage failure never costs the CPU answer. */
+            var storageTask = TogetherAsync(together, StorageProjectAsync(postgres, resolved.ServerId, DarlingMcpHeadroomTenants.StorageDatabaseName(database_name, tenantStorage), windowEnd, lookahead_days, boxed, cpuAnswered: true, logger, sectionsToken,
+                DarlingMcpHeadroomTenants.Addition(tenantStorage), DarlingMcpHeadroomTenants.UpperAddition(tenantStorage),
+                DarlingMcpHeadroomTenants.DatabaseAddition(tenantStorage), DarlingMcpHeadroomTenants.UpperDatabaseAddition(tenantStorage)));
+            var maintenanceTask = TogetherAsync(together, DarlingMcpHeadroomMaintenance.ReadAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, logger, sectionsToken));
+            await AllSectionsAsync(cancellationToken, ceilingsTask, resizeTask, planRiskTask, storageTask, maintenanceTask);
+            var ceilingsSection = await ceilingsTask;
+            var ceilingsNode = ceilingsSection.Node;
+            var resizeSection = await resizeTask;
+            var resizeNode = resizeSection.Node;
+            var planRiskSection = await planRiskTask;
             var planRiskNode = planRiskSection.Node;
+            var (storageResult, storageNote, storageUpper) = await storageTask;
+            var maintenance = await maintenanceTask;
 
             /* #10531: the guardrail over the server's saved projection checks, read as of the window's end before the projection. Tripped, the
                answer is low confidence, never quiet, and shows its hours with the 95% band only, or with no band when the band was not
@@ -242,12 +263,6 @@ public sealed class DarlingMcpHeadroomTools
                 .ToList();
             var hourNodes = include_hours ? projection.Hours.Select(HourNode).ToList() : null;
 
-            /* #10525: the storage section, read after the CPU projection so a storage failure never costs the CPU answer. */
-            var boxed = BoxedSqlServer(read);
-            var tenantStorage = tenants?.Result?.Storage;
-            var (storageResult, storageNote, storageUpper) = await StorageProjectAsync(postgres, resolved.ServerId, DarlingMcpHeadroomTenants.StorageDatabaseName(database_name, tenantStorage), windowEnd, lookahead_days, boxed, cpuAnswered: true, logger, cancellationToken,
-                DarlingMcpHeadroomTenants.Addition(tenantStorage), DarlingMcpHeadroomTenants.UpperAddition(tenantStorage),
-                DarlingMcpHeadroomTenants.DatabaseAddition(tenantStorage), DarlingMcpHeadroomTenants.UpperDatabaseAddition(tenantStorage));
             var orderedFiles = storageResult is null ? [] : OrderedFiles(storageResult);
             // #10942: the tenant assumptions follow the storage projection, which says whether any host file took the added schemas.
             var assumptions = AssumptionsOf(computed)
@@ -275,7 +290,6 @@ public sealed class DarlingMcpHeadroomTools
             var storage = StorageSectionOf(storageResult, storageNote, orderedFiles, MarkOf, marksNow, withReasons);
             object? storageNode = null;
             object? limitsNode = null;
-            var maintenance = await DarlingMcpHeadroomMaintenance.ReadAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, logger, cancellationToken);
 
             /* days[], then hours[] when include_hours is true, are one sequence cut to the response budget from offset. */
             int daysTotal = days.Count;
@@ -713,6 +727,43 @@ public sealed class DarlingMcpHeadroomTools
         }
     }
 
+    /// <summary>#11048: one of the sections that read together. A section that throws cancels <paramref name="together"/>, the token the
+    /// others read on, so they stop instead of reading on for an answer that will not be given.</summary>
+    private static async Task<T> TogetherAsync<T>(CancellationTokenSource together, Task<T> section)
+    {
+        try
+        {
+            return await section;
+        }
+        catch
+        {
+            await together.CancelAsync();
+            throw;
+        }
+    }
+
+    /// <summary>#11048: waits for every section that reads together, whether or not one throws, so no section task is left running past
+    /// the call. The caller's cancellation is thrown first, then the first section's own failure (not the cancellations it caused in the
+    /// others).</summary>
+    private static async Task AllSectionsAsync(CancellationToken cancellationToken, params Task[] sections)
+    {
+        await Task.WhenAll(sections).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (sections.FirstOrDefault(s => s.IsFaulted && s.Exception!.InnerException is not OperationCanceledException) is { } failed)
+        {
+            await failed;
+        }
+
+        foreach (var section in sections)
+        {
+            await section;
+        }
+    }
+
+    /// <summary>Test seam (#11048): runs at the start of the storage section, before its catch, on the token the section reads on, so a
+    /// test can hold the section or make it throw out of the call. Unset in production.</summary>
+    internal static readonly AsyncLocal<Func<CancellationToken, Task>?> TestOnlyBeforeStorageRead = new();
+
     /// <summary>#10525: the storage projection of <c>get_headroom_projection</c>, or null with a note saying why. A read that
     /// throws or times out gives null and a note naming that, never the whole call's error. <paramref name="cpuAnswered"/> is
     /// whether the reply carries a CPU answer: only then does the note say the CPU answer is complete (#10630). With
@@ -726,6 +777,11 @@ public sealed class DarlingMcpHeadroomTools
     {
         var database = string.IsNullOrWhiteSpace(databaseName) ? null : databaseName.Trim();
         var asOf = DateTime.SpecifyKind(windowEnd, DateTimeKind.Utc);
+        if (TestOnlyBeforeStorageRead.Value is { } hook)
+        {
+            await hook(cancellationToken);
+        }
+
         try
         {
             var (series, dropped) = await DarlingPerfCastStorageReader.ReadFileSeriesAsync(postgres, serverId, database, asOf, McpCommandDeadlines.ReadSeconds, cancellationToken, logger);

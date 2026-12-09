@@ -85,7 +85,16 @@ public static class PlanRiskEngine
     /// <summary>Every listed sentence ends with this clause.</summary>
     public const string NotAForecastClause = "A risk to tune for before growth, not a forecast of the plan SQL Server will choose.";
 
+    /// <summary>The sentence a listed query whose hash ran in <paramref name="others"/> other databases carries just before
+    /// <see cref="NotAForecastClause"/> (#11115). Its database is the one with the most of its CPU, and its plan is that database's.</summary>
+    public static string OtherDatabasesSentence(int others) => string.Create(Inv,
+        $"Its CPU is summed across this database and {others} other {(others == 1 ? "database" : "databases")}.");
+
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+
+    /// <summary>A stored instant the way the rest of the reply words one, month-day and minute in UTC (#11116), not the round-trip form
+    /// with seven fractional digits.</summary>
+    public static string Moment(DateTime utc) => string.Create(Inv, $"{utc:MM-dd HH:mm} UTC");
 
     /// <summary>The seek tipping point signal is not judged, always said.</summary>
     public static readonly PlanRiskLeftOut SeekTippingPointLeftOut = new(
@@ -145,10 +154,19 @@ public static class PlanRiskEngine
         var flagged = new List<PlanRiskEntry>();
         foreach (var c in candidates)
         {
-            if (Judge(c, storeLineKb, zeroCap) is { } entry)
+            if (Judge(c, storeLineKb, zeroCap) is { } judged)
             {
                 /* The store's line names the snapshot its kb was read from. A plan's own line has no snapshot. */
-                flagged.Add(entry.LineSource == LineSourceSemaphore ? entry with { LineSnapshotUtc = request.StoreLineSnapshotUtc } : entry);
+                var entry = judged.LineSource == LineSourceSemaphore ? judged with { LineSnapshotUtc = request.StoreLineSnapshotUtc } : judged;
+                /* #11115: a hash run in more than one named database says its CPU is summed across the others, before the closing
+                   clause, so every listed sentence still ends with NotAForecastClause. Every entry Judge builds ends with that clause. */
+                flagged.Add(c.OtherDatabases > 0
+                    ? entry with
+                    {
+                        OtherDatabases = c.OtherDatabases,
+                        Sentence = entry.Sentence[..^NotAForecastClause.Length] + OtherDatabasesSentence(c.OtherDatabases) + " " + NotAForecastClause,
+                    }
+                    : entry);
             }
         }
 
@@ -358,7 +376,7 @@ public static class PlanRiskEngine
             /* #11042: a stored 0 is kept apart from no row. The default group then runs each query at the memory it requires, so no grant is
                judged against any line, the store's or the plan's own. */
             list.Add(new("grant_cap_default_group_zero", string.Create(Inv,
-                $"The default workload group's request_max_memory_grant_percent is 0 in the snapshot at {DateTime.SpecifyKind(zeroAt, DateTimeKind.Utc):o}, so SQL Server runs each query in that group at the memory it requires. query_stats does not record a query's workload group, so no query's grant is judged against a line. A query classified into another workload group is held to that group's own cap, which is not checked here.")));
+                $"The default workload group's maximum memory grant percent setting is 0 in the snapshot at {Moment(zeroAt)}, so SQL Server runs each query in that group at the memory it requires. SQL Server's query statistics do not record a query's workload group, so no query's grant is judged against a line. A query classified into another workload group is held to that group's own cap, which is not checked here.")));
         }
         else if (request.StoreLineKb is null)
         {
@@ -367,9 +385,9 @@ public static class PlanRiskEngine
         else if (request.GrantCapPercent is { } cap)
         {
             /* #11042: the line is drawn at the percent the server's default workload group is set to. */
-            string stored = request.GrantCapSnapshotUtc is { } at ? string.Create(Inv, $", as stored at {DateTime.SpecifyKind(at, DateTimeKind.Utc):o}") : "";
+            string stored = request.GrantCapSnapshotUtc is { } at ? $", as stored at {Moment(at)}" : "";
             list.Add(new("grant_cap_default_group_percent", string.Create(Inv,
-                $"The line is the default workload group's request_max_memory_grant_percent ({cap:0.####}%) of the default pool's regular resource semaphore target{stored}. query_stats does not record a query's workload group, so the default group is the one read. The line is the default workload group's setting, and a query classified into another workload group is held to that group's own cap.")));
+                $"The line is the share of the default pool's regular resource semaphore target that the default workload group's maximum memory grant percent setting lets one query take: {cap:0.####}%{stored}. SQL Server's query statistics do not record a query's workload group, so the default group is the one read, and a query classified into another workload group is held to that group's own cap.")));
         }
         else
         {

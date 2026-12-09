@@ -129,6 +129,15 @@ internal sealed class QueryStoreReducedSource
         return tally;
     }
 
+    private static readonly AsyncLocal<TimeSpan?> s_buildDelay = new();
+
+    /// <summary>
+    /// A test seam, per async flow: each source build on the flow takes at least <paramref name="delay"/> longer, by the stopwatch
+    /// the reads time their holds with, so a test can give a hold a slow setup. The wait blocks its thread and does not yield, because
+    /// the build runs under the store's thread-affine read lock (#11148). Null for none, as in production.
+    /// </summary>
+    internal static void SetBuildDelayForTests(TimeSpan? delay) => s_buildDelay.Value = delay;
+
     /// <summary>
     /// Runs <paramref name="run"/> with a source built for <paramref name="windows"/>, inside one read transaction on
     /// <paramref name="connection"/>. The caller holds the store's read lock.
@@ -140,6 +149,17 @@ internal sealed class QueryStoreReducedSource
         await ExecuteAsync(connection, "BEGIN TRANSACTION", cancellationToken);
         try
         {
+            if (s_buildDelay.Value is TimeSpan delay)
+            {
+                /* The caller holds the store's thread-affine read lock (DuckDbInitializer's LockReleaser), so the wait must not yield:
+                   a continuation on another thread would release the lock from a thread that never entered it (#11148). */
+                var delayFrom = System.Diagnostics.Stopwatch.GetTimestamp();
+                while (System.Diagnostics.Stopwatch.GetElapsedTime(delayFrom) < delay)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    Thread.Sleep(1);
+                }
+            }
             var source = await BuildAsync(connection, duckDb, plan, serverId, windows, cancellationToken);
             var result = await run(source);
             await ExecuteAsync(connection, "COMMIT", cancellationToken);
