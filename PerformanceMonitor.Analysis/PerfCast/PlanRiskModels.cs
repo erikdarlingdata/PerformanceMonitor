@@ -31,10 +31,12 @@ public sealed record PlanRiskPlanFacts(
 /// their delta_spills, which counts 8 KB pages spilled (query_stats total_spills), not spill events (#11084). They are null when the spills were not read (#11039), and the query is then judged on its grant alone.
 /// <paramref name="DatabaseName"/> is the database with the most of the hash's CPU, whose plan <paramref name="Plan"/> is, and
 /// <paramref name="OtherDatabases"/> counts the hash's other named databases with CPU in the lookback, which its CPU is summed across (#11115). A row with no database name is not counted (#11116), and the spills are not part of that sum.
+/// <paramref name="UnnamedCpu"/> says rows with no database name held CPU above 0 for the hash in the lookback: their CPU is in
+/// <paramref name="CpuMs"/>, and the sentence says so (#11150).
 /// </summary>
 public sealed record PlanRiskCandidate(
     string QueryHash, string? DatabaseName, double CpuMs, int Rank, PlanRiskPlanFacts? Plan, bool PlanTooLarge,
-    long? SpillExecutions, DateTime? LastSpillUtc, long? Spills = 0, int OtherDatabases = 0);
+    long? SpillExecutions, DateTime? LastSpillUtc, long? Spills = 0, int OtherDatabases = 0, bool UnnamedCpu = false);
 
 /// <summary>
 /// The engine's input (#10535): the candidates, and <paramref name="StoreLineKb"/>, the per-query grant cap read from the store (null when

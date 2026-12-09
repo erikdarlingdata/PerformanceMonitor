@@ -189,6 +189,45 @@ public sealed class PerfCastPlanRiskEngineTests
     }
 
     [Fact]
+    public void AHashWhoseMostCpuIsInRowsWithNoName_SaysItsCpuIsSummedAcrossThoseRowsAndTheOtherDatabases()
+    {
+        /* #11150: a null database name is the rows, not a database, so "this database" would name nothing. */
+        var result = Compute(20000,
+            Candidate("0x06", Grant(1000, 25000)) with { DatabaseName = null, OtherDatabases = 2, UnnamedCpu = true },
+            Candidate("0x07", Grant(1000, 25000)) with { DatabaseName = null, OtherDatabases = 1, UnnamedCpu = true });
+        Assert.EndsWith(" Its CPU is summed across rows with no database name and 2 other databases. " + PlanRiskEngine.NotAForecastClause,
+            Assert.Single(result.Queries, q => q.QueryHash == "0x06").Sentence, StringComparison.Ordinal);
+        Assert.EndsWith(" Its CPU is summed across rows with no database name and 1 other database. " + PlanRiskEngine.NotAForecastClause,
+            Assert.Single(result.Queries, q => q.QueryHash == "0x07").Sentence, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ANamedDatabaseWhoseCpuIncludesRowsWithNoName_SaysSo_WithOrWithoutOtherNamedDatabases()
+    {
+        var result = Compute(20000,
+            Candidate("0x08", Grant(1000, 25000)) with { OtherDatabases = 2, UnnamedCpu = true },
+            Candidate("0x09", Grant(1000, 25000)) with { OtherDatabases = 0, UnnamedCpu = true });
+        Assert.EndsWith(" Its CPU is summed across this database, 2 other databases and rows with no database name. " + PlanRiskEngine.NotAForecastClause,
+            Assert.Single(result.Queries, q => q.QueryHash == "0x08").Sentence, StringComparison.Ordinal);
+        var alone = Assert.Single(result.Queries, q => q.QueryHash == "0x09");
+        Assert.EndsWith(" Its CPU also includes rows with no database name. " + PlanRiskEngine.NotAForecastClause, alone.Sentence, StringComparison.Ordinal);
+        Assert.Equal(0, alone.OtherDatabases);
+    }
+
+    [Fact]
+    public void AHashWithNoRowsWithNoNameHoldingCpu_KeepsTheSentenceItHadBefore()
+    {
+        var result = Compute(20000,
+            Candidate("0x0A", Grant(1000, 25000)),
+            Candidate("0x0B", Grant(1000, 25000)) with { OtherDatabases = 1 },
+            Candidate("0x0C", Grant(1000, 25000)) with { DatabaseName = null });
+        Assert.DoesNotContain("summed across", Assert.Single(result.Queries, q => q.QueryHash == "0x0A").Sentence, StringComparison.Ordinal);
+        Assert.DoesNotContain("no database name", Assert.Single(result.Queries, q => q.QueryHash == "0x0C").Sentence, StringComparison.Ordinal);
+        Assert.EndsWith(" " + PlanRiskEngine.OtherDatabasesSentence(1) + " " + PlanRiskEngine.NotAForecastClause,
+            Assert.Single(result.Queries, q => q.QueryHash == "0x0B").Sentence, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void EverySentence_IsARiskNotAForecast()
     {
         var result = Compute(20000,
