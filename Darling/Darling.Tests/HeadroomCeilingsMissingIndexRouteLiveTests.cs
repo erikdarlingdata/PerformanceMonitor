@@ -24,11 +24,11 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #11191: the missing_index plan read on a TimescaleDB store whose query_stats is a hypertable of one-day chunks, the older ones
-/// compressed, with its io hourly refreshed over them. Where the ceilings route gives an hourly relation, the read finds each (hash,
+/// compressed, with its io hourly refreshed over them. Where the measured coverage gives an hourly plan, the read finds each (hash,
 /// database) pair and its newest hour in that relation and the raw rows at its edges, and reads one hour of raw rows per pair, falling
 /// back to the whole window for a pair whose newest hour holds no resolving plan. It answers the rows the raw read
-/// (<see cref="DarlingHeadroomReader.CeilingsNewestPlansSql"/>) answers, except in the two cases its doc comment states, and a route
-/// with no relation runs the raw read itself.
+/// (<see cref="DarlingHeadroomReader.CeilingsNewestPlansSql"/>) answers, except in the two cases its doc comment states, and a coverage
+/// with no hourly plan, one that is not measured included, runs the raw read itself.
 /// </summary>
 [Collection("live-postgres")]
 public sealed class HeadroomCeilingsMissingIndexRouteLiveTests
@@ -72,6 +72,7 @@ public sealed class HeadroomCeilingsMissingIndexRouteLiveTests
         ["z_sales"] = HeadroomCeilingsLinksLiveTests.Plan(("z_sales", 22)),
         ["n_counted"] = HeadroomCeilingsLinksLiveTests.Plan(("n_counted", 23)),
         ["n_baseline"] = HeadroomCeilingsLinksLiveTests.Plan(("n_baseline", 24)),
+        ["g_late"] = HeadroomCeilingsLinksLiveTests.Plan(("g_late", 25)),
     };
 
     /// <summary>The hashes the same-rows cases list: 0x07 stores no plan and 0x08's rows are older than the raw floor.</summary>
@@ -202,17 +203,23 @@ VALUES ($1, $2, $3, $4, $5, $6, $6 || '_SQL', 1000, 1000, 1, $7, $8, $9)", c);
     }
 
     /// <summary>A measured coverage: the interval and io hourlies holding [<paramref name="floor"/>, <paramref name="ceiling"/>), the legacy
-    /// hourlies empty, and the oldest raw query_stats row at <paramref name="rawOldest"/>.</summary>
-    private static Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> Measured(DateTime floor, DateTime ceiling, DateTime rawOldest)
+    /// hourlies empty, and the oldest raw query_stats row at <paramref name="rawOldest"/>, or none measured when it is null.</summary>
+    private static Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> Measured(DateTime floor, DateTime ceiling, DateTime? rawOldest)
     {
         string[] views =
         [
             TimescaleSupport.QueryStatsIntervalHourlyView, TimescaleSupport.QueryStatsIoHourlyView,
             TimescaleSupport.ProcedureStatsIntervalHourlyView, TimescaleSupport.ProcedureStatsIoHourlyView,
         ];
+        var oldest = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+        if (rawOldest is DateTime raw)
+        {
+            oldest["query_stats"] = DarlingMcpTestData.Naive(raw);
+        }
+
         var coverage = new RollupCoverage(
             views.ToDictionary(v => v, _ => DarlingMcpTestData.Naive(floor), StringComparer.Ordinal),
-            new Dictionary<string, DateTime>(StringComparer.Ordinal) { ["query_stats"] = DarlingMcpTestData.Naive(rawOldest) },
+            oldest,
             RollupAvailability.All,
             views.ToDictionary(v => v, _ => DarlingMcpTestData.Naive(ceiling), StringComparer.Ordinal));
         return (_, _) => ValueTask.FromResult(coverage);
@@ -229,9 +236,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $6 || '_SQL', 1000, 1000, 1, $7, $8, $9)", c);
 
     private static async Task<(string[] Routed, string[] Raw, string? Relation)> BothAsync(
         NpgsqlDataSource postgres, DateTime start, string[] hashes, Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> coverageOf,
-        DateTime nowUtc, CancellationToken ct)
+        CancellationToken ct)
     {
-        var (routed, relation) = await DarlingHeadroomReader.ReadCeilingsNewestPlansAsync(postgres, BoxId, start, End, hashes, 30, coverageOf, nowUtc, ct);
+        var (routed, relation) = await DarlingHeadroomReader.ReadCeilingsNewestPlansAsync(postgres, BoxId, start, End, hashes, 30, coverageOf, ct);
         var raw = await DarlingHeadroomReader.ReadCeilingsNewestPlansRawAsync(postgres, BoxId, start, End, hashes, 30, ct);
         return (Labels(routed), Labels(raw), relation);
     }
@@ -262,14 +269,14 @@ VALUES ($1, $2, $3, $4, $5, $6, $6 || '_SQL', 1000, 1000, 1, $7, $8, $9)", c);
         {
             foreach (var start in new[] { StartInsideAnHour, StartBelowTheRawFloor })
             {
-                var (routed, raw, relation) = await BothAsync(postgres, start, SameRowHashes, Measured(RollupFloor, RollupCeiling, OldestRaw), End, ct);
+                var (routed, raw, relation) = await BothAsync(postgres, start, SameRowHashes, Measured(RollupFloor, RollupCeiling, OldestRaw), ct);
                 Assert.NotNull(relation);
                 Assert.Contains(TimescaleSupport.QueryStatsIoHourlyView, relation, StringComparison.Ordinal);
                 Assert.Equal(Expected, raw);
                 Assert.Equal(raw, routed);
 
                 var read = await DarlingHeadroomReader.ReadCeilingsMissingIndexLinksAsync(
-                    postgres, BoxId, start, End, SameRowHashes, 30, Measured(RollupFloor, RollupCeiling, OldestRaw), End, ct);
+                    postgres, BoxId, start, End, SameRowHashes, 30, Measured(RollupFloor, RollupCeiling, OldestRaw), ct);
                 Assert.Equal(2, read.WithoutPlan);
                 Assert.Contains("a_new", Assert.Single(read.Links["0xA1"]).Index!.Table, StringComparison.Ordinal);
                 Assert.Equal(new[] { "App", "Sales" }, read.Links["0xF6"].Select(l => l.DatabaseName).OrderBy(x => x, StringComparer.Ordinal));
@@ -287,7 +294,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $6 || '_SQL', 1000, 1000, 1, $7, $8, $9)", c);
     {
         await WithStoreAsync(async (postgres, _, ct) =>
         {
-            var (routed, raw, relation) = await BothAsync(postgres, StartInsideAnHour, ["0x0D", "0x0E"], Measured(RollupFloor, RollupCeiling, OldestRaw), End, ct);
+            var (routed, raw, relation) = await BothAsync(postgres, StartInsideAnHour, ["0x0D", "0x0E"], Measured(RollupFloor, RollupCeiling, OldestRaw), ct);
             Assert.NotNull(relation);
             Assert.Equal(new[] { "0x0D Sales 11-26 12:30 z_sales", "0x0D Zero 11-26 11:30 z_zero", "0x0E Sales 11-27 14:30 n_baseline" }, raw);
             Assert.Equal(new[] { "0x0D Sales 11-26 12:30 z_sales", "0x0E Sales 11-26 14:30 n_counted" }, routed);
@@ -295,28 +302,53 @@ VALUES ($1, $2, $3, $4, $5, $6, $6 || '_SQL', 1000, 1000, 1, $7, $8, $9)", c);
     }
 
     /// <summary>
-    /// A measured rollup that serves no whole hour of the window gives no relation, so the raw read runs, with the raw read's answer. A
-    /// coverage that is not measured routes to the io hourly alone, refreshed here up to the window's end, and answers the raw read's rows,
-    /// with the raw floor taken back from the clock given (4 days before 11-28 00:20, the hour 11-24 00:00).
+    /// A measured rollup that serves no whole hour of the window gives no hourly plan, so the raw read runs, with the raw read's answer. A
+    /// coverage that is not measured runs the raw read too: the io hourly, refreshed here to an hour before the window's end, is never
+    /// trusted to hold a pair, so 0x09, seen only in raw rows after that refresh, keeps its row and its link.
     /// </summary>
     [Fact]
-    public async Task ARouteWithNoRelationRunsTheRawRead_AndAnUnmeasuredCoverageReadsTheIoHourly()
+    public async Task AMeasuredRollupServingNoWholeHour_AndAnUnmeasuredCoverage_RunTheRawRead()
     {
         await WithStoreAsync(async (postgres, c, ct) =>
         {
-            var none = await BothAsync(postgres, StartInsideAnHour, SameRowHashes, Measured(RollupFloor, StartInsideAnHour, OldestRaw), End, ct);
+            var none = await BothAsync(postgres, StartInsideAnHour, SameRowHashes, Measured(RollupFloor, StartInsideAnHour, OldestRaw), ct);
             Assert.Null(none.Relation);
             Assert.Equal(Expected, none.Raw);
             Assert.Equal(none.Raw, none.Routed);
             var read = await DarlingHeadroomReader.ReadCeilingsMissingIndexLinksAsync(
-                postgres, BoxId, StartInsideAnHour, End, SameRowHashes, 30, Measured(RollupFloor, StartInsideAnHour, OldestRaw), End, ct);
+                postgres, BoxId, StartInsideAnHour, End, SameRowHashes, 30, Measured(RollupFloor, StartInsideAnHour, OldestRaw), ct);
             Assert.Equal(2, read.WithoutPlan);
 
-            await RefreshAsync(c, ct, RollupCeiling, End);
-            var unmeasured = await BothAsync(postgres, StartInsideAnHour, SameRowHashes, Unmeasured, At(28, 0, 20), ct);
-            Assert.Equal("collect." + TimescaleSupport.QueryStatsIoHourlyView + " AS f", unmeasured.Relation);
-            Assert.Equal(Expected, unmeasured.Raw);
+            await RefreshAsync(c, ct, RollupCeiling, End.AddHours(-1));
+            await RowAsync(c, ct, At(29, 23, 30), "Sales", "0x09", 60, "g_late");
+            string[] hashes = [.. SameRowHashes, "0x09"];
+            var unmeasured = await BothAsync(postgres, StartInsideAnHour, hashes, Unmeasured, ct);
+            Assert.Equal(Expected.Append("0x09 Sales 11-29 23:30 g_late").OrderBy(x => x, StringComparer.Ordinal), unmeasured.Raw);
             Assert.Equal(unmeasured.Raw, unmeasured.Routed);
+            Assert.Null(unmeasured.Relation);
+            var links = await DarlingHeadroomReader.ReadCeilingsMissingIndexLinksAsync(postgres, BoxId, StartInsideAnHour, End, hashes, 30, Unmeasured, ct);
+            Assert.Contains("g_late", Assert.Single(links.Links["0x09"]).Index!.Table, StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>
+    /// A measured coverage that measured no oldest raw query_stats row reads the rollup's buckets from the plan's first hour, with no
+    /// clip, and answers the raw read's rows: 0xC3's only row is in the rollup's first buckets, and 0x08's bucket, whose raw rows are
+    /// gone, finds no plan.
+    /// </summary>
+    [Fact]
+    public async Task AMeasuredCoverageWithNoOldestRawRow_ReadsTheRollupWithNoClip_AndAnswersTheRawReadsRows()
+    {
+        await WithStoreAsync(async (postgres, _, ct) =>
+        {
+            var (routed, raw, relation) = await BothAsync(postgres, StartBelowTheRawFloor, SameRowHashes, Measured(RollupFloor, RollupCeiling, null), ct);
+            Assert.NotNull(relation);
+            Assert.Contains(TimescaleSupport.QueryStatsIoHourlyView, relation, StringComparison.Ordinal);
+            Assert.Equal(Expected, raw);
+            Assert.Equal(raw, routed);
+            var read = await DarlingHeadroomReader.ReadCeilingsMissingIndexLinksAsync(
+                postgres, BoxId, StartBelowTheRawFloor, End, SameRowHashes, 30, Measured(RollupFloor, RollupCeiling, null), ct);
+            Assert.Equal(2, read.WithoutPlan);
         });
     }
 }

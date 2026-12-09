@@ -163,9 +163,10 @@ ORDER BY 1, 5 DESC, 2, 3, 4";
     /// grouped by hash, database, digest and whether the row holds its own text, and only each group's newest row is probed: inside one
     /// group every row resolves or none does (a row's own text always resolves, and a digest-only row resolves exactly when its dimension
     /// row holds text or gz), so the newest resolving group row per hash and database is the newest resolving row. The probe reads only
-    /// the dimension's null flags, and only the deciding row's plan is joined. This raw read runs where the ceilings consumer read's route
-    /// gives no hourly relation (a store without TimescaleDB, or a measured rollup that serves no whole hour of the window). Where it gives
-    /// one, <see cref="CeilingsNewestPlansRoutedSql"/> runs in its place (#11191).
+    /// the dimension's null flags, and only the deciding row's plan is joined. This raw read runs wherever the measured rollup coverage
+    /// gives no hourly plan: a coverage that is not measured (a store without TimescaleDB, a failed probe), and a measured rollup that
+    /// serves no whole hour of the window. Where the measured coverage gives one, <see cref="CeilingsNewestPlansRoutedSql"/> runs in its
+    /// place (#11191).
     /// </summary>
     internal const string CeilingsNewestPlansSql = @"
 SELECT n.query_hash, n.database_name, n.collection_time,
@@ -207,11 +208,13 @@ ORDER BY n.query_hash, n.collection_time DESC, n.database_name";
            OR EXISTS (SELECT 1 FROM collect.query_plan_dim AS pd WHERE pd.digest = s.query_plan_digest AND (pd.query_plan_xml IS NOT NULL OR pd.query_plan_gz IS NOT NULL)))";
 
     /// <summary>
-    /// #11191: <see cref="CeilingsNewestPlansSql"/>'s answer read through the hours the ceilings consumer read reads, for a route that gives
-    /// an hourly relation (<see cref="CeilingsRollupPlaceholder"/>, alias f). Each (hash, database) pair of the hashes in $2 and its newest
-    /// hour come from that relation's buckets in [$7, $6) ($7 is the rollup's first whole hour $5, or the raw floor's hour when that is
+    /// #11191: <see cref="CeilingsNewestPlansSql"/>'s answer read through the measured hourly rollup, for a coverage whose hourly plan
+    /// (<see cref="PerfCastConsumerReader.PlanHourly"/>) gives a relation (<see cref="CeilingsRollupPlaceholder"/>, alias f) and the whole
+    /// hours [$5, $6) it serves. It runs only there, so the rollup is read only below its measured refresh ceiling, and the raw read runs
+    /// everywhere else, a coverage that is not measured included. Each (hash, database) pair of the hashes in $2 and its newest hour come
+    /// from that relation's buckets in [$7, $6) ($7 is the rollup's first whole hour $5, or the measured oldest raw row's hour when that is
     /// later) and from the raw query_stats rows below and above the rollup's hours, [$3, $5) and [$6, $4), every raw row counted, a zero
-    /// sample interval included. Plans live only in raw rows, so a bucket below the raw floor holds no plan to find and is not read. Each
+    /// sample interval included. Plans live only in raw rows, so a bucket below the oldest raw row holds no plan to find and is not read. Each
     /// pair then reads one hour of raw rows: its newest row in [newest, newest + 1 hour) inside [$3, $4) whose plan resolves, newest first
     /// (w1). A pair whose newest hour holds no resolving plan reads the whole window the same way (w2, which runs only for a pair w1 did
     /// not answer), so it still finds the next-older resolving row. The five output columns and their order are
@@ -304,24 +307,24 @@ ORDER BY p.query_hash, 3 DESC, p.database_name";
     /// <see cref="MissingIndexLinkSource"/> link for that hash and database: the costliest request by impact, and the count of distinct
     /// requests (keyed on table and request, as <see cref="PerformanceMonitor.PlanAnalysis.PlanAdvisoryAggregator"/> keys them). A plan
     /// that does not parse links nothing. WithoutPlan counts the listed hashes with no stored plan in any database of the window. The
-    /// plans are read on the route the ceilings consumer read takes (#11191): where it gives an hourly relation, the pairs and their
-    /// newest hours come from it (<see cref="CeilingsNewestPlansRoutedSql"/>), and a database whose only rows for a hash in the rollup's
-    /// hours are zero-interval rows shows no link, and a newest plan on a zero-interval row in a later rollup hour than the pair's newest
-    /// counted hour gives way to that hour's plan. Where the route gives none, the raw read (<see cref="CeilingsNewestPlansSql"/>) runs.
+    /// plans are read on the store's measured rollup coverage (#11191): where it gives an hourly plan, the pairs and their newest hours
+    /// come from the rollup's hours and the raw rows around them (<see cref="CeilingsNewestPlansRoutedSql"/>), and a database whose only
+    /// rows for a hash in the rollup's hours are zero-interval rows shows no link, and a newest plan on a zero-interval row in a later
+    /// rollup hour than the pair's newest counted hour gives way to that hour's plan. Everywhere else, a coverage that is not measured
+    /// included, the raw read (<see cref="CeilingsNewestPlansSql"/>) runs.
     /// </summary>
     public static Task<CeilingsMissingIndexRead> ReadCeilingsMissingIndexLinksAsync(
         NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, IReadOnlyCollection<string> queryHashes,
         int commandTimeoutSeconds, CancellationToken cancellationToken = default) =>
         ReadCeilingsMissingIndexLinksAsync(
             postgres, serverId, start, end, queryHashes, commandTimeoutSeconds,
-            async (source, ct) => (await ComposeStoreAvailability.GetRollupsAsync(source, ct)).Coverage, DateTime.UtcNow, cancellationToken);
+            async (source, ct) => (await ComposeStoreAvailability.GetRollupsAsync(source, ct)).Coverage, cancellationToken);
 
     /// <summary><see cref="ReadCeilingsMissingIndexLinksAsync(NpgsqlDataSource, int, DateTime, DateTime, IReadOnlyCollection{string}, int, CancellationToken)"/>
-    /// with the plans read on the coverage <paramref name="coverageOf"/> answers and the raw floor's fallback taken back from
-    /// <paramref name="nowUtc"/> (<see cref="ReadCeilingsNewestPlansAsync"/>).</summary>
+    /// with the plans read on the coverage <paramref name="coverageOf"/> answers (<see cref="ReadCeilingsNewestPlansAsync"/>).</summary>
     internal static async Task<CeilingsMissingIndexRead> ReadCeilingsMissingIndexLinksAsync(
         NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, IReadOnlyCollection<string> queryHashes,
-        int commandTimeoutSeconds, Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> coverageOf, DateTime nowUtc,
+        int commandTimeoutSeconds, Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> coverageOf,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(postgres);
@@ -336,7 +339,7 @@ ORDER BY p.query_hash, 3 DESC, p.database_name";
         }
 
         var (plans, _) = await ReadCeilingsNewestPlansAsync(
-            postgres, serverId, start, end, hashes, commandTimeoutSeconds, coverageOf, nowUtc, cancellationToken);
+            postgres, serverId, start, end, hashes, commandTimeoutSeconds, coverageOf, cancellationToken);
 
         /* The parse runs after the reader closes, off the store. */
         var endUtc = DateTime.SpecifyKind(end, DateTimeKind.Utc);
@@ -364,31 +367,34 @@ ORDER BY p.query_hash, 3 DESC, p.database_name";
 
     /// <summary>
     /// #11191: the newest resolving plan of each hash in <paramref name="hashes"/> and each database inside [<paramref name="start"/>,
-    /// <paramref name="end"/>), and the hourly relation the read took (null for the raw read). The route is the ceilings consumer read's
-    /// (<see cref="QueryRouteAsync"/> over the query_stats hourlies). A null relation runs <see cref="CeilingsNewestPlansSql"/>. Otherwise
-    /// <see cref="CeilingsNewestPlansRoutedSql"/> runs, its rollup buckets starting no lower than the raw floor's hour: the oldest raw
-    /// query_stats row the coverage measured, else <see cref="TimescaleSupport.RawRetentionSpan"/> back from <paramref name="nowUtc"/>, as
-    /// <see cref="SpillReachFloor"/> decides the raw tier's reach.
+    /// <paramref name="end"/>), and the hourly relation the read took (null for the raw read). The routed read runs only on a measured
+    /// coverage: <see cref="PerfCastConsumerReader.PlanHourly"/> over the query_stats hourlies gives the relation and the whole hours it
+    /// serves, below the rollup's measured refresh ceiling, and <see cref="CeilingsNewestPlansRoutedSql"/> reads them. A null plan (a
+    /// coverage that is not measured, or a measured rollup that serves no whole hour of the window) runs <see cref="CeilingsNewestPlansSql"/>,
+    /// so an unmeasured io hourly, filled only to its last refresh, is never trusted to hold a pair. The rollup's buckets start no lower than
+    /// the hour of the oldest raw query_stats row the coverage measured, and where it measured none they start at the plan's first hour.
     /// </summary>
     internal static async Task<(IReadOnlyList<CeilingsNewestPlan> Plans, string? Relation)> ReadCeilingsNewestPlansAsync(
         NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, string[] hashes, int commandTimeoutSeconds,
-        Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> coverageOf, DateTime nowUtc, CancellationToken cancellationToken)
+        Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> coverageOf, CancellationToken cancellationToken)
     {
         var coverage = await coverageOf(postgres, cancellationToken);
-        var (relation, rollupFrom, rollupTo) = await QueryRouteAsync(
-            postgres, coverage, TimescaleSupport.QueryStatsHourlyView, TimescaleSupport.QueryStatsIoHourlyView, start, end, commandTimeoutSeconds,
-            cancellationToken);
-        if (relation is null)
+        var (_, plan) = PerfCastConsumerReader.PlanHourly(coverage, TimescaleSupport.QueryStatsHourlyView, start, end);
+        if (plan is null)
         {
             return (await ReadNewestPlansAsync(postgres, CeilingsNewestPlansSql, serverId, start, end, hashes, commandTimeoutSeconds, null, cancellationToken), null);
         }
 
-        var oldest = coverage.RawOldestOf("query_stats") ?? DateTime.SpecifyKind(nowUtc, DateTimeKind.Unspecified) - TimescaleSupport.RawRetentionSpan;
-        var floorHour = new DateTime(oldest.Year, oldest.Month, oldest.Day, oldest.Hour, 0, 0, DateTimeKind.Unspecified);
-        var rollupLow = floorHour > rollupFrom ? floorHour : rollupFrom;
-        var sql = CeilingsNewestPlansRoutedSql.Replace(CeilingsRollupPlaceholder, relation, StringComparison.Ordinal);
+        var rollupLow = plan.From;
+        if (coverage.RawOldestOf("query_stats") is DateTime oldest)
+        {
+            var floorHour = new DateTime(oldest.Year, oldest.Month, oldest.Day, oldest.Hour, 0, 0, DateTimeKind.Unspecified);
+            rollupLow = floorHour > plan.From ? floorHour : plan.From;
+        }
+
+        var sql = CeilingsNewestPlansRoutedSql.Replace(CeilingsRollupPlaceholder, plan.Relation, StringComparison.Ordinal);
         return (await ReadNewestPlansAsync(
-            postgres, sql, serverId, start, end, hashes, commandTimeoutSeconds, (rollupFrom, rollupTo, rollupLow), cancellationToken), relation);
+            postgres, sql, serverId, start, end, hashes, commandTimeoutSeconds, (plan.From, plan.To, rollupLow), cancellationToken), plan.Relation);
     }
 
     /// <summary>#11191: <see cref="CeilingsNewestPlansSql"/>, the raw read, whatever the route.</summary>
