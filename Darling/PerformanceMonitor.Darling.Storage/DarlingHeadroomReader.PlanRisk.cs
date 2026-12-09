@@ -424,17 +424,33 @@ WITH hours AS (
     FROM unnest($4::timestamp[]) AS h (hour_utc)
 ),";
 
+    /// <summary>The hashes the ranking keeps, as one value each arm's scan of the database pass takes as a condition on the hash.</summary>
+    private const string PlanRiskRankKept = "ANY (ARRAY(SELECT k.consumer_key FROM ranked AS k))";
+
     /// <summary>
-    /// The plan-risk candidates in one statement (#10535): the query kind's CPU per hash from <paramref name="per"/>'s (consumer_key,
-    /// database_name, cpu_ms) arms, over the hours holding a CPU sample (<paramref name="hoursCte"/>), summed per hash across its databases
-    /// and ranked in the store, the $5 with the most CPU, ties to the smaller hash. Each arm groups by hash and database only, so no per-hour
-    /// row is built or carried up. Each hash's database is the one with the most of its CPU, ties to the name that sorts first ordinal, a null
-    /// name last (#11115), and other_databases counts the NAMED databases with CPU above 0 other than that one, from the same rows (#11116: a
-    /// row with no database name is not a database anyone can name, so it is left out of the count), and unnamed_cpu says rows with no database
-    /// name held CPU above 0 for the hash, which the sentence words apart from a database (#11150).
+    /// The plan-risk candidates in one statement (#10535), over the hours holding a CPU sample (<paramref name="hoursCte"/>), in two passes
+    /// over the query kind's arms (<paramref name="arms"/>, false for the hash pass, true for the database pass). The hash pass groups each
+    /// arm by hash only, sums each hash across the arms and keeps the $5 with the most CPU, ties to the smaller hash (ranked). The database
+    /// pass groups each arm by hash and database over the kept hashes' rows only, so the per-database groups never cover every hash on the
+    /// server (#11127). No per-hour row is built or carried up. The kept hashes are cut on their per-hash sums, which can differ from their
+    /// per-database totals only within floating-point rounding. Each kept hash's cpu_ms is its per-database total. Its database is the one
+    /// with the most of its CPU, ties to the name that sorts first ordinal, a null name last (#11115), and other_databases counts the NAMED
+    /// databases with CPU above 0 other than that one, from the same rows (#11116: a row with no database name is not a database anyone can
+    /// name, so it is left out of the count), and unnamed_cpu says rows with no database name held CPU above 0 for the hash, which the
+    /// sentence words apart from a database (#11150).
     /// </summary>
-    private static string PlanRiskRankSql(string per, string hoursCte = PlanRiskRankHours) => hoursCte + $@"
-per AS ({per}
+    private static string PlanRiskRankSql(Func<bool, string> arms, string hoursCte = PlanRiskRankHours) => hoursCte + $@"
+per_hash AS ({arms(false)}
+),
+ranked AS (
+    SELECT p.consumer_key
+    FROM per_hash AS p
+    GROUP BY p.consumer_key
+    HAVING sum(p.cpu_ms) > 0
+    ORDER BY sum(p.cpu_ms) DESC, p.consumer_key
+    LIMIT $5
+),
+per AS ({arms(true)}
 ),
 by_database AS (
     SELECT p.consumer_key, p.database_name, sum(p.cpu_ms) AS cpu_ms
@@ -463,14 +479,15 @@ LIMIT $5";
 
     /// <summary>
     /// The raw query_stats rows in one time range (<paramref name="time"/>) whose collection_time hour is one of the ranking's hours, CPU
-    /// per hash and database. Each row is counted by the ceilings read's own rules (<see cref="CeilingsRawCpuMs"/> and
+    /// per hash or per hash and database. Each row is counted by the ceilings read's own rules (<see cref="CeilingsRawCpuMs"/> and
     /// <see cref="PerfCastRawCpu.Counts"/>): in an edge hour only the part of its interval inside the window and that hour, in a whole hour
-    /// the whole row.
+    /// the whole row. With <paramref name="byDatabase"/> it groups by hash and database over the kept hashes' rows only (the database pass),
+    /// else by hash only (the hash pass).
     /// </summary>
-    private static string PlanRiskRankRawArm(string time) => $@"
+    private static string PlanRiskRankRawArm(string time, bool byDatabase) => $@"
     SELECT
-        {QueryKey} AS consumer_key,
-        s.database_name,
+        {QueryKey} AS consumer_key,{(byDatabase ? @"
+        s.database_name," : "")}
         {CeilingsRawCpuMs} AS cpu_ms
     FROM collect.query_stats AS s
     WHERE s.server_id = $1
@@ -479,8 +496,10 @@ LIMIT $5";
     AND   s.delta_worker_time IS NOT NULL
     AND   s.sample_interval_seconds IS DISTINCT FROM 0
     AND   {PerfCastRawCpu.Counts("s.")}
-    AND   {QueryFilter}
-    GROUP BY 1, 2";
+    AND   {QueryFilter}{(byDatabase ? $@"
+    AND   {QueryKey} = {PlanRiskRankKept}
+    GROUP BY 1, 2" : @"
+    GROUP BY 1")}";
 
     /// <summary>The ranking over the raw query_stats rows only, [$2, $3], a row collected at as_of in (#10677).</summary>
     internal static readonly string PlanRiskRankRawSql = PlanRiskRankRawSqlOver(PlanRiskRankHours);
@@ -489,7 +508,7 @@ LIMIT $5";
     internal static readonly string PlanRiskRankRawGivenHoursSql = PlanRiskRankRawSqlOver(PlanRiskRankGivenHours);
 
     private static string PlanRiskRankRawSqlOver(string hoursCte) =>
-        PlanRiskRankSql(PlanRiskRankRawArm("s.collection_time >= $2 AND s.collection_time <= $3"), hoursCte);
+        PlanRiskRankSql(byDatabase => PlanRiskRankRawArm("s.collection_time >= $2 AND s.collection_time <= $3", byDatabase), hoursCte);
 
     /// <summary>
     /// The ranking over the stitched hourly (<see cref="CeilingsRollupPlaceholder"/>, alias f) for its whole hours [$6, $7) and the raw
@@ -501,12 +520,12 @@ LIMIT $5";
     /// <summary><see cref="PlanRiskRankStitchedSql"/> over the caller's hours in $4 (#11048).</summary>
     internal static readonly string PlanRiskRankStitchedGivenHoursSql = PlanRiskRankStitchedSqlOver(PlanRiskRankGivenHours);
 
-    private static string PlanRiskRankStitchedSqlOver(string hoursCte) => PlanRiskRankSql($@"
-{PlanRiskRankRawArm("s.collection_time >= $2 AND s.collection_time < $6")}
+    private static string PlanRiskRankStitchedSqlOver(string hoursCte) => PlanRiskRankSql(byDatabase => $@"
+{PlanRiskRankRawArm("s.collection_time >= $2 AND s.collection_time < $6", byDatabase)}
     UNION ALL
     SELECT
-        f.query_hash AS consumer_key,
-        f.database_name,
+        f.query_hash AS consumer_key,{(byDatabase ? @"
+        f.database_name," : "")}
         sum(f.worker_time_sum)::double precision / 1000.0 AS cpu_ms
     FROM {CeilingsRollupPlaceholder}
     WHERE f.server_id = $1
@@ -514,10 +533,12 @@ LIMIT $5";
     AND   f.bucket < $7
     AND   f.bucket IN (SELECT h.hour_utc FROM hours AS h)
     AND   f.worker_time_sum IS NOT NULL
-    AND   f.query_hash IS NOT NULL
-    GROUP BY f.query_hash, f.database_name
+    AND   f.query_hash IS NOT NULL{(byDatabase ? $@"
+    AND   f.query_hash = {PlanRiskRankKept}
+    GROUP BY f.query_hash, f.database_name" : @"
+    GROUP BY f.query_hash")}
     UNION ALL
-{PlanRiskRankRawArm("s.collection_time >= $7 AND s.collection_time <= $3")}", hoursCte);
+{PlanRiskRankRawArm("s.collection_time >= $7 AND s.collection_time <= $3", byDatabase)}", hoursCte);
 
     /// <summary>
     /// The <paramref name="limit"/> query hashes with the most query_stats CPU at <paramref name="hoursUtc"/> inside [<paramref name="start"/>,
