@@ -179,6 +179,66 @@ FROM (VALUES ('rollA', 910005), ('rollB', 910006)) AS r(database_name, interval_
         }
     }
 
+    [Fact]
+    public async Task AStoreWithNoPerHourRows_ReadsTheRunFromThePerQueryRows()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(QueryStoreClosedDayRollupLiveTests.BaseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the #11138 slicer per-hour live test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await SeedAndTickAsync(ct);
+        await using var direct = await DirectAsync(store, ct);
+
+        /* #11138: days built before V351 carry no stamp and have no per-hour rows, so every window reads its run from the per-query rows. */
+        Assert.True(await QueryStoreClosedDayRollupLiveTests.ExecuteAsync(store.Connection,
+            "UPDATE collect.query_store_closed_day_built SET slicer_hour_built_at = NULL WHERE server_id = @server_id", ct, ("server_id", ServerId)) >= 38, "fewer stamps cleared than days built");
+        Assert.True(await QueryStoreClosedDayRollupLiveTests.ExecuteAsync(store.Connection,
+            "DELETE FROM collect.query_store_slicer_hour_rollup WHERE server_id = @server_id", ct, ("server_id", ServerId)) > 0, "the tick wrote no per-hour row to delete");
+
+        foreach (var (label, start, end) in Windows)
+        {
+            var (read, perQuery) = await ReadBothAsync(store, direct, start, end, null, label + ", no per-hour rows", ct);
+            Assert.True(perQuery.SequenceEqual(read), $"{label}: a run with no per-hour rows was not read from the per-query rows");
+        }
+    }
+
+    /// <summary>The commands one slicer read of <paramref name="start"/> to <paramref name="end"/> sends to the store, after a warm read of
+    /// the same window, so the cached schema version is the same for every counted read.</summary>
+    private static async Task<long> CountReadCommandsAsync(
+        QueryStoreClosedDayRollupLiveTests.Store store, DateTime start, DateTime end, string[]? databases, CancellationToken ct)
+    {
+        await store.Viewer.GetQueryStoreSlicerWithReachAsync(ServerId, start, end, databases, ct);
+        using var counter = new NpgsqlCommandCounter(store.Scratch.DatabaseName, "");
+        var read = await store.Viewer.GetQueryStoreSlicerWithReachAsync(ServerId, start, end, databases, ct);
+        Assert.True(read.Plan is { UseTable: true, Source.RollupDays.Count: > 0 }, "the counted read took no day from the rollups, so its count would prove nothing");
+        return counter.Count;
+    }
+
+    [Fact]
+    public async Task TheUnfilteredRead_TakesItsPerHourReadinessFromTheServedDaysRead_SoItSendsNoMoreCommandsThanAFilteredRead()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(QueryStoreClosedDayRollupLiveTests.BaseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the #11138 slicer per-hour live test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await SeedAndTickAsync(ct);
+        var (_, start, end) = Windows[0];
+
+        /* The counter sees this database's commands: a control command it must count once. */
+        using (var control = new NpgsqlCommandCounter(store.Scratch.DatabaseName, "slicer_readiness_count_control_11138"))
+        {
+            await QueryStoreClosedDayRollupLiveTests.ScalarAsync<int>(store.Connection, "SELECT 1 AS slicer_readiness_count_control_11138", ct);
+            Assert.Equal(1L, control.Count);
+        }
+
+        /* #11138: a filtered read never asks whether the per-hour rows are ready. The unfiltered read, stamped (the per-hour arm) or with one
+           stamp cleared (the per-query arm), learns it from the served-days statement and sends no command the filtered read does not. */
+        var filtered = await CountReadCommandsAsync(store, start, end, new[] { "rollA" }, ct);
+        Assert.True(filtered > 0, "the filtered read sent no command the counter saw");
+        var stamped = await CountReadCommandsAsync(store, start, end, null, ct);
+        Assert.True(stamped == filtered, $"the unfiltered read with every stamp set sent {stamped} command(s), the filtered read {filtered}");
+
+        Assert.Equal(1, await UnstampAsync(store, DateOnly.FromDateTime(TwinHour), ct));
+        var unstamped = await CountReadCommandsAsync(store, start, end, null, ct);
+        Assert.True(unstamped == filtered, $"the unfiltered read with one stamp cleared sent {unstamped} command(s), the filtered read {filtered}");
+    }
+
     /// <summary>The per-hour rows a day's build writes, against the hour aggregate of its hourly rows, both ways.</summary>
     private const string PerHourMismatchSql = @"
 SELECT COUNT(*) FROM
