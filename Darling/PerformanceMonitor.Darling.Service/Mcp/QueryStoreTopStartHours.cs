@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Service.Mcp;
@@ -214,11 +215,25 @@ internal static class QueryStoreTopStartHours
         return builder.ToString();
     }
 
+    /// <summary>The replica look-back (<see cref="QueryStoreReplicaRouting.MaxLookBack"/>) as an interval literal in whole seconds, the term the edge
+    /// arm's <c>collection_time</c> ceiling adds after <see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/> (#11203). Seconds, never minutes:
+    /// <see cref="QueryStoreIntervalWide.WithEdgeMargin"/> rewrites the text of the minutes literal, and this one can never match it.</summary>
+    private static readonly string CollectionLookBackSql = $"interval '{(long)Math.Ceiling(QueryStoreReplicaRouting.MaxLookBack.TotalSeconds)} seconds'";
+
     /// <summary>
     /// The split statement's two arms over one partial edge, <c>[from, to)</c>: rows with an interval start placed by it, rows without one by
     /// <c>collection_time</c>. The arm with a start also bounds <c>first_execution_time</c> above by <c>from + longest span + the hour slack</c>
     /// (an interval that starts before <c>to</c> holds its executions by then), so the leading edge does not read the window's rows again; the
     /// split statement's own ceiling follows as a residual, so the arm never keeps a row the split statement drops.
+    /// <para>The arm with a start also bounds <c>collection_time</c> (#11203): an interval is collected after it starts, at the earliest within
+    /// <see cref="QueryStoreIntervalWide.CollectionFloorSlackSql"/> of its start, and at the latest within the reach of its start, which is the reach
+    /// <see cref="Needed"/> rests on. The bound keeps the planner off an index-order read of <c>(server_id, first_execution_time)</c> over the whole
+    /// range, and lets it AND the <c>collection_time</c> index with that one. The ceiling covers what
+    /// <see cref="QueryStoreCollectionCeiling.Span"/> covers: one interval, the catch-up cap and the replica look-back
+    /// (<see cref="CollectionLookBackSql"/>). Its first two terms are <see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/>, so the caller's
+    /// <see cref="QueryStoreIntervalWide.WithEdgeMargin"/> narrows them to the route's margin as it does the other arms, and the look-back is added
+    /// after it, because a row is stamped up to that much later than the margin's bound on <c>collection_time - first_execution_time</c> reaches
+    /// (#11203). The clock-ahead case turns this route off before the statement is built.</para>
     /// </summary>
     private static string EdgeArms(string from, string to, string startFloor, TimeSpan longestSpan)
     {
@@ -229,6 +244,8 @@ internal static class QueryStoreTopStartHours
             + $"            AND   interval_start_time_utc < {to}\n"
             + $"            AND   first_execution_time >= {startFloor} - {QueryStoreIntervalWide.IntervalStartSlackSql}\n"
             + $"            AND   first_execution_time <= {to} + {upper}\n"
+            + $"            AND   collection_time >= {from} - {QueryStoreIntervalWide.CollectionFloorSlackSql}\n"
+            + $"            AND   collection_time < {to} + {QueryStoreIntervalWide.PurgeEdgeMarginSql} + {CollectionLookBackSql}\n"
             + SplitFloors + Trailing
             + "            UNION ALL\n"
             + RawColumns
