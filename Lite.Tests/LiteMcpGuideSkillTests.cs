@@ -26,7 +26,7 @@ using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Mcp;
 using Xunit;
 
-namespace Lite.Tests;
+namespace PerformanceMonitorLite.Tests;
 
 /// <summary>
 /// #11112: Lite serves the reading guides as an MCP skill, on the same route and behind the same token gate as the
