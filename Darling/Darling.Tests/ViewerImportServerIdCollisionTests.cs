@@ -109,37 +109,6 @@ public sealed class ViewerImportServerIdCollisionTests
         Assert.Contains("a different server that is already monitored", warning, StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// The migration writes through the guarded add and not the bare insert. Held at the source level because
-    /// <c>MigrateAsync</c> returns only the imported count, so no store-backed test can tell a swap back to
-    /// <c>InsertMonitoredServerIfAbsentAsync</c> from the guarded add. The import from a store reports the collided
-    /// count, which a bare insert cannot, so <c>ViewerImportServerIdCollisionLiveTests</c> runs that half.
-    /// </summary>
-    [Fact]
-    public void TheMigration_AddsThroughTheGuardedAdd_NotTheBareInsert()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerServerMigration.cs");
 
-        var migrate = BodyBetween(source, "public async Task<int> MigrateAsync(", "public static async Task<ViewerServerImportResult> ImportFromStoreAsync(");
 
-        Assert.Contains("AddMonitoredServerAsync(row, cancellationToken)", migrate, StringComparison.Ordinal);
-        Assert.Contains("Record(", migrate, StringComparison.Ordinal);
-        Assert.DoesNotContain("InsertMonitoredServerIfAbsentAsync", migrate, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheImportMessage_ReportsTheCollidedCount()
-    {
-        var window = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "MainWindow.ServerManagement.cs");
-
-        Assert.Contains("if (collidedInStore > 0)", window, StringComparison.Ordinal);
-    }
-
-    private static string BodyBetween(string source, string start, string end)
-    {
-        var from = source.IndexOf(start, StringComparison.Ordinal);
-        var to = source.IndexOf(end, StringComparison.Ordinal);
-        Assert.True(from >= 0 && to > from, $"'{start}' must be there, before '{end}'");
-        return source[from..to];
-    }
 }

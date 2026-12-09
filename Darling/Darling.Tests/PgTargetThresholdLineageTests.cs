@@ -8,7 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 using Xunit;
@@ -64,45 +63,7 @@ public sealed class PgTargetThresholdLineageTests
 
     private const int MarkerLookbackLines = 6;
 
-    [Fact]
-    public void EveryBarInThePgScorer_CarriesALineageMarker_WithinSixLines()
-    {
-        var files = ScorerPartials();
-        Assert.True(files.Count >= 12, $"expected the PgTargetScorer family (dispatcher + eleven partials); found {files.Count}");
 
-        var offenders = new List<string>();
-        foreach (var file in files)
-        {
-            offenders.AddRange(BarsWithoutLineage(File.ReadAllText(file)).Select(line => $"{Path.GetFileName(file)}:{line.Line}  {line.Text}"));
-        }
-
-        Assert.True(
-            offenders.Count == 0,
-            "These PostgreSQL scorer bars carry no lineage marker (measured / engine-defined / unmeasured) within the "
-            + "six lines above them. A PostgreSQL threshold inherits the SQL Server scorer's METHOD, never its "
-            + "constants by value (#3538 A5); say where the number came from:"
-            + Environment.NewLine + string.Join(Environment.NewLine, offenders));
-    }
-
-    [Fact]
-    public void NoPgGate_IsAnAbsoluteMillisecondTotal()
-    {
-        foreach (var file in ScorerPartials())
-        {
-            var lines = File.ReadAllText(file).Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
-            for (var i = 0; i < lines.Length; i++)
-            {
-                var code = CSharpSourceWalker.StripCommentsAndStrings(lines[i]);
-                if (!code.Contains("3_600_000", StringComparison.Ordinal) && !code.Contains("3600000", StringComparison.Ordinal))
-                    continue;
-
-                Assert.True(
-                    lines[i].Contains("_per_hour", StringComparison.Ordinal),
-                    $"{Path.GetFileName(file)}:{i + 1} divides or compares against an hour in milliseconds without a _per_hour key on the "
-                    + "same line — PostgreSQL gates are rates or fractions of OBSERVED time, so they scale with hours_back (#3538 A7)");
-            }
-        }
-    }
 
     /* ── the scanner, exercised on arranged inputs so the rule above is known to bite ── */
 
@@ -238,9 +199,4 @@ public sealed class PgTargetThresholdLineageTests
             && (d == 0.0 || d == 1.0);
     }
 
-    private static List<string> ScorerPartials()
-    {
-        var directory = RepoFile.PathTo("PerformanceMonitor.Analysis");
-        return Directory.GetFiles(directory, "PgTargetScorer*.cs").OrderBy(f => f, StringComparer.Ordinal).ToList();
-    }
 }

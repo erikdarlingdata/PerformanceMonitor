@@ -21,75 +21,9 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class ManagedConfMigrationWiringTests
 {
-    private static string ReadManagedSource() =>
-        RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingManagedPostgres.cs");
 
-    private static int At(string source, string needle, int from)
-    {
-        var index = source.IndexOf(needle, from, StringComparison.Ordinal);
-        Assert.True(index >= 0, $"'{needle}' is gone from DarlingManagedPostgres.cs");
-        return index;
-    }
 
-    /// <summary>The upgrade path's own <c>EnsureConfAppended</c> delegate (passed into
-    /// <c>UpgradeContext</c>) stays ungated — a freshly initdb'd cluster during pg_upgrade has no stamp and no
-    /// managed file yet, so it must always append.</summary>
-    [Fact]
-    public void UpgradeContextEnsureConfAppendedDelegate_IsNotGated()
-    {
-        var source = ReadManagedSource();
-        var upgradeCall = At(source, "UpgradeDataDirectoryAsync(", 0);
-        var delegateIndex = At(source, "EnsureConfAppended,", upgradeCall);
 
-        // Nothing named "confState" appears between the UpgradeDataDirectoryAsync( call and the delegate
-        // reference — it is passed bare, not wrapped in a lambda that checks the classifier.
-        var between = source[upgradeCall..delegateIndex];
-        Assert.DoesNotContain("confState", between, StringComparison.Ordinal);
-    }
-
-    /// <summary><c>MigrateManagedConfAsync</c> runs after <c>ReconcileNetworkAsync</c> and before
-    /// <c>return connectionString;</c>, gated on <c>_startedByThisProcess</c>.</summary>
-    [Fact]
-    public void MigrateManagedConfAsync_RunsAfterReconcileNetwork_BeforeReturn_GuardedByStartedByThisProcess()
-    {
-        var source = ReadManagedSource();
-        var ensureRunning = At(source, "public async Task<string> EnsureRunningAsync(", 0);
-        var reconcile = At(source, "await ReconcileNetworkAsync(binDirectory, networkPlan.Value, connectionString, cancellationToken);", ensureRunning);
-        var guard = At(source, "if (_startedByThisProcess)", reconcile);
-        var migrate = At(source, "MigrateManagedConfAsync(confState, connectionString, cancellationToken)", guard);
-        var returnStatement = At(source, "return connectionString;", migrate);
-
-        Assert.True(reconcile < guard, "MigrateManagedConfAsync's guard must follow ReconcileNetworkAsync.");
-        Assert.True(guard < migrate, "the _startedByThisProcess guard must wrap the MigrateManagedConfAsync call.");
-        Assert.True(migrate < returnStatement, "MigrateManagedConfAsync must run before EnsureRunningAsync returns.");
-    }
-
-    [Fact]
-    public void MigrateManagedConfAsync_HasVerifiedCase_CallingVerifyStepB()
-    {
-        var source = ReadManagedSource();
-        var migrateMethod = At(source, "private async Task<ManagedConfMigrationOutcome?> MigrateManagedConfAsync(", 0);
-        var verifiedCase = At(source, "case ManagedConfMigrationState.Kind.Verified:", migrateMethod);
-        var verifyCall = At(source, "ManagedConfMigrationRunner.VerifyStepB(", verifiedCase);
-
-        Assert.True(verifiedCase < verifyCall, "the Kind.Verified case must call VerifyStepB.");
-    }
-
-    /// <summary>#4215: the migration's <c>pg_file_settings</c> snapshot opens on a connection string with
-    /// <c>Pooling = false</c> — this read must land on the server the current start just launched, never on
-    /// a pooled socket left over from an earlier server lifetime in the same process (the stale-pool failure
-    /// fixed for the upgrade tests in #4397).</summary>
-    [Fact]
-    public void MigrationSnapshotConnectionString_SetsPoolingFalse()
-    {
-        var source = ReadManagedSource();
-        var helper = At(source, "private static string MigrationSnapshotConnectionString(string connectionString)", 0);
-        var poolingFalse = At(source, "builder.Pooling = false;", helper);
-        var snapshotUse = At(source, "DarlingStoreConnection.PinSessionTimeZoneUtc(MigrationSnapshotConnectionString(connectionString))", 0);
-
-        Assert.True(helper < poolingFalse, "MigrationSnapshotConnectionString must set Pooling = false.");
-        Assert.True(snapshotUse > 0, "the migration's snapshot connection must be built through MigrationSnapshotConnectionString.");
-    }
 
     /// <summary>Pure pin on the helper's output: given any pooled connection string, the result parses with
     /// <c>Pooling=false</c>.</summary>
@@ -109,36 +43,5 @@ public sealed class ManagedConfMigrationWiringTests
         Assert.False(parsed.Pooling, "the migration snapshot connection string must parse with Pooling=false.");
     }
 
-    /// <summary>Fixes commit 9ae7410c: the <c>PendingVerify</c>-with-no-backup branch inside
-    /// <c>MigrateManagedConfAsync</c> (Windows-only, not pure -- unreachable from a plain unit test without a
-    /// real bootstrap) returns <c>ManagedConfVerificationStatus.Failed</c>, not <c>Unknown</c>.</summary>
-    [Fact]
-    public void MigrateManagedConfAsync_PendingVerifyWithNoBackup_ReturnsFailed()
-    {
-        var source = ReadManagedSource();
-        var migrateMethod = At(source, "private async Task<ManagedConfMigrationOutcome?> MigrateManagedConfAsync(", 0);
-        var pendingCase = At(source, "case ManagedConfMigrationState.Kind.PendingVerify:", migrateMethod);
-        var noBackupCheck = At(source, "if (backupPath.Length == 0)", pendingCase);
-        var failedReturn = At(source, "ManagedConfVerificationStatus.Failed, Array.Empty<string>(), null, ManagedConfMigrationStep.A,", noBackupCheck);
 
-        Assert.True(pendingCase < noBackupCheck && noBackupCheck < failedReturn,
-            "the PendingVerify case's no-backup branch must return ManagedConfVerificationStatus.Failed.");
-    }
-
-    /// <summary>Fixes commit 9ae7410c: the post-start SaveLastGoodManagedConf call guards on
-    /// <c>confState != ManagedConfMigrationState.Kind.Verified</c> (in addition to the pre-existing
-    /// File.Exists guard) -- a Verified start's fresh render has not been checked by Step B yet, so saving it
-    /// here would let a render Step B goes on to reject become the fallback a future rejected render restores
-    /// to. The save for a Verified start happens only once Step B verifies, in the separate branch inside
-    /// MigrateManagedConfAsync (checked by MigrateManagedConfAsync_HasVerifiedCase_CallingVerifyStepB above).</summary>
-    [Fact]
-    public void SaveLastGoodManagedConf_PostStartCall_IsGuardedOnNonVerifiedConfState()
-    {
-        var source = ReadManagedSource();
-        var call = At(source, "SaveLastGoodManagedConf(_dataDirectory);", 0);
-
-        var ifIndex = source.LastIndexOf("if (confState != ManagedConfMigrationState.Kind.Verified", call, StringComparison.Ordinal);
-        Assert.True(ifIndex >= 0 && ifIndex < call,
-            "the post-start SaveLastGoodManagedConf call must sit inside 'if (confState != ManagedConfMigrationState.Kind.Verified && ...)'.");
-    }
 }

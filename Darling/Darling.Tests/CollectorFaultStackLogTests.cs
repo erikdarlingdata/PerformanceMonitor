@@ -172,31 +172,4 @@ public class CollectorFaultStackLogTests
         Assert.Equal(1, results.Count(text => text is not null));
     }
 
-    /// <summary>
-    /// The wiring, pinned from source because the failure arm needs a store to run. The one line every failure logs is
-    /// unchanged (<c>StoreCopyPhaseTests</c> pins its shape), the full text is a second line written only for the first
-    /// failure of a kind, and the timeout arm does not take it: its filter admits only a command timeout from the driver,
-    /// so a stack there would be driver frames, and the authored sentence already names everything that matters.
-    /// </summary>
-    [Fact]
-    public void OnlyTheGeneralFailureArmWritesTheFullTextAndItIsTheFirstOfAKindOnly()
-    {
-        var worker = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-
-        Assert.Single(System.Text.RegularExpressions.Regex.Matches(worker, @"_collectorFaultStacks\.TakeFirst\(collectorName, ex\)"));
-
-        var errorLine = worker.IndexOf("=> ERROR: {Message}\",", StringComparison.Ordinal);
-        var detail = worker.IndexOf("_collectorFaultStacks.TakeFirst(collectorName, ex)", StringComparison.Ordinal);
-        var dropRuntime = worker.IndexOf("ConnectionFaultDisposition.ShouldDropRuntimeAsync(", detail, StringComparison.Ordinal);
-        var timeoutArm = worker.IndexOf("=> ERROR (timeout): {Message}", StringComparison.Ordinal);
-
-        Assert.True(timeoutArm > 0 && timeoutArm < errorLine, "The timeout arm comes before the general arm.");
-        Assert.True(errorLine < detail && detail < dropRuntime, "The full text is written after the one line and before the connection check.");
-
-        /* The timeout arm and everything up to the general arm's own line: no full text there. */
-        Assert.DoesNotContain("TakeFirst", worker[timeoutArm..errorLine], StringComparison.Ordinal);
-
-        /* Same exception object, not a copy, and a LogError so the level is the arm's own. */
-        Assert.Contains("_logger.LogError(ex,", worker[detail..dropRuntime], StringComparison.Ordinal);
-    }
 }

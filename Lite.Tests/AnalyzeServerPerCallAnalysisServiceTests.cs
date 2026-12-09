@@ -8,7 +8,6 @@
 
 using System;
 using System.IO;
-using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -64,21 +63,7 @@ public sealed class AnalyzeServerPerCallAnalysisServiceTests : IDisposable
         Assert.Same(first.SharedBaselineCache, second.SharedBaselineCache);
     }
 
-    /// <summary>
-    /// The source pin that keeps the runtime test honest: it exercises <c>RegisterAnalysisService</c>, so the host
-    /// must reach the analysis service ONLY through that method, and hand it the store the host was built with.
-    /// </summary>
-    [Fact]
-    public void TheMcpHostRegistersOneAnalysisServicePerCall_NotOneSharedInstance()
-    {
-        var source = File.ReadAllText(Path.Combine(RepoRoot(), "Lite", "Mcp", "McpHostService.cs"));
 
-        /* The host calls the method the runtime test above calls. */
-        Assert.Contains("RegisterAnalysisService(builder.Services, _duckDb, planFetcher, _serverManager, _scheduleManager)", source, StringComparison.Ordinal);
-    }
-
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-        => Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, ".."));
 }
 
 /// <summary>

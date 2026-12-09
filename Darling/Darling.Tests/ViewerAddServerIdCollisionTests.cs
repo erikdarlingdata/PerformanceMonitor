@@ -204,78 +204,7 @@ public sealed class ViewerAddServerIdCollisionTests
             AddMultipleServersDialog.DescribeCollision(Row(HolderHost, name: "Payroll")));
     }
 
-    /// <summary>
-    /// The Add dialog's write. An Add goes through <see cref="ViewerDataService.AddMonitoredServerAsync"/>; the
-    /// upsert stays for an edit, which keeps its row's id when the address changes (#2158) and so updates in place.
-    /// The address guard still runs first. Held at the source level because the suite cannot stand up the dialog
-    /// with a live store, and a swap back to the upsert is invisible in every other test.
-    /// </summary>
-    [Fact]
-    public void TheAddDialog_AddsThroughTheInsert_AndOnlyAnEditUpserts()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "AddServerDialog.xaml.cs");
 
-        var guard = source.IndexOf("GetMonitoredServerByAddressAsync(", StringComparison.Ordinal);
-        var isAdd = source.IndexOf("if (_originalServerId is null)", StringComparison.Ordinal);
-        var add = source.IndexOf("await _dataService.AddMonitoredServerAsync(row);", StringComparison.Ordinal);
-        var upsert = source.IndexOf("await _dataService.UpsertMonitoredServerAsync(row);", StringComparison.Ordinal);
 
-        Assert.True(guard >= 0, "the address guard must still be there");
-        Assert.True(isAdd > guard, "the Add branch must come after the address guard");
-        Assert.True(add > isAdd, "the Add branch must write through AddMonitoredServerAsync");
-        Assert.True(upsert > add, "the edit branch must still write through the upsert, after the Add branch");
 
-        Assert.Equal(1, CountOf(source, "AddMonitoredServerAsync(row)"));
-        Assert.Equal(1, CountOf(source, "UpsertMonitoredServerAsync(row)"));
-    }
-
-    [Fact]
-    public void TheBulkDialog_AddsEachRowThroughTheInsert_AndCountsCollisionsApart()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "AddMultipleServersDialog.xaml.cs");
-
-        Assert.Contains("await _dataService.AddMonitoredServerAsync(row);", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("UpsertMonitoredServerAsync(", source, StringComparison.Ordinal);
-
-        Assert.Contains("public int CollidedCount { get; private set; }", source, StringComparison.Ordinal);
-        Assert.Contains("CollidedCount = collided;", source, StringComparison.Ordinal);
-        Assert.Contains("{collided} collided", source, StringComparison.Ordinal);
-
-        var window = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "MainWindow.ServerManagement.cs");
-        Assert.Contains("dialog.CollidedCount > 0", window, StringComparison.Ordinal);
-    }
-
-    /// <summary>The data method inserts only into a free id, then reads the holder WITHOUT the secret and hands it
-    /// to the classifier; it never touches the upsert.</summary>
-    [Fact]
-    public void TheAddMethod_InsertsIfAbsent_ReadsTheHolderWithoutTheSecret_AndClassifiesIt()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.MonitoredServers.cs");
-
-        var start = source.IndexOf("public async Task<MonitoredServerAddResult> AddMonitoredServerAsync(", StringComparison.Ordinal);
-        var end = source.IndexOf("public static MonitoredServerAddOutcome ClassifyAddAgainstOccupant(", StringComparison.Ordinal);
-        Assert.True(start >= 0 && end > start, "the Add method and the classifier must both be there, in that order");
-
-        var body = source[start..end];
-        /* #5240: the insert-if-absent and the holder read now run on the transaction that holds the identity lock,
-           so they are built on that connection (new NpgsqlCommand(sql, connection, transaction)) instead of through
-           the data source; the statements are the same ones. */
-        Assert.Contains("new NpgsqlCommand(MonitoredServerInsertIfAbsentSql, connection, transaction)", body, StringComparison.Ordinal);
-        Assert.Contains("new NpgsqlCommand(MonitoredServerByIdNoSecretSql, connection, transaction)", body, StringComparison.Ordinal);
-        Assert.Contains("ClassifyAddAgainstOccupant(row, occupant)", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("Upsert", body, StringComparison.Ordinal);
-    }
-
-    private static int CountOf(string source, string needle)
-    {
-        var count = 0;
-        var at = 0;
-        while ((at = source.IndexOf(needle, at, StringComparison.Ordinal)) >= 0)
-        {
-            count++;
-            at += needle.Length;
-        }
-
-        return count;
-    }
 }

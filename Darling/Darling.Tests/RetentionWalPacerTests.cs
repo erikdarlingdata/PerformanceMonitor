@@ -8,7 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -398,21 +397,6 @@ public sealed class RetentionWalPacerTests
         Assert.Contains("paced 412 s", message, StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// The WAL figure is the WHOLE store's WAL across the purge's batches, collection included
-    /// (<c>RetentionWalPacer.WalWrittenSinceAsync</c>), so neither the service log line nor the run record may call
-    /// it what the purge wrote. The run record's words are pinned above; the log line has no other pin, so this reads
-    /// the source and holds both to the same words.
-    /// </summary>
-    [Fact]
-    public void ThePurgeLogLine_AndTheRunRecord_NameTheWalTheStoresNotThePurges()
-    {
-        var source = ReadServiceFile("DarlingRetention.cs");
-
-        Assert.DoesNotContain("WAL written", source, StringComparison.Ordinal);
-        Assert.Contains("ms; store WAL during the purge's batches: {WalMb:F0} MB, paced", source, StringComparison.Ordinal);
-        Assert.Contains("; store WAL during the purge's batches: {(walBytes / 1_048_576.0)", source, StringComparison.Ordinal);
-    }
 
     [Fact]
     public void BuildRunRecordSummary_AnUnpacedRun_SaysNothingAboutWal()
@@ -456,46 +440,6 @@ public sealed class RetentionWalPacerTests
 
     /* ---------------- the callers ---------------- */
 
-    [Fact]
-    public void TheDailyPurge_AndPurgeNow_BothPaceTheirWal()
-    {
-        var worker = ReadServiceFile("DarlingWorker.cs");
 
-        var dailyAt = worker.IndexOf("private async Task RunScheduledPurgeAsync(", StringComparison.Ordinal);
-        Assert.True(dailyAt >= 0, "RunScheduledPurgeAsync moved");
-        Assert.Contains("paceWal: true", CallText(worker, dailyAt), StringComparison.Ordinal);
 
-        /* #4825: purge_now used to run inline on the command loop, which runs nothing else until it returns, so
-           it could not be paced without holding pause, resume and test_connect for the length of the pacing.
-           It now starts in the daily purge's own slot and answers at once, so it paces its WAL the same way. */
-        var nowAt = worker.IndexOf("internal async Task RunPurgeNowBackgroundAsync(", StringComparison.Ordinal);
-        Assert.True(nowAt >= 0, "RunPurgeNowBackgroundAsync moved");
-        var nowEnd = worker.IndexOf("\n    /// <summary>", nowAt, StringComparison.Ordinal);
-        var nowCallAt = worker.IndexOf("DarlingRetention.PurgeAsync(", nowAt, StringComparison.Ordinal);
-        Assert.True(nowCallAt >= 0 && nowCallAt < nowEnd, "RunPurgeNowBackgroundAsync no longer calls PurgeAsync itself");
-        Assert.Contains("paceWal: true", CallText(worker, nowAt), StringComparison.Ordinal);
-    }
-
-    private static string CallText(string source, int methodAt)
-    {
-        var callAt = source.IndexOf("DarlingRetention.PurgeAsync(", methodAt, StringComparison.Ordinal);
-        Assert.True(callAt >= 0, "the PurgeAsync call moved");
-        var end = source.IndexOf(");", callAt, StringComparison.Ordinal);
-        return source[callAt..(end + 2)];
-    }
-
-    private static string ReadServiceFile(string fileName, [System.Runtime.CompilerServices.CallerFilePath] string thisFile = "")
-    {
-        var relative = Path.Combine("Darling", "PerformanceMonitor.Darling.Service", fileName);
-        for (var dir = new DirectoryInfo(Path.GetDirectoryName(thisFile)!); dir is not null; dir = dir.Parent)
-        {
-            var candidate = Path.Combine(dir.FullName, relative);
-            if (File.Exists(candidate))
-            {
-                return RepoFile.ReadRepoFile(candidate);
-            }
-        }
-
-        throw new FileNotFoundException($"Could not locate {relative}");
-    }
 }

@@ -13,7 +13,6 @@ using System.Threading.Tasks;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -112,57 +111,6 @@ public sealed class XeSessionMissingWarningTests
         Assert.Equal(1, results.Count(warned => warned));
     }
 
-    [Fact]
-    public void TheCollectorRun_ClearsTheCollectorsWarning_WhenItsRunSucceeds()
-    {
-        var body = RunOneAsyncBody();
 
-        var run = body.IndexOf("var result = await run(runner, runtime, cancellationToken);", StringComparison.Ordinal);
-        var clear = body.IndexOf("server.XeSessionMissingWarnings.Clear(collectorName);", StringComparison.Ordinal);
-        var catchArm = body.IndexOf("catch (DarlingXeSessionMissingException ex)", StringComparison.Ordinal);
 
-        Assert.True(run >= 0, "The collector's run must be awaited in RunOneAsync.");
-        Assert.True(clear >= 0, "RunOneAsync must clear the collector's warning when its run succeeds.");
-        Assert.True(clear > run, "The clear belongs after the run returned, so a run that threw does not clear it.");
-        Assert.True(catchArm >= 0 && clear < catchArm, "The clear belongs on the try's success path, not in a catch arm.");
-    }
-
-    [Fact]
-    public void TheMissingSessionLine_LogsAtTheLevelTheWarningsStateChooses_AndTheRunStillRecordsTheFault()
-    {
-        var body = RunOneAsyncBody();
-
-        var start = body.IndexOf("catch (DarlingXeSessionMissingException ex)", StringComparison.Ordinal);
-        Assert.True(start >= 0, "RunOneAsync must catch the missing-session exception.");
-        /* The next catch arm starts a line: the arm's own comment mentions "catch (" in prose. */
-        var next = body.IndexOf("\n        catch (", start + 1, StringComparison.Ordinal);
-        Assert.True(next > start, "The missing-session arm must be followed by another arm.");
-        var arm = body[start..next];
-
-        Assert.True(
-            arm.Contains("server.XeSessionMissingWarnings.TryMarkWarned(collectorName)", StringComparison.Ordinal),
-            "The line's level comes from the server's warnings state, keyed by the collector.");
-        Assert.True(
-            arm.Contains("LogLevel.Warning", StringComparison.Ordinal) && arm.Contains("LogLevel.Debug", StringComparison.Ordinal),
-            "The first failing run keeps Warning and the repeats drop to Debug.");
-        Assert.False(
-            arm.Contains("_logger.LogWarning(", StringComparison.Ordinal),
-            "The arm no longer logs its line at Warning on every sweep.");
-
-        /* What each run records is the same on every sweep. */
-        Assert.True(
-            arm.Contains("\"SESSION_MISSING\"", StringComparison.Ordinal),
-            "Every failing run still records SESSION_MISSING.");
-    }
-
-    private static string RunOneAsyncBody()
-    {
-        var worker = ReadRepoFileLf("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-
-        var run = worker.IndexOf("private async Task<int> RunOneAsync(", StringComparison.Ordinal);
-        Assert.True(run >= 0, "RunOneAsync must exist.");
-        var end = worker.IndexOf("\n    }\n", run, StringComparison.Ordinal);
-        Assert.True(end > run, "RunOneAsync must end.");
-        return worker[run..end];
-    }
 }

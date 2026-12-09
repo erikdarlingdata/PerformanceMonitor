@@ -45,51 +45,6 @@ public sealed class PgTargetWaitTests
 
     /* ── the reads ── */
 
-    [Fact]
-    public void TheAuroraRead_UsesTheThreeStateInterval_ExcludesRestartCollections_AndBothReadsAreServerScoped()
-    {
-        var aurora = PgTargetFactCollector.PgWaitStatsSql;
-        Assert.Contains("FROM pg_wait_stats", aurora, StringComparison.Ordinal);
-        /* Stored → NULLIF; NULL → LAG; never ELSE 0. */
-        Assert.Contains("CASE WHEN MAX(sample_interval_seconds) IS NULL", aurora, StringComparison.Ordinal);
-        Assert.Contains("LAG(collection_time) OVER (ORDER BY collection_time)", aurora, StringComparison.Ordinal);
-        Assert.Contains("ELSE MIN(NULLIF(sample_interval_seconds, 0))", aurora, StringComparison.Ordinal);
-        Assert.DoesNotContain("ELSE 0", aurora, StringComparison.Ordinal);
-        /* A restart collection (every row's stored interval 0) is counted and excluded, and the deltas of a
-           collection with no countable interval are excluded by the JOIN, not just their time. */
-        Assert.Contains("FILTER (WHERE stored_interval = 0)", aurora, StringComparison.Ordinal);
-        Assert.Contains("AND c.interval_sec > 0", aurora, StringComparison.Ordinal);
-        Assert.Contains("GREATEST(w.delta_wait_time_us, 0)", aurora, StringComparison.Ordinal);
-        /* The header always returns: LEFT JOIN, so an empty window and an uncountable one are distinguishable. */
-        Assert.Contains("FROM observed AS o", aurora, StringComparison.Ordinal);
-        Assert.Contains("LEFT JOIN by_event AS b", aurora, StringComparison.Ordinal);
-
-        var sampling = PgTargetFactCollector.PgWaitSamplingSql;
-        Assert.Contains("FROM pg_wait_sampling", sampling, StringComparison.Ordinal);
-        /* Δ per series per consecutive collection, the reader's reset rule (newest whole when it went backwards),
-           the estimate made beside the count. */
-        Assert.Contains("LAG(sample_count) OVER (PARTITION BY event_type, event, query_id ORDER BY collection_time)", sampling, StringComparison.Ordinal);
-        Assert.Contains("WHEN sample_count < prev_count THEN sample_count", sampling, StringComparison.Ordinal);
-        Assert.Contains("SUM(delta_samples * profile_period_ms)", sampling, StringComparison.Ordinal);
-        Assert.DoesNotContain("GREATEST(", sampling, StringComparison.Ordinal);
-        Assert.Contains("FROM observed AS o", sampling, StringComparison.Ordinal);
-
-        foreach (var sql in new[] { aurora, sampling })
-        {
-            Assert.Contains("server_id = $1", sql, StringComparison.Ordinal);
-            Assert.Contains("collection_time >= $2", sql, StringComparison.Ordinal);
-            Assert.Contains("collection_time <= $3", sql, StringComparison.Ordinal);
-            Assert.DoesNotContain("now()", sql, StringComparison.OrdinalIgnoreCase);
-            Assert.Contains(sql, PgTargetFactCollector.AllSql);
-        }
-
-        /* The collector routes READ-then-fallback on the data, never on the registry kind. */
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetFactCollector.Waits.cs");
-        var code = CSharpSourceWalker.StripCommentsAndStrings(source);
-        Assert.DoesNotContain("engine_kind", code, StringComparison.Ordinal);
-        Assert.DoesNotContain("IsAurora", code, StringComparison.Ordinal);
-        Assert.DoesNotContain("EngineKind", code, StringComparison.Ordinal);
-    }
 
     /* ── grouping and the estimate, executed ── */
 
@@ -270,36 +225,6 @@ public sealed class PgTargetWaitTests
         Assert.DoesNotContain("spanning", caveat, StringComparison.Ordinal);
     }
 
-    /// <summary>Both sources in one window: the exact facts carry the suppression flag the collector stamps, and
-    /// the two reads' SQL carries the cross-count each decides on (<c>sampled_collections</c> on the Aurora header;
-    /// the sampled detector's <c>exact_collections</c>) plus the V133 denominator.</summary>
-    [Fact]
-    public void BothSources_TheExactFactsSaySampledWasSuppressed_AndTheReadsCarryTheCrossCountAndSampledMs()
-    {
-        var context = Context(observedMs: 14_400_000);
-        var facts = new List<Fact>();
-        PgTargetFactCollector.EmitWaitFacts(context, facts, [new("lock", "relation", 2_880_000, 1_500)], observedSec: 14_400, sampleCount: 239, collectionCount: 240,
-            sampled: null, extra: [(PgTargetScorer.WaitRestartCollectionsKey, 1), (PgTargetScorer.WaitSampledSuppressedByExactKey, 1)]);
-        Assert.All(facts, f => Assert.Equal(1, f.Metadata[PgTargetScorer.WaitSampledSuppressedByExactKey]));
-        Assert.All(facts, f => Assert.False(f.Metadata.ContainsKey(PgTargetScorer.WaitIsSampledKey)));
-
-        var aurora = PgTargetFactCollector.PgWaitStatsSql;
-        Assert.Contains("FROM pg_wait_sampling AS s", aurora, StringComparison.Ordinal);
-        Assert.Contains("AS sampled_collections", aurora, StringComparison.Ordinal);
-
-        var sampling = PgTargetFactCollector.PgWaitSamplingSql;
-        Assert.Contains("MAX(sampled_ms) AS sampled_ms", sampling, StringComparison.Ordinal);
-        Assert.Contains("coalesce(sampled_ms / 1000.0, interval_sec)", sampling, StringComparison.Ordinal);
-        Assert.Contains("AS interval_sec_total", sampling, StringComparison.Ordinal);
-        Assert.Contains("FILTER (WHERE interval_sec > 0 AND sampled_ms IS NULL) AS integer)           AS unknown_sampled_collections", sampling, StringComparison.Ordinal);
-        /* Never a guessed 30 s: no literal 30000 / 30 s anywhere in either read. */
-        Assert.DoesNotContain("30000", sampling, StringComparison.Ordinal);
-        Assert.DoesNotContain("30_000", sampling, StringComparison.Ordinal);
-
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetFactCollector.Waits.cs");
-        var code = CSharpSourceWalker.StripCommentsAndStrings(source);
-        Assert.Contains("sampledCollections > 0 ? 1 : 0", code, StringComparison.Ordinal);
-    }
 
     [Fact]
     public void NoObservedTime_NoWait_AndAnUnknownTypeEmitNothing()

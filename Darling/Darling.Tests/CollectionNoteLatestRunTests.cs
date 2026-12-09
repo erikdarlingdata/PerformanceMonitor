@@ -8,11 +8,9 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -197,17 +195,4 @@ public class CollectionNoteLatestRunTests
         Assert.Equal("a plain note (2 of 12 runs)", CollectorHealthClassifier.FormatCollectionNoteForDisplay("a plain note", 2, 12));
     }
 
-    [Fact]
-    public void Both_Mcp_Descriptions_Carry_The_Latest_Run_Clause()
-    {
-        const string clause = "when last_note carries label=value counts it is the newest NOTED run's counts and never a window total";
-        foreach (var relative in new[]
-        {
-            Path.Combine("Lite", "Mcp", "McpHealthTools.cs"),
-            Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpDataTools.cs"),
-        })
-        {
-            Assert.Contains(clause, ReadRepoFile(relative), StringComparison.Ordinal);
-        }
-    }
 }

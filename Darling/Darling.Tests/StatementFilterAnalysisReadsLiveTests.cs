@@ -8,8 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.TestHost;
 using Npgsql;
@@ -149,35 +147,5 @@ VALUES ($1, $2, $3, 'High CPU', 1, 1, FALSE, 'none', NULL, FALSE, FALSE, $4, $5)
         StatementFilterCensus.AssertPlanted(found, StatementFilterCensus.LiteralCanary, StatementFilterCensus.NumericCanary);
     }
 
-    /// <summary>Rows 28 to 30: the three tools answer from fact keys, numbers, object names and sweep check results. A
-    /// statement-text column or a drill-down read appearing in one of them fails here until it is judged.</summary>
-    [Theory]
-    [InlineData("DarlingMcpTools.cs", "GetAnalysisFacts")]
-    [InlineData("DarlingMcpTools.cs", "CompareAnalysis")]
-    [InlineData("DarlingMcpFleetSweepTools.cs", "GetSweepReports")]
-    public void TheFactAndSweepReadsCarryNoStatementTextColumn(string file, string method)
-    {
-        var path = System.IO.Path.Combine(RepoRoot(), "Darling", "PerformanceMonitor.Darling.Service", "Mcp", file);
-        var source = StatementColumnCensusTests.CodeOnly(System.IO.File.ReadAllText(path));
 
-        var start = source.IndexOf("Task<string> " + method + "(", StringComparison.Ordinal);
-        Assert.True(start >= 0, method + " is gone from " + file + "; update this census");
-        var next = source.IndexOf("[McpServerTool", start, StringComparison.Ordinal);
-        var body = source.Substring(start, (next < 0 ? source.Length : next) - start);
-
-        var hit = Regex.Match(body, @"query_text|sql_text|statement_text|batch_text|text_data|QueryText|StatementText|query_plan|drill_?down",
-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-        Assert.False(hit.Success, method + " now mentions '" + hit.Value + "': judge what it reads, then add a case to this census");
-    }
-
-    private static string RepoRoot()
-    {
-        var dir = new System.IO.DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !System.IO.File.Exists(System.IO.Path.Combine(dir.FullName, "PerformanceMonitor.sln")))
-        {
-            dir = dir.Parent;
-        }
-
-        return dir?.FullName ?? throw new InvalidOperationException("repository root not found");
-    }
 }

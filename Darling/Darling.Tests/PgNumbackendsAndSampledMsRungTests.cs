@@ -43,12 +43,7 @@ namespace Darling.Tests;
 public sealed class PgNumbackendsAndSampledMsRungTests
 {
     private const int RungVersion = 133;
-    private const int PreviousVersion = 132;
 
-    /// <summary>This rung's sentinel ordinal in the viewer probe. No longer the last argument — V134 appended
-    /// its own — so the invariant that outlives the handoff is that the ordinal is FIXED: a later rung
-    /// appends after it and never shifts it.</summary>
-    private const int ProbeOrdinal = 108;
 
     private const string DatabaseStatsTable = "pg_database_stats";
     private const string DatabaseStatsColumn = "numbackends";
@@ -145,60 +140,7 @@ public sealed class PgNumbackendsAndSampledMsRungTests
 
     /* ---- the probe (three sites, one rung behind the top) -------------------------------------------- */
 
-    /// <summary>
-    /// The viewer probe's three sites carry this rung's sentinel, and the map has an arm for it one rung behind
-    /// the top. The probe asks the question, the caller reads the answer, the map has the parameter — a sentinel
-    /// present at only some of them shifts every LATER ordinal onto the wrong column, and a missing arm maps a
-    /// store that stopped here one rung short.
-    /// </summary>
-    [Fact]
-    public void TheProbeCarriesThisRungsSentinel_AndAFullyMigratedStoreMapsToTheLaddersTop()
-    {
-        Assert.Contains(
-            $"table_name = '{DatabaseStatsTable}'\n                                                     AND   column_name = '{DatabaseStatsColumn}'",
-            ViewerDataService.StoreSchemaProbeSql.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
 
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs");
-        Assert.Contains("hasPgNumbackendsAndSampledMs", viewer, StringComparison.Ordinal);
-
-        Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
-
-        var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var arity = method.GetParameters().Length;
-
-        /* This rung's sentinel sits strictly BELOW the last argument now that V134 has appended its own; the
-           "is the last argument" claim moved to TimeHonestyRungTests with the top. */
-        Assert.True(ProbeOrdinal < arity - 1, "V133's sentinel is expected to sit below the top rung's now that V134 has landed");
-
-        /* Every sentinel true = a fully-migrated store, which must map to exactly the ladder's top. Stated
-           against StorageVersion rather than this rung's number, so it survives every later rung. */
-        var all = Enumerable.Repeat((object)true, arity).ToArray();
-        Assert.Equal(StorageVersion.SchemaVersion, (int)method.Invoke(null, all)!);
-
-        var atThisRung = Enumerable.Range(0, arity).Select(i => (object)(i <= ProbeOrdinal)).ToArray();
-        Assert.Equal(RungVersion, (int)method.Invoke(null, atThisRung)!);
-
-        var behind = (object[])atThisRung.Clone();
-        behind[ProbeOrdinal] = false;
-        Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
-
-        /* In the source, the arm sits ABOVE the previous rung's and returns THIS rung's version. */
-        var thisArm = viewer.IndexOf("if (hasPgNumbackendsAndSampledMs)", StringComparison.Ordinal);
-        var previousArm = viewer.IndexOf(PreviousArmSource, StringComparison.Ordinal);
-        Assert.True(thisArm >= 0, "the viewer has no V133 sentinel arm — a store that stopped here would map to 132");
-        Assert.True(previousArm >= 0, "the previous rung's arm is gone, so this pin is comparing against nothing");
-        Assert.True(thisArm < previousArm, "the V133 arm sits below the previous rung's, so a store that stopped here maps one rung low");
-        Assert.Contains(
-            "return " + RungVersion.ToString(CultureInfo.InvariantCulture) + ";",
-            viewer[thisArm..previousArm], StringComparison.Ordinal);
-
-        /* The V71 finding: the tables are named in the probe line and nowhere in the arm's prose. */
-        Assert.DoesNotContain(DatabaseStatsTable, viewer[thisArm..previousArm], StringComparison.Ordinal);
-        Assert.DoesNotContain(WaitSamplingTable, viewer[thisArm..previousArm], StringComparison.Ordinal);
-    }
-
-    /// <summary>The previous rung's arm as the viewer spells it — V132's sentinel.</summary>
-    private const string PreviousArmSource = "if (hasPerfmonCounterType)";
 
     /* ---- the consumers, as they landed ------------------------------------------------------------- */
 

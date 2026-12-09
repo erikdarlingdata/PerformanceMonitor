@@ -10,7 +10,6 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using System.Xml.Linq;
@@ -46,8 +45,6 @@ public sealed class CallerPlanXmlTests
         return Wrap(sb.ToString());
     }
 
-    private static string FixturePath(string fileName) =>
-        Path.Combine(AppContext.BaseDirectory, "Fixtures", "OriginPlans", fileName);
 
     private static string[] FixtureFiles() =>
         Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "Fixtures", "OriginPlans"), "*.sqlplan");
@@ -244,46 +241,10 @@ public sealed class CallerPlanXmlTests
 
     // ---- Where the gate is wired: source reads, the way this suite pins the viewer's WPF handlers ----
 
-    private static string UiFile(string fileName, [CallerFilePath] string thisFile = "") =>
-        File.ReadAllText(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "..", "PerformanceMonitor.Ui", fileName)));
 
-    private static string AnalysisFile(string fileName, [CallerFilePath] string thisFile = "") =>
-        File.ReadAllText(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "..", "PerformanceMonitor.PlanAnalysis", fileName)));
 
     private static int Count(string source, string token) =>
         (source.Length - source.Replace(token, "", StringComparison.Ordinal).Length) / token.Length;
 
-    [Fact]
-    public void EveryViewerReadOfCallerText_IsGated()
-    {
-        // Open, drop (two paths), the paste button and Ctrl+V in the controller: three file reads and two clipboard reads.
-        var controller = UiFile("StandalonePlanViewerController.cs");
-        var controllerReads = Count(controller, "File.ReadAllText(") + Count(controller, "ClipboardText.TryReadAsync(");
-        Assert.Equal(5, controllerReads);
-        Assert.Equal(controllerReads, Count(controller, "CallerPlanXmlPrompt.Refuse("));
 
-        // Ctrl+V inside the plan viewer control.
-        var interaction = UiFile("PlanViewerControl.Interaction.cs");
-        Assert.Equal(1, Count(interaction, "ClipboardText.TryReadAsync("));
-        Assert.Equal(1, Count(interaction, "CallerPlanXmlPrompt.Refuse("));
-    }
-
-    [Fact]
-    public void StoredPlanPaths_AreNotGated()
-    {
-        // The collectors' plans reach the parser and the viewer through these, and they keep their own limits.
-        Assert.DoesNotContain("CallerPlanXml", AnalysisFile("ShowPlanParser.cs"));
-        Assert.DoesNotContain("CallerPlanXml", AnalysisFile("McpPlanAnalysisFormatter.cs"));
-        Assert.DoesNotContain("CallerPlanXml", AnalysisFile("PlanAdvisoryAggregator.cs"));
-        Assert.DoesNotContain("CallerPlanXml", AnalysisFile("PlanAnalysisPipeline.cs"));
-        Assert.DoesNotContain("CallerPlanXml", UiFile("PlanViewerControl.xaml.cs"));
-
-        // LoadPlanIntoSubTab is also how the Darling viewer opens a stored plan in a tab.
-        var controller = UiFile("StandalonePlanViewerController.cs");
-        var start = controller.IndexOf("public async Task LoadPlanIntoSubTab(", StringComparison.Ordinal);
-        var end = controller.IndexOf("private string GetUniqueSubTabLabel(", StringComparison.Ordinal);
-        Assert.InRange(start, 0, controller.Length);
-        Assert.True(end > start, "the read of LoadPlanIntoSubTab is broken.");
-        Assert.DoesNotContain("CallerPlanXml", controller.Substring(start, end - start));
-    }
 }

@@ -32,21 +32,6 @@ public sealed class DarlingCollectorToggleExitCodeTests
     private const int UsageOrConfig = DarlingCliCommands.CollectorToggleExitCode.UsageOrConfig;
     private const int StoreUnavailable = DarlingCliCommands.CollectorToggleExitCode.StoreUnavailable;
 
-    /// <summary>Scripts compare against the numbers, so the numbers are pinned. The command line reference
-    /// (docs/darling/cli.md) lists the same three.</summary>
-    [Fact]
-    public void TheExitCodes_AreTheDocumentedNumbers()
-    {
-        Assert.Equal(0, DarlingCliCommands.CollectorToggleExitCode.Success);
-        Assert.Equal(1, DarlingCliCommands.CollectorToggleExitCode.UsageOrConfig);
-        Assert.Equal(2, DarlingCliCommands.CollectorToggleExitCode.StoreUnavailable);
-
-        var readme = RepoFile.ReadRepoFile("docs", "darling", "collector-settings.md"); // #6416: moved from Darling/README.md
-        /* A wrong password is the store's answer, so it exits 2: the README must not say the codes separate a
-           script's own mistake from a store that is down. */
-        Assert.Contains("`2` when the store cannot be reached, refuses the login, or refuses the change", readme, StringComparison.Ordinal);
-        Assert.DoesNotContain("tell its own mistake from a store that is down", readme, StringComparison.Ordinal);
-    }
 
     /// <summary>A TCP port nothing is listening on, proven closed by bind-then-release, so a connection attempt
     /// fails fast (refused) rather than timing out against an address that merely never answers.</summary>

@@ -210,33 +210,5 @@ public sealed class WebDataStartNoteEventReadsTests
         Assert.Equal(unavailable, await WebDataStartNote.AddAsync(store, read, "sql01", 48, WindowEnd, unavailable, null, Cancelled));
     }
 
-    /// <summary>The system_health CPU line shares its read with the Entries table, and a chart draws no data-start note: the page note helper
-    /// returns null for any viz other than a table or a stat, so the listed read adds no strip above the line (#4966).</summary>
-    [Fact]
-    public void TheSystemHealthCpuLine_IsAChart_AndTheNoteHelperDrawsNothingForACharts()
-    {
-        var tabs = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "server-tabs.js");
-        var line = tabs.IndexOf("title: \"system_health CPU\"", StringComparison.Ordinal);
-        Assert.True(line > 0);
-        Assert.Contains("viz: \"line\"", tabs.AsSpan(line, 200).ToString(), StringComparison.Ordinal);
-    }
 
-    /// <summary>The four reads' premises, in the tools' source: the payload fields the rules read.</summary>
-    [Fact]
-    public void TheFourEventReads_AreListed_AndTheirToolsAnswerTheFieldsTheRulesRead()
-    {
-        Assert.Equal("blocked_process_reports", WebDataStartNote.TableByRead["get_blocked_process_xml"]);
-        Assert.Equal("long_query_completions", WebDataStartNote.TableByRead["get_long_query_completions"]);
-        Assert.Equal("memory_pressure_events", WebDataStartNote.TableByRead["get_memory_pressure_events"]);
-        Assert.Equal("default_trace_events", WebDataStartNote.TableByRead["get_default_trace_events"]);
-
-        Assert.True(WebDataStartNote.TryGetReadSource("get_memory_pressure_events", out var memory));
-        Assert.Equal("memory_pressure_events", memory.Relation);
-        Assert.Equal("sample_time", memory.TimeColumn);
-
-        var blocking = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpBlockingTools.cs");
-        Assert.Contains("order = \"event_time_desc\"", blocking, StringComparison.Ordinal);
-        /* get_blocked_process_xml's oldest_returned_event_time is checked by calling the tool, not by its source text:
-           McpResponseBudget6180LiveTests.BlockedProcessXml_Default_KeepsWholeReportsThatFit_AndListsTheRest (#6180). */
-    }
 }

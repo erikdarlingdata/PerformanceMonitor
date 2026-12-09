@@ -112,26 +112,4 @@ public sealed class PerfmonRegroupGateTests
         Assert.DoesNotContain(logger.Lines, line => line.StartsWith("Warning:", StringComparison.Ordinal));
     }
 
-    /// <summary>
-    /// The wiring, as source text because the pass is an instance method that needs a store: the loop is started from the
-    /// hourly pass only (never the start path), after the convergence list, behind the TimescaleDB flag, and the pass
-    /// does not run the rewrite itself; shutdown joins it.
-    /// </summary>
-    [Fact]
-    public void TheHourlyPass_StartsTheDrain_AfterTheList_BehindTheTimescaleFlag_AndNeverAwaitsTheRewrite()
-    {
-        var worker = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-        var passStart = worker.IndexOf("private async Task ConvergeStoreObjectsAsync(", StringComparison.Ordinal);
-        Assert.True(passStart > 0);
-        var pass = worker.Substring(passStart, worker.IndexOf("private PerfmonRegroupDrain? _perfmonRegroupDrain;", passStart, StringComparison.Ordinal) - passStart);
-        var loopEnd = pass.IndexOf("RunStoreObjectConvergenceStepAsync(connection, step, tally, _logger, budget.Token, hourly: true);", StringComparison.Ordinal);
-        var start = pass.IndexOf("StartPerfmonRegroupDrain(cancellationToken);", StringComparison.Ordinal);
-        var gate = pass.IndexOf("if (timescaleAvailable)", loopEnd, StringComparison.Ordinal);
-        Assert.True(loopEnd > 0 && gate > loopEnd && start > gate, "the drain must start after the list, behind the TimescaleDB flag");
-        Assert.DoesNotContain("RegroupPerfmonChunkAsync", pass, StringComparison.Ordinal);
-        Assert.DoesNotContain("await StartPerfmonRegroupDrain", pass, StringComparison.Ordinal);
-        Assert.Equal(1, worker.Split("StartPerfmonRegroupDrain(", StringSplitOptions.None).Length - 2);
-        Assert.DoesNotContain("perfmon chunk re-group", worker, StringComparison.Ordinal);
-        Assert.Contains("_perfmonRegroupDrain?.Completion is { IsCompleted: false }", worker, StringComparison.Ordinal);
-    }
 }

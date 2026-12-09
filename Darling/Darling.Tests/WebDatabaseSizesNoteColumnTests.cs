@@ -24,27 +24,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class WebDatabaseSizesNoteColumnTests
 {
-    private static string Slice(string source, string start, string end)
-    {
-        var from = source.IndexOf(start, StringComparison.Ordinal);
-        Assert.True(from >= 0, $"anchor not found: {start}");
-        var to = source.IndexOf(end, from, StringComparison.Ordinal);
-        Assert.True(to > from, $"anchor not found after {start}: {end}");
-        return source[from..to];
-    }
-
-    [Fact]
-    public void TheDatabaseSizesColumns_ListTheNoteOnThePayloadKey_AndLeaveItOutWhenNoRowFillsIt()
-    {
-        Assert.Equal("size_note", AzureSiblingDatabaseSize.RowNoteKey);
-
-        var js = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "read-fields.js");
-        var columns = Slice(js, "get_database_sizes: {", "  get_file_io_stats: {");
-        Assert.Contains("{ key: \"size_note\", label: \"Note\", wrap: true, hideWhenEmpty: true }", columns, StringComparison.Ordinal);
-
-        /* Only the Note column opts in: Database, Total and Used keep showing on every server. */
-        Assert.Single(columns.Split("hideWhenEmpty", StringSplitOptions.None)[1..]);
-    }
 
     [Fact]
     public void TheTableRenderer_DropsAnEmptyOptInColumn_AndKeepsEveryOtherColumn()

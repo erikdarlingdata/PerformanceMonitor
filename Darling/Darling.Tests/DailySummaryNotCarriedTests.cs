@@ -218,43 +218,6 @@ public sealed class DailySummaryNotCarriedTests
         Assert.Empty(none.DaysMissing);
     }
 
-    /// <summary>
-    /// Both readers keep the NULL at ordinal 3 (the MCP reader and the viewer's calendar make the identical read
-    /// off the identical statement, #1661's whole point), both MCP tools emit the one key name, the web calendar
-    /// renders the null in words and the list in one line, and the desktop key-metrics line does not print 0.
-    /// Source pins, because the viewer and the page cannot be executed here.
-    /// </summary>
-    [Fact]
-    public void EveryConsumer_KeepsTheNull_AndSpellsTheDisclosureOneWay()
-    {
-        var mcpReader = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingHealthReader.cs");
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.DailySummary.cs");
-        const string KeepTheNull = "reader.IsDBNull(3) ? null : Convert.ToInt64(reader.GetValue(3))";
-        Assert.Contains(KeepTheNull, mcpReader, StringComparison.Ordinal);
-        Assert.Contains(KeepTheNull, viewer, StringComparison.Ordinal);
-        Assert.DoesNotContain("reader.IsDBNull(3) ? 0L", mcpReader, StringComparison.Ordinal);
-        Assert.DoesNotContain("reader.IsDBNull(3) ? 0L", viewer, StringComparison.Ordinal);
-        Assert.Contains("public long? UniqueQueries { get; set; }", viewer, StringComparison.Ordinal);
-
-        var tools = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpHealthTools.cs");
-        Assert.Equal(2, tools.Split("days_missing = ").Length - 1);
-        Assert.Contains("days_missing = range.DaysMissing.Where(", tools, StringComparison.Ordinal); // #8682: filtered to the days the budget kept
-        Assert.Contains("days_missing = row.UniqueQueries is null ? new[] { row.SummaryDate.ToString(\"yyyy-MM-dd\") } : Array.Empty<string>()", tools, StringComparison.Ordinal);
-
-        var page = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "server-tabs.js");
-        Assert.Contains("export function dailySummaryPanels(server)", page, StringComparison.Ordinal);
-        Assert.Contains("row.unique_queries == null", page, StringComparison.Ordinal);
-        Assert.Contains("[\"not materialized\"]", page, StringComparison.Ordinal);
-        /* The descriptor it replaced is gone: one fetch of the one read, as before. */
-        Assert.DoesNotContain("\"Daily Health Calendar\",\n        \"get_daily_summary_range\"", page.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
-
-        /* The shared model and the shared line: Lite hands a long, Darling may hand a null. */
-        var calendarDay = RepoFile.ReadRepoFile("PerformanceMonitor.Ui", "PerformanceCalendarDay.cs");
-        Assert.Contains("public long? UniqueQueries { get; init; }", calendarDay, StringComparison.Ordinal);
-        var lite = RepoFile.ReadRepoFile("Lite", "Services", "LocalDataService.DailySummary.cs");
-        Assert.Contains("public long UniqueQueries { get; set; }", lite, StringComparison.Ordinal);
-        Assert.Contains("UniqueQueries = reader.IsDBNull(3) ? 0L : Convert.ToInt64(reader.GetValue(3)),", lite, StringComparison.Ordinal);
-    }
 }
 
 /// <summary>

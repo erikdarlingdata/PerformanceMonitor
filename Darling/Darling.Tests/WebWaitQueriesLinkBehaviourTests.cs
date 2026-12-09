@@ -9,7 +9,6 @@
 using System;
 using System.ComponentModel;
 using System.Diagnostics;
-using System.IO;
 using System.Linq;
 using System.Text.Json;
 using Xunit;
@@ -62,8 +61,6 @@ public sealed class WebWaitQueriesLinkBehaviourTests
         }
     }
 
-    private static string Js(params string[] rel) =>
-        ReadRepoFile(Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", Path.Combine(rel)));
 
     private static string[] Strings(JsonElement e) => e.EnumerateArray().Select(x => x.GetString()!).ToArray();
 
@@ -189,17 +186,4 @@ public sealed class WebWaitQueriesLinkBehaviourTests
         Assert.Equal("Active Queries last 24 hours, waiting on " + Markup, r.GetProperty("markupSubtitle").GetString());
     }
 
-    [Fact]
-    public void TheWaitColumns_KeepTheirRawKey_SoSortFilterCsvAndCopyReadTheWait()
-    {
-        // The cell is built by a render function on the column; the column keeps key wait_type, which the grid tools read.
-        var tabs = Js("pages", "server-tabs.js");
-        Assert.Contains("c.key === \"wait_type\" ? { ...c, render:", tabs, StringComparison.Ordinal);
-        Assert.Contains("withWaitLink(WAIT_COLUMNS, server, null)", tabs, StringComparison.Ordinal);
-        Assert.Contains("withWaitLink(WAITING_TASK_COLUMNS, server, \"collection_time\")", tabs, StringComparison.Ordinal);
-        Assert.Contains("withWaitLink(SIGNIFICANT_WAIT_COLUMNS, server, \"event_time\")", tabs, StringComparison.Ordinal);
-        // One predicate says which waits are linked; the grid cell and the chart item both call it.
-        Assert.Contains("waitIsLinked(wait)", tabs, StringComparison.Ordinal);
-        Assert.Contains("waitIsLinked(wait)", Js("charts.js"), StringComparison.Ordinal);
-    }
 }

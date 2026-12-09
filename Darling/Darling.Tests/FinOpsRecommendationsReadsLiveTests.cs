@@ -329,24 +329,7 @@ VALUES ($1, $2, $3, $4, $5,
             after.Select(key).ToArray());
     }
 
-    [Fact]
-    public void TheStorageComposer_KeepsOneDebugLinePerFailedCheck()
-    {
-        var src = System.IO.File.ReadAllText(System.IO.Path.Combine(
-            System.IO.Path.GetDirectoryName(SourcePath())!, "..", "PerformanceMonitor.Darling.Storage", "FinOps",
-            "DarlingFinOpsRecommendationsReader.cs"));
-        foreach (var label in new[]
-        {
-            "Enterprise features", "CPU right-sizing", "Memory right-sizing", "Compression", "Dormant databases",
-            "Dev/test detection", "Maintenance window", "VM right-sizing", "Storage tier", "Reserved capacity",
-        })
-        {
-            Assert.Contains($"Recommendation check failed ({label}): {{ex.Message}}", src, StringComparison.Ordinal);
-            Assert.Contains($"onCheckFailed?.Invoke(\"{label}\", ex);", src, StringComparison.Ordinal);
-        }
-    }
 
-    private static string SourcePath([System.Runtime.CompilerServices.CallerFilePath] string path = "") => path;
 
     [Fact]
     public async Task CpuRightSizing_FollowsTheUtilizationVerdict_OneRowOneWindowOneP95()

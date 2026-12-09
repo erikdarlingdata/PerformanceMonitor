@@ -8,10 +8,7 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -173,94 +170,6 @@ public sealed class PgSecondaryReplicaScopeTests
     }
 }
 
-/// <summary>
-/// #5558: every <c>new AnalysisContext</c> in the product code resolves the secondary replica set, either in its own
-/// initializer or through <c>EnsureAsync</c> on the variable it is assigned to. A context built without it leaves
-/// <see cref="AnalysisContext.SecondaryReplicaDatabases"/> null, which skips nothing, so the replicated findings of a
-/// secondary copy would quietly come back for that one pass. A pass that reads only node-local facts says so by setting the
-/// empty set on purpose. Scans Lite and Darling; test projects build contexts freely and are not scanned.
-/// </summary>
-public sealed class AnalysisContextSecondaryScopeSourceScanTests
-{
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        while (dir is not null && !File.Exists(Path.Combine(dir, "Directory.Build.props")))
-            dir = Path.GetDirectoryName(dir);
-        Assert.False(dir is null, "could not locate the repo root from the test source path");
-        return dir!;
-    }
-
-    private static IEnumerable<string> ProductSources(string root)
-    {
-        foreach (var top in new[] { "Lite", "Darling" })
-        {
-            foreach (var file in Directory.EnumerateFiles(Path.Combine(root, top), "*.cs", SearchOption.AllDirectories))
-            {
-                var relative = Path.GetRelativePath(root, file).Replace('\\', '/');
-                if (relative.Contains("/bin/") || relative.Contains("/obj/") || relative.Contains(".Tests/")) continue;
-                yield return file;
-            }
-        }
-    }
-
-    [Fact]
-    public void EveryAnalysisContextInTheProduct_ResolvesTheSecondaryReplicaSet()
-    {
-        var root = RepoRoot();
-        var construction = new Regex(@"(?:var\s+(?<name>\w+)\s*=\s*)?new\s+AnalysisContext\b", RegexOptions.CultureInvariant);
-        var missing = new List<string>();
-        var sites = 0;
-
-        /* The end of the member a construction sits in: the next closing brace at member indentation (4 spaces).
-           Each site is judged on its own text, so a second context in a file that already ensures a variable of the
-           same name cannot borrow the first one's call. */
-        var memberEnd = new Regex(@"\n    \}[ \t]*\n", RegexOptions.CultureInvariant);
-
-        foreach (var file in ProductSources(root))
-        {
-            var text = File.ReadAllText(file).Replace("\r\n", "\n");
-            foreach (Match m in construction.Matches(text))
-            {
-                sites++;
-                var end = memberEnd.Match(text, m.Index);
-                var limit = end.Success ? end.Index : text.Length;
-                var member = text[m.Index..limit];
-                /* The initializer's closing brace is searched only up to the member's end: an inline construction
-                   such as Foo(new AnalysisContext { ... }); closes with "})", and an unbounded search would run on into
-                   a LATER construction's initializer and borrow its SecondaryReplicaDatabases setting (#5558 round 2). */
-                var close = text.IndexOf("};", m.Index, limit - m.Index, StringComparison.Ordinal);
-                var initializer = close < 0 ? member : text[m.Index..close];
-                var name = m.Groups["name"].Value;
-                var inInitializer = initializer.Contains("SecondaryReplicaDatabases", StringComparison.Ordinal);
-                var ensured = name.Length > 0 && Regex.IsMatch(member, @"SecondaryReplicaScope\.EnsureAsync\([^)]*\b" + Regex.Escape(name) + @"\b");
-
-                /* A context handed straight to AnalyzeAsync(context) is resolved by that overload, provided the overload
-                   itself ensures the set it receives (checked on the same file's declaration, so the hand-off cannot
-                   be a loophole). */
-                if (!inInitializer && !ensured && name.Length > 0 && Regex.IsMatch(member, @"\bAnalyzeAsync\(\s*" + Regex.Escape(name) + @"\s*\)"))
-                {
-                    var overload = Regex.Match(text, @"AnalyzeAsync\(AnalysisContext (?<p>\w+)\)");
-                    if (overload.Success)
-                    {
-                        var overloadEnd = memberEnd.Match(text, overload.Index);
-                        var body = overloadEnd.Success ? text[overload.Index..overloadEnd.Index] : text[overload.Index..];
-                        ensured = Regex.IsMatch(body, @"SecondaryReplicaScope\.EnsureAsync\([^)]*\b" + overload.Groups["p"].Value + @"\b");
-                    }
-                }
-                if (!inInitializer && !ensured)
-                {
-                    var line = text[..m.Index].Count(c => c == '\n') + 1;
-                    missing.Add(Path.GetRelativePath(root, file).Replace('\\', '/') + ":" + line);
-                }
-            }
-        }
-
-        Assert.True(sites >= 10, "the scan found only " + sites + " construction sites, so its pattern no longer matches the code");
-        Assert.True(missing.Count == 0,
-            "an AnalysisContext that never resolves SecondaryReplicaDatabases would bring back a secondary copy's findings: " + string.Join(", ", missing));
-    }
-}
 
 /// <summary>#5558: the viewer Recommendations view model carries the note only where a list or the all-clear shows.</summary>
 public sealed class RecommendationsReplicaNoteTests

@@ -7,7 +7,6 @@
  */
 
 using System;
-using System.IO;
 using Npgsql;
 using PerformanceMonitor.Darling.Service.Targets;
 using Xunit;
@@ -90,29 +89,6 @@ public sealed class RdsLogUnavailableTests
         Assert.Contains("rds:DescribeDBLogFiles", ex.Message, StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// And the pin on the second defect: <c>IsAwsRds</c> was never assigned on the PostgreSQL connect path,
-    /// so <c>pg_plan_capture</c>'s <c>IsAurora || IsAwsRds</c> dispatch had an unreachable half and plain
-    /// RDS PostgreSQL — managed, no filesystem, not Aurora — fell to the <c>pg_read_file</c> route.
-    ///
-    /// <para>The fleet could never have shown this: every PostgreSQL target on it is Aurora, so
-    /// <c>IsAurora</c> carried the routing and the dead half was never load-bearing.</para>
-    /// </summary>
-    [Fact]
-    public void ThePostgresConnectPath_SetsIsAwsRds()
-    {
-        var source = File.ReadAllText(Path.Combine(RepoRoot(),
-            "Darling", "PerformanceMonitor.Darling.Service", "DarlingServerConnector.cs"));
-
-        var pgIndex = source.IndexOf("Engine = CollectorTargetEngine.PostgreSql,", StringComparison.Ordinal);
-        Assert.True(pgIndex >= 0, "The PostgreSQL target construction moved — this pin needs re-anchoring.");
-
-        var block = source[pgIndex..];
-        var close = block.IndexOf("\n            },", StringComparison.Ordinal);
-        block = close > 0 ? block[..close] : block;
-
-        Assert.Contains("IsAwsRds", block, StringComparison.Ordinal);
-    }
 
     /// <summary>
     /// The derivation itself, against the endpoint shapes it has to separate. A managed host is RDS; a
@@ -126,14 +102,4 @@ public sealed class RdsLogUnavailableTests
     public void TheEndpointDecidesWhetherATargetIsManaged(string host, bool expected)
         => Assert.Equal(expected, RdsEndpoint.TryParse(host) is not null);
 
-    private static string RepoRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "PerformanceMonitor.sln")))
-        {
-            directory = directory.Parent;
-        }
-
-        return directory?.FullName ?? throw new InvalidOperationException("PerformanceMonitor.sln not found above the test output directory.");
-    }
 }

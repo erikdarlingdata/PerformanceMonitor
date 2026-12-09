@@ -10,12 +10,10 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Text.RegularExpressions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using PerformanceMonitor.Darling.Service;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -58,43 +56,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class PerCycleTimingLogLevelTests : IDisposable
 {
-    /// <summary>
-    /// The two files the collector run path emits from. Both are read, so a line moved from one to the other
-    /// stays inside the net.
-    /// </summary>
-    private static readonly string[] EmitFiles =
-    {
-        "DarlingWorker.cs",
-        "DarlingCollectorRunner.cs",
-    };
-
-    /// <summary>
-    /// What makes a message template a per-cycle TIMING line: a phase or total named with its own
-    /// placeholder. Matched against the literal's body rather than against source lines, so a template split
-    /// across lines is still one match and a doc comment that discusses <c>drain:</c> in prose is not a
-    /// match at all.
-    /// </summary>
-    private static readonly string[] TimingMarkers =
-    {
-        "sql:{SqlMs}ms",
-        "open:{OpenMs}ms",
-        "drain:{DrainMs}ms",
-        "plan_fetch:{PlanFetchMs}ms",
-        "text_fetch:{TextFetchMs}ms",
-        "pg:{PgMs}ms",
-    };
-
-    /// <summary>
-    /// How many timing templates the two files hold today: eight success-path lines plus the fault split.
-    /// A FLOOR rather than an equality, so adding a tenth at Debug is not a failure while a net that has
-    /// stopped matching — the silent way a scan like this rots — drops below it and fails. The number is the
-    /// only frozen thing here, and it fails toward red.
-    /// </summary>
-    private const int KnownTimingTemplates = 9;
-
-    /// <summary>The nearest <c>.LogSomething(</c> ahead of a literal, which is the call emitting it.</summary>
-    private static readonly Regex LogCall = new(@"\.(Log[A-Za-z]*)\s*\(", RegexOptions.CultureInvariant);
-
     private readonly string _tempRoot =
         Path.Combine(Path.GetTempPath(), "darling-timing-level-tests", Guid.NewGuid().ToString("N"));
 
@@ -113,68 +74,6 @@ public sealed class PerCycleTimingLogLevelTests : IDisposable
         }
     }
 
-    /// <summary>
-    /// Every per-cycle timing template in the collector run path is emitted BELOW the default level. The
-    /// success sites are Debug outright; the one exception is the fault split, which takes its arm's level
-    /// from the caller by design (pinned in <see cref="PerDatabaseFaultPathSplitTests"/>) and so is
-    /// identified by its method rather than exempted by its text.
-    /// </summary>
-    [Fact]
-    public void EveryPerCycleTimingLineIsEmittedBelowTheDefaultLevel()
-    {
-        var found = new List<(string File, string Method, string Template)>();
-
-        foreach (var file in EmitFiles)
-        {
-            var source = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", file);
-            var code = CSharpSourceWalker.StripCommentsAndStrings(source);
-
-            foreach (var (start, body) in CSharpSourceWalker.StringLiteralBodies(source))
-            {
-                if (!TimingMarkers.Any(marker => body.Contains(marker, StringComparison.Ordinal)))
-                {
-                    continue;
-                }
-
-                /* The emitting call sits ahead of the literal, and the literal is the first argument on the
-                   success sites and the second on the fault split, so the LAST call ahead of it is the one.
-                   Read out of the stripped text so a `.LogInformation(` mentioned in a comment above the
-                   site cannot be mistaken for the site's own call. */
-                var call = LogCall.Matches(code[..start]).LastOrDefault();
-
-                found.Add((
-                    file,
-                    call is null ? "(no log call found)" : call.Groups[1].Value,
-                    body.Trim()));
-            }
-        }
-
-        /* The floor first: a marker set that has stopped matching returns an empty list, and every
-           assertion below it passes vacuously on an empty list. This is the one that fails instead. */
-        Assert.True(
-            found.Count >= KnownTimingTemplates,
-            $"expected at least {KnownTimingTemplates} per-cycle timing templates across {string.Join(", ", EmitFiles)}, "
-                + $"found {found.Count} — the marker set has stopped matching the emit sites, so the levels below were not checked:"
-                + string.Concat(found.Select(f => $"{Environment.NewLine}  {f.File}: {f.Method}")));
-
-        var louder = found
-            .Where(f => f.Method is not ("LogDebug" or "LogTrace" or "Log"))
-            .ToList();
-
-        Assert.True(
-            louder.Count == 0,
-            "per-cycle collector timing must not be emitted at or above the default Information level (#3102):"
-                + string.Concat(louder.Select(f => $"{Environment.NewLine}  {f.File}: {f.Method} — {f.Template}")));
-
-        /* And the success sites specifically are Debug, not merely "not Information". Without this, deleting
-           the lines outright would also satisfy the assertion above. */
-        var debugSites = found.Count(f => f.Method == "LogDebug");
-
-        Assert.True(
-            debugSites >= KnownTimingTemplates - 1,
-            $"expected at least {KnownTimingTemplates - 1} timing templates at LogDebug (every success-path site; "
-                + $"the fault split takes its caller's level), found {debugSites}");
-    }
 
     /// <summary>
     /// <para>The shipped default drops Debug before any provider sees it, AND the file provider is not

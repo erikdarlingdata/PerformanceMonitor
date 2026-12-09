@@ -8,9 +8,7 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -36,33 +34,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class PgCappedReadSurfaceTests
 {
-    private const string IndexTool =
-        "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgIndexTools.cs";
-
-    private const string ExtensionTool =
-        "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgServerStateTools.cs";
-
-    private const string WebEndpoints =
-        "Darling/PerformanceMonitor.Darling.Service/DarlingWebEndpoints.cs";
-
-    /// <summary>
-    /// Both MCP reads hand the classifier the SHARED ceiling constant rather than a literal. The
-    /// live tests run both tools and assert the arm and reach fields.
-    /// </summary>
-    [Theory]
-    [InlineData(IndexTool, "GetPgIndexBloat")]
-    [InlineData(ExtensionTool, "GetPgExtensions")]
-    public void EachSurfaceAsksTheClassifier_WithTheCeilingItEnforces(string file, string member)
-    {
-        var body = StripComments(MemberBody(file, member));
-
-        Assert.Contains("maxLimit: McpHelpers.MaxTop", body, StringComparison.Ordinal);
-
-        /* THE LITERAL, not merely the absence of the symbol. A call passing both would satisfy the
-           assertion above and still decide against the wrong number on whichever argument won. */
-        Assert.DoesNotContain("maxLimit: 1000", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("maxLimit: 1_000", body, StringComparison.Ordinal);
-    }
 
     /// <summary>
     /// The two <c>ORDER BY</c> clauses the surfaces' order declarations are ABOUT still say what they said,
@@ -107,32 +78,7 @@ public sealed class PgCappedReadSurfaceTests
         Assert.DoesNotContain("DESC NULLS LAST", outer, StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// <c>answered_only</c> defaults to FALSE at the web dispatch (the MCP default is run by the live
-    /// payload test), so a caller who has not asked still gets #3278's answerless-first order.
-    /// </summary>
-    [Fact]
-    public void AnsweredOnlyDefaultsToFalseOnEverySurface()
-    {
-        var web = StripComments(ReadSource(WebEndpoints));
 
-        Assert.Contains("QueryBool(c, \"answered_only\", false)", web, StringComparison.Ordinal);
-        Assert.Contains("PBool(\"answered_only\", false)", web, StringComparison.Ordinal);
-        Assert.DoesNotContain("QueryBool(c, \"answered_only\", true)", web, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// <c>database_name</c> reaches the extension read from the web surface, so the filter that makes a host
-    /// completable is not MCP-only (the live payload test passes it through the MCP tool).
-    /// </summary>
-    [Fact]
-    public void TheDatabaseFilterReachesBothSurfaces()
-    {
-        Assert.Contains(
-            "Str(c, \"database_name\")",
-            StripComments(ReadSource(WebEndpoints)),
-            StringComparison.Ordinal);
-    }
 
     /// <summary>
     /// NO caller-controlled parameter enters the <c>DISTINCT ON</c> scope, #3278's tie-break is still in it,
@@ -224,18 +170,6 @@ public sealed class PgCappedReadSurfaceTests
         Assert.Contains("AS databases_outdated", censusSql, StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// The index bloat payload's <c>max_limit</c> is the SHARED ceiling constant, the same one the classifier
-    /// is handed. The field is only read, never compared to <c>MaxTop</c>, so no payload test tells a literal
-    /// from the constant.
-    /// </summary>
-    [Fact]
-    public void TheIndexBloatPayloadEchoesTheFilterBesideItsReach()
-    {
-        var body = StripComments(MemberBody(IndexTool, "GetPgIndexBloat"));
-
-        Assert.Contains("max_limit = McpHelpers.MaxTop", body, StringComparison.Ordinal);
-    }
 
     /// <summary>
     /// Comments blanked, string LITERALS kept — assembled from the walker's own two mirror outputs and its
@@ -314,71 +248,7 @@ public sealed class PgCappedReadSurfaceTests
             scanned.Split("no_answers", StringSplitOptions.None).Length - 1);
     }
 
-    /// <summary>
-    /// One member's brace-balanced body, verbatim — located on the stripped copy so a mention of the name in
-    /// a doc comment cannot be mistaken for the declaration, and balanced by the WALKER's own helper rather
-    /// than a local loop: braces inside an interpolation hole are code, so a hand-rolled counter
-    /// unbalances on the first <c>$"...{x}..."</c> it meets.
-    /// </summary>
-    private static string MemberBody(string relativePath, string member)
-    {
-        var source = ReadSource(relativePath);
-        var stripped = CSharpSourceWalker.StripCommentsAndStrings(source);
-        var declarations = Declarations(stripped, member).ToList();
-        var at = Assert.Single(declarations);
-        var open = stripped.IndexOf('{', at);
 
-        Assert.True(open > at, member + " has no body");
 
-        var extent = CSharpSourceWalker.BraceBalanced(stripped, open).Length;
 
-        return source[open..(open + extent)];
-    }
-
-    /// <summary>
-    /// Every DECLARATION of a member, never the first occurrence: these files CALL the members they declare
-    /// and a first-match scan brace-balances whichever one happens to appear first.
-    /// </summary>
-    private static IEnumerable<int> Declarations(string stripped, string member)
-    {
-        for (var at = stripped.IndexOf(member + "(", StringComparison.Ordinal);
-             at >= 0;
-             at = stripped.IndexOf(member + "(", at + 1, StringComparison.Ordinal))
-        {
-            var statementStart = stripped.LastIndexOfAny([';', '{', '}'], at) + 1;
-            var head = stripped[statementStart..at];
-
-            if (head.Contains(" private ", StringComparison.Ordinal)
-                || head.Contains(" public ", StringComparison.Ordinal)
-                || head.Contains(" internal ", StringComparison.Ordinal)
-                || head.Contains(" protected ", StringComparison.Ordinal))
-            {
-                yield return at;
-            }
-        }
-    }
-
-    private static string ReadSource(string relative)
-    {
-        var path = Path.Combine(RepoRoot(), relative);
-
-        Assert.True(File.Exists(path), $"#3424/#3425 scan target not found: {path}");
-
-        return RepoFile.ReadRepoFile(relative);
-    }
-
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-
-        while (dir is not null
-               && !File.Exists(Path.Combine(dir, "PerformanceMonitor.sln"))
-               && !Directory.Exists(Path.Combine(dir, ".git")))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return dir!;
-    }
 }

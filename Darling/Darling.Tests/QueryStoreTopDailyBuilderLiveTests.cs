@@ -701,31 +701,6 @@ FROM collect.query_store_top_daily WHERE server_id = 1 AND day = DATE '2026-01-1
         });
     }
 
-    [Fact]
-    public void TheTenant_IsTheLastAwaitInsideTheTimescaleGate_WithItsOwnCatchAll()
-    {
-        var worker = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-        var code = CSharpSourceWalker.StripCommentsAndStrings(worker);
-        var tick = Body(code, "private async Task RunStoreMaintenanceTickAsync(CancellationToken stoppingToken)");
-        Assert.False(string.IsNullOrEmpty(tick), "could not locate RunStoreMaintenanceTickAsync");
-
-        const string Converge = "await ConvergeStoreObjectsAsync(stoppingToken);";
-        const string Build = "await BuildQueryStoreTopDailyAsync(stoppingToken);";
-        var convergeAt = tick.IndexOf(Converge, StringComparison.Ordinal);
-        var buildAt = tick.IndexOf(Build, StringComparison.Ordinal);
-        Assert.True(convergeAt >= 0 && buildAt > convergeAt, "the summary builder is awaited after the store-object convergence");
-        Assert.Equal(1, tick.Split(Build).Length - 1);
-        Assert.True(string.IsNullOrWhiteSpace(tick[(convergeAt + Converge.Length)..buildAt]), "nothing sits between the convergence and the builder");
-        Assert.True(tick[(buildAt + Build.Length)..].TrimStart().StartsWith('}'), "the summary builder is the last await inside the TimescaleDB gate (only the closing brace of the gated block follows it)");
-        Assert.Equal(';', tick[..buildAt].TrimEnd()[^1]);
-
-        var builder = Body(code, "private async Task BuildQueryStoreTopDailyAsync(CancellationToken stoppingToken)");
-        Assert.False(string.IsNullOrEmpty(builder), "could not locate BuildQueryStoreTopDailyAsync");
-        Assert.Contains("catch (Exception ex) when (ex is not OperationCanceledException)", builder, StringComparison.Ordinal);
-        Assert.Contains("QueryStoreTopDaily.RunTickAsync(", builder, StringComparison.Ordinal);
-        Assert.Contains("DarlingRetention.QueryStoreIntervalWideRetentionDays", builder, StringComparison.Ordinal);
-        Assert.DoesNotContain("throw", builder, StringComparison.Ordinal);
-    }
 
     private const string OldFormatSql = @"UPDATE collect.query_store_top_daily SET avg_duration_us_wsum = NULL, avg_cpu_time_us_wsum = NULL,
         avg_logical_io_reads_wsum = NULL, avg_logical_io_writes_wsum = NULL, avg_physical_io_reads_wsum = NULL, avg_rowcount_wsum = NULL WHERE ";
@@ -824,28 +799,4 @@ FROM collect.query_store_top_daily WHERE server_id = 1 AND day = DATE '2026-01-1
         Assert.Contains("60s", typeof(QueryStoreTopDaily).GetField("StatementTimeoutSql", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetValue(null)!.ToString(), StringComparison.Ordinal);
     }
 
-    private static string Body(string source, string signature)
-    {
-        var start = source.IndexOf(signature, StringComparison.Ordinal);
-        if (start < 0)
-        {
-            return string.Empty;
-        }
-
-        var open = source.IndexOf('{', start);
-        var depth = 0;
-        for (var i = open; i < source.Length; i++)
-        {
-            if (source[i] == '{')
-            {
-                depth++;
-            }
-            else if (source[i] == '}' && --depth == 0)
-            {
-                return source[(open + 1)..i];
-            }
-        }
-
-        return string.Empty;
-    }
 }

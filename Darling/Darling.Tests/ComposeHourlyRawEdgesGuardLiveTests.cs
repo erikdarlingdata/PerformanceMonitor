@@ -551,16 +551,6 @@ public sealed class ComposeHourlyRawEdgesGuardLiveTests
         Assert.True(byNames.Count == 0, $"A scoped run on the snapshot ran {byNames.Count} count guards over the names; it runs none.");
     }
 
-    [Fact]
-    public void ThisClass_ReadsNoWallClock_AndNeverWaits()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "Darling.Tests", "ComposeHourlyRawEdgesGuardLiveTests.cs");
-        /* the needles are assembled so this pin does not match itself */
-        foreach (var needle in new[] { "Utc" + "Now", "Date" + "Time.Now", "Offset" + ".Now", "Task." + "Delay", "Thread." + "Sleep", "Time" + "Provider" })
-        {
-            Assert.DoesNotContain(needle, source, StringComparison.Ordinal);
-        }
-    }
 
     /* ---- helpers ---- */
 

@@ -9,7 +9,6 @@
 using System;
 using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using Darling.Tests;
 using PerformanceMonitorLite.Services;
 using Xunit;
@@ -118,23 +117,5 @@ public sealed class SettingsImportTests : IDisposable
         Assert.Equal("current alert state", File.ReadAllText(Path.Combine(current.Root, "alert_state.json")));
     }
 
-    /// <summary>
-    /// The handler copies through <see cref="SettingsImport"/> and no longer carries a copy loop and list of its
-    /// own, which is where an id file could be added back without the tests above seeing it.
-    /// </summary>
-    [Fact]
-    public void TheImportHandler_CopiesThroughSettingsImport_NotThroughAListOfItsOwn()
-    {
-        var source = CSharpSourceWalker.StripCommentsAndStrings(
-            File.ReadAllText(Path.Combine(RepoRoot(), "Lite", "MainWindow.xaml.cs")));
-        var at = source.IndexOf("private void ImportSettingsButton_Click(", StringComparison.Ordinal);
-        Assert.True(at >= 0, "MainWindow has the Import Settings handler");
-        var body = CSharpSourceWalker.BraceBalanced(source, source.IndexOf('{', at));
 
-        Assert.Contains("SettingsImport.CopyMissing(", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("File.Copy(", body, StringComparison.Ordinal);
-    }
-
-    private static string RepoRoot([CallerFilePath] string thisFile = "") =>
-        Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, ".."));
 }

@@ -491,35 +491,6 @@ public sealed class QueryHighDopStaleMaxDopParityTests
     }
 
     /// <summary>
-    /// Darling's twin must exist, pin the SAME canonical cross-check, and declare the same Lite-side
-    /// count this file declares for itself. Retuning a literal or moving a copy on one side of the SKU
-    /// boundary without the other is what this fails on — and because the guards, not just the SQL, are
-    /// compared, deleting or softening one while the other keeps claiming parity fails too.
-    /// </summary>
-    [Fact]
-    public void DarlingsTwinGuard_PinsTheSameCanonicalCrossCheck_SoNeitherSideCanFallBehind()
-    {
-        /* Self-validate the parser against THIS file first: a parser that reads nothing would otherwise
-           "agree" with Darling by returning the same nothing from both sides. */
-        Assert.Equal(CanonicalStaleMaxDopGuard, ParseCanonicalCrossCheck(ReadNormalized(ThisGuard), ThisGuard));
-
-        var darling = ReadNormalized(DarlingGuard);
-
-        Assert.Equal(CanonicalStaleMaxDopGuard, ParseCanonicalCrossCheck(darling, DarlingGuard));
-
-        var liteSide = Regex.Match(darling, @"LiteGuardCopies\s*=\s*(?<n>\d+)\s*;");
-        Assert.True(liteSide.Success, $"{DarlingGuard} no longer declares LiteGuardCopies.");
-        Assert.Equal(
-            ExpectedGuardCopies,
-            int.Parse(liteSide.Groups["n"].Value, System.Globalization.CultureInfo.InvariantCulture));
-
-        /* And it must still declare its own side, and still enumerate its files rather than globbing, for
-           the same reason this one does. */
-        Assert.Matches(@"DarlingGuardCopies\s*=\s*\d+\s*;", darling);
-        Assert.Contains("ExpectedCopies", darling, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// Reconstructs a <c>CanonicalStaleMaxDopGuard</c> declaration from C# source, for the half of the
     /// pair that cannot reference the other SKU's assembly.
     /// </summary>

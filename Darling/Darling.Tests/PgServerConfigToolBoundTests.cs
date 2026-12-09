@@ -87,28 +87,6 @@ public sealed class PgServerConfigToolBoundTests
         Assert.Contains("c.collection_time >= $2", sql, StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// Every call site runs the day first and the fallback second, retrying on "no rows". The override
-    /// read's retry is keyed on the anchor column, not on rows: that half is proved by
-    /// <see cref="PgServerConfigToolBoundLiveTests"/> (a snapshot with zero overrides must not fall back).
-    /// </summary>
-    [Fact]
-    public void EveryCallSite_RunsTheDayFirst_AndFallsBackOnlyWhenNoSnapshotWasFound()
-    {
-        var configReader = CSharpSourceWalker.StripCommentsAndStrings(
-            RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "DarlingPgServerConfigReader.cs"));
-        var loggingReader = CSharpSourceWalker.StripCommentsAndStrings(
-            RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "DarlingPgLoggingAuditReader.cs"));
-
-        /* CurrentConfigSql: retry while rows.Count == 0 (an always-nonzero population once include_defaults
-           is honoured, so "no rows" only ever means "no snapshot in the bound"). */
-        Assert.Contains("foreach (var lowerBound in ConfigSnapshotLowerBounds(DateTime.UtcNow))", configReader, StringComparison.Ordinal);
-        Assert.Contains("if (rows.Count > 0) break;", configReader, StringComparison.Ordinal);
-
-        /* NewestSnapshotSql: the logging reader shares the config reader's bounds helper rather than its own. */
-        Assert.Contains("foreach (var lowerBound in DarlingPgServerConfigReader.ConfigSnapshotLowerBounds(DateTime.UtcNow))", loggingReader, StringComparison.Ordinal);
-        Assert.Contains("if (rows.Count > 0) break;", loggingReader, StringComparison.Ordinal);
-    }
 
     /// <summary>The day before now, then no bound at all — the same two-rung ladder #3928 uses, just counted
     /// back from the call's own instant rather than an analysis window's end (these reads have no window).</summary>

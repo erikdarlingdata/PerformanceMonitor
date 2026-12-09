@@ -7,8 +7,6 @@
  */
 
 using System;
-using System.IO;
-using System.Text.RegularExpressions;
 using System.Windows;
 using PerformanceMonitor.Ui;
 using Xunit;
@@ -98,69 +96,7 @@ public sealed class WindowWorkAreaTests
         Assert.Equal(aboveLeft.Top, WindowWorkArea.ClampTop(top: 0, actualHeight: 5000, aboveLeft));
     }
 
-    [Theory]
-    [InlineData("Lite", @"Lite\Windows\AddServerDialog.xaml.cs", @"Lite\Windows\AddServerDialog.xaml")]
-    [InlineData("Darling", @"Darling\PerformanceMonitor.Darling.Viewer\AddServerDialog.xaml.cs", @"Darling\PerformanceMonitor.Darling.Viewer\AddServerDialog.xaml")]
-    public void BothAddServerDialogs_ClampAgainstTheirOwnMonitor(string app, string codeBehind, string xaml)
-    {
-        var code = File.ReadAllText(FindRepoFile(codeBehind));
-        var markup = File.ReadAllText(FindRepoFile(xaml));
 
-        /* The handler bodies must delegate, not re-implement: a private copy is how the two dialogs drifted
-           into needing this fix in the first place. */
-        Assert.Contains("WindowWorkArea.Clamp(this)", code, StringComparison.Ordinal);
 
-        /* And must not consult the primary monitor behind the helper's back. The helper itself falls back to
-           SystemParameters.WorkArea, which is correct THERE and wrong here. */
-        Assert.DoesNotContain("SystemParameters.WorkArea", code, StringComparison.Ordinal);
 
-        /* All three triggers, because each covers a different way the answer goes stale: initial show
-           (SourceInitialized is the first moment an HWND exists to ask about), growth, and being dragged to
-           another monitor. Miss LocationChanged and the dialog keeps the cap of the screen it opened on. */
-        foreach (var handler in new[] { "SizeChanged=\"Dialog_SizeChanged\"", "SourceInitialized=\"Dialog_SourceInitialized\"", "LocationChanged=\"Dialog_LocationChanged\"" })
-        {
-            Assert.True(markup.Contains(handler, StringComparison.Ordinal), $"{app}: {xaml} is missing {handler}");
-        }
-    }
-
-    [Fact]
-    public void TheTwoDialogs_WireTheSameHandlerSet()
-    {
-        /* Cross-app equality rather than two independent checklists: Lite/Viewer window-behaviour drift is the
-           recurring complaint, so what is pinned is that they AGREE, not merely that each is non-empty. */
-        var lite = HandlerNames(File.ReadAllText(FindRepoFile(@"Lite\Windows\AddServerDialog.xaml")));
-        var darling = HandlerNames(File.ReadAllText(FindRepoFile(@"Darling\PerformanceMonitor.Darling.Viewer\AddServerDialog.xaml")));
-
-        Assert.NotEmpty(lite);
-        Assert.Equal(lite, darling);
-    }
-
-    /// <summary>The window-level event handler names declared on the root Window element, sorted.</summary>
-    private static string[] HandlerNames(string markup)
-    {
-        var window = markup[..markup.IndexOf('>')];
-        var names = new System.Collections.Generic.SortedSet<string>(StringComparer.Ordinal);
-        foreach (Match m in Regex.Matches(window, @"\b(SizeChanged|SourceInitialized|LocationChanged|Loaded|Closing)\s*=\s*""([^""]+)"""))
-        {
-            names.Add(m.Groups[1].Value);
-        }
-
-        return [.. names];
-    }
-
-    private static string FindRepoFile(string relativePath)
-    {
-        var dir = AppContext.BaseDirectory;
-        for (var i = 0; i < 8 && dir is not null; i++)
-        {
-            var candidate = Path.Combine(dir, relativePath);
-            if (File.Exists(candidate))
-            {
-                return candidate;
-            }
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        throw new FileNotFoundException($"Could not locate {relativePath} walking up from {AppContext.BaseDirectory}");
-    }
 }

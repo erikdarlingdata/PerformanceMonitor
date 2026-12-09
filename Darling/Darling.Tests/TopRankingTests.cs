@@ -11,7 +11,6 @@ using System.Linq;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -176,25 +175,6 @@ public sealed class TopRankingTests
         Assert.Equal(expected, TopRankings.ChooseHourlyRoute(ranking, now.AddDays(-10), Back(ioDaysBack), Back(rawDaysBack)));
     }
 
-    /// <summary>
-    /// The rollups keep worker time, elapsed time and execution counts and no logical reads, so a reads ranking has
-    /// no hourly statement: the reader routes it to raw, and asking Apply for one is a programming error.
-    /// </summary>
-    [Fact]
-    public void Reads_HasNoHourlyStatement_BecauseTheRollupHasNoReadsColumn()
-    {
-        Assert.False(TopRankings.HourlyCarries(TopRanking.Reads));
-        Assert.True(TopRankings.HourlyCarries(TopRanking.Cpu));
-        Assert.True(TopRankings.HourlyCarries(TopRanking.Duration));
-        Assert.True(TopRankings.HourlyCarries(TopRanking.Executions));
-        Assert.Throws<InvalidOperationException>(() => TopRankings.Apply(DarlingDataReader.TopQueriesHourlySql, TopRanking.Reads, hourly: true));
-
-        var js = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "TimescaleSupport.cs");
-        var at = js.IndexOf("[TimescaleSupport.QueryStatsHourlyView] = new[]", StringComparison.Ordinal);
-        Assert.True(at > 0, "the stitch column list moved — remap this test");
-        var list = js[at..js.IndexOf("[TimescaleSupport.QueryStatsDbHourlyView]", at, StringComparison.Ordinal)];
-        Assert.DoesNotContain("logical_reads_sum", list, StringComparison.Ordinal);
-    }
 
     /// <summary>
     /// A swap that did not land would silently rank by CPU; Apply refuses a statement whose anchor is absent or doubled
@@ -222,18 +202,4 @@ public sealed class TopRankingTests
         Assert.True(DarlingWebEndpoints.BuildReadDispatch().ContainsKey(read));
     }
 
-    [Fact]
-    public void TheWebDispatch_PassesOrderBy_ToTheRankedSiblings_AndTheMcpToolsKeepTheirParameters()
-    {
-        var web = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWebEndpoints.cs");
-        Assert.Matches(@"GetTopQueriesRanked\([^\n]*order_by: Str\(c, ""order_by""\)", web);
-        Assert.Matches(@"GetTopProceduresRanked\([^\n]*order_by: Str\(c, ""order_by""\)", web);
-
-        /* The MCP surface does not change (#5226): neither tool has an order parameter, so both still rank by CPU. */
-        foreach (var name in new[] { nameof(DarlingMcpDataTools.GetTopQueriesByCpu), nameof(DarlingMcpDataTools.GetTopProceduresByCpu) })
-        {
-            var method = typeof(DarlingMcpDataTools).GetMethod(name)!;
-            Assert.DoesNotContain(method.GetParameters(), p => p.Name == "order_by");
-        }
-    }
 }

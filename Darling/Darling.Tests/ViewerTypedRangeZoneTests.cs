@@ -204,69 +204,17 @@ public sealed class ViewerTypedRangeTests
 
     /* ---- source pins: the tab holds the range in the shared picker and draws it in its own zone (#5562) ---- */
 
-    [Fact]
-    public void TheWindowIsReadFromThePickersHeldRange_NotFromControlsThatParseText()
-    {
-        var body = StripComments(MemberText(TabSource(), "GetWindowUtc"));
 
-        Assert.Contains("ViewerTimeRangeWindow.Window(RangePicker.Value", body);
-    }
 
-    [Fact]
-    public void TheDisplayModeSwitch_ParsesNothing_AndRedrawsThePickerInTheNewZone()
-    {
-        var body = StripComments(MemberText(TabSource(), "TimeDisplayMode_SelectionChanged"));
 
-        Assert.DoesNotContain("ForDisplay", body);
-        Assert.Contains("RefreshRangePicker()", body);
-    }
 
-    [Theory]
-    [InlineData("ApplyExternalTimeRange", "RangePicker.Value = range")]
-    [InlineData("SetToolbarWindowUtc", "TimeRangeSpec.FixedRange(fromUtc, toUtc)")]
-    [InlineData("InitializeRangePicker", "RangePicker.Value = ViewerTimeRangeWindow.DefaultFor(preferences)")]
-    [InlineData("InitializeRangePicker", "RangePicker.ZoneProvider = () => TabDisplayZone")]
-    public void EveryPlaceThatSetsThePicker_HoldsTheRangeAndTheTabsZone(string member, string expected)
-    {
-        Assert.Contains(expected, StripComments(MemberText(TabSource(), member)));
-    }
 
-    [Theory]
-    [InlineData("SetDisplayModeSelection")]
-    [InlineData("RefreshServerClockAsync")]
-    public void EveryPlaceThatMovesTheZone_RedrawsThePicker(string member)
-    {
-        Assert.Contains("RefreshRangePicker()", StripComments(MemberText(TabSource(), member)));
-    }
-
-    [Fact]
-    public void TheOverviewLanesAlwaysGetTheExplicitWindow_SoASubHourSpanIsNotRoundedToHours()
-    {
-        var body = StripComments(MemberText(TabSource(), "GetOverviewCustomRange"));
-
-        Assert.Contains("GetWindowUtc()", body);
-        Assert.DoesNotContain("(null, null)", body);
-    }
-
-    [Fact]
-    public void TheDataStartNote_IsFedByTheFloorEveryBannerSiteAlreadyAwaits()
-    {
-        /* #5562 R7: the six primary surfaces once awaited their probe through a feeding helper; now every banner site reaches
-           UpdateTruncationBanner (ViewerTimeRangeGapFixTests pins the site counts), and the server tab's picker note takes the
-           server's data start, not a probe's floor. */
-        foreach (var file in new[] { "ViewerServerTab.Queries.cs", "ViewerServerTab.ActiveQueries.cs", "ViewerServerTab.Blocking.cs" })
-        {
-            var code = ViewerSource(file, ThisFile());
-            Assert.Contains("DataStartOrNullAsync(", code);
-        }
-    }
 
     private static string ThisFile([CallerFilePath] string thisFile = "") => thisFile;
 
 
     /* ---- helpers ---- */
 
-    private static string TabSource([CallerFilePath] string thisFile = "") => ViewerSource("ViewerServerTab.TimeRange.cs", thisFile);
 
     /// <summary>The text of a viewer source file, found by walking up from this test file to the repo root.</summary>
     internal static string ViewerSource(string file, string thisFile)

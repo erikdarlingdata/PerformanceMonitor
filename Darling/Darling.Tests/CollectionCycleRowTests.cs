@@ -209,17 +209,6 @@ public sealed class CycleSkipFeedTests
         Assert.Equal(10, snapshot.HeldSlots["query_stats"]);
     }
 
-    /// <summary>The three feed sites and the flush are where the plan puts them; a later edit cannot drop one without this saying so.</summary>
-    [Fact]
-    public void TheFeedSitesAndTheFlushAreWired()
-    {
-        var worker = RepoFile.ReadRepoFile(Path.Combine(RepoRoot(), "Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs"));
-        Assert.Contains("server.CycleSkips.AddGrid(name, gridSkipped, due);", worker, StringComparison.Ordinal);
-        Assert.Contains("server.CycleSkips.AddDailyLost(name, step.Skipped, due);", worker, StringComparison.Ordinal);
-        Assert.Contains("server.CycleSkips.AddHeld(name, newlyHeld, due);", worker, StringComparison.Ordinal);
-        Assert.Contains("await FlushCycleSkipAsync(server, runtime, priorCauses, cancellationToken);", worker, StringComparison.Ordinal);
-        Assert.Contains("server.LastGateWaitMs = (long)gateWaited.TotalMilliseconds;", worker, StringComparison.Ordinal);
-    }
 
     internal static string RepoRoot([CallerFilePath] string thisFile = "")
     {

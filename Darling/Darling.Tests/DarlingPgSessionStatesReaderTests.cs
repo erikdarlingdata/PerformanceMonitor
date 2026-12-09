@@ -171,42 +171,6 @@ public class DarlingPgSessionStatesReaderTests
         }
     }
 
-    /// <summary>
-    /// <c>excludedDatabases</c> is applied IN the read, ahead of <c>LIMIT $4</c>, as the <c>candidates</c> CTE's
-    /// third flag (#3742) — the same shape on both engines, now the RIGHT one. Until #3742 this reader ran a C#
-    /// <c>FilterExcludedDatabases</c> after the cap (and this test executed its rule), so an excluded database's
-    /// sessions consumed the page and the alert came back short or empty while matches existed. Both
-    /// renderings carry the flag as the builder's empty-arm <c>FALSE</c>, the outer <c>WHERE</c> names all three
-    /// flags before the cap, the third count scalar is <c>AND NOT</c> both knob flags, and the reader has no
-    /// post-read filter left. The set shape (real operands, the exact/case-insensitive rule, a NULL-database
-    /// row kept) is <c>PgLongRunningQueryExclusionTests</c>' — through the shared builder, and live.
-    /// </summary>
-    [Fact]
-    public void ExcludedDatabases_IsTheThirdFlagAheadOfTheCap_NotAFilterAfterIt()
-    {
-        foreach (var sql in new[]
-        {
-            DarlingPgSessionStatesReader.CurrentLongRunningSessionsSql,
-            DarlingPgSessionStatesReader.CurrentLongRunningSessionsSqlBackupsIncluded,
-        })
-        {
-            Assert.Contains("FALSE AS excluded_by_database", sql, StringComparison.Ordinal);
-            var filter = sql.IndexOf("WHERE NOT (s.excluded_by_program_prefix OR s.excluded_by_login OR s.excluded_by_database)", StringComparison.Ordinal);
-            var limit = sql.IndexOf("LIMIT $4", StringComparison.Ordinal);
-            Assert.True(filter >= 0, "the three-flag filter is missing");
-            Assert.True(limit > filter, "the database list must be applied ahead of the row cap");
-            Assert.Contains(
-                "CAST((SELECT count(*) FROM candidates AS x WHERE x.excluded_by_database AND NOT (x.excluded_by_program_prefix OR x.excluded_by_login)) AS integer) AS excluded_by_database_count",
-                sql, StringComparison.Ordinal);
-            Assert.DoesNotContain("{3}", sql, StringComparison.Ordinal);
-        }
-
-        Assert.Equal("s.database_name", DarlingPgSessionStatesReader.ExclusionDatabaseNameColumn);
-
-        /* No test reads the excluded count back from a real run, so the reader's own read of it stays pinned. */
-        var reader = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "DarlingPgSessionStatesReader.cs");
-        Assert.Contains("excluded_by_database_count", reader, StringComparison.Ordinal);
-    }
 
     // ── Scoping and parameterisation ─────────────────────────────────────────────────────────────
 

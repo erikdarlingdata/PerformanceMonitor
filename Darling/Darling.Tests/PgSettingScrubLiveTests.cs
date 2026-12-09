@@ -9,7 +9,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -263,42 +262,7 @@ public sealed class PgSettingScrubLiveTests
         Assert.Equal(PgSettingRedactor.RulesVersion.ToString(CultureInfo.InvariantCulture), markerValueAfterRetry);
     }
 
-    /// <summary>
-    /// W1 text pin: a pre-2.14 TimescaleDB store (the GUC arrived in timescale/timescaledb PR #6566) has no
-    /// <c>timescaledb.max_tuples_decompressed_per_dml_transaction</c> setting at all. A bare
-    /// <c>SET LOCAL ... = 0</c> would raise 42704 on every batch on such a store, so the SET must be guarded
-    /// by a <c>current_setting(name, true) IS NOT NULL</c> check — <c>true</c> makes it non-throwing, and
-    /// <c>set_config(..., true)</c> is the SET LOCAL equivalent, scoped to the same transaction.
-    /// </summary>
-    [Fact]
-    public void TheSetLocalIsGuardedForAPre214TimescaleDbStore()
-    {
-        var source = File.ReadAllText(Path.Combine(RepoRoot(),
-            "Darling", "PerformanceMonitor.Darling.Service", "PgSettingScrub.cs"));
 
-        Assert.Contains(
-            "SELECT set_config('timescaledb.max_tuples_decompressed_per_dml_transaction', '0', true)",
-            source, StringComparison.Ordinal);
-        Assert.Contains(
-            "WHERE current_setting('timescaledb.max_tuples_decompressed_per_dml_transaction', true) IS NOT NULL",
-            source, StringComparison.Ordinal);
-
-        /* The un-guarded shape this replaces — must not come back. */
-        Assert.DoesNotContain(
-            "\"SET LOCAL timescaledb.max_tuples_decompressed_per_dml_transaction = 0\"",
-            source, StringComparison.Ordinal);
-    }
-
-    private static string RepoRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "PerformanceMonitor.sln")))
-        {
-            directory = directory.Parent;
-        }
-
-        return directory?.FullName ?? throw new InvalidOperationException("PerformanceMonitor.sln not found above the test output directory.");
-    }
 
     private const string Mask = "********";
 

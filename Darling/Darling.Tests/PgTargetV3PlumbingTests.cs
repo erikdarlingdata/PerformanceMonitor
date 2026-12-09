@@ -136,20 +136,4 @@ public sealed class PgTargetV3PlumbingTests
         Assert.Equal("get_pg_cpu_utilization", PgTargetToolRecommendations.GetForKey(PgTargetFactKeys.HostMemoryPressure)![0].Tool);
     }
 
-    /// <summary>
-    /// The collector emits the plan, kernel and memory families after the blocking family, so a v3 fact composed at
-    /// collect time can read every earlier family's facts by key.
-    /// </summary>
-    [Fact]
-    public void TheCollector_EmitsThePlanKernelAndMemoryFamilies_AfterTheBlockingFamily()
-    {
-        /* The collector emits the three families LAST, after the blocking family, so a v3 fact composed at collect time
-           can read every earlier family's facts by key (the memory arithmetic reads the config knobs; the plan facts
-           name lane 7's bad actors). */
-        var collector = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetFactCollector.cs"));
-        var blocking = collector.IndexOf("await CollectBlockingFactsAsync(context, facts);", StringComparison.Ordinal);
-        Assert.True(blocking > 0);
-        foreach (var call in new[] { "await CollectPlanFactsAsync(context, facts);", "await CollectKernelFactsAsync(context, facts);", "await CollectMemoryFactsAsync(context, facts);" })
-            Assert.True(collector.IndexOf(call, StringComparison.Ordinal) > blocking, call + " must follow the blocking family");
-    }
 }

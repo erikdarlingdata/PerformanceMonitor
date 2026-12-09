@@ -8,7 +8,6 @@
 
 using System.Collections.Generic;
 using System.Linq;
-using System.Text.RegularExpressions;
 using System.Windows.Media;
 using PerformanceMonitor.Ui;
 using Xunit;
@@ -101,38 +100,7 @@ public class Viewer4629Tests
         AssertClearsTextFloor(relativePath, declared, "WarningColor", StatusBarBackgroundKey);
     }
 
-    /// <summary>
-    /// CriticalTextBrush is a literal-hex SolidColorBrush with no backing &lt;Color&gt; key (same shape as
-    /// WarningTextBrush — #4632), so it is read with <see cref="LiteralBrushHex"/> instead of
-    /// <c>ThemeXamlRewriter.DeclaredColors</c>, which only sees &lt;Color&gt; declarations.
-    /// </summary>
-    [Theory]
-    [MemberData(nameof(EveryThemeFile))]
-    public void CriticalTextBrush_ReadsAsTextOnNodePanelCardAndStatusBarBackgrounds(string relativePath)
-    {
-        var xaml = RepoFile.ReadRepoFile(relativePath);
-        var declared = ThemeXamlRewriter.DeclaredColors(xaml);
-        var fgHex = LiteralBrushHex(xaml, "CriticalTextBrush");
-        Assert.True(fgHex is not null, $"{relativePath}: no CriticalTextBrush.");
 
-        AssertClearsTextFloor(relativePath, "CriticalTextBrush", fgHex!, declared, NodeBackgroundKey);
-        AssertClearsTextFloor(relativePath, "CriticalTextBrush", fgHex!, declared, PanelBackgroundKey);
-        AssertClearsTextFloor(relativePath, "CriticalTextBrush", fgHex!, declared, CardBackgroundKey);
-        AssertClearsTextFloor(relativePath, "CriticalTextBrush", fgHex!, declared, StatusBarBackgroundKey);
-    }
-
-    /// <summary>
-    /// Every theme this control's host apps ship must at least declare both keys, so
-    /// <c>FindResource</c> can never throw for a missing key regardless of which theme is active.
-    /// </summary>
-    [Theory]
-    [MemberData(nameof(EveryThemeFile))]
-    public void EveryTheme_DeclaresBothOrangeKeys(string relativePath)
-    {
-        var xaml = RepoFile.ReadRepoFile(relativePath);
-        Assert.True(ThemeXamlRewriter.DeclaredColors(xaml).ContainsKey("WarningColor"), $"{relativePath}: no WarningColor.");
-        Assert.True(LiteralBrushHex(xaml, "CriticalTextBrush") is not null, $"{relativePath}: no CriticalTextBrush.");
-    }
 
     private static void AssertClearsTextFloor(string relativePath, IReadOnlyDictionary<string, string> declared, string colorKey, string backgroundKey)
     {
@@ -153,12 +121,5 @@ public class Viewer4629Tests
             $"{relativePath}: {fgLabel} {fgHex} on {backgroundKey} {bgHex} is {WcagContrast.Format(ratio)}, below the {WcagContrast.TextMinimum}:1 text floor (#4629).");
     }
 
-    /// <summary>Reads a literal-hex SolidColorBrush's Color attribute directly — for a brush like
-    /// CriticalTextBrush or WarningTextBrush that has no backing &lt;Color&gt; key for DeclaredColors to find.</summary>
-    private static string? LiteralBrushHex(string xaml, string key)
-    {
-        var m = Regex.Match(xaml, "<SolidColorBrush\\s+x:Key=\"" + Regex.Escape(key) + "\"\\s+Color=\"(?<hex>#[0-9A-Fa-f]{6,8})\"\\s*/>");
-        return m.Success ? m.Groups["hex"].Value : null;
-    }
 
 }

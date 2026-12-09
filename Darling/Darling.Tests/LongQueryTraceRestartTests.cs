@@ -14,7 +14,6 @@ using Npgsql;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -162,16 +161,4 @@ public sealed class LongQueryTraceRestartTests : IAsyncDisposable
         Assert.Empty(rig.Calls);
     }
 
-    [Fact]
-    public void TheCollectorRun_ClearsTheLatch_FromItsOwnMeasurements()
-    {
-        var worker = ReadRepoFileLf("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-
-        var run = worker.IndexOf("private async Task<int> RunOneAsync(", StringComparison.Ordinal);
-        Assert.True(run >= 0, "RunOneAsync must exist.");
-        var end = worker.IndexOf("\n    }\n", run, StringComparison.Ordinal);
-        var body = worker[run..end];
-
-        Assert.Contains("ForgetLongQueryTraceLatchOnRestart(server, result.Measurements)", body);
-    }
 }

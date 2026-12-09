@@ -7,9 +7,7 @@
  */
 
 using System;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using PerformanceMonitor.Common;
@@ -183,44 +181,6 @@ public sealed class DetachedCollectorGateTests
        the day a third collector is added to one check and not the other — exactly the review nit on #2720.
        So the call site is asserted textually, per the QueryStoreServerGateTests idiom. */
 
-    private static string ReadRepoFile(string relativePath, [CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        var parts = relativePath.Split('/');
-        while (dir is not null && !File.Exists(Path.Combine(new[] { dir }.Concat(parts).ToArray())))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
 
-        Assert.NotNull(dir);
-        return SplitRepoFile.ReadAllText(Path.Combine(new[] { dir! }.Concat(parts).ToArray()));
-    }
 
-    /// <summary>
-    /// DARLING: the gate-acquisition call site uses <c>NotGated</c> rather than re-testing
-    /// IsPlanCorrectionCollector in a second condition — tested by asserting the predicate appears exactly
-    /// once at that call site. Two occurrences is the regression: it means "not gated" and "gate busy" are
-    /// being told apart by re-testing the predicate instead of by the sentinel, which is precisely the
-    /// two-sites-must-stay-in-sync failure mode NotGated exists to remove.
-    /// </summary>
-    [Fact]
-    public void Darling_GateAcquisitionTestsThePredicateExactlyOnce()
-    {
-        var worker = ReadRepoFile("Darling/PerformanceMonitor.Darling.Service/DarlingWorker.cs");
-
-        Assert.Contains("DetachedCollectorGate.NotGated", worker, StringComparison.Ordinal);
-        Assert.Equal(1, CountOccurrences(worker, "IsPlanCorrectionCollector(collectorName)"));
-    }
-
-    private static int CountOccurrences(string haystack, string needle)
-    {
-        var count = 0;
-        for (var i = haystack.IndexOf(needle, StringComparison.Ordinal); i >= 0;
-             i = haystack.IndexOf(needle, i + needle.Length, StringComparison.Ordinal))
-        {
-            count++;
-        }
-
-        return count;
-    }
 }

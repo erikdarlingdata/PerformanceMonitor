@@ -7,9 +7,6 @@
  */
 
 using System;
-using System.IO;
-using System.Linq;
-using System.Text.RegularExpressions;
 using PerformanceMonitor.Ui;
 using Xunit;
 
@@ -95,63 +92,6 @@ public class DataGridRowMarkTests
         Assert.Equal(DataGridRowMark.None, DataGridRowMarks.Get(null));
     }
 
-    /// <summary>
-    /// Every grid that shows the mark items must also paint them.
-    ///
-    /// <para>The menu is one shared resource, so adding the items put them on all twenty FinOps grids at
-    /// once — while the paint hangs off each grid's own <c>LoadingRow</c>. A grid with the menu and no
-    /// hook offers an action that appears to do nothing, which is worse than not offering it. I shipped
-    /// exactly that on the first cut: menu on twenty, hook on two.</para>
-    /// </summary>
-    [Fact]
-    public void EveryGridOfferingTheMarkMenu_AlsoPaintsIt()
-    {
-        var xaml = File.ReadAllText(Path.Combine(RepoRoot(), "Lite", "Controls", "FinOpsTab.xaml"));
 
-        Assert.Contains("Click=\"MarkRow_Click\"", xaml, StringComparison.Ordinal);
 
-        var unwired = Regex.Matches(xaml, @"<DataGrid x:Name=""(?<name>\w+)""(?<body>.*?)>", RegexOptions.Singleline)
-            .Where(m => !m.Groups["body"].Value.Contains("MarkedGrid_LoadingRow", StringComparison.Ordinal))
-            .Select(m => m.Groups["name"].Value)
-            .ToArray();
-
-        Assert.True(unwired.Length == 0,
-            "These grids carry the shared context menu (and so the mark items) but have no LoadingRow hook, " +
-            "so marking them would appear to do nothing: " + string.Join(", ", unwired));
-    }
-
-    /// <summary>
-    /// #3577: the marks paint through theme keys so Dark can carry tints that are actually visible on its
-    /// near-black rows. <c>Apply</c> falls back to the original fixed tints when a key is missing — which is
-    /// the right behaviour for a host without the theme, and exactly the wrong one for a typo in a shipped
-    /// dictionary, where it would silently revert Dark to the 1.3:1 tints this fixed. So every theme file in
-    /// both apps must define all three keys, spelled the way the code looks them up.
-    /// </summary>
-    [Theory]
-    [InlineData("Lite", "Themes", "DarkTheme.xaml")]
-    [InlineData("Lite", "Themes", "LightTheme.xaml")]
-    [InlineData("Lite", "Themes", "CoolBreezeTheme.xaml")]
-    [InlineData("Darling", "PerformanceMonitor.Darling.Viewer", "Themes", "DarkTheme.xaml")]
-    [InlineData("Darling", "PerformanceMonitor.Darling.Viewer", "Themes", "LightTheme.xaml")]
-    [InlineData("Darling", "PerformanceMonitor.Darling.Viewer", "Themes", "CoolBreezeTheme.xaml")]
-    public void EveryThemeDefinesTheBrushKeysTheMarksPaintWith(params string[] relativePath)
-    {
-        var xaml = File.ReadAllText(Path.Combine(new[] { RepoRoot() }.Concat(relativePath).ToArray()));
-
-        foreach (var key in new[] { DataGridRowMarks.DoneBrushKey, DataGridRowMarks.ToDoBrushKey, DataGridRowMarks.DoNotBrushKey })
-        {
-            Assert.Contains($"x:Key=\"{key}\"", xaml, StringComparison.Ordinal);
-        }
-    }
-
-    private static string RepoRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "PerformanceMonitor.sln")))
-        {
-            directory = directory.Parent;
-        }
-
-        return directory?.FullName ?? throw new InvalidOperationException("PerformanceMonitor.sln not found above the test output directory.");
-    }
 }

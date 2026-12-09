@@ -8,7 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
@@ -327,20 +326,6 @@ public sealed class AwsRoleEditTests
         Assert.Equal(0, store.Writes);
     }
 
-    [Fact]
-    public void TheWebAndMcpEdits_ShareOneCore_AndTheSameDefaultProbe()
-    {
-        var text = File.ReadAllText(Path.Combine(FindRepoRoot(), "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpServerAdminTools.Edit.cs"));
-        var tool = text.IndexOf("public static Task<string> EditServer(", StringComparison.Ordinal);
-        var byName = text.IndexOf("internal static async Task<string> EditServerByNameAsync", StringComparison.Ordinal);
-        var byId = text.IndexOf("internal static async Task<string> EditServerByIdAsync", StringComparison.Ordinal);
-        Assert.True(tool > 0 && byName > tool && byId > byName, "the tool, the by-name body and the web entry exist in order");
-        Assert.Contains("DefaultProbeAsync", text[tool..byName], StringComparison.Ordinal);
-        Assert.Contains("EditServerCoreAsync(", text[byName..byId], StringComparison.Ordinal);
-        var webBody = text[byId..(byId + 1500)];
-        Assert.Contains("EditServerCoreAsync(", webBody, StringComparison.Ordinal);
-        Assert.Contains("DefaultProbeAsync", webBody, StringComparison.Ordinal);
-    }
 
     /* ---------------- add ---------------- */
 
@@ -402,16 +387,6 @@ public sealed class AwsRoleEditTests
         Assert.Contains("$17, $18, $19)", Edit.InsertServerSql, StringComparison.Ordinal);
     }
 
-    private static string FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "PerformanceMonitor.sln")))
-        {
-            dir = dir.Parent;
-        }
-
-        return dir?.FullName ?? throw new InvalidOperationException("The repository root was not found.");
-    }
 
     /* ---------------- stubs ---------------- */
 

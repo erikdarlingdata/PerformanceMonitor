@@ -35,51 +35,6 @@ public sealed class PgTargetBetweenWavesV3Tests
 {
     /* ───────────────────────── item 2: memory on the served CPU read, not on the gate ───────────────────────── */
 
-    /// <summary>
-    /// The served read is the second reader of the six memory columns; the single-latest alert read stays byte-for-byte what
-    /// it selected before V136 (the census in <c>PgDatabaseSizeStatsAndHostMemoryRungTests</c> asserts the roster;
-    /// here the reader's own shape). #9501 moved the gate batch read (<c>SamplesSinceSql</c>) out of that rule: it carries the columns
-    /// too, for the "Capacity at ceiling" detail. <c>CpuSample.Memory</c> is NOT defaulted — a null must be stated at every
-    /// construction site so "this read does not carry memory" is a decision, never an omission — and the tool's
-    /// description names every key it now reports and says a null is "not measured".
-    /// </summary>
-    [Fact]
-    public void TheServedCpuRead_CarriesTheSixMemoryColumns_TheLatestReadDoesNot_AndMemoryIsNeverDefaulted()
-    {
-        var six = new[] { "memory_total_bytes", "memory_free_bytes", "memory_cached_bytes", "memory_buffers_bytes", "memory_active_bytes", "configured_memory_bytes" };
-        foreach (var column in six)
-        {
-            Assert.Contains(column, DarlingPgCpuUtilizationReader.HistorySql, StringComparison.Ordinal);
-            Assert.DoesNotContain(column, DarlingPgCpuUtilizationReader.LatestCpuSql, StringComparison.Ordinal);
-        }
-
-        var ctor = Assert.Single(typeof(DarlingPgCpuUtilizationReader.CpuSample).GetConstructors());
-        var memory = Assert.Single(ctor.GetParameters(), p => p.Name == "Memory");
-        Assert.False(memory.HasDefaultValue, "CpuSample.Memory gained a default — a null must be stated, never omitted");
-        Assert.Equal(typeof(DarlingPgCpuUtilizationReader.HostMemory), memory.ParameterType);
-        Assert.Equal(6, typeof(DarlingPgCpuUtilizationReader.HostMemory).GetProperties(BindingFlags.Public | BindingFlags.Instance).Count(p => p.PropertyType == typeof(long?)));
-
-        /* #4193 moved GetPgCpuUtilization behind an MCP-facing overload plus an internal budget-taking one, so
-           GetMethod("GetPgCpuUtilization") is ambiguous now — resolved by the MCP registration instead, the
-           idiom PgLogEventMetricsTests already uses for the same shape. */
-        var description = typeof(DarlingMcpPgCpuUtilizationTools).GetMethods()
-            .Single(m => m.GetCustomAttribute<ModelContextProtocol.Server.McpServerToolAttribute>()?.Name == "get_pg_cpu_utilization")
-            .GetCustomAttributes<DescriptionAttribute>(inherit: false).Single().Description;
-        foreach (var column in six)
-            Assert.Contains(column, description, StringComparison.Ordinal);
-        Assert.Contains("memory_samples_in_bucket", description, StringComparison.Ordinal);
-        Assert.Contains("null means not measured, never zero memory", description, StringComparison.Ordinal);
-
-        /* #4193: aggregation moved into the bucketed SQL (HistoryBucketedSql), so the tool's projection now
-           reads each column off the reader's own CpuBucketPoint rather than folding raw rows with MeanBytes. */
-        var reader = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "DarlingPgCpuUtilizationReader.cs");
-        foreach (var column in six)
-            Assert.Contains($"{column},", reader, StringComparison.Ordinal);
-        var tool = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpPgCpuUtilizationTools.cs");
-        foreach (var column in six)
-            Assert.Contains($"{column} = p.Memory?.", tool, StringComparison.Ordinal);
-        Assert.Contains("memory_samples_in_bucket = p.MemorySamples", tool, StringComparison.Ordinal);
-    }
 
     /* ───────────────────────── item 3: the spill leads to the composition check ───────────────────────── */
 

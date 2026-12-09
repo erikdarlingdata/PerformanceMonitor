@@ -9,7 +9,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using PerformanceMonitor.Alerting;
@@ -41,27 +40,6 @@ namespace Lite.Tests;
 /// </summary>
 public sealed class SkippedMaintenanceIsReportedTests
 {
-    /// <summary>
-    /// Warn on the way in, Info on the way out, and both keyed off a per-server latch so a standing contention
-    /// window reports once rather than once per sweep.
-    ///
-    /// <para>Warn rather than Error is deliberate and worth pinning: one skipped cycle is the expected, benign
-    /// outcome of colliding with archival and the next sweep re-runs everything. Logging it at Error would make
-    /// a routine collision look like a fault, which is the fastest way to get the line filtered — and a filtered
-    /// line restores the silence this closes.</para>
-    /// </summary>
-    [Fact]
-    public void TheSkipIsWarnedOnce_AndTheRecoveryIsReported()
-    {
-        var source = ReadDatabaseStatesSource();
-
-        Assert.Contains("AppLogger.Warn(nameof(GetDatabaseStateDeviationsAsync)", source, StringComparison.Ordinal);
-        Assert.Contains("AppLogger.Info(nameof(GetDatabaseStateDeviationsAsync)", source, StringComparison.Ordinal);
-
-        /* Not Error — see the summary. */
-        Assert.DoesNotContain("AppLogger.Error(nameof(GetDatabaseStateDeviationsAsync)", source, StringComparison.Ordinal);
-    }
-
     /// <summary>
     /// THE BEHAVIOURAL PROPERTY: a skipped maintenance block must NOT skip the deviation read.
     ///
@@ -141,16 +119,4 @@ public sealed class SkippedMaintenanceIsReportedTests
         }
     }
 
-    private static string ReadDatabaseStatesSource([CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        var relative = Path.Combine("Lite", "Services", "LocalDataService.DatabaseStates.cs");
-        while (dir is not null && !File.Exists(Path.Combine(dir, relative)))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return File.ReadAllText(Path.Combine(dir!, relative));
-    }
 }

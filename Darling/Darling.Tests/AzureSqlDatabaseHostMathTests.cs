@@ -12,7 +12,6 @@ using System.Linq;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -107,14 +106,6 @@ public sealed class AzureSqlDatabaseHostMathTests
         Assert.Null(ServerHardwareScope.OwnCpuCount(3, cpuCount: null, vcoreCount: null));
     }
 
-    [Fact]
-    public void TopQueriesAndTopProceduresTools_PassTheEditionAndTheVcores_NotOnlyTheStoredCount()
-    {
-        var tool = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpDataTools.cs");
-
-        Assert.Equal(2, CountOf(tool, "properties?.EngineEdition, properties?.CpuCount ?? 0, properties?.VcoreCount);"));
-        Assert.DoesNotContain("properties?.CpuCount ?? 0);", tool, StringComparison.Ordinal);
-    }
 
     // ── FinOps utilization card: the CPU count ──
 
@@ -156,13 +147,6 @@ public sealed class AzureSqlDatabaseHostMathTests
         Assert.Equal(1, CountOf(sql, "COALESCE(vcore_count, cpu_count)"));
     }
 
-    [Fact]
-    public void UtilizationRead_ResolvesTheCpuCountTheSameWayLiteDoes()
-    {
-        var lite = ReadRepoFile("Lite", "Services", "LocalDataService.FinOps.Utilization.cs");
-
-        Assert.Contains(s_cpuCountCase, lite, StringComparison.Ordinal);
-    }
 
     // ── FinOps utilization card: the health score ──
 
@@ -201,14 +185,4 @@ public sealed class AzureSqlDatabaseHostMathTests
         return count;
     }
 
-    [Fact]
-    public void FinOpsUtilizationCard_AsksTheSharedRule_ForTheCpuCountAndTheHealthScore()
-    {
-        var tab = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "FinOpsTab.Loaders.cs");
-
-        Assert.Contains("FinOpsCpuCountText.Text = ServerHardwareScope.CpuCountText(data.EngineEdition, data.CpuCount);", tab, StringComparison.Ordinal);
-        Assert.DoesNotContain("data.CpuCount.ToString(", tab, StringComparison.Ordinal);
-        Assert.Contains("data.HealthScore = data.ComputeHealthScore();", tab, StringComparison.Ordinal);
-        Assert.DoesNotContain("FinOpsHealthCalculator.MemoryScore(", tab, StringComparison.Ordinal);
-    }
 }

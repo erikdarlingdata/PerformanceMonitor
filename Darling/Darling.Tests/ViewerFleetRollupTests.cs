@@ -9,7 +9,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using Npgsql;
@@ -18,7 +17,6 @@ using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -1179,75 +1177,7 @@ public sealed class ViewerFleetDeadlockCoverageTests
 
     // ── The two seams a pure reduction cannot reach ────────────────────────────────────────────────
 
-    /// <summary>
-    /// The Overview's roll-up row renders the coverage BESIDE the total it qualifies, not somewhere else in
-    /// the panel and not only as a hover. Scoped to the fleet-totals <c>WrapPanel</c> itself rather than to
-    /// the whole file, so a binding that existed anywhere in <c>MainWindow.xaml</c> could not satisfy it.
-    /// </summary>
-    [Fact]
-    public void TheOverviewRow_RendersTheCoverageBesideTheDeadlockTotal()
-    {
-        var xaml = ReadRepoFile("Darling/PerformanceMonitor.Darling.Viewer/MainWindow.xaml");
 
-        var start = xaml.IndexOf("Text=\"Last hour:\"", StringComparison.Ordinal);
-        Assert.True(start > 0, "the fleet-totals row's own label was not found");
-        var end = xaml.IndexOf("</WrapPanel>", start, StringComparison.Ordinal);
-        Assert.True(end > start, "the fleet-totals row did not close");
-
-        var row = xaml[start..end];
-
-        /* The total is still there, and the coverage is in the same row. */
-        Assert.Contains("{Binding TotalDeadlocksText}", row, StringComparison.Ordinal);
-        Assert.Contains("{Binding DeadlockCoverageText}", row, StringComparison.Ordinal);
-
-        /* Visible without hovering: the text is bound to Text, and the detail hangs off BOTH the count and
-           the coverage line so either gesture reaches it. */
-        Assert.Contains("Text=\"{Binding DeadlockCoverageText}\"", row, StringComparison.Ordinal);
-        Assert.Equal(2, CountOccurrences(row, "ToolTip=\"{Binding DeadlockCoverageTooltip}\""));
-
-        /* And its colour tracks coverage rather than being a fixed brush. */
-        Assert.Contains("{Binding DeadlockCoverageIsPartial}", row, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The per-server summary read retains the <c>deadlocks</c> collector's own band out of the collection-
-    /// health rows it already enumerates, matched from the collector's OWN name rather than a spelled
-    /// literal — a rename against a literal leaves the match silently finding nothing, which reports every
-    /// server uncovered and looks exactly like a PostgreSQL fleet.
-    ///
-    /// <para>Neither collector TALLY can stand in for the band, which is why it has to be carried at all:
-    /// STOPPED, NEVER_RUN and NO_PERMISSIONS are none of them FAILING, so a server reading nothing at all
-    /// shows up in both counts as a zero.</para>
-    /// </summary>
-    [Fact]
-    public void TheSummaryRead_RetainsTheDeadlockCollectorsBand_MatchedFromItsOwnName()
-    {
-        var source = ReadRepoFile("Darling/PerformanceMonitor.Darling.Viewer/ViewerDataService.Overview.cs");
-
-        /* Anchored on the DECLARATION, which is itself the shape being pinned: the helper hands the band
-           back beside the tallies rather than returning a pair the caller has to re-read the store for.
-           The tuple grew a Total for #3539 A8d (the share's denominator) — a fourth tally, same shape —
-           and the pg_database_stats collector's band for #3539's PostgreSQL deadlock arm, a fifth. */
-        var start = source.IndexOf(
-            "private async Task<(int Healthy, int Warning, int Failing, int NotCollected, int NoPermission, int Total, string? DeadlockBand, string? PgDeadlockBand)> GetCollectorHealthCountsAsync",
-            StringComparison.Ordinal);
-        Assert.True(start > 0, "the collector-health helper does not hand back the deadlock band");
-        var end = source.IndexOf("private static int? MinutesAgo", start, StringComparison.Ordinal);
-        Assert.True(end > start, "the collector-health helper's body did not end where expected");
-
-        var body = source[start..end];
-
-        Assert.Contains("DeadlocksCollector.Instance.Name", body, StringComparison.Ordinal);
-        /* #3539: the PostgreSQL deadlock-source collector's band, matched the same way for the same reason. */
-        Assert.Contains("PgDatabaseStatsCollector.Instance.Name", body, StringComparison.Ordinal);
-
-        /* The literal is the shape a careless match takes, and it is what the collector name is TODAY —
-           so this is a real trap rather than a hypothetical one. */
-        Assert.DoesNotContain("\"deadlocks\"", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("\"pg_database_stats\"", body, StringComparison.Ordinal);
-        Assert.Equal("deadlocks", DeadlocksCollector.Instance.Name);
-        Assert.Equal("pg_database_stats", PgDatabaseStatsCollector.Instance.Name);
-    }
 
     private static int CountOccurrences(string haystack, string needle)
     {

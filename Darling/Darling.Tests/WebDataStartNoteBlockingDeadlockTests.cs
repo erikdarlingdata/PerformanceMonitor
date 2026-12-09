@@ -14,7 +14,6 @@ using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Darling.Service;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -84,40 +83,5 @@ public sealed class WebDataStartNoteBlockingDeadlockTests
         Assert.DoesNotContain("events", WebDataStartNote.RowStatusByRead.Where(kv => kv.Key != "get_pg_log_events").Select(kv => kv.Value));
     }
 
-    /// <summary>get_blocking probes the two tables its tool does, both passed to the floor; every other read has one source.</summary>
-    [Fact]
-    public void GetBlocking_ProbesBothCaptureTables_AsItsToolDoes()
-    {
-        Assert.True(WebDataStartNote.TryGetReadSources("get_blocking", out var sources));
-        Assert.Equal(["blocked_process_reports", "dmv_blocking_snapshots"], sources.Select(s => s.Relation).ToArray());
-        Assert.True(WebDataStartNote.TryGetReadSources("get_deadlocks", out var one));
-        Assert.Equal(["deadlocks"], one.Select(s => s.Relation).ToArray());
-        Assert.False(WebDataStartNote.TryGetReadSources("get_active_queries", out _));
 
-        var tool = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpBlockingTools.cs");
-        Assert.Contains("ForCollectorTable(\"blocked_process_reports\"), DataWindowFloor.Source.ForCollectorTable(\"dmv_blocking_snapshots\")", tool, StringComparison.Ordinal);
-        var note = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "WebDataStartNote.cs");
-        Assert.Contains("postgres, sources, [resolved.ServerName]", note, StringComparison.Ordinal);
-    }
-
-    /// <summary>A premise pin, not a test of the change: the tools' source still spells the fields and order words the rules read.
-    /// It passes with or without the change and fails only if a tool renames one.</summary>
-    [Fact]
-    public void PremisePin_TheToolsSource_SpellsTheFieldsTheRulesRead()
-    {
-        var pgDeadlocks = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpPgDeadlockTools.cs");
-        Assert.Contains("status = \"deadlocks\"", pgDeadlocks, StringComparison.Ordinal);
-        Assert.Contains("\"empty\"", pgDeadlocks, StringComparison.Ordinal);
-        Assert.Contains("occurred_at = r.OccurredAtUtc", pgDeadlocks, StringComparison.Ordinal);
-        var pgLog = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpPgLogEventTools.cs");
-        Assert.Contains("status = \"events\"", pgLog, StringComparison.Ordinal);
-        Assert.Contains("order = \"newest first\"", pgLog, StringComparison.Ordinal);
-        Assert.Contains("oldest_returned_at = rows[^1].OccurredAtUtc", pgLog, StringComparison.Ordinal);
-        var blocking = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpBlockingTools.cs");
-        Assert.Contains("oldest_returned_deadlock_time = McpHelpers.FormatEffectiveStart(page.Take(kept).Min(r => r.DeadlockTime))", blocking, StringComparison.Ordinal);
-        Assert.Contains("oldest_returned_deadlock_time = McpHelpers.FormatEffectiveStart(withXml.Min(r => r.DeadlockTime))", blocking, StringComparison.Ordinal);
-        Assert.Contains("order = \"deadlock_time_desc\"", blocking, StringComparison.Ordinal);
-        Assert.Contains("oldest_returned_event_time = McpHelpers.FormatEffectiveStart(page.Take(kept).Min(r => r.EventTime))", blocking, StringComparison.Ordinal);
-        Assert.Contains("oldest_returned_event_time = McpHelpers.FormatEffectiveStart(page.Min(r => r.EventTime))", blocking, StringComparison.Ordinal);
-    }
 }

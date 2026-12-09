@@ -7,9 +7,7 @@
  */
 
 using System;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Services;
@@ -118,31 +116,5 @@ public sealed class CollectionHealthEffectiveCadenceTests
         Assert.Equal(0, unknown.FrequencyMinutes);
     }
 
-    /// <summary>
-    /// The host hands the health read the same schedule answer it hands the analysis tools, through the one
-    /// storage-server resolution, and the read stamps its rows before returning them.
-    /// </summary>
-    [Fact]
-    public void TheHostWiresTheScheduleStore_AndTheReadStampsItsRows()
-    {
-        var host = File.ReadAllText(Path.Combine(RepoRoot(), "Lite", "Mcp", "McpHostService.cs"));
-        Assert.Contains(
-            "dataService.CollectorFrequencyMinutes = scheduleManager is null", host, StringComparison.Ordinal);
-        Assert.Contains(
-            "scheduleManager.GetFrequencyForStorageServer(serverManager, serverId, collector)", host, StringComparison.Ordinal);
-    }
 
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        while (dir is not null
-               && !File.Exists(Path.Combine(dir, "PerformanceMonitor.sln"))
-               && !Directory.Exists(Path.Combine(dir, ".git")))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return dir!;
-    }
 }

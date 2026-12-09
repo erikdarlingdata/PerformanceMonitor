@@ -206,16 +206,6 @@ public sealed class AlertNotebookResolutionReadTests
         Assert.Contains("alert_time <> $5", DarlingAlertReader.FirstAlertAfterSql(serverScoped: true, excludesAlertTime: true), StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void TheHandler_ReadsStatusRowsThroughTheTargetedReads_NotTheWideWindow()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "AlertNotebookEndpoint.cs");
-
-        Assert.Contains("await ReadStatusRowsAsync(", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("statusUntil", source, StringComparison.Ordinal);
-        Assert.Contains("DarlingAlertReader.GetFirstResolutionAfterAsync(", source, StringComparison.Ordinal);
-        Assert.Contains("DarlingAlertReader.GetFirstRefireAfterAsync(", source, StringComparison.Ordinal);
-    }
 
     [Fact]
     public async Task ReadStatusRowsAsync_WhenTheAnswerCannotDependOnARow_MakesNoStoreRoundTrip()

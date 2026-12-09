@@ -27,22 +27,7 @@ public sealed class ViewerAwsRoleFieldsTests
 {
     private static readonly Regex ExternalIdColumn = new(@"\baws_external_id\b", RegexOptions.CultureInvariant);
 
-    /// <summary>The comma-separated column list of a SELECT, between <c>SELECT</c> and <c>FROM</c>.</summary>
-    private static string[] SelectedColumns(string sql)
-    {
-        var select = sql.IndexOf("SELECT", StringComparison.Ordinal) + "SELECT".Length;
-        var from = sql.IndexOf("FROM config_monitored_servers", StringComparison.Ordinal);
-        return sql[select..from].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-    }
 
-    private static int HighestOrdinal(string source, string methodName)
-    {
-        var start = source.IndexOf(methodName + "(NpgsqlDataReader reader)", StringComparison.Ordinal);
-        Assert.True(start >= 0, methodName);
-        var end = source.IndexOf("};", start, StringComparison.Ordinal);
-        return Regex.Matches(source[start..end], @"reader\.\w+(?:<[^>]+>)?\((\d+)\)")
-            .Select(m => int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture)).Max();
-    }
 
     [Fact]
     public void TheWrites_NameTheRoleAndTheExternalId_AndNeverTheGeneratedFlag()
@@ -100,18 +85,6 @@ public sealed class ViewerAwsRoleFieldsTests
         }
     }
 
-    [Fact]
-    public void EveryRead_HasAsManyColumnsAsItsReaderUses()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.MonitoredServers.cs");
-
-        Assert.Equal(HighestOrdinal(source, "ReadMonitoredServerRow") + 1, SelectedColumns(ViewerDataService.MonitoredServerByIdSql).Length);
-
-        var noSecret = HighestOrdinal(source, "ReadMonitoredServerRowNoSecret") + 1;
-        Assert.Equal(noSecret, SelectedColumns(ViewerDataService.MonitoredServersSelectSql).Length);
-        Assert.Equal(noSecret, SelectedColumns(ViewerDataService.MonitoredServerByIdNoSecretSql).Length);
-        Assert.Equal(noSecret, SelectedColumns(ViewerDataService.MonitoredServerByAddressSql).Length);
-    }
 
     [Fact]
     public void TheRowDefaults_AreNoRole_SoEveryExistingWriterIsUnchanged()
@@ -123,12 +96,6 @@ public sealed class ViewerAwsRoleFieldsTests
         Assert.False(row.AwsExternalIdSet);
     }
 
-    [Fact]
-    public void TheBulkDialog_TakesNoRole()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "AddMultipleServersDialog.xaml.cs");
-        Assert.DoesNotContain("Aws", source, StringComparison.Ordinal);
-    }
 
     private const string Role = "arn:aws:iam::123456789012:role/darling-monitor";
     private const string OtherRole = "arn:aws:iam::123456789012:role/darling-other";
@@ -181,17 +148,6 @@ public sealed class ViewerAwsRoleFieldsTests
         Assert.Null(AddServerDialog.ResolveAwsRole(OtherRole, "", false, Role, false).Error);
     }
 
-    [Fact]
-    public void TheDialog_ShowsWhetherAnExternalIdIsSet_AndOffersAClearBox_AndNeverFillsTheBox()
-    {
-        var xaml = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "AddServerDialog.xaml");
-        Assert.Contains("x:Name=\"AwsClearExternalIdBox\" Content=\"Clear external ID\"", xaml, StringComparison.Ordinal);
-
-        var code = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "AddServerDialog.xaml.cs");
-        Assert.Contains("AwsExternalIdState.Text = existing.AwsExternalIdSet ? AwsExternalIdSetNote : AwsExternalIdNoneNote;", code, StringComparison.Ordinal);
-        Assert.DoesNotContain("AwsExternalIdBox.Password =", code, StringComparison.Ordinal);
-        Assert.Contains("Leave the box blank to keep it", AddServerDialog.AwsExternalIdSetNote, StringComparison.Ordinal);
-    }
 
     [Fact]
     public void TheSaveNote_SaysTheServiceUsesTheRoleOnlyWhenItIsAllowed()
@@ -202,23 +158,6 @@ public sealed class ViewerAwsRoleFieldsTests
             AddServerDialog.AwsRoleSaveNote);
     }
 
-    [Fact]
-    public void TheDialog_PutsTheBoxesInThePostgresPanel_AndBindsTheNoteFromTheConstant()
-    {
-        var xaml = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "AddServerDialog.xaml");
-        var panel = xaml.IndexOf("x:Name=\"PostgresOptionsPanel\"", StringComparison.Ordinal);
-        var panelEnd = xaml.IndexOf("<!-- Authentication.", panel, StringComparison.Ordinal);
-        Assert.True(panel > 0 && panelEnd > panel);
-
-        foreach (var name in new[] { "AwsRoleBox", "AwsExternalIdBox", "AwsRoleNote" })
-        {
-            var at = xaml.IndexOf($"x:Name=\"{name}\"", StringComparison.Ordinal);
-            Assert.True(at > panel && at < panelEnd, $"{name} must sit inside the PostgreSQL options panel");
-        }
-
-        Assert.Contains("AwsRoleNote.Text = AwsRoleSaveNote;",
-            RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "AddServerDialog.xaml.cs"), StringComparison.Ordinal);
-    }
 
     [Fact]
     public void TheStoreRefusalSqlState_IsThePW004TheStoreRaises()

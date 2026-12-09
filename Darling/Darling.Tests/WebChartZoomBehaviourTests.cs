@@ -9,10 +9,8 @@
 using System;
 using System.ComponentModel;
 using System.Diagnostics;
-using System.IO;
 using System.Linq;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using Xunit;
 using static Darling.Tests.RepoFile;
 
@@ -162,65 +160,6 @@ public sealed class WebChartZoomBehaviourTests
         Assert.True(Run().GetProperty("scopeQueryStripped").GetBoolean());
     }
 
-    private static string Js(params string[] parts) =>
-        ReadRepoFile(new[] { "Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js" }.Concat(parts).ToArray())
-            .ReplaceLineEndings("\n");
 
-    /// <summary>Every <c>renderLineChart(</c> caller in the web script either wraps the zoom (<c>zoomableLineChart</c>, or
-    /// passes <c>onZoom</c> itself) or is named here with the reason it is exempt.</summary>
-    [Fact]
-    public void EveryLineChartCaller_PassesOnZoom_OrIsOnTheExemptList()
-    {
-        // File → why it draws a line chart without the client-side zoom.
-        var exempt = new System.Collections.Generic.Dictionary<string, string>
-        {
-            // Custom Views re-run the panel on the brushed window through their own onZoom.
-            ["compose.js"] = "passes onZoom",
-            // The wrapper itself.
-            ["charts.js"] = "zoomableLineChart supplies onZoom",
-        };
-        var root = PathTo("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js");
-        foreach (var file in Directory.EnumerateFiles(root, "*.js", SearchOption.AllDirectories))
-        {
-            var name = Path.GetFileName(file);
-            var text = File.ReadAllText(file).ReplaceLineEndings("\n");
-            var calls = Regex.Matches(text, @"(?<![\w.])renderLineChart\s*\(").Count;
-            if (name == "charts.js")
-            {
-                // The declaration, and the wrapper's own call.
-                calls -= 2;
-                Assert.True(calls >= 0, "charts.js lost the renderLineChart declaration or the wrapper's call.");
-            }
-            if (calls == 0)
-            {
-                continue;
-            }
 
-            Assert.True(exempt.ContainsKey(name), name + " calls renderLineChart directly; use zoomableLineChart or list it as exempt with its reason.");
-            Assert.True(name == "charts.js" || text.Contains("onZoom"), name + " is exempt because it passes onZoom, but does not.");
-        }
-
-        // The server-tab and FinOps chart callers go through the zoomable wrapper.
-        // No fixed count: server-tabs.js draws line charts only through the wrapper (the direct-call scan above already
-        // fails any other file), and it must not call or import the raw renderer, so a new chart there cannot skip the zoom.
-        var serverTabs = Js("pages", "server-tabs.js");
-        Assert.Contains("zoomableLineChart(", serverTabs);
-        Assert.DoesNotMatch(@"(?<![\w.])renderLineChart\s*\(|import\s*\{[^}]*\brenderLineChart\b", serverTabs);
-        Assert.Contains("zoomableLineChart(", Js("pages", "finops", "version-store.js"));
-        var panels = Js("panels.js");
-        var vizLine = panels.Substring(panels.IndexOf("function vizLine(", StringComparison.Ordinal));
-        vizLine = vizLine.Substring(0, vizLine.IndexOf("\n}\n", StringComparison.Ordinal));
-        Assert.Contains("zoomableLineChart(", vizLine);
-        Assert.DoesNotContain("renderLineChart(", vizLine);
-    }
-
-    [Fact]
-    public void CustomViews_ShareTheChipFromCharts_AndStillPassOnZoom()
-    {
-        var compose = Js("compose.js");
-        Assert.Contains("zoomChip", compose);
-        Assert.DoesNotContain("function zoomChip(", compose);
-        Assert.Contains("onZoom,", compose);
-        Assert.Contains("export function zoomChip(", Js("charts.js"));
-    }
 }

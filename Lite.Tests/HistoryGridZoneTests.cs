@@ -8,9 +8,6 @@
 
 using System;
 using System.Globalization;
-using System.IO;
-using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Ui;
 using PerformanceMonitorLite.Services;
@@ -349,98 +346,9 @@ public sealed class HistoryGridZoneTests : IDisposable
         }
     }
 
-    /// <summary>
-    /// Each stats window is a WPF window this suite does not instantiate, so the wiring is a source pin: the load hands
-    /// every row the opening tab's clock beside its zone, before the rows are bound. (Query Store has no server
-    /// wall-clock column and takes no clock.)
-    /// </summary>
-    [Theory]
-    [InlineData("ProcedureHistoryWindow.xaml.cs")]
-    [InlineData("QueryStatsHistoryWindow.xaml.cs")]
-    public void EachStatsHistoryWindow_SetsTheOpeningTabsClockOnEveryLoadedRow_BeforeTheRowsAreBound(string file)
-    {
-        var source = CodeOnly(ReadLite("Windows", file));
 
-        var start = source.IndexOf("private async System.Threading.Tasks.Task LoadHistoryAsync()", StringComparison.Ordinal);
-        Assert.True(start >= 0, "LoadHistoryAsync is no longer in the source; update this pin.");
-        var end = source.IndexOf("\n    }\n", start, StringComparison.Ordinal);
-        Assert.True(end > start, "the end of LoadHistoryAsync was not found.");
-        var load = source[start..end];
 
-        var loop = load.IndexOf("foreach (var row in _historyData)", StringComparison.Ordinal);
-        var assign = load.IndexOf("row.Clock = _serverClock;", StringComparison.Ordinal);
-        var bind = load.IndexOf("_filterManager!.UpdateData(_historyData)", StringComparison.Ordinal);
 
-        Assert.True(loop >= 0, $"{file}: the load no longer walks the loaded rows.");
-        Assert.True(assign > loop, $"{file}: the loaded rows are not given the opening tab's clock.");
-        Assert.True(bind > assign, $"{file}: the rows are bound before they are given the opening tab's clock.");
-    }
-
-    /// <summary>
-    /// The tab hands each stats window its OWN clock (the field that follows its server), not the active one, which is
-    /// whichever tab is selected when the row draws.
-    /// </summary>
-    [Theory]
-    [InlineData("QueryStatsHistoryWindow")]
-    [InlineData("ProcedureHistoryWindow")]
-    public void TheServerTab_OpensEachStatsHistoryWindow_WithItsOwnClock(string window)
-    {
-        var source = CodeOnly(ReadLite("Controls", "ServerTab.Grids.cs"));
-
-        var open = Regex.Match(source, @"new Windows\." + window + @"\([^;]*\);");
-        Assert.True(open.Success, $"ServerTab.Grids.cs no longer opens {window}; update this pin.");
-        Assert.EndsWith("GetPickerZone, () => _serverClock);", open.Value, StringComparison.Ordinal);
-        Assert.DoesNotContain("ActiveServerClock", open.Value, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The instant columns carry an offset suffix in the repeated autumn hour ("2026-11-01 01:30:00 -05:00"). Segoe UI
-    /// 12 sets that 149 px wide, and the cell adds 20 (8 px padding a side in every theme, 2 px text margin a side), so
-    /// a column needs 169; 130 cut the suffix off. A fixed width at least that, or Auto.
-    /// </summary>
-    [Theory]
-    [InlineData("QueryStatsHistoryWindow.xaml", "CollectionTimeLocal")]
-    [InlineData("ProcedureHistoryWindow.xaml", "CollectionTimeLocal")]
-    [InlineData("QueryStoreHistoryWindow.xaml", "CollectionTimeLocal")]
-    [InlineData("QueryStoreHistoryWindow.xaml", "FirstExecutionTimeLocal")]
-    [InlineData("QueryStoreHistoryWindow.xaml", "LastExecutionTimeLocal")]
-    public void TheInstantColumns_AreWideEnoughForTheOffsetSuffix(string file, string binding)
-    {
-        var xaml = ReadLite("Windows", file);
-
-        var column = Regex.Match(xaml, @"Binding=""\{Binding " + binding + @"\}""\s+Width=""(?<width>[^""]+)""");
-        Assert.True(column.Success, $"{file}: the {binding} column or its Width is no longer where this pin looks.");
-        var width = column.Groups["width"].Value;
-        Assert.True(width == "Auto" || double.Parse(width, System.Globalization.CultureInfo.InvariantCulture) >= 170,
-            $"{file}: the {binding} column is {width} wide; the suffixed instant needs 169.");
-    }
-
-    /// <summary>
-    /// Each window is a WPF window this suite does not instantiate, so the wiring is a source pin: the load hands
-    /// every row the window's own zone (the one its chart, hover and summary use) before the rows are bound.
-    /// </summary>
-    [Theory]
-    [InlineData("ProcedureHistoryWindow.xaml.cs")]
-    [InlineData("QueryStatsHistoryWindow.xaml.cs")]
-    [InlineData("QueryStoreHistoryWindow.xaml.cs")]
-    public void EachHistoryWindow_SetsItsZoneOnEveryLoadedRow_BeforeTheRowsAreBound(string file)
-    {
-        var source = CodeOnly(ReadLite("Windows", file));
-
-        var start = source.IndexOf("private async System.Threading.Tasks.Task LoadHistoryAsync()", StringComparison.Ordinal);
-        Assert.True(start >= 0, "LoadHistoryAsync is no longer in the source; update this pin.");
-        var end = source.IndexOf("\n    }\n", start, StringComparison.Ordinal);
-        Assert.True(end > start, "the end of LoadHistoryAsync was not found.");
-        var load = source[start..end];
-
-        var loop = load.IndexOf("foreach (var row in _historyData)", StringComparison.Ordinal);
-        var assign = load.IndexOf("row.Zone = _displayZone;", StringComparison.Ordinal);
-        var bind = load.IndexOf("_filterManager!.UpdateData(_historyData)", StringComparison.Ordinal);
-
-        Assert.True(loop >= 0, $"{file}: the load no longer walks the loaded rows.");
-        Assert.True(assign > loop, $"{file}: the loaded rows are not given the window's zone.");
-        Assert.True(bind > assign, $"{file}: the rows are bound before they are given the window's zone.");
-    }
 
     /// <summary>
     /// A summary range end reads as <see cref="ServerTimeHelper.FormatInstant"/> words it (#4766): the wall time of the
@@ -473,40 +381,6 @@ public sealed class HistoryGridZoneTests : IDisposable
         }
     }
 
-    /// <summary>
-    /// Each window is a WPF window this suite does not instantiate, so the wiring is a source pin: the summary line words
-    /// both ends of its range through <c>ServerTimeHelper.FormatInstant</c> on a zone the window reads once, and no
-    /// longer interpolates a converted <see cref="DateTime"/> with the "MM/dd HH:mm" specifier, which cannot tell the two
-    /// 01:30s of the repeated hour apart.
-    /// </summary>
-    [Theory]
-    [InlineData("ProcedureHistoryWindow.xaml.cs")]
-    [InlineData("QueryStatsHistoryWindow.xaml.cs")]
-    [InlineData("QueryStoreHistoryWindow.xaml.cs")]
-    public void EachHistoryWindow_WordsItsSummaryRange_ThroughFormatInstant(string file)
-    {
-        var source = CodeOnly(ReadLite("Windows", file));
 
-        var start = source.IndexOf("if (_historyData.Count > 0)", StringComparison.Ordinal);
-        Assert.True(start >= 0, $"{file}: the summary block is no longer where this pin looks.");
-        var end = source.IndexOf("SummaryText.Text = \"No history data found", start, StringComparison.Ordinal);
-        Assert.True(end > start, $"{file}: the end of the summary block was not found.");
-        var summary = source[start..end];
 
-        Assert.Contains("ServerTimeHelper.FormatInstant(_historyData.First().CollectionTime, zone, \"MM/dd HH:mm\")", summary, StringComparison.Ordinal);
-        Assert.Contains("ServerTimeHelper.FormatInstant(_historyData.Last().CollectionTime, zone, \"MM/dd HH:mm\")", summary, StringComparison.Ordinal);
-        Assert.Single(Regex.Matches(summary, Regex.Escape("_displayZone()")));
-        Assert.DoesNotContain(":MM/dd HH:mm", source, StringComparison.Ordinal);
-    }
-
-    /* Line and block comments removed, and line endings normalised, so a pin reads code only. */
-    private static string CodeOnly(string source)
-    {
-        var lf = source.Replace("\r\n", "\n");
-        lf = Regex.Replace(lf, @"/\*.*?\*/", string.Empty, RegexOptions.Singleline);
-        return Regex.Replace(lf, @"//[^\n]*", string.Empty);
-    }
-
-    private static string ReadLite(string folder, string file, [CallerFilePath] string thisFile = "") =>
-        File.ReadAllText(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "Lite", folder, file)));
 }

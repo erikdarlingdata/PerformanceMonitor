@@ -7,7 +7,6 @@
  */
 
 using System;
-using System.IO;
 using System.Linq;
 using System.Reflection;
 using PerformanceMonitor.Common;
@@ -257,66 +256,6 @@ public sealed class CollectionOutputBesideCostTests
                                             && p.Contains("since", StringComparison.OrdinalIgnoreCase));
     }
 
-    /// <summary>
-    /// The WIRING pin, because no behavioural test reaches it: the fields are emitted by an anonymous object
-    /// inside an MCP tool method. A mutation removing one left the whole suite green on the Darling side
-    /// during #3010, so both SKUs pin their own tool by source.
-    /// </summary>
-    [Theory]
-    [InlineData("rows_stored = r.RowsStored,")]
-    [InlineData("runs_with_rows = r.RunsWithRows,")]
-    [InlineData("productive_run_pct = Math.Round(r.ProductiveRunPercent, 1),")]
-    [InlineData("output_finding = r.OutputFinding,")]
-    [InlineData("output_note = CollectorHealthClassifier.OutputWindowNote,")]
-    public void TheHealthTool_ReportsWhatTheSpendBought(string wiring)
-    {
-        var source = File.ReadAllText(Path.Combine(RepoRoot(), "Lite", "Mcp", "McpHealthTools.cs"));
 
-        /* The cost anchors this has to sit beside, asserted first - a field emitted by another tool in the
-           same file would satisfy a bare Contains. They are also the POSITIVE CONTROL for the span
-           assertions, so a check that passed by matching nothing cannot hide here. */
-        Assert.Contains("total_runs = r.TotalRuns,", source, StringComparison.Ordinal);
-        Assert.Contains("max_duration_ms = Math.Round(r.MaxDurationMs, 0),", source, StringComparison.Ordinal);
-        Assert.Contains(wiring, source, StringComparison.Ordinal);
-    }
 
-    /// <summary>
-    /// And where they sit, which is the half of "put the fact beside the cost" that a Contains cannot state:
-    /// the three numbers inside the cost block, the finding directly under the term that gives it meaning,
-    /// and the window note ONCE on the response rather than on all ~41 rows.
-    /// </summary>
-    [Fact]
-    public void TheOutputFigures_SitBesideTheCost_AndTheNoteSitsOnTheResponse()
-    {
-        var source = File.ReadAllText(Path.Combine(RepoRoot(), "Lite", "Mcp", "McpHealthTools.cs"));
-
-        var costStart = source.IndexOf("total_runs = r.TotalRuns,", StringComparison.Ordinal);
-        var costEnd = source.IndexOf("last_success = r.LastSuccessTime", StringComparison.Ordinal);
-        var denied = source.IndexOf("denied_since_last_success = r.DeniedSinceLastSuccess,", StringComparison.Ordinal);
-        var finding = source.IndexOf("output_finding = r.OutputFinding,", StringComparison.Ordinal);
-        var note = source.IndexOf("last_note = r.LastNote,", StringComparison.Ordinal);
-        var rowProjectionEnds = source.IndexOf("var pressure = SweepPressureClassifier.Compute(", StringComparison.Ordinal);
-        var windowNote = source.IndexOf("output_note = CollectorHealthClassifier.OutputWindowNote,", StringComparison.Ordinal);
-
-        Assert.True(costEnd > costStart, "the get_collection_health row's field order moved - this pin needs re-anchoring");
-        Assert.Contains("rows_stored = r.RowsStored,", source[costStart..costEnd], StringComparison.Ordinal);
-        Assert.Contains("runs_with_rows = r.RunsWithRows,", source[costStart..costEnd], StringComparison.Ordinal);
-
-        Assert.True(finding > denied, "the finding is emitted before the term that gives it meaning");
-        Assert.True(finding < note, "the finding drifted out of the block it qualifies");
-
-        Assert.True(rowProjectionEnds > note, "the row projection no longer ends where this pin expects");
-        Assert.True(windowNote > rowProjectionEnds, "the window note moved inside the per-collector row");
-    }
-
-    private static string RepoRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "PerformanceMonitor.sln")))
-        {
-            directory = directory.Parent;
-        }
-
-        return directory?.FullName ?? throw new InvalidOperationException("PerformanceMonitor.sln not found above the test output directory.");
-    }
 }

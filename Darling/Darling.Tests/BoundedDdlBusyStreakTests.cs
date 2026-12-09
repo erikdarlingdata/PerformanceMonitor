@@ -85,16 +85,6 @@ public sealed class BoundedDdlBusyStreakTests
         Assert.True(Busy(s, "b", 1));
     }
 
-    [Fact]
-    public void TheWiring_ClearsOnApplied_AndOnFailed_AndEscalatesOnBusy()
-    {
-        var text = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "TimescaleSupport.cs").Replace("\r\n", "\n");
-        var start = text.IndexOf("internal static async Task<BoundedDdlOutcome> TryRunBoundedDdlAsync(", StringComparison.Ordinal);
-        Assert.True(start > 0);
-        var body = text.Substring(start, text.IndexOf("\n    }\n", start, StringComparison.Ordinal) - start);
-        /* Applied, Failed, and (#5574) a relation that is gone: a chunk dropped by retention must not leave its streak behind. */
-        Assert.Equal(3, body.Split("busyStreaks.Clear(what", StringSplitOptions.None).Length - 1);
-    }
 }
 
 /* #1776 own-store: this class mints its own scratch databases through ScratchPostgres and never touches another

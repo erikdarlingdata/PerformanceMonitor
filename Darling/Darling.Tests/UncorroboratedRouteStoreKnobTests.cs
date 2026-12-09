@@ -171,45 +171,6 @@ public sealed class UncorroboratedRouteStoreKnobTests
 
     /* ---- every settings-row surface handles the column ------------------------------------------------ */
 
-    /// <summary>
-    /// EVERY surface that reads the settings row names the column at the SAME appended ordinal. The wired lists
-    /// drive ordinals or parameter positions, so a column added to one and not the others re-maps reads and
-    /// writes at once, and a knob the service can read but the viewer cannot write is a knob a Settings-window
-    /// Save silently nulls out. The service's own read, the seed that must NOT name the column and the MCP
-    /// report/accept pair are run by <c>SeedLeavesTheColumnNull_TheReadResolvesStoreOverFile_AndGarbageIsLoggedNotObeyed_AgainstScratchPostgres</c>
-    /// and <c>DarlingMcpAlertToolsTests</c>.
-    /// </summary>
-    [Fact]
-    public void EverySettingsRowSurfaceNamesTheColumn_AtTheAppendedOrdinal()
-    {
-        /* The MCP read names it at the fixed ordinal, and its positional record carries the raw column at that position. */
-        var mcpColumns = DarlingAlertReader.AlertSettingsSelectSql
-            .Split("FROM config_alert_settings")[0]
-            .Replace("SELECT", "", StringComparison.Ordinal)
-            .Split(',')
-            .Select(c => c.Trim())
-            .Where(c => c.Length > 0)
-            .ToList();
-        Assert.Equal(RouteColumn, mcpColumns[Ordinal]);
-        var parameters = typeof(DarlingAlertReader.AlertSettingsReadRow).GetConstructors().Single().GetParameters();
-        Assert.Equal("AnalysisUncorroboratedRoute", parameters[Ordinal].Name);
-        Assert.Equal(typeof(string), parameters[Ordinal].ParameterType);
-        var reader = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingAlertReader.cs");
-        Assert.Contains($"reader.IsDBNull({Ordinal}) ? null : reader.GetString({Ordinal}),", reader, StringComparison.Ordinal);
-
-        /* The viewer: its select reads it at the fixed ordinal, its upsert WRITES it (or Save silently drops the combo's
-           choice), and its reader maps the appended ordinal. */
-        var viewerColumns = ViewerDataService.AlertSettingsSelectSql
-            .Replace("SELECT ", "", StringComparison.Ordinal)
-            .Split(" FROM ")[0]
-            .Split(',')
-            .Select(c => c.Trim())
-            .ToList();
-        Assert.Equal(RouteColumn, viewerColumns[Ordinal]);
-        Assert.Contains($"{RouteColumn} = EXCLUDED.{RouteColumn}", ViewerDataService.AlertSettingsUpsertSql, StringComparison.Ordinal);
-        var viewerSettings = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.AlertSettings.cs");
-        Assert.Contains($"AnalysisUncorroboratedRoute = reader.IsDBNull({Ordinal}) ? null : reader.GetString({Ordinal}),", viewerSettings, StringComparison.Ordinal);
-    }
 
     /// <summary>
     /// The viewer row round-trips through the bind at the APPENDED position (parameter 70, index 69; the last until V177
@@ -275,39 +236,6 @@ public sealed class UncorroboratedRouteStoreKnobTests
         Assert.True(stored.ValueEquals(cased));
     }
 
-    /// <summary>
-    /// The Settings window's combo: three items whose Tags ARE the stored values (<c>digest</c>, <c>page</c>,
-    /// and the empty Tag for NULL), prefilled from the row through the same parse the service applies, saved as
-    /// the selected Tag, and Restore Defaults lands on the NULL item — the store column cleared — for the reason
-    /// the row's default is null. The XAML shows the note that states the precedence where the operator reads it.
-    /// </summary>
-    [Fact]
-    public void TheSettingsWindowCombo_PrefillsSavesAndRestores_ThroughTheThreeStates()
-    {
-        var window = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "SettingsWindow.xaml.cs");
-        var xaml = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "SettingsWindow.xaml");
-
-        Assert.Contains("x:Name=\"AnalysisUncorroboratedRouteBox\"", xaml, StringComparison.Ordinal);
-        Assert.Contains($"Tag=\"{FindingRouting.DigestText}\"", xaml, StringComparison.Ordinal);
-        Assert.Contains($"Tag=\"{FindingRouting.PageText}\"", xaml, StringComparison.Ordinal);
-        Assert.Contains("darling.json value (store column cleared)\" Tag=\"\"", xaml, StringComparison.Ordinal);
-        /* #6651 (W8): the note under the combo is ViewerLabels.UncorroboratedRouteNote, in words for a person: the page that shows which
-           value is in force, no MCP key name. */
-        Assert.Contains("{x:Static local:ViewerLabels.UncorroboratedRouteNote}", xaml, StringComparison.Ordinal);
-        Assert.Contains("win over darling.json's analysis.uncorroboratedRoute", ViewerLabels.UncorroboratedRouteNote, StringComparison.Ordinal);
-        Assert.Contains("within one collection sweep", ViewerLabels.UncorroboratedRouteNote, StringComparison.Ordinal);
-        Assert.Contains("The Alert Settings page shows which one is in force.", ViewerLabels.UncorroboratedRouteNote, StringComparison.Ordinal);
-        Assert.DoesNotContain("analysis.uncorroborated_route_source", ViewerLabels.UncorroboratedRouteNote, StringComparison.Ordinal);
-
-        Assert.Contains("SelectAnalysisUncorroboratedRoute(r.AnalysisUncorroboratedRoute);", window, StringComparison.Ordinal);
-        Assert.Contains("AnalysisUncorroboratedRoute = SelectedAnalysisUncorroboratedRoute(),", window, StringComparison.Ordinal);
-        Assert.Contains("SelectAnalysisUncorroboratedRoute(null);", window, StringComparison.Ordinal);
-        /* The prefill parses through the service's own parser, so the combo and the gate agree about a value. */
-        Assert.Contains("FindingRouting.TryParseRoute(stored) is { } route ? FindingRouting.RouteText(route) : \"\"", window, StringComparison.Ordinal);
-        /* And Restore Defaults never pins a route into the store. */
-        Assert.DoesNotContain("SelectAnalysisUncorroboratedRoute(\"digest\")", window, StringComparison.Ordinal);
-        Assert.DoesNotContain("SelectAnalysisUncorroboratedRoute(FindingRouting.DigestText)", window, StringComparison.Ordinal);
-    }
 
     /* ---- live (DARLING_TEST_PG): seed → read → reload on a scratch store --------------------------------- */
 

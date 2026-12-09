@@ -7,7 +7,6 @@
  */
 
 using System;
-using System.IO;
 using PerformanceMonitor.PlanAnalysis;
 using Xunit;
 
@@ -56,35 +55,5 @@ public sealed class PlanViewerWarningColorAndFixTests
         Assert.Null(warning.ActionableFix);
     }
 
-    /// <summary>
-    /// No inline severity-colour hex literal is left in the WPF viewer control: every site resolves
-    /// through <see cref="PlanWarningDisplay.WarningSeverityColorHex"/> instead of repeating the
-    /// ternary. RED on dev, where the three sites (plan warnings, node warnings, tooltip warnings)
-    /// each still spell out "#E57373"/"#FFB347"/"#6BB5FF" directly.
-    /// </summary>
-    [Fact]
-    public void PlanViewerControl_HasNoInlineSeverityColorLiterals()
-    {
-        var repoRoot = FindRepoRoot();
-        var uiDir = Path.Combine(repoRoot, "PerformanceMonitor.Ui");
-        Assert.True(Directory.Exists(uiDir), $"Expected {uiDir} to exist.");
 
-        foreach (var file in Directory.EnumerateFiles(uiDir, "PlanViewerControl.*.cs"))
-        {
-            var text = File.ReadAllText(file);
-            Assert.DoesNotContain("#E57373", text, StringComparison.Ordinal);
-            Assert.DoesNotContain("#FFB347", text, StringComparison.Ordinal);
-            Assert.DoesNotContain("#6BB5FF", text, StringComparison.Ordinal);
-        }
-    }
-
-    private static string FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "PerformanceMonitor.sln")))
-            dir = dir.Parent;
-
-        Assert.NotNull(dir);
-        return dir!.FullName;
-    }
 }

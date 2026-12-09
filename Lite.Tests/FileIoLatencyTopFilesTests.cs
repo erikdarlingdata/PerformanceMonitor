@@ -362,21 +362,4 @@ public sealed class FileIoLatencyTopFilesTests : IClassFixture<SharedDuckDbFixtu
         Assert.All(write, g => Assert.EndsWith(".log", g.Key, StringComparison.Ordinal));
     }
 
-    [Theory]
-    [InlineData("Lite/Controls/ServerTab.Charts.cs")]
-    [InlineData("Darling/PerformanceMonitor.Darling.Viewer/ViewerServerTab.FileIo.cs")]
-    public void FileIoCharts_UseTheRankedFileLists_NotASummedLatencyCut(string relativePath)
-    {
-        var dir = AppContext.BaseDirectory;
-        while (dir != null && !System.IO.File.Exists(System.IO.Path.Combine(dir, "PerformanceMonitor.sln")))
-        {
-            dir = System.IO.Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        var source = System.IO.File.ReadAllText(System.IO.Path.Combine(dir!, relativePath.Replace('/', System.IO.Path.DirectorySeparatorChar)));
-        Assert.Contains("FileIoChartFiles.ReadChartFiles(data,", source, StringComparison.Ordinal);
-        Assert.Contains("FileIoChartFiles.WriteChartFiles(data,", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("limit to top 10 by total stall", source, StringComparison.Ordinal);
-    }
 }

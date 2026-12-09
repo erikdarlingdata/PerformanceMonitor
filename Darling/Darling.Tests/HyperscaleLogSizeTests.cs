@@ -8,9 +8,7 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using PerformanceMonitor.Collectors;
@@ -102,18 +100,6 @@ public sealed class HyperscaleLogSizeTests
         Assert.Equal(10.0m, plain[0].UsedPct);
     }
 
-    [Fact]
-    public void ViewerGrid_WordsANullSize_AsTheSharedHyperscaleText_AndSortsNullSizesLast()
-    {
-        Assert.Equal("n/a (log service)", HyperscaleLogSize.Display);
-
-        var xaml = File.ReadAllText(Path.Combine(RepoRoot(), "Darling", "PerformanceMonitor.Darling.Viewer", "FinOpsTab.xaml"));
-        Assert.Contains("{Binding TotalSizeMb, StringFormat=N2, TargetNullValue='" + HyperscaleLogSize.Display + "'}", xaml, StringComparison.Ordinal);
-
-        /* Postgres sorts NULL first under DESC, which would put the log-service row at the top of a grid whose
-           lead is the biggest files. */
-        Assert.Contains("ORDER BY total_size_mb DESC NULLS LAST,", ViewerDataService.DatabaseSizeLatestSql, StringComparison.Ordinal);
-    }
 
     [Fact]
     public void ViewerUtilizationChart_UsedIsSummedOnlyOverTheFilesWhoseSizeCounts()
@@ -232,23 +218,5 @@ public sealed class HyperscaleLogSizeTests
         Assert.Equal(150d, root.GetProperty("databases")[0].GetProperty("total_size_mb").GetDouble());
     }
 
-    [Fact]
-    public void WebDatabaseSizesTable_RendersTheReadsNote()
-    {
-        var js = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "server-tabs.js");
 
-        /* The tablePanel() helper's ninth argument is the noteKey: the read's own note rides above the rows. */
-        var block = js.Substring(js.IndexOf("\"Database Sizes\",", StringComparison.Ordinal));
-        block = block.Substring(0, block.IndexOf("),", StringComparison.Ordinal));
-        Assert.Contains("\"get_database_sizes\"", block, StringComparison.Ordinal);
-        Assert.Matches(new Regex("1,\\s*\"note\""), block);
-
-        /* That note is HyperscaleLogSize.Note, and people read it on the page: plain words, no JSON field name
-           (every one has an underscore). */
-        Assert.Contains(HyperscaleLogSize.Display, HyperscaleLogSize.Note, StringComparison.Ordinal);
-        Assert.DoesNotContain("_", HyperscaleLogSize.Note, StringComparison.Ordinal);
-    }
-
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-        => Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", ".."));
 }

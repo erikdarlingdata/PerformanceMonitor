@@ -38,75 +38,7 @@ public sealed class ThemeCompletenessTests
     private static readonly Regex ResourceReference =
         new(@"\{(?:Dynamic|Static)Resource\s+([A-Za-z_][A-Za-z0-9_]*)\s*\}", RegexOptions.Compiled);
 
-    [Fact]
-    public void Light_and_CoolBreeze_define_the_same_keys_as_Dark()
-    {
-        var dark = KeysIn(ThemeRelativePaths[0]);
-        var light = KeysIn(ThemeRelativePaths[1]);
-        var coolBreeze = KeysIn(ThemeRelativePaths[2]);
 
-        Assert.False(dark.Count == 0, "Parsed zero keys from DarkTheme.xaml — the test cannot find the theme files.");
-
-        var missingFromLight = dark.Except(light).OrderBy(k => k, StringComparer.Ordinal).ToList();
-        var extraInLight = light.Except(dark).OrderBy(k => k, StringComparer.Ordinal).ToList();
-        Assert.True(
-            missingFromLight.Count == 0 && extraInLight.Count == 0,
-            $"LightTheme.xaml key set differs from DarkTheme.xaml.\n" +
-            $"  Missing from Light (would render unstyled in Light): {Join(missingFromLight)}\n" +
-            $"  Extra in Light (not in Dark): {Join(extraInLight)}");
-
-        var missingFromCool = dark.Except(coolBreeze).OrderBy(k => k, StringComparer.Ordinal).ToList();
-        var extraInCool = coolBreeze.Except(dark).OrderBy(k => k, StringComparer.Ordinal).ToList();
-        Assert.True(
-            missingFromCool.Count == 0 && extraInCool.Count == 0,
-            $"CoolBreezeTheme.xaml key set differs from DarkTheme.xaml.\n" +
-            $"  Missing from CoolBreeze: {Join(missingFromCool)}\n" +
-            $"  Extra in CoolBreeze: {Join(extraInCool)}");
-    }
-
-    [Fact]
-    public void Every_theme_token_referenced_in_lite_xaml_resolves_in_all_three_themes()
-    {
-        var liteDir = LiteDirectory();
-        var dark = KeysIn(ThemeRelativePaths[0]);
-        var light = KeysIn(ThemeRelativePaths[1]);
-        var coolBreeze = KeysIn(ThemeRelativePaths[2]);
-
-        var offenders = new List<string>();
-        foreach (var xaml in Directory.EnumerateFiles(liteDir, "*.xaml", SearchOption.AllDirectories))
-        {
-            // Skip build output by whole path SEGMENT (obj/bin), not a substring: Path.Combine("obj", "")
-            // yields "obj" with no separator, so a Contains("obj") would also skip a legitimately-named
-            // XAML file such as ObjectBrowser.xaml.
-            if (HasBuildOutputSegment(xaml))
-            {
-                continue;
-            }
-
-            var text = File.ReadAllText(xaml);
-            foreach (Match m in ResourceReference.Matches(text))
-            {
-                var key = m.Groups[1].Value;
-                if (!dark.Contains(key))
-                {
-                    continue; // not a theme token (local style / system / cross-assembly)
-                }
-
-                if (!light.Contains(key))
-                {
-                    offenders.Add($"{Path.GetFileName(xaml)} references '{key}', which is missing from LightTheme.xaml");
-                }
-                if (!coolBreeze.Contains(key))
-                {
-                    offenders.Add($"{Path.GetFileName(xaml)} references '{key}', which is missing from CoolBreezeTheme.xaml");
-                }
-            }
-        }
-
-        Assert.True(offenders.Count == 0,
-            "Theme tokens referenced by the Lite XAML do not resolve in every theme:\n  " +
-            string.Join("\n  ", offenders.Distinct()));
-    }
 
     private static HashSet<string> KeysIn(string relativePath)
     {

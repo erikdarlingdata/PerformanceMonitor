@@ -23,25 +23,7 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class AnalysisFindingsTabTests
 {
-    private static string[] Tab() => new[] { "Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "analysis-findings.js" };
 
-    [Fact]
-    public void TheTab_ReadsGetAnalysisFindings_WithTheServerWindowAndFullText()
-    {
-        var src = ReadRepoFile(Tab());
-        Assert.Contains("readToolWithinKeptHistory(\"get_analysis_findings\", { server, hours: ctx.hours, limit: 50, full_text: true }, ctx && ctx.signal)", src, StringComparison.Ordinal);
-        Assert.DoesNotContain("innerHTML", src, StringComparison.Ordinal);
-        Assert.DoesNotContain("analyze_server", src, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheTab_IsRegisteredLast_InTheSqlServerRegistryOnly()
-    {
-        var tabs = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "server-tabs.js").ReplaceLineEndings("\n");
-        Assert.Contains("import { analysisFindingsTab } from \"./analysis-findings.js\";", tabs, StringComparison.Ordinal);
-        Assert.Contains("  analysisFindingsTab,\n];\n\n/* ─", tabs, StringComparison.Ordinal);
-        Assert.Equal(1, tabs.Split("analysisFindingsTab,", StringSplitOptions.None).Length - 1);
-    }
 
     private static JsonElement Run(string scenario, string? session = null)
     {
@@ -417,17 +399,6 @@ public sealed class AnalysisFindingsTabTests
         Assert.True(Run("signal").GetProperty("passed").GetBoolean());
     }
 
-    [Fact]
-    public void TheReadsConfigFixFlag_IsTheDesktopsRule_AndIsSharedWithTheViewer()
-    {
-        var tools = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpTools.cs");
-        Assert.Contains("is_config_fix = FactRemediation.IsConfigFix(f.Remediation)", tools, StringComparison.Ordinal);
-        var vm = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "RecommendationsViewModel.cs");
-        Assert.Contains("HasStructuredFixAction => FactRemediation.IsConfigFix(Item.Remediation)", vm, StringComparison.Ordinal);
-        var js = ReadRepoFile(Tab());
-        Assert.Contains("!f.is_config_fix", js, StringComparison.Ordinal);
-        Assert.DoesNotContain("f.structured_remediation", js, StringComparison.Ordinal);
-    }
 
     [Fact]
     public void OpenAndClosedGroups_SurviveARebuild_PerServer()

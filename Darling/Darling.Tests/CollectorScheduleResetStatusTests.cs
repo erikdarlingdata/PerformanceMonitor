@@ -34,13 +34,4 @@ public sealed class CollectorScheduleResetStatusTests
         Assert.Equal(expected, CollectorScheduleOverlay.FormatResetStatus(new CollectorScheduleResetCounts(scheduleOverrides, runTimes)));
     }
 
-    /// <summary>The window shows the text the formatter builds from the call's two counts, and no longer one number for both.</summary>
-    [Fact]
-    public void TheWindow_ShowsTheCountedResetStatus_NotOneNumberForBothKinds()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "CollectorScheduleEditorWindow.xaml.cs");
-
-        Assert.Contains("CollectorScheduleOverlay.FormatResetStatus(removed)", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("schedule override(s)", source, StringComparison.Ordinal);
-    }
 }

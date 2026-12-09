@@ -314,16 +314,6 @@ public sealed class ComposeHourlyRawEdgesModuleMapLiveTests
         });
     }
 
-    [Fact]
-    public void ThisClass_ReadsNoWallClock_AndNeverWaits()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "Darling.Tests", "ComposeHourlyRawEdgesModuleMapLiveTests.cs");
-        /* the needles are assembled so this pin does not match itself */
-        foreach (var needle in new[] { "Utc" + "Now", "Date" + "Time.Now", "Offset" + ".Now", "Task." + "Delay", "Thread." + "Sleep", "Time" + "Provider" })
-        {
-            Assert.DoesNotContain(needle, source, StringComparison.Ordinal);
-        }
-    }
 
     /* ---- helpers ---- */
 

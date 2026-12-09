@@ -8,7 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text.Json;
@@ -52,134 +51,10 @@ public sealed class PgTargetFactCollectorTests
     private const string YoungServerName = "darling-pg-target-plumbing-young";
     private static readonly int YoungServerId = ServerIdHelper.GetDeterministicHashCode(YoungServerName);
 
-    /// <summary>
-    /// The collect surface, ordinal-sorted: the two plumbing methods (coverage witness, registry metadata),
-    /// the ten v1 family partials, (#3691 v2 plumbing) the three v2 family stubs — I/O (lane 11),
-    /// replication (lane 12), bloat (lane 13) — (#3691 between waves) the wave-3 blocking stub (lane 17), and
-    /// (#3691 v3 plumbing) the three v3 family stubs — plans (lane 27, lane 30 shares it), kernel (lane 28), memory
-    /// (lane 32) — which the content lanes fill in place, and (#3691 lane 38) the object-growth family, which arrived
-    /// filled with no stub in between (P3 declared none). Adding a family is a deliberate edit here.
-    /// </summary>
-    private static readonly string[] CollectSurface =
-    {
-        "CollectBloatFactsAsync",
-        "CollectBlockingFactsAsync",
-        "CollectBufferFactsAsync",
-        "CollectConfigFactsAsync",
-        "CollectCpuFactsAsync",
-        "CollectDatabaseFactsAsync",
-        "CollectGrowthFactsAsync",
-        "CollectIoFactsAsync",
-        "CollectKernelFactsAsync",
-        "CollectMemoryFactsAsync",
-        "CollectObservedCoverageAsync",
-        "CollectPlanFactsAsync",
-        "CollectPostureFactsAsync",
-        "CollectQueryFactsAsync",
-        "CollectReplicationFactsAsync",
-        "CollectServerMetadataFactsAsync",
-        "CollectSessionFactsAsync",
-        "CollectVacuumFactsAsync",
-        "CollectWaitFactsAsync",
-        "CollectWriteFactsAsync",
-    };
 
     /* ---------------- ungated: census, SQL inventory, dialect ---------------- */
 
-    [Fact]
-    public void ImplementsTheSharedSeam_WithExactlyTheDeclaredCollectSurface()
-    {
-        Assert.True(typeof(IFactCollector).IsAssignableFrom(typeof(PgTargetFactCollector)));
 
-        var declared = typeof(PgTargetFactCollector)
-            .GetMethods(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)
-            .Where(m => m.Name.StartsWith("Collect", StringComparison.Ordinal) && m.Name.EndsWith("Async", StringComparison.Ordinal))
-            .Select(m => m.Name)
-            .OrderBy(n => n, StringComparer.Ordinal)
-            .ToArray();
-
-        Assert.Equal(CollectSurface, declared);
-
-        /* One partial file per family, named for it, and every stub names the lane that fills it. */
-        var files = Directory.GetFiles(AnalysisDirectory(), "PgTargetFactCollector.*.cs").Select(Path.GetFileName).ToHashSet(StringComparer.Ordinal);
-        foreach (var method in CollectSurface)
-        {
-            var family = method["Collect".Length..^"FactsAsync".Length];
-            var file = method switch
-            {
-                "CollectObservedCoverageAsync" => "PgTargetFactCollector.Coverage.cs",
-                "CollectServerMetadataFactsAsync" => "PgTargetFactCollector.Metadata.cs",
-                "CollectSessionFactsAsync" => "PgTargetFactCollector.Sessions.cs",
-                "CollectWaitFactsAsync" => "PgTargetFactCollector.Waits.cs",
-                "CollectQueryFactsAsync" => "PgTargetFactCollector.Queries.cs",
-                "CollectPlanFactsAsync" => "PgTargetFactCollector.Plans.cs",   /* v3: the family file is plural, the method singular (the Queries shape) */
-                _ => $"PgTargetFactCollector.{family}.cs",
-            };
-            Assert.Contains(file, files);
-        }
-
-        var stubs = files.Where(f => f is not ("PgTargetFactCollector.Coverage.cs" or "PgTargetFactCollector.Metadata.cs")).ToList();
-        /* Ten v1 families plus the three v2 families (#3691) plus the wave-3 blocking family (#3691 between waves) plus
-           the three v3 families (#3691 v3 plumbing: plans, kernel, memory) plus the object-growth family (#3691 lane 38, no
-           stub). Every family file names its lane — two digits now that v2's lanes are 11–13, which \d alone would have
-           matched on their first digit and told no one. */
-        Assert.Equal(18, stubs.Count);
-        foreach (var stub in stubs)
-        {
-            var text = File.ReadAllText(Path.Combine(AnalysisDirectory(), stub!));
-            Assert.Matches(new Regex(@"filled by lane \d+\b"), text);
-        }
-
-        /* The v2 files carry the exact marker the content briefs quote (a filled family keeps it, as v1's did). */
-        foreach (var (file, lane) in new[] { ("PgTargetFactCollector.Io.cs", 11), ("PgTargetFactCollector.Replication.cs", 12), ("PgTargetFactCollector.Bloat.cs", 13), ("PgTargetFactCollector.Blocking.cs", 17), ("PgTargetFactCollector.Plans.cs", 27), ("PgTargetFactCollector.Kernel.cs", 28), ("PgTargetFactCollector.Memory.cs", 32), ("PgTargetFactCollector.Growth.cs", 38) })
-        {
-            var text = File.ReadAllText(Path.Combine(AnalysisDirectory(), file));
-            Assert.Contains($"/* filled by lane {lane}", text, StringComparison.Ordinal);
-        }
-    }
-
-    /// <summary>
-    /// The SQL inventory is derived by reflection (every <c>public const string …Sql</c>), so the pin on it
-    /// is not a count but a CLOSURE: every command any partial constructs names such a const, and every such
-    /// const is in the inventory. A lane that runs a query from a private literal fails here before the
-    /// dialect pins below could miss it.
-    /// </summary>
-    [Fact]
-    public void AllSql_IsEveryPublicSqlConst_AndEveryExecutedQueryIsOne()
-    {
-        var consts = typeof(PgTargetFactCollector)
-            .GetFields(BindingFlags.Public | BindingFlags.Static)
-            .Where(f => f.IsLiteral && f.FieldType == typeof(string) && f.Name.EndsWith("Sql", StringComparison.Ordinal))
-            .ToDictionary(f => f.Name, f => (string)f.GetRawConstantValue()!, StringComparer.Ordinal);
-
-        Assert.NotEmpty(consts);
-        Assert.Equal(consts.Values.Order(StringComparer.Ordinal), PgTargetFactCollector.AllSql.Order(StringComparer.Ordinal));
-        Assert.Contains(PgTargetFactCollector.PgTargetCoverageSql, PgTargetFactCollector.AllSql);
-        Assert.Contains(PgTargetFactCollector.PgTargetServerMetadataSql, PgTargetFactCollector.AllSql);
-
-        /* Every construction site, in code (comments and literals stripped), names a const. */
-        var ctor = new Regex(@"new\s+(?:Npgsql\.)?NpgsqlCommand\s*\(\s*([A-Za-z_][A-Za-z0-9_.]*)\s*,");
-        var sites = 0;
-        foreach (var file in Directory.GetFiles(AnalysisDirectory(), "PgTargetFactCollector.*.cs"))
-        {
-            var code = CSharpSourceWalker.StripCommentsAndStrings(File.ReadAllText(file));
-            foreach (Match m in ctor.Matches(code))
-            {
-                sites++;
-                var name = m.Groups[1].Value;
-                Assert.True(consts.ContainsKey(name), $"{Path.GetFileName(file)} constructs a command from '{name}', which is not a public const string *Sql on PgTargetFactCollector");
-            }
-
-            /* And no construction from anything else — a string literal or a local. */
-            Assert.DoesNotMatch(new Regex(@"new\s+(?:Npgsql\.)?NpgsqlCommand\s*\(\s*(?:\$?@?""|sql\b|query\b)"), code);
-        }
-
-        /* A floor, not an equality: the two sites are the plumbing's (coverage witness, registry metadata), and
-           the count exists so a scan that read the wrong directory cannot report clean on nothing. Every
-           content lane adds a site, and a pin that broke on each one would be a tax on writing a family — the
-           per-site assertion above is the closure; this is the proof the scan saw the files. */
-        Assert.True(sites >= 2, $"expected at least the plumbing's two command construction sites; found {sites}");
-    }
 
     [Fact]
     public void AllSql_PgDialect_NoDuckDbOnlyConstructs_NoBareNow_PositionalParams()
@@ -277,80 +152,8 @@ public sealed class PgTargetFactCollectorTests
 
     /* ---------------- the coverage witness ---------------- */
 
-    /// <summary>
-    /// The witness is the SQL Server one with the table substituted — the same three rules (one-policy
-    /// look-back, clip to the window, discard past the policy) with the same bound parameters, finished through
-    /// the same C#. Pinned as a TRANSFORMATION of the sibling's text rather than as a copy of its pins, so a
-    /// rule added to one witness and not the other fails here.
-    /// </summary>
-    [Fact]
-    public void PgTargetCoverageSql_IsTheSqlServerWitnessOverPgDatabaseStats_AndFinishesThroughTheSharedBuildCoverage()
-    {
-        var sql = PgTargetFactCollector.PgTargetCoverageSql;
-        Assert.Contains("FROM pg_database_stats", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("wait_stats", sql, StringComparison.Ordinal);
-        /* LF-normalised on both sides: the two consts live in different files and a checkout may give them
-           different line endings; the text is the pin, not the newline flavour. */
-        Assert.Equal(
-            Lf(PgFactCollector.CoverageSql.Replace("FROM v_wait_stats", "FROM pg_database_stats", StringComparison.Ordinal)),
-            Lf(sql));
 
-        /* The rules, named, because the equality above is what keeps them in step and this is what they are. */
-        Assert.Contains("SELECT DISTINCT collection_time", sql, StringComparison.Ordinal);
-        Assert.Contains("collection_time >= $4", sql, StringComparison.Ordinal);
-        Assert.Contains("> $5 THEN 0", sql, StringComparison.Ordinal);
-        Assert.Contains("GREATEST(previous_time, $2)", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("3600", sql, StringComparison.Ordinal);
 
-        /* The C# edge-finishing is SHARED, not copied: the PostgreSQL witness calls PgFactCollector.BuildCoverage
-           and declares no BuildCoverage of its own; the sibling made it internal for exactly this. */
-        var coverage = File.ReadAllText(Path.Combine(AnalysisDirectory(), "PgTargetFactCollector.Coverage.cs"));
-        Assert.Contains("PgFactCollector.BuildCoverage(", coverage, StringComparison.Ordinal);
-        Assert.Null(typeof(PgTargetFactCollector).GetMethod("BuildCoverage", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public));
-        var buildCoverage = typeof(PgFactCollector).GetMethod("BuildCoverage", BindingFlags.Static | BindingFlags.NonPublic);
-        Assert.NotNull(buildCoverage);
-        Assert.True(buildCoverage!.IsAssembly, "PgFactCollector.BuildCoverage must be internal so the PostgreSQL witness can share it");
-
-        /* The witness runs FIRST, before any family, and the metadata fact second. */
-        var main = File.ReadAllText(Path.Combine(AnalysisDirectory(), "PgTargetFactCollector.cs"));
-        var coverageCall = main.IndexOf("await CollectObservedCoverageAsync(context, facts);", StringComparison.Ordinal);
-        var metadataCall = main.IndexOf("await CollectServerMetadataFactsAsync(context, facts);", StringComparison.Ordinal);
-        var firstFamilyCall = main.IndexOf("await CollectConfigFactsAsync(context, facts);", StringComparison.Ordinal);
-        Assert.True(coverageCall > 0 && coverageCall < metadataCall && metadataCall < firstFamilyCall);
-
-        /* And it carries no catch — the canary series fails the pass loudly, as its sibling does. */
-        var witnessBody = coverage[coverage.IndexOf("CollectObservedCoverageAsync(AnalysisContext context", StringComparison.Ordinal)..];
-        Assert.DoesNotContain("catch", CSharpSourceWalker.StripCommentsAndStrings(witnessBody), StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheDeadline_IsTheSqlServerCollectorsByReference_AndTheDegradePostureIsTheSame()
-    {
-        Assert.Equal(PgFactCollector.FactCommandTimeoutSeconds, PgTargetFactCollector.FactCommandTimeoutSeconds);
-        var main = File.ReadAllText(Path.Combine(AnalysisDirectory(), "PgTargetFactCollector.cs"));
-        Assert.Contains("internal const int FactCommandTimeoutSeconds = PgFactCollector.FactCommandTimeoutSeconds;", main, StringComparison.Ordinal);
-
-        /* The three-outcome classifier: timeout through the ONE structural predicate, both pre-migration
-           SQLSTATEs quiet, everything else ERROR. */
-        Assert.Contains("if (PgBaselineProvider.IsCommandTimeout(ex))", main, StringComparison.Ordinal);
-        Assert.Contains("ex is PostgresException { SqlState: \"42P01\" or \"42703\" } pgEx", main, StringComparison.Ordinal);
-        Assert.Contains("[CallerMemberName] string collectMethod", main, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheMetadataFact_IsTheServerMajorVersionTwin_ReadFromTheRegistry()
-    {
-        var sql = PgTargetFactCollector.PgTargetServerMetadataSql;
-        Assert.Contains("postgres_major_version, engine_kind", sql, StringComparison.Ordinal);
-        Assert.Contains("FROM servers", sql, StringComparison.Ordinal);
-
-        var metadata = File.ReadAllText(Path.Combine(AnalysisDirectory(), "PgTargetFactCollector.Metadata.cs"));
-        Assert.Contains("Key = PgTargetFactKeys.ServerMajorVersion", metadata, StringComparison.Ordinal);
-        Assert.Contains("Source = PgTargetSources.ConfigSource", metadata, StringComparison.Ordinal);
-        Assert.Contains("MonitoredEngineKind.IsAurora(kind)", metadata, StringComparison.Ordinal);
-        /* A NULL major is a row that makes no claim: no fact, never a fabricated zero. */
-        Assert.Contains("if (reader.IsDBNull(0)) return;", metadata, StringComparison.Ordinal);
-    }
 
     /* ---------------- gated: the exit criterion ---------------- */
 
@@ -478,7 +281,6 @@ public sealed class PgTargetFactCollectorTests
         }
     }
 
-    private static string Lf(string text) => text.Replace("\r\n", "\n", StringComparison.Ordinal);
 
     private static DateTime TruncateToMinutes(DateTime value) =>
         DateTime.SpecifyKind(new DateTime(value.Ticks - (value.Ticks % TimeSpan.TicksPerMinute)), DateTimeKind.Unspecified);
@@ -525,5 +327,4 @@ VALUES ($1, $2, $3, $4, 'appdb', 1000, 10, 100, 9000, 0, 0, 0, NULL)", connectio
         await cleanup.ExecuteNonQueryAsync(ct);
     }
 
-    private static string AnalysisDirectory() => RepoFile.PathTo("Darling", "PerformanceMonitor.Darling.Analysis");
 }

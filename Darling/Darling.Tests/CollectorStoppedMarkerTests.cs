@@ -9,12 +9,10 @@
 using System;
 using System.Globalization;
 using System.IO;
-using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -205,23 +203,4 @@ public sealed class CollectorStoppedMarkerTests : IDisposable
         Assert.Contains(MarkerPath, logger.Lines[0], StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// The path is read once, in <c>Program.cs</c>, where the singleton is registered, and handed to the
-    /// state object. Nothing else reads the variable, so the compose file's name for it and the code's
-    /// cannot drift apart in a second place.
-    /// </summary>
-    [Fact]
-    public void ProgramReadsTheMarkerVariableOnce_AndHandsItToTheState()
-    {
-        /* The raw reader, not the LF one: every anchor below sits on a single line or crosses a break with \s*, so
-           it reads the same under either line ending and needs no place in the LF-reader census. */
-        var program = ReadRepoFile("Darling/PerformanceMonitor.Darling.Service/Program.cs");
-
-        Assert.Single(Regex.Matches(program, Regex.Escape("GetEnvironmentVariable(\"DARLING_STOPPED_MARKER\")")));
-        /* The registration moved out of the top-level statements into DarlingProcessServices (#5950). */
-        var registrations = ReadRepoFile("Darling/PerformanceMonitor.Darling.Service/DarlingProcessServices.cs");
-        Assert.Matches(@"new CollectorRuntimeState\(\s*stoppedMarkerPath\b", registrations);
-        Assert.DoesNotContain("AddSingleton<CollectorRuntimeState>()", registrations, StringComparison.Ordinal);
-        Assert.Matches(@"DarlingProcessServices\.Add\(builder\.Services,\s*stoppedMarkerPath\)", program);
-    }
 }

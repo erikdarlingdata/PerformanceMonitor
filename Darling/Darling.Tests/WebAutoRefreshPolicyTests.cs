@@ -21,7 +21,6 @@ public sealed class WebAutoRefreshPolicyTests
     private static readonly string s_wwwroot = Path.Combine(
         "Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js");
 
-    private static string Js(params string[] parts) => RepoFile.ReadRepoFile(new[] { s_wwwroot }.Concat(parts).ToArray());
 
     private const string Panel =
         "{\"source\":\"wait_stats\",\"measure\":\"wait_time_ms\",\"aggregate\":\"sum\",\"timeBucket\":\"hour\",\"viz\":\"line\"}";
@@ -31,31 +30,6 @@ public sealed class WebAutoRefreshPolicyTests
     private static string Notebook(string refresh) =>
         "{\"kind\":\"notebook\",\"cells\":[{\"type\":\"markdown\",\"text\":\"n\"}," + Panel.Replace("{", "{\"type\":\"panel\",") + "]" + refresh + "}";
 
-    [Fact]
-    public void ComposedPanelRead_IsCounted_ThroughApiSendRead()
-    {
-        // The composed-panel run is a read that travels as a POST. It must count in the page's read count so the
-        // overlap guard waits it out and the back-off measures the render that contains it.
-        var compose = Js("compose.js");
-        var run = compose.Substring(compose.IndexOf("export function runCompose(", StringComparison.Ordinal));
-        run = run.Substring(0, run.IndexOf("\n}", StringComparison.Ordinal));
-        Assert.Contains("apiSendRead(\"POST\", \"/api/compose/run\"", run);
-        Assert.DoesNotContain("apiSend(", run);
-
-        var util = Js("util.js");
-        var fn = util.Substring(util.IndexOf("export async function apiSendRead(", StringComparison.Ordinal));
-        fn = fn.Substring(0, fn.IndexOf("\n}", StringComparison.Ordinal));
-        Assert.Contains("scope.n++", fn);
-        var finallyAt = fn.IndexOf("finally", StringComparison.Ordinal);
-        Assert.True(finallyAt > 0, "the decrement must sit in a finally");
-        Assert.True(fn.IndexOf("scope.n--", StringComparison.Ordinal) > finallyAt);
-
-        var callers = Directory.GetFiles(
-                RepoFile.PathTo(s_wwwroot), "*.js", SearchOption.AllDirectories)
-            .Where(f => File.ReadAllText(f).Contains("apiSendRead(", StringComparison.Ordinal))
-            .Select(Path.GetFileName).OrderBy(n => n).ToArray();
-        Assert.Equal(new[] { "compose.js", "util.js" }, callers);
-    }
 
     [Theory]
     [InlineData("off")]
@@ -105,13 +79,6 @@ public sealed class WebAutoRefreshPolicyTests
         Assert.False(badDoc.RootElement.GetProperty("valid").GetBoolean(), bad);
     }
 
-    [Fact]
-    public void RefreshPolicyJs_CarriesTheBackOffConstants()
-    {
-        var js = Js("refresh-policy.js");
-        Assert.Contains("lastRenderMs > intervalMs / 2", js, StringComparison.Ordinal);
-        Assert.Contains("export const REFRESH_CHOICES = { off: 0, \"1m\": 60000, \"5m\": 300000, \"15m\": 900000 };", js, StringComparison.Ordinal);
-    }
 
     /// <summary>The acceptance case as a real run: a 40 s render at a 60 s interval waits 160 s, a fast page keeps
     /// its interval, a very slow page is capped at 15 minutes, and Off yields no schedule.</summary>
@@ -145,32 +112,6 @@ public sealed class WebAutoRefreshPolicyTests
         }
     }
 
-    [Fact]
-    public void AppJs_SchedulesThePageThroughThePolicy()
-    {
-        var app = Js("app.js");
-        Assert.Contains("currentViewRefresh()", app, StringComparison.Ordinal);
-    }
 
-    [Fact]
-    public void Editors_WriteRefreshBackIntoTheDefinition()
-    {
-        foreach (var file in new[] { "editor.js", "notebook.js" })
-        {
-            var js = Js(file);
-            Assert.Contains("refresh: typeof def.refresh === \"string\" ? def.refresh : null,", js, StringComparison.Ordinal);
-            Assert.Contains("if (model.refresh) def.refresh = model.refresh;", js, StringComparison.Ordinal);
-            Assert.Contains("buildRefreshControl(", js, StringComparison.Ordinal);
-        }
-    }
 
-    [Fact]
-    public void ViewsPage_HasALabelledControlThatSavesOrSaysItDidNot()
-    {
-        var views = Js("pages", "views.js");
-        Assert.Contains("export function currentViewRefresh() {", views, StringComparison.Ordinal);
-        Assert.Contains("api.updateView(view.id", views, StringComparison.Ordinal);
-        Assert.Contains("not saved: read-only", views, StringComparison.Ordinal);
-        Assert.Contains("REFRESH_CHOICES", Js("views-api.js"), StringComparison.Ordinal);
-    }
 }

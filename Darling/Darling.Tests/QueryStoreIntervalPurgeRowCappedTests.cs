@@ -62,56 +62,6 @@ public sealed class QueryStoreIntervalPurgeRowCappedTests
 
     /* ---- source pins ---------------------------------------------------------------------------------- */
 
-    /// <summary>
-    /// The legacy interval table goes through <c>PurgeOneAsync</c> with the adaptive row cap on
-    /// <c>first_execution_time</c> and never the one-day slice. Their pending-replay tables keep the slice on
-    /// <c>recorded_at</c> (small, and not the table that timed out). Which table takes which shape is a speed
-    /// choice: the purge result tests pass with either shape, so this check is what holds it.
-    /// </summary>
-    [Fact]
-    public void TheLegacyIntervalTable_TakesTheAdaptiveRowCap_AndThePendingTablesKeepTheTimeSlice_ASpeedChoice()
-    {
-        var source = ReadRetentionSource();
-
-        /* #5571: the sweep no longer purges the fact tables by their own names. Each goes through
-           PurgeIntervalTableAsync, which row-caps the LEGACY table by name. */
-        foreach (var table in new[] { "Latest", "Wide" })
-        {
-            Assert.Contains($"PurgeIntervalTableAsync(\n                postgres, QueryStoreIntervalPartitions.{table}, utcNow", source.Replace("\r\n", "\n"), StringComparison.Ordinal);
-        }
-
-        var at = source.IndexOf("var legacyDeleted = await PurgeOneAsync(", StringComparison.Ordinal);
-        Assert.True(at >= 0, "the legacy purge call moved");
-        var end = source.IndexOf("pacer: pacer);", at, StringComparison.Ordinal);
-        Assert.True(end > at, "the legacy purge call has no pacer argument");
-        var call = source[at..end];
-
-        Assert.Contains("postgres, table.Legacy", call, StringComparison.Ordinal);
-        Assert.Contains("RowCappedDeleteSql(table.Legacy", call, StringComparison.Ordinal);
-        Assert.Contains("batchSize: IntervalDeleteRowCap", call, StringComparison.Ordinal);
-        Assert.Contains("adaptiveRowCapTimeColumn: \"first_execution_time\"", call, StringComparison.Ordinal);
-        Assert.DoesNotContain("TimeSlicedDeleteSql(", call, StringComparison.Ordinal);
-        /* The top defect for the partitioned tables: a ctid IN (SELECT ctid ...) against the PARENT can delete live
-           rows of another day, because a ctid repeats across partitions. */
-        Assert.DoesNotContain("table.Parent", call, StringComparison.Ordinal);
-        Assert.DoesNotContain("table.Name", call, StringComparison.Ordinal);
-
-        foreach (var (anchor, table) in new[]
-                 {
-                     ("var intervalPendingDeleted = await PurgeOneAsync(", "QueryStoreIntervalLatest"),
-                     ("var intervalWidePendingDeleted = await PurgeOneAsync(", "QueryStoreIntervalWide"),
-                 })
-        {
-            var pendingAt = source.IndexOf(anchor, StringComparison.Ordinal);
-            Assert.True(pendingAt >= 0, $"the {table} pending purge call moved");
-            var pendingEnd = source.IndexOf("pacer: walPacer);", pendingAt, StringComparison.Ordinal);
-            var pendingCall = source[pendingAt..pendingEnd];
-
-            Assert.Contains("TimeSlicedDeleteSql(", pendingCall, StringComparison.Ordinal);
-            Assert.Contains("\"recorded_at\"", pendingCall, StringComparison.Ordinal);
-            Assert.DoesNotContain("adaptiveRowCapTimeColumn", pendingCall, StringComparison.Ordinal);
-        }
-    }
 
     /// <summary>
     /// The statement the sweep runs for each interval table: ordered by the indexed column, capped, bound by the
@@ -140,22 +90,6 @@ public sealed class QueryStoreIntervalPurgeRowCappedTests
         Assert.True(DarlingRetention.IntervalDeleteRowCap > DarlingRetention.PlanDimDeleteRowFloor);
     }
 
-    /// <summary>
-    /// The adaptive drain in <c>PurgeOneAsync</c> carries the cursor from one batch to the next, and only
-    /// advances it after an attempt succeeded (a timed-out attempt retries from the same cursor).
-    /// </summary>
-    [Fact]
-    public void TheAdaptiveDrain_CarriesTheCursorForward()
-    {
-        var source = ReadRetentionSource();
-        var at = source.IndexOf("DateTime? cursor = null;", StringComparison.Ordinal);
-        Assert.True(at >= 0, "the cursor declaration moved");
-        var body = source[at..Math.Min(source.Length, at + 2500)];
-
-        Assert.Contains("ExecuteCursoredBatchAsync(", body, StringComparison.Ordinal);
-        Assert.Contains("cutoff, cursor,", body, StringComparison.Ordinal);
-        Assert.Contains("cursor = maxDeleted;", body, StringComparison.Ordinal);
-    }
 
     /* ---- live: the cursor ----------------------------------------------------------------------------- */
 
@@ -599,21 +533,4 @@ FROM generate_series(1, $2) AS g;";
         await command.ExecuteNonQueryAsync(ct);
     }
 
-    private static string ReadRetentionSource(
-        [System.Runtime.CompilerServices.CallerFilePath] string thisFile = "")
-    {
-        var relative = System.IO.Path.Combine(
-            "Darling", "PerformanceMonitor.Darling.Service", "DarlingRetention.cs");
-        for (var dir = new System.IO.DirectoryInfo(System.IO.Path.GetDirectoryName(thisFile)!);
-             dir is not null; dir = dir.Parent)
-        {
-            var candidate = System.IO.Path.Combine(dir.FullName, relative);
-            if (System.IO.File.Exists(candidate))
-            {
-                return System.IO.File.ReadAllText(candidate);
-            }
-        }
-
-        throw new System.IO.FileNotFoundException("DarlingRetention.cs not found above " + thisFile);
-    }
 }

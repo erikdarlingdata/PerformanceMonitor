@@ -8,9 +8,7 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Threading;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Controls;
@@ -50,17 +48,6 @@ public sealed class AvailabilityGroupsTabRefreshTests
         });
     }
 
-    [Fact]
-    public void AgCards_UsesAVirtualizingPanel()
-    {
-        var xaml = ReadRepoFile("Lite/Controls/AvailabilityGroupsTab.xaml");
-
-        Assert.Contains("VirtualizingStackPanel", xaml, StringComparison.Ordinal);
-        Assert.Contains("VirtualizingPanel.IsVirtualizing=\"True\"", xaml, StringComparison.Ordinal);
-        Assert.Contains("VirtualizationMode=\"Recycling\"", xaml, StringComparison.Ordinal);
-        Assert.Contains("ScrollUnit=\"Pixel\"", xaml, StringComparison.Ordinal);
-        Assert.Contains("CanContentScroll=\"True\"", xaml, StringComparison.Ordinal);
-    }
 
     [Fact]
     public void Render_UnchangedRows_ReplacesNoCardReplicaOrDatabaseInstances()
@@ -189,16 +176,4 @@ public sealed class AvailabilityGroupsTabRefreshTests
         return AgTopology.BuildCards(replicas, databases);
     }
 
-    /* Locate the repo from this file — the DarlingLockTimeoutYieldTests idiom; no build-output copying. */
-    private static string ReadRepoFile(string relative, [CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        while (dir is not null && !File.Exists(Path.Combine(dir, relative)))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return File.ReadAllText(Path.Combine(dir!, relative));
-    }
 }

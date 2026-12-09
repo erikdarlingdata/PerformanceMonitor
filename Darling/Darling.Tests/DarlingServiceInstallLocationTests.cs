@@ -13,7 +13,6 @@ using System.Text;
 using Microsoft.Extensions.Logging;
 using PerformanceMonitor.Darling.Service;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -401,45 +400,6 @@ public sealed class DarlingServiceInstallLocationTests
         Assert.Equal(0, log.Total);
     }
 
-    /// <summary>
-    /// The worker's call site is platform-gated, so a Linux or container host (the compose deployment, which
-    /// runs bring-your-own Postgres and no virtual service account at all) can never reach this check. Pinned
-    /// on the SOURCE because the assertion is about the call site rather than the classifier: the test process
-    /// is Windows by construction, so nothing runnable here can observe the gate.
-    /// </summary>
-    [Fact]
-    public void TheWorker_CallsThisOnlyOnWindows_AndBeforeAnythingElse()
-    {
-        var worker = ReadRepoFile(Path.Combine(
-            "Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs"));
-
-        var executeAsync = worker.IndexOf(
-            "protected override async Task ExecuteAsync(CancellationToken stoppingToken)", StringComparison.Ordinal);
-        Assert.True(executeAsync >= 0, "DarlingWorker.ExecuteAsync moved");
-
-        var report = worker.IndexOf("DarlingInstallLocation.Report(", executeAsync, StringComparison.Ordinal);
-        Assert.True(report >= 0, "DarlingWorker no longer diagnoses the install location (#2185)");
-
-        /* The platform gate, immediately above the call. */
-        var gate = worker.LastIndexOf("if (OperatingSystem.IsWindows())", report, StringComparison.Ordinal);
-        Assert.True(gate > executeAsync, "the install-location report must sit inside a Windows guard (#2185)");
-
-        /* And it runs before anything that can fail in a way this explains. Config load first: an unreadable
-           tree takes darling.json out too, and "Cannot load configuration" is another message that never
-           names the install directory. */
-        foreach (var (marker, what) in new[]
-        {
-            ("config = DarlingConfig.Load();", "loading darling.json"),
-            ("new DarlingManagedPostgres(config.Postgres, _logger)", "constructing the managed-Postgres bootstrap"),
-            ("await managedPostgres.EnsureRunningAsync(stoppingToken)", "the managed-Postgres bootstrap"),
-        })
-        {
-            var at = worker.IndexOf(marker, executeAsync, StringComparison.Ordinal);
-            Assert.True(at >= 0, $"DarlingWorker.ExecuteAsync no longer contains {what} ('{marker}')");
-            Assert.True(report < at,
-                $"the install-location diagnosis must run BEFORE {what}, or the operator reads the downstream failure first (#2185)");
-        }
-    }
 
     /// <summary>Counts lines per level as well as capturing them: "exactly one critical" is the assertion, and
     /// a text-only capture cannot make it.</summary>

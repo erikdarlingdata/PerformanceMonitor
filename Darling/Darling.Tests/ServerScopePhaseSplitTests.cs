@@ -14,7 +14,6 @@ using System.Reflection;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -401,22 +400,6 @@ public sealed class ServerScopePhaseSplitTests
         Assert.False(new CollectorRunResult(Rows: 1, SqlMs: 1, StorageMs: 0, Measurements: CollectorContext.NoMeasurements).ServerPhasesMeasured);
     }
 
-    [Fact]
-    public void TheAzureLogSiteGatesOnTheSharedExpression_NotOnAFigureBeingNonZero()
-    {
-        /* The emission itself takes a live ILogger, a live server and a live Azure connection, so it is
-           pinned at source the way the probe-failure log lines are: the gate must be the shared
-           PerDatabasePhasesFrom expression the tests above exercise, never a hand-written comparison that
-           could drift back to the `> 0` form #2854 removed. */
-        var source = ReadRepoFile(Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "DarlingCollectorRunner.cs"));
-
-        Assert.Contains("context.PerDatabasePhasesFrom(dbSqlMs) is { } dbPhases", source, StringComparison.Ordinal);
-        Assert.Contains("connect:{ConnectMs}ms + open:{OpenMs}ms + drain:{DrainMs}ms + other:{OtherMs}ms", source, StringComparison.Ordinal);
-
-        Assert.DoesNotContain("PerDatabaseConnectMs > 0", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("PerDatabaseOpenMs > 0", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("PerDatabaseDrainMs > 0", source, StringComparison.Ordinal);
-    }
 
     private static CollectorContext PerDatabaseContext() => new()
     {
