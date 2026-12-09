@@ -339,7 +339,51 @@ VALUES
         });
     }
 
-    /// <summary>The top rows of the given hours as a build that does not know <c>start_hour</c> writes them: one row per (hour, key) with
+    /// <summary>
+    /// #11203: on the narrowed path (the store's captures give the longest interval, so the route's margin is that span plus the slowest cadence plus
+    /// the catch-up cap), the interval-start arm's <c>collection_time</c> ceiling still covers the replica look-back. A row of an interval that started
+    /// just before the leading edge's end can be stamped one look-back past the margin's end, and the route keeps it as the split statement does.
+    /// </summary>
+    [Fact]
+    public async Task TheEdgeArmsCollectionCeiling_OnTheNarrowedPath_KeepsARowStampedOneLookBackPastTheMargin()
+    {
+        await RunLiveAsync(async (connection, source, ct) =>
+        {
+            var start = H(13, 10).AddMinutes(17);
+            var end = H(14, 10).AddMinutes(17);
+            /* One 60-minute capture per database of the server, the oldest more than a day before the read: the trust test then gives a 60-minute
+               span and the route narrows its margin to it. */
+            await ExecAsync(connection, @"
+INSERT INTO collect.query_store_health (config_id, capture_time, server_id, server_name, database_name, interval_length_minutes)
+SELECT 11203 + row_number() OVER (), c, 1, 'srv1', d, 60
+FROM (VALUES ('db0'), ('db1')) AS dbs(d)
+CROSS JOIN (VALUES (TIMESTAMP '2026-01-11 12:00:00'), (TIMESTAMP '2026-01-13 12:00:00')) AS caps(c)", ct);
+
+            var (margin, span) = await QueryStoreIntervalWide.ResolveEdgeMarginAndLongestSpanAsync(connection, ServerId, start, end, 60, ct);
+            Assert.Equal(TimeSpan.FromMinutes(60), span);
+            Assert.True(margin < QueryStoreIntervalWide.PurgeEdgeMargin, "the route's margin is narrowed");
+
+            /* The interval starts at 10:55, so the leading edge (10:17 to 11:00) holds it. Stamped five minutes past the narrowed margin from 11:00,
+               it is beyond the ceiling without the look-back term and well inside the longest reach. */
+            var collected = H(13, 11) + margin + TimeSpan.FromMinutes(5);
+            Assert.True(collected - H(13, 11) < margin + PerformanceMonitor.Collectors.QueryStoreReplicaRouting.MaxLookBack, "the row is inside the look-back");
+            await ExecAsync(connection, $@"
+INSERT INTO collect.query_store_interval_wide
+(collection_time, server_id, database_name, query_id, plan_id, execution_type_desc, first_execution_time, last_execution_time,
+ query_hash, execution_count, avg_duration_us, avg_cpu_time_us, avg_logical_io_reads, avg_logical_io_writes, avg_physical_io_reads,
+ avg_rowcount, query_plan_hash, runtime_stats_interval_id, interval_start_time_utc)
+VALUES
+('{At(collected)}', 1, 'db0', 9921, 9921, 'Regular', TIMESTAMP '2026-01-13 10:56:00', TIMESTAMP '2026-01-13 11:40:00',
+ 'h9921', 1000, 90000000, 5, 5, 5, 5, 5, 'edge', 9921, TIMESTAMP '2026-01-13 10:55:00')", ct);
+
+            var answer = await ReadAsync(connection, source, start, end, null, null, null, ct);
+            Assert.Equal(ReadScope.SourceHourlySummary, answer.Source);
+            Assert.Contains(answer.Split, r => r.StartsWith("db0|9921|", StringComparison.Ordinal));
+            Assert.Equal(answer.Split, answer.Rows);
+        });
+    }
+
+    /// <summary>The top rows of the given hours as a build that does not know<c>start_hour</c> writes them: one row per (hour, key) with
     /// <c>start_hour</c> NULL, <c>top_built_seq</c> level with <c>late_seq</c> and <c>top_start_built_seq</c> NULL, the state the rung leaves every
     /// hour in and the state an older build leaves an hour it rebuilds after a roll back.</summary>
     private const string OlderBuildSql = @"
