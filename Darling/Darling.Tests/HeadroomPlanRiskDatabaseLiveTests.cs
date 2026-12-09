@@ -225,7 +225,8 @@ FROM generate_series(0, 2) AS i",
         await using var c = new NpgsqlConnection(scratch.ConnectionString);
         await c.OpenAsync(ct);
         await PgMigrations.MigrateAsync(c, ct);
-        Assert.SkipUnless(await TimescaleSupport.TryEnableAsync(c, null, ct), "The compressed plan read test needs TimescaleDB.");
+        /* #1922: the probe enables on its own connection, so an unpreloaded TimescaleDB cannot kill the one this test keeps using. */
+        Assert.SkipUnless(await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct), "The compressed plan read test needs TimescaleDB.");
         await TimescaleSupport.ConvertToHypertablesAsync(c, null, ct);
         await DarlingMcpTestData.ExecAsync(c, ct, "SELECT _timescaledb_functions.stop_background_workers()");
         await DarlingMcpTestData.ExecAsync(c, ct, "SELECT set_chunk_time_interval('collect.query_stats', INTERVAL '1 day')");
