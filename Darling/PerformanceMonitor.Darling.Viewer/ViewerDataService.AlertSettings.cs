@@ -303,11 +303,18 @@ ON CONFLICT (id) DO UPDATE SET
         var withMaxMinutes = await StoreHasLongRunningJobMaxMinutesAsync(cancellationToken);
         await using var command = _dataSource.CreateCommand(withMaxMinutes ? AlertSettingsUpsertSqlV352 : AlertSettingsUpsertSql);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
-        BindAlertSettings(command, row, withMaxMinutes);
+        BindAlertSettings(command, row);
+        if (withMaxMinutes)
+        {
+            /* #10165 (V352): $113, bound only when the statement names the column so the placeholder count matches. BindAlertSettings stays the
+               112-parameter bind a store below V352 takes. */
+            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = Math.Clamp(row.LongRunningJobMaxMinutes, 0, 10080) });   // $113
+        }
+
         await ExecuteWriteAsync(command, cancellationToken);
     }
 
-    private static void BindAlertSettings(NpgsqlCommand command, AlertSettingsRow r, bool withLongRunningJobMaxMinutes)
+    private static void BindAlertSettings(NpgsqlCommand command, AlertSettingsRow r)
     {
         command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = r.Enabled });                          // $1
         command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = r.CpuEnabled });                       // $2
@@ -447,11 +454,6 @@ ON CONFLICT (id) DO UPDATE SET
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = wpWarning });                                                                                   // $110 (#10153, V342)
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = wpCritical });                                                                                  // $111 (#10153, V342)
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = WaitPileupEvaluator.ClampWindow(r.WaitPileupWindowMinutes) });                                  // $112 (#10153, V342)
-        if (withLongRunningJobMaxMinutes)
-        {
-            /* #10165 (V352): bound only when the statement names the column, so the placeholder count matches. */
-            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = Math.Clamp(r.LongRunningJobMaxMinutes, 0, 10080) });   // $113 (#10165, V352)
-        }
     }
 
     private static AlertSettingsRow ReadAlertSettingsRow(NpgsqlDataReader reader) => new()
