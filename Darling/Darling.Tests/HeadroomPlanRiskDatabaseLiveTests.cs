@@ -15,6 +15,7 @@ using Npgsql;
 using PerformanceMonitor.Analysis.PerfCast;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
 namespace Darling.Tests;
@@ -94,7 +95,8 @@ VALUES ($3, $4, $1, $2, $5, $6, $6 || '_SQL', $6 || '_' || $5, 0, 400, $7, $7, 1
                 Assert.Equal(1, query.GetProperty("other_databases").GetInt32());
                 /* The judged plan is Sales's: its Sort is named. App's scan-only plan names no memory operator. */
                 Assert.Contains(query.GetProperty("memory_operators").EnumerateArray(), o => o.GetString()!.Contains("Sort", StringComparison.Ordinal));
-                Assert.EndsWith(" " + PlanRiskEngine.OtherDatabasesSentence(1), query.GetProperty("sentence").GetString(), StringComparison.Ordinal);
+                Assert.EndsWith(" " + PlanRiskEngine.OtherDatabasesSentence(1) + " " + PlanRiskEngine.NotAForecastClause,
+                    query.GetProperty("sentence").GetString(), StringComparison.Ordinal);
             }
         });
     }
@@ -130,5 +132,104 @@ VALUES ($3, $4, $1, $2, $5, $6, $6 || '_SQL', $6 || '_' || $5, 0, 400, $7, $7, 1
             Assert.Equal(0, query.GetProperty("other_databases").GetInt32());
             Assert.DoesNotContain("summed across", query.GetProperty("sentence").GetString(), StringComparison.Ordinal);
         });
+    }
+
+    /// <summary>App's rows after Sales's: twice <see cref="DarlingHeadroomReader.PlanRiskWalkRows"/>, one a minute from 11-24, 1 ms each.</summary>
+    private static int AppRows => 2 * DarlingHeadroomReader.PlanRiskWalkRows;
+
+    /// <summary>
+    /// 0xD04: Sales holds 5 samples on 11-23, one of them 500 s with the crossing plan, and spills. App holds <see cref="AppRows"/> newer
+    /// samples of 1 ms each with no plan, so Sales has the most CPU and none of its samples is among the hash's newest
+    /// <see cref="DarlingHeadroomReader.PlanRiskWalkRows"/>.
+    /// </summary>
+    private static async Task SeedFewInRankedDatabaseAsync(NpgsqlConnection c, CancellationToken ct)
+    {
+        await HeadroomCeilingsReadLiveTests.CpuAsync(c, ct, BoxId, BoxServer, 60);
+        for (int i = 0; i < 5; i++)
+        {
+            await RowAsync(c, ct, 10 + i, new DateTime(2026, 11, 23, 10 + i, 30, 0, DateTimeKind.Utc), "Sales", "0xD04",
+                i == 0 ? 500_000_000 : 1_000_000, HeadroomPlanRiskTestData.CrossingPlanXml, 4);
+        }
+
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, plan_handle, statement_start_offset, statement_end_offset, delta_worker_time, delta_elapsed_time, delta_execution_count, delta_spills, sample_interval_seconds, query_plan_xml, max_grant_kb)
+SELECT 1000 + i, $3::timestamp + i * interval '1 minute', $1, $2, 'App', '0xD04', '0xD04_SQL', '0xD04_App', 0, 400, 1000, 1000, 1, 0, 60, NULL, 1024
+FROM generate_series(1, $4) AS i",
+            BoxId, BoxServer, DarlingMcpTestData.Naive(new DateTime(2026, 11, 24, 0, 0, 0, DateTimeKind.Utc)), AppRows);
+        await DarlingMcpTestData.ExecAsync(c, ct, "ANALYZE collect.query_stats");
+    }
+
+    [Fact]
+    public async Task ARankedDatabaseWithNoSampleAmongTheHashsNewestWalkRows_CountsInPlansMissing_AndKeepsItsName()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(SeedFewInRankedDatabaseAsync, async (postgres, ct) =>
+        {
+            var section = await SectionAsync(postgres, LateAsOf, ct);
+            var query = Query(section, "0xD04");
+            Assert.True(query.GetProperty("database_name").GetString() == "Sales", section.GetRawText());
+            Assert.Equal(1, query.GetProperty("other_databases").GetInt32());
+            Assert.True(section.GetProperty("plans_missing").GetInt32() == 1, section.GetRawText());
+            /* No plan was read, so Sales's Sort is not named. */
+            Assert.Empty(query.GetProperty("memory_operators").EnumerateArray());
+        });
+    }
+
+    [Fact]
+    public async Task ThePlanRead_WalksAtMostWalkRowsOfAHash_WhoseRankedDatabaseHoldsFewSamples()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(SeedFewInRankedDatabaseAsync, async (postgres, ct) =>
+        {
+            var asOf = DateTime.SpecifyKind(LateAsOf, DateTimeKind.Unspecified);
+            await using var command = postgres.CreateCommand("EXPLAIN (ANALYZE, FORMAT JSON) " + DarlingHeadroomReader.PlanRiskPlanReadSql);
+            command.CommandTimeout = 120;
+            command.Parameters.AddWithValue(BoxId);
+            command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, new[] { "0xD04" });
+            command.Parameters.AddWithValue(asOf);
+            command.Parameters.AddWithValue(2_000_000L);
+            command.Parameters.AddWithValue(asOf.AddDays(-21));
+            command.Parameters.AddWithValue(DarlingHeadroomReader.PlanRiskRecentRows);
+            command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bytea, Array.Empty<byte[]>());
+            command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, new string?[] { "Sales" });
+            command.Parameters.AddWithValue(DarlingHeadroomReader.PlanRiskWalkRows);
+            var json = (string)(await command.ExecuteScalarAsync(ct))!;
+            var plan = JsonDocument.Parse(json).RootElement[0].GetProperty("Plan");
+            /* Every query_stats row a scan read, kept or removed by a filter, over all its loops: the table itself or a chunk of it, a
+               compressed chunk counted at its decompressing node. Each such scan may read one row past the walk's last: the incremental
+               sort on the tie keys reads the next collection_time's first row to close its group. */
+            var (walked, scans) = Walked(plan);
+            Assert.True(walked > 0, json);
+            Assert.True(walked <= DarlingHeadroomReader.PlanRiskWalkRows + scans,
+                $"the plan read walked {walked} query_stats rows in {scans} scans for one hash, over {DarlingHeadroomReader.PlanRiskWalkRows} + {scans}: {json}");
+        });
+    }
+
+    /// <summary>The query_stats rows the plan's scans of it read over all their loops, and how many such scans ran.</summary>
+    private static (long Rows, int Scans) Walked(JsonElement node)
+    {
+        long Get(string p) => node.TryGetProperty(p, out var v) && v.ValueKind == JsonValueKind.Number ? (long)v.GetDouble() : 0;
+        bool hasChildren = node.TryGetProperty("Plans", out var plans);
+        string relation = node.TryGetProperty("Relation Name", out var r) ? r.GetString() ?? "" : "";
+        bool decompress = node.TryGetProperty("Custom Plan Provider", out var cp)
+            && cp.GetString() is "DecompressChunk" or "ColumnarScan";
+        bool stats = relation == "query_stats" || relation.StartsWith("_hyper_", StringComparison.Ordinal);
+        if (decompress || (stats && !hasChildren))
+        {
+            long loops = Get("Actual Loops");
+            return ((Get("Actual Rows") + Get("Rows Removed by Filter")) * loops, loops > 0 ? 1 : 0);
+        }
+
+        long rows = 0;
+        int scans = 0;
+        if (hasChildren)
+        {
+            foreach (var child in plans.EnumerateArray())
+            {
+                var (childRows, childScans) = Walked(child);
+                rows += childRows;
+                scans += childScans;
+            }
+        }
+
+        return (rows, scans);
     }
 }

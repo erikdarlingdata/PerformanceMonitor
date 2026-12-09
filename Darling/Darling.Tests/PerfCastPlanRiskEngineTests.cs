@@ -184,8 +184,17 @@ public sealed class PerfCastPlanRiskEngineTests
             Candidate("0x01", Grant(1000, 11000)),
             Candidate("0x02", Grant(1000, 25000)),
             Candidate("0x03", new PlanRiskPlanFacts(10, 10, false, null, false, ["Sort"]), spills: 1),
-            Candidate("0x04", null, spills: 1));
-        Assert.Equal(4, result.Queries.Count);
+            /* #11115: hashes run in other databases carry the database sentence, before the clause, on the spills and grant signals. */
+            Candidate("0x04", null, spills: 1) with { OtherDatabases = 3 },
+            Candidate("0x05", Grant(1000, 25000)) with { OtherDatabases = 1 });
+        Assert.Equal(5, result.Queries.Count);
+        foreach (var (hash, others) in new[] { ("0x04", 3), ("0x05", 1) })
+        {
+            var q = Assert.Single(result.Queries, q => q.QueryHash == hash);
+            Assert.Equal(others, q.OtherDatabases);
+            Assert.EndsWith(PlanRiskEngine.OtherDatabasesSentence(others) + " " + PlanRiskEngine.NotAForecastClause, q.Sentence, StringComparison.Ordinal);
+        }
+
         Assert.Equal(
             new[] { PlanRiskEngine.EntryCappedToday, PlanRiskEngine.EntryCrossesWithGrowth, PlanRiskEngine.EntrySpillsToday },
             result.Queries.Select(q => q.State).Distinct().OrderBy(s => s, StringComparer.Ordinal));
