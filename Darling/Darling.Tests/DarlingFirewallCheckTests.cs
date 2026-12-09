@@ -752,6 +752,52 @@ public class DarlingFirewallCheckTests
         Assert.StartsWith(DarlingFirewallCheck.RuleNamePrefix, DarlingWebHostService.WebFirewallRuleName(5153), StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// The uninstaller removes every Darling rule by one DisplayName wildcard. The function runs under Windows PowerShell with the two
+    /// firewall cmdlets stood in by a list of rule names: the real builders' names for several ports (an old port included) go, a rule
+    /// that is not Darling's stays, and a removal that throws is reported with the command to run by hand rather than stopping the
+    /// uninstall.
+    /// </summary>
+    // #9686: Starts powershell.exe or cmd.exe to run the Windows install and deploy scripts, and only Windows has them.
+    [Trait("Platform", "Windows")]
+    [Fact]
+    public void Uninstall_RemovesEveryRuleTheBuildersName_ForAnyPort_AndNothingElse()
+    {
+        var darling = new[]
+        {
+            DarlingManagedPostgres.StoreFirewallRuleName(5641), DarlingManagedPostgres.StoreFirewallRuleName(6000),
+            DarlingMcpHostService.McpFirewallRuleName(5152), DarlingMcpHostService.McpFirewallRuleName(5999),
+            DarlingWebHostService.WebFirewallRuleName(5153),
+        };
+        var rules = string.Join(", ", darling.Concat(["Some Other App (port 5152)", "PerformanceMonitor Lite MCP"]).Select(n => $"'{n}'"));
+        const string Stubs = """
+            $ErrorActionPreference = 'Stop'
+            function Get-NetFirewallRule { [CmdletBinding()] param([string]$DisplayName)
+                @($script:rules | Where-Object { $_ -like $DisplayName } | ForEach-Object { [pscustomobject]@{ DisplayName = $_ } }) }
+            function Remove-NetFirewallRule { [CmdletBinding()] param([string]$DisplayName)
+                if ($script:refuse) { throw 'Access is denied' }
+                $script:removed = @($script:rules | Where-Object { $_ -like $DisplayName })
+                $script:rules = @($script:rules | Where-Object { $_ -notlike $DisplayName }) }
+            """;
+        var lines = RunWindowsPowerShell(
+            ExtractFunction(ReadRepoFile("Darling", "tools", "uninstall-darling.ps1"), "Remove-DarlingFirewallRules") + "\n" + Stubs + "\n"
+            + $"$script:rules = @({rules})\n$script:refuse = $false\n"
+            + "'said=' + ((Remove-DarlingFirewallRules 6>&1 | Out-String).Trim())\n"
+            + "'removed=' + (($script:removed | Sort-Object) -join '|')\n"
+            + "'left=' + ($script:rules -join '|')\n"
+            + "'again=' + ((Remove-DarlingFirewallRules 6>&1 | Out-String).Trim())\n"
+            + $"$script:rules = @({rules})\n$script:refuse = $true\n"
+            + "$refused = (Remove-DarlingFirewallRules 6>&1 | Out-String)\n"
+            + "'refused-says-access=' + ($refused -match 'Access is denied')\n"
+            + "'refused-gives-command=' + $refused.Contains(\"Remove-NetFirewallRule -DisplayName 'PerformanceMonitor Darling *'\")\n"
+            + "'refused-left=' + $script:rules.Count\n");
+
+        Assert.Equal($"said=Removed {darling.Length} scoped firewall rule(s).", lines[0]);
+        Assert.Equal("removed=" + string.Join("|", darling.OrderBy(n => n, StringComparer.OrdinalIgnoreCase)), lines[1]);
+        Assert.Equal("left=Some Other App (port 5152)|PerformanceMonitor Lite MCP", lines[2]);
+        Assert.Equal("again=No Darling firewall rules to remove.", lines[3]);
+        Assert.Equal(["refused-says-access=True", "refused-gives-command=True", "refused-left=7"], lines.Skip(4));
+    }
 
     /// <summary>
     /// The installer's firewall step runs the exe with the verb the service dispatches, says nothing when the verb succeeds, and when it

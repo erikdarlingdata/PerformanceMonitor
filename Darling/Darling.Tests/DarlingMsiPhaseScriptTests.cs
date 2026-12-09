@@ -28,9 +28,90 @@ namespace Darling.Tests;
 public sealed class DarlingMsiPhaseScriptTests
 {
     private static string Install => ReadRepoFile("Darling", "tools", "install-darling.ps1");
+    private static string Uninstall => ReadRepoFile("Darling", "tools", "uninstall-darling.ps1");
+    private static string Upgrade => ReadRepoFile("Darling", "tools", "upgrade-darling.ps1");
 
+    /// <summary>
+    /// A machine the MSI installed (marker value <c>msi</c>) is refused by the installer, the upgrade script and a plain uninstall, with next steps that
+    /// name the script; no marker, or any other value, is not refused. The registry read is a stand-in scriptblock.
+    /// </summary>
+    [Theory]
+    [InlineData("install-darling.ps1")]
+    [InlineData("upgrade-darling.ps1")]
+    [InlineData("uninstall-darling.ps1")]
+    public void TheMarkerRefusal_FiresOnMsi_AndOnNothingElse(string scriptName)
+    {
+        var script = scriptName switch { "install-darling.ps1" => Install, "upgrade-darling.ps1" => Upgrade, _ => Uninstall };
+        var lines = RunWindowsPowerShell(
+            ExtractFunction(script, "Get-DarlingMsiInstallRefusal") + "\n"
+            + $"$refusal = Get-DarlingMsiInstallRefusal '{scriptName}' {{ 'msi' }}\n"
+            + "'msi-refused=' + [bool]$refusal\n"
+            + $"'names-script=' + ($refusal -match '{scriptName}')\n"
+            + "'says-newer-msi=' + ($refusal -match 'newer MSI')\n"
+            + $"'absent=' + ($null -eq (Get-DarlingMsiInstallRefusal '{scriptName}' {{ $null }}))\n"
+            + $"'other=' + ($null -eq (Get-DarlingMsiInstallRefusal '{scriptName}' {{ 'script' }}))\n");
 
+        Assert.Equal(
+            ["msi-refused=True", "names-script=True", "says-newer-msi=True", "absent=True", "other=True"],
+            lines);
+    }
 
+    /// <summary>
+    /// Under -MsiPhase the package has already created the service, so a fresh MSI install has a service record and must still take the
+    /// fresh path (which refuses a bad location and an unedited sample instead of asking). Only -MsiUpgrade makes it an upgrade. By hand
+    /// nothing changes: the service record decides.
+    /// </summary>
+    [Fact]
+    public void AFreshMsiInstall_WithAServiceRecord_TakesTheFreshPath_AndAskingIsNeverDone()
+    {
+        var lines = RunWindowsPowerShell(
+            ExtractFunction(Install, "Test-DarlingIsUpgrade") + "\n"
+            + ExtractFunction(Install, "Read-DarlingAnswer") + "\n"
+            + "$record = New-Object psobject -Property @{ Status = 'Stopped' }\n"
+            + "'msi-fresh-with-record=' + (Test-DarlingIsUpgrade 'PreStart' $false $record)\n"
+            + "'msi-upgrade=' + (Test-DarlingIsUpgrade 'PreStart' $true $record)\n"
+            + "'msi-poststart-fresh=' + (Test-DarlingIsUpgrade 'PostStart' $false $record)\n"
+            + "'hand-with-record=' + (Test-DarlingIsUpgrade '' $false $record)\n"
+            + "'hand-without=' + (Test-DarlingIsUpgrade '' $false $null)\n"
+            // Under -MsiPhase the reader must not be called: this one fails the probe if it is.
+            + "$answer = Read-DarlingAnswer 'PreStart' 'Install anyway? [y/N]' { throw 'asked a question under -MsiPhase' } 6>$null\n"
+            + "'msi-answer=' + $answer\n"
+            + "'hand-answer=' + (Read-DarlingAnswer '' 'Install anyway? [y/N]' { param($text) 'n' })\n");
+
+        Assert.Equal(
+            [
+                "msi-fresh-with-record=False", "msi-upgrade=True", "msi-poststart-fresh=False",
+                "hand-with-record=True", "hand-without=False", "msi-answer=y", "hand-answer=n"
+            ],
+            lines);
+    }
+
+    /// <summary>
+    /// The ready wait (#6470) ends a start that did not finish with exit 1 by hand, but under -MsiPhase a nonzero exit rolls the package
+    /// back, after the store may already have migrated. There the same problem and remedy are a warning and the exit is 0. Both phases
+    /// are probed; PreStart never reaches the wait (it exits before step 5), so only PostStart matters in practice.
+    /// </summary>
+    [Fact]
+    public void ANotReadyStart_ExitsOneByHand_AndZeroWithAWarningUnderMsiPhase()
+    {
+        var lines = RunWindowsPowerShell(
+            ExtractFunction(Install, "Write-DarlingNotReadyVerdict") + "\n"
+            + "$problem = 'The service logged a startup failure and is not collecting.'\n"
+            + "$remedy = 'Fix what the lines above say, then restart it.'\n"
+            + "$hand = Write-DarlingNotReadyVerdict $problem $remedy '' 6>&1 | Out-String\n"
+            + "$handCode = (Write-DarlingNotReadyVerdict $problem $remedy '' 6>$null)\n"
+            + "$msiCode = (Write-DarlingNotReadyVerdict $problem $remedy 'PostStart' 6>$null)\n"
+            + "$msi = Write-DarlingNotReadyVerdict $problem $remedy 'PostStart' 6>&1 | Out-String\n"
+            + "'hand-exit=' + $handCode\n"
+            + "'hand-says-problem-and-remedy=' + (($hand -match 'startup failure') -and ($hand -match 'restart it'))\n"
+            + "'msi-exit=' + $msiCode\n"
+            + "'msi-warns=' + ($msi -match 'WARNING')\n"
+            + "'msi-says-problem-and-remedy=' + (($msi -match 'startup failure') -and ($msi -match 'restart it'))\n");
+
+        Assert.Equal(
+            ["hand-exit=1", "hand-says-problem-and-remedy=True", "msi-exit=0", "msi-warns=True", "msi-says-problem-and-remedy=True"],
+            lines);
+    }
 
     /// <summary>
     /// -WebDashboard (the MSI's WEBDASHBOARD=1) seeds web.enabled and an encrypted web token in the minimal darling.json the installer
@@ -119,7 +200,81 @@ public sealed class DarlingMsiPhaseScriptTests
         }
     }
 
+    /// <summary>
+    /// The closing summary treats the dashboard as on only when the "web" block itself says enabled true. A web block with enabled false
+    /// followed by another block's enabled true (alerts, analysis, mcp) is off, and a web block with a nested network object still counts.
+    /// </summary>
+    [Fact]
+    public void TheWebEnabledCheck_ReadsOnlyTheWebBlock()
+    {
+        var lines = RunWindowsPowerShell(
+            ExtractFunction(Install, "Test-DarlingWebEnabledText") + "\n"
+            + "'off-then-other-on=' + (Test-DarlingWebEnabledText '{ \"web\": { \"enabled\": false }, \"alerts\": { \"enabled\": true } }')\n"
+            + "'off-with-network-then-other-on=' + (Test-DarlingWebEnabledText '{ \"web\": { \"network\": { \"port\": 1 }, \"enabled\": false }, \"mcp\": { \"enabled\": true } }')\n"
+            + "'on=' + (Test-DarlingWebEnabledText '{ \"web\": { \"enabled\": true }, \"servers\": [] }')\n"
+            + "'on-after-network=' + (Test-DarlingWebEnabledText '{ \"web\": { \"network\": { \"port\": 1 }, \"enabled\": true } }')\n"
+            + "'no-web=' + (Test-DarlingWebEnabledText '{ \"mcp\": { \"enabled\": true } }')\n");
+        Assert.Equal(
+            ["off-then-other-on=False", "off-with-network-then-other-on=False", "on=True", "on-after-network=True", "no-web=False"],
+            lines);
+    }
 
+    /// <summary>
+    /// The store is deleted only on a given -ConfirmPurge, or on the typed word DELETE by hand. An -MsiUninstall run that was not given
+    /// -ConfirmPurge keeps it and never asks.
+    /// </summary>
+    [Fact]
+    public void MsiUninstall_KeepsTheStore_UnlessPurgeIsConfirmed()
+    {
+        var lines = RunWindowsPowerShell(
+            ExtractFunction(Uninstall, "Test-DarlingPurgeConfirmed") + "\n"
+            + "'msi-no-confirm=' + (Test-DarlingPurgeConfirmed $false $true { throw 'asked a question under -MsiUninstall' })\n"
+            + "'msi-confirm=' + (Test-DarlingPurgeConfirmed $true $true { throw 'asked although confirmed' })\n"
+            + "'hand-typed-delete=' + (Test-DarlingPurgeConfirmed $false $false { 'DELETE' })\n"
+            + "'hand-typed-other=' + (Test-DarlingPurgeConfirmed $false $false { 'delete' })\n");
 
+        Assert.Equal(
+            ["msi-no-confirm=False", "msi-confirm=True", "hand-typed-delete=True", "hand-typed-other=False"],
+            lines);
+    }
 
+    /// <summary>
+    /// #9342: with no person to answer (remoting, redirected input, -NonInteractive) the install prompts take the default, No, and never reach
+    /// Read-Host, which throws there and would hide the pre-flight lines and the exit code. A host a person can answer on still asks. The
+    /// host check and Read-Host are stood in; the reader parameter stays unset so the default reader is the one under test.
+    /// </summary>
+    [Fact]
+    public void TheInstallPrompts_TakeNo_WhenNobodyCanAnswer_AndStillAsk_WhenSomeoneCan()
+    {
+        var lines = RunWindowsPowerShell(
+            ExtractFunction(Install, "Read-DarlingAnswer") + "\n"
+            + "function Test-DarlingInteractiveHost { $false }\n"
+            + "function Read-Host { throw 'asked a question nobody can answer' }\n"
+            + "'headless=' + (Read-DarlingAnswer '' 'Install anyway? [y/N]' 6>$null)\n"
+            + "function Test-DarlingInteractiveHost { $true }\n"
+            + "function Read-Host { param($Prompt) 'y' }\n"
+            + "'interactive=' + (Read-DarlingAnswer '' 'Install anyway? [y/N]')\n");
+
+        Assert.Equal(["headless=n", "interactive=y"], lines);
+    }
+
+    /// <summary>
+    /// #9342: the uninstall's typed-DELETE prompt follows the same rule. With no one to answer and no -ConfirmPurge the store is kept
+    /// and nothing is asked; a given -ConfirmPurge still deletes without a question.
+    /// </summary>
+    [Fact]
+    public void TheUninstallPurgePrompt_KeepsTheStore_WhenNobodyCanAnswer()
+    {
+        var lines = RunWindowsPowerShell(
+            ExtractFunction(Uninstall, "Test-DarlingPurgeConfirmed") + "\n"
+            + "function Test-DarlingInteractiveHost { $false }\n"
+            + "function Read-Host { throw 'asked a question nobody can answer' }\n"
+            + "'headless=' + (Test-DarlingPurgeConfirmed $false $false 6>$null)\n"
+            + "'headless-confirmed=' + (Test-DarlingPurgeConfirmed $true $false)\n"
+            + "function Test-DarlingInteractiveHost { $true }\n"
+            + "function Read-Host { param($Prompt) 'DELETE' }\n"
+            + "'interactive=' + (Test-DarlingPurgeConfirmed $false $false)\n");
+
+        Assert.Equal(["headless=False", "headless-confirmed=True", "interactive=True"], lines);
+    }
 }

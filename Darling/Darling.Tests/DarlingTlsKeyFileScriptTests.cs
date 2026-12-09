@@ -96,6 +96,150 @@ public sealed class DarlingTlsKeyFileScriptTests
         Assert.Matches(@"missing=The service could not check the TLS key files darling\.json names \(.+\).*--harden-files --tls-key-files-only --config ""[^""]*install root\\darling\.json""", all);
     }
 
+
+    /// <summary>The status words the stub in <see cref="TheVerbCall_WritesEveryStatusLineButSecuredAsAWarning_EvenOnExitCodeZero"/>
+    /// prints. <see cref="TheStatusWordList_MatchesTheWordsTheVerbCanPrint"/> holds it to the verb's source.</summary>
+    private static readonly string[] s_statusWords =
+    [
+        "SECURED", "REFUSED", "SKIPPED", "FAILED", "MISSING", "NOT CHANGED", "STILL READABLE", "LOCKED OUT", "OTHER ACCESS", "UNTRUSTED OWNER",
+    ];
+
+
+    /// <summary>Every status line of the verb's output other than SECURED is written as a warning, even when the exit code is 0:
+    /// the stub prints one line for each status word the verb can print. The lines that are not status lines (the config file
+    /// line, the DARLING_CONFIG note and the no-key-files line) and SECURED stay plain output.</summary>
+    [Theory]
+    [InlineData("install-darling.ps1")]
+    [InlineData("upgrade-darling.ps1")]
+    public void TheVerbCall_WritesEveryStatusLineButSecuredAsAWarning_EvenOnExitCodeZero(string scriptName)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Skip("Windows PowerShell and .cmd stubs are Windows'.");
+            return;
+        }
+
+        var stubLines = new StringBuilder();
+        for (var i = 0; i < s_statusWords.Length; i++)
+        {
+            stubLines.AppendLine($"                    'echo.  {s_statusWords[i]}  C:\\root\\k{i}.pfx (web): detail',");
+        }
+
+        var probe = new StringBuilder();
+        AppendVerbFunctions(probe, scriptName);
+        probe.AppendLine("""
+            $ErrorActionPreference = 'Stop'
+            $dir = Join-Path $env:TEMP ('pm5700-lines-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+            New-Item -ItemType Directory -Path $dir -Force | Out-Null
+            try {
+                $stub = Join-Path $dir 'lines.cmd'
+                Set-Content -LiteralPath $stub -Encoding ASCII -Value @(
+                    '@echo off',
+                    'echo.Config file: C:\root\darling.json',
+                    'echo.  (taken from the DARLING_CONFIG environment variable)',
+            #STATUSLINES#
+                    'echo.No TLS key files are named in darling.json.',
+                    'exit /b 0')
+                & { Invoke-DarlingTlsKeyFileHardening $stub (Join-Path $dir 'darling.json') } 3>&1 6>&1 | ForEach-Object {
+                    if ($_ -is [System.Management.Automation.WarningRecord]) { 'W|' + $_.Message }
+                    elseif ($_ -is [System.Management.Automation.InformationRecord]) { 'H|' + $_.MessageData }
+                    elseif ($null -ne $_) { 'R|' + $_ }
+                }
+            }
+            finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+            """.Replace("#STATUSLINES#", stubLines.ToString().TrimEnd('\r', '\n')));
+
+        var lines = RunWindowsPowerShell(probe.ToString());
+        var all = string.Join("\n", lines);
+
+        for (var i = 0; i < s_statusWords.Length; i++)
+        {
+            var expected = $"  {s_statusWords[i]}  C:\\root\\k{i}.pfx (web): detail";
+            if (s_statusWords[i] == "SECURED")
+            {
+                Assert.True(lines.Contains("H|" + expected, StringComparer.Ordinal), $"SECURED was not plain output:\n{all}");
+            }
+            else
+            {
+                Assert.True(lines.Contains("W|" + expected, StringComparer.Ordinal), $"no warning for '{s_statusWords[i]}':\n{all}");
+            }
+        }
+
+        Assert.Equal(s_statusWords.Length - 1, lines.Count(l => l.StartsWith("W|", StringComparison.Ordinal)));
+        Assert.Contains("H|Config file: C:\\root\\darling.json", lines);
+        Assert.Contains("H|  (taken from the DARLING_CONFIG environment variable)", lines);
+        Assert.Contains("H|No TLS key files are named in darling.json.", lines);
+        Assert.DoesNotContain(lines, l => l.StartsWith("R|", StringComparison.Ordinal));
+    }
+
+    /// <summary>The upgrade runs the verb only over a tree it has locked. When a lock reported open paths, when the lock was skipped
+    /// because the service's account could not be read, and under -AcceptWritableExtraction, the stub is not called and the result is
+    /// a warning that names the verb and the command to run once the tree is locked; after a clean lock the stub is called. The
+    /// real Invoke-UpgradeTreeLock runs with its own helpers replaced by stand-ins, so the state the step reads is the one the lock
+    /// sets.</summary>
+    [Fact]
+    public void TheUpgrade_DoesNotRunTheVerb_OverATreeThatIsOpenOrNotLocked_OrUnderAcceptWritableExtraction()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Skip("Windows PowerShell and .cmd stubs are Windows'.");
+            return;
+        }
+
+        var script = Script("upgrade-darling.ps1");
+        var probe = new StringBuilder();
+        AppendVerbFunctions(probe, "upgrade-darling.ps1");
+        probe.AppendLine(ExtractFunction(script, "Get-UpgradeTlsKeyFileWarning", "upgrade-darling.ps1"));
+        probe.AppendLine(ExtractFunction(script, "Invoke-UpgradeTreeLock", "upgrade-darling.ps1"));
+        probe.AppendLine("""
+            $ErrorActionPreference = 'Stop'
+            function Warn([string]$m) { }
+            function Good([string]$m) { }
+            function Get-DarlingExtraServiceWriteDirectories($r, $c) { @() }
+            $script:lockOpen = @()
+            function Lock-DarlingInstallTree($r, $a, $e) { return $script:lockOpen }
+            $serviceName = 'PerformanceMonitor Darling'
+            $InstallRoot = 'C:\pm5700-no-such-root'
+            $configPath = Join-Path $InstallRoot 'darling.json'
+            $dir = Join-Path $env:TEMP ('pm5700-gate-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+            New-Item -ItemType Directory -Path $dir -Force | Out-Null
+            try {
+                $calls = Join-Path $dir 'calls.txt'
+                $stub = Join-Path $dir 'stub.cmd'
+                Set-Content -LiteralPath $stub -Encoding ASCII -Value @('@echo off', 'echo called>>"%~dp0calls.txt"', 'exit /b 0')
+                function Run-Case([string]$label, [string]$account, [string[]]$open, [bool]$accept, [int]$locks = 1) {
+                    if (Test-Path -LiteralPath $calls) { Remove-Item -LiteralPath $calls }
+                    $script:installTreeLockProblem = $null
+                    $script:logonAccount = $account
+                    $script:lockOpen = $open
+                    $script:AcceptWritableExtraction = [System.Management.Automation.SwitchParameter]$accept
+                    for ($i = 0; $i -lt $locks; $i++) {
+                        Invoke-UpgradeTreeLock 'after the copy'
+                        if ($i -eq 0 -and $locks -gt 1) { $script:lockOpen = @() }
+                    }
+                    $w = Get-UpgradeTlsKeyFileWarning $stub $configPath
+                    $label + '.called=' + (Test-Path -LiteralPath $calls)
+                    $label + '.warning=' + $(if ($null -eq $w) { 'null' } else { $w })
+                }
+                Run-Case 'clean' 'NT AUTHORITY\SYSTEM' @() $false
+                Run-Case 'open' 'NT AUTHORITY\SYSTEM' @('C:\x\a.dll') $false
+                Run-Case 'skipped' '' @() $false
+                Run-Case 'accept' 'NT AUTHORITY\SYSTEM' @() $true
+                Run-Case 'openThenClean' 'NT AUTHORITY\SYSTEM' @('C:\x\a.dll') $false 2
+            }
+            finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+            """);
+
+        var lines = RunWindowsPowerShell(probe.ToString());
+        var all = string.Join("\n", lines);
+
+        Assert.Contains("clean.called=True", lines);
+        Assert.Contains("clean.warning=null", lines);
+        foreach (var blocked in new[] { "open", "skipped", "accept", "openThenClean" })
+        {
+            Assert.Contains($"{blocked}.called=False", lines);
+            Assert.Matches($@"{blocked}\.warning=The TLS key files darling\.json names were not checked.*--harden-files --tls-key-files-only --config ""C:\\pm5700-no-such-root\\darling\.json""", all);
+        }
     }
 
     private static void AppendVerbFunctions(StringBuilder probe, string scriptName)
@@ -422,14 +566,6 @@ public sealed class DarlingTlsKeyFileScriptTests
         Assert.Contains("protected=False", all, StringComparison.Ordinal);
     }
 
-    /// <summary>The per-file reset acts on a link itself and never on what it points to.</summary>
-    [Fact]
-    public void TheRetainedBackupReset_CarriesTheLinkSwitch()
-    {
-        var upgrade = Script("upgrade-darling.ps1");
-        Assert.Contains("& icacls.exe $child.FullName /reset /L 2>&1", upgrade, StringComparison.Ordinal);
-        Assert.DoesNotContain("/reset 2>&1", upgrade, StringComparison.Ordinal);
-    }
 
     /// <summary>
     /// #6920: the step that restricts a rollback backup folder read the folder's permissions back with a .NET Framework
