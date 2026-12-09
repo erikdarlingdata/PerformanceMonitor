@@ -36,9 +36,61 @@ internal static class DarlingPlanRiskRead
     /// larger plan counts in plans_too_large, so one huge plan cannot spend the deadline.</summary>
     internal const long PlanRiskMaxParseBytes = 4L * QueryPlanXmlCaptureLimits.MaxCapturedPlanXmlBytes;
 
-    /// <summary>The share of the default pool's regular semaphore target one query can be granted: the Resource Governor default
-    /// request_max_memory_grant_percent (the workload group's own setting is not read).</summary>
+    /// <summary>The share of the default pool's regular semaphore target one query can be granted when the store holds no cap for the default
+    /// workload group: the Resource Governor default request_max_memory_grant_percent. A stored cap
+    /// (<see cref="ReadDefaultGroupGrantCapAsync"/>) replaces it (#11042).</summary>
     internal const int GrantCapPercent = 25;
+
+    /// <summary>The default resource pool's pool_id: the pool whose regular semaphore the line's target is (<see cref="LineRow"/>), so a cap
+    /// is taken only from a default group row that sits in it.</summary>
+    internal const int DefaultPoolId = 2;
+
+    /// <summary>The default workload group's group_id in sys.dm_resource_governor_workload_groups (1 is internal), the stable key: the name
+    /// can differ in case on a case-insensitive collation.</summary>
+    internal const int DefaultWorkloadGroupId = 2;
+
+    /// <summary>#11042: the default workload group's newest stored request_max_memory_grant_percent (not NULL) in the window ($1 server_id,
+    /// $2 start exclusive, $3 end inclusive, as the semaphore read bounds it, $4 the group_id, $5 the pool_id). Other groups' rows and a row after as_of are never read. It
+    /// takes the plain table's (server_id, collection_time) index, newest first, so it stops at the first matching row.</summary>
+    internal const string DefaultGroupGrantCapSql = """
+        SELECT request_max_memory_grant_percent, collection_time
+        FROM collect.resource_governor_stats
+        WHERE server_id = $1
+        AND   collection_time > $2
+        AND   collection_time <= $3
+        AND   group_id = $4
+        AND   pool_id = $5
+        AND   request_max_memory_grant_percent IS NOT NULL
+        ORDER BY collection_time DESC
+        LIMIT 1
+        """;
+
+    /// <summary>The default workload group's newest stored request_max_memory_grant_percent in the window as
+    /// <see cref="PlanRiskEngine.ValidGrantCapPercent"/> reads it: null when no row holds one (an older row, the collector not run, the
+    /// column NULL) or it is outside what the setting allows, and the line is then the 25% default (#11042). A stored 0 is returned as a 0 with
+    /// its collection time, never as null: SQL Server runs the group's queries at the memory they require then, so the 25% line does not apply.</summary>
+    internal static async Task<(double Percent, DateTime CollectionTime)?> ReadDefaultGroupGrantCapAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, int commandTimeoutSeconds, CancellationToken token)
+    {
+        await using var command = postgres.CreateCommand(DefaultGroupGrantCapSql);
+        command.CommandTimeout = commandTimeoutSeconds;
+        StoreReadParameters.AddWindow(command, serverId, start, end);
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = DefaultWorkloadGroupId });
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = DefaultPoolId });
+        await using var reader = await command.ExecuteReaderAsync(token);
+        if (!await reader.ReadAsync(token) || reader.IsDBNull(0))
+        {
+            return null;
+        }
+
+        double stored = reader.GetDouble(0);
+        if (stored == 0)
+        {
+            return (0, reader.GetDateTime(1));
+        }
+
+        return PlanRiskEngine.ValidGrantCapPercent(stored) is { } percent ? (percent, reader.GetDateTime(1)) : null;
+    }
 
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
@@ -89,6 +141,7 @@ internal static class DarlingPlanRiskRead
             spillsReadDeadline ?? TimeSpan.FromSeconds(SpillsReadSeconds), spillsCancel, token);
         PlanRiskPlansRead read;
         List<ResourceSemaphoreRow> semaphores;
+        (double Percent, DateTime CollectionTime)? grantCap;
         try
         {
             /* #11075: a caller with one pooled connection for the whole read reads the spills first and the plans after, so the spills read
@@ -106,6 +159,7 @@ internal static class DarlingPlanRiskRead
             read = await DarlingHeadroomReader.ReadPlanRiskPlansAsync(
                 postgres, serverId, hashes, start, end, QueryPlanXmlCaptureLimits.MaxCapturedPlanXmlBytes, commandTimeoutSeconds, token);
             semaphores = await DarlingResourceSemaphoreReader.GetLatestAsync(postgres, serverId, start, end, commandTimeoutSeconds, token);
+            grantCap = await ReadDefaultGroupGrantCapAsync(postgres, serverId, start, end, commandTimeoutSeconds, token);
         }
         catch
         {
@@ -120,7 +174,9 @@ internal static class DarlingPlanRiskRead
         /* #11082: spills not read with a floor are out of reach (the floor is at or after the window end), not past their deadline. */
         bool spillsOutOfReach = !spillsRead && spillFloor is not null;
         var plans = read.Plans;
-        long? storeLine = LineKb(semaphores);
+        /* #11042: a stored 0 cap is no 25% line and no line at all. The engine gets it apart from the percent. */
+        bool zeroCap = grantCap is { Percent: 0 };
+        long? storeLine = zeroCap ? null : LineKb(semaphores, grantCap?.Percent);
         DateTime? storeLineSnapshot = LineRow(semaphores)?.CollectionTime;
 
         if (beforePlanParse is not null)
@@ -166,6 +222,8 @@ internal static class DarlingPlanRiskRead
         return PlanRiskEngine.Compute(new PlanRiskRequest(candidates, storeLine, read.LargestGrantGivenKb,
             spillsRead || spillsOutOfReach ? SpillReachNote(spillFloor, start, end) : null, storeLineSnapshot,
             StoreSnapshotRead: semaphores.Count > 0, SpillsRead: spillsRead, SpillsReadSeconds: NamedSeconds(spillsReadDeadline),
+            GrantCapPercent: zeroCap ? null : grantCap?.Percent, GrantCapSnapshotUtc: zeroCap ? null : grantCap?.CollectionTime,
+            GrantCapZeroSnapshotUtc: zeroCap ? grantCap?.CollectionTime : null,
             SpillsOutOfReach: spillsOutOfReach));
     }
 
@@ -265,10 +323,13 @@ internal static class DarlingPlanRiskRead
             .Take(DarlingHeadroomReader.PlanRiskCandidates)
             .ToList();
 
-    /// <summary>The per-query grant cap in KB: <see cref="GrantCapPercent"/>% of target_memory_mb on the default pool's (pool_id 2) regular
-    /// semaphore (resource_semaphore_id 0) in the newest snapshot, null when there is no such row or its target is not above 0.</summary>
-    internal static long? LineKb(IReadOnlyList<ResourceSemaphoreRow> rows) =>
-        LineRow(rows) is { } regular ? (long)Math.Floor(regular.TargetMemoryMb * 1024.0 * GrantCapPercent / 100.0) : null;
+    /// <summary>The per-query grant cap in KB: <paramref name="grantCapPercent"/>% (the default workload group's stored cap, else
+    /// <see cref="GrantCapPercent"/>, #11042) of target_memory_mb on the default pool's (pool_id 2) regular semaphore
+    /// (resource_semaphore_id 0) in the newest snapshot, null when there is no such row or its target is not above 0.</summary>
+    internal static long? LineKb(IReadOnlyList<ResourceSemaphoreRow> rows, double? grantCapPercent = null) =>
+        LineRow(rows) is { } regular
+            ? (long)Math.Floor(regular.TargetMemoryMb * 1024.0 * (grantCapPercent ?? GrantCapPercent) / 100.0)
+            : null;
 
     /// <summary>The newest snapshot's row <see cref="LineKb"/> reads (the default pool's regular semaphore with a target above 0), whose
     /// collection time the line names as snapshot_utc, or null when there is none.</summary>

@@ -44,10 +44,18 @@ public sealed record PlanRiskCandidate(
 /// did not finish within its own <paramref name="SpillsReadSeconds"/> (#11039): no query is judged on its spills, and no sentence says
 /// one has none. <paramref name="SpillsOutOfReach"/> says the spills were not read because the spill floor is at or after the window end,
 /// so no spill row is in reach (#11082), not because the read passed its deadline.
+/// <paramref name="GrantCapPercent"/> is the default workload group's own request_max_memory_grant_percent as the store read it
+/// (#11042), the share of the semaphore target <paramref name="StoreLineKb"/> was drawn at: null when the store holds none (an older row,
+/// the collector not yet run) or one outside what the setting allows, and the line is then the Resource Governor default of 25%.
+/// <paramref name="GrantCapSnapshotUtc"/> is the collection time of the stored row the cap was read from.
+/// <paramref name="GrantCapZeroSnapshotUtc"/> is set when the newest stored cap is exactly 0 (SQL Server 2019 and later allow it): the group
+/// then runs each query at the memory it requires, so no plan is judged against any line, the store's or its own, whatever
+/// <paramref name="StoreLineKb"/> says. Spills are still judged. Its value is the collection time of that stored row.
 /// </summary>
 public sealed record PlanRiskRequest(
     IReadOnlyList<PlanRiskCandidate> Candidates, long? StoreLineKb, long? LargestGrantGivenKb = null, string? SpillReachNote = null,
     DateTime? StoreLineSnapshotUtc = null, bool StoreSnapshotRead = false, bool SpillsRead = true, int SpillsReadSeconds = 0,
+    double? GrantCapPercent = null, DateTime? GrantCapSnapshotUtc = null, DateTime? GrantCapZeroSnapshotUtc = null,
     bool SpillsOutOfReach = false);
 
 /// <summary>One listed query (#10535). The grant fields are null on a spills_today entry, the spill fields null on a grant entry.
