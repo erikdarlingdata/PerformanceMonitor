@@ -244,7 +244,7 @@ if ($LASTEXITCODE -ne 0) { throw "createdb failed ($LASTEXITCODE)" }
 #     patience; log_min_messages is notice because LOG ranks above ERROR in the server-log severity order and a
 #     stricter filter would drop the deadlock/duration LOG rows these tests read.
 #   5543 jsonlog: PgLogEventsJsonlogLiveTests (it asserts csvlog is OFF, so no csvlog sibling here).
-#   5544 stderr+csvlog with the %Q prefix: PgPlanCaptureLiveTests, PgLogTailStderrSiblingLiveTests.
+#   5544 stderr+csvlog with the %Q prefix: PgLogTailStderrSiblingLiveTests.
 #   5545 stderr, %u@%d prefix, UTC: the two self-hosted log end-to-end tests; the workload below leaves one real event
 #     of each family (error, connection, lock_wait) in its log before the tests read it.
 #   5546 stderr, 5547 csvlog, 5548 jsonlog: the #4699 log-rotation pins. They call pg_rotate_logfile(), so each gets its

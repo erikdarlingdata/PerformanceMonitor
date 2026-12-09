@@ -28,13 +28,13 @@ namespace Darling.Tests;
 /// the kill runs through <see cref="InvestigationRequestStore.RunApprovedActionAsync"/> with no claim. Each test names the part it covers.
 /// </summary>
 /* #1776 own-store: each test mints its own scratch store database through ScratchPostgres and its own roles on the cluster. */
-public sealed partial class ApprovalPathLiveTests(PostgresKillLiveTests.ScramTlsCluster target) : IClassFixture<PostgresKillLiveTests.ScramTlsCluster>
+public sealed partial class ApprovalPathLiveTests(ScramTlsCluster target) : IClassFixture<ScramTlsCluster>
 {
     private static string? Cluster => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
     private const string VictimPassword = "Victim-1x";
 
-    private sealed record Ctx(NpgsqlDataSource Source, NpgsqlConnection Store, NpgsqlConnection Admin, PostgresKillLiveTests.ScramTlsCluster Target,
+    private sealed record Ctx(NpgsqlDataSource Source, NpgsqlConnection Store, NpgsqlConnection Admin, ScramTlsCluster Target,
         string Victim, string Arg, Guid RequestId, CancellationToken Ct)
     {
         public ActionProposalPress Press(Func<DateTime>? utcNow = null) => new(Source, NullLogger.Instance, utcNow);
@@ -55,7 +55,7 @@ public sealed partial class ApprovalPathLiveTests(PostgresKillLiveTests.ScramTls
             await connection.OpenAsync(Ct);
             await using var pidCommand = new NpgsqlCommand("SELECT pg_backend_pid()", connection);
             var pid = Convert.ToInt32(await pidCommand.ExecuteScalarAsync(Ct), CultureInfo.InvariantCulture);
-            await using var read = new NpgsqlCommand(PostgresKillLiveTests.CollectorBackendIdSql, Admin);
+            await using var read = new NpgsqlCommand(ScramTlsCluster.CollectorBackendIdSql, Admin);
             read.Parameters.Add(new NpgsqlParameter { Value = pid, NpgsqlDbType = NpgsqlDbType.Integer });
             var backendId = (string)(await read.ExecuteScalarAsync(Ct))!;
             var answer = JsonNode.Parse(await DarlingMcpPlanForceTools.RunKillAsync(Source, Source, null, "pg-7", pid, null, backendId, Arg, false, Ct))!;

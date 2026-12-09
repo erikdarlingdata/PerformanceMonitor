@@ -122,7 +122,7 @@ KEEP_DARLING_PRODUCT = frozenset({
 KEEP_DARLING_TREE = frozenset({
     "DailySummaryNotCarriedLiveTests", "DarlingMissingCredentialMessageTests", "IntervalHonestHourlyRollupLiveTests",
     "MaterializationHoleRepairTests", "McpZeroIsAMeasurementTests", "PgTargetBlockingTests", "PgTargetSessionsTests",
-    "PgTargetTempTests", "SharedBaselineCacheLiveTests",
+    "PgTargetTempTests",
 })
 MAX_OVERFLOW_FILES = 60  # a class that would be a hole may take the files of a type declared in more files than the cap
 # A repo path written in a comment or doc cref (`Lite/Analysis/AnomalyDetector.cs:120`): the author names the file the
