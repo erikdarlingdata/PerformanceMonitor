@@ -494,6 +494,70 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', {Lit(database)}, {q
         Assert.Equal(oneStatement, inTurn);
     }
 
+    /// <summary>One plan of a query, one snapshot in each of two intervals, so its rows' CPU is exactly executions times CPU per call.</summary>
+    private void Plan(long q, long plan, string hash, long firstInterval, DateTime lastExec, long execs, double cpu, string database)
+    {
+        for (var interval = 0; interval < 2; interval++)
+            _statements.Add(Row(q, plan, hash, firstInterval + interval, lastExec.AddMinutes(interval * 10 + 1), lastExec.AddMinutes(interval * 10), execs, cpu,
+                text: "SELECT " + q + " FROM dbo.t", database: database));
+    }
+
+    /// <summary>
+    /// #11174: the in-turn read lists only the databases that hold a query with two plans whose rows reach the statement's CPU floor, so a
+    /// database that cannot return a row takes no hold. Db1 holds a regression. Db2's query has one plan, Db3's has two plans whose rows
+    /// add up to 0.66 s of CPU (factor 10, under the floor), and Db4's has two plans whose rows add up to 10.62 s but did not regress
+    /// (factor 1.95). With every database a batch of its own, the read takes Db1 and Db4 only: one gap between two holds, where a read
+    /// of every database takes four holds and three gaps. Its rows are the one statement's.
+    /// </summary>
+    [Fact]
+    public async Task ReadingTheDatabasesInTurn_ReadsOnlyTheDatabasesThatCanReturnARow_AndGivesTheOneStatementsRows()
+    {
+        Query(1, "SELECT 1 FROM dbo.a", "SELECT 1 FROM dbo.a", 200_000, database: "Db1", hotDigest: false);
+        Plan(2, 21, "0xONE21", 1, Old, 60, 300_000, "Db2");
+        Plan(2, 21, "0xONE21", 11, Recent, 60, 300_000, "Db2");
+        Plan(3, 31, "0xCHEAP31", 1, Old, 30, 1_000, "Db3");
+        Plan(3, 32, "0xCOSTLY32", 11, Recent, 30, 10_000, "Db3");
+        Query(4, "SELECT 4 FROM dbo.b", "SELECT 4 FROM dbo.b", 39_000, database: "Db4", hotDigest: false);
+        await FlushAsync();
+        var context = Context();
+        var plan = await _duckDb.PlanArchiveReadAsync("query_store_stats", "last_execution_time", context.TimeRangeStart.AddDays(-14), TestContext.Current.CancellationToken);
+
+        var gaps = 0;
+        var collector = new DuckDbFactCollector(_duckDb)
+        {
+            CostKeep = new PlanRegressionCostKeep(),
+            PlanRegressionHoldTargetForTests = TimeSpan.Zero,
+            AfterPlanRegressionDatabaseReadForTests = () => gaps++,
+        };
+        var (inTurn, _) = await collector.ReadPlanRegressionCostAsync(context, plan);
+        var oneStatement = await ReadAsync(DuckDbFactCollector.PlanRegressionCostSql, keepHash: true);
+
+        Assert.Equal(new[] { ("Db1", 1L) }, oneStatement.Select(c => (c.DatabaseName, c.QueryId)).ToArray());
+        Assert.Equal(oneStatement, inTurn);
+        Assert.Equal(1, gaps);
+    }
+
+    /// <summary>
+    /// #11174: a regression whose CPU lost is exactly the statement's 10 s floor, (51,000 - 1,000) us times 200 executions, is a row, and
+    /// its database, the only one that can return a row, is listed and read: its rows add up to 10.4 s of CPU, past the list's floor.
+    /// </summary>
+    [Fact]
+    public async Task ARegressionThatLostExactlyTheFloor_IsListedAndRead_WhenItsDatabaseIsTheOnlyOneThatCanReturnARow()
+    {
+        Plan(5, 51, "0xCHEAP51", 1, Old, 100, 1_000, "Db5");
+        Plan(5, 52, "0xCOSTLY52", 11, Recent, 100, 51_000, "Db5");
+        Plan(6, 61, "0xONE61", 1, Old, 60, 300_000, "Db6");
+        await FlushAsync();
+        var context = Context();
+        var plan = await _duckDb.PlanArchiveReadAsync("query_store_stats", "last_execution_time", context.TimeRangeStart.AddDays(-14), TestContext.Current.CancellationToken);
+
+        var (inTurn, _) = await new DuckDbFactCollector(_duckDb) { CostKeep = new PlanRegressionCostKeep() }.ReadPlanRegressionCostAsync(context, plan);
+        var oneStatement = await ReadAsync(DuckDbFactCollector.PlanRegressionCostSql, keepHash: true);
+
+        Assert.Equal(new[] { ("Db5", 5L) }, oneStatement.Select(c => (c.DatabaseName, c.QueryId)).ToArray());
+        Assert.Equal(oneStatement, inTurn);
+    }
+
     [Fact]
     public async Task TheRegressedQueriesDrillDown_ReadingTheDatabasesInTurn_GivesTheOneStatementsRowsInItsOrder_WhenRowsTieOnEverythingButTheReplicaRole()
     {
