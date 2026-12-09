@@ -342,6 +342,10 @@ internal static class DarlingMcpAppliedChangesSection
         /* #11179: a measuring row answers as the pass's measuring answer does, its whole set counted, none dropped and no reason or paired
            hours, also when a reopen left the stored answer of its last measurement in place until the next pass measures it again. */
         bool isMeasuring = row.State == AppliedChangeRules.StateMeasuring;
+        /* #11193: the start write and every measuring pass store state measuring, and a finished measurement stores measured or
+           unmeasured, so a measuring row whose stored state is another is reopened: its counted_after_hours is its last measurement's
+           count until the next pass counts the after window again, and its sentence says so. */
+        bool isReopened = isMeasuring && Str(result, "state") is string stored && stored != AppliedChangeRules.StateMeasuring;
         string? reason = isMeasuring ? null : Str(result, "not_measured_reason");
         int controlCount = isMeasuring ? row.ControlServerIds?.Distinct().Count() ?? 0 : Int(result, "control_count") ?? 0;
         int sameEngine = Int(result, "same_engine_servers") ?? 0;
@@ -381,14 +385,15 @@ internal static class DarlingMcpAppliedChangesSection
         }
 
         entry["sentence"] = Sentence(row.State, reason, window, Int(result, "counted_after_hours") ?? 0, controlCount, sameEngine,
-            effectCores, effectFraction, ofBox, low, high, result?["within_noise"]?.GetValueKind() == JsonValueKind.True);
+            effectCores, effectFraction, ofBox, low, high, result?["within_noise"]?.GetValueKind() == JsonValueKind.True, isReopened);
         return entry;
     }
 
-    /// <summary>The entry's one sentence: what its state means, in the reply's own numbers.</summary>
+    /// <summary>The entry's one sentence: what its state means, in the reply's own numbers. A reopened measuring row
+    /// (<paramref name="reopened"/>) says its count is its last measurement's, which the next hourly pass counts again.</summary>
     internal static string Sentence(
         string state, string? reason, AppliedChangeWindow window, int countedAfter, int controlCount, int sameEngine,
-        double? effectCores, double? effectFraction, double? ofBox, double? low, double? high, bool withinNoise)
+        double? effectCores, double? effectFraction, double? ofBox, double? low, double? high, bool withinNoise, bool reopened = false)
     {
         var ci = CultureInfo.InvariantCulture;
         if (state == AppliedChangeRules.StateRecorded)
@@ -399,8 +404,11 @@ internal static class DarlingMcpAppliedChangesSection
 
         if (state == AppliedChangeRules.StateMeasuring)
         {
-            return string.Create(ci,
-                $"Measuring: {countedAfter} of {AppliedChangeRules.WindowHours} after-window hours counted. No effect is shown until the after window ends at {window.AfterEndUtc:yyyy-MM-dd HH:mm} UTC and {AppliedChangeRules.SettleHours} hours have passed.");
+            string counted = reopened
+                ? string.Create(ci, $"Measuring again: {countedAfter} of {AppliedChangeRules.WindowHours} after-window hours were counted at its last measurement, and the next hourly pass counts them again.")
+                : string.Create(ci, $"Measuring: {countedAfter} of {AppliedChangeRules.WindowHours} after-window hours counted.");
+            return counted + string.Create(ci,
+                $" No effect is shown until the after window ends at {window.AfterEndUtc:yyyy-MM-dd HH:mm} UTC and {AppliedChangeRules.SettleHours} hours have passed.");
         }
 
         if (state == AppliedChangeRules.StateMeasured && effectCores is double e)

@@ -1835,6 +1835,23 @@ public sealed class PerfCastAppliedChangesLiveTests
             {
                 Assert.Equal(first.GetProperty(key).ToString(), reopened.GetProperty(key).ToString());
             }
+
+            /* #11193: the reopened row's count is the one its last measurement stored, and its sentence says so, while a first-time
+               measuring row's sentence is the plain measuring one. */
+            string afterEnd = AppliedChangeEffectEngine.Window(applied).AfterEndUtc.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+            string noEffect = $" No effect is shown until the after window ends at {afterEnd} UTC and {AppliedChangeRules.SettleHours} hours have passed.";
+            int firstCounted = first.GetProperty("counted_after_hours").GetInt32();
+            Assert.Equal(
+                $"Measuring: {firstCounted} of {AppliedChangeRules.WindowHours} after-window hours counted." + noEffect,
+                first.GetProperty("sentence").GetString());
+            using var stored = JsonDocument.Parse((await RowAsync(connection, id, ct)).Result!);
+            Assert.Equal(AppliedChangeRules.StateMeasured, stored.RootElement.GetProperty("state").GetString());
+            int lastCounted = stored.RootElement.GetProperty("counted_after_hours").GetInt32();
+            Assert.Equal(AppliedChangeRules.WindowHours, lastCounted);
+            Assert.Equal(lastCounted, reopened.GetProperty("counted_after_hours").GetInt32());
+            Assert.Equal(
+                $"Measuring again: {lastCounted} of {AppliedChangeRules.WindowHours} after-window hours were counted at its last measurement, and the next hourly pass counts them again." + noEffect,
+                reopened.GetProperty("sentence").GetString());
         });
     }
 
