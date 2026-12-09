@@ -161,19 +161,32 @@ ANALYZE {Wide};", ct);
         return connection;
     }
 
-    /// <summary>One by-keys statement: its keys text, the by-keys text a round with a NULL key reads, its per-key text, and whether it binds the run.</summary>
-    private sealed record Statements(string Label, string KeysSql, string ByKeysSql, ViewerDataService.PerKeyStatement PerKey, bool Rollup);
+    /// <summary>One by-keys statement: its keys text, the by-keys text a round with a NULL key reads, its per-key text, whether it binds the
+    /// run, whether it is the split shape, and how many interval arms it has.</summary>
+    private sealed record Statements(string Label, string KeysSql, string ByKeysSql, ViewerDataService.PerKeyStatement PerKey, bool Rollup, bool Split, int Arms);
 
     private static IEnumerable<Statements> AllStatements()
     {
-        yield return new("table", ViewerDataService.QueryStoreTopTableKeysSql, ViewerDataService.QueryStoreTopTableByKeysSql, ViewerDataService.QueryStoreTopTablePerKeySql, false);
-        yield return new("table split", ViewerDataService.QueryStoreTopTableSplitKeysSql, ViewerDataService.QueryStoreTopTableSplitByKeysSql, ViewerDataService.QueryStoreTopTableSplitPerKeySql, false);
-        foreach (var (label, splitBuilt) in new[] { ("rollup", false), ("rollup split", true) })
+        yield return new("table", ViewerDataService.QueryStoreTopTableKeysSql, ViewerDataService.QueryStoreTopTableByKeysSql, ViewerDataService.QueryStoreTopTablePerKeySql, false, false, 1);
+        yield return new("table split", ViewerDataService.QueryStoreTopTableSplitKeysSql, ViewerDataService.QueryStoreTopTableSplitByKeysSql, ViewerDataService.QueryStoreTopTableSplitPerKeySql, false, true, 2);
+        foreach (var (label, splitBuilt, arms) in new[] { ("rollup", false, 2), ("rollup split", true, 4) })
         {
             var (keysSql, topSql) = ViewerDataService.QueryStoreTopRollupStatements(splitBuilt, TimeSpan.FromHours(1));
-            yield return new(label, keysSql, topSql, ViewerDataService.QueryStoreTopRollupPerKeyStatement(splitBuilt, TimeSpan.FromHours(1)), true);
+            yield return new(label, keysSql, topSql, ViewerDataService.QueryStoreTopRollupPerKeyStatement(splitBuilt, TimeSpan.FromHours(1)), true, splitBuilt, arms);
         }
     }
+
+    /// <summary>The (database, query, plan) of each row the seed's ranking keeps at <paramref name="limit"/> over <paramref name="databases"/>,
+    /// from <see cref="Groups"/>' rank order alone, not from any statement.</summary>
+    private static List<string> ExpectedPage(IReadOnlyList<string>? databases, int limit) =>
+        Groups.Where(g => databases is null || (g.Database is { } d && databases.Contains(d)))
+            .Take(limit)
+            .Select(g => string.Create(CultureInfo.InvariantCulture, $"{g.Database}/{g.QueryId}/{g.Number}"))
+            .Order(StringComparer.Ordinal)
+            .ToList();
+
+    private static List<string> PageKeys(IEnumerable<ViewerQueryStoreRow> rows) =>
+        rows.Select(r => string.Create(CultureInfo.InvariantCulture, $"{r.DatabaseName}/{r.QueryId}/{r.PlanId}")).Order(StringComparer.Ordinal).ToList();
 
     private static void AddShared(NpgsqlCommand command, DateTime? end, IReadOnlyList<string>? databases)
     {
@@ -280,6 +293,8 @@ ANALYZE {Wide};", ct);
                         continue;
                     }
 
+                    /* Exact, with no float tolerance: every summed double of the seed is a whole number of microseconds times an
+                       execution count of 1 or 10, far below 2^53, so the per-key arms' row order cannot change a sum or an average. */
                     var rows = await StoreQueryDifferential.AssertSameRowsAsync(
                         connection,
                         statements.ByKeysSql, command => Bind(command, statements, keys, end, databases, perKey: false),
@@ -287,6 +302,31 @@ ANALYZE {Wide};", ct);
                         cancellationToken: ct);
                     Assert.True(rows > 1, $"{label}: the page held {rows} rows, so the comparison proves little");
                     compared++;
+
+                    /* The page itself, against the seed's rank order rather than the by-keys text: groups 3 and 4 swap the names and ids of 1
+                       and 2, so they are on it only at a limit that keeps them. */
+                    var served = statements.Rollup ? new QueryStoreClosedDayRollup.ServedDays(RunStart, RunEnd) : (QueryStoreClosedDayRollup.ServedDays?)null;
+                    var (page, _) = await ViewerDataService.ReadTablePageByKeysAsync(
+                        connection, null, statements.ByKeysSql, ServerId, WindowStart, end, Top, databases, keys, ct, served, statements.PerKey);
+                    Assert.Equal(ExpectedPage(databases, limit), PageKeys(page));
+
+                    if (limit == 5)
+                    {
+                        /* The edge-margin rewrite (QueryStoreIntervalWide.WithEdgeMargin) a read with a short interval length takes: it must
+                           reach the per-key text's floors as it reaches the by-keys text's, or the two read different rows. */
+                        var marginSql = QueryStoreIntervalWide.EdgeMarginSqlFor(TimeSpan.FromHours(2));
+                        var marginByKeys = QueryStoreIntervalWide.WithEdgeMargin(statements.ByKeysSql, marginSql);
+                        var marginPerKey = QueryStoreIntervalWide.WithEdgeMargin(statements.PerKey.Sql, marginSql);
+                        Assert.NotEqual(statements.ByKeysSql, marginByKeys);
+                        Assert.NotEqual(statements.PerKey.Sql, marginPerKey);
+                        Assert.DoesNotContain(QueryStoreIntervalWide.PurgeEdgeMarginSql, marginPerKey, StringComparison.Ordinal);
+                        var marginRows = await StoreQueryDifferential.AssertSameRowsAsync(
+                            connection,
+                            marginByKeys, command => Bind(command, statements, keys, end, databases, perKey: false),
+                            marginPerKey, command => Bind(command, statements, keys, end, databases, perKey: true),
+                            cancellationToken: ct);
+                        Assert.True(marginRows > 1, $"{label}, edge margin: the page held {marginRows} rows");
+                    }
                 }
 
                 foreach (var (limit, top) in new[] { (10, Top), (10, 2), (5, 2) })
@@ -334,35 +374,114 @@ ANALYZE {Wide};", ct);
             Assert.Equal(3, keys.Count);
             Assert.Equal(2, pairs);
 
-            await using var explain = new NpgsqlCommand("EXPLAIN (ANALYZE, FORMAT JSON) " + statements.PerKey.Sql, connection) { CommandTimeout = 120 };
-            Bind(explain, statements, keys, null, null, perKey: true);
-            using var plan = JsonDocument.Parse(Convert.ToString(await explain.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture)!);
-            var scans = new List<(string Relation, string Conditions, long Loops)>();
-            Collect(plan.RootElement[0].GetProperty("Plan"), scans);
-
-            var leaves = scans.Where(s => s.Relation.StartsWith("query_store_interval_wide", StringComparison.Ordinal)).ToList();
-            TestContext.Current.TestOutputHelper?.WriteLine($"{statements.Label}: " + string.Join(" | ", leaves.Select(l => $"{l.Relation} x{l.Loops}: {l.Conditions}")));
+            var leaves = await IntervalLeavesAsync(connection, statements, statements.PerKey.Sql, keys, perKey: true, ct);
             var ran = leaves.Where(s => s.Loops > 0).ToList();
             Assert.True(ran.Count >= 2, $"{statements.Label}: {ran.Count} interval leaf scans ran, of {leaves.Count} in the plan");
             foreach (var leaf in leaves)
             {
                 /* At most once per pair, not exactly: the second branch of ranked reads deduped again for the kept keys with a NULL database name
                    or query id, behind an uncorrelated EXISTS that runs once and finds none (a round with such a key reads the by-keys text), so
-                   the leaves of that copy never run. */
+                   the leaves of that copy never run. Red with the DISTINCT taken out of the pairs (a leaf runs 3 times for 2 pairs). */
                 Assert.True(leaf.Loops <= pairs,
                     $"{statements.Label}: {leaf.Relation} ran {leaf.Loops} times, more than once per distinct pair ({pairs}): {leaf.Conditions}");
                 if (leaf.Loops > 0)
                 {
+                    /* Red with the per-key arms taken out (each leaf then runs once, with the ANY arrays and no pair). */
                     Assert.True(SearchesByThePair(leaf.Conditions), $"{statements.Label}: {leaf.Relation} does not search by the pair: {leaf.Conditions}");
                 }
             }
 
-            Assert.True(leaves.Any(s => s.Loops == pairs), $"{statements.Label}: no interval leaf ran once per distinct pair ({pairs})");
+            /* Each interval arm that ran (its leaves share one Append, or one nested loop when a single leaf is left) has a leaf that ran once per pair. */
+            var arms = ran.GroupBy(s => s.Arm).ToList();
+            Assert.True(arms.Count == statements.Arms, $"{statements.Label}: {arms.Count} interval arms ran, expected {statements.Arms}");
+            foreach (var arm in arms)
+            {
+                Assert.True(arm.Any(s => s.Loops == pairs),
+                    $"{statements.Label}: arm {arm.Key} has no leaf that ran once per distinct pair ({pairs}): {string.Join(" | ", arm.Select(s => $"{s.Relation} x{s.Loops}"))}");
+            }
 
-            /* The leaves that hold the seed read them through an index whose condition is the pair, not by a filter over a scan. */
-            Assert.True(ran.Any(s => s.Conditions.IndexOf("Index: ", StringComparison.Ordinal) is var at && at >= 0 && SearchesByThePair(s.Conditions[at..])),
-                $"{statements.Label}: no interval leaf that ran reads by an index condition on the pair");
+            /* Every leaf that returned a seed row read it through the pair index, by an index condition on the pair: not a seq scan, and not
+               the unique identity index with the pair as a skip-scan filter. */
+            var holding = ran.Where(s => s.Rows > 0).ToList();
+            Assert.True(holding.Count > 0, $"{statements.Label}: no interval leaf returned a row");
+            foreach (var leaf in holding)
+            {
+                Assert.True(leaf.Indexes.Any(i => i.StartsWith(PairIndex, StringComparison.Ordinal)),
+                    $"{statements.Label}: {leaf.Relation} read its rows through [{string.Join(", ", leaf.Indexes)}], not the pair index: {leaf.Conditions}");
+                Assert.True(leaf.Conditions.IndexOf("Index: ", StringComparison.Ordinal) is var at && at >= 0 && SearchesByThePair(leaf.Conditions[at..]),
+                    $"{statements.Label}: {leaf.Relation} has no index condition on the pair: {leaf.Conditions}");
+            }
         }
+    }
+
+    /// <summary>The short name of <see cref="QueryStoreBackgroundIndexes.WideDatabaseQueryFirstExec"/>, which each leaf's own child index starts with.</summary>
+    private static readonly string PairIndex = QueryStoreBackgroundIndexes.SplitTableName(QueryStoreBackgroundIndexes.WideDatabaseQueryFirstExecIndexName).Name;
+
+    /// <summary>
+    /// The grid reads the per-key text only once <see cref="QueryStoreBackgroundIndexes.WideDatabaseQueryFirstExec"/> is built: without it each
+    /// per-pair search is a range scan of the window. On a store without the index <see cref="ViewerDataService.ResolvePerKeyStatementAsync"/>
+    /// gives no per-key text for any of the four statements, and the statement the read then runs (the by-keys text) searches no leaf by the
+    /// pair. With the index built again it gives each statement's per-key text, whose leaves all search by the pair.
+    /// </summary>
+    [Fact]
+    public async Task ThePerKeyText_IsChosen_OnlyOnceThePairIndexIsBuilt()
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11061 live test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = await OpenSeededAsync(scratch, ct);
+        await ExecAsync(connection, "SET enable_indexscan = off", ct);
+        await ExecAsync(connection, $"DROP INDEX {QueryStoreBackgroundIndexes.WideDatabaseQueryFirstExecIndexName}", ct);
+        Assert.False(await QueryStoreBackgroundIndexes.IsBuiltAsync(connection, null, QueryStoreBackgroundIndexes.WideDatabaseQueryFirstExec, 30, ct));
+
+        foreach (var built in new[] { false, true })
+        {
+            if (built)
+            {
+                await QueryStoreBackgroundIndexesLiveTests.EnsureAllAsync(connection, ct);
+                await ExecAsync(connection, $"ANALYZE {Wide}", ct);
+            }
+
+            foreach (var statements in AllStatements())
+            {
+                var label = $"{statements.Label}, pair index {(built ? "built" : "not built")}";
+                var chosen = await ViewerDataService.ResolvePerKeyStatementAsync(connection, null, statements.Rollup, statements.Split, TimeSpan.FromHours(1), ct);
+                Assert.True(built == (chosen is not null), $"{label}: the read chose {(chosen is null ? "the by-keys text" : "the per-key text")}");
+                if (chosen is { } perKey)
+                {
+                    Assert.Equal(statements.PerKey, perKey);
+                }
+
+                var (keys, _) = await ReadKeysAsync(connection, statements, null, null, 3, ct);
+                var ran = (await IntervalLeavesAsync(connection, statements, chosen?.Sql ?? statements.ByKeysSql, keys, chosen is not null, ct)).Where(s => s.Loops > 0).ToList();
+                Assert.True(ran.Count > 0, $"{label}: no interval leaf ran");
+                Assert.True(ran.All(s => SearchesByThePair(s.Conditions) == built),
+                    $"{label}: " + string.Join(" | ", ran.Select(s => $"{s.Relation} x{s.Loops}: {s.Conditions}")));
+            }
+        }
+    }
+
+    /// <summary>One scan of an interval-table leaf in a run plan: the leaf, its conditions (index conditions marked "Index:"), how many times
+    /// it ran, the rows it returned per run, the indexes it read, and the arm it belongs to (its nearest Append or nested loop).</summary>
+    private sealed record Leaf(string Relation, string Conditions, long Loops, double Rows, IReadOnlyList<string> Indexes, int Arm);
+
+    /// <summary><paramref name="sql"/> run under EXPLAIN ANALYZE with <paramref name="statements"/>' parameters for <paramref name="keys"/>,
+    /// and its interval-table leaf scans, also written to the test output for a red run's diagnosis.</summary>
+    private static async Task<List<Leaf>> IntervalLeavesAsync(
+        NpgsqlConnection connection, Statements statements, string sql, ViewerDataService.TableReadKeys keys, bool perKey, CancellationToken ct)
+    {
+        await using var explain = new NpgsqlCommand("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, connection) { CommandTimeout = 120 };
+        Bind(explain, statements, keys, null, null, perKey);
+        using var plan = JsonDocument.Parse(Convert.ToString(await explain.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture)!);
+        var scans = new List<Leaf>();
+        var groups = 0;
+        Collect(plan.RootElement[0].GetProperty("Plan"), scans, 0, ref groups);
+        var leaves = scans.Where(s => s.Relation.StartsWith("query_store_interval_wide", StringComparison.Ordinal)).ToList();
+        TestContext.Current.TestOutputHelper?.WriteLine($"{statements.Label}: " + string.Join(" | ",
+            leaves.Select(l => $"arm {l.Arm} {l.Relation} x{l.Loops} rows {l.Rows} [{string.Join(", ", l.Indexes)}]: {l.Conditions}")));
+        return leaves;
     }
 
     /// <summary>Whether <paramref name="conditions"/> hold the pair's two equalities. EXPLAIN names the pair by the DISTINCT's own columns
@@ -371,24 +490,57 @@ ANALYZE {Wide};", ct);
         System.Text.RegularExpressions.Regex.IsMatch(conditions, @"\(database_name = (?:fk\.fk_database_name|u(?:_\d+)?\.database_name)\)")
         && System.Text.RegularExpressions.Regex.IsMatch(conditions, @"\(query_id = (?:fk\.fk_query_id|u(?:_\d+)?\.query_id)\)");
 
-    /// <summary>The scans of a plan, by the relation read, with the conditions they carry (a bitmap scan's index conditions marked "Index:") and
-    /// how many times they ran.</summary>
-    private static void Collect(JsonElement node, List<(string Relation, string Conditions, long Loops)> scans)
+    /// <summary>The scans of a plan, by the relation read, with the conditions they carry (a bitmap scan's index conditions marked "Index:"),
+    /// how many times they ran, the rows they returned, the indexes under them and the nearest Append or nested loop above them.</summary>
+    private static void Collect(JsonElement node, List<Leaf> scans, int arm, ref int groups)
     {
+        var type = node.GetProperty("Node Type").GetString();
+        if (type is "Append" or "Merge Append" or "Nested Loop")
+        {
+            arm = ++groups;
+        }
+
         if (node.TryGetProperty("Relation Name", out var relation))
         {
             var present = node;
-            var conditions = string.Join(" ", new[] { "Filter", "Recheck Cond", "Index Cond" }
-                .Where(name => present.TryGetProperty(name, out _))
-                .Select(name => (name == "Filter" ? "" : "Index: ") + present.GetProperty(name).GetString()));
-            scans.Add((relation.GetString()!, conditions, node.GetProperty("Actual Loops").GetInt64()));
+            var conditions = new List<string>();
+            var indexes = new List<string>();
+            Conditions(present, conditions, indexes, isScan: true);
+            scans.Add(new Leaf(relation.GetString()!, string.Join(" ", conditions), node.GetProperty("Actual Loops").GetInt64(),
+                node.GetProperty("Actual Rows").GetDouble(), indexes, arm));
+            return;
         }
 
         if (node.TryGetProperty("Plans", out var children))
         {
             foreach (var child in children.EnumerateArray())
             {
-                Collect(child, scans);
+                Collect(child, scans, arm, ref groups);
+            }
+        }
+    }
+
+    /// <summary>A scan's Filter, Recheck Cond and Index Cond, and those of the bitmap index scans under it, with every index name they read.</summary>
+    private static void Conditions(JsonElement node, List<string> conditions, List<string> indexes, bool isScan)
+    {
+        foreach (var name in new[] { "Filter", "Recheck Cond", "Index Cond" })
+        {
+            if (node.TryGetProperty(name, out var value) && (isScan || name == "Index Cond"))
+            {
+                conditions.Add((name == "Filter" ? "" : "Index: ") + value.GetString());
+            }
+        }
+
+        if (node.TryGetProperty("Index Name", out var index))
+        {
+            indexes.Add(index.GetString()!);
+        }
+
+        if (node.TryGetProperty("Plans", out var children))
+        {
+            foreach (var child in children.EnumerateArray())
+            {
+                Conditions(child, conditions, indexes, isScan: false);
             }
         }
     }

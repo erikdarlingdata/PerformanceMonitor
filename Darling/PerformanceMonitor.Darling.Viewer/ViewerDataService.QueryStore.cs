@@ -237,9 +237,10 @@ public sealed partial class ViewerDataService
     /// <summary>#9373: <paramref name="prefix"/> with <see cref="ByKeysSlot"/> left empty, for the statements that rank (the keys statements) and the one-statement read.</summary>
     private static string WithoutByKeysFilter(string prefix) => prefix.Replace(ByKeysSlot, "", StringComparison.Ordinal);
 
-    /// <summary>One <c>query_store_interval_wide</c> arm of a prefix, from its <c>FROM</c> line to its <see cref="ByKeysSlot"/>.</summary>
+    /// <summary>One <c>query_store_interval_wide</c> arm of a prefix, from its <c>FROM</c> line to its <see cref="ByKeysSlot"/>, with no other
+    /// <c>FROM</c> between them, so an arm without a slot never reaches the next arm's.</summary>
     private static readonly System.Text.RegularExpressions.Regex IntervalArm = new(
-        @"(?<indent>[ \t]*)FROM query_store_interval_wide\r?\n(?<where>[\s\S]*?)[ \t]*/\*BYKEYS\*/",
+        @"(?<indent>[ \t]*)FROM query_store_interval_wide\r?\n(?<where>(?:(?!\bFROM\b)[\s\S])*?)[ \t]*/\*BYKEYS\*/",
         System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     /// <summary>
@@ -253,9 +254,14 @@ public sealed partial class ViewerDataService
     /// plans reads its rows once. Every row such an arm drops has a database name or query id outside the kept keys', which no
     /// <see cref="KeyMatch"/> can match, so the page is the same. A NULL in either column matches no equality: a round with such a key reads
     /// the <see cref="WithByKeysFilter"/> text (<see cref="ReadTablePageByKeysAsync"/>). The <c>query_store_grid_daily</c> arm keeps its slot.
+    /// <para>Every <c>FROM query_store_interval_wide</c> of <paramref name="prefix"/> must be rewritten, and no interval arm may keep its slot
+    /// afterwards, or it throws: an arm the pattern misses (an aliased <c>FROM</c>, a slot gone) would read its rows with no key filter
+    /// at all, and the page would still look right.</para>
     /// </summary>
-    private static string WithPerKeyIntervalArms(string prefix)
+    internal static string WithPerKeyIntervalArms(string prefix)
     {
+        ArgumentNullException.ThrowIfNull(prefix);
+        var expected = IntervalFrom.Count(prefix);
         var arms = 0;
         var text = IntervalArm.Replace(prefix, match =>
         {
@@ -272,8 +278,18 @@ public sealed partial class ViewerDataService
                 + indent + "    OFFSET 0\n"
                 + indent + ") AS query_store_interval_wide";
         });
-        return arms > 0 ? text : throw new InvalidOperationException("#11061: the prefix has no query_store_interval_wide arm with a by-keys slot.");
+        if (arms == 0 || arms != expected || IntervalArm.IsMatch(text))
+        {
+            throw new InvalidOperationException(
+                $"#11061: the prefix has {expected} query_store_interval_wide arms and {arms} were read per key; every arm needs a plain FROM line and a by-keys slot.");
+        }
+
+        return text;
     }
+
+    /// <summary>Every <c>FROM query_store_interval_wide</c> of a prefix, aliased or not, for <see cref="WithPerKeyIntervalArms"/>'s count.</summary>
+    private static readonly System.Text.RegularExpressions.Regex IntervalFrom = new(
+        @"\bFROM\s+(?:collect\.)?query_store_interval_wide\b", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     /// <summary>
     /// #11061: the per-key text of a by-keys statement (<see cref="WithPerKeyIntervalArms"/>), for a round whose kept keys have no NULL
@@ -322,7 +338,7 @@ public sealed partial class ViewerDataService
     private static readonly string QueryStoreTopTablePrefix = $$"""
         WITH deduped AS NOT MATERIALIZED (
             SELECT
-                *,
+                query_store_interval_wide.*,
                 1 AS rn
             FROM query_store_interval_wide
             WHERE server_id = $1
@@ -339,8 +355,9 @@ public sealed partial class ViewerDataService
 
         """;
 
-    /// <summary>The select list both arms of <see cref="QueryStoreTopTableSplitPrefix"/> project: every column, and the literal <c>rn</c> of <see cref="QueryStoreTopTablePrefix"/>.</summary>
-    private const string QueryStoreTopTableSplitSelect = "*, 1 AS rn";
+    /// <summary>The select list both arms of <see cref="QueryStoreTopTableSplitPrefix"/> project: every column, and the literal <c>rn</c> of <see cref="QueryStoreTopTablePrefix"/>.
+    /// #11061: qualified, so an arm read per key (<see cref="WithPerKeyIntervalArms"/>) projects the interval row's columns alone, not the pair it joined.</summary>
+    private const string QueryStoreTopTableSplitSelect = "query_store_interval_wide.*, 1 AS rn";
 
     /// <summary>The predicates both arms repeat: the database list ($5) and the by-keys slot (<see cref="ByKeysSlot"/>). The grid has no execution outcome filter.</summary>
     private const string QueryStoreTopTableSplitTrailing = "            AND   ($5::text[] IS NULL OR database_name = ANY($5))\n            " + ByKeysSlot;
@@ -971,6 +988,27 @@ public sealed partial class ViewerDataService
     internal static PerKeyStatement QueryStoreTopRollupSplitPerKeySqlFor(string startUpperSlackSql) =>
         new(RollupByKeysTail(WithPerKeyIntervalArms(QueryStoreTopRollupSplitPrefix("$12", "$13", startUpperSlackSql))), true);
 
+    /// <summary>
+    /// #11061: the per-key text of the grid's by-keys statement (<paramref name="rollup"/> for a read with a served run), or null while
+    /// <see cref="QueryStoreBackgroundIndexes.WideDatabaseQueryFirstExec"/> is not built and valid. Each per-key arm is one search per pair,
+    /// and without that index each search is a range scan of the server's window, up to <see cref="TopFill.FinalCandidates"/> times a round,
+    /// where the by-keys text reads the window once. Until the background step builds it (and on a store that never does) every round
+    /// reads the by-keys text. Read in the caller's transaction, never cached, as <c>splitBuilt</c> is.
+    /// </summary>
+    internal static async Task<PerKeyStatement?> ResolvePerKeyStatementAsync(
+        Npgsql.NpgsqlConnection connection, Npgsql.NpgsqlTransaction? transaction, bool rollup, bool splitBuilt, TimeSpan longestSpan, CancellationToken cancellationToken)
+    {
+        if (!await QueryStoreBackgroundIndexes.IsBuiltAsync(
+                connection, transaction, QueryStoreBackgroundIndexes.WideDatabaseQueryFirstExec, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken))
+        {
+            return null;
+        }
+
+        return rollup
+            ? QueryStoreTopRollupPerKeyStatement(splitBuilt, longestSpan)
+            : splitBuilt ? QueryStoreTopTableSplitPerKeySql : QueryStoreTopTablePerKeySql;
+    }
+
     /// <summary>#11061: the per-key twin of <see cref="QueryStoreTopRollupStatements"/>'s by-keys text, for the same two arguments.</summary>
     internal static PerKeyStatement QueryStoreTopRollupPerKeyStatement(bool splitBuilt, TimeSpan longestSpan) =>
         splitBuilt
@@ -1295,10 +1333,8 @@ public sealed partial class ViewerDataService
             var (keysSql, topSql) = served is not null
                 ? QueryStoreTopRollupStatements(splitBuilt, longestSpan)
                 : splitBuilt ? (QueryStoreTopTableSplitKeysSql, QueryStoreTopTableSplitByKeysSql) : (QueryStoreTopTableKeysSql, QueryStoreTopTableByKeysSql);
-            /* #11061: the text a round without a NULL key reads, its interval arms one search per key. */
-            var perKeySql = served is not null
-                ? QueryStoreTopRollupPerKeyStatement(splitBuilt, longestSpan)
-                : splitBuilt ? QueryStoreTopTableSplitPerKeySql : QueryStoreTopTablePerKeySql;
+            /* #11061: the text a round without a NULL key reads, its interval arms one search per key, once the pair index is built. */
+            var perKeySql = await ResolvePerKeyStatementAsync(connection, transaction, served is not null, splitBuilt, longestSpan, cancellationToken);
             /* #9287: the slow-load line says which shape this read got, so a cold read can be told apart without a store read. */
             source = source with { Shape = QueryStoreClosedDayRollup.DescribeShape(edgeMargin, longestSpan, splitBuilt) };
             if (edgeMargin < QueryStoreIntervalWide.PurgeEdgeMargin)
@@ -1306,7 +1342,7 @@ public sealed partial class ViewerDataService
                 var marginSql = QueryStoreIntervalWide.EdgeMarginSqlFor(edgeMargin);
                 keysSql = QueryStoreIntervalWide.WithEdgeMargin(keysSql, marginSql);
                 topSql = QueryStoreIntervalWide.WithEdgeMargin(topSql, marginSql);
-                perKeySql = perKeySql with { Sql = QueryStoreIntervalWide.WithEdgeMargin(perKeySql.Sql, marginSql) };
+                perKeySql = perKeySql is { } perKey ? perKey with { Sql = QueryStoreIntervalWide.WithEdgeMargin(perKey.Sql, marginSql) } : null;
             }
 
             /* The tag filter and the self-statement slot belong to the keys statement alone: they decide which keys are kept. */
