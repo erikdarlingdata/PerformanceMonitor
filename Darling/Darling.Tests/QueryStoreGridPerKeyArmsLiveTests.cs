@@ -27,7 +27,8 @@ namespace Darling.Tests;
 /// stands in for, column for column and in order, and its plan must search each interval leaf once per distinct pair. The store has day
 /// partitions, as the partition job makes them, so every arm reads several leaves, some of them empty. The seed holds groups in three databases,
 /// groups that share a database name or a query id with a kept key, a key kept with two plans, a group with a NULL database name and one with a
-/// NULL query id, and rows with and without an interval start in the margin arm, the closed-day run and the open arm.
+/// NULL query id, rows with and without an interval start in the margin arm, the closed-day run and the open arm, a row on each edge of the
+/// window, and rows of the kept pairs before the window.
 /// </summary>
 [Collection(ViewerLoggerStaticsCollection.Name)]
 /* #1776 own-store: deliberately NOT [Collection("live-postgres")]. Every test reaches DARLING_TEST_PG only to CREATE and DROP its own database through ScratchPostgres and works entirely inside it, so it cannot race live collection. */
@@ -100,29 +101,81 @@ public sealed class QueryStoreGridPerKeyArmsLiveTests
         END $$
         """, ct);
 
-    /// <summary>Each group's rows: with an interval start in the margin arm, the run's days and the open arm, and without one in the margin arm
-    /// and the open arm. Then 60,000 rows of 3,000 lighter groups over the same days, so each arm's scan has a choice to make.</summary>
+    /// <summary>The execution count of every seed row of <see cref="Groups"/>.</summary>
+    private const int ExecutionsPerRow = 10;
+
+    /// <summary>The rows before the window of each group a limit of three over every database keeps (1, 10 and 2), so each of the two kept
+    /// pairs, (Sales, 1) and (app, 2), has at least this many.</summary>
+    private const int FillerPerPair = 50;
+
+    /// <summary>
+    /// One group's rows, each its interval start (NULL for none), collection time and first execution: with an interval start in the margin
+    /// arm, the run's days and the open arm, and without one in the margin arm, on the run's first and last days and in the open arm. Two
+    /// rows sit on the window's edges. One starts an hour before the window and is collected inside it, so every shape leaves it out (the
+    /// window places a row by its start). One starts at the literal end, or a minute per group number after it, so the open end alone reads
+    /// it. Every group has the same rows in each shape, so the edge rows move no group's rank.
+    /// </summary>
+    private static List<(DateTime? Start, DateTime Collected, DateTime First)> SeedRows(Group g)
+    {
+        var rows = new List<(DateTime? Start, DateTime Collected, DateTime First)>();
+        foreach (var start in new[]
+                 {
+                     D0.AddHours(7).AddMinutes(g.Number), D0.AddDays(2).AddHours(10).AddMinutes(g.Number), RunEnd.AddHours(3).AddMinutes(g.Number),
+                     WindowStart.AddHours(-1).AddMinutes(g.Number), LiteralEnd.AddMinutes(g.Number - 1),
+                 })
+        {
+            rows.Add((start, start.AddHours(1).AddMinutes(5), start.AddMinutes(10)));
+        }
+
+        foreach (var collected in new[]
+                 {
+                     D0.AddHours(9).AddMinutes(g.Number), RunStart.AddHours(14).AddMinutes(g.Number), RunEnd.AddHours(-4).AddMinutes(g.Number),
+                     RunEnd.AddHours(5).AddMinutes(g.Number),
+                 })
+        {
+            rows.Add((null, collected, collected.AddMinutes(-30)));
+        }
+
+        return rows;
+    }
+
+    /// <summary>The lowest <c>first_execution_time</c> floor of any interval arm: the window start less <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/>.</summary>
+    private static readonly DateTime FirstExecFloor = WindowStart - QueryStoreIntervalWide.PurgeEdgeMargin;
+
+    /// <summary>Whether the window from <see cref="WindowStart"/> to <paramref name="end"/> (NULL for an open end) places a seed row, by its
+    /// interval start or, with none, its collection time.</summary>
+    private static bool InWindow((DateTime? Start, DateTime Collected, DateTime First) row, DateTime? end) =>
+        (row.Start ?? row.Collected) is var placed && placed >= WindowStart && (end is not { } e || placed < e);
+
+    /// <summary>Each group's rows (<see cref="SeedRows"/>). Then 60,000 rows of 3,000 lighter groups over the same days, so each arm's scan
+    /// has a choice to make. Then, in the leaf of the day before day zero (the table is partitioned by first_execution_time), rows placed
+    /// before the window whose first execution is below every arm's floor (<see cref="FirstExecFloor"/>) but inside that leaf, which the arms
+    /// with that floor still read: <see cref="FillerPerPair"/> of each group a limit of three keeps, and 12,000 of the lighter groups beside
+    /// them so that reading the whole leaf costs more than searching it by the pair. A search by the pair inside the floor reads none of the
+    /// pair's rows there, and a leaf read over the pair's whole range reads them all.</summary>
     private static async Task SeedAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         var values = new List<string>();
         var interval = 0;
         foreach (var g in Groups)
         {
-            var rows = new List<(DateTime? Start, DateTime Collected, DateTime First)>();
-            foreach (var start in new[] { D0.AddHours(7).AddMinutes(g.Number), D0.AddDays(2).AddHours(10).AddMinutes(g.Number), RunEnd.AddHours(3).AddMinutes(g.Number) })
-            {
-                rows.Add((start, start.AddHours(1).AddMinutes(5), start.AddMinutes(10)));
-            }
-
-            foreach (var collected in new[] { D0.AddHours(9).AddMinutes(g.Number), RunEnd.AddHours(5).AddMinutes(g.Number) })
-            {
-                rows.Add((null, collected, collected.AddMinutes(-30)));
-            }
-
-            foreach (var (start, collected, first) in rows)
+            foreach (var (start, collected, first) in SeedRows(g))
             {
                 values.Add(string.Create(CultureInfo.InvariantCulture,
-                    $"(timestamp '{Ts(collected)}', {ServerId}, {Sql(g.Database)}, {Sql(g.QueryId)}, {g.Number}, 'Regular', timestamp '{Ts(first)}', timestamp '{Ts(first.AddMinutes(20))}', 'select 1', 10, {g.AvgDurationUs}, {++interval}, {Sql(start)})"));
+                    $"(timestamp '{Ts(collected)}', {ServerId}, {Sql(g.Database)}, {Sql(g.QueryId)}, {g.Number}, 'Regular', timestamp '{Ts(first)}', timestamp '{Ts(first.AddMinutes(20))}', 'select 1', {ExecutionsPerRow}, {g.AvgDurationUs}, {++interval}, {Sql(start)})"));
+            }
+        }
+
+        var fillerFirst = FirstExecFloor.Date;
+        Assert.True(fillerFirst.AddMinutes(FillerPerPair) < FirstExecFloor, "the pair's rows before the window do not fit under the floor in its leaf");
+        foreach (var g in Groups.Take(3))
+        {
+            for (var i = 0; i < FillerPerPair; i++)
+            {
+                var first = fillerFirst.AddMinutes(i);
+                var start = first.AddMinutes(-10);
+                values.Add(string.Create(CultureInfo.InvariantCulture,
+                    $"(timestamp '{Ts(start.AddHours(1).AddMinutes(5))}', {ServerId}, {Sql(g.Database)}, {Sql(g.QueryId)}, {g.Number}, 'Regular', timestamp '{Ts(first)}', timestamp '{Ts(first.AddMinutes(20))}', 'select 1', {ExecutionsPerRow}, {g.AvgDurationUs}, {200000 + ++interval}, {Sql(start)})"));
             }
         }
 
@@ -140,6 +193,14 @@ SELECT s.t + interval '65 minutes', {ServerId}, CASE WHEN g % 3 = 0 THEN 'Sales'
        'Regular', s.t + interval '10 minutes', s.t + interval '30 minutes', 'select 1', 1, 5, 100000 + g, s.t
 FROM generate_series(1, 60000) AS g
 CROSS JOIN LATERAL (SELECT timestamp '{Ts(D0.AddHours(7))}' + (g % 7200) * interval '1 minute' AS t) AS s;
+
+INSERT INTO {Wide}
+    (collection_time, server_id, database_name, query_id, plan_id, execution_type_desc, first_execution_time,
+     last_execution_time, query_text, execution_count, avg_duration_us, runtime_stats_interval_id, interval_start_time_utc)
+SELECT s.t + interval '65 minutes', {ServerId}, CASE WHEN g % 3 = 0 THEN 'Sales' WHEN g % 3 = 1 THEN 'app' ELSE 'Tenant01' END, 1000 + (g % 3000), 1000 + (g % 3000),
+       'Regular', s.t + interval '10 minutes', s.t + interval '30 minutes', 'select 1', 1, 5, 300000 + g, s.t
+FROM generate_series(1, 12000) AS g
+CROSS JOIN LATERAL (SELECT timestamp '{Ts(fillerFirst)}' + (g % 180) * interval '1 minute' AS t) AS s;
 ANALYZE {Wide};", ct);
     }
 
@@ -187,6 +248,19 @@ ANALYZE {Wide};", ct);
 
     private static List<string> PageKeys(IEnumerable<ViewerQueryStoreRow> rows) =>
         rows.Select(r => string.Create(CultureInfo.InvariantCulture, $"{r.DatabaseName}/{r.QueryId}/{r.PlanId}")).Order(StringComparer.Ordinal).ToList();
+
+    /// <summary>The execution count of each row of <see cref="ExpectedPage"/> for a window ending at <paramref name="end"/>: the seed rows the
+    /// window places (<see cref="InWindow"/>), from the seed alone, not from any statement.</summary>
+    private static List<string> ExpectedExecutions(IReadOnlyList<string>? databases, int limit, DateTime? end) =>
+        Groups.Where(g => databases is null || (g.Database is { } d && databases.Contains(d)))
+            .Take(limit)
+            .Select(g => string.Create(CultureInfo.InvariantCulture,
+                $"{g.Database}/{g.QueryId}/{g.Number} x{ExecutionsPerRow * SeedRows(g).Count(r => InWindow(r, end))}"))
+            .Order(StringComparer.Ordinal)
+            .ToList();
+
+    private static List<string> PageExecutions(IEnumerable<ViewerQueryStoreRow> rows) =>
+        rows.Select(r => string.Create(CultureInfo.InvariantCulture, $"{r.DatabaseName}/{r.QueryId}/{r.PlanId} x{r.TotalExecutions}")).Order(StringComparer.Ordinal).ToList();
 
     private static void AddShared(NpgsqlCommand command, DateTime? end, IReadOnlyList<string>? databases)
     {
@@ -276,6 +350,14 @@ ANALYZE {Wide};", ct);
         await using var connection = await OpenSeededAsync(scratch, ct);
         await ExecAsync(connection, "SET enable_indexscan = off", ct);
 
+        /* #11145: the seed's two edge rows, so the closed and open ends read different executions and the window start has a row to leave out. */
+        Assert.All(Groups, g =>
+        {
+            var rows = SeedRows(g);
+            Assert.Equal(rows.Count(r => InWindow(r, LiteralEnd)) + 1, rows.Count(r => InWindow(r, null)));
+            Assert.Contains(rows, r => r.Start < WindowStart && r.Collected >= WindowStart);
+        });
+
         var compared = 0;
         var nullKeyRounds = 0;
         foreach (var statements in AllStatements())
@@ -309,6 +391,12 @@ ANALYZE {Wide};", ct);
                     var (page, _) = await ViewerDataService.ReadTablePageByKeysAsync(
                         connection, null, statements.ByKeysSql, ServerId, WindowStart, end, Top, databases, keys, ct, served, statements.PerKey);
                     Assert.Equal(ExpectedPage(databases, limit), PageKeys(page));
+
+                    /* #11145: each row's executions, against the seed's rows in the window. The row an hour before the window and collected
+                       inside it counts in no shape, the row at or after the literal end only at an open end, and the rows with no interval
+                       start on the run's days in every shape, read from the built days by a rollup statement and by the arm without a start
+                       otherwise. */
+                    Assert.Equal(ExpectedExecutions(databases, limit, end), PageExecutions(page));
 
                     if (limit == 5)
                     {
@@ -388,7 +476,12 @@ ANALYZE {Wide};", ct);
                 if (leaf.Loops > 0)
                 {
                     /* Red with the per-key arms taken out where the planner reads each leaf once, with the ANY arrays and no pair equality. */
-                    Assert.True(SearchesByThePair(leaf.Conditions), $"{statements.Label}: {leaf.Relation} does not search by the pair: {leaf.Conditions}");
+                    Assert.True(SearchesByThePair(leaf.Conditions), $"{statements.Label}: {leaf.Relation} does not search by the pair: {leaf.Conditions}\nplan node: {leaf.Node}");
+
+                    /* #11145: each kept pair has FillerPerPair rows below every arm's first_execution_time floor, so a search by the pair
+                       inside the floor reads a handful of rows per run and a read of the pair's whole range reads all of those. */
+                    Assert.True(leaf.Read < FillerPerPair,
+                        $"{statements.Label}: {leaf.Relation} read {leaf.Read} rows a run, the kept pair's rows outside the window among them: {leaf.Conditions}\nplan node: {leaf.Node}");
                 }
             }
 
@@ -410,7 +503,7 @@ ANALYZE {Wide};", ct);
                 Assert.True(leaf.Indexes.Any(i => i.StartsWith(PairIndex, StringComparison.Ordinal)),
                     $"{statements.Label}: {leaf.Relation} read its rows through [{string.Join(", ", leaf.Indexes)}], not the pair index: {leaf.Conditions}");
                 Assert.True(leaf.Conditions.IndexOf("Index: ", StringComparison.Ordinal) is var at && at >= 0 && SearchesByThePair(leaf.Conditions[at..]),
-                    $"{statements.Label}: {leaf.Relation} has no index condition on the pair: {leaf.Conditions}");
+                    $"{statements.Label}: {leaf.Relation} has no index condition on the pair: {leaf.Conditions}\nplan node: {leaf.Node}");
             }
         }
     }
@@ -459,14 +552,15 @@ ANALYZE {Wide};", ct);
                 var ran = (await IntervalLeavesAsync(connection, statements, chosen?.Sql ?? statements.ByKeysSql, keys, chosen is not null, ct)).Where(s => s.Loops > 0).ToList();
                 Assert.True(ran.Count > 0, $"{label}: no interval leaf ran");
                 Assert.True(ran.All(s => SearchesByThePair(s.Conditions) == built),
-                    $"{label}: " + string.Join(" | ", ran.Select(s => $"{s.Relation} x{s.Loops}: {s.Conditions}")));
+                    $"{label}: " + string.Join(" | ", ran.Where(s => SearchesByThePair(s.Conditions) != built).Select(s => $"{s.Relation} x{s.Loops}: {s.Conditions}\nplan node: {s.Node}")));
             }
         }
     }
 
     /// <summary>One scan of an interval-table leaf in a run plan: the leaf, its conditions (index conditions marked "Index:"), how many times
-    /// it ran, the rows it returned per run, the indexes it read, and the arm it belongs to (its nearest Append or nested loop).</summary>
-    private sealed record Leaf(string Relation, string Conditions, long Loops, double Rows, IReadOnlyList<string> Indexes, int Arm);
+    /// it ran, the rows it returned per run, the rows it read per run (those returned and those its filter and recheck removed), the indexes
+    /// it read, the arm it belongs to (its nearest Append or nested loop), and the scan's plan node as JSON, for a failure message.</summary>
+    private sealed record Leaf(string Relation, string Conditions, long Loops, double Rows, double Read, IReadOnlyList<string> Indexes, int Arm, string Node);
 
     /// <summary><paramref name="sql"/> run under EXPLAIN ANALYZE with <paramref name="statements"/>' parameters for <paramref name="keys"/>,
     /// and its interval-table leaf scans, also written to the test output for a red run's diagnosis.</summary>
@@ -481,15 +575,18 @@ ANALYZE {Wide};", ct);
         Collect(plan.RootElement[0].GetProperty("Plan"), scans, 0, ref groups);
         var leaves = scans.Where(s => s.Relation.StartsWith("query_store_interval_wide", StringComparison.Ordinal)).ToList();
         TestContext.Current.TestOutputHelper?.WriteLine($"{statements.Label}: " + string.Join(" | ",
-            leaves.Select(l => $"arm {l.Arm} {l.Relation} x{l.Loops} rows {l.Rows} [{string.Join(", ", l.Indexes)}]: {l.Conditions}")));
+            leaves.Select(l => $"arm {l.Arm} {l.Relation} x{l.Loops} rows {l.Rows} read {l.Read} [{string.Join(", ", l.Indexes)}]: {l.Conditions}")));
         return leaves;
     }
 
-    /// <summary>Whether <paramref name="conditions"/> hold the pair's two equalities. EXPLAIN names the pair by the DISTINCT's own columns
-    /// (fk.fk_*) or by the unnest under it (u.*, u_1.* for a second copy of the arm).</summary>
+    /// <summary>Whether <paramref name="conditions"/> hold the pair's two equalities: an <c>=</c> with the column's name on both sides, by
+    /// the column names alone. EXPLAIN qualifies either side by whatever alias it deparses (the DISTINCT's fk.fk_*, the unnest's u.* or u_1.*,
+    /// a leaf's own name) and may cast it, so neither the alias nor the cast is matched.</summary>
     private static bool SearchesByThePair(string conditions) =>
-        System.Text.RegularExpressions.Regex.IsMatch(conditions, @"\(database_name = (?:fk\.fk_database_name|u(?:_\d+)?\.database_name)\)")
-        && System.Text.RegularExpressions.Regex.IsMatch(conditions, @"\(query_id = (?:fk\.fk_query_id|u(?:_\d+)?\.query_id)\)");
+        PairEquality("database_name").IsMatch(conditions) && PairEquality("query_id").IsMatch(conditions);
+
+    private static System.Text.RegularExpressions.Regex PairEquality(string column) => new(
+        $@"(?<![\w.])(?:\w+\.)?\w*{column}\)?(?:::[\w ]+)? = \(?(?:\w+\.)?\w*{column}\b", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     /// <summary>The scans of a plan, by the relation read, with the conditions they carry (a bitmap scan's index conditions marked "Index:"),
     /// how many times they ran, the rows they returned, the indexes under them and the nearest Append or nested loop above them.</summary>
@@ -507,8 +604,15 @@ ANALYZE {Wide};", ct);
             var conditions = new List<string>();
             var indexes = new List<string>();
             Conditions(present, conditions, indexes, isScan: true);
+            var rows = node.GetProperty("Actual Rows").GetDouble();
+            var read = rows;
+            foreach (var removed in new[] { "Rows Removed by Filter", "Rows Removed by Index Recheck" })
+            {
+                read += node.TryGetProperty(removed, out var count) ? count.GetDouble() : 0;
+            }
+
             scans.Add(new Leaf(relation.GetString()!, string.Join(" ", conditions), node.GetProperty("Actual Loops").GetInt64(),
-                node.GetProperty("Actual Rows").GetDouble(), indexes, arm));
+                rows, read, indexes, arm, JsonSerializer.Serialize(node)));
             return;
         }
 
