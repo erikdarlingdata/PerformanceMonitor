@@ -167,6 +167,8 @@ public sealed class ViewerAppSettings
 
     public bool AlertLongRunningJobEnabled { get; set; } = true;
     public int AlertLongRunningJobMultiplier { get; set; } = 3;
+    /* #10165: the absolute limit in minutes, 0 = off. */
+    public int AlertLongRunningJobMaxMinutes { get; set; }
     public bool AlertFailedJobEnabled { get; set; } = true;
     public int AlertFailedJobLookbackMinutes { get; set; } = 60;
 
@@ -246,6 +248,7 @@ public sealed class ViewerAppSettings
         AlertLowDiskThresholdPercent = Clamp(AlertLowDiskThresholdPercent, 0, 100, 10);
         AlertLowDiskThresholdGb = Clamp(AlertLowDiskThresholdGb, 0, int.MaxValue, 5);
         AlertLongRunningJobMultiplier = Clamp(AlertLongRunningJobMultiplier, 2, 20, 3);
+        AlertLongRunningJobMaxMinutes = Clamp(AlertLongRunningJobMaxMinutes, 0, 10080, 0);
         AlertFailedJobLookbackMinutes = Clamp(AlertFailedJobLookbackMinutes, 1, 1440, 60);
         AlertCooldownMinutes = Clamp(AlertCooldownMinutes, 1, 120, 5);
         EmailCooldownMinutes = Clamp(EmailCooldownMinutes, 1, 120, 15);
