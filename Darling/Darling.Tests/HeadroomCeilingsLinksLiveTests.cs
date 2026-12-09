@@ -73,6 +73,54 @@ VALUES (1, $3::timestamp - interval '2 hours', $1, $2, 'db', 101, 'PR_101'), (2,
             @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, delta_spills, sample_interval_seconds)
 VALUES (987654321, $3::timestamp - interval '3 hours', $1, $2, 'db', '0x01', '0x0F', NULL, NULL, 0, 16, 3600)",
             BoxId, BoxServer, DarlingMcpTestData.Naive(AsOf));
+
+        /* #11159: every row of the two listed queries stores a plan that asks for no index, so neither has a missing_index link and the
+           links_note counts no query without a stored plan. */
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            @"UPDATE collect.query_stats SET query_plan_xml = $2 WHERE server_id = $1 AND query_hash IN ('0x01', '0x02')",
+            BoxId, Plan());
+    }
+
+    /// <summary>A one-statement plan holding one missing-index group per request, each an equality column on its table plus an
+    /// inequality and an included column, at its impact. No request gives a plan that asks for no index.</summary>
+    private static string Plan(params (string Table, double Impact)[] requests) =>
+        "<ShowPlanXML xmlns=\"http://schemas.microsoft.com/sqlserver/2004/07/showplan\" Version=\"1.564\" Build=\"16.0.4215.2\">"
+        + "<BatchSequence><Batch><Statements>"
+        + "<StmtSimple StatementText=\"SELECT * FROM dbo.t WHERE c = 1\" StatementId=\"1\" StatementCompId=\"1\" StatementType=\"SELECT\" "
+        + "StatementSubTreeCost=\"5\" StatementOptmLevel=\"FULL\"><QueryPlan CachedPlanSize=\"16\" CompileTime=\"1\" CompileCPU=\"1\" CompileMemory=\"104\">"
+        + (requests.Length == 0 ? "" : "<MissingIndexes>" + string.Concat(requests.Select(r =>
+            "<MissingIndexGroup Impact=\"" + r.Impact.ToString(CultureInfo.InvariantCulture) + "\">"
+            + "<MissingIndex Database=\"[db]\" Schema=\"[dbo]\" Table=\"[" + r.Table + "]\">"
+            + "<ColumnGroup Usage=\"EQUALITY\"><Column Name=\"[" + r.Table + "_eq]\" ColumnId=\"1\"/></ColumnGroup>"
+            + "<ColumnGroup Usage=\"INEQUALITY\"><Column Name=\"[" + r.Table + "_range]\" ColumnId=\"2\"/></ColumnGroup>"
+            + "<ColumnGroup Usage=\"INCLUDE\"><Column Name=\"[" + r.Table + "_inc]\" ColumnId=\"3\"/></ColumnGroup>"
+            + "</MissingIndex></MissingIndexGroup>")) + "</MissingIndexes>")
+        + "<RelOp NodeId=\"0\" PhysicalOp=\"Table Scan\" LogicalOp=\"Table Scan\" EstimateRows=\"100\" EstimateIO=\"1\" EstimateCPU=\"0.1\" AvgRowSize=\"9\" "
+        + "EstimatedTotalSubtreeCost=\"5\" TableCardinality=\"100\" Parallel=\"0\" EstimateRebinds=\"0\" EstimateRewinds=\"0\" EstimatedExecutionMode=\"Row\">"
+        + "<OutputList/><TableScan Ordered=\"0\" ForcedIndex=\"0\" ForceScan=\"0\" NoExpandHint=\"0\" Storage=\"RowStore\"><DefinedValues/>"
+        + "<Object Database=\"[db]\" Schema=\"[dbo]\" Table=\"[t]\" IndexKind=\"Heap\" Storage=\"RowStore\"/>"
+        + "</TableScan></RelOp></QueryPlan></StmtSimple>"
+        + "</Statements></Batch></BatchSequence></ShowPlanXML>";
+
+    /// <summary>Stores <paramref name="xml"/> as gzip bytes in the plan dimension and points 0x01's row at <paramref name="at"/> to it, its
+    /// own text column empty, as plans written since V54 are stored.</summary>
+    private static async Task GzipPlanAsync(NpgsqlConnection c, CancellationToken ct, DateTime at, string xml)
+    {
+        var digest = PayloadDimensions.Digest(xml);
+        await using (var dim = new NpgsqlCommand("INSERT INTO collect.query_plan_dim (digest, query_plan_gz, last_seen) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING", c))
+        {
+            dim.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bytea, Value = digest });
+            dim.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bytea, Value = PayloadDimensions.CompressContent(xml) });
+            dim.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DarlingMcpTestData.Naive(at));
+            await dim.ExecuteNonQueryAsync(ct);
+        }
+
+        await using var row = new NpgsqlCommand(
+            "UPDATE collect.query_stats SET query_plan_xml = NULL, query_plan_digest = $3 WHERE server_id = $1 AND query_hash = '0x01' AND collection_time = $2", c);
+        row.Parameters.AddWithValue(BoxId);
+        row.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, DarlingMcpTestData.Naive(at));
+        row.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bytea, Value = digest });
+        Assert.Equal(1, await row.ExecuteNonQueryAsync(ct));
     }
 
     private static List<JsonElement> Consumers(JsonElement ceilings) => ceilings.GetProperty("consumers").EnumerateArray().ToList();
@@ -112,6 +160,7 @@ VALUES (987654321, $3::timestamp - interval '3 hours', $1, $2, 'db', '0x01', '0x
                 query_id: a.TryGetProperty("query_id", out var queryId) ? queryId.GetInt64() : null, cancellationToken: ct),
             "get_query_trend" => DarlingMcpTrendTools.GetQueryTrend(postgres, Text("query_hash")!, Text("database_name")!, Text("server_name"),
                 hours_back: Int("hours_back"), as_of: Text("as_of"), cancellationToken: ct),
+            "analyze_query_plan" => DarlingMcpPlanTools.AnalyzeQueryPlan(postgres, Text("query_hash")!, Text("server_name"), Text("database_name"), cancellationToken: ct),
             var other => throw new InvalidOperationException($"no tool {other}"),
         };
     }
@@ -403,6 +452,167 @@ FROM generate_series(301, 380) AS q",
             finally
             {
                 DarlingMcpHeadroomCeilings.TestOnlyBeforeLinksRead.Value = null;
+            }
+        });
+    }
+
+    /// <summary>Every missing_indexes[] row under <paramref name="node"/>.</summary>
+    private static IEnumerable<JsonElement> MissingIndexes(JsonElement node) => node.ValueKind switch
+    {
+        JsonValueKind.Object => node.EnumerateObject().SelectMany(p => p.Name == "missing_indexes" && p.Value.ValueKind == JsonValueKind.Array
+            ? p.Value.EnumerateArray()
+            : MissingIndexes(p.Value)),
+        JsonValueKind.Array => node.EnumerateArray().SelectMany(MissingIndexes),
+        _ => [],
+    };
+
+    private static string?[] Texts(JsonElement array) => array.EnumerateArray().Select(e => e.GetString()).ToArray();
+
+    private static string[] Sources(JsonElement consumer) =>
+        consumer.GetProperty("links").EnumerateArray().Select(l => l.GetProperty("source").GetString()!).ToArray();
+
+    /// <summary>#11159: a listed query whose newest stored plan in the window asks for an index gets one missing_index link per database:
+    /// the costliest request by impact, with the table and column lists exactly as analyze_query_plan's missing_indexes[] shows them when
+    /// called with the link's own args, the count of the plan's requests, and the shared caveat byte for byte. 0x02's plan is stored as
+    /// text on its own row and 0x01's as gzip bytes in the plan dimension. The reply carries no create_statement and no CREATE INDEX. 0x02
+    /// then has four kinds, so its oldest sighting, the spill, is the one links_left_off counts.</summary>
+    [Fact]
+    public async Task AConsumerWhosePlanAsksForAnIndex_GetsAMissingIndexLink()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
+        {
+            await SeedAsync(c, ct);
+            /* 0x02's newest row, half an hour before as_of in an hour that is not a crossing hour, stores a plan with two requests. */
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds, query_plan_xml)
+VALUES (987654322, $3::timestamp - interval '30 minutes', $1, $2, 'db', '0x02', '0x0E', NULL, NULL, 0, 3600, $4)",
+                BoxId, BoxServer, DarlingMcpTestData.Naive(AsOf), Plan(("orders", 40), ("lines", 91.5)));
+            /* 0x01's newest row, three hours before as_of, points at a gzip plan with one request. */
+            await GzipPlanAsync(c, ct, AsOf.AddHours(-3), Plan(("users", 62.25)));
+        }, async (postgres, ct) =>
+        {
+            var root = await HeadroomCeilingsReadLiveTests.ProjectAsync(postgres, BoxServer, ct);
+            var reply = root.GetRawText();
+            Assert.DoesNotContain("create_statement", reply, StringComparison.Ordinal);
+            Assert.DoesNotContain("CREATE INDEX", reply, StringComparison.OrdinalIgnoreCase);
+            var ceilings = root.GetProperty("ceilings");
+            Assert.Equal(JsonValueKind.Null, ceilings.GetProperty("links_note").ValueKind);
+
+            var big = Assert.Single(Consumers(ceilings), x => x.GetProperty("key").GetString() == "0x02");
+            Assert.Equal(new[] { "missing_index", "forced_plan", "plan_correction" }, Sources(big));
+            Assert.Equal(1, big.GetProperty("links_left_off").GetInt32());
+            var small = Assert.Single(Consumers(ceilings), x => x.GetProperty("key").GetString() == "0x01");
+            Assert.Equal(new[] { "missing_index" }, Sources(small));
+
+            foreach (var (consumer, table, requests) in new[] { (big, "lines", 2), (small, "users", 1) })
+            {
+                var link = Assert.Single(consumer.GetProperty("links").EnumerateArray(), l => l.GetProperty("source").GetString() == "missing_index");
+                Assert.Equal("analyze_query_plan", link.GetProperty("tool").GetString());
+                var args = link.GetProperty("args");
+                Assert.Equal(new[] { "database_name", "query_hash", "server_name" },
+                    args.EnumerateObject().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray());
+                Assert.Equal(consumer.GetProperty("key").GetString(), args.GetProperty("query_hash").GetString());
+                Assert.Equal("db", args.GetProperty("database_name").GetString());
+                Assert.Equal(BoxServer, args.GetProperty("server_name").GetString());
+                Assert.Equal(PerformanceMonitor.PlanAnalysis.McpPlanAnalysisFormatter.MissingIndexCaveat, link.GetProperty("caveat").GetString());
+                Assert.Equal(requests, link.GetProperty("requests").GetInt32());
+
+                /* The request as analyze_query_plan shows it, called with the link's own args: the costliest of its missing_indexes[]. */
+                var json = await CallAsync(postgres, link, ct);
+                Assert.False(McpHelpers.IsErrorEnvelope(json), json);
+                using var doc = JsonDocument.Parse(json);
+                var shown = MissingIndexes(doc.RootElement).ToList();
+                Assert.Equal(requests, shown.Count);
+                var costliest = shown.OrderByDescending(m => m.GetProperty("impact").GetDouble()).First();
+                Assert.Contains(table, costliest.GetProperty("table").GetString(), StringComparison.Ordinal);
+                Assert.Equal(costliest.GetProperty("table").GetString(), link.GetProperty("table").GetString());
+                foreach (var name in new[] { "equality_columns", "inequality_columns", "include_columns" })
+                {
+                    Assert.NotEmpty(Texts(costliest.GetProperty(name)));
+                    Assert.Equal(Texts(costliest.GetProperty(name)), Texts(link.GetProperty(name)));
+                }
+            }
+        });
+    }
+
+    /// <summary>#11159: the newest stored plan decides. 0x02's oldest crossing-hour row in the lookback (Wednesday 11-11 14:30) stored a
+    /// plan that asked for an index, and every newer row's plan asks for none, as after a recompile with the index in place, so no
+    /// missing_index link is given.</summary>
+    [Fact]
+    public async Task ANewerPlanWithoutTheRequest_EndsTheLink()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
+        {
+            await SeedAsync(c, ct);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"UPDATE collect.query_stats SET query_plan_xml = $3 WHERE server_id = $1 AND query_hash = '0x02' AND collection_time = $2",
+                BoxId, DarlingMcpTestData.Naive(new DateTime(2026, 11, 11, 14, 30, 0, DateTimeKind.Utc)), Plan(("orders", 80)));
+        }, async (postgres, ct) =>
+        {
+            var ceilings = (await HeadroomCeilingsReadLiveTests.ProjectAsync(postgres, BoxServer, ct)).GetProperty("ceilings");
+            Assert.Equal(JsonValueKind.Null, ceilings.GetProperty("links_note").ValueKind);
+            var big = Assert.Single(Consumers(ceilings), x => x.GetProperty("key").GetString() == "0x02");
+            Assert.Equal(new[] { "forced_plan", "plan_correction", "spill" }, Sources(big));
+            Assert.Equal(0, big.GetProperty("links_left_off").GetInt32());
+        });
+    }
+
+    /// <summary>#11159: a listed query with no stored plan in the window has no missing_index link, and links_note counts it in one
+    /// sentence, so its absent link is not read as a plan that asks for nothing. With both listed queries' plans gone, it counts two.</summary>
+    [Fact]
+    public async Task AConsumerWithNoStoredPlan_HasNoLink_AndTheNoteCountsIt()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(async (c, ct) =>
+        {
+            await SeedAsync(c, ct);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"UPDATE collect.query_stats SET query_plan_xml = NULL WHERE server_id = $1 AND query_hash = '0x01'", BoxId);
+        }, async (postgres, ct) =>
+        {
+            var ceilings = (await HeadroomCeilingsReadLiveTests.ProjectAsync(postgres, BoxServer, ct)).GetProperty("ceilings");
+            Assert.Equal(
+                "1 listed query has no stored plan in the section's window, so it cannot show a missing_index link, and the lack of one does not mean its plan asks for no index.",
+                ceilings.GetProperty("links_note").GetString());
+            var small = Assert.Single(Consumers(ceilings), x => x.GetProperty("key").GetString() == "0x01");
+            Assert.Empty(Sources(small));
+
+            await using (var clear = postgres.CreateCommand("UPDATE collect.query_stats SET query_plan_xml = NULL WHERE query_hash = '0x02'"))
+            {
+                await clear.ExecuteNonQueryAsync(ct);
+            }
+
+            var both = (await HeadroomCeilingsReadLiveTests.ProjectAsync(postgres, BoxServer, ct)).GetProperty("ceilings");
+            Assert.Equal(
+                "2 listed queries have no stored plan in the section's window, so they cannot show a missing_index link, and the lack of one does not mean their plans ask for no index.",
+                both.GetProperty("links_note").GetString());
+            Assert.All(Consumers(both), x => Assert.DoesNotContain("missing_index", Sources(x)));
+        });
+    }
+
+    /// <summary>#11159: the stored plans of every listed query are read in one statement, the same one for 1 listed query as for 10, not
+    /// one per consumer. A control command counted once first, so a counter that cannot see the text fails loudly instead of counting 0.</summary>
+    [Fact]
+    public async Task TheLinksReadSendsOneStatementForEveryConsumer()
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(SeedAsync, async (postgres, ct) =>
+        {
+            var database = new NpgsqlConnectionStringBuilder(postgres.ConnectionString).Database!;
+            using (var control = new NpgsqlCommandCounter(database, "l11159_links_control"))
+            {
+                await using var command = postgres.CreateCommand("SELECT 1 AS l11159_links_control");
+                await command.ExecuteScalarAsync(ct);
+                Assert.Equal(1, control.Count);
+            }
+
+            var hashes = new[] { "0x02" }.Concat(Enumerable.Range(0, 9).Select(i => "0x" + (0x30 + i).ToString("X2", CultureInfo.InvariantCulture))).ToList();
+            foreach (var listed in new[] { 1, 10 })
+            {
+                using var counter = new NpgsqlCommandCounter(database, "DISTINCT ON (s.query_hash, s.database_name)", "query_plan_dim");
+                var read = await DarlingHeadroomReader.ReadCeilingsMissingIndexLinksAsync(
+                    postgres, BoxId, HeadroomCeilingsReadLiveTests.From, AsOf, hashes.Take(listed).ToList(), 30, ct);
+                Assert.Equal(1, counter.Count);
+                /* 0x02 stores a plan, and the other nine are hashes with no row. */
+                Assert.Equal(listed - 1, read.WithoutPlan);
             }
         });
     }

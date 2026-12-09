@@ -67,7 +67,8 @@ internal static class DarlingMcpHeadroomCeilings
     /// <summary>The engine's answer and the findings read for its listed query consumers (#10533), keyed by query hash. A null
     /// <paramref name="Links"/> is no links read: one that failed or timed out, or a saved projection's section, which reads none
     /// (<see cref="DarlingMcpSavedCeilings"/>), and <paramref name="LinksNote"/> says which. On a read that
-    /// succeeded, <paramref name="LinksNote"/> names the spill source's shorter reach when it has one (<see cref="SpillReachNote"/>).
+    /// succeeded, <paramref name="LinksNote"/> names the spill source's shorter reach when it has one (<see cref="SpillReachNote"/>) and
+    /// counts the listed query consumers with no stored plan when there are any (<see cref="NoStoredPlanNote"/>).
     /// <paramref name="AsOfUtc"/> is the section's window end, which a spill link passes as its as_of (<see cref="LinkWindow"/>).</summary>
     internal sealed record CeilingsFit(
         CeilingsResult Result, IReadOnlyDictionary<string, IReadOnlyList<CeilingConsumerLink>>? Links, string? LinksNote = null,
@@ -181,6 +182,23 @@ internal static class DarlingMcpHeadroomCeilings
                 $"{source}, so they cover {DarlingPlanRiskRead.SpillCoveredSpan(floor, end)} of the section's {lookbackHours} hours. A consumer's empty links then means no spill in that reach, and no forced plan or plan correction in the whole lookback.");
     }
 
+    /// <summary>The links_note sentence when <paramref name="withoutPlan"/> listed query consumers have no stored plan in the section's window
+    /// (#11159): a missing_index link reads the newest stored plan, so such a consumer cannot show one, and its absence there is not a plan
+    /// that asks for no index. Null when every listed query consumer has a stored plan.</summary>
+    internal static string? NoStoredPlanNote(int withoutPlan) => withoutPlan switch
+    {
+        <= 0 => null,
+        1 => "1 listed query has no stored plan in the section's window, so it cannot show a missing_index link, and the lack of one does not mean its plan asks for no index.",
+        _ => string.Create(Inv, $"{withoutPlan} listed queries have no stored plan in the section's window, so they cannot show a missing_index link, and the lack of one does not mean their plans ask for no index."),
+    };
+
+    /// <summary>The links_note sentences that apply, in order, joined by a space. Null when none does.</summary>
+    private static string? LinksNote(params string?[] sentences)
+    {
+        var present = sentences.Where(s => !string.IsNullOrEmpty(s)).ToList();
+        return present.Count == 0 ? null : string.Join(" ", present);
+    }
+
     /// <summary>
     /// The findings the store holds for <paramref name="result"/>'s listed query consumers (#10533), read only when it lists one, under
     /// the section's own deadline (<paramref name="token"/>). No source keys a procedure, so a procedure's links are always empty. A read
@@ -210,16 +228,22 @@ internal static class DarlingMcpHeadroomCeilings
             var rollupsOf = TestOnlyRollupsOf.Value;
             var read = await StoreReadDeadline.WithinAsync(
                 t => DarlingHeadroomReader.ReadCeilingsLinksAsync(postgres, serverId, start, end, hashes, commandTimeoutSeconds, t), token);
+            var missingIndex = await StoreReadDeadline.WithinAsync(
+                t => DarlingHeadroomReader.ReadCeilingsMissingIndexLinksAsync(postgres, serverId, start, end, hashes, commandTimeoutSeconds, t), token);
             var spillFloor = await StoreReadDeadline.WithinAsync(
                 t => DarlingHeadroomReader.ReadSpillReachFloorAsync(postgres, start, DateTime.UtcNow, rollupsOf, t), token);
-            /* A spill older than the spill reach links to an answer that does not hold it, so it is not linked, and the note says so. */
-            var links = spillFloor is not { } floor
-                ? read
-                : read.ToDictionary(
-                    p => p.Key,
-                    p => (IReadOnlyList<CeilingConsumerLink>)p.Value.Where(l => l.Source != DarlingHeadroomReader.SpillLinkSource || l.SeenUtc >= floor).ToList(),
-                    StringComparer.Ordinal);
-            return new(result, links, SpillReachNote(spillFloor, start, end), AsOfUtc: end, ServerName: serverName);
+            /* A spill older than the spill reach links to an answer that does not hold it, so it is not linked, and the note says so. The
+               missing_index links join each consumer's list newest sighting first, after a store link seen at the same instant. */
+            var links = read.ToDictionary(
+                p => p.Key,
+                p => (IReadOnlyList<CeilingConsumerLink>)p.Value
+                    .Where(l => spillFloor is not { } floor || l.Source != DarlingHeadroomReader.SpillLinkSource || l.SeenUtc >= floor)
+                    .Concat(missingIndex.Links.TryGetValue(p.Key, out var mi) ? mi : [])
+                    .OrderByDescending(l => l.SeenUtc)
+                    .ToList(),
+                StringComparer.Ordinal);
+            return new(result, links, LinksNote(SpillReachNote(spillFloor, start, end), NoStoredPlanNote(missingIndex.WithoutPlan)),
+                AsOfUtc: end, ServerName: serverName);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
@@ -339,6 +363,7 @@ internal static class DarlingMcpHeadroomCeilings
     internal const string ForcedPlansTool = "get_forced_plans";
     internal const string PlanCorrectionsTool = "get_plan_corrections";
     internal const string QueryTrendTool = "get_query_trend";
+    internal const string AnalyzeQueryPlanTool = "analyze_query_plan";
 
     private static int? LinksLeftOff(CeilingsFit fit, ConsumerCeiling consumer) =>
         fit.Links is null ? null
@@ -350,6 +375,25 @@ internal static class DarlingMcpHeadroomCeilings
     /// the consumer's Query Store query id, so the tool's default page holds the consumer's rows whatever else its database holds.</summary>
     private static object LinkNode(CeilingConsumerLink link, string queryHash, DateTime? sectionEndUtc, string? serverName)
     {
+        /* #11159: a missing_index link shows the request's table and column lists as analyze_query_plan's missing_indexes[] names them,
+           always beside the shared caveat (CONTRIBUTING.md), and never the request as a statement to run. analyze_query_plan takes no
+           window, so the link passes none. */
+        if (link.Source == DarlingHeadroomReader.MissingIndexLinkSource && link.Index is { } index)
+        {
+            return new
+            {
+                source = link.Source,
+                table = index.Table,
+                equality_columns = index.EqualityColumns,
+                inequality_columns = index.InequalityColumns,
+                include_columns = index.IncludeColumns,
+                requests = index.Requests,
+                caveat = PerformanceMonitor.PlanAnalysis.McpPlanAnalysisFormatter.MissingIndexCaveat,
+                tool = AnalyzeQueryPlanTool,
+                args = new { server_name = serverName, query_hash = queryHash, database_name = link.DatabaseName },
+            };
+        }
+
         var tool = link.Source switch
         {
             DarlingHeadroomReader.ForcedPlanLinkSource => ForcedPlansTool,
