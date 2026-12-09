@@ -280,3 +280,12 @@ public sealed class FinOpsStorageGrowthViewTests
     public void ObjectCap_FallsOnlyForWindowsOverThirtyDays(int days, int cap) =>
         Assert.Equal(cap, DarlingMcpFinOpsTools.StorageGrowthObjectCap(days));
 }
+
+internal static class StorageGrowthTestExtensions
+{
+    public static T Also<T>(this T value, Action<T> action)
+    {
+        action(value);
+        return value;
+    }
+}
