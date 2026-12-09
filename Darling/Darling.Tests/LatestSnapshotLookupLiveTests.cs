@@ -338,7 +338,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
             ("index_object_stats", "DarlingFinOpsStorageGrowthReader.ObjectIndexDetailSql", DarlingFinOpsStorageGrowthReader.ObjectIndexDetailSql,
                 () => [Int(FreshId), Text(Db), Text("dbo"), Text("Orders"), Stamp(now)]),
             ("running_jobs", "DarlingAlertReadAdapter.AnomalousJobsSql", DarlingAlertReadAdapter.AnomalousJobsSql,
-                () => [Int(FreshId), new NpgsqlParameter<decimal> { TypedValue = 200m }, Stamp(now)]),
+                () => [Int(FreshId), new NpgsqlParameter<decimal> { TypedValue = 200m }, Stamp(now), Int(120)]),
             ("database_states", "DarlingCollectorRunner.PruneOrphanedDatabaseStateKeysSql", DarlingCollectorRunner.PruneOrphanedDatabaseStateKeysSql,
                 () => [Int(FreshId), Text(QueryStoreOpenIntervalState.StateCollectorName), Text(QueryStoreOpenIntervalState.WatermarkKeyPrefix), Stamp(now)]),
         };
