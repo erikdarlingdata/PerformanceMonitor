@@ -352,8 +352,8 @@ WHERE applied_change_id = $1
   AND state = 'recorded'
   AND control_server_ids IS NULL";
 
-    /* #11179: the one lock a record's insert, a remove and a measure write each take first, in their own transaction, so the three never
-       interleave. No other caller takes this key. */
+    /* #11179: the one lock a record's insert, a remove, the pass's reopen after a new record and a measure write each take first, in their
+       own transaction, so the four never interleave. No other caller takes this key. */
     private const string WriteLockSql = "SELECT pg_advisory_xact_lock(hashtextextended('perfcast_applied_change_write', 10536))";
 
     /* A measurement never names the control set: the set chosen at start is kept as written. It writes only while the other records in
@@ -445,14 +445,23 @@ WHERE applied_change_id = $1
     }
 
     /// <summary>Returns to measuring every measured row that a record made after its measurement falls inside the windows of, on the row's
-    /// server or on one of its controls, and answers how many. The control set is kept, and the pass measures each again.</summary>
+    /// server or on one of its controls, and answers how many. The control set is kept, and the pass measures each again. The update runs
+    /// in its own transaction after <see cref="WriteLockSql"/>, so it never takes row locks against a remove's (#11179).</summary>
     public static async Task<int> ReopenAsync(NpgsqlDataSource postgres, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(postgres);
-        await using var command = postgres.CreateCommand(ReopenSql);
-        command.CommandTimeout = commandTimeoutSeconds;
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = AppliedChangeRules.WindowHours });
-        return await command.ExecuteNonQueryAsync(cancellationToken);
+        await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await LockWritesAsync(connection, transaction, commandTimeoutSeconds, cancellationToken);
+        int reopened;
+        await using (var command = new NpgsqlCommand(ReopenSql, connection, transaction) { CommandTimeout = commandTimeoutSeconds })
+        {
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = AppliedChangeRules.WindowHours });
+            reopened = await command.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+        return reopened;
     }
 
     /// <summary>
@@ -466,8 +475,8 @@ WHERE applied_change_id = $1
         ArgumentNullException.ThrowIfNull(postgres);
         await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        /* #11179: the lock comes before the DELETE, so two removes, or a remove and a measure write, queue on it instead of taking row
-           locks in opposite orders. */
+        /* #11179: the lock comes before the DELETE, so two removes, a remove and the pass's reopen, or a remove and a measure write, queue
+           on it instead of taking row locks in opposite orders. */
         await LockWritesAsync(connection, transaction, commandTimeoutSeconds, cancellationToken);
         PerfCastAppliedChange? removed = null;
         await using (var delete = new NpgsqlCommand(RemoveSql, connection, transaction) { CommandTimeout = commandTimeoutSeconds })

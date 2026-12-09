@@ -1897,6 +1897,39 @@ public sealed class PerfCastAppliedChangesLiveTests
         });
     }
 
+    /// <summary>#11179: the pass's reopen after a new record takes the write lock first, so a remove holding it (here a held transaction
+    /// that takes only the lock) makes the reopen wait on the lock, and once that commits the reopen runs and answers its count.</summary>
+    [Fact]
+    public async Task ThePassReopen_WaitsOnTheWriteLock_AndThenReopensTheRow()
+    {
+        await WithStoreAsync(Servers(1), async (postgres, connection, ct) =>
+        {
+            /* A measured row, and a control's record made after that measurement inside its windows, so the reopen updates one row. */
+            var applied = Now.AddDays(-9);
+            long id = await StoreRecordAsync(postgres, Changed, applied, ct);
+            await ExecAsync(connection, ct,
+                "UPDATE config.perfcast_applied_changes SET state = 'measured', control_server_ids = $2, controls_chosen_at = $3, measured_at = $4, result = $5::jsonb WHERE applied_change_id = $1",
+                id, new[] { Changed + 1 }, applied.AddDays(1), Now.AddHours(-1), "{\"state\": \"measured\"}");
+            await StoreRecordAsync(postgres, Changed + 1, applied.AddDays(2), ct, recordedAt: Now.AddMinutes(-30));
+
+            await using var held = await postgres.OpenConnectionAsync(ct);
+            await using var transaction = await held.BeginTransactionAsync(ct);
+            await using (var take = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended('perfcast_applied_change_write', 10536))", held, transaction))
+            {
+                await take.ExecuteNonQueryAsync(ct);
+            }
+
+            var reopen = PerfCastAppliedChangeStore.ReopenAsync(postgres, 30, ct);
+            string? waitEvent = await LockWaitAsync(connection, reopen, ct);
+            Assert.False(reopen.IsCompleted, "the pass's reopen did not wait for the write lock");
+            Assert.Equal("advisory", waitEvent);
+
+            await transaction.CommitAsync(ct);
+            Assert.Equal(1, await reopen);
+            Assert.Equal(AppliedChangeRules.StateMeasuring, (await RowAsync(connection, id, ct)).State);
+        });
+    }
+
     /// <summary>#11179: the joiners, the soft hyphen and U+FEFF are format characters that a Persian note or an emoji sequence holds, and
     /// the note and the reason accept them. The bidi isolates and marks are refused with the overrides.</summary>
     [Fact]
