@@ -84,14 +84,43 @@ internal static class StoreQueryDifferential
         return (Describe(oldColumns, oldRows, newColumns, newRows, options), oldRows.Count);
     }
 
+    /// <summary>
+    /// #11061: <see cref="AssertSameRowsAsync(NpgsqlConnection, string, string, IReadOnlyList{object?}, StoreDifferentialOptions?, CancellationToken)"/>
+    /// for a pair whose texts take different parameter lists (a rewrite that no longer reads one of the old text's parameters, which PostgreSQL
+    /// refuses to be sent). Each binder adds its own text's parameters, typed as the product binds them.
+    /// </summary>
+    public static async Task<int> AssertSameRowsAsync(
+        NpgsqlConnection connection, string oldSql, Action<NpgsqlCommand> bindOld, string newSql, Action<NpgsqlCommand> bindNew,
+        StoreDifferentialOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        options ??= new StoreDifferentialOptions();
+        ValidateOptions(options);
+        var (oldColumns, oldRows) = await ReadAsync(connection, oldSql, bindOld, cancellationToken);
+        var (newColumns, newRows) = await ReadAsync(connection, newSql, bindNew, cancellationToken);
+        var difference = Describe(oldColumns, oldRows, newColumns, newRows, options);
+        if (difference is not null)
+        {
+            Assert.Fail(difference);
+        }
+
+        return oldRows.Count;
+    }
+
+    private static Task<(string[] Columns, List<object?[]> Rows)> ReadAsync(
+        NpgsqlConnection connection, string sql, IReadOnlyList<object?> parameters, CancellationToken cancellationToken) =>
+        ReadAsync(connection, sql, command =>
+        {
+            foreach (var value in parameters)
+            {
+                command.Parameters.Add(new NpgsqlParameter { Value = value ?? DBNull.Value });
+            }
+        }, cancellationToken);
+
     private static async Task<(string[] Columns, List<object?[]> Rows)> ReadAsync(
-        NpgsqlConnection connection, string sql, IReadOnlyList<object?> parameters, CancellationToken cancellationToken)
+        NpgsqlConnection connection, string sql, Action<NpgsqlCommand> bind, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(sql, connection);
-        foreach (var value in parameters)
-        {
-            command.Parameters.Add(new NpgsqlParameter { Value = value ?? DBNull.Value });
-        }
+        bind(command);
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         var columns = Enumerable.Range(0, reader.FieldCount).Select(reader.GetName).ToArray();
