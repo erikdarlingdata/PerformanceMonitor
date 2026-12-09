@@ -14,11 +14,11 @@ The Full Dashboard and the CLI installer are frozen in a zip file. Nothing in th
 
 In numbers:
 
-- 23 projects (4 app, 10 library, 5 test, 4 tool).
-- 320 Darling MCP tools and 130 Lite MCP tools.
-- 318 store migrations. The newest is version 319.
-- 4998 test classes in 5 test projects.
-- 20 CI workflows.
+- 24 projects (4 app, 10 library, 5 test, 5 tool).
+- 336 Darling MCP tools and 133 Lite MCP tools.
+- 350 store migrations. The newest is version 351.
+- 5264 test classes in 5 test projects.
+- 25 CI workflows.
 
 To build, run these from the repository root:
 
@@ -225,16 +225,17 @@ Start here:
 | [`tools/CompactionRepro/CompactionRepro.csproj`](../tools/CompactionRepro/CompactionRepro.csproj) | Tool | net10.0 |
 | [`tools/SliceRepairRepro/SliceRepairRepro.csproj`](../tools/SliceRepairRepro/SliceRepairRepro.csproj) | Tool | net10.0 |
 | [`tools/ui-smoke-wpf/UiSmokeWpf.csproj`](../tools/ui-smoke-wpf/UiSmokeWpf.csproj) | Tool | net10.0-windows |
+| [`tools/ui-smoke-wpf/walk/UiWalk.csproj`](../tools/ui-smoke-wpf/walk/UiWalk.csproj) | Tool | net10.0-windows |
 
 ## Store migrations
 
-Darling's PostgreSQL store has 318 migrations. The newest is version 319. The list is in [`Darling/PerformanceMonitor.Darling.Storage/PgMigrations.cs`](../Darling/PerformanceMonitor.Darling.Storage/PgMigrations.cs). Version numbers are not gapless, so the count is lower than the newest version.
+Darling's PostgreSQL store has 350 migrations. The newest is version 351. The list is in [`Darling/PerformanceMonitor.Darling.Storage/PgMigrations.cs`](../Darling/PerformanceMonitor.Darling.Storage/PgMigrations.cs). Version numbers are not gapless, so the count is lower than the newest version.
 
 ## MCP tools
 
 A tool is a method that carries the `McpServerTool` attribute. Each row names the tool and the file that declares it.
 
-### Darling MCP tools (320)
+### Darling MCP tools (336)
 
 | Tool | Declared in |
 |---|---|
@@ -246,6 +247,7 @@ A tool is a method that carries the `McpServerTool` attribute. Each row names th
 | `analyze_query_plan` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPlanTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPlanTools.cs) |
 | `analyze_query_store_plan` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPlanTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPlanTools.cs) |
 | `analyze_server` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpTools.cs) |
+| `analyze_window` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpHotspotTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpHotspotTools.cs) |
 | `approve_investigation_note` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpInvestigationAdminTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpInvestigationAdminTools.cs) |
 | `assign_query_tag` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpQueryTagTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpQueryTagTools.cs) |
 | `assign_server_tag` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpServerTagTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpServerTagTools.cs) |
@@ -257,6 +259,7 @@ A tool is a method that carries the `McpServerTool` attribute. Each row names th
 | `clear_quiet_window` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpQuietWindowTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpQuietWindowTools.cs) |
 | `close_investigation_request` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpInvestigationAdminTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpInvestigationAdminTools.cs) |
 | `compare_analysis` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpTools.cs) |
+| `correct_investigation_report` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpInvestigationTools.Corrections.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpInvestigationTools.Corrections.cs) |
 | `create_custom_alert_rule` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpCustomAlertTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpCustomAlertTools.cs) |
 | `create_custom_view` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpCustomViewTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpCustomViewTools.cs) |
 | `create_known_pattern` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpKnownPatternWriteTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpKnownPatternWriteTools.cs) |
@@ -281,12 +284,14 @@ A tool is a method that carries the `McpServerTool` attribute. Each row names th
 | `disable_collector` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpCollectorScheduleTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpCollectorScheduleTools.cs) |
 | `disable_server` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpCollectionStateTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpCollectionStateTools.cs) |
 | `dismiss_alert_history` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertTools.RouteAdmin.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertTools.RouteAdmin.cs) |
+| `dismiss_perfcast_problem` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPerfCastSavedTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPerfCastSavedTools.cs) |
 | `drop_plan_guide` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPlanForceTools.PlanGuide.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPlanForceTools.PlanGuide.cs) |
 | `edit_server` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpServerAdminTools.Edit.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpServerAdminTools.Edit.cs) |
 | `enable_collector` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpCollectorScheduleTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpCollectorScheduleTools.cs) |
 | `enable_server` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpCollectionStateTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpCollectionStateTools.cs) |
 | `evict_cached_plan` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPlanForceTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPlanForceTools.cs) |
 | `find_database` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpFindDatabaseTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpFindDatabaseTools.cs) |
+| `find_hotspots` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpHotspotTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpHotspotTools.cs) |
 | `find_queries_by_text` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpFindQueriesByTextTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpFindQueriesByTextTools.cs) |
 | `find_schema_objects` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpSchemaTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpSchemaTools.cs) |
 | `find_tools` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpToolSearchTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpToolSearchTools.cs) |
@@ -345,6 +350,7 @@ A tool is a method that carries the `McpServerTool` attribute. Each row names th
 | `get_finops_recommendations` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpFinOpsRecommendationsTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpFinOpsRecommendationsTools.cs) |
 | `get_fleet_overview` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpFleetTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpFleetTools.cs) |
 | `get_forced_plans` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpForcedPlanTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpForcedPlanTools.cs) |
+| `get_headroom_projection` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpHeadroomTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpHeadroomTools.cs) |
 | `get_health_parser_cpu_tasks` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpHealthParserTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpHealthParserTools.cs) |
 | `get_health_parser_io_issues` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpHealthParserTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpHealthParserTools.cs) |
 | `get_health_parser_memory_broker` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpHealthParserTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpHealthParserTools.cs) |
@@ -355,6 +361,7 @@ A tool is a method that carries the `McpServerTool` attribute. Each row names th
 | `get_health_parser_significant_waits` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpHealthParserTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpHealthParserTools.cs) |
 | `get_health_parser_system_health` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpHealthParserTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpHealthParserTools.cs) |
 | `get_identity_capacity` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpIdentityCapacityTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpIdentityCapacityTools.cs) |
+| `get_identity_capacity_exclusions` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpIdentityCapacityExclusionTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpIdentityCapacityExclusionTools.cs) |
 | `get_index_usage` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpObjectStatsTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpObjectStatsTools.cs) |
 | `get_investigation_evidence` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpInvestigationTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpInvestigationTools.cs) |
 | `get_investigation_reports` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpInvestigationTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpInvestigationTools.cs) |
@@ -364,6 +371,7 @@ A tool is a method that carries the `McpServerTool` attribute. Each row names th
 | `get_load_by_caller` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpWhoDroveItTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpWhoDroveItTools.cs) |
 | `get_lock_wait_trend` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpBlockingTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpBlockingTools.cs) |
 | `get_long_query_completions` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpLongQueryTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpLongQueryTools.cs) |
+| `get_maintenance_jobs` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPerfCastMaintenanceTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPerfCastMaintenanceTools.cs) |
 | `get_memory_clerks` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs) |
 | `get_memory_grants` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpMemoryGrantTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpMemoryGrantTools.cs) |
 | `get_memory_pressure_events` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpMemoryGrantTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpMemoryGrantTools.cs) |
@@ -440,6 +448,7 @@ A tool is a method that carries the `McpServerTool` attribute. Each row names th
 | `get_resource_semaphore` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpMemoryGrantTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpMemoryGrantTools.cs) |
 | `get_resource_use_by_tag` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpQueryTagRollupTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpQueryTagRollupTools.cs) |
 | `get_running_jobs` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpJobTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpJobTools.cs) |
+| `get_saved_perfcast_projections` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPerfCastSavedTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPerfCastSavedTools.cs) |
 | `get_schema_changes` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpSchemaTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpSchemaTools.cs) |
 | `get_server_actions` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpServerActionTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpServerActionTools.cs) |
 | `get_server_config` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpConfigTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpConfigTools.cs) |
@@ -488,6 +497,7 @@ A tool is a method that carries the `McpServerTool` attribute. Each row names th
 | `list_query_tag_rules` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpQueryTagRuleTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpQueryTagRuleTools.cs) |
 | `list_query_tags` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpQueryTagTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpQueryTagTools.cs) |
 | `list_servers` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs) |
+| `mark_perfcast_problem_resolved` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPerfCastSavedTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPerfCastSavedTools.cs) |
 | `measure_store_table` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpStoreTableMeasureTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpStoreTableMeasureTools.cs) |
 | `merge_deadlock_signatures` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpSignatureMergeTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpSignatureMergeTools.cs) |
 | `mint_personal_token` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPersonalTokenTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPersonalTokenTools.cs) |
@@ -499,9 +509,13 @@ A tool is a method that carries the `McpServerTool` attribute. Each row names th
 | `purge_now` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpIncidentActionTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpIncidentActionTools.cs) |
 | `recompile_module` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPlanForceTools.RecompileModule.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPlanForceTools.RecompileModule.cs) |
 | `record_investigation_feedback` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpInvestigationFeedbackTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpInvestigationFeedbackTools.cs) |
+| `record_perfcast_applied_change` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPerfCastAppliedTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPerfCastAppliedTools.cs) |
 | `reject_investigation_note` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpInvestigationAdminTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpInvestigationAdminTools.cs) |
 | `reload_config` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpCollectionStateTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpCollectionStateTools.cs) |
 | `remove_alert_source` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertSourceTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertSourceTools.cs) |
+| `remove_identity_capacity_exclusion` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpIdentityCapacityExclusionTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpIdentityCapacityExclusionTools.cs) |
+| `remove_maintenance_job` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPerfCastMaintenanceTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPerfCastMaintenanceTools.cs) |
+| `remove_perfcast_problem_mark` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPerfCastSavedTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPerfCastSavedTools.cs) |
 | `remove_server` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpServerAdminTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpServerAdminTools.cs) |
 | `remove_webhook_signing_key` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertTools.SigningKeys.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertTools.SigningKeys.cs) |
 | `reset_collector_schedules` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpCollectorScheduleTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpCollectorScheduleTools.cs) |
@@ -514,6 +528,7 @@ A tool is a method that carries the `McpServerTool` attribute. Each row names th
 | `run_collectors_now` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpCollectorRunTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpCollectorRunTools.cs) |
 | `run_custom_view_panel` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpCustomViewTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpCustomViewTools.cs) |
 | `save_environment_profile` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpInvestigationFeedbackTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpInvestigationFeedbackTools.cs) |
+| `save_perfcast_projection` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPerfCastSaveTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPerfCastSaveTools.cs) |
 | `send_daily_health_report_now` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDailyHealthReportTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDailyHealthReportTools.cs) |
 | `send_test_notification` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertTools.TestNotification.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertTools.TestNotification.cs) |
 | `set_advanced_web_access` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpWebAccessTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpWebAccessTools.cs) |
@@ -524,6 +539,8 @@ A tool is a method that carries the `McpServerTool` attribute. Each row names th
 | `set_collector_retention` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpCollectorScheduleTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpCollectorScheduleTools.cs) |
 | `set_collector_run_at` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpCollectorScheduleTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpCollectorScheduleTools.cs) |
 | `set_database_state_expected` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDatabaseStateTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDatabaseStateTools.cs) |
+| `set_identity_capacity_exclusion` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpIdentityCapacityExclusionTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpIdentityCapacityExclusionTools.cs) |
+| `set_maintenance_job` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPerfCastMaintenanceTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPerfCastMaintenanceTools.cs) |
 | `set_mute_rule_enabled` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertTools.cs) |
 | `set_notification_route_enabled` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertTools.cs) |
 | `set_notification_route_fallback` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertTools.cs) |
@@ -559,7 +576,7 @@ A tool is a method that carries the `McpServerTool` attribute. Each row names th
 | `wait_for_investigation_requests` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpInvestigationTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpInvestigationTools.cs) |
 | `write_investigation_note` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpInvestigationAdminTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpInvestigationAdminTools.cs) |
 
-### Lite MCP tools (130)
+### Lite MCP tools (133)
 
 | Tool | Declared in |
 |---|---|
@@ -569,10 +586,12 @@ A tool is a method that carries the `McpServerTool` attribute. Each row names th
 | `analyze_query_plan` | [`Lite/Mcp/McpPlanTools.cs`](../Lite/Mcp/McpPlanTools.cs) |
 | `analyze_query_store_plan` | [`Lite/Mcp/McpPlanTools.cs`](../Lite/Mcp/McpPlanTools.cs) |
 | `analyze_server` | [`Lite/Mcp/McpAnalysisTools.cs`](../Lite/Mcp/McpAnalysisTools.cs) |
+| `analyze_window` | [`Lite/Mcp/McpHotspotTools.cs`](../Lite/Mcp/McpHotspotTools.cs) |
 | `assign_query_tag` | [`Lite/Mcp/McpQueryTagTools.cs`](../Lite/Mcp/McpQueryTagTools.cs) |
 | `audit_config` | [`Lite/Mcp/McpAnalysisTools.cs`](../Lite/Mcp/McpAnalysisTools.cs) |
 | `claim_investigation_request` | [`Lite/Mcp/McpInvestigationTools.cs`](../Lite/Mcp/McpInvestigationTools.cs) |
 | `compare_analysis` | [`Lite/Mcp/McpAnalysisTools.cs`](../Lite/Mcp/McpAnalysisTools.cs) |
+| `correct_investigation_report` | [`Lite/Mcp/McpInvestigationTools.cs`](../Lite/Mcp/McpInvestigationTools.cs) |
 | `create_mute_rule` | [`Lite/Mcp/McpAlertTools.MuteRules.cs`](../Lite/Mcp/McpAlertTools.MuteRules.cs) |
 | `create_notification_route` | [`Lite/Mcp/McpAlertTools.RouteAdmin.cs`](../Lite/Mcp/McpAlertTools.RouteAdmin.cs) |
 | `create_query_tag` | [`Lite/Mcp/McpQueryTagTools.cs`](../Lite/Mcp/McpQueryTagTools.cs) |
@@ -583,6 +602,7 @@ A tool is a method that carries the `McpServerTool` attribute. Each row names th
 | `delete_query_tag_rule` | [`Lite/Mcp/McpQueryTagTools.cs`](../Lite/Mcp/McpQueryTagTools.cs) |
 | `edit_server` | [`Lite/Mcp/McpServerAdminTools.cs`](../Lite/Mcp/McpServerAdminTools.cs) |
 | `find_database` | [`Lite/Mcp/McpDiscoveryTools.cs`](../Lite/Mcp/McpDiscoveryTools.cs) |
+| `find_hotspots` | [`Lite/Mcp/McpHotspotTools.cs`](../Lite/Mcp/McpHotspotTools.cs) |
 | `find_tools` | [`Lite/Mcp/McpToolSearchTools.cs`](../Lite/Mcp/McpToolSearchTools.cs) |
 | `get_active_queries` | [`Lite/Mcp/McpSessionTools.cs`](../Lite/Mcp/McpSessionTools.cs) |
 | `get_alert_history` | [`Lite/Mcp/McpAlertTools.cs`](../Lite/Mcp/McpAlertTools.cs) |
@@ -701,10 +721,10 @@ A test class is a file whose name ends in `Tests.cs`.
 | Test project | Test classes |
 |---|---|
 | [`Darling/Darling.Tests.Standin/Darling.Tests.Standin.csproj`](../Darling/Darling.Tests.Standin/Darling.Tests.Standin.csproj) | 0 |
-| [`Darling/Darling.Tests/Darling.Tests.csproj`](../Darling/Darling.Tests/Darling.Tests.csproj) | 3675 |
+| [`Darling/Darling.Tests/Darling.Tests.csproj`](../Darling/Darling.Tests/Darling.Tests.csproj) | 3894 |
 | [`Exporter/PerformanceMonitor.Exporter.TestChild/PerformanceMonitor.Exporter.TestChild.csproj`](../Exporter/PerformanceMonitor.Exporter.TestChild/PerformanceMonitor.Exporter.TestChild.csproj) | 0 |
-| [`Exporter/PerformanceMonitor.Exporter.Tests/PerformanceMonitor.Exporter.Tests.csproj`](../Exporter/PerformanceMonitor.Exporter.Tests/PerformanceMonitor.Exporter.Tests.csproj) | 75 |
-| [`Lite.Tests/Lite.Tests.csproj`](../Lite.Tests/Lite.Tests.csproj) | 1248 |
+| [`Exporter/PerformanceMonitor.Exporter.Tests/PerformanceMonitor.Exporter.Tests.csproj`](../Exporter/PerformanceMonitor.Exporter.Tests/PerformanceMonitor.Exporter.Tests.csproj) | 83 |
+| [`Lite.Tests/Lite.Tests.csproj`](../Lite.Tests/Lite.Tests.csproj) | 1287 |
 
 ## CI
 
@@ -713,9 +733,12 @@ A test class is a file whose name ends in `Tests.cs`.
 | [`.github/workflows/build.yml`](../.github/workflows/build.yml) | Build | `release` |
 | [`.github/workflows/check-pr-branch.yml`](../.github/workflows/check-pr-branch.yml) | Check pull request target branch | `pull_request` |
 | [`.github/workflows/check-version-bump.yml`](../.github/workflows/check-version-bump.yml) | Check version bump | `pull_request` |
+| [`.github/workflows/ci-record.yml`](../.github/workflows/ci-record.yml) | CI record | `push`, `workflow_dispatch`, `workflow_run` |
+| [`.github/workflows/ci-runner-fault-rerun.yml`](../.github/workflows/ci-runner-fault-rerun.yml) | CI runner fault re-run | `workflow_dispatch`, `workflow_run` |
 | [`.github/workflows/claude-review.yml`](../.github/workflows/claude-review.yml) | Claude Auto Review | `pull_request` |
 | [`.github/workflows/darling-helm-release.yml`](../.github/workflows/darling-helm-release.yml) | Darling Helm release | `workflow_dispatch`, `workflow_run` |
 | [`.github/workflows/darling-helm.yml`](../.github/workflows/darling-helm.yml) | Darling Helm chart | `pull_request`, `workflow_call`, `workflow_dispatch` |
+| [`.github/workflows/darling-linux-compile.yml`](../.github/workflows/darling-linux-compile.yml) | Darling Linux compile | `pull_request` |
 | [`.github/workflows/darling-linux-store.yml`](../.github/workflows/darling-linux-store.yml) | Darling Linux store | `pull_request`, `workflow_call`, `workflow_dispatch` |
 | [`.github/workflows/darling-linux-tests.yml`](../.github/workflows/darling-linux-tests.yml) | Darling Linux tests | `pull_request`, `workflow_call`, `workflow_dispatch` |
 | [`.github/workflows/darling-msi.yml`](../.github/workflows/darling-msi.yml) | Darling MSI | `pull_request`, `workflow_call`, `workflow_dispatch` |
@@ -723,14 +746,16 @@ A test class is a file whose name ends in `Tests.cs`.
 | [`.github/workflows/darling-upgrade-shapes.yml`](../.github/workflows/darling-upgrade-shapes.yml) | Darling upgrade shapes | `pull_request`, `workflow_call`, `workflow_dispatch` |
 | [`.github/workflows/description-drift.yml`](../.github/workflows/description-drift.yml) | Description drift | `pull_request` |
 | [`.github/workflows/fork-ci-result.yml`](../.github/workflows/fork-ci-result.yml) | PR CI fork result | `workflow_dispatch`, `workflow_run` |
+| [`.github/workflows/newest-sdk-build.yml`](../.github/workflows/newest-sdk-build.yml) | Newest SDK build | `pull_request`, `schedule`, `workflow_dispatch` |
 | [`.github/workflows/nightly.yml`](../.github/workflows/nightly.yml) | Nightly Build | `schedule`, `workflow_dispatch` |
 | [`.github/workflows/pr.yml`](../.github/workflows/pr.yml) | PR CI | `pull_request`, `push`, `schedule`, `workflow_dispatch` |
 | [`.github/workflows/probe-vpk-signing.yml`](../.github/workflows/probe-vpk-signing.yml) | Probe vpk signing invocations | `pull_request`, `workflow_dispatch` |
 | [`.github/workflows/release-signatures.yml`](../.github/workflows/release-signatures.yml) | Release signatures | `pull_request`, `workflow_dispatch` |
 | [`.github/workflows/runtime-currency.yml`](../.github/workflows/runtime-currency.yml) | Runtime currency | `schedule`, `workflow_dispatch` |
 | [`.github/workflows/sql-validation.yml`](../.github/workflows/sql-validation.yml) | SQL Validation | `pull_request`, `push` |
+| [`.github/workflows/test-count-check.yml`](../.github/workflows/test-count-check.yml) | Test count check | `pull_request` |
 | [`.github/workflows/wpf-smoke.yml`](../.github/workflows/wpf-smoke.yml) | WPF smoke | `workflow_call`, `workflow_dispatch` |
 
 ---
 
-Generated from commit `ae7176e58`. To refresh it, run `python tools/codemap/codemap.py`.
+Generated from commit `18ae2f41d`. To refresh it, run `python tools/codemap/codemap.py`.

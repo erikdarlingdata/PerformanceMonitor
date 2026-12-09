@@ -12,6 +12,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using NpgsqlTypes;
+using PerformanceMonitor.Analysis.PerfCast;
 
 namespace PerformanceMonitor.Darling.Storage;
 
@@ -34,8 +35,16 @@ public sealed record PerfCastAppliedChange(
     DateTime? MeasuredAt,
     string? ResultJson);
 
-/// <summary>One change class's counts over the whole store (#10536): how many changes of the class were recorded and how many were measured.</summary>
-public sealed record PerfCastAppliedClassCount(string ChangeClass, int Applied, int Measured);
+/// <summary>One change class's record over the whole store (#10536): how many changes of the class were recorded, how many were measured,
+/// how many were measured with an effect number and a ceiling above 0 (<paramref name="MeasuredWithCeiling"/>), and the median over
+/// exactly those of the delivered fraction, cores saved over the ceiling, rounded to 3 digits (null with none, or when the median is not
+/// finite).</summary>
+public sealed record PerfCastAppliedClassRecord(string ChangeClass, int Applied, int Measured, int MeasuredWithCeiling, double? MedianDeliveredFraction)
+{
+    /// <summary>Whether the class delivers far below its ceilings on this store: a judged class (every class but other) that meets
+    /// <see cref="AppliedChangeRules.IsFarBelow"/>.</summary>
+    public bool FarBelow => AppliedChangeRules.IsJudged(ChangeClass) && AppliedChangeRules.IsFarBelow(MeasuredWithCeiling, MedianDeliveredFraction);
+}
 
 /// <summary>A declared change window that names servers, <c>[StartsAt, EndsAt)</c>, as the applied-change pass reads it.</summary>
 public sealed record PerfCastNamedChangeWindow(IReadOnlyList<int> ServerIds, DateTime StartsAt, DateTime EndsAt);
@@ -196,9 +205,25 @@ LIMIT $3";
 
     private const string ServerCountSql = "SELECT count(*)::integer FROM config.perfcast_applied_changes WHERE server_id = $1";
 
-    private const string ClassCountsSql = @"
-SELECT change_class, count(*)::integer, (count(*) FILTER (WHERE state = 'measured'))::integer
-FROM config.perfcast_applied_changes
+    /* The class record: the delivered fraction of a measured row is -effect_cores / ceiling_cores, effect_cores from the pass's result.
+       The one filter is the CASE: a measured row with an effect number (the pass writes a non-finite effect as null) and a ceiling above
+       0 has a fraction, every other row has none. measured_with_ceiling counts the rows with a fraction and the median reads the same
+       rows, so the count is the number of values the median is over. */
+    private const string ClassRecordsSql = @"
+SELECT change_class,
+       count(*)::integer,
+       (count(*) FILTER (WHERE state = 'measured'))::integer,
+       count(fraction)::integer,
+       percentile_cont(0.5) WITHIN GROUP (ORDER BY fraction)
+FROM
+(
+    SELECT change_class,
+           state,
+           CASE WHEN state = 'measured' AND ceiling_cores > 0 AND jsonb_typeof(result -> 'effect_cores') = 'number'
+                THEN -(result ->> 'effect_cores')::double precision / ceiling_cores
+           END AS fraction
+    FROM config.perfcast_applied_changes
+) AS r
 GROUP BY change_class
 ORDER BY change_class";
 
@@ -298,7 +323,7 @@ WHERE applied_change_id = $1
         ArgumentNullException.ThrowIfNull(postgres);
         await using var command = postgres.CreateCommand(ReopenSql);
         command.CommandTimeout = commandTimeoutSeconds;
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = PerformanceMonitor.Analysis.PerfCast.AppliedChangeRules.WindowHours });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = AppliedChangeRules.WindowHours });
         return await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -401,18 +426,27 @@ WHERE applied_change_id = $1
         return (rows, total);
     }
 
-    /// <summary>Per change class over the whole store, the recorded and the measured counts, by class name.</summary>
-    public static async Task<IReadOnlyList<PerfCastAppliedClassCount>> ReadClassCountsAsync(
+    /// <summary>The digits the class record's median is rounded to (away from zero) where it is read, so far below and every reply
+    /// judge and show one value.</summary>
+    public const int MedianDigits = 3;
+
+    /// <summary>Per change class over the whole store, by class name, its record: the recorded and measured counts, the measured rows with
+    /// an effect number and a ceiling above 0, their median delivered fraction rounded to <see cref="MedianDigits"/> (a non-finite median
+    /// is null) and so whether it is far below, in one grouped read. The one read of the class record, for every reply that shows or ranks
+    /// by it.</summary>
+    public static async Task<IReadOnlyList<PerfCastAppliedClassRecord>> ReadClassRecordsAsync(
         NpgsqlDataSource postgres, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(postgres);
-        await using var command = postgres.CreateCommand(ClassCountsSql);
+        await using var command = postgres.CreateCommand(ClassRecordsSql);
         command.CommandTimeout = commandTimeoutSeconds;
-        var rows = new List<PerfCastAppliedClassCount>();
+        var rows = new List<PerfCastAppliedClassRecord>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            rows.Add(new PerfCastAppliedClassCount(reader.GetString(0), reader.GetInt32(1), reader.GetInt32(2)));
+            double? median = reader.IsDBNull(4) ? null : reader.GetDouble(4);
+            rows.Add(new PerfCastAppliedClassRecord(reader.GetString(0), reader.GetInt32(1), reader.GetInt32(2), reader.GetInt32(3),
+                median is double m && double.IsFinite(m) ? Math.Round(m, MedianDigits, MidpointRounding.AwayFromZero) : null));
         }
 
         return rows;

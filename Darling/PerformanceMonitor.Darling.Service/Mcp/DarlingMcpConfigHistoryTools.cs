@@ -47,7 +47,7 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 public sealed class DarlingMcpConfigHistoryTools
 {
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_server_config_changes"), Description("Gets server configuration change history by diffing sp_configure (sys.configurations) snapshots. Shows which settings changed and their old vs new configured/in-use values. NOTE: the configuration is checked hourly by default, and a check stores a capture when a setting changed or the newest capture is a day old. A daily or slower schedule (a run time, or a frequency of a day or more) stores every successful run. Either way a change shows at the next run that sees it and needs at least two captures. requires_restart and the setting description are not collected and are omitted.")]
+    [McpServerTool(Name = "get_server_config_changes"), Description("Gets server configuration change history by diffing sp_configure (sys.configurations) snapshots. Shows which settings changed and their old vs new configured/in-use values. NOTE: the configuration is checked hourly by default, and a check stores a capture when a setting changed or the newest capture is a day old. A daily or slower schedule (a run time, a frequency of a day or more, or on-load only) stores every successful run. Either way a change shows at the next run that sees it and needs at least two captures. requires_restart and the setting description are not collected and are omitted.")]
     public static async Task<string> GetServerConfigChanges(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -513,7 +513,7 @@ public sealed class DarlingMcpConfigHistoryTools
                     ? (snapshotCount == 0
                         ? "No server configuration capture is stored for this server yet."
                         : "Only one server configuration capture is stored for this server, so there is nothing to compare it with.")
-                      + " The service checks the configuration hourly by default and stores a capture when a setting changed or the newest capture is a day old. A daily or slower schedule (a run time, or a frequency of a day or more) stores every successful run. A change shows after the next run that sees it."
+                      + " The service checks the configuration hourly by default and stores a capture when a setting changed or the newest capture is a day old. A daily or slower schedule (a run time, a frequency of a day or more, or on-load only) stores every successful run. A change shows after the next run that sees it."
                     : (databaseScope is null
                         ? "No configuration change history yet: fewer than two config snapshots have been captured for this server."
                         : $"No configuration change history yet: fewer than two config snapshots have been captured for {databaseScope} on this server.")
