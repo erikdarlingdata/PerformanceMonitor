@@ -174,26 +174,88 @@ VALUES (1, $3, $1, $2, 'db', '0xE01', '0xE01', 50000000, 50000000, 10, 3600, $4,
     }
 
     [Fact]
-    public async Task TheTabsPlanRiskRead_StartsOnlyOnceTheCpuReadIsIn()
+    public async Task TheTabsCpuAndPlanRiskReads_BothStartBeforeEitherIsReleased_AndThePickEndsAtTheLast()
     {
         await WithStoreAsync(async (_, viewer, ct) =>
         {
-            /* #11075: the CPU read is held at its start. The plan risk read and its deadline start only once it is in, so while it is held
-               the plan risk read has not started: its deadline is not spent waiting beside the CPU read for a pooled connection. */
+            /* #11075: the CPU read is held at its start and the plan risk read before its plan read. Side by side, both reach their hold
+               while the other is still held. Released CPU first, the pick's other reads, its engine and its limits judge end on the
+               pick's clock, and the pick is still out until the plan risk read is released, and then it answers with both. Read one after
+               the other, the plan risk read never starts while the CPU read is held, and a pick that did not wait for the plan risk read
+               would end once its other reads were in. */
+            var timer = new ViewerLoadTimer();
+            var cpuReached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var planRiskReached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var cpuHeld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var planRiskStarts = 0;
-            viewer.CpuReadBeforeOverride = token => cpuHeld.Task.WaitAsync(token);
-            viewer.PlanRiskStartedOverride = () => Interlocked.Increment(ref planRiskStarts);
+            var planRiskHeld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            viewer.CpuReadBeforeOverride = token =>
+            {
+                cpuReached.TrySetResult();
+                return cpuHeld.Task.WaitAsync(token);
+            };
+            viewer.PlanRiskBeforePlansReadOverride = token =>
+            {
+                planRiskReached.TrySetResult();
+                return planRiskHeld.Task.WaitAsync(token);
+            };
 
-            var pending = viewer.ReadPerfCastCpuAsync(Query(), ct);
-            Assert.Equal(0, Volatile.Read(ref planRiskStarts));
+            var pending = viewer.ReadPerfCastCpuAsync(Query() with { Timer = timer }, ct);
+            try
+            {
+                await Task.WhenAll(cpuReached.Task, planRiskReached.Task).WaitAsync(TimeSpan.FromSeconds(20), ct);
+            }
+            catch (TimeoutException)
+            {
+                /* The asserts below name the read that never reached its hold. */
+            }
 
-            cpuHeld.SetResult();
-            var read = await pending;
+            try
+            {
+                Assert.True(cpuReached.Task.IsCompleted, "the CPU read never started");
+                Assert.True(planRiskReached.Task.IsCompleted, "the plan risk read did not start while the CPU read was held");
+                Assert.False(pending.IsCompleted);
+
+                cpuHeld.SetResult();
+                Assert.True(await PhasesBookedAsync(timer, ["perfcast limits judge", "perfcast server clock read"]),
+                    "the pick's limits judge and server clock read did not end while its plan risk read was held: " + string.Join(", ", timer.PhaseNames));
+
+                /* Nothing but the plan risk read is left, so a pick that did not wait for it ends within these turns. */
+                for (var turn = 0; turn < 200 && !pending.IsCompleted; turn++)
+                {
+                    await Task.Yield();
+                }
+
+                Assert.False(pending.IsCompleted, "the pick ended while its plan risk read was held");
+            }
+            finally
+            {
+                /* A failed assert above still lets the pick end, so no read outlives the test. */
+                cpuHeld.TrySetResult();
+                planRiskHeld.TrySetResult();
+            }
+
+            var read = await pending.WaitAsync(TimeSpan.FromSeconds(20), ct);
             Assert.Equal(ViewerPerfCastRead.Data, read.Status);
-            Assert.Equal(1, Volatile.Read(ref planRiskStarts));
             Assert.Equal(PlanRiskEngine.StatePlanRisk, read.PlanRisk?.State);
         });
+    }
+
+    /// <summary>Waits until every one of <paramref name="phases"/> is booked on <paramref name="timer"/> (each read is booked once it has
+    /// ended), false when they are not all booked within 20 s (a bound on store reads, not a measure).</summary>
+    private static async Task<bool> PhasesBookedAsync(ViewerLoadTimer timer, string[] phases)
+    {
+        for (var check = 0; check < 400; check++)
+        {
+            var booked = timer.PhaseNames;
+            if (phases.All(booked.Contains))
+            {
+                return true;
+            }
+
+            await Task.Delay(50, TestContext.Current.CancellationToken);
+        }
+
+        return false;
     }
 
     [Fact]
