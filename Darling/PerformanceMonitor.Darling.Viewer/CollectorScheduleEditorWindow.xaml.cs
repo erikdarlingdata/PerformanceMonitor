@@ -72,6 +72,23 @@ public partial class CollectorScheduleEditorWindow : Window
     /// <summary>True when the user saved changes (the caller then re-reads if it cares).</summary>
     public bool Saved { get; private set; }
 
+    /* #11044: the Save's re-read is cancelled when the window closes, and a Save whose window closed during it writes nothing. */
+    private readonly CancellationTokenSource _closing = new();
+    private bool _closed;
+
+    /// <summary>The Save's re-read of the schedule rows (#11044), the store's read unless a test sets it.</summary>
+    internal Func<CancellationToken, Task<List<CollectorScheduleRow>>> ReadSchedulesForSave { get; set; }
+
+    /// <summary>The Save's write (scope, rows, run-time changes, clear the scope's run times), the store's unless a test sets it.</summary>
+    internal Func<int?, IEnumerable<CollectorScheduleRow>, IReadOnlyList<CollectorRunTimeChange>, bool, Task> WriteSchedules { get; set; }
+
+    /// <summary>How the Save shows a refusal or an error (text, caption, icon), a message box unless a test sets it.</summary>
+    internal Action<string, string, MessageBoxImage> ShowSaveMessage { get; set; } =
+        static (text, caption, image) => MessageBox.Show(text, caption, MessageBoxButton.OK, image);
+
+    /// <summary>How long the Save's re-read may take before the Save is refused (#11044).</summary>
+    internal TimeSpan SaveReReadBound { get; set; } = TimeSpan.FromSeconds(30);
+
     public CollectorScheduleEditorWindow(ViewerDataService dataService, IReadOnlyList<DarlingServer> servers)
     {
         ArgumentNullException.ThrowIfNull(dataService);
@@ -80,8 +97,16 @@ public partial class CollectorScheduleEditorWindow : Window
         InitializeComponent();
         _dataService = dataService;
         _servers = servers;
+        ReadSchedulesForSave = cancellationToken => _dataService.GetCollectorSchedulesAsync(cancellationToken);
+        WriteSchedules = (serverId, rows, runTimeChanges, clearRunTimes) =>
+            _dataService.SaveCollectorScheduleAsync(serverId, rows, runTimeChanges, clearRunTimes);
 
         Loaded += OnLoaded;
+        Closed += (_, _) =>
+        {
+            _closed = true;
+            _closing.Cancel();
+        };
     }
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
@@ -169,7 +194,7 @@ public partial class CollectorScheduleEditorWindow : Window
     private void ShowStatus(string text) =>
         StatusText.Text = string.Join(" ", new[] { _scheduleReadWarning, _runTimeReadWarning, text }.Where(t => t.Length > 0));
 
-    private void PopulateScopeCombos()
+    internal void PopulateScopeCombos()
     {
         ScopeCombo.Items.Clear();
         ScopeCombo.Items.Add(new ComboBoxItem { Content = "All servers (default schedule)", Tag = null });
@@ -507,9 +532,24 @@ public partial class CollectorScheduleEditorWindow : Window
         /* Flush any in-progress cell edit into the bound items before we read them. */
         ScheduleGrid.CommitEdit(DataGridEditingUnit.Row, true);
 
-        var usesDefault = _scopeServerId is not null && UseDefaultCheckBox.IsChecked == true;
+        /* #11044: every value the Save uses is taken here, before the re-read's await, and the scope, the preset and the grid are
+           disabled while it runs, so a scope picked during the re-read never receives the plan of the scope the Save started on. */
+        var scopeServerId = _scopeServerId;
+        var usesDefault = scopeServerId is not null && UseDefaultCheckBox.IsChecked == true;
+        var editing = _editing;
+        var runTimes = _runTimes;
+        var resetToDefaults = _resetToDefaults;
+        var schedulesRead = SchedulesRead;
+        var runTimesRead = RunTimesRead;
+        var scheduleRows = _allOverrides;
 
+        var scopeWasEnabled = ScopeCombo.IsEnabled;
+        var presetWasEnabled = PresetCombo.IsEnabled;
+        var gridWasEnabled = ScheduleGrid.IsEnabled;
         SaveButton.IsEnabled = false;
+        ScopeCombo.IsEnabled = false;
+        PresetCombo.IsEnabled = false;
+        ScheduleGrid.IsEnabled = false;
         try
         {
             /* #4938: the run times go to their own table, each change a statement of its own and never through the
@@ -525,37 +565,46 @@ public partial class CollectorScheduleEditorWindow : Window
             /* #11044: the schedule rows are read again first, and a Save whose fleet-wide rows changed since this window read them is
                refused, so the run-time check and the server rows are never judged on fleet rows that are no longer stored. */
             var plan = await CollectorScheduleOverlay.PlanSaveAsync(
-                _editing, _runTimes, _scopeServerId, usesDefault, _resetToDefaults, schedulesRead: SchedulesRead, runTimesRead: RunTimesRead,
-                scheduleRows: _allOverrides, readSchedules: () => _dataService.GetCollectorSchedulesAsync());
+                editing, runTimes, scopeServerId, usesDefault, resetToDefaults, schedulesRead, runTimesRead,
+                scheduleRows, ReadSchedulesForSave, SaveReReadBound, _closing.Token);
+            if (_closed)
+            {
+                /* The window closed during the re-read: nothing is saved and nothing is shown. */
+                return;
+            }
+
             if (plan.Refusal is string refusal)
             {
                 /* #6768: a refusal can name a collector that the filter may be hiding, so show every row. */
                 FilterBox.Clear();
                 DisabledOnlyCheckBox.IsChecked = false;
-                MessageBox.Show(refusal, "Collector Schedules", MessageBoxButton.OK, MessageBoxImage.Warning);
+                ShowSaveMessage(refusal, "Collector Schedules", MessageBoxImage.Warning);
                 return;
             }
 
-            await _dataService.SaveCollectorScheduleAsync(_scopeServerId, plan.Rows, plan.RunTimeChanges, plan.ClearRunTimes);
+            await WriteSchedules(scopeServerId, plan.Rows, plan.RunTimeChanges, plan.ClearRunTimes);
 
             Saved = true;
             Close();
         }
         catch (ViewerReadOnlyException ex)
         {
-            MessageBox.Show(ex.Message, "Read-only connection", MessageBoxButton.OK, MessageBoxImage.Warning);
+            ShowSaveMessage(ex.Message, "Read-only connection", MessageBoxImage.Warning);
         }
         catch (ViewerSchemaSkewException ex)
         {
-            MessageBox.Show(ex.Message, "Store out of date", MessageBoxButton.OK, MessageBoxImage.Warning);
+            ShowSaveMessage(ex.Message, "Store out of date", MessageBoxImage.Warning);
         }
         catch (Exception ex)
         {
-            MessageBox.Show($"Could not save the collector schedules:\n\n{ex.Message}", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
+            ShowSaveMessage($"Could not save the collector schedules:\n\n{ex.Message}", "Error", MessageBoxImage.Error);
         }
         finally
         {
             SaveButton.IsEnabled = !_dataService.IsReadOnly;
+            ScopeCombo.IsEnabled = scopeWasEnabled;
+            PresetCombo.IsEnabled = presetWasEnabled;
+            ScheduleGrid.IsEnabled = gridWasEnabled;
         }
     }
 

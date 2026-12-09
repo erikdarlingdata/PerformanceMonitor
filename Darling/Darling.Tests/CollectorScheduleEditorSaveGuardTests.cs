@@ -10,6 +10,10 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls.Primitives;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
@@ -20,13 +24,14 @@ namespace Darling.Tests;
 /// A Save of the Collector Schedules window that follows a failed read (#4938): no successful read, no write. A failed read leaves
 /// the window holding nothing for it, which looks the same as a store with nothing stored, so a Save must not write what the window
 /// never saw. The Save's contents come from a pure plan (<see cref="CollectorScheduleOverlay.BuildSavePlan"/>), tested here without
-/// a window or a store, and source pins on the window check that it records a failed read, keeps its warning and sends the plan.
+/// a window or a store, and rendered window tests drive its Save (#11044) with the re-read held, refused, hung, cancelled or outlived.
 /// </summary>
 [Trait("Stage", "Guard")]
 public sealed class CollectorScheduleEditorSaveGuardTests
 {
     private const string Daily = "index_object_stats";
     private const int ServerId = 41;
+    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
 
     /// <summary>The grid of a scope the window read nothing for: every cell the code default, every Run at cell "Use default".</summary>
     private static List<CollectorScheduleEditItem> Grid() => CollectorSchedulePresets.BuildDefaultSchedule();
@@ -132,11 +137,12 @@ public sealed class CollectorScheduleEditorSaveGuardTests
         var plan = await CollectorScheduleOverlay.PlanSaveAsync(
             grid, Array.Empty<CollectorRunTimeRow>(), ServerId, usesDefault: false, resetToDefaults: false, schedulesRead: true, runTimesRead: true,
             scheduleRows: Array.Empty<CollectorScheduleRow>(),
-            readSchedules: () =>
+            readSchedules: _ =>
             {
                 reads++;
                 return System.Threading.Tasks.Task.FromResult(new List<CollectorScheduleRow> { new(null, "server_config", 120, null, null) });
-            });
+            },
+            readBound: Bound, cancellationToken: default);
 
         Assert.Equal(1, reads);
         Assert.Equal(CollectorScheduleOverlay.FleetRowsChangedRefusal, plan.Refusal);
@@ -156,35 +162,198 @@ public sealed class CollectorScheduleEditorSaveGuardTests
 
         var underFleet = await CollectorScheduleOverlay.PlanSaveAsync(
             grid, Array.Empty<CollectorRunTimeRow>(), ServerId, usesDefault: false, resetToDefaults: false, schedulesRead: true, runTimesRead: true,
-            scheduleRows: fleet, readSchedules: () => System.Threading.Tasks.Task.FromResult(new List<CollectorScheduleRow>(fleet)));
+            scheduleRows: fleet, readSchedules: _ => System.Threading.Tasks.Task.FromResult(new List<CollectorScheduleRow>(fleet)), readBound: Bound, cancellationToken: default);
         Assert.Equal(global::PerformanceMonitor.Collectors.CollectorRunTime.IntervalRefusalMessage("server_config", 60), underFleet.Refusal);
 
         var onDefault = await CollectorScheduleOverlay.PlanSaveAsync(
             grid, Array.Empty<CollectorRunTimeRow>(), ServerId, usesDefault: false, resetToDefaults: false, schedulesRead: true, runTimesRead: true,
-            scheduleRows: Array.Empty<CollectorScheduleRow>(), readSchedules: () => System.Threading.Tasks.Task.FromResult(new List<CollectorScheduleRow>()));
+            scheduleRows: Array.Empty<CollectorScheduleRow>(), readSchedules: _ => System.Threading.Tasks.Task.FromResult(new List<CollectorScheduleRow>()), readBound: Bound, cancellationToken: default);
         Assert.Null(onDefault.Refusal);
         Assert.Contains(onDefault.RunTimeChanges, c => c.CollectorName == "server_config");
 
         var failed = await CollectorScheduleOverlay.PlanSaveAsync(
             grid, Array.Empty<CollectorRunTimeRow>(), ServerId, usesDefault: false, resetToDefaults: false, schedulesRead: true, runTimesRead: true,
-            scheduleRows: Array.Empty<CollectorScheduleRow>(), readSchedules: () => throw new InvalidOperationException("store gone"));
+            scheduleRows: Array.Empty<CollectorScheduleRow>(), readSchedules: _ => throw new InvalidOperationException("store gone"), readBound: Bound, cancellationToken: default);
         Assert.StartsWith("Could not read the schedules again before saving: store gone", failed.Refusal, StringComparison.Ordinal);
         Assert.Empty(failed.Rows);
         Assert.Empty(failed.RunTimeChanges);
     }
 
-    /// <summary>The window records a failed read, keeps its warning in front of every later status text, and builds its Save from
-    /// the plan. Its status line is written in ONE place, because any other assignment to it is what overwrote the warning.</summary>
+    private const int OtherServerId = 42;
+
+    /// <summary>A real Collector Schedules window (never shown, so Loaded never reads the store) on the first server's scope, with
+    /// the Save's write and message box replaced by recorders.</summary>
+    private static CollectorScheduleEditorWindow ScopedWindow(List<string> messages, List<int?> written)
+    {
+        _ = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        var viewer = new ViewerDataService("Host=127.0.0.1;Port=1;Username=u;Database=d");
+        var window = new CollectorScheduleEditorWindow(viewer, new List<DarlingServer>
+        {
+            new(ServerId, "Sales", "Sales", true, null),
+            new(OtherServerId, "Tenant01", "Tenant01", true, null),
+        });
+        window.ShowSaveMessage = (text, _, _) => messages.Add(text);
+        window.WriteSchedules = (serverId, _, _, _) =>
+        {
+            written.Add(serverId);
+            return Task.CompletedTask;
+        };
+        window.PopulateScopeCombos();
+        window.ScopeCombo.SelectedIndex = 1;
+        return window;
+    }
+
+    private static void ClickSave(CollectorScheduleEditorWindow window) =>
+        window.SaveButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+
+    /// <summary>Lets the dispatcher run the Save's continuation until <paramref name="done"/> holds, failing after ten seconds.</summary>
+    private static async Task Until(Func<bool> done)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (!done())
+        {
+            Assert.True(DateTime.UtcNow < deadline, "the Save did not finish");
+            await Task.Delay(10);
+        }
+    }
+
+    private static void CloseIfOpen(CollectorScheduleEditorWindow window, bool closed)
+    {
+        if (!closed)
+        {
+            window.Close();
+        }
+    }
+
+    /// <summary>#11044: a Save started on one server's scope, with another server picked while the re-read is held, writes the
+    /// first server's plan to the first server. The scope, preset and grid are disabled while the re-read runs.</summary>
+    [Fact]
+    public void TheWindowsSave_SendsTheScopeItStartedOn_WhenTheScopeChangesDuringTheReRead()
+    {
+        StaTestThread.Run(async () =>
+        {
+            var messages = new List<string>();
+            var written = new List<int?>();
+            var window = ScopedWindow(messages, written);
+            var closed = false;
+            window.Closed += (_, _) => closed = true;
+            var held = new TaskCompletionSource<List<CollectorScheduleRow>>(TaskCreationOptions.RunContinuationsAsynchronously);
+            window.ReadSchedulesForSave = _ => held.Task;
+            try
+            {
+                ClickSave(window);
+                Assert.False(window.SaveButton.IsEnabled);
+                Assert.False(window.ScopeCombo.IsEnabled);
+                Assert.False(window.PresetCombo.IsEnabled);
+                Assert.False(window.ScheduleGrid.IsEnabled);
+
+                window.ScopeCombo.SelectedIndex = 2;
+                held.SetResult(new List<CollectorScheduleRow>());
+                await Until(() => written.Count > 0);
+
+                Assert.Equal(new int?[] { ServerId }, written);
+                Assert.Empty(messages);
+            }
+            finally
+            {
+                CloseIfOpen(window, closed);
+            }
+        });
+    }
+
+    /// <summary>#11044: a Save whose re-read finds the fleet rows changed shows the refusal, writes nothing, and gives the scope,
+    /// the grid and Save back.</summary>
+    [Fact]
+    public void TheWindowsSave_WhosePlanIsRefused_SendsNothing_AndEnablesTheWindowAgain()
+    {
+        StaTestThread.Run(async () =>
+        {
+            var messages = new List<string>();
+            var written = new List<int?>();
+            var window = ScopedWindow(messages, written);
+            window.ReadSchedulesForSave = _ => Task.FromResult(new List<CollectorScheduleRow> { new(null, "server_config", 120, null, null) });
+            try
+            {
+                ClickSave(window);
+                await Until(() => messages.Count > 0);
+
+                Assert.Equal(CollectorScheduleOverlay.FleetRowsChangedRefusal, Assert.Single(messages));
+                Assert.Empty(written);
+                Assert.True(window.SaveButton.IsEnabled);
+                Assert.True(window.ScopeCombo.IsEnabled);
+                Assert.True(window.ScheduleGrid.IsEnabled);
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+    }
+
+    /// <summary>#11044: a re-read that hangs past the bound, and one that is cancelled, end in the "Could not read the schedules
+    /// again" refusal with nothing written and Save enabled again.</summary>
+    [Fact]
+    public void TheWindowsSave_WhoseReReadHangsOrIsCancelled_IsRefused_AndSaveIsEnabledAgain()
+    {
+        StaTestThread.Run(async () =>
+        {
+            var messages = new List<string>();
+            var written = new List<int?>();
+            var window = ScopedWindow(messages, written);
+            window.SaveReReadBound = TimeSpan.FromMilliseconds(50);
+            try
+            {
+                window.ReadSchedulesForSave = _ => new TaskCompletionSource<List<CollectorScheduleRow>>().Task;
+                ClickSave(window);
+                await Until(() => messages.Count > 0);
+                Assert.StartsWith("Could not read the schedules again before saving: the read did not finish within 0.05 seconds.", Assert.Single(messages), StringComparison.Ordinal);
+                Assert.True(window.SaveButton.IsEnabled);
+
+                messages.Clear();
+                window.ReadSchedulesForSave = _ => Task.FromCanceled<List<CollectorScheduleRow>>(new CancellationToken(canceled: true));
+                ClickSave(window);
+                await Until(() => messages.Count > 0);
+                Assert.StartsWith("Could not read the schedules again before saving: the read was cancelled.", Assert.Single(messages), StringComparison.Ordinal);
+                Assert.True(window.SaveButton.IsEnabled);
+                Assert.Empty(written);
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+    }
+
+    /// <summary>#11044: a window closed while its Save's re-read runs writes nothing and shows nothing.</summary>
+    [Fact]
+    public void TheWindowsSave_WhoseWindowClosesDuringTheReRead_SendsNothing()
+    {
+        StaTestThread.Run(async () =>
+        {
+            var messages = new List<string>();
+            var written = new List<int?>();
+            var window = ScopedWindow(messages, written);
+            var held = new TaskCompletionSource<List<CollectorScheduleRow>>(TaskCreationOptions.RunContinuationsAsynchronously);
+            window.ReadSchedulesForSave = _ => held.Task;
+
+            ClickSave(window);
+            window.Close();
+            held.SetResult(new List<CollectorScheduleRow>());
+            await Until(() => window.SaveButton.IsEnabled);
+
+            Assert.Empty(written);
+            Assert.Empty(messages);
+        });
+    }
+
+    /// <summary>The window records a failed read and keeps its warning in front of every later status text. Its status line is
+    /// written in ONE place, because any other assignment to it is what overwrote the warning.</summary>
     [Fact]
     public void TheWindow_KeepsAFailedReadsWarningVisible_AndBuildsItsSaveFromThePlan()
     {
         var window = Window();
 
         Assert.Single(Regex.Matches(window, @"StatusText\.Text = "));
-        Assert.Contains("CollectorScheduleOverlay.PlanSaveAsync(", window, StringComparison.Ordinal);
-        Assert.Contains("schedulesRead: SchedulesRead", window, StringComparison.Ordinal);
-        Assert.Contains("runTimesRead: RunTimesRead", window, StringComparison.Ordinal);
-        Assert.Contains(".SaveCollectorScheduleAsync(_scopeServerId, plan.Rows, plan.RunTimeChanges, plan.ClearRunTimes)", window, StringComparison.Ordinal);
 
         /* Both reads set a warning of their own when they fail, and the same reads clear it when they work. */
         var runTimeRead = window[window.IndexOf("private async Task ReloadRunTimesAsync(", StringComparison.Ordinal)..window.IndexOf("private void ShowStatus(", StringComparison.Ordinal)];

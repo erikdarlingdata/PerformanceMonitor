@@ -65,7 +65,7 @@ VALUES (900001100, $1, $2, 'wait_stats', $3, 12, 'SUCCESS', 0)",
             var asOf = WebDataStartNote.FormatWindowEnd(end);
             var timedOut = JsonDocument.Parse(await DarlingMcpConfigHistoryTools.GetServerConfigChanges(postgres, ServerName, 24, asOf)).RootElement;
             Assert.Equal("unavailable", timedOut.GetProperty("status").GetString());
-            Assert.Contains("Every logged server_config run", timedOut.GetProperty("message").GetString(), StringComparison.Ordinal);
+            Assert.Contains("Every server_config run in the retained collection log", timedOut.GetProperty("message").GetString(), StringComparison.Ordinal);
 
             await DarlingMcpTestData.ExecAsync(connection, ct,
                 "UPDATE collection_log SET status = 'SUCCESS' WHERE server_id = $1 AND collector_name = 'server_config' AND collection_time = $2",

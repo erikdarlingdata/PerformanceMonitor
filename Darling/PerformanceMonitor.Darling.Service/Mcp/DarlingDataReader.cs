@@ -5958,7 +5958,12 @@ FROM config.config_collector_schedules";
     /// <summary>
     /// #11044: whether one collector has EVER recorded a <c>SUCCESS</c> run for this server, ignoring any window. A read with nothing stored asks
     /// it after <see cref="CollectorEverRanSql"/> found a run, to tell a collector whose every run failed (a timeout, an error) from one that ran
-    /// and stored nothing. The same index as <see cref="CollectorEverRanSql"/>: a healthy collector's newest row is a success, so it stops there.
+    /// and stored nothing. The plan: the equality on (server_id, collector_name) and the ORDER BY collection_time DESC are the leading columns
+    /// and the order of <c>idx_collection_log_watermark (server_id, collector_name, collection_time DESC)</c>, so the planner walks that index
+    /// newest first over this one collector's rows, filters status, and stops at the first success (a healthy collector's newest row). The
+    /// chunks are ordered by time, and a compressed chunk is segmented by (server_id, collector_name), so only this collector's segment is
+    /// decompressed and no other collector's rows are read. Without the ORDER BY the planner can take <c>idx_collection_log_status_time
+    /// (server_id, status, collection_time DESC)</c> and walk every SUCCESS row of the server's other collectors.
     /// </summary>
     public const string CollectorEverSucceededSql = """
         SELECT 1
@@ -5966,6 +5971,7 @@ FROM config.config_collector_schedules";
         WHERE server_id = $1
         AND   collector_name = $2
         AND   status = 'SUCCESS'
+        ORDER BY collection_time DESC
         LIMIT 1
         """;
 

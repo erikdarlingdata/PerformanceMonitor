@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Storage;
@@ -599,14 +600,15 @@ public static class CollectorScheduleOverlay
     /// <summary>
     /// The Save's decision (#11044): the stored schedule rows are read again at Save, and the Save is refused
     /// (<see cref="FleetRowsChangedRefusal"/>) when the fleet-wide rows differ from <paramref name="scheduleRows"/>, the ones the
-    /// window read and shows. A failed re-read refuses too: no successful read, no write. Otherwise the edited rows are checked
+    /// window read and shows. A re-read that fails, does not finish within <paramref name="readBound"/> or is cancelled through
+    /// <paramref name="cancellationToken"/> refuses too: no successful read, no write. Otherwise the edited rows are checked
     /// (<see cref="ValidateSchedule(IReadOnlyList{CollectorScheduleEditItem}, int?, IReadOnlyList{CollectorScheduleRow}, out string)"/>,
     /// skipped for a server on "Use default schedule", which writes none) and the plan is <see cref="BuildSavePlan"/>'s.
     /// </summary>
     public static async Task<CollectorScheduleSavePlan> PlanSaveAsync(
         IReadOnlyList<CollectorScheduleEditItem> edited, IReadOnlyList<CollectorRunTimeRow> runTimes, int? serverId,
         bool usesDefault, bool resetToDefaults, bool schedulesRead, bool runTimesRead, IReadOnlyList<CollectorScheduleRow> scheduleRows,
-        Func<Task<List<CollectorScheduleRow>>> readSchedules)
+        Func<CancellationToken, Task<List<CollectorScheduleRow>>> readSchedules, TimeSpan readBound, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(edited);
         ArgumentNullException.ThrowIfNull(scheduleRows);
@@ -617,11 +619,18 @@ public static class CollectorScheduleOverlay
             List<CollectorScheduleRow> stored;
             try
             {
-                stored = await readSchedules().ConfigureAwait(true);
+                stored = await readSchedules(cancellationToken).WaitAsync(readBound, cancellationToken).ConfigureAwait(true);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex)
             {
-                return CollectorScheduleSavePlan.Refused($"Could not read the schedules again before saving: {ex.Message} Nothing was saved.");
+                /* A hung read (the bound) and a cancelled one refuse in the same words as a failed one, and the window re-enables Save. */
+                var reason = ex switch
+                {
+                    TimeoutException => $"the read did not finish within {readBound.TotalSeconds.ToString("0.###", CultureInfo.InvariantCulture)} seconds.",
+                    OperationCanceledException => "the read was cancelled.",
+                    _ => ex.Message,
+                };
+                return CollectorScheduleSavePlan.Refused($"Could not read the schedules again before saving: {reason} Nothing was saved.");
             }
 
             if (!SameFleetRows(scheduleRows, stored))
