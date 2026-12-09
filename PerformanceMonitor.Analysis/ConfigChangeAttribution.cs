@@ -42,7 +42,11 @@ namespace PerformanceMonitor.Analysis;
 /// <list type="bullet">
 ///   <item><description>The change TIME the snapshot can give is the capture that first OBSERVED the new
 ///   value, not the moment <c>RECONFIGURE</c> ran. The real change landed somewhere between the previous
-///   capture and this one — <see cref="MetaObservationGapHours"/> is that span, and when it exceeds the
+///   capture and this one — <see cref="MetaObservationGapHours"/> is that span (#11030: on Darling the previous
+///   capture is the newest observation of the old value, which includes a successful hourly check that stored nothing
+///   because no value moved, so a change found after a quiet day reports about the hour since that check, not the
+///   day since the last stored capture; the services pass those check times in with the capture times, and Lite,
+///   which stores every check, has none to add), and when it exceeds the
 ///   before-window the "before" half may already include the new value. On that anchor the finding says
 ///   "first observed at", never "changed at". <b>#3740 adds the clock the snapshot lacks</b>: the default
 ///   trace records the error-log line <c>sp_configure</c> writes at the instant of the change (msg 15457,
