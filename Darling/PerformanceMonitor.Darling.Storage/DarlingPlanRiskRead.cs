@@ -227,9 +227,9 @@ internal static class DarlingPlanRiskRead
             /* #11115: the row's database is the ranked one, the database with the most of the hash's CPU, whether or not a plan was read. */
             candidates.Add(spillsRead
                 ? new PlanRiskCandidate(hash, pick.DatabaseName, Math.Round(cpuMs, 1), i + 1, facts, tooLarge,
-                    spill?.Executions ?? 0, spill?.LastSpillUtc, spill?.Spills ?? 0, pick.OtherDatabases)
+                    spill?.Executions ?? 0, spill?.LastSpillUtc, spill?.Spills ?? 0, pick.OtherDatabases, pick.UnnamedCpu)
                 : new PlanRiskCandidate(hash, pick.DatabaseName, Math.Round(cpuMs, 1), i + 1, facts, tooLarge, null, null, null,
-                    pick.OtherDatabases));
+                    pick.OtherDatabases, pick.UnnamedCpu));
         }
 
         return PlanRiskEngine.Compute(new PlanRiskRequest(candidates, storeLine, read.LargestGrantGivenKb,

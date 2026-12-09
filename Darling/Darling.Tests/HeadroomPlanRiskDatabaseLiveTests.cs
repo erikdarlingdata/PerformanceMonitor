@@ -199,7 +199,7 @@ END $$");
     }
 
     [Fact]
-    public async Task AHashInOneNamedDatabaseAndRowsWithNoName_CountsNoOtherDatabase_AndAddsNoSentence()
+    public async Task AHashInOneNamedDatabaseAndRowsWithNoName_CountsNoOtherDatabase_AndSaysItsCpuIncludesTheRows()
     {
         await HeadroomCeilingsReadLiveTests.WithStoreAsync(SeedUnnamedRowsAsync, async (postgres, ct) =>
         {
@@ -207,7 +207,9 @@ END $$");
             var query = Query(section, "0xD05");
             Assert.Equal("Sales", query.GetProperty("database_name").GetString());
             Assert.True(query.GetProperty("other_databases").GetInt32() == 0, section.GetRawText());
-            Assert.DoesNotContain("summed across", query.GetProperty("sentence").GetString(), StringComparison.Ordinal);
+            /* #11150: the rows with no name are summed into cpu_ms, so the sentence says so though no other database ran it. */
+            Assert.EndsWith(" Its CPU also includes rows with no database name. " + PlanRiskEngine.NotAForecastClause,
+                query.GetProperty("sentence").GetString(), StringComparison.Ordinal);
         });
     }
 
@@ -220,7 +222,8 @@ END $$");
             var query = Query(section, "0xD06");
             Assert.Equal(JsonValueKind.Null, query.GetProperty("database_name").ValueKind);
             Assert.True(query.GetProperty("other_databases").GetInt32() == 2, section.GetRawText());
-            Assert.EndsWith(" " + PlanRiskEngine.OtherDatabasesSentence(2) + " " + PlanRiskEngine.NotAForecastClause,
+            /* #11150: "this database" would be the unnamed rows, so the sentence names them. */
+            Assert.EndsWith(" Its CPU is summed across rows with no database name and 2 other databases. " + PlanRiskEngine.NotAForecastClause,
                 query.GetProperty("sentence").GetString(), StringComparison.Ordinal);
         });
     }

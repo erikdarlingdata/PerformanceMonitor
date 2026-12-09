@@ -90,6 +90,29 @@ public static class PlanRiskEngine
     public static string OtherDatabasesSentence(int others) => string.Create(Inv,
         $"Its CPU is summed across this database and {others} other {(others == 1 ? "database" : "databases")}.");
 
+    /// <summary>The sentence a listed query carries just before <see cref="NotAForecastClause"/> when its CPU is summed across more than
+    /// its picked database, or null when it is not (#11150). A picked name that is null means the rows with no database name hold the most
+    /// CPU, so "this database" is not one anyone can name and the sentence says the rows instead. A picked name with
+    /// <paramref name="unnamedCpu"/> says its CPU also includes those rows, as the rows' CPU is summed into it whether or not another
+    /// named database ran the hash.</summary>
+    public static string? CpuSummedSentence(string? databaseName, int others, bool unnamedCpu)
+    {
+        string databases = others == 1 ? "database" : "databases";
+        if (databaseName is null)
+        {
+            return others > 0 ? string.Create(Inv, $"Its CPU is summed across rows with no database name and {others} other {databases}.") : null;
+        }
+
+        if (unnamedCpu)
+        {
+            return others > 0
+                ? string.Create(Inv, $"Its CPU is summed across this database, {others} other {databases} and rows with no database name.")
+                : "Its CPU also includes rows with no database name.";
+        }
+
+        return others > 0 ? OtherDatabasesSentence(others) : null;
+    }
+
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
     /// <summary>A stored instant the way the rest of the reply words one, month-day and minute in UTC (#11116), not the round-trip form
@@ -160,11 +183,11 @@ public static class PlanRiskEngine
                 var entry = judged.LineSource == LineSourceSemaphore ? judged with { LineSnapshotUtc = request.StoreLineSnapshotUtc } : judged;
                 /* #11115: a hash run in more than one named database says its CPU is summed across the others, before the closing
                    clause, so every listed sentence still ends with NotAForecastClause. Every entry Judge builds ends with that clause. */
-                flagged.Add(c.OtherDatabases > 0
+                flagged.Add(CpuSummedSentence(c.DatabaseName, c.OtherDatabases, c.UnnamedCpu) is { } summed
                     ? entry with
                     {
                         OtherDatabases = c.OtherDatabases,
-                        Sentence = entry.Sentence[..^NotAForecastClause.Length] + OtherDatabasesSentence(c.OtherDatabases) + " " + NotAForecastClause,
+                        Sentence = entry.Sentence[..^NotAForecastClause.Length] + summed + " " + NotAForecastClause,
                     }
                     : entry);
             }

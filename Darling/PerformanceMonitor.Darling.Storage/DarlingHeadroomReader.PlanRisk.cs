@@ -32,8 +32,9 @@ public sealed record PlanRiskSpill(string QueryHash, long Spills, long Execution
 
 /// <summary>One plan-risk candidate: a query hash and its query_stats CPU over the lookback's hours holding a CPU sample, summed across
 /// its databases (#10535). <paramref name="DatabaseName"/> is the database with the most of that CPU, ties to the name that sorts first
-/// ordinal, and <paramref name="OtherDatabases"/> counts its other named databases with CPU in those hours (#11115, #11116).</summary>
-public sealed record PlanRiskCandidateCpu(string QueryHash, double CpuMs, string? DatabaseName = null, int OtherDatabases = 0);
+/// ordinal, and <paramref name="OtherDatabases"/> counts its other named databases with CPU in those hours (#11115, #11116).
+/// <paramref name="UnnamedCpu"/> says rows with no database name held CPU above 0 for it in those hours (#11150).</summary>
+public sealed record PlanRiskCandidateCpu(string QueryHash, double CpuMs, string? DatabaseName = null, int OtherDatabases = 0, bool UnnamedCpu = false);
 
 public static partial class DarlingHeadroomReader
 {
@@ -429,7 +430,8 @@ WITH hours AS (
     /// and ranked in the store, the $5 with the most CPU, ties to the smaller hash. Each arm groups by hash and database only, so no per-hour
     /// row is built or carried up. Each hash's database is the one with the most of its CPU, ties to the name that sorts first ordinal, a null
     /// name last (#11115), and other_databases counts the NAMED databases with CPU above 0 other than that one, from the same rows (#11116: a
-    /// row with no database name is not a database anyone can name, so it is left out of the count).
+    /// row with no database name is not a database anyone can name, so it is left out of the count), and unnamed_cpu says rows with no database
+    /// name held CPU above 0 for the hash, which the sentence words apart from a database (#11150).
     /// </summary>
     private static string PlanRiskRankSql(string per, string hoursCte = PlanRiskRankHours) => hoursCte + $@"
 per AS ({per}
@@ -443,13 +445,15 @@ SELECT
     r.consumer_key,
     r.cpu_ms,
     r.database_name,
-    greatest(r.named_databases - CASE WHEN r.database_name IS NULL THEN 0 ELSE 1 END, 0)::integer AS other_databases
+    greatest(r.named_databases - CASE WHEN r.database_name IS NULL THEN 0 ELSE 1 END, 0)::integer AS other_databases,
+    r.unnamed_cpu
 FROM (
     SELECT
         b.consumer_key,
         sum(b.cpu_ms) AS cpu_ms,
         (array_agg(b.database_name ORDER BY b.cpu_ms DESC, b.database_name COLLATE ""C"" NULLS LAST) FILTER (WHERE b.cpu_ms > 0))[1] AS database_name,
-        count(*) FILTER (WHERE b.cpu_ms > 0 AND b.database_name IS NOT NULL) AS named_databases
+        count(*) FILTER (WHERE b.cpu_ms > 0 AND b.database_name IS NOT NULL) AS named_databases,
+        coalesce(bool_or(b.database_name IS NULL AND b.cpu_ms > 0), false) AS unnamed_cpu
     FROM by_database AS b
     GROUP BY b.consumer_key
     HAVING sum(b.cpu_ms) > 0
@@ -577,7 +581,7 @@ LIMIT $5";
         while (await reader.ReadAsync(cancellationToken))
         {
             candidates.Add(new PlanRiskCandidateCpu(
-                reader.GetString(0), reader.GetDouble(1), reader.IsDBNull(2) ? null : reader.GetString(2), reader.GetInt32(3)));
+                reader.GetString(0), reader.GetDouble(1), reader.IsDBNull(2) ? null : reader.GetString(2), reader.GetInt32(3), reader.GetBoolean(4)));
         }
 
         return candidates;
