@@ -9313,13 +9313,17 @@ AND   j.hypertable_name = '{relation}'";
         }
 
         /* The metadata minimum and the chunk table's own minimum are read in one dynamic query: a chunk's name is
-           known only from the catalog, and query_to_xml runs it inside this statement. */
+           known only from the catalog, and query_to_xml runs it inside this statement. An uncompressed chunk of a
+           real-time aggregate is read the same way, from its own table (#11141): a read through the aggregate's view
+           would add the view's raw-computed rows above the watermark, which is the cost this walk exists to avoid. */
         string Probe(string step) =>
             $"CASE WHEN {step}.batch_min IS NOT NULL"
             + $" THEN (xpath('/table/row/m/text()', query_to_xml(format('SELECT LEAST((SELECT min(%I) FROM %s), (SELECT min(%I) FROM ONLY %s)) AS m',"
             + $" {step}.batch_min, {step}.batches, '{column}', {step}.chunk), false, false, '')))[1]::text::timestamp"
             + $" WHEN NOT {step}.compressed"
-            + $" THEN (SELECT min({column}) FROM collect.{relation} WHERE {column} >= {step}.lo AND {column} < {step}.hi) END";
+            + $" THEN CASE WHEN {step}.realtime"
+            + $" THEN (xpath('/table/row/m/text()', query_to_xml(format('SELECT min(%I) AS m FROM %s', '{column}', {step}.chunk_rel), false, false, '')))[1]::text::timestamp"
+            + $" ELSE (SELECT min({column}) FROM collect.{relation} WHERE {column} >= {step}.lo AND {column} < {step}.hi) END END";
         string Blind(string step) => $"{step}.compressed AND {step}.batch_min IS NULL";
 
         /* The bound a walked value must be under to be a row the relation shows (#11141): infinity for a hypertable and a
@@ -9337,6 +9341,7 @@ AND   j.hypertable_name = '{relation}'";
            because the planner sorts above the join and probes every chunk first. */
         return $"COALESCE((WITH RECURSIVE chunk_ranges AS ("
             + $"SELECT ch.range_start AT TIME ZONE 'UTC' AS lo, ch.range_end AT TIME ZONE 'UTC' AS hi, ch.is_compressed AS compressed,"
+            + $" format('%I.%I', ch.chunk_schema, ch.chunk_name) AS chunk_rel, COALESCE(ca.materialized_only = false, false) AS realtime,"
             + $" m.chunk, m.batches, m.batch_min"
             + $" FROM timescaledb_information.chunks AS ch"
             + $" LEFT JOIN timescaledb_information.continuous_aggregates AS ca ON ca.view_schema = 'collect' AND ca.view_name = '{relation}'"

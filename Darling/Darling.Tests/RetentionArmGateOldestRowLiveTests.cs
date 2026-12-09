@@ -199,6 +199,13 @@ public sealed class RetentionArmGateOldestRowLiveTests
 
             await ExecuteAsync(connection, $"INSERT INTO {mat} (bucket, server_id, n) VALUES ('2026-03-02 00:00', 1, 5)");
             await AssertRealtimeSameAsync(connection, new DateTime(2026, 3, 2, 0, 0, 0), "a materialized row below the watermark");
+
+            await ExecuteAsync(connection, $"ALTER MATERIALIZED VIEW collect.{RealtimeView} SET (timescaledb.compress, timescaledb.compress_segmentby = 'server_id', timescaledb.compress_orderby = 'bucket DESC')");
+            Assert.True(Convert.ToInt64(await ScalarAsync(connection, $"SELECT count(compress_chunk(c)) FROM show_chunks('{mat}') AS c")) > 0, "no materialization chunk was compressed");
+            await AssertRealtimeSameAsync(connection, new DateTime(2026, 3, 2, 0, 0, 0), "a compressed materialization");
+
+            await ExecuteAsync(connection, $"DELETE FROM {mat} WHERE bucket < '2026-03-04'");
+            await AssertRealtimeSameAsync(connection, new DateTime(2026, 3, 5, 9, 0, 0), "a compressed materialization holding only rows at or above the watermark");
         });
     }
 
