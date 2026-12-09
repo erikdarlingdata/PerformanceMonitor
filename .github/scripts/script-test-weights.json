@@ -9,6 +9,7 @@
     ".github/scripts/tests/ci-plan-listed-test.py": 1,
     ".github/scripts/tests/ci-plan-run-test.py": 2,
     ".github/scripts/tests/ci-plan-test.py": 62,
+    ".github/scripts/tests/ci-record-test.py": 2,
     ".github/scripts/tests/ci-runner-fault-rerun-test.py": 1,
     ".github/scripts/tests/ci-select-gate-deps-test.py": 1,
     ".github/scripts/tests/ci-select-live-sql-gate-test.py": 1,
