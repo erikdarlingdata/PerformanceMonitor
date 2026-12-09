@@ -444,14 +444,14 @@ public sealed class PerfCastPlanRiskEngineTests
     }
 
     [Fact]
-    public void StoreLineAssumption_SaysTheGroupSettingIsNotRead_NotThatWorkloadGroupsAreNotCollected()
+    public void StoreLineAssumption_SaysNoStoredGroupSettingIsInTheWindow_NotThatWorkloadGroupsAreNotCollected()
     {
-        /* #11041: workload groups are collected (resource_governor_stats), and only the group's own request_max_memory_grant_percent is
-           not read, so the store line's assumption says that. */
+        /* #11042: the group's setting is read from resource_governor_stats, and this fallback is used when no valid stored row is in the
+           window, so the store line's assumption says that. */
         var result = Compute(20000, Candidate("0xA", Grant(1000, 11000)));
         var sentence = Assert.Single(result.Assumptions, a => a.Key == "grant_cap_default_percent").Sentence;
-        Assert.Equal("The line is 25% of the default pool's regular resource semaphore target, the Resource Governor default request_max_memory_grant_percent. "
-            + "The workload group's own setting is not read, so a server that lowered it crosses sooner, and a query in another resource pool has that pool's own limit.", sentence);
+        Assert.Equal("No usable stored default workload group setting is in the window, so the line is 25% of the default pool's regular resource semaphore target, the Resource Governor default request_max_memory_grant_percent. "
+            + "A server that lowered it crosses sooner, and a query classified into another workload group is held to that group's own cap.", sentence);
         Assert.DoesNotContain(result.Assumptions, a => a.Key == "grant_cap_from_plan");
     }
 
@@ -467,4 +467,82 @@ public sealed class PerfCastPlanRiskEngineTests
         Assert.Equal(1_024_000, DarlingMcpHeadroomPlanRisk.LineKb(rows));
         Assert.Null(DarlingMcpHeadroomPlanRisk.LineKb(rows.Take(2).ToList()));
     }
+
+    [Fact]
+    public void ADefaultGroupCapOf12Point5_MovesTheLineAndTheFlaggedSet_ComparedWithThe25PercentDefault()
+    {
+        /* #11042: the default pool's regular semaphore target is 80 MB. 25% of it is 20,480 KB and 12.5% is 10,240 KB. */
+        var rows = new List<PerformanceMonitor.Darling.Storage.ResourceSemaphoreRow>
+        {
+            new(AsOf, 0, 2, 80, null, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, null),
+        };
+        PlanRiskCandidate[] candidates =
+        [
+            Candidate("0xA", Grant(1000, 11000), rank: 1),
+            Candidate("0xB", Grant(1000, 2100), rank: 2),
+        ];
+
+        long? defaultLine = DarlingMcpHeadroomPlanRisk.LineKb(rows);
+        long? cappedLine = PerformanceMonitor.Darling.Storage.DarlingPlanRiskRead.LineKb(rows, 12.5);
+        Assert.Equal(20480, defaultLine);
+        Assert.Equal(10240, cappedLine);
+
+        var atDefault = PlanRiskEngine.Compute(new PlanRiskRequest(candidates, defaultLine));
+        var atCap = PlanRiskEngine.Compute(new PlanRiskRequest(candidates, cappedLine, GrantCapPercent: 12.5, GrantCapSnapshotUtc: AsOf));
+
+        /* At 25% only 0xA crosses (at 2.0x), and 0xB would need over 10x. At 12.5% 0xA's own 11,000 KB is over the line today and 0xB crosses at 8.5x. */
+        var onlyA = Assert.Single(atDefault.Queries);
+        Assert.Equal("0xA", onlyA.QueryHash);
+        Assert.Equal(PlanRiskEngine.EntryCrossesWithGrowth, onlyA.State);
+        Assert.Equal(2, atCap.Queries.Count);
+        Assert.Equal(PlanRiskEngine.EntryCappedToday, atCap.Queries.Single(q => q.QueryHash == "0xA").State);
+        Assert.Equal(8.5m, atCap.Queries.Single(q => q.QueryHash == "0xB").CrossingMultiplier);
+
+        /* The assumption names the group and the percent, and the 25% one is gone. */
+        var sentence = Assert.Single(atCap.Assumptions, a => a.Key == "grant_cap_default_group_percent").Sentence;
+        Assert.Contains("default workload group", sentence, StringComparison.Ordinal);
+        Assert.Contains("(12.5%)", sentence, StringComparison.Ordinal);
+        Assert.EndsWith("The line is the default workload group's setting, and a query classified into another workload group is held to that group's own cap.", sentence, StringComparison.Ordinal);
+        Assert.DoesNotContain(atCap.Assumptions, a => a.Key == "grant_cap_default_percent");
+        Assert.DoesNotContain(atDefault.Assumptions, a => a.Key == "grant_cap_default_group_percent");
+    }
+
+    [Fact]
+    public void AStoredZeroCap_JudgesNoGrantAgainstAnyLine_ButStillJudgesSpills()
+    {
+        /* #11042: 0xA's grant crosses a 25% line (20,480 KB) at 2.0x, but a default group set to 0 runs each query at the memory it requires, so
+           no grant is judged against the store's line or the plan's own. Spills are not grants and stay judged. */
+        PlanRiskCandidate[] candidates = [Candidate("0xA", Grant(1000, 11000, availableKb: 5000))];
+        var request = new PlanRiskRequest(candidates, 20480, StoreSnapshotRead: true, GrantCapZeroSnapshotUtc: AsOf);
+
+        var result = PlanRiskEngine.Compute(request);
+        Assert.Empty(result.Queries);
+        Assert.Equal(PlanRiskEngine.StateUnavailable, result.State);
+        var zero = Assert.Single(result.Assumptions, a => a.Key == "grant_cap_default_group_zero").Sentence;
+        Assert.Equal($"The default workload group's request_max_memory_grant_percent is 0 in the snapshot at {AsOf:o}, so SQL Server runs each query in that group at the memory it requires. "
+            + "query_stats does not record a query's workload group, so no query's grant is judged against a line. "
+            + "A query classified into another workload group is held to that group's own cap, which is not checked here.", zero);
+        Assert.DoesNotContain(result.Assumptions, a => a.Key == "grant_cap_default_percent");
+        Assert.DoesNotContain(result.Assumptions, a => a.Key == "grant_cap_default_group_percent");
+        Assert.DoesNotContain(result.Assumptions, a => a.Key == "grant_cap_from_plan");
+
+        var spilling = PlanRiskEngine.Compute(request with { Candidates = [Candidate("0xA", Grant(1000, 11000), spills: 3)] });
+        var entry = Assert.Single(spilling.Queries);
+        Assert.Equal(PlanRiskEngine.SignalSpills, entry.Signal);
+        Assert.Equal(PlanRiskEngine.StatePlanRisk, spilling.State);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(0.0)]
+    [InlineData(-5.0)]
+    [InlineData(150.0)]
+    [InlineData(double.NaN)]
+    public void ACapOutsideTheSettingsRange_IsNotRead(double? percent) => Assert.Null(PlanRiskEngine.ValidGrantCapPercent(percent));
+
+    [Theory]
+    [InlineData(0.5)]
+    [InlineData(12.5)]
+    [InlineData(100.0)]
+    public void ACapInsideTheSettingsRange_IsRead(double percent) => Assert.Equal(percent, PlanRiskEngine.ValidGrantCapPercent(percent));
 }

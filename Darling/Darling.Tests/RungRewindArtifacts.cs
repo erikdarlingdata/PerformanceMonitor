@@ -1153,6 +1153,9 @@ ALTER TABLE IF EXISTS collect.server_properties DROP COLUMN IF EXISTS database_g
 CREATE OR REPLACE VIEW collect.v_database_size_stats AS SELECT * FROM collect.database_size_stats;"),
         // V348 (#11050): the query_stats spills index, the probe's sentinel. The rewind drops it, so a re-run of V348 builds it again.
         new(348, "hasQueryStatsSpillsIndex", "DROP INDEX IF EXISTS collect.idx_query_stats_spills;"),
+        // V349 (#11042): the resource_governor_stats request_max_memory_grant_percent column, the probe's sentinel. The rewind drops it, so a re-run of
+        // V349 adds it again, NULL on every row.
+        new(349, "hasResourceGovernorGrantPercent", "ALTER TABLE IF EXISTS collect.resource_governor_stats DROP COLUMN IF EXISTS request_max_memory_grant_percent;"),
     ];
 
     /// <summary>
