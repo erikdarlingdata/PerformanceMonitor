@@ -316,7 +316,7 @@ public sealed class PerformanceTrendsToolTests : IClassFixture<SharedDuckDbFixtu
 
     /// <summary>
     /// #11187: every Query Store trend point says where its interval ended, so a consumer reads the span instead of guessing it from the
-    /// gap to the next point (the interval length differs per database). A point that stored no end carries the key as null.
+    /// gap to the next point. A point over several databases carries the latest end. A point that stored no end carries the key as null.
     /// </summary>
     [Fact]
     public async Task QueryStoreTrendPoints_CarryTheirIntervalEnd_NullWhereNoneWasStored()

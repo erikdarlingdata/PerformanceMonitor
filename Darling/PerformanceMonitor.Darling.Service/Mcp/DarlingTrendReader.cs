@@ -1299,7 +1299,7 @@ internal static class DarlingTrendReader
                 point_time,
                 SUM(execution_count * avg_duration_us / 1000.0) AS total_duration_ms,
                 SUM(execution_count) AS total_executions,
-                /* #11187: the interval's stored end, NULL for a point whose rows stored none (arm 2, or collected before the column). */
+                /* #11187: the interval's stored end, NULL for a point whose rows stored none (arm 2, or collected before the column). The latest end when databases sharing the start differ in interval length (#11192). */
                 MAX(interval_end_time_utc) AS interval_end,
                 /* #4765: the interval's OWN length, its stored end less its start. Query Store stores no row
                    for an interval with no executions, so the gap to the previous stored point is the
