@@ -685,7 +685,7 @@ public sealed partial class DarlingMcpAlertTools
             volume_percent = s.FileGrowthVolumePercent,
             lookback_minutes = s.FileGrowthLookbackMinutes
         },
-        long_running_job = new { enabled = s.LongRunningJobEnabled, multiplier = s.LongRunningJobMultiplier },
+        long_running_job = new { enabled = s.LongRunningJobEnabled, multiplier = s.LongRunningJobMultiplier, max_minutes = s.LongRunningJobMaxMinutes },
         failed_job = new { enabled = s.FailedJobEnabled, lookback_minutes = s.FailedJobLookbackMinutes },
         database_state = new { enabled = s.DatabaseStateEnabled },
         /* #6875: the Identity Capacity alert (an identity column is nearly out of values). Off by default. The two bars are percent used; a threshold override
@@ -4020,6 +4020,7 @@ public sealed partial class DarlingMcpAlertTools
                         {
                             case "enabled": AddBool("long_running_job_enabled", n, "long_running_job.enabled"); break;
                             case "multiplier": AddInt("long_running_job_multiplier", n, "long_running_job.multiplier", 2, 20); break;
+                            case "max_minutes": AddInt("long_running_job_max_minutes", n, "long_running_job.max_minutes", 0, 10080); break;
                             default: error = $"Unknown field 'long_running_job.{k}'."; break;
                         }
                     });
