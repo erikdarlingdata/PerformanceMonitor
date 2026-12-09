@@ -16,6 +16,7 @@ using Npgsql;
 using PerformanceMonitor.Analysis.PerfCast;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Storage.FinOps;
@@ -268,6 +269,66 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval 
             Assert.Equal("The maintenance windows are not shown: the store reads passed the section's 2 s deadline. The CPU, storage and limits sections are unaffected.",
                 root.GetProperty("maintenance_note").GetString());
             Assert.Equal("quiet", root.GetProperty("cpu").GetProperty("state").GetString());
+        });
+    }
+
+    [Fact]
+    public async Task TheResizeAndMaintenanceSections_ReadTogether()
+    {
+        /* #11048: each section's hook marks itself entered, then waits for the other's. Read one after the other, the first waits until
+           its own deadline and answers failed. Read together, both enter and both answer. */
+        await WithStoreAsync(tagged: true, null, async (postgres, ct) =>
+        {
+            var resizeEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var maintenanceEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            DarlingMcpHeadroomResizeSection.TestOnlyBeforeQueryHoursRead.Value = async t =>
+            {
+                resizeEntered.TrySetResult();
+                await maintenanceEntered.Task.WaitAsync(t);
+            };
+            DarlingEngineCapability.ReasonsReadSeam.Value = async (collector, t) =>
+            {
+                if (collector != "job_history") return;
+                maintenanceEntered.TrySetResult();
+                await resizeEntered.Task.WaitAsync(t);
+            };
+            string json;
+            try
+            {
+                json = await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, ServerName, lookback_days: 14, as_of: AsOfText, cancellationToken: ct);
+            }
+            finally
+            {
+                DarlingMcpHeadroomResizeSection.TestOnlyBeforeQueryHoursRead.Value = null;
+                DarlingEngineCapability.ReasonsReadSeam.Value = null;
+            }
+
+            var root = Parse(json);
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            Assert.True(resizeEntered.Task.IsCompleted);
+            Assert.True(maintenanceEntered.Task.IsCompleted);
+            Assert.NotEqual("failed", root.GetProperty("resize").GetProperty("state").GetString());
+            Assert.Equal("ok", root.GetProperty("maintenance_status").GetString());
+        });
+    }
+
+    [Fact]
+    public async Task OneCall_ReadsTheEngineKindOnce()
+    {
+        /* #11048: limits reads the engine kind, and ceilings, resize and plan_risk take it, so the registry's engine_kind is read once a
+           call. Counted through the statement capture every MCP read runs under. */
+        await WithStoreAsync(tagged: true, null, async (postgres, ct) =>
+        {
+            ReadStatementCapture.Register();
+            using var opened = ReadScope.Open(null);
+            var scope = opened.Scope;
+            scope.CaptureStatements = true;
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, ServerName, lookback_days: 14, as_of: AsOfText, cancellationToken: ct));
+
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            Assert.NotEqual("failed", root.GetProperty("resize").GetProperty("state").GetString());
+            var engineKindHash = StatementLabel.Hash(DarlingSqlLimitsReader.EngineKindSql);
+            Assert.Equal(1, scope.Snapshot().Count(s => s.Hash == engineKindHash));
         });
     }
 

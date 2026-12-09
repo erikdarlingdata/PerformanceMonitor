@@ -193,20 +193,40 @@ public sealed class DarlingMcpHeadroomTools
 
             var (resolved, windowEnd, read, projection) = computed;
             var limits = await DarlingMcpHeadroomLimits.ReadAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, computed.Request, projection, database_name, logger, cancellationToken);
+
+            /* #11048: the sections after limits need nothing from each other, so they read together, each on its own pooled connection and
+               under its own deadline, armed when it starts. A section that throws cancels the others, and every one is awaited before the
+               call returns or throws, so no section's read outlives the call. */
+            var boxed = BoxedSqlServer(read);
+            var tenantStorage = tenants?.Result?.Storage;
+            using var together = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            var sectionsToken = together.Token;
             // #10677: the ceilings take the engine kind the limits read found, and the CPU counts the projection converted its hours at.
-            var ceilingsSection = await DarlingMcpHeadroomCeilings.ReadSectionAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, lookahead_days, projection, DarlingMcpHeadroomCeilings.ReadSeconds, logger, cancellationToken, read.EngineEdition, resolved.ServerName,
-                limits.EngineKind, computed.Request.CpuCounts);
-            var ceilingsNode = ceilingsSection.Node;
+            var ceilingsTask = TogetherAsync(together, DarlingMcpHeadroomCeilings.ReadSectionAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, lookahead_days, projection, DarlingMcpHeadroomCeilings.ReadSeconds, logger, sectionsToken, read.EngineEdition, resolved.ServerName,
+                limits.EngineKind, computed.Request.CpuCounts));
             /* #10534: the resize section reuses the live projection: nothing the adapter reads is removed by a quiet answer, so a quiet
-               server still gets it. A tripped #10531 guardrail, read with the projection, makes it low confidence as it makes the CPU answer. */
-            var resizeSection = await DarlingMcpHeadroomResizeSection.ReadSectionAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, computed.Request, projection, DarlingMcpHeadroomResizeSection.ReadSeconds, logger, cancellationToken,
-                guardrailTripped: computed.Guardrail?.Tripped == true);
-            var resizeNode = resizeSection.Node;
+               server still gets it. A tripped #10531 guardrail, read with the projection, makes it low confidence as it makes the CPU answer.
+               #11048: it takes the engine kind the limits read found. */
+            var resizeTask = TogetherAsync(together, DarlingMcpHeadroomResizeSection.ReadSectionAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, computed.Request, projection, DarlingMcpHeadroomResizeSection.ReadSeconds, logger, sectionsToken,
+                guardrailTripped: computed.Guardrail?.Tripped == true, knownEngineKind: limits.EngineKind));
             /* #10535: the plan risks of the top queries by CPU under data growth, read on every answer (quiet servers included) under the
                section's own deadline, with the engine kind the limits read found. */
-            var planRiskSection = await DarlingMcpHeadroomPlanRisk.ReadSectionAsync(postgres, resolved.ServerId, resolved.DisplayName, "get_headroom_projection", windowEnd, lookback_days,
-                DarlingMcpHeadroomPlanRisk.ReadSeconds, logger, cancellationToken, limits.EngineKind);
+            var planRiskTask = TogetherAsync(together, DarlingMcpHeadroomPlanRisk.ReadSectionAsync(postgres, resolved.ServerId, resolved.DisplayName, "get_headroom_projection", windowEnd, lookback_days,
+                DarlingMcpHeadroomPlanRisk.ReadSeconds, logger, sectionsToken, limits.EngineKind));
+            /* #10525: the storage section, read after the CPU projection so a storage failure never costs the CPU answer. */
+            var storageTask = TogetherAsync(together, StorageProjectAsync(postgres, resolved.ServerId, DarlingMcpHeadroomTenants.StorageDatabaseName(database_name, tenantStorage), windowEnd, lookahead_days, boxed, cpuAnswered: true, logger, sectionsToken,
+                DarlingMcpHeadroomTenants.Addition(tenantStorage), DarlingMcpHeadroomTenants.UpperAddition(tenantStorage),
+                DarlingMcpHeadroomTenants.DatabaseAddition(tenantStorage), DarlingMcpHeadroomTenants.UpperDatabaseAddition(tenantStorage)));
+            var maintenanceTask = TogetherAsync(together, DarlingMcpHeadroomMaintenance.ReadAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, logger, sectionsToken));
+            await AllSectionsAsync(cancellationToken, ceilingsTask, resizeTask, planRiskTask, storageTask, maintenanceTask);
+            var ceilingsSection = await ceilingsTask;
+            var ceilingsNode = ceilingsSection.Node;
+            var resizeSection = await resizeTask;
+            var resizeNode = resizeSection.Node;
+            var planRiskSection = await planRiskTask;
             var planRiskNode = planRiskSection.Node;
+            var (storageResult, storageNote, storageUpper) = await storageTask;
+            var maintenance = await maintenanceTask;
 
             /* #10531: the guardrail over the server's saved projection checks, read as of the window's end before the projection. Tripped, the
                answer is low confidence, never quiet, and shows its hours with the 95% band only, or with no band when the band was not
@@ -242,12 +262,6 @@ public sealed class DarlingMcpHeadroomTools
                 .ToList();
             var hourNodes = include_hours ? projection.Hours.Select(HourNode).ToList() : null;
 
-            /* #10525: the storage section, read after the CPU projection so a storage failure never costs the CPU answer. */
-            var boxed = BoxedSqlServer(read);
-            var tenantStorage = tenants?.Result?.Storage;
-            var (storageResult, storageNote, storageUpper) = await StorageProjectAsync(postgres, resolved.ServerId, DarlingMcpHeadroomTenants.StorageDatabaseName(database_name, tenantStorage), windowEnd, lookahead_days, boxed, cpuAnswered: true, logger, cancellationToken,
-                DarlingMcpHeadroomTenants.Addition(tenantStorage), DarlingMcpHeadroomTenants.UpperAddition(tenantStorage),
-                DarlingMcpHeadroomTenants.DatabaseAddition(tenantStorage), DarlingMcpHeadroomTenants.UpperDatabaseAddition(tenantStorage));
             var orderedFiles = storageResult is null ? [] : OrderedFiles(storageResult);
             // #10942: the tenant assumptions follow the storage projection, which says whether any host file took the added schemas.
             var assumptions = AssumptionsOf(computed)
@@ -275,7 +289,6 @@ public sealed class DarlingMcpHeadroomTools
             var storage = StorageSectionOf(storageResult, storageNote, orderedFiles, MarkOf, marksNow, withReasons);
             object? storageNode = null;
             object? limitsNode = null;
-            var maintenance = await DarlingMcpHeadroomMaintenance.ReadAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, logger, cancellationToken);
 
             /* days[], then hours[] when include_hours is true, are one sequence cut to the response budget from offset. */
             int daysTotal = days.Count;
@@ -710,6 +723,38 @@ public sealed class DarlingMcpHeadroomTools
             return (new Dictionary<string, PerfCastProblemMark>(), timedOut
                 ? string.Create(CultureInfo.InvariantCulture, $"The marks read timed out after {McpCommandDeadlines.ReadSeconds} s, so every problem is highlighted and no mark is shown.")
                 : $"The marks read failed ({ex.GetType().Name}), so every problem is highlighted and no mark is shown.");
+        }
+    }
+
+    /// <summary>#11048: one of the sections that read together. A section that throws cancels <paramref name="together"/>, the token the
+    /// others read on, so they stop instead of reading on for an answer that will not be given.</summary>
+    private static async Task<T> TogetherAsync<T>(CancellationTokenSource together, Task<T> section)
+    {
+        try
+        {
+            return await section;
+        }
+        catch
+        {
+            await together.CancelAsync();
+            throw;
+        }
+    }
+
+    /// <summary>#11048: waits for every section that reads together, whether or not one throws, so none is left running past the call.
+    /// The caller's cancellation is thrown first, then the first section's own failure (not the cancellations it caused in the others).</summary>
+    private static async Task AllSectionsAsync(CancellationToken cancellationToken, params Task[] sections)
+    {
+        await Task.WhenAll(sections).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (sections.FirstOrDefault(s => s.IsFaulted && s.Exception!.InnerException is not OperationCanceledException) is { } failed)
+        {
+            await failed;
+        }
+
+        foreach (var section in sections)
+        {
+            await section;
         }
     }
 
