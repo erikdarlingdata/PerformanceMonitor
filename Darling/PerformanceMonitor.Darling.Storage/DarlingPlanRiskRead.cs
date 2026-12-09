@@ -94,9 +94,6 @@ internal static class DarlingPlanRiskRead
 
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
-    private static string? Format(DateTime? t) =>
-        t is { } v ? DateTime.SpecifyKind(v, DateTimeKind.Utc).ToString("o", Inv) : null;
-
     /// <summary>The engine's answer over [<paramref name="windowEnd"/> - <paramref name="lookbackDays"/>, <paramref name="windowEnd"/>]. Every
     /// statement runs under <paramref name="commandTimeoutSeconds"/> and <paramref name="token"/>, and a failure throws.</summary>
     /// <param name="rollupsOf">The rollup probe the ranking and the spill floor take. Null reads the store's.</param>
@@ -368,7 +365,7 @@ internal static class DarlingPlanRiskRead
 
         int lookbackHours = (int)Math.Round((end - start).TotalHours);
         string source = string.Create(Inv,
-            $"Spills are read from raw query_stats only, back to {Format(floor)}: the later of the oldest raw row this store keeps (else its raw retention back from now) and the raw window get_query_trend serves, as the ceilings spill links read them.");
+            $"Spills are read from the raw query statistics only, back to {PlanRiskEngine.Moment(floor)}: the later of the oldest raw row this store keeps (else its raw retention back from now) and the raw window that get_query_trend serves, as the ceilings spill links read them.");
         // #11073: a floor at or past as_of leaves no spill row in reach, so it does not say "the last 0" hours.
         return floor >= end
             ? string.Create(Inv, $"{source} That is at or after as_of, so no spill row is in reach at this as_of, and no spill in the section's {lookbackHours} hours is judged.")

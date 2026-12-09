@@ -30,7 +30,7 @@ public sealed record PlanRiskPlanFacts(
 /// the spill reach: the executions of the intervals that spilled (not the executions that spilled), the newest such row, and the sum of
 /// their delta_spills, which counts 8 KB pages spilled (query_stats total_spills), not spill events (#11084). They are null when the spills were not read (#11039), and the query is then judged on its grant alone.
 /// <paramref name="DatabaseName"/> is the database with the most of the hash's CPU, whose plan <paramref name="Plan"/> is, and
-/// <paramref name="OtherDatabases"/> counts the hash's other databases with CPU in the lookback, which its CPU and spills are summed across (#11115).
+/// <paramref name="OtherDatabases"/> counts the hash's other named databases with CPU in the lookback, which its CPU is summed across (#11115). A row with no database name is not counted (#11116), and the spills are not part of that sum.
 /// </summary>
 public sealed record PlanRiskCandidate(
     string QueryHash, string? DatabaseName, double CpuMs, int Rank, PlanRiskPlanFacts? Plan, bool PlanTooLarge,
@@ -63,7 +63,7 @@ public sealed record PlanRiskRequest(
 /// <summary>One listed query (#10535). The grant fields are null on a spills_today entry, the spill fields null on a grant entry.
 /// <paramref name="SpillExecutions"/> counts the executions of the intervals that spilled and <paramref name="Spills"/> their 8 KB pages spilled, not spill events (#11084).
 /// <paramref name="LineSnapshotUtc"/> is the resource semaphore snapshot's collection time when the line is the store's, else null.
-/// <paramref name="OtherDatabases"/> is the candidate's (#11115): above 0, the sentence says its CPU and spills are summed across them.</summary>
+/// <paramref name="OtherDatabases"/> is the candidate's (#11115): above 0, the sentence says its CPU is summed across them.</summary>
 public sealed record PlanRiskEntry(
     string QueryHash, string? DatabaseName, double CpuMs, int Rank, string Signal, string State, decimal CrossingMultiplier,
     string LineKind, long? LineKb, string? LineSource, long? TodayKb, long? ProjectedKb, long? SpillExecutions, DateTime? LastSpillUtc,

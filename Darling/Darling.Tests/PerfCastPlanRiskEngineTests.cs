@@ -178,6 +178,17 @@ public sealed class PerfCastPlanRiskEngineTests
     }
 
     [Fact]
+    public void TheOtherDatabasesSentence_NamesCpuOnly_AndAgreesInNumber()
+    {
+        /* #11116: the count is of databases with CPU in the rank's hours, and the spills come from another window and every database, so the sentence leaves them out. */
+        Assert.Equal("Its CPU is summed across this database and 1 other database.", PlanRiskEngine.OtherDatabasesSentence(1));
+        Assert.Equal("Its CPU is summed across this database and 3 other databases.", PlanRiskEngine.OtherDatabasesSentence(3));
+
+        var result = Compute(20000, Candidate("0x04", null, spills: 1) with { OtherDatabases = 2 });
+        Assert.DoesNotContain("spills are summed", Assert.Single(result.Queries).Sentence, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void EverySentence_IsARiskNotAForecast()
     {
         var result = Compute(20000,
@@ -510,8 +521,15 @@ public sealed class PerfCastPlanRiskEngineTests
         /* The assumption names the group and the percent, and the 25% one is gone. */
         var sentence = Assert.Single(atCap.Assumptions, a => a.Key == "grant_cap_default_group_percent").Sentence;
         Assert.Contains("default workload group", sentence, StringComparison.Ordinal);
-        Assert.Contains("(12.5%)", sentence, StringComparison.Ordinal);
-        Assert.EndsWith("The line is the default workload group's setting, and a query classified into another workload group is held to that group's own cap.", sentence, StringComparison.Ordinal);
+        Assert.Contains("12.5%", sentence, StringComparison.Ordinal);
+        Assert.EndsWith("a query classified into another workload group is held to that group's own cap.", sentence, StringComparison.Ordinal);
+        /* #11116: the stored time reads like the rest of the reply (month-day and minute in UTC), the setting is named in words, and the line is said once. */
+        Assert.Contains(", as stored at 11-30 00:00 UTC.", sentence, StringComparison.Ordinal);
+        Assert.DoesNotContain("request_max_memory_grant_percent", sentence, StringComparison.Ordinal);
+        Assert.DoesNotContain("query_stats", sentence, StringComparison.Ordinal);
+        Assert.DoesNotContain("2026-11-30T", sentence, StringComparison.Ordinal);
+        Assert.Equal(1, sentence.Split("The line is", StringSplitOptions.None).Length - 1);
+        Assert.Equal(1, sentence.Split("default workload group's", StringSplitOptions.None).Length - 1);
         Assert.DoesNotContain(atCap.Assumptions, a => a.Key == "grant_cap_default_percent");
         Assert.DoesNotContain(atDefault.Assumptions, a => a.Key == "grant_cap_default_group_percent");
     }
@@ -528,8 +546,8 @@ public sealed class PerfCastPlanRiskEngineTests
         Assert.Empty(result.Queries);
         Assert.Equal(PlanRiskEngine.StateUnavailable, result.State);
         var zero = Assert.Single(result.Assumptions, a => a.Key == "grant_cap_default_group_zero").Sentence;
-        Assert.Equal($"The default workload group's request_max_memory_grant_percent is 0 in the snapshot at {AsOf:o}, so SQL Server runs each query in that group at the memory it requires. "
-            + "query_stats does not record a query's workload group, so no query's grant is judged against a line. "
+        Assert.Equal("The default workload group's maximum memory grant percent setting is 0 in the snapshot at 11-30 00:00 UTC, so SQL Server runs each query in that group at the memory it requires. "
+            + "SQL Server's query statistics do not record a query's workload group, so no query's grant is judged against a line. "
             + "A query classified into another workload group is held to that group's own cap, which is not checked here.", zero);
         Assert.DoesNotContain(result.Assumptions, a => a.Key == "grant_cap_default_percent");
         Assert.DoesNotContain(result.Assumptions, a => a.Key == "grant_cap_default_group_percent");
