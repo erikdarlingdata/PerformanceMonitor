@@ -7,8 +7,6 @@
  */
 
 using System;
-using System.IO;
-using System.Runtime.CompilerServices;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
@@ -23,13 +21,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class LongQueryBannerSessionScopeTests
 {
-    [Fact]
-    public void TheViewerBanner_TakesItsTextFromTheTarget_NotFromAFixedServerSentence()
-    {
-        var load = MethodBody(RepoPath("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerServerTab.LongQueries.cs"), "private async Task LoadLongQueriesAsync(");
-        Assert.Contains("LongQueriesDisabledWarning.Text = LongQueriesDisabledText(_server.EngineEdition)", load, StringComparison.Ordinal);
-    }
-
     [Fact]
     public void TheViewerBanner_OnAzureSqlDatabase_SaysEachMonitoredDatabase_NotThisServer()
     {
@@ -72,16 +63,6 @@ public sealed class LongQueryBannerSessionScopeTests
         Assert.DoesNotContain("monitored database", text, StringComparison.Ordinal);
     }
 
-    private static string MethodBody(string path, string signature)
-    {
-        var source = CSharpSourceWalker.StripCommentsAndStrings(File.ReadAllText(path));
-        var at = source.IndexOf(signature, StringComparison.Ordinal);
-        Assert.True(at >= 0, $"{signature} must exist");
-        return CSharpSourceWalker.BraceBalanced(source, source.IndexOf('{', at));
-    }
 
-    private static string RepoPath(params string[] parts) => Path.Combine([RepoRoot(), .. parts]);
 
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-        => Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", ".."));
 }

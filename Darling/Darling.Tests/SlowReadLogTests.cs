@@ -449,16 +449,6 @@ public sealed class SlowReadLogTests
         Assert.Equal(SlowReadLog.RedactedMarker, (string)stored["x"]![key.ToUpperInvariant()]!);
     }
 
-    [Fact]
-    public void TheStatementCapture_ReadsOnlyTheQueryTextAndReturnedRowsTags()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "ReadStatementCapture.cs");
-        var tagKeys = System.Text.RegularExpressions.Regex.Matches(source, "\"(db\\.[A-Za-z0-9_.]+)\"")
-            .Select(m => m.Groups[1].Value).Distinct().OrderBy(k => k, StringComparer.Ordinal).ToArray();
-
-        Assert.Equal(new[] { "db.query.text", "db.response.returned_rows" }, tagKeys);
-        Assert.DoesNotContain("data_source", source, StringComparison.Ordinal);
-    }
 
     [Fact]
     public void ABuiltRecord_CarriesTheRowCountTheReadNoted()

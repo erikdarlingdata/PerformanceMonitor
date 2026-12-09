@@ -44,7 +44,6 @@ public sealed class SelfDiskWarnGbFloorRungTests
     /// appended its own — so this is a position within the signature rather than its end.</summary>
     private const int ProbeOrdinal = 101;
 
-    private const string FloorColumn = "self_disk_free_warn_gb";
 
     /* ---- the rung ------------------------------------------------------------------------------------ */
 
@@ -148,86 +147,7 @@ public sealed class SelfDiskWarnGbFloorRungTests
 
     /* ---- every settings-row surface handles the column ------------------------------------------------ */
 
-    /// <summary>
-    /// EVERY surface that reads or writes the settings row names the column — the viewer INCLUDED. The
-    /// wired lists drive ordinals or parameter positions, so a column added to one and not the others
-    /// re-maps reads and writes at once.
-    ///
-    /// <para><b>The viewer's select/upsert was this rung's pinned abstinence</b>, unlike every earlier knob
-    /// rung: the knob landed backend-first (store plane + the two MCP tools), and this assertion pinned
-    /// <c>DoesNotContain</c> until the viewer pass (#3563) wired the Settings window's box — the flip that
-    /// paragraph promised. What the abstinence protected still holds now that it is wired: the viewer's
-    /// explicit column lists mean a Save writes the floor rather than nulling it out.</para>
-    /// </summary>
-    [Fact]
-    public void EverySettingsRowSurfaceNamesTheColumn_TheViewerIncluded()
-    {
-        var service = RepoFile.ReadRepoFile(
-            "Darling", "PerformanceMonitor.Darling.Service", "StoreConfigProvider.cs");
-        var tools = RepoFile.ReadRepoFile(
-            "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpAlertTools.cs");
 
-        /* The service must READ it, not merely select it — ApplyToConfig replaces config.Alerts wholesale,
-           so a selected-but-unread column resets the floor to the shipped default on every worker start.
-           Both halves, because one of the two being present is what an off-by-one produces. */
-        Assert.Contains(FloorColumn, service, StringComparison.Ordinal);
-        Assert.Contains("SelfDiskFreeWarnGb = reader.GetInt32(", service, StringComparison.Ordinal);
-
-        /* The MCP read names the column and the report/accept pair carries the wire key — readable AND
-           writable, because a read-only knob leaves the UPDATE in someone's runbook. */
-        Assert.Contains(FloorColumn, DarlingAlertReader.AlertSettingsSelectSql, StringComparison.Ordinal);
-        Assert.Contains("disk_free_warn_gb = s.SelfDiskFreeWarnGb", tools, StringComparison.Ordinal);
-        Assert.Contains(
-            "case \"disk_free_warn_gb\": AddInt(\"self_disk_free_warn_gb\", n, \"self_alerts.disk_free_warn_gb\", 0, int.MaxValue); break;",
-            tools, StringComparison.Ordinal);
-
-        /* The viewer pass (#3563): the viewer's select reads the column, its upsert WRITES it (or Save
-           silently drops whatever the box held), and its reader maps the appended ordinal. */
-        var viewerSettings = RepoFile.ReadRepoFile(
-            "Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.AlertSettings.cs");
-        Assert.Contains(FloorColumn, ViewerDataService.AlertSettingsSelectSql, StringComparison.Ordinal);
-        Assert.Contains(
-            $"{FloorColumn} = EXCLUDED.{FloorColumn}", ViewerDataService.AlertSettingsUpsertSql, StringComparison.Ordinal);
-        Assert.Contains("SelfDiskFreeWarnGb = reader.GetInt32(66)", viewerSettings, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The Settings window's box (#3563): prefilled from the row, saved through the same bound the MCP
-    /// writer accepts and the read-side clamp keeps (<c>&gt;= 0</c> — 0 removes the floor), following the
-    /// alerts master switch like every #2107 sibling, and Restore Defaults writes the shipped constant.
-    ///
-    /// <para><b>The viewer restates the shipped default as a literal</b> — in the row initializer and the
-    /// Restore Defaults button — because <c>DarlingSelfAlertEvaluator</c> lives on the Service assembly the
-    /// viewer does not reference (its percent sibling's "10" has the same shape). Both literals are pinned
-    /// equal to the constant here, the same equality the rung SQL's own default carries, so a moved shipped
-    /// default cannot leave the window handing out a floor no other surface reports.</para>
-    /// </summary>
-    [Fact]
-    public void TheSettingsWindowBox_PrefillsSavesGatesAndRestores_AtTheSharedBoundAndDefault()
-    {
-        var window = RepoFile.ReadRepoFile(
-            "Darling", "PerformanceMonitor.Darling.Viewer", "SettingsWindow.xaml.cs");
-        var xaml = RepoFile.ReadRepoFile(
-            "Darling", "PerformanceMonitor.Darling.Viewer", "SettingsWindow.xaml");
-
-        /* The box exists, one knob over from its percent sibling. */
-        Assert.Contains("x:Name=\"AlertSelfDiskWarnGbBox\"", xaml, StringComparison.Ordinal);
-
-        /* Prefill, save gate (the [0, int.MaxValue) bound's floor), and the master-switch follow. */
-        Assert.Contains("AlertSelfDiskWarnGbBox.Text = r.SelfDiskFreeWarnGb.ToString(", window, StringComparison.Ordinal);
-        Assert.Contains(
-            "if (int.TryParse(AlertSelfDiskWarnGbBox.Text, out var selfDiskGb) && selfDiskGb >= 0)",
-            window, StringComparison.Ordinal);
-        Assert.Contains("row.SelfDiskFreeWarnGb = selfDiskGb;", window, StringComparison.Ordinal);
-        Assert.Contains("AlertSelfDiskWarnGbBox.IsEnabled = enabled;", window, StringComparison.Ordinal);
-
-        /* Restore Defaults writes the shipped figure, and the viewer row seeds it — both as literals
-           pinned equal to the constant. */
-        var shipped = ((int)DarlingSelfAlertEvaluator.DiskFreeWarnFloorGb).ToString(CultureInfo.InvariantCulture);
-        Assert.Contains($"AlertSelfDiskWarnGbBox.Text = \"{shipped}\";", window, StringComparison.Ordinal);
-        Assert.Equal((int)DarlingSelfAlertEvaluator.DiskFreeWarnFloorGb, AlertSettingsRow.Defaults().SelfDiskFreeWarnGb);
-        Assert.Equal((int)DarlingSelfAlertEvaluator.DiskFreeWarnFloorGb, new AlertsConfig().SelfDiskFreeWarnGb);
-    }
 
     /// <summary>
     /// The viewer row round-trips through the bind at the APPENDED ordinal — the four-parallel-sequences

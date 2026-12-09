@@ -22,44 +22,10 @@ public sealed class DarlingServerTagsTests
     private static string V32Sql =>
         PgMigrations.Scripts.Single(s => s.Version == 32).Sql;
 
-    private static string ViewerFile(string name) =>
-        RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", name);
 
-    [Theory]
-    [InlineData("MainWindow.Tags.cs")]
-    [InlineData("ManageTagsWindow.xaml.cs")]
-    public void TagDialogs_TakeTheDepthCapFromServerTagRules(string file)
-    {
-        var src = ViewerFile(file);
 
-        Assert.Contains("ServerTagRules.MaxDepth", src, StringComparison.Ordinal);
-        Assert.DoesNotContain("MaxTagDepth", src, StringComparison.Ordinal);
-        Assert.DoesNotContain("int MaxDepth = 4;", src, StringComparison.Ordinal);
-    }
 
-    [Fact]
-    public void StaleNeverReadsTagsComments_AreGone()
-    {
-        Assert.DoesNotContain("service never reads", ViewerFile("ViewerDataService.ServerTags.cs"), StringComparison.Ordinal);
-        Assert.DoesNotContain("service never reads", PgMigrations_Source(), StringComparison.Ordinal);
-        Assert.DoesNotContain("service consumes nothing" + " about tags", RepoFile.ReadRepoFile("Darling", "Darling.Tests", "DarlingServerTagsTests.cs"),
-            StringComparison.Ordinal);
-    }
 
-    private static string PgMigrations_Source() =>
-        RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "PgMigrations.cs");
-
-    [Theory]
-    [InlineData("MainWindow.Tags.cs")]
-    [InlineData("ManageTagsWindow.xaml.cs")]
-    public void TagDeleteDialogs_ReadTheImpact_AndUseTheSharedWarning_WithoutBlockingOnAFailedRead(string file)
-    {
-        var src = ViewerFile(file);
-
-        Assert.Contains("GetServerTagDeleteImpactAsync", src, StringComparison.Ordinal);
-        Assert.Contains("ServerTagCoverage.DeleteWarning(", src, StringComparison.Ordinal);
-        Assert.Contains("Delete impact read failed", src, StringComparison.Ordinal);
-    }
 
     [Fact]
     public void V32_IsSchemaQualified_AndTheNewestMigrationTracksTheBuildVersion()

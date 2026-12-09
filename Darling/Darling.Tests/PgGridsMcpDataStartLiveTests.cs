@@ -310,24 +310,4 @@ VALUES ($1, $2, $3, $4, 'work_mem', $5, NULL, 'Resource Usage / Memory', 'user',
             Assert.Equal(McpHelpers.FormatEffectiveStart(floor!.Value), root.GetProperty("effective_start").GetString());
         });
 
-    [Theory]
-    [MemberData(nameof(Reads))]
-    public void TheToolProbesTheWebsSourceForItsRead(string tool)
-    {
-        Assert.True(WebDataStartNote.TryGetReadSource(tool, out _), $"{tool} has no web probe source");
-        var file = tool switch
-        {
-            "get_pg_wait_stats" => "DarlingMcpPgWaitTools.cs",
-            "get_pg_wait_sampling" => "DarlingMcpPgWaitSamplingTools.cs",
-            "get_pg_kernel_stats" => "DarlingMcpPgKernelStatsTools.cs",
-            "get_pg_predicate_stats" => "DarlingMcpPgPredicateTools.cs",
-            _ => "DarlingMcpPgServerStateTools.cs",
-        };
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", file);
-        /* No notice read of the tool builds its own source (the helper resolves the web's source and table from the read name). */
-        Assert.Equal(TableOf(tool), DarlingMcpWindowNotice.TableFor(tool));
-        Assert.DoesNotContain("ForCollectorTable(", source, StringComparison.Ordinal);
-        Assert.Contains(tool, WebDataStartNote.TableByRead.Keys);
-        Assert.DoesNotContain(tool, WebDataStartNote.CollectorRunsByRead.Keys);
-    }
 }

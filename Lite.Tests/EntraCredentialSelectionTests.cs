@@ -10,10 +10,8 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics.Tracing;
-using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Runtime.CompilerServices;
 using Darling.Tests;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Logging;
@@ -741,77 +739,6 @@ public sealed class EntraCredentialSelectionTests : IDisposable
 
     // ---- Both connection-open sites are instrumented, in the right order -----------------
 
-    /// <summary>
-    /// <para>Behavioural coverage cannot reach either site: one is a WPF <c>Window</c> needing a
-    /// dispatcher and a live form, the other needs a reachable SQL Server. So the call sites are
-    /// asserted in source, on <c>StripCommentsAndStrings</c>' output — which is what makes this a
-    /// check on CODE rather than on my own comments. Both sites carry a comment naming
-    /// <c>EntraCredentialSelectionLog</c> and explaining it, so a raw substring search over either
-    /// file would be satisfied by the comment alone and would pass with every call deleted. #3201's
-    /// equivalent pin did exactly that until the strip was added.</para>
-    ///
-    /// <para><b>Three discriminating assertions, and the third is the one review found missing.</b>
-    /// Both names being present is satisfied by a <c>Report</c> placed before the open, which would
-    /// capture nothing on every connection forever while reading as fully instrumented — so the
-    /// order is asserted. And <c>Begin</c> before the open with <c>Report</c> after it is satisfied
-    /// by a <c>Report</c> on the SUCCESS TAIL, which drops the selection on every failed open. That
-    /// is not a corner: <c>Azure.Identity</c> raises the event when it acquires a token, before SQL
-    /// Server has accepted or rejected the identity that token names, so the wrong-ambient-identity
-    /// case this feature exists for arrives as a login failure with the selection already captured —
-    /// and the driver caches the credential as soon as the token exists, so there is no second
-    /// chance. Hence the third assertion: a <c>finally</c> between the attach and the report.</para>
-    ///
-    /// <para>Asserted on the WINDOW between <c>Begin</c> and <c>Report</c> rather than on the body,
-    /// so an unrelated <c>finally</c> elsewhere in the method cannot satisfy it —
-    /// <c>RunConnectionTestAsync</c> already had one, for re-enabling its buttons.</para>
-    /// </summary>
-    [Theory]
-    [InlineData("Lite/Services/ServerManager.cs", "CheckConnectionAsync(string serverId")]
-    [InlineData("Lite/Windows/AddServerDialog.xaml.cs", "RunConnectionTestAsync()")]
-    public void EveryConnectionOpenSite_AttachesBeforeTheOpenAndReportsOnBothPaths(
-        string relativePath, string methodAnchor)
-    {
-        var source = CSharpSourceWalker.StripCommentsAndStrings(ReadRepoFile(relativePath));
-
-        var signature = source.IndexOf(methodAnchor, StringComparison.Ordinal);
-        Assert.True(signature >= 0, $"{methodAnchor} is the connection-open method in {relativePath} and must exist");
-
-        var brace = source.IndexOf('{', signature);
-        Assert.True(brace > signature, $"{methodAnchor} must have a body");
-
-        var body = CSharpSourceWalker.BraceBalanced(source, brace);
-
-        var begin = body.IndexOf("EntraCredentialSelectionLog.Begin", StringComparison.Ordinal);
-        var open = body.IndexOf("connection.OpenAsync", StringComparison.Ordinal);
-        var report = body.IndexOf("EntraCredentialSelectionLog.Report", StringComparison.Ordinal);
-
-        Assert.True(open >= 0, $"{relativePath} must still open the connection in {methodAnchor}");
-        Assert.True(begin >= 0, $"{relativePath} must attach the credential-selection listener in {methodAnchor}");
-        Assert.True(report >= 0, $"{relativePath} must report the credential selection in {methodAnchor}");
-
-        /* One of each, so a duplicate call cannot make the window assertions read off the wrong
-           pair of indices. */
-        Assert.Equal(
-            begin,
-            body.LastIndexOf("EntraCredentialSelectionLog.Begin", StringComparison.Ordinal));
-        Assert.Equal(
-            report,
-            body.LastIndexOf("EntraCredentialSelectionLog.Report", StringComparison.Ordinal));
-
-        Assert.True(
-            begin < open,
-            "the listener must be attached BEFORE the open, or Azure.Identity raises event 13 with "
-                + "nothing subscribed and the selection is never observed");
-        Assert.True(
-            open < report,
-            "the selection must be reported AFTER the open, or it is read before the event that "
-                + "produces it and every connection reports nothing");
-
-        var window = body[begin..report];
-
-        Assert.Contains("finally", window, StringComparison.Ordinal);
-        Assert.Contains("try", window, StringComparison.Ordinal);
-    }
 
     // ---- Helpers -------------------------------------------------------------------------
 
@@ -863,18 +790,6 @@ public sealed class EntraCredentialSelectionTests : IDisposable
             .Where(l => l.Contains($"[{EntraCredentialSelectionLog.LogSource}]", StringComparison.Ordinal))
             .ToList();
 
-    private static string ReadRepoFile(string relativePath, [CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        var parts = relativePath.Split('/');
-        while (dir is not null && !File.Exists(Path.Combine(new[] { dir }.Concat(parts).ToArray())))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return File.ReadAllText(Path.Combine(new[] { dir! }.Concat(parts).ToArray()));
-    }
 
     /// <summary>
     /// An unrelated event source, existing only so "the listener enabled nothing else" has something

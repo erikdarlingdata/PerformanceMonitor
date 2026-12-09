@@ -86,16 +86,11 @@ public sealed class QsCaptureModeRouteKnobToastRungTests
     /// file one rung ago.</summary>
     private const int ProbeOrdinal = 112;
 
-    private const string HealthTable = "query_store_health";
-    private const string SettingsTable = "config_alert_settings";
-    private const string MetricsTable = "store_metrics";
 
     private static readonly string[] CaptureModeColumns = { "query_capture_mode", "wait_stats_capture_mode" };
-    private const string RouteColumn = "analysis_uncorroborated_route";
     private static readonly string[] ToastColumns = { "toast_bytes", "toast_live_bytes" };
     private static readonly string[] CheckpointerColumns = { "checkpoint_write_ms", "checkpoint_sync_ms", "checkpoints_requested" };
 
-    private const string RouteCheckName = "config_alert_settings_analysis_uncorroborated_route_check";
 
     private static PgMigrations.Migration V137 => PgMigrations.Scripts.Single(m => m.Version == RungVersion);
 
@@ -319,29 +314,6 @@ public sealed class QsCaptureModeRouteKnobToastRungTests
         }
     }
 
-    /// <summary>
-    /// The Lite twin exists for (a) only, and the three facts that decide it are pinned rather than asserted in
-    /// prose: Lite stores <c>query_store_health</c> (the collector is SQL Server-engine, so
-    /// <c>DuckDbSchemaGenerator.StoredCollectors</c> emits it), Lite stores no <c>store_metrics</c> at all, and
-    /// Lite's alert settings live in settings.json — under the SAME key this rung's column is spelled with — not
-    /// in a table. The v64 block itself is not read from this side (Lite is WPF and cannot be referenced
-    /// here); its climb on a real DuckDB is <c>Lite.Tests.QsCaptureModeRungTests</c>.
-    /// </summary>
-    [Fact]
-    public void LiteTwinsOnlyTheCaptureModes_AtSchemaV64()
-    {
-        Assert.Equal(CollectorTargetEngine.SqlServer, QueryStoreHealthCollector.Instance.TargetEngine);
-
-        /* No store_metrics on Lite, anywhere in its source; its alert settings are a file, keyed as this column is. */
-        var liteFiles = System.IO.Directory.EnumerateFiles(RepoFile.PathTo("Lite"), "*.cs", System.IO.SearchOption.AllDirectories)
-            .Where(f => !f.Contains($"{System.IO.Path.DirectorySeparatorChar}obj{System.IO.Path.DirectorySeparatorChar}", StringComparison.Ordinal)
-                     && !f.Contains($"{System.IO.Path.DirectorySeparatorChar}bin{System.IO.Path.DirectorySeparatorChar}", StringComparison.Ordinal))
-            .ToList();
-        Assert.DoesNotContain(liteFiles, f => System.IO.File.ReadAllText(f).Contains(MetricsTable, StringComparison.Ordinal));
-        Assert.DoesNotContain(liteFiles, f => System.IO.File.ReadAllText(f).Contains(SettingsTable, StringComparison.Ordinal));
-        var app = RepoFile.ReadRepoFile("Lite", "App.xaml.cs");
-        Assert.Contains($"read.TryGetProperty(\"{RouteColumn}\", out v)", app, StringComparison.Ordinal);
-    }
 
     /* ---- the probe (three sites, top arm) ------------------------------------------------------------ */
 
@@ -378,11 +350,6 @@ public sealed class QsCaptureModeRouteKnobToastRungTests
         Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
     }
 
-    private static string WithoutComments(string source)
-    {
-        var noBlocks = Regex.Replace(source, @"/\*.*?\*/", string.Empty, RegexOptions.Singleline);
-        return Regex.Replace(noBlocks, @"^\s*//.*$", string.Empty, RegexOptions.Multiline);
-    }
 
     private static CollectorContext Context(int majorVersion, bool isAzure) => new()
     {

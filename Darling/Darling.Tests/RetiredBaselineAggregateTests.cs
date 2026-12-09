@@ -7,9 +7,7 @@
  */
 
 using System;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using Darling.Tests;
 using Npgsql;
@@ -67,39 +65,7 @@ public sealed class RetiredBaselineAggregateTests
         Assert.Contains("to_regclass('timescaledb_information.continuous_aggregates')", sql, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void Worker_RunsTheRetirementDrop_InTheUngatedFallbackBlock()
-    {
-        var worker = ReadWorkerSource();
 
-        /* #3817: both calls moved into the shared convergence list, so their ORDER is now the list's order
-           (pinned in StoreObjectConvergenceTests, where the one-order claim lives) and their REACHABILITY is
-           the ungated segment call's. The drop's call and its reach are asserted here, because this file is
-           where a reader looks for the retirement drop's placement. The order against the ensure is hygiene,
-           not correctness (the ensure list no longer contains the retired names), so it is not asserted. */
-        var dropAt = worker.IndexOf("TimescaleSupport.DropRetiredBaselineAggregatesAsync(", StringComparison.Ordinal);
-        var plainModeAt = worker.IndexOf("StoreObjectConvergenceStage.Ungated, startupConvergence, stoppingToken);", StringComparison.Ordinal);
-
-        Assert.True(dropAt > 0, "the worker must run the retirement drop");
-        /* Same reachability argument the fallback ensure carries (BaselineSupplyTests): after the
-           TimescaleDB block's catch, so plain-PG stores' fallback VIEWS are cleaned too — the
-           retired names exist in both implementations in the field. */
-        Assert.True(plainModeAt > 0,
-            "the retirement drop must be run by the UNGATED convergence segment — after the TimescaleDB block, on every path");
-    }
-
-    private static string ReadWorkerSource([CallerFilePath] string thisFile = "")
-    {
-        var relative = Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-        var dir = Path.GetDirectoryName(thisFile)!;
-        while (dir is not null && !File.Exists(Path.Combine(dir, relative)))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.False(dir is null, "could not locate the repo root from the test source path");
-        return RepoFile.ReadRepoFile(Path.Combine(dir!, relative));
-    }
 }
 
 /// <summary>

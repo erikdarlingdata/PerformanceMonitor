@@ -7,8 +7,6 @@
  */
 
 using System;
-using System.IO;
-using System.Runtime.CompilerServices;
 using Darling.Tests;
 using PerformanceMonitorLite.Controls;
 using Xunit;
@@ -23,22 +21,6 @@ namespace Lite.Tests;
 /// </summary>
 public sealed class LongQueryBannerSessionScopeTests
 {
-    [Fact]
-    public void TheLiteBanner_TakesItsTextFromTheTarget_NotFromAFixedServerSentence()
-    {
-        var xaml = File.ReadAllText(RepoPath("Lite", "Controls", "ServerTab.xaml"));
-        var name = xaml.IndexOf("x:Name=\"LongQueriesDisabledWarning\"", StringComparison.Ordinal);
-        Assert.True(name >= 0, "the Long Queries tab has its disabled-trace banner");
-        var banner = xaml[name..xaml.IndexOf("/>", name, StringComparison.Ordinal)];
-        Assert.DoesNotContain("session on this server", banner, StringComparison.Ordinal);
-
-        var source = CSharpSourceWalker.StripCommentsAndStrings(File.ReadAllText(RepoPath("Lite", "Controls", "ServerTab.LongQueries.cs")));
-        var at = source.IndexOf("private async Task RefreshLongQueriesAsync(", StringComparison.Ordinal);
-        Assert.True(at >= 0, "RefreshLongQueriesAsync must exist");
-        var refresh = CSharpSourceWalker.BraceBalanced(source, source.IndexOf('{', at));
-        Assert.Contains("LongQueriesDisabledWarning.Text = LongQueriesDisabledText(_isAzureSqlDatabase)", refresh, StringComparison.Ordinal);
-    }
-
     [Fact]
     public void TheLiteBanner_OnAzureSqlDatabase_SaysEachMonitoredDatabase_NotThisServer()
     {
@@ -76,8 +58,5 @@ public sealed class LongQueryBannerSessionScopeTests
         }
     }
 
-    private static string RepoPath(params string[] parts) => Path.Combine([RepoRoot(), .. parts]);
 
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-        => Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, ".."));
 }

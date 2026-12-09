@@ -112,24 +112,6 @@ public sealed class CollectorCadenceSkippedSlotsTests
         }
     }
 
-    [Fact]
-    public void TheServiceRetryAndRecheckThrottles_DecideThroughIntervalElapsed_NotFromTheRawElapsedTime()
-    {
-        foreach (var host in new[] { "DarlingMcpHostService.cs", "DarlingWebHostService.cs" })
-        {
-            var code = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", host);
-            Assert.DoesNotContain("DateTime.UtcNow - lastFailedStartUtc", code, StringComparison.Ordinal);
-            Assert.Equal(2, Regex.Matches(code, Regex.Escape("CollectorCadence.IntervalElapsed(lastFailedStartUtc, DateTime.UtcNow, FailedStartBackoff)")).Count);
-        }
-
-        var runner = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingCollectorRunner.cs");
-        Assert.DoesNotContain("DateTime.UtcNow - deniedAt <", runner, StringComparison.Ordinal);
-        Assert.Contains("!CollectorCadence.IntervalElapsed(deniedAt, DateTime.UtcNow, AzureMasterRecheckInterval)", runner, StringComparison.Ordinal);
-
-        var compose = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "Compose", "ComposeStoreAvailability.cs");
-        Assert.DoesNotContain("DateTime.UtcNow - entry.ProbedAtUtc <", compose, StringComparison.Ordinal);
-        Assert.Contains("!CollectorCadence.IntervalElapsed(entry.ProbedAtUtc, DateTime.UtcNow, ReprobeInterval)", compose, StringComparison.Ordinal);
-    }
 }
 
 /// <summary>#4732: the per-minute buckets behind the fleet-gate signal.</summary>

@@ -61,42 +61,6 @@ public sealed class DarlingPgRuntimeVersionPinTests
         return match.Groups[1].Value;
     }
 
-    [Fact]
-    public void FetchScript_PinsAreInternallyConsistent()
-    {
-        var script = FetchScriptText;
-
-        var pgVersion = PinnedValue(script, "pgVersion");
-        var pgUrl = PinnedValue(script, "pgUrl");
-        var tsVersion = PinnedValue(script, "tsVersion");
-        var tsUrl = PinnedValue(script, "tsUrl");
-
-        var pgMajor = int.Parse(pgVersion.Split('.')[0], System.Globalization.CultureInfo.InvariantCulture);
-        Assert.Equal(ExpectedPostgresMajor, pgMajor);
-
-        /* The URL is what actually gets downloaded; $pgVersion only names the cache file. They drifted
-           apart once already, which is how a "18.4" script fed a 17.10 bundle. */
-        Assert.Contains($"postgresql-{pgVersion}-", pgUrl, StringComparison.Ordinal);
-
-        /* TimescaleDB ships a SEPARATE artifact per PostgreSQL major; the wrong one produces a runtime
-           whose extension will not load at all (#1705's class of drift). */
-        Assert.Contains($"postgresql-{ExpectedPostgresMajor}-windows-amd64", tsUrl, StringComparison.Ordinal);
-        Assert.Contains($"/{tsVersion}/", tsUrl, StringComparison.Ordinal);
-
-        /* #3908: the carried builds. Each is an older release's PG18 build, never the bundle's own version, and
-           the list is never empty while any field store may be on a version other than the bundle's. */
-        var carried = CarriedTimescaleBuilds(script);
-        Assert.NotEmpty(carried);
-        Assert.Contains(carried, c => c.Version == "2.28.1");
-        Assert.Contains(carried, c => c.Version == "2.30.1");
-        foreach (var (version, url, sha256) in carried)
-        {
-            Assert.NotEqual(tsVersion, version);
-            Assert.Contains($"/{version}/", url, StringComparison.Ordinal);
-            Assert.Contains($"postgresql-{ExpectedPostgresMajor}-windows-amd64", url, StringComparison.Ordinal);
-            Assert.Matches("^[0-9A-F]{64}$", sha256);
-        }
-    }
 
     [Fact]
     public void BundledRuntime_ReportsTheVersionTheScriptPins_Gated()

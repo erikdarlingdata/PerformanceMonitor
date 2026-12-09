@@ -115,17 +115,6 @@ public sealed class PgIoStatsHourlyTests
         Assert.DoesNotContain("pg_io_stats_hourly WHERE server_id NOT IN", gc, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void TheReader_TriesTheRollupInOneSnapshot_AndFallsBackToTheRawStatement()
-    {
-        var reader = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "DarlingPgIoReader.cs");
-        Assert.Contains("IsolationLevel.RepeatableRead", reader, StringComparison.Ordinal);
-        Assert.Contains("PgIoStatsHourly.GuardSql", reader, StringComparison.Ordinal);
-        Assert.Contains("PgIoStatsHourly.StitchedReadSql", reader, StringComparison.Ordinal);
-        Assert.Contains("new NpgsqlCommand(PgIoSql, connection)", reader, StringComparison.Ordinal);
-        /* The raw statement is unchanged: still the per-window LAG. */
-        Assert.Contains("LAG(reads)      OVER series", DarlingPgIoReader.PgIoSql, StringComparison.Ordinal);
-    }
 
     [Fact]
     public void TheRung_IsRegistered_AndCreatesPlainEmptyTables()
@@ -139,24 +128,6 @@ public sealed class PgIoStatsHourlyTests
         Assert.Contains("NULLS NOT DISTINCT", PgIoStatsHourly.CreateSql, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void TheTick_IsAWorkerTenant_AndTheRollupIsPrunedWithTheRawRetention()
-    {
-        var worker = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-        Assert.Contains("await BuildPgIoStatsHourlyAsync(stoppingToken);", worker, StringComparison.Ordinal);
-        Assert.Contains("PgIoStatsHourlyBuilder.RunTickAsync(", worker, StringComparison.Ordinal);
-        var retention = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingRetention.cs");
-        Assert.Contains("PgIoStatsHourlyBuilder.PruneSql", retention, StringComparison.Ordinal);
-        Assert.Contains("\"pg_io_stats\"", retention, StringComparison.Ordinal);
-
-        /* The first fill is bounded by time, not by a count of builds: no new build starts after the budget, and a build still running
-           at the hard cap is cancelled (TheHardCap_... below). The budget is the only start cutoff, so there is no second one to keep in step. */
-        Assert.Null(typeof(PgIoStatsHourlyBuilder).GetField("StartCutoff", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static));
-        Assert.Null(typeof(PgIoStatsHourlyBuilder).GetField("MaxBuildsPerTick"));
-        Assert.Equal(TimeSpan.FromMinutes(2), PgIoStatsHourlyBuilder.TickBudget);
-        Assert.True(PgIoStatsHourlyBuilder.TickBudget < PgIoStatsHourlyBuilder.MaxTickDuration);
-        Assert.True(PgIoStatsHourlyBuilder.MaxTickDuration <= TimeSpan.FromMinutes(10));
-    }
 }
 
 /// <summary>

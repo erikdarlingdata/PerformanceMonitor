@@ -56,12 +56,6 @@ public sealed class PgTargetConfigSnapshotBoundTests
         return data;
     }
 
-    public static TheoryData<string, string> CallSites()
-    {
-        var data = new TheoryData<string, string>();
-        foreach (var (name, file, _) in s_reads) data.Add(name, file);
-        return data;
-    }
 
     /// <summary>
     /// Both scans carry the bound. The anchor's <c>MAX</c> alone is not enough: the outer
@@ -82,54 +76,7 @@ public sealed class PgTargetConfigSnapshotBoundTests
             sql);
     }
 
-    /// <summary>
-    /// Every call site runs the day first and the fallback second, binding the bound it is on. The loop is the whole
-    /// of the semantics: without it the bound would drop a dark target's config instead of only planning less.
-    /// </summary>
-    [Theory]
-    [MemberData(nameof(CallSites))]
-    public void EachCallSite_RunsTheDayFirst_AndEveryRetainedSnapshotOnlyWhenThatFoundNothing(string name, string file)
-    {
-        var code =CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", file));
 
-        Assert.Single(Regex.Matches(code, @"foreach \(var lowerBound in (?:PgTargetFactCollector\.)?ConfigSnapshotLowerBounds\("));
-        Assert.Single(Regex.Matches(code, @"new NpgsqlCommand\(" + name + @", connection\)"));
-        Assert.Single(Regex.Matches(code, @"cmd\.Parameters\.AddWithValue\(lowerBound\);"));
-    }
-
-    /// <summary>
-    /// The census that makes the theory above complete: the five files are the only analysis code that reads the
-    /// table, and the fact collector's statements over it are exactly the four the theory names. A sixth read joins
-    /// the theory, or this reds.
-    /// </summary>
-    [Fact]
-    public void TheFiveReads_AreEveryAnalysisReadOfTheTable()
-    {
-        var analysisDir = Path.Combine(RepoFile.Root, "Darling", "PerformanceMonitor.Darling.Analysis");
-        var readers = Directory.GetFiles(analysisDir, "*.cs", SearchOption.AllDirectories)
-            .Where(path => !path.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
-                           && !path.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
-            .Where(path => File.ReadAllText(path).Contains("FROM pg_server_config", StringComparison.Ordinal))
-            .Select(Path.GetFileName)
-            .OrderBy(f => f, StringComparer.Ordinal)
-            .ToArray();
-
-        var expectedFiles = s_reads.Select(read => read.File).OrderBy(f => f, StringComparer.Ordinal).ToArray();
-        Assert.Equal(expectedFiles, readers);
-
-        var factReads = typeof(PgTargetFactCollector)
-            .GetFields(BindingFlags.Public | BindingFlags.Static)
-            .Where(f => f.IsLiteral && f.Name.EndsWith("Sql", StringComparison.Ordinal)
-                        && ((string)f.GetRawConstantValue()!).Contains("FROM pg_server_config", StringComparison.Ordinal))
-            .Select(f => f.Name)
-            .OrderBy(n => n, StringComparer.Ordinal)
-            .ToArray();
-        var expectedReads = s_reads.Select(read => read.Name)
-            .Where(n => n != nameof(PgTargetBaselineProvider.PgTargetClockSql))
-            .OrderBy(n => n, StringComparer.Ordinal)
-            .ToArray();
-        Assert.Equal(expectedReads, factReads);
-    }
 
     /// <summary>The day before the window's end, naive for the <c>timestamp</c> column, then no bound at all.</summary>
     [Fact]

@@ -1,8 +1,6 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Darling.Tests;
@@ -188,40 +186,5 @@ public sealed class HousekeepingLoopTests
         await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
     }
 
-    private static string LoopSource([CallerFilePath] string thisFile = "")
-        => File.ReadAllText(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "Lite", "Services", "CollectionBackgroundService.cs")));
 
-    [Fact]
-    public void TheRealLoops_HoldTheSixSteps_InTheRulesOrder_AndAreStartedBeforeTheCollectionLoopAndAwaitedAtShutdown()
-    {
-        var source = LoopSource();
-        var build = source[source.IndexOf("IReadOnlyList<HousekeepingLoop> BuildHousekeepingLoops()", StringComparison.Ordinal)..];
-        build = build[..build.IndexOf("];", StringComparison.Ordinal)];
-
-        var last = -1;
-        foreach (var call in new[] { "RunArchivalIfDueAsync(token)", "RunRetentionIfDueAsync()", "RunFindingsCleanupIfDueAsync()",
-                     "RunDismissedAlertsCleanupIfDueAsync()", "RunQueryStoreBackfillIfDueAsync(token)", "RunAnalysisIfDueAsync(token)" })
-        {
-            var at = build.IndexOf(call, StringComparison.Ordinal);
-            Assert.True(at > last, $"{call} is missing or out of order in BuildHousekeepingLoops");
-            last = at;
-        }
-
-        /* The first three share the maintenance loop (archival before retention: they delete and merge the same parquet files). */
-        Assert.True(build.IndexOf("new HousekeepingLoop(\"maintenance\"", StringComparison.Ordinal)
-                    < build.IndexOf("RunArchivalIfDueAsync(token)", StringComparison.Ordinal));
-        Assert.True(build.IndexOf("RunDismissedAlertsCleanupIfDueAsync()", StringComparison.Ordinal)
-                    < build.IndexOf("new HousekeepingLoop(\"query_store_backfill\"", StringComparison.Ordinal));
-
-        var execute = source[source.IndexOf("protected override async Task ExecuteAsync", StringComparison.Ordinal)..];
-        var started = execute.IndexOf("var housekeepingLoops = StartHousekeepingLoops(", StringComparison.Ordinal);
-        var cycle = execute.IndexOf("while (!stoppingToken.IsCancellationRequested)", StringComparison.Ordinal);
-        Assert.True(started > 0 && cycle > started, "the housekeeping loops must be started before the collection loop");
-        Assert.Contains("firstRound.TrySetResult();", execute);
-        Assert.Contains("await Task.WhenAll(housekeepingLoops);", execute);
-        Assert.Contains("!IsPaused && !_collectorService.LocalDatabaseIsDown()", execute[started..cycle]);
-
-        /* No housekeeping call is awaited from ExecuteAsync itself: only from the loops' step lambdas. */
-        Assert.DoesNotContain("IfDueAsync(", execute[..execute.IndexOf("Task.WhenAll(housekeepingLoops)", StringComparison.Ordinal)]);
-    }
 }

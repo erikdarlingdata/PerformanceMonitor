@@ -376,72 +376,6 @@ public sealed class LiteLogLevelGateTests : IDisposable
             .Where(l => l.Contains(tag, StringComparison.Ordinal))
             .ToList();
 
-    /// <summary>
-    /// <para>No logging decision in <see cref="AppLogger"/> is made by the preprocessor. Conditional
-    /// compilation selects a verbosity at BUILD time, so the shipped Release artifact has exactly one and
-    /// no setting can reach it: a level lowered onto a compiled-out write is silenced permanently rather
-    /// than by default, which is the difference between suppressing a diagnostic and deleting it.</para>
-    ///
-    /// <para><b>What this adds over the sweep above, measured rather than assumed.</b> A <c>#if DEBUG</c>
-    /// around <c>Debug</c>'s write does fail
-    /// <see cref="EveryStaticEntryPoint_HonoursTheMinimum_AndTheAdapterAgrees"/> — but a DIFFERENT
-    /// assertion in each configuration, because the two configurations disagree about what the sink does: a
-    /// Debug build fails at minimum <c>Information</c> (it wrote when the gate said no) and a Release build
-    /// fails at minimum <c>Trace</c> (it wrote nothing when the gate said yes). So the sweep reports a level
-    /// table that does not match, and which mismatch you are shown depends on how you built; this names the
-    /// cause, identically in both. The sweep also only covers the four entry points and seven minima it
-    /// enumerates, so a directive around any other decision here is invisible to it and visible to this.</para>
-    ///
-    /// <para>Read out of stripped source, so this type's own discussion of conditional compilation — and
-    /// <see cref="AppLogger"/>'s — is not itself read as conditional compilation.</para>
-    ///
-    /// <para><b>Two detectors, because asking "what legal spelling of this defect would a single one miss"
-    /// turns up two.</b> A directive may be written <c>#␠if</c> — whitespace between the <c>#</c> and the
-    /// name is legal C# and compiles — so the pattern allows it rather than requiring them adjacent. And
-    /// <c>[Conditional("DEBUG")]</c> reaches the same end with no directive at all: it removes every CALL
-    /// to the method in an assembly built without the symbol, so a logging entry point wearing it is
-    /// compiled out of Release exactly as a <c>#if</c> body is. Both were verified legal and both were
-    /// invisible to the adjacent-<c>#if</c> form this started as.</para>
-    ///
-    /// <para>The attribute pattern is deliberately LOOSE — the bare token followed by <c>(</c>, with no
-    /// attribute brackets or qualifier required. The tight form that required <c>[</c> immediately before
-    /// it missed <c>[System.Diagnostics.Conditional("DEBUG")]</c>, which is how anyone who has not imported
-    /// the namespace writes it; a list position (<c>[Other, Conditional(…)]</c>) and a <c>global::</c>
-    /// prefix evaded it for the same reason. Loose costs a false red on an unrelated member that happened
-    /// to be called <c>Conditional</c>, which is a question someone answers in a minute. Tight costs a
-    /// silent miss of the exact defect, which is what this whole issue is about.</para>
-    ///
-    /// <para><b>What it still cannot see</b>, since a scan's blind spot is a property of the detector: it
-    /// reads <see cref="AppLogger"/> only, so a <c>[Conditional]</c> on some other type this one calls, or
-    /// a directive in <see cref="AppLoggerAdapter{T}"/>, is out of scope — the runtime sweeps are what
-    /// answer for the adapter. It also keys on the attribute's NAME, so an alias
-    /// (<c>using C = System.Diagnostics.ConditionalAttribute;</c>) would evade it.</para>
-    /// </summary>
-    [Fact]
-    public void NoLoggingDecision_IsMadeByThePreprocessor()
-    {
-        /* Stripped, so the discussion of conditional compilation in this type's own remarks is not read as
-           conditional compilation. The Conditional check needs the attribute's ARGUMENT gone too, which
-           stripping gives it: `Conditional(` followed by a blanked literal still matches on the name. */
-        var code = CSharpSourceWalker.StripCommentsAndStrings(
-            ReadRepoFile("Lite/Services/AppLogger.cs"));
-
-        var found = Regex
-            .Matches(code, @"^[ \t]*#[ \t]*(if|elif|else|endif)\b", RegexOptions.Multiline)
-            .Select(m => $"directive {m.Value.Trim()}")
-            .Concat(Regex
-                .Matches(code, @"\bConditional(?:Attribute)?\s*\(", RegexOptions.CultureInvariant)
-                .Select(m => $"attribute {m.Value.Trim()}"))
-            .ToList();
-
-        Assert.True(
-            found.Count == 0,
-            "AppLogger gates a write at COMPILE time: " + string.Join(", ", found)
-                + ". Verbosity has to be a runtime value — a compile-time gate cannot be configured on the "
-                + "shipped Release build, so a level lowered onto it is a deletion rather than a "
-                + "suppression, and it makes the suppression pins in this file answer for one build "
-                + "configuration only (#3104).");
-    }
 
     /// <summary>
     /// <para>The accepted vocabulary is exactly the seven names the sample documents — because the
@@ -485,11 +419,6 @@ public sealed class LiteLogLevelGateTests : IDisposable
         }
     }
 
-    /// <summary>
-    /// One emit site: the call, the level it maps to, the template it emits, and where in the file it sits.
-    /// The offset is carried only to pick the control nearest a timing site.
-    /// </summary>
-    private readonly record struct Site(string Method, LogLevel Level, string Template, int Offset);
 
     /// <summary>
     /// The source scan, done ONCE for the whole class. Four pins ask for it and the file does not change

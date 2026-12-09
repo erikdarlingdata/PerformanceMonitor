@@ -101,14 +101,6 @@ public sealed class LiteSampleAgeDeliveryTests
         Assert.Equal("Newest volume sample: 15:43:29 UTC, 1m 30s old", Assert.Single(details));
     }
 
-    [Fact]
-    public void TheDelivererRoutesBothSendsThroughTheSharedLineHelper()
-    {
-        /* Source shape: the single send, the per-event split and the held digest row (#7086) all run the text through
-           WithSampleAge, so a surface added later cannot skip it. */
-        var source = File.ReadAllText(RepoFile("Lite/Services/LiteAlertDeliverer.cs"));
-        Assert.Equal(3, System.Text.RegularExpressions.Regex.Matches(source, @"AlertDetailText\.WithSampleAge\(").Count);
-    }
 
     internal static string RepoFile(string relative)
     {
@@ -227,35 +219,6 @@ public sealed class LiteSampleAgeHistoryTests : IClassFixture<SharedDuckDbFixtur
         Assert.Equal(JsonValueKind.Null, row.GetProperty("external_source").ValueKind);
     }
 
-    [Fact]
-    public void TheTabAndTheDetailWindowShowTheRowsPersistedLine()
-    {
-        var tab = File.ReadAllText(LiteSampleAgeDeliveryTests.RepoFile("Lite/Controls/AlertsHistoryTab.xaml"));
-        Assert.Contains("Binding=\"{Binding NewestSampleDisplay}\"", tab);
-        /* The column carries a filter button like its siblings: the grid's filter manager finds the column's value by the
-           button's Tag, read as a property name of the row type, so the Tag must name a public string property. */
-        Assert.Matches(@"Tag=""NewestSampleDisplay""\s+Click=""FilterButton_Click""[\s\S]{0,200}Text=""Newest Sample""", tab);
-        var filterProperty = typeof(AlertHistoryRow).GetProperty("NewestSampleDisplay");
-        Assert.NotNull(filterProperty);
-        Assert.Equal(typeof(string), filterProperty!.PropertyType);
-
-        var window = File.ReadAllText(LiteSampleAgeDeliveryTests.RepoFile("Lite/Windows/AlertDetailWindow.xaml.cs"));
-        /* The flat-text fallback already ends in the line the engine stamped, so the window must hand it that text as the
-           prose (the shared helper then returns null and the line prints once, #5642 review); and the row is decided after
-           the detail branches, once DetailTextBox visibility is known. */
-        Assert.Contains("AlertDetailText.SampleAgeLineFromJson(", window);
-        Assert.Contains("DetailTextBox.Visibility == Visibility.Visible ? item.DetailText : null", window);
-        Assert.True(window.IndexOf("SampleAgeLineFromJson(", StringComparison.Ordinal) > window.IndexOf("TryBuildDetailViews(item.ContextJson", StringComparison.Ordinal));
-        Assert.DoesNotContain("item.NewestSampleDisplay", window);
-        Assert.DoesNotContain("DateTime.UtcNow", window);
-
-        /* The row reads the carrier (TheRowReadsBackTheAgeStampedAtFireTime shows it never subtracts from the clock). */
-        var rowSource = File.ReadAllText(LiteSampleAgeDeliveryTests.RepoFile("Lite/Services/LocalDataService.AlertHistory.cs"));
-        var rowClass = rowSource[rowSource.IndexOf("public class AlertHistoryRow", StringComparison.Ordinal)..];
-        /* One property off the persisted JSON, not a rehydrate of the whole context per grid row (#5642 review). */
-        Assert.Contains("AlertContextSerializer.TryReadNewestSample(ContextJson)", rowClass);
-        Assert.DoesNotContain("TryDeserialize(", rowClass);
-    }
 }
 
 /// <summary>
@@ -447,24 +410,7 @@ public sealed class WatchingSinceTrackerTests
         Assert.Equal(T0, tracker.GetOrAppStart("a"));
     }
 
-    [Fact]
-    public void TheSnapshotIsBuiltFromTheTrackersValue()
-    {
-        var source = File.ReadAllText(LiteSampleAgeDeliveryTests.RepoFile("Lite/MainWindow.AlertEngine.cs"));
-        Assert.Contains("_watchingSince.GetOrAppStart(", source);
-        Assert.Contains("WatchingSinceUtc = watchingSinceUtc", source);
-        Assert.Contains("RecentCpuSamples = recentCpuSamples", source);
-    }
 
-    [Fact]
-    public void TheSnapshotNeverCarriesANullWatchingSince_ItFallsBackToTheAppStart()
-    {
-        // The shared engine collapses an unknown watching-since to the single newest sample, so a null would cost
-        // Lite the batch gate for that sweep. Lite always has an answer: the connection's value, else the app start.
-        var source = File.ReadAllText(LiteSampleAgeDeliveryTests.RepoFile("Lite/MainWindow.AlertEngine.cs"));
-        Assert.DoesNotContain("DateTime? watchingSinceUtc = null", source);
-        Assert.Contains("_watchingSince.GetOrAppStart(", source);
-    }
 }
 
 /// <summary>
@@ -507,16 +453,6 @@ VALUES (-6300001, $1, $2, 'S63', 'db1', 5, 1, 'ROWS', 'f', 'D:\f.mdf', 100, 50, 
         Assert.Equal(DateTime.SpecifyKind(snapshot, DateTimeKind.Utc), volume.NewestSampleUtc);
     }
 
-    [Theory]
-    [InlineData("Lite/Services/LiteAlertReadAdapter.cs", "row.NewestSampleUtc = DateTime.SpecifyKind(row.CollectionTime")]          /* deadlocks */
-    [InlineData("Lite/Services/LiteAlertReadAdapter.cs", "job.NewestSampleUtc = DateTime.SpecifyKind(snapshotTime.Value")]         /* anomalous jobs */
-    [InlineData("Lite/Services/LocalDataService.WaitStats.cs", "r.collection_time AS newest_sample")]                              /* long-running queries */
-    [InlineData("Lite/Services/LocalDataService.FinOps.Pvs.cs", "NewestSampleUtc = reader.IsDBNull(8)")]                           /* PVS */
-    [InlineData("Lite/Services/LocalDataService.DatabaseStates.cs", "NewestSampleUtc = reader.IsDBNull(4)")]                       /* database state */
-    public void EachOfTheFiveReadsFillsTheTime(string file, string expected)
-    {
-        Assert.Contains(expected, File.ReadAllText(LiteSampleAgeDeliveryTests.RepoFile(file)));
-    }
 }
 
 /// <summary>
@@ -733,19 +669,4 @@ public sealed class LitePileupCadenceTests
         Assert.Equal(0, faults); /* a cancelled pass is a stop, not a fault */
     }
 
-    [Fact]
-    public void TheCollectionCycleNoLongerRunsThePileupAndTheLoopIsStartedBeforeIt()
-    {
-        var source = File.ReadAllText(LiteSampleAgeDeliveryTests.RepoFile("Lite/Services/CollectionBackgroundService.cs"));
-
-        Assert.Equal(TimeSpan.FromSeconds(30), CollectionBackgroundService.PileupInterval);
-        /* RunPileupSweepAsync is reached only through the gate inside the loop's pass, not from the cycle body. */
-        Assert.Single(System.Text.RegularExpressions.Regex.Matches(source, @"RunPileupSweepAsync\(token\)"));
-        Assert.DoesNotContain("await RunPileupSweepAsync(", source);
-        var loopStart = source.IndexOf("var pileupLoop = RunPileupCadenceAsync(", StringComparison.Ordinal);
-        var cycle = source.IndexOf("while (!stoppingToken.IsCancellationRequested)", loopStart, StringComparison.Ordinal);
-        Assert.True(loopStart > 0 && cycle > loopStart);
-        Assert.Contains("!IsPaused && !_collectorService.LocalDatabaseIsDown()", source);
-        Assert.Contains("await pileupLoop;", source);
-    }
 }

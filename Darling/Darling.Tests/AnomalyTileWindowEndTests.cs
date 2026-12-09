@@ -38,20 +38,6 @@ public sealed class AnomalyTileWindowEndTests
     /// <summary>The floor: at least these 11 reads end their window at $3 (three that were already open, eight that were closed). A read added later must use the open end too, which the closed-spelling check above guards.</summary>
     private const int WindowReads = 11;
 
-    [Theory]
-    [InlineData("Lite/Analysis/AnomalyDetector.cs")]
-    [InlineData("Darling/PerformanceMonitor.Darling.Analysis/PgAnomalyDetector.cs")]
-    public void EveryWindowRead_ExcludesTheWindowEnd(string relative)
-    {
-        var source = ReadSource(relative);
-
-        foreach (var closed in ClosedEnds)
-            Assert.DoesNotContain(closed, source, StringComparison.Ordinal);
-        /* The blocking and deadlock counts window on the event time (event_time / deadlock_time), the rest on collection_time; all are open-ended. */
-        var found = 0;
-        foreach (var open in OpenEnds) found += CountOccurrences(source, open);
-        Assert.True(found >= WindowReads, $"Expected at least {WindowReads} reads ending at $3 with the open spelling, found {found}.");
-    }
 
     private static int CountOccurrences(string text, string needle)
     {

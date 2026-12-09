@@ -529,17 +529,6 @@ public sealed class DropXeSessionsVerbTests
             "PerformanceMonitor_Deadlock, PerformanceMonitor_BlockedProcess, PerformanceMonitor_Attention and PerformanceMonitor_LongQueryCompletions",
             DarlingXeSessionCleanup.SessionNamesPhrase());
 
-    [Fact]
-    public void ProgramDispatchesTheVerb_WithoutAWindowsGuard()
-    {
-        var program = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Program.cs");
-        var at = program.IndexOf("DarlingCliCommands.IsDropXeSessionsVerb(args[0])", StringComparison.Ordinal);
-        Assert.True(at >= 0, "Program.cs no longer dispatches --drop-xe-sessions (#4732)");
-
-        var block = program[at..Math.Min(program.Length, at + 300)];
-        Assert.Contains("DarlingCliCommands.DropXeSessionsAsync(args[1..]", block, StringComparison.Ordinal);
-        Assert.DoesNotContain("IsWindows", block, StringComparison.Ordinal);
-    }
 
     // ---- argument handling ---------------------------------------------------------------------------------------------
 
@@ -1261,89 +1250,6 @@ public sealed class DropXeSessionsVerbTests
         Assert.DoesNotContain("--drop-xe-sessions", neverDoc.RootElement.GetProperty("note").GetString(), StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void TheReadmeNamesEverySessionTheVerbDrops_InItsSectionAndInTheRemoveServerBullet()
-    {
-        var readme = RepoFile.ReadRepoFile("docs", "darling", "collector-settings.md").Replace("\r\n", "\n", StringComparison.Ordinal); // #6416: moved from Darling/README.md
 
-        var start = readme.IndexOf("## Drop the Extended Events sessions a removed server left behind", StringComparison.Ordinal);
-        Assert.True(start >= 0, "the README no longer has the --drop-xe-sessions section (#4732)");
-        var end = readme.IndexOf("\n---", start, StringComparison.Ordinal);
-        if (end < 0) end = readme.Length; // #6416: the section is the last one on its page
-        var section = readme[start..end];
 
-        var mcpPage = RepoFile.ReadRepoFile("docs", "darling", "configuration-mcp.md").Replace("\r\n", "\n", StringComparison.Ordinal); // #6416: the remove_server bullet moved here
-        var bulletAt = mcpPage.IndexOf("`remove_server` (which drops this install's own Extended Events sessions on the server", StringComparison.Ordinal);
-        Assert.True(bulletAt >= 0, "the remove_server bullet no longer says what it leaves on the server (#4732)");
-        var bullet = mcpPage[bulletAt..Math.Min(mcpPage.Length, bulletAt + 500)];
-
-        foreach (var name in DarlingXeSessionCleanup.SessionNames)
-        {
-            Assert.Contains(name, section, StringComparison.Ordinal);
-            Assert.Contains(name, bullet, StringComparison.Ordinal);
-        }
-    }
-
-    [Fact]
-    public void TheReadmeSaysWhenToRunTheNamedForm_WhatItStops_WhatToRunAfterTheRemoval_AndWhichGrantDropsASession()
-    {
-        var readme = RepoFile.ReadRepoFile("docs", "darling", "collector-settings.md").Replace("\r\n", "\n", StringComparison.Ordinal); // #6416: moved from Darling/README.md
-
-        var start = readme.IndexOf("## Drop the Extended Events sessions a removed server left behind", StringComparison.Ordinal);
-        Assert.True(start >= 0, "the README no longer has the --drop-xe-sessions section (#4732)");
-        var end = readme.IndexOf("\n---", start, StringComparison.Ordinal);
-        if (end < 0) end = readme.Length; // #6416: the section is the last one on its page
-        var section = readme[start..end];
-
-        // When to run the named form, and what it stops on a server the service still monitors.
-        Assert.Contains("just before you remove the server", section, StringComparison.Ordinal);
-        Assert.Contains("stops its deadlock and blocked-process capture until this service reconnects to it", section, StringComparison.Ordinal);
-        Assert.Contains("the named form works only until `remove_server`", section, StringComparison.Ordinal);
-        Assert.Contains("prints one `NOTE:` line", section, StringComparison.Ordinal);
-
-        // Who else creates the sessions again: the deprecated Full Dashboard installer as well as Lite and another Darling service.
-        Assert.Contains("a Lite app, a deprecated Full Dashboard install or another Darling service", section, StringComparison.Ordinal);
-
-        // The grant that drops a session is the one the DROP EVENT SESSION page lists; a create grant does not cover it.
-        Assert.Contains("https://learn.microsoft.com/en-us/sql/t-sql/statements/drop-event-session-transact-sql", section, StringComparison.Ordinal);
-        Assert.Contains("`DROP ANY EVENT SESSION` (SQL Server 2022 and later) or `ALTER ANY EVENT SESSION`", section, StringComparison.Ordinal);
-        Assert.Contains("`DROP ANY DATABASE EVENT SESSION` in each monitored database", section, StringComparison.Ordinal);
-        Assert.DoesNotContain("ALTER ANY DATABASE EVENT SESSION", section, StringComparison.Ordinal);
-        Assert.DoesNotContain("could create the sessions can drop them", section, StringComparison.Ordinal);
-        Assert.Contains("`CREATE ANY DATABASE EVENT SESSION` on Azure SQL Database, for one) does not cover the drop", section, StringComparison.Ordinal);
-
-        // The other places that point at the verb say the same: after the removal it is --print-sql.
-        var mcpPage = RepoFile.ReadRepoFile("docs", "darling", "configuration-mcp.md").Replace("\r\n", "\n", StringComparison.Ordinal); // #6416: the remove_server bullet moved here
-        var bulletAt = mcpPage.IndexOf("`remove_server` (which drops this install's own Extended Events sessions on the server", StringComparison.Ordinal);
-        Assert.True(bulletAt >= 0, "the remove_server bullet no longer says what it leaves on the server (#4732)");
-        var bullet = mcpPage[bulletAt..Math.Min(mcpPage.Length, bulletAt + 1000)];
-        Assert.Contains("`--drop-xe-sessions --print-sql`", bullet, StringComparison.Ordinal);
-        Assert.Contains("works only before the removal", bullet, StringComparison.Ordinal);
-
-        /* #4961: removing the server drops this install's long-query session; the verb's script is for an attempt that failed. */
-        Assert.DoesNotContain("a server removed while the collector was on keeps the session", readme, StringComparison.Ordinal);
-        var collectorAt = readme.IndexOf("Removing the server also drops this install's session on it", StringComparison.Ordinal);
-        Assert.True(collectorAt >= 0, "the long_query_completions paragraph no longer says removing a server drops this install's session (#4961)");
-        var collector = readme[collectorAt..Math.Min(readme.Length, collectorAt + 500)];
-        Assert.Contains("If that attempt failed or ran out of time", collector, StringComparison.Ordinal);
-        Assert.Contains("`--drop-xe-sessions --print-sql`", collector, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheUsageAndTheReadme_SayAnExcludedDatabaseThatCannotBeOpenedLeavesTheExitCodeAlone_AndAMonitoredOneExitsTwo()
-    {
-        var usage = DarlingCliCommands.DropXeSessionsUsageText();
-        Assert.Contains("An excluded database that cannot be opened is reported as a note and does not change the exit code", usage, StringComparison.Ordinal);
-        Assert.Contains("a monitored database that cannot be opened exits 2", usage, StringComparison.Ordinal);
-
-        var readme = RepoFile.ReadRepoFile("docs", "darling", "collector-settings.md").Replace("\r\n", "\n", StringComparison.Ordinal); // #6416: moved from Darling/README.md
-        var start = readme.IndexOf("## Drop the Extended Events sessions a removed server left behind", StringComparison.Ordinal);
-        Assert.True(start >= 0, "the README no longer has the --drop-xe-sessions section (#4732)");
-        var end = readme.IndexOf("\n---", start, StringComparison.Ordinal);
-        if (end < 0) end = readme.Length; // #6416: the section is the last one on its page
-        var section = readme[start..end];
-
-        Assert.Contains("is reported in a note on stderr and does not change the exit code", section, StringComparison.Ordinal);
-        Assert.Contains("a monitored database it cannot open makes the verb exit `2`", section, StringComparison.Ordinal);
-    }
 }

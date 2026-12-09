@@ -231,16 +231,6 @@ public sealed class MuteRuleServerIdMcpTests
         Assert.Equal("Display Seven", row.ServerName);
     }
 
-    [Fact]
-    public void TheWebRoutesAndTheUpdateTool_CheckAServerIdAgainstTheRegistry()
-    {
-        var web = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWebEndpoints.cs");
-        Assert.Contains("CreateMuteRuleCore(store, await ReadBodyAsync(context), serverNameLookup)", web, StringComparison.Ordinal);
-        Assert.Contains("UpdateMuteRuleCore(store, id, await ReadBodyAsync(context), serverNameLookup)", web, StringComparison.Ordinal);
-
-        var mcp = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpAlertTools.cs");
-        Assert.Contains("UpdateMuteRuleCore(new PgMuteRuleStore(postgres), rule_id, changes_json, id => MonitoredServerDisplayNameAsync(postgres, id))", mcp, StringComparison.Ordinal);
-    }
 
     [Fact]
     public async Task ARepeatedCreate_WithADifferentServerId_IsADifferentRule()

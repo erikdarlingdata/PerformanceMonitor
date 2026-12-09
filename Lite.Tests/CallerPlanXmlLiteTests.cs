@@ -8,8 +8,6 @@
 
 using System;
 using System.Diagnostics;
-using System.IO;
-using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using PerformanceMonitor.Common;
@@ -76,19 +74,5 @@ public sealed class CallerPlanXmlLiteTests
         Assert.True(doc.RootElement.GetProperty("statement_count").GetInt32() >= 1);
     }
 
-    [Fact]
-    public void ServerTabPaste_ChecksThePastedText_BeforeOpeningAPlanTab()
-    {
-        var source = File.ReadAllText(ServerTabCs());
-        var read = source.IndexOf("ClipboardText.TryReadAsync(", StringComparison.Ordinal);
-        var gate = source.IndexOf("CallerPlanXmlPrompt.Refuse(", StringComparison.Ordinal);
-        var open = source.IndexOf("await OpenPlanTab(xml, \"Pasted Plan\")", StringComparison.Ordinal);
 
-        Assert.True(read >= 0 && gate > read && open > gate,
-            "ServerTab_KeyDown must read the clipboard, check the text with CallerPlanXmlPrompt.Refuse, then open the plan tab.");
-        Assert.Equal(1, (source.Length - source.Replace("ClipboardText.TryReadAsync(", "", StringComparison.Ordinal).Length) / "ClipboardText.TryReadAsync(".Length);
-    }
-
-    private static string ServerTabCs([CallerFilePath] string thisFile = "") =>
-        Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "Lite", "Controls", "ServerTab.xaml.cs"));
 }

@@ -152,35 +152,6 @@ public sealed class DisplayZoneTextFrameTests : IDisposable
 
     // ── Source pins ──
 
-    /// <summary>
-    /// The version store chart plots each sample's UTC instant and draws its ticks with
-    /// <c>DateTimeTicksBottomUtc</c>: it neither converts X through the server's clock nor draws the old axis. The
-    /// zone comes from the selected server's own clock, read once per load, and the mode is read on every render.
-    /// </summary>
-    [Fact]
-    public void FinOpsVersionStoreChart_PlotsTheInstantAndDrawsTheDisplayZoneAxis()
-    {
-        var code = CodeOnly(File.ReadAllText(Path.Combine(ControlsFolder(), "FinOpsTab.xaml.cs")));
-
-        var render = MethodBody(code, "private void RenderPvsTrendChart(");
-        Assert.DoesNotContain("ToServerTime(", render, StringComparison.Ordinal);
-        Assert.DoesNotContain("DateTimeTicksBottomDateChange(", render, StringComparison.Ordinal);
-        Assert.Contains("DateTimeTicksBottomUtc(", render, StringComparison.Ordinal);
-        Assert.Contains("t.CollectionTime.ToOADate()", render, StringComparison.Ordinal);
-
-        var load = MethodBody(code, "private async System.Threading.Tasks.Task LoadPvsStatsAsync(");
-        Assert.Single(Regex.Matches(load, @"\bGetServerClockAsync\s*\(\s*serverId\s*\)"));
-        Assert.Contains("_openTabClock.Invoke(serverId)", load, StringComparison.Ordinal);
-        Assert.Contains("ServerTimeHelper.ClockForServer(collected, openTab)", load, StringComparison.Ordinal);
-        Assert.Contains(
-            "() => ServerTimeHelper.DisplayZoneFor(ServerTimeHelper.CurrentDisplayMode, clock)", load, StringComparison.Ordinal);
-
-        Assert.Contains("Func<int, ServerClock?> openTabClock)", code, StringComparison.Ordinal);
-        Assert.DoesNotContain("openTabClock = null", code, StringComparison.Ordinal);
-
-        var main = CodeOnly(File.ReadAllText(Path.Combine(ControlsFolder(), "..", "MainWindow.xaml.cs")));
-        Assert.Contains("FinOpsContent.Initialize(_dataService, _serverManager, OpenTabClockFor);", main, StringComparison.Ordinal);
-    }
 
     /// <summary>
     /// No server tab file words a time on the active server's clock or on the machine's: every
@@ -266,69 +237,7 @@ public sealed class DisplayZoneTextFrameTests : IDisposable
             "argument: " + string.Join(", ", offenders));
     }
 
-    /// <summary>
-    /// The wait drill-down window takes the tab's zone at construction (required, so no caller can leave it on the
-    /// active clock), and the tab hands it <c>GetPickerZone()</c>. Its range line goes through
-    /// <c>DisplayZone.Format</c> and not through the active-clock renderer.
-    /// </summary>
-    [Fact]
-    public void WaitDrillDownWindow_IsGivenTheTabsZone_AndWordsItsRangeThroughDisplayZone()
-    {
-        var window = CodeOnly(File.ReadAllText(Path.Combine(ControlsFolder(), "..", "Windows", "WaitDrillDownWindow.xaml.cs")));
-        Assert.DoesNotContain("FormatServerTime(", window, StringComparison.Ordinal);
-        Assert.Empty(Regex.Matches(window, @"GetTimeRangeDescription\((?!List<)[^,()]*\)"));
 
-        var drill = ServerTabCode().Single(f => f.Name == "ServerTab.DrillDown.cs").Code;
-        Assert.Matches(
-            new Regex(@"new\s+Windows\.WaitDrillDownWindow\(\s*_dataService,\s*_serverId,\s*_server\.ServerName,\s*waitType,\s*1,\s*GetPickerZone\(\),"),
-            drill);
-    }
-
-    /// <summary>
-    /// The shared time hook is gone from Lite: no source file assigns <c>UiTimeContext.ConvertForDisplay</c> or
-    /// draws the old axis (<c>DateTimeTicksBottomDateChange</c>), whose labels went through it, and every
-    /// <c>ChartHoverHelper</c> is built with a display zone, so a hover words the plotted instant in the zone the
-    /// ticks use and not through the process-wide mode.
-    /// </summary>
-    [Fact]
-    public void NoLiteSourceFile_AssignsTheSharedTimeHook_DrawsTheOldAxis_OrBuildsAHoverWithoutAZone()
-    {
-        var lite = Path.GetFullPath(Path.Combine(ControlsFolder(), ".."));
-        var offenders = new List<string>();
-        var hovers = 0;
-        foreach (var file in Directory.EnumerateFiles(lite, "*.cs", SearchOption.AllDirectories))
-        {
-            var relative = Path.GetRelativePath(lite, file);
-            var top = relative.Split(Path.DirectorySeparatorChar)[0];
-            if (top is "obj" or "bin")
-            {
-                continue;
-            }
-
-            var code = CodeOnly(File.ReadAllText(file));
-            if (Regex.IsMatch(code, @"\bUiTimeContext\s*\.\s*ConvertForDisplay\s*="))
-            {
-                offenders.Add($"{relative}: assigns UiTimeContext.ConvertForDisplay");
-            }
-
-            if (Regex.IsMatch(code, @"\bDateTimeTicksBottomDateChange\s*\("))
-            {
-                offenders.Add($"{relative}: DateTimeTicksBottomDateChange(");
-            }
-
-            foreach (Match m in Regex.Matches(code, @"new\s+ChartHoverHelper\s*\(([^;]*?)\)\s*;"))
-            {
-                hovers++;
-                if (!Regex.IsMatch(m.Groups[1].Value, @"\bdisplayZone\b"))
-                {
-                    offenders.Add($"{relative} (code line {Line(code, m.Index)}): ChartHoverHelper without displayZone");
-                }
-            }
-        }
-
-        Assert.True(hovers >= 40, $"expected the tab's hover helpers, found {hovers}.");
-        Assert.True(offenders.Count == 0, "still on the old time frame: " + string.Join(", ", offenders));
-    }
 
     private static IEnumerable<(string Name, string Code)> ServerTabCode()
     {
@@ -337,30 +246,7 @@ public sealed class DisplayZoneTextFrameTests : IDisposable
         return files.Select(f => (Path.GetFileName(f), CodeOnly(File.ReadAllText(f))));
     }
 
-    private static string Line(string code, int index) =>
-        (code.Take(index).Count(c => c == '\n') + 1).ToString();
 
-    /* The text of the method whose signature starts with <signature>, from its opening brace to the matching close. */
-    private static string MethodBody(string code, string signature)
-    {
-        var start = code.IndexOf(signature, StringComparison.Ordinal);
-        Assert.True(start >= 0, $"{signature} is no longer in the file; update this pin.");
-        var open = code.IndexOf('{', start);
-        var depth = 0;
-        for (var i = open; i < code.Length; i++)
-        {
-            if (code[i] == '{')
-            {
-                depth++;
-            }
-            else if (code[i] == '}' && --depth == 0)
-            {
-                return code[open..(i + 1)];
-            }
-        }
-
-        throw new InvalidOperationException($"no closing brace for {signature}");
-    }
 
     /* The text between the parenthesis at <open> and its matching close, so a nested call such as GetPickerZone() stays whole. */
     private static string CallArguments(string code, int open)

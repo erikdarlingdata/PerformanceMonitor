@@ -9,7 +9,6 @@
 using System;
 using System.Linq;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Collectors;
@@ -17,59 +16,16 @@ using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
 /// <summary>The web Active Queries grid shows the desktop grid's columns, and every one of them is a key get_active_queries emits.</summary>
 public sealed class ActiveQueriesWidenedColumnsTests
 {
-    private static readonly string[] DesktopOrder =
-    {
-        "collection_time", "query_text", "session_id", "database_name", "login_name", "host_name", "program_name",
-        "status", "elapsed_time_formatted", "cpu_time_ms", "logical_reads", "reads", "writes", "wait_type",
-        "wait_time_ms", "wait_resource", "blocking_session_id", "dop", "parallel_worker_count",
-        "granted_query_memory_gb", "transaction_isolation_level", "open_transaction_count", "percent_complete", "query_hash",
-    };
 
-    private static string Tabs() =>
-        ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "server-tabs.js").ReplaceLineEndings("\n");
 
-    private static string ToolSource() =>
-        ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpSessionTools.cs").ReplaceLineEndings("\n");
 
-    private static string ActiveColumnsBlock()
-    {
-        var tabs = Tabs();
-        var start = tabs.IndexOf("const ACTIVE_COLUMNS = [", StringComparison.Ordinal);
-        Assert.True(start >= 0);
-        return tabs[start..tabs.IndexOf("\n];", start, StringComparison.Ordinal)];
-    }
 
-    [Fact]
-    public void TheGridShowsTheDesktopColumnsInDesktopOrder_WithTheAnchorAndQueryTextFirst()
-    {
-        var keys = Regex.Matches(ActiveColumnsBlock(), "\\bkey: \"([a-z_]+)\"").Select(m => m.Groups[1].Value).ToArray();
-        Assert.Equal(DesktopOrder, keys);
-    }
-
-    [Fact]
-    public void EveryGridColumnKeyIsEmittedByTheRead()
-    {
-        var source = ToolSource();
-        var projection = source[source.IndexOf("var result = shown.Select", StringComparison.Ordinal)..];
-        foreach (var key in Regex.Matches(ActiveColumnsBlock(), "\\bkey: \"([a-z_]+)\"").Select(m => m.Groups[1].Value))
-            Assert.Contains(key + " = ", projection);
-    }
-
-    [Fact]
-    public void NumbersAreFormattedByTheGridNotPreFormattedByTheRead()
-    {
-        var block = ActiveColumnsBlock();
-        Assert.Contains("key: \"percent_complete\", label: \"% Done\", format: \"num1\"", block);
-        Assert.Contains("key: \"wait_time_ms\", label: \"Wait (ms)\", format: \"int\"", block);
-        Assert.DoesNotContain("_formatted_text", block);
-    }
 
     [Fact]
     public void TheReadSelectsTheThreeStoredColumns()

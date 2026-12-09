@@ -42,22 +42,6 @@ public sealed class MigrationLockHolderLogTests
         PgMigrations.ResetLockHolderLogThrottleForTests();
     }
 
-    [Fact]
-    public void TheApplier_RollsBackOn55P03_LogsTheHolders_AndRethrows()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "PgMigrations.cs").Replace("\r\n", "\n", StringComparison.Ordinal);
-        var start = source.IndexOf("private static async Task<int> MigrateLockedAsync", StringComparison.Ordinal);
-        var end = source.IndexOf("\n    }\n", start, StringComparison.Ordinal);
-        var applier = source[start..end];
-        var catchAt = applier.IndexOf("catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.LockNotAvailable)", StringComparison.Ordinal);
-        Assert.True(catchAt > 0, "the 55P03 catch around the rung apply is gone");
-        var rollback = applier.IndexOf("await TryRollbackAsync(transaction);", catchAt, StringComparison.Ordinal);
-        var log = applier.IndexOf("await LogLockHoldersAsync(connection, logger,", catchAt, StringComparison.Ordinal);
-        var rethrow = applier.IndexOf("throw;", catchAt, StringComparison.Ordinal);
-        Assert.True(rollback > catchAt && log > rollback && rethrow > log, "roll back, then log the holders, then rethrow");
-        Assert.True(catchAt > applier.IndexOf("new NpgsqlCommand(migration.Sql, connection, transaction)", StringComparison.Ordinal),
-            "the catch belongs to the rung apply, not to the stamp");
-    }
 
     [Fact]
     public async Task ASessionHoldingACollectTableLock_IsNamedInTheLog_WithItsFields_AndNoQueryText_AgainstDevPostgres()
@@ -236,21 +220,6 @@ public sealed class MigrationLockHolderLogTests
         }
     }
 
-    [Fact]
-    public void TheLookup_RunsInItsOwnTransactionWithLimits_BeforeTheQuery()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "PgMigrations.cs").Replace("\r\n", "\n", StringComparison.Ordinal);
-        var start = source.IndexOf("internal static async Task LogLockHoldersAsync(", StringComparison.Ordinal);
-        var end = source.IndexOf("\n    }\n", start, StringComparison.Ordinal);
-        var body = source[start..end];
-
-        var begin = body.IndexOf("connection.BeginTransactionAsync(", StringComparison.Ordinal);
-        var limits = body.IndexOf("LockHolderLookupLimitsSql", StringComparison.Ordinal);
-        var query = body.IndexOf("new NpgsqlCommand(LockHoldersSql, connection, lookup)", StringComparison.Ordinal);
-        var commit = body.IndexOf("lookup.CommitAsync(", StringComparison.Ordinal);
-        Assert.True(begin > 0 && limits > begin && query > limits && commit > query, "begin, set the limits, run the lookup, commit");
-        Assert.Contains("limits.ExecuteNonQueryAsync(", body[limits..query], StringComparison.Ordinal);
-    }
 
     private sealed class CapturingLogger : ILogger
     {

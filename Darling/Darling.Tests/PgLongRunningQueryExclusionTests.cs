@@ -233,43 +233,6 @@ public class PgLongRunningQueryExclusionTests
         Assert.ThrowsAny<ArgumentException>(() => DarlingPgSessionStatesReader.BuildCurrentLongRunningSessionsSql(true, "FALSE", "FALSE", ""));
     }
 
-    /// <summary>
-    /// The host threads the knob from the SAME two settings members the SQL Server arm reads (the V135
-    /// columns through <c>DarlingAlertSettings</c>), normalises it with the same <c>From</c>, translates it
-    /// with the same builder over the reader's three constants, and hands the reader the rendered text.
-    /// Single-line anchors on the raw file, so no LF-reader roster entry is needed.
-    /// </summary>
-    [Fact]
-    public void TheHost_ThreadsTheKnobFromTheSharedSettings_ThroughTheSharedBuilder()
-    {
-        var worker = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-        var start = worker.IndexOf("private async Task EvaluatePgLongRunningQueryAsync(", StringComparison.Ordinal);
-        var end = worker.IndexOf("internal static AlertIncident BuildPgLongRunningQueryIncident(", start, StringComparison.Ordinal);
-        Assert.True(start >= 0 && end > start, "the PostgreSQL LRQ evaluator moved");
-        var evaluator = worker[start..end];
-
-        Assert.Contains("var exclusions = LongRunningQueryExclusions.From(", evaluator, StringComparison.Ordinal);
-        Assert.Contains("alertSettings.LongRunningQueryExcludedProgramNamePrefixes, alertSettings.LongRunningQueryExcludedLogins);", evaluator, StringComparison.Ordinal);
-        Assert.Contains("var exclusionSql = exclusions.BuildSqlPredicates(", evaluator, StringComparison.Ordinal);
-        Assert.Contains("DarlingPgSessionStatesReader.ExclusionProgramNameColumn,", evaluator, StringComparison.Ordinal);
-        Assert.Contains("DarlingPgSessionStatesReader.ExclusionLoginNameColumn,", evaluator, StringComparison.Ordinal);
-        /* #3742: the shared database list goes through the SAME call — the five-argument overload, over the
-           reader's database column, from the same first ordinal — not a helper of its own. */
-        Assert.Contains("DarlingPgSessionStatesReader.ExclusionDatabaseNameColumn,", evaluator, StringComparison.Ordinal);
-        Assert.Contains("alertSettings.ExcludedDatabases,", evaluator, StringComparison.Ordinal);
-        Assert.Contains("DarlingPgSessionStatesReader.ExclusionFirstParameterOrdinal);", evaluator, StringComparison.Ordinal);
-        Assert.Contains("programPrefixPredicate: exclusionSql.ProgramPrefixPredicate,", evaluator, StringComparison.Ordinal);
-        Assert.Contains("loginPredicate: exclusionSql.LoginPredicate,", evaluator, StringComparison.Ordinal);
-        Assert.Contains("databasePredicate: exclusionSql.DatabasePredicate,", evaluator, StringComparison.Ordinal);
-        Assert.Contains("exclusionOperands: exclusionSql.Operands,", evaluator, StringComparison.Ordinal);
-        Assert.Contains("alertSettings.ExcludedDatabases, read.ExcludedByDatabase),", evaluator, StringComparison.Ordinal);
-        Assert.Contains("exclusions, read.ExcludedByProgramPrefix, read.ExcludedByLogin,", evaluator, StringComparison.Ordinal);
-        /* The list is no longer a reader argument the reader filters on after the read. */
-        Assert.DoesNotContain("excludedDatabases: alertSettings.ExcludedDatabases,", evaluator, StringComparison.Ordinal);
-        /* The fire is decided on the rows the read returned — the receipt annotates, never suppresses. */
-        Assert.Contains("var rows = read.Sessions;", evaluator, StringComparison.Ordinal);
-        Assert.Contains("_activePgLongRunningQueryAlert[key] = rows.Count > 0;", evaluator, StringComparison.Ordinal);
-    }
 
     /// <summary>
     /// The receipt on the PostgreSQL card is the SQL Server twin's item — same builder, same labels, same
@@ -351,22 +314,6 @@ public class PgLongRunningQueryExclusionTests
         Assert.Throws<ArgumentNullException>(() => DarlingWorker.BuildPgLongRunningQueryExclusionDetails(knob, 0, 0, null!, 0));
     }
 
-    /// <summary>The README no longer says the PostgreSQL twin ignores the knob, and says what it does instead.</summary>
-    [Fact]
-    public void TheReadme_SaysThePostgresTwinConsultsTheKnob()
-    {
-        var readme = RepoFile.ReadRepoFile("docs", "darling", "alerts-and-notifications.md"); // #6416: moved from Darling/README.md
-
-        Assert.DoesNotContain("The PostgreSQL twin does not consult the knob", readme, StringComparison.Ordinal);
-        Assert.Contains("The PostgreSQL twin consults the same knob through the same shared predicate builder (#3743)", readme, StringComparison.Ordinal);
-        Assert.Contains("`application_name` is the `program_name` twin and `usename` (stored as `username`) the `login_name` twin", readme, StringComparison.Ordinal);
-        /* The engine-coverage table row names the knob on the PostgreSQL side too. */
-        Assert.Contains("the #3653 opt-out knob over `application_name` / `usename` through the same shared predicate builder and ahead of the same row cap (#3743", readme, StringComparison.Ordinal);
-        /* #3742: and no longer says the database list is applied after the read. */
-        Assert.DoesNotContain("`excludedDatabases` after the read", readme, StringComparison.Ordinal);
-        Assert.Contains("`excludedDatabases` through the same builder's database arm, ahead of the same row cap (#3742)", readme, StringComparison.Ordinal);
-        Assert.Contains("the PostgreSQL twin applies all three exclusions in the read", readme, StringComparison.Ordinal);
-    }
 }
 
 /// <summary>

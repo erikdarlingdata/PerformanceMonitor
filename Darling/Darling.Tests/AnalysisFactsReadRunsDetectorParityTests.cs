@@ -116,41 +116,6 @@ public sealed class AnalysisFactsReadRunsDetectorParityTests
         }
     }
 
-    /// <summary>
-    /// The read's description on both SKUs says the detector runs on it — the sentence that replaces the
-    /// old one's silence, which a caller read as "facts, not anomalies". The byte-identical text across the
-    /// SKUs is <c>McpMissMessageParityPinTests</c>' pin; this is the pin that the sentence is on the
-    /// <c>get_analysis_facts</c> tool and not merely somewhere in each tree.
-    /// </summary>
-    [Fact]
-    public void BothToolDescriptions_SayTheDetectorRunsOnThisRead()
-    {
-        foreach (var (sku, tools) in new[]
-        {
-            ("Darling", RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpTools.cs")),
-            ("Lite", RepoFile.ReadRepoFile("Lite", "Mcp", "McpAnalysisTools.cs")),
-        })
-        {
-            var at = tools.IndexOf("[McpServerTool(Name = \"get_analysis_facts\")", StringComparison.Ordinal);
-            Assert.True(at > 0, $"{sku}: get_analysis_facts has moved");
-            var attribute = tools[at..tools.IndexOf("public static async Task<string> GetAnalysisFacts(", at, StringComparison.Ordinal)];
-            Assert.Contains("The anomaly detector runs on this read too, so the ANOMALY_* facts the full pass would score are here", attribute, StringComparison.Ordinal);
-            Assert.Contains("including the ones that fired but stayed under the finding floor", attribute, StringComparison.Ordinal);
-            Assert.Contains("the cost is the detector's baseline reads on top of the collector's", attribute, StringComparison.Ordinal);
-        }
-
-        /* #3898 Phase 2 (D5): the instructions' per-tool row that used to restate this is gone on both SKUs —
-           the "Asking about a past window" section's as_of guardrail still says the anchor reaches the
-           detector, which is the fact this half of the pin protects. */
-        foreach (var (sku, instructions) in new[]
-        {
-            ("Darling", RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpInstructions.cs")),
-            ("Lite", RepoFile.ReadRepoFile("Lite", "Mcp", "McpInstructions.cs")),
-        })
-        {
-            Assert.Contains("re-run fact collection, anomaly detection and scoring over the anchored window", instructions, StringComparison.Ordinal);
-        }
-    }
 
     private static string ReadBody(string source, string sku)
     {

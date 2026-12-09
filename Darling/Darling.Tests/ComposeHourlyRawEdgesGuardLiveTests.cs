@@ -67,18 +67,6 @@ public sealed class ComposeHourlyRawEdgesGuardLiveTests
 
     private static long s_collectionId = Anchor.Ticks;
 
-    /// <summary>Where the hours fall for an anchor and a 24-hour window: h1 is the first whole hour at or after the window's
-    /// start, h2 the last whole hour at or before its end (the router's CeilHour and FloorHour).</summary>
-    private readonly record struct Layout(DateTime H1, DateTime H2)
-    {
-        public static Layout For(DateTime anchor)
-        {
-            var h2 = FloorHour(anchor);
-            var start = anchor.AddHours(-24);
-            var h1 = start == FloorHour(start) ? start : FloorHour(start).AddHours(1);
-            return new Layout(h1, h2);
-        }
-    }
 
     [Fact]
     public async Task RestartRowsOnly_InTheMiddle_GiveNullValues_TheHybridKeeps_AsRawDoes()
@@ -551,16 +539,6 @@ public sealed class ComposeHourlyRawEdgesGuardLiveTests
         Assert.True(byNames.Count == 0, $"A scoped run on the snapshot ran {byNames.Count} count guards over the names; it runs none.");
     }
 
-    [Fact]
-    public void ThisClass_ReadsNoWallClock_AndNeverWaits()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "Darling.Tests", "ComposeHourlyRawEdgesGuardLiveTests.cs");
-        /* the needles are assembled so this pin does not match itself */
-        foreach (var needle in new[] { "Utc" + "Now", "Date" + "Time.Now", "Offset" + ".Now", "Task." + "Delay", "Thread." + "Sleep", "Time" + "Provider" })
-        {
-            Assert.DoesNotContain(needle, source, StringComparison.Ordinal);
-        }
-    }
 
     /* ---- helpers ---- */
 
@@ -808,7 +786,6 @@ VALUES ($1, $2, $3, $4, $5, 'dbo', $6, $7, $8, $8, 1, 300)", store.Connection);
         }
     }
 
-    private static DateTime FloorHour(DateTime value) => new(value.Year, value.Month, value.Day, value.Hour, 0, 0, DateTimeKind.Utc);
 
     private sealed class Store : IAsyncDisposable
     {

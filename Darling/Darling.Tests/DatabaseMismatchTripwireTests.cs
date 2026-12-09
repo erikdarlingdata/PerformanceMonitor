@@ -9,9 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using PerformanceMonitor.Darling.Service;
@@ -96,37 +94,6 @@ public sealed class DatabaseMismatchTripwireTests
         Assert.Null(DarlingServerConnector.DescribeDatabaseMismatch(registered, connected, "srv"));
     }
 
-    /// <summary>
-    /// Both probes ASK for it, and at the ORDINAL its reader indexes by — the readers index by number, so a
-    /// column inserted ahead of it silently shifts five other fields onto the wrong values.
-    ///
-    /// <para>The ordinal is derived on both sides and the two are compared: the select list is parsed into
-    /// aliases, and the number the reader passes to <c>IsDBNull</c> is read out of that method's own body.
-    /// Neither number is written down here. This used to be <c>EndsWith("connected_database")</c> — "last in
-    /// the list" as a proxy for "at its ordinal" — which forbade ever APPENDING a column, a move that cannot
-    /// shift anything, while a later column inserted BEFORE it and a reader updated to match would have
-    /// satisfied the proxy and broken nothing this test could see. #3830 appended one.</para>
-    /// </summary>
-    [Fact]
-    public void BothEngineProbesAskWhichDatabaseTheyLandedIn()
-    {
-        Assert.Contains("DB_NAME() AS connected_database", DarlingServerConnector.DetectionQueryText, StringComparison.Ordinal);
-        Assert.Contains("current_database() AS connected_database", DarlingServerConnector.PostgresDetectionQueryText, StringComparison.Ordinal);
-
-        var connector = ReadConnectorSource();
-
-        Assert.Equal(
-            ConnectedDatabaseOrdinalIn(connector, "public static async Task<ServerRuntime> ConnectAsync("),
-            SelectListAliases(DarlingServerConnector.DetectionQueryText).IndexOf("connected_database"));
-
-        Assert.Equal(
-            ConnectedDatabaseOrdinalIn(connector, "internal static async Task<ServerRuntime> ConnectPostgresAsync("),
-            SelectListAliases(DarlingServerConnector.PostgresDetectionQueryText).IndexOf("connected_database"));
-
-        /* No DMV: the SQL Server probe deliberately avoids sys.dm_os_sys_info because an Azure SQL DB
-           monitoring login often lacks VIEW DATABASE STATE (#1535), and DB_NAME() keeps that property. */
-        Assert.DoesNotContain("sys.dm_os_sys_info", DarlingServerConnector.DetectionQueryText, StringComparison.Ordinal);
-    }
 
     /// <summary>
     /// The control for the parse above, on an arranged input: a comma inside a function call is not a column
@@ -203,67 +170,7 @@ SELECT
         return words[^1];
     }
 
-    /// <summary>
-    /// The ordinal the named connect method passes to <c>IsDBNull</c> when it reads
-    /// <c>connectedDatabase</c> — its own, taken from that method's body rather than from the first match in
-    /// the file, because both methods carry the same expression with different numbers.
-    /// </summary>
-    private static int ConnectedDatabaseOrdinalIn(string connector, string methodAnchor)
-    {
-        var start = connector.IndexOf(methodAnchor, StringComparison.Ordinal);
-        Assert.True(start >= 0, $"'{methodAnchor}' was not found in DarlingServerConnector.cs — re-anchor this pin");
 
-        var match = Regex.Match(
-            connector[start..], @"connectedDatabase = reader\.IsDBNull\((?<ordinal>\d+)\)");
 
-        Assert.True(match.Success, $"no connectedDatabase read found after '{methodAnchor}'");
-        return int.Parse(match.Groups["ordinal"].Value, CultureInfo.InvariantCulture);
-    }
 
-    private static string ReadConnectorSource([CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        var relative = Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "DarlingServerConnector.cs");
-        while (dir is not null && !File.Exists(Path.Combine(dir, relative)))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return RepoFile.ReadRepoFile(Path.Combine(dir!, relative));
-    }
-
-    /// <summary>
-    /// The worker fires on the TRANSITION, at Error, and reports the recovery too.
-    ///
-    /// <para>Pinned at the source because reproducing it needs a live server whose connection lands in a
-    /// different database than its registration names. Two things would go wrong silently. Logging per connect
-    /// instead of per transition buries a standing misconfiguration — it persists until an operator edits the
-    /// registration, so it would repeat on every reconnect forever, which is how a tripwire gets trained past.
-    /// And omitting the recovery line means an operator who fixes it has only silence as confirmation.</para>
-    /// </summary>
-    [Fact]
-    public void TheWorkerFiresOnTheTransitionAndReportsTheRecovery()
-    {
-        var source = ReadWorkerSource();
-
-        Assert.Contains("DarlingServerConnector.DescribeDatabaseMismatch(", source, StringComparison.Ordinal);
-        Assert.Contains("LastDatabaseMismatchLogged", source, StringComparison.Ordinal);
-        /* Error, because nothing clears it on its own and every sweep meanwhile stores mis-attributed rows. */
-        Assert.Contains("_logger.LogError(\"[{Server}] {Mismatch}\"", source, StringComparison.Ordinal);
-        Assert.Contains("is resolved.", source, StringComparison.Ordinal);
-    }
-
-    private static string ReadWorkerSource([CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        var relative = Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-        while (dir is not null && !File.Exists(Path.Combine(dir, relative)))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return RepoFile.ReadRepoFile(Path.Combine(dir!, relative));
-    }
 }

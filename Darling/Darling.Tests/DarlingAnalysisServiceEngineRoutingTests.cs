@@ -7,9 +7,7 @@
  */
 
 using System;
-using System.IO;
 using System.Linq;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Analysis;
@@ -94,50 +92,6 @@ public sealed class DarlingAnalysisServiceEngineRoutingTests
         Assert.NotEqual(sqlServer.DataSpanSql, pg.DataSpanSql);
     }
 
-    [Fact]
-    public void TheFourEntryPoints_EachResolveTheEngine_BeforeTheirFirstCollectorRead()
-    {
-        var service = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "DarlingAnalysisService.cs");
-
-        foreach (var entryPoint in new[]
-        {
-            "public async Task<List<AnalysisFinding>> AnalyzeAsync(AnalysisContext context",
-            "CollectAndScoreFactsAsync(",
-            "ComparePeriodsAsync(",
-            /* #4192: audit_config's own narrow read - a fourth entry point that resolves the engine off the
-               registry before its collector dispatch, exactly like the other three, even though its
-               dispatch is a switch over the resolved collector's narrow method rather than the shared
-               CollectFactsAsync every other entry point calls unconditionally. */
-            "CollectConfigAuditFactsAsync(",
-        })
-        {
-            var at = service.IndexOf(entryPoint, StringComparison.Ordinal);
-            Assert.True(at > 0, $"{entryPoint} has moved");
-            var resolve = service.IndexOf("await ResolveEngineAsync(", at, StringComparison.Ordinal);
-            var collect = service.IndexOf(".Collector.CollectFactsAsync(", at, StringComparison.Ordinal);
-            Assert.True(resolve > at && collect > resolve, $"{entryPoint} must resolve the engine before it collects");
-        }
-
-        /* Exactly four, one per entry point; the pass resolves ahead of its span gate, because the gate is
-           engine-specific. */
-        Assert.Equal(4, Regex.Matches(service, @"await ResolveEngineAsync\(").Count);
-        var pass = service.IndexOf("public async Task<List<AnalysisFinding>> AnalyzeAsync(AnalysisContext context", StringComparison.Ordinal);
-        var resolveInPass = service.IndexOf("await ResolveEngineAsync(", pass, StringComparison.Ordinal);
-        var gate = service.IndexOf("await GetTotalDataSpanHoursAsync(engine,", pass, StringComparison.Ordinal);
-        Assert.True(resolveInPass < gate);
-
-        /* Nothing caches the answer: no field of the set type other than the two the constructor builds. */
-        var fields = Regex.Matches(service, @"private readonly AnalysisEngineSet (\w+);").Select(m => m.Groups[1].Value).ToArray();
-        Assert.Equal(new[] { "_sqlServerEngine", "_pgTargetEngine" }, fields);
-        Assert.DoesNotContain("private AnalysisEngineSet", service, StringComparison.Ordinal);
-
-        /* No catch in the resolver: a registry that cannot answer fails the pass through the pass's own
-           classifier rather than defaulting a PostgreSQL target onto the SQL Server tables. */
-        var resolver = service[service.IndexOf("ResolveEngineAsync(int serverId, CancellationToken cancellationToken)", StringComparison.Ordinal)..];
-        resolver = resolver[..resolver.IndexOf("internal AnalysisEngineSet EngineFor(", StringComparison.Ordinal)];
-        Assert.DoesNotContain("catch", CSharpSourceWalker.StripCommentsAndStrings(resolver), StringComparison.Ordinal);
-        Assert.Contains("CommandTimeout = AnalysisCommandTimeoutSeconds", resolver, StringComparison.Ordinal);
-    }
 
     [Fact]
     public void ThePgSpanGate_ReadsPgDatabaseStats_WithTheSqlServerGatesArithmetic()

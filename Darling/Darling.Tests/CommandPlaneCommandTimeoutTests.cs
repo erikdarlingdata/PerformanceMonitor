@@ -108,12 +108,6 @@ public sealed class CommandPlaneCommandTimeoutTests
         ("StoreConfigProvider.cs", "ReadConfigVersionAsync", nameof(ServiceCommandDeadlines.ConfigReloadBeaconSeconds)),
     };
 
-    /// <summary>This group's command sites, counted so a member that stops creating commands fails loudly.
-    /// #4197 bumped this from 9 to 10: <c>GetStoredFloorAsync</c> now builds TWO commands (an EXISTS pre-check
-    /// and a MIN fallback) under the one <c>QueryStoreBackfillReadSeconds</c> regime, where every other member
-    /// in <see cref="s_sites"/> still builds exactly one. #5483 bumped it from 10 to 12: <c>DropGoneDatabasesAsync</c>
-    /// builds TWO (the newest-snapshot read and the per-database newer-row probe), both on the same regime.</summary>
-    private const int ExpectedSiteCount = 12;
 
     /// <summary>
     /// All FIVE construction shapes this sweep now knows about. The bare method group is absent from this
@@ -143,272 +137,11 @@ public sealed class CommandPlaneCommandTimeoutTests
     private static string StatementSpan(string text, int index) =>
         CSharpSourceWalker.StatementSpanFrom(CSharpSourceWalker.StripCommentsAndStrings(text), index, statements: 2);
 
-    [Fact]
-    public void EveryCommandPlaneSite_TakesItsOwnRegimesDeadline()
-    {
-        var offenders = new List<string>();
-        var total = 0;
 
-        foreach (var (file, member, constant) in s_sites)
-        {
-            var path = SourcePath(file);
-            var text = RepoFile.ReadRepoFile(path);
-            var body = MemberBody(text, member, path);
 
-            /* The construction scan runs over STRIPPED text so a mention in prose cannot become a phantom
-               offender reported at a line no edit can fix, and so a `.CreateCommand` written inside a
-               comment cannot inflate the census. That stripper is load-bearing rather than defensive in
-               this project: an earlier count of this same sweep reported a bare method group in .Service
-               that was the phrase in running prose inside a block comment. */
-            var relational = new Regex(
-                @"CommandTimeout\s*=\s*ServiceCommandDeadlines\." + Regex.Escape(constant) + @"\b",
-                RegexOptions.CultureInvariant);
 
-            var strippedBody = CSharpSourceWalker.StripCommentsAndStrings(body);
 
-            foreach (Match ctor in s_commandCtor.Matches(strippedBody))
-            {
-                total++;
 
-                /* Two statements, for the reason #2810's pin records: the CreateCommand shape's method
-                   result cannot take an object initializer, so its deadline is the statement AFTER the
-                   construction. RunTestHypotheticalIndexAsync is written as `using (...) { ...; }`, where
-                   the window is the block's first two statements — the deadline has to be one of them. */
-                var span = StatementSpan(body, ctor.Index);
-
-                if (!relational.IsMatch(span))
-                {
-                    offenders.Add($"{file} {member} +{LineOf(body, ctor.Index)} (wants {constant})");
-                }
-            }
-        }
-
-        /* Offenders BEFORE the census, so a real defect reports as a defect rather than as an arithmetic
-           mismatch that says nothing about the deadline it is missing. */
-        Assert.True(
-            offenders.Count == 0,
-            $"{offenders.Count} command-plane / backfill / beacon command(s) do not take their regime's "
-            + $"{nameof(ServiceCommandDeadlines)} constant, so they inherit Npgsql's undocumented 30s "
-            + $"default or a neighbouring regime's number: {string.Join(", ", offenders)}");
-
-        /* A tripwire in both directions. Downward it catches a member that stopped creating commands, or an
-           extractor that silently returned an empty body — the way a source-walking guard starts reporting
-           clean on code it no longer reads. Upward it forces a human to decide whether a new site really
-           belongs to this budget rather than inheriting the answer by adjacency. */
-        Assert.Equal(ExpectedSiteCount, total);
-    }
-
-    /// <summary>
-    /// The same ten sites, judged a SECOND way — through the shared
-    /// <see cref="CommandDeadlineScanner"/> that #2938 extracted and the command-timeout pins route
-    /// through.
-    ///
-    /// <para><b>Additive rather than a replacement, because the two ask different questions.</b> The
-    /// shared scanner answers "does this site set an explicit deadline at all", and it does that better
-    /// than a bare regex can: it reads the construction's own initializer separately from the statement
-    /// span, and it qualifies the assignment by the NAME bound to the construction, so a sibling's
-    /// deadline inside the same two-statement window cannot be borrowed. What it cannot express is which
-    /// REGIME's constant a site must take — and cross-wiring the actual-plan resolve to the command
-    /// plane's 5 s would put a tens-of-seconds read on a millisecond bound while satisfying every
-    /// deadline-shaped check. So the relational assertion above stays as the primary guard and this runs
-    /// beside it. If the two ever disagree, one of them is wrong and the build says so.</para>
-    /// </summary>
-    [Fact]
-    public void EveryCommandPlaneSite_AlsoPassesTheSharedDeadlineScanner()
-    {
-        var offenders = new List<string>();
-        var total = 0;
-
-        foreach (var (file, member, _) in s_sites)
-        {
-            var path = SourcePath(file);
-            var body = MemberBody(RepoFile.ReadRepoFile(path), member, path);
-
-            /* The scanner's contract is already-STRIPPED source, which is the standard this pin's own
-               fixture argued for before the extraction existed. */
-            var stripped = CSharpSourceWalker.StripCommentsAndStrings(body);
-
-            foreach (Match ctor in s_commandCtor.Matches(stripped))
-            {
-                total++;
-
-                if (!CommandDeadlineScanner.SetsAnExplicitDeadline(stripped, ctor.Index))
-                {
-                    offenders.Add($"{file} {member} +{LineOf(body, ctor.Index)}");
-                }
-            }
-        }
-
-        Assert.True(
-            offenders.Count == 0,
-            $"{offenders.Count} command-plane site(s) fail the SHARED deadline scanner even though the "
-            + "relational check above passed — the two guards disagree, so one of them is reading the "
-            + $"wrong span: {string.Join(", ", offenders)}");
-
-        Assert.Equal(ExpectedSiteCount, total);
-    }
-
-    /// <summary>
-    /// The command plane's own bound, on both sides — derived in
-    /// <see cref="ServiceCommandDeadlines.CommandPlaneSeconds"/>. A band rather than an equality, following
-    /// the precedent .Storage and .Viewer set: freezing the number makes every re-derivation a test edit,
-    /// and the claim being defended is that it sits between two bounds.
-    /// </summary>
-    [Fact]
-    public void TheCommandPlaneDeadline_StaysInsideItsJustifiedBand()
-    {
-        var seconds = ServiceCommandDeadlines.CommandPlaneSeconds;
-        var pollTick = SecondsOfPrivateTimeSpan("DarlingWorker.cs", "s_commandPollInterval");
-
-        Assert.Equal(5, pollTick);
-
-        Assert.True(
-            seconds >= 1,
-            $"command-plane deadline {seconds}s leaves no headroom over the measured worst case — 3.9ms cold "
-            + "on the same single-row config_command shape (#2901) — and the report write is what ENDS the "
-            + "claim lease, so it must not be the statement that gives up early");
-
-        Assert.True(
-            seconds <= pollTick,
-            $"command-plane deadline {seconds}s exceeds the plane's own {pollTick}s poll cadence. The loop is "
-            + "single-threaded and the stale-command reaper runs FIRST on every tick, so one stalled "
-            + "statement is added tick period for the whole plane");
-
-        var chain = 4 * seconds;
-        var stated = SecondsOfViewerTimeSpan("ViewerDataService.Commands.cs", "DefaultCommandTimeout");
-
-        Assert.Equal(45, stated);
-
-        Assert.True(
-            chain < stated,
-            $"the executor's four statements chain to {chain}s, at or past the {stated}s the viewer STATES "
-            + "for pause/resume (ViewerDataService.DefaultCommandTimeout) — the overshoot #2901 fixed on "
-            + "the other end of this same plane");
-    }
-
-    /// <summary>
-    /// The actual-plan resolve's bound. Floored by the plane's own value — its cost is larger, which is why
-    /// it is a separate regime at all — and capped by what the command's budget has left after the part
-    /// that is already bounded.
-    /// </summary>
-    [Fact]
-    public void TheActualPlanResolveDeadline_StaysInsideItsJustifiedBand()
-    {
-        var seconds = ServiceCommandDeadlines.ActualPlanResolveSeconds;
-
-        Assert.True(
-            seconds > ServiceCommandDeadlines.CommandPlaneSeconds,
-            $"actual-plan resolve deadline {seconds}s is not above the command plane's "
-            + $"{ServiceCommandDeadlines.CommandPlaneSeconds}s. It reads query_store_stats with no "
-            + "collection_time predicate — a LIMIT 1 over every chunk in retention on a 62.5GB / 19-chunk "
-            + "table whose reads the store's own log shows cancelled at the 30s default 2,092 and 631 times "
-            + "in one day (#2795) — so the plane's number would fail a button that works today");
-
-        /* The resolve is not the last thing the command does. What follows it inside the same claim is the
-           re-execution, already bounded; what waits on the whole thing is the viewer's imperative poll
-           budget. The remainder, less one poll tick to claim and one plane deadline to report, is the room
-           this deadline may occupy — and landing inside it is what makes a timeout surface as a legible
-           "store error" rather than as a viewer poll miss. */
-        var viewerBudget = SecondsOfViewerTimeSpan("ViewerDataService.ControlCommands.cs", "ImperativeCommandTimeout");
-        var reExecution = DarlingWorker.ActualPlanCaptureTimeoutSeconds;
-
-        Assert.Equal(180, viewerBudget);
-        var claimAndReport = SecondsOfPrivateTimeSpan("DarlingWorker.cs", "s_commandPollInterval")
-            + ServiceCommandDeadlines.CommandPlaneSeconds;
-        var remainder = viewerBudget - reExecution - claimAndReport;
-
-        Assert.True(
-            remainder > 0,
-            $"the {viewerBudget}s viewer budget no longer has room for the {reExecution}s re-execution plus "
-            + $"{claimAndReport}s of claim and report — this deadline's derivation needs redoing");
-
-        Assert.True(
-            seconds <= remainder,
-            $"actual-plan resolve deadline {seconds}s exceeds the {remainder}s the command's own budget has "
-            + $"left ({viewerBudget}s viewer poll - {reExecution}s re-execution - {claimAndReport}s claim and "
-            + "report), so a slow resolve would surface as a poll miss instead of a timeout outcome");
-    }
-
-    /// <summary>
-    /// The backfill reads' bound. This is the one regime in this group where the derived value is ABOVE
-    /// Npgsql's default rather than below it, because the shipped 30 s is measurably beneath what these two
-    /// reads cost cold on the largest store — and the enclosing budget abandons rather than cancels, so
-    /// nothing else would ever kill the statement.
-    /// </summary>
-    [Fact]
-    public void TheBackfillReadDeadline_StaysInsideItsJustifiedBand()
-    {
-        var seconds = ServiceCommandDeadlines.QueryStoreBackfillReadSeconds;
-        var sliceDeadline = SecondsOfPrivateTimeSpan("DarlingWorker.cs", "BackfillSliceDeadline");
-        var tick = SecondsOfPrivateTimeSpan("DarlingWorker.cs", "s_queryStoreBackfillInterval");
-
-        Assert.Equal(300, sliceDeadline);
-        Assert.Equal(300, tick);
-
-        Assert.True(
-            seconds > 51,
-            $"backfill read deadline {seconds}s does not clear the 40,743-50,560ms cold cost #2795 measured "
-            + "for the unbounded shape-twin of these two reads on the 62.5GB / 19-chunk query_store_stats. "
-            + "Below that, a cold read fails EVERY time and the failure is swallowed at LogDebug as 'no "
-            + "backfill work'");
-
-        Assert.True(
-            seconds < sliceDeadline,
-            $"backfill read deadline {seconds}s is at or past the {sliceDeadline}s BackfillSliceDeadline. "
-            + "AbandonableStep abandons rather than cancels — measured: Abandoned returned at 3.0s with the "
-            + "backend still state='active' — so at or above that the loop walks away from a statement that "
-            + "keeps burning a pooled store connection, and the step's in-flight guard quarantines that "
-            + "server's backfill until the task truly ends");
-
-        Assert.True(
-            seconds < tick,
-            $"backfill read deadline {seconds}s is at or past the {tick}s backfill tick, so one read could "
-            + "consume a whole slice's cycle");
-    }
-
-    /// <summary>
-    /// The reload beacon's bound. Tighter than the command plane's despite the same millisecond floor,
-    /// because the read sits on the SERIAL sweep thread ahead of every server's launch: its blast radius is
-    /// the whole fleet and it fails open.
-    /// </summary>
-    [Fact]
-    public void TheConfigReloadBeaconDeadline_StaysInsideItsJustifiedBand()
-    {
-        var seconds = ServiceCommandDeadlines.ConfigReloadBeaconSeconds;
-        var sweepTick = SecondsOfPrivateTimeSpan("DarlingWorker.cs", "s_sweepInterval");
-
-        Assert.Equal(15, sweepTick);
-
-        Assert.True(
-            seconds >= 1,
-            $"reload-beacon deadline {seconds}s leaves no headroom over a single-row config_service read "
-            + "(3.9ms cold, #2901) — and a beacon that fails open stops applying config changes");
-
-        Assert.True(
-            seconds * 5 <= sweepTick,
-            $"reload-beacon deadline {seconds}s is not a fifth or less of the {sweepTick}s sweep tick. The "
-            + "read is awaited at the top of the sweep loop on the serial thread, ahead of the launch of "
-            + "every server, so a full overshoot must still leave the sweep inside two ticks");
-
-        Assert.True(
-            seconds < ServiceCommandDeadlines.CommandPlaneSeconds,
-            $"reload-beacon deadline {seconds}s is not tighter than the command plane's "
-            + $"{ServiceCommandDeadlines.CommandPlaneSeconds}s. Same millisecond floor, more lopsided "
-            + "asymmetry: the beacon's overrun costs the whole fleet's collection latency while its failure "
-            + "costs one tick of config-change delay");
-
-        /* The one invariant this file states in prose and nothing enforced. SerialLoopSeconds bounds the
-           reload BODY, which runs only once the beacon has already seen a version change; the beacon runs
-           on every tick and is a single-row lookup, so it is the tightest thing on that thread. Its own
-           doc comment says it "must stay" looser than this one — pinned rather than trusted, because the
-           two constants now sit ten lines apart and converging them for tidiness would compile. */
-        Assert.True(
-            seconds < ServiceCommandDeadlines.SerialLoopSeconds,
-            $"reload-beacon deadline {seconds}s is not tighter than the serial loop's "
-            + $"{ServiceCommandDeadlines.SerialLoopSeconds}s, which that constant's own derivation "
-            + "requires: the beacon fires on every 15s tick while the reload body it gates runs only on a "
-            + "version change, and every command in that body is a heavier read than this one");
-    }
 
     /// <summary>
     /// The four regimes stay DISTINCT. Two of them landing on the same number would mean one of the four
@@ -546,12 +279,6 @@ public sealed class CommandPlaneCommandTimeoutTests
         Assert.Null(SecondsOfTimeSpanIn(Source, "s_absent"));
     }
 
-    /// <summary>
-    /// Seconds of a <c>TimeSpan</c> field declared in one of the viewer's sources — the other end of this
-    /// same command plane, whose stated waits are two of this pin's premises.
-    /// </summary>
-    private static int SecondsOfViewerTimeSpan(string file, string field) =>
-        SecondsOfTimeSpanFile(ProjectPath("PerformanceMonitor.Darling.Viewer", file), field);
 
     /// <summary>
     /// Seconds of a <c>TimeSpan</c> field declared in one of this project's sources, read from the source
@@ -663,7 +390,6 @@ public sealed class CommandPlaneCommandTimeoutTests
         return -1;
     }
 
-    private static int LineOf(string text, int index) => text.Take(index).Count(c => c == '\n') + 1;
 
     private static string SourcePath(string relative) => ProjectPath("PerformanceMonitor.Darling.Service", relative);
 

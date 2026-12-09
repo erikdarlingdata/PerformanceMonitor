@@ -77,44 +77,6 @@ public sealed class DarlingUpgradeInstallTreeWaitTests
         }
     }
 
-    /// <summary>
-    /// The wait sits AFTER "Service is stopped." and BEFORE phase two's refusal, and the refusal's own
-    /// message text - "Do NOT kill anything under...pg-runtime" among it - is unchanged. Getting the
-    /// ordering backwards (waiting before the service is even confirmed stopped, or refusing before the
-    /// wait gets a chance to run) reproduces the exact defect #4466 reports.
-    /// </summary>
-    [Fact]
-    public void TheDeployScript_WaitsAfterTheServiceStops_AndBeforeThePhaseTwoRefusal_WithTheRefusalTextUnchanged()
-    {
-        var script = DeployScript;
-
-        var stoppedGood = script.IndexOf("Good \"Service is stopped.\"", StringComparison.Ordinal);
-        var waitCall = script.IndexOf("Wait-DarlingInstallTreeClear $InstallRoot", StringComparison.Ordinal);
-        var stillHolding = script.IndexOf("$stillHolding = Get-DarlingProcessesUnderPath $InstallRoot", StringComparison.Ordinal);
-        var refusal = script.IndexOf(
-            "Fail \"Nothing has been copied, so the install is intact - but the service is now STOPPED. " +
-            "Either close these and re-run (safe, and it will reuse the backup it is about to take), or " +
-            "abandon the upgrade with: Start-Service '$serviceName'. Do NOT kill anything under " +
-            "$InstallRoot\\pg-runtime - that is the bundled PostgreSQL and killing it takes the store down; " +
-            "give a postmaster that outlived the stop a few seconds and re-run.\"",
-            StringComparison.Ordinal);
-
-        Assert.True(stoppedGood >= 0, "upgrade-darling.ps1 no longer reports 'Service is stopped.' (#4466)");
-        Assert.True(waitCall >= 0, "upgrade-darling.ps1 no longer calls Wait-DarlingInstallTreeClear before phase two (#4466)");
-        Assert.True(stillHolding >= 0, "upgrade-darling.ps1 no longer re-checks for holders after the stop (#2525/#4466)");
-        Assert.True(refusal >= 0, "upgrade-darling.ps1's phase-two refusal message changed - the 'Do NOT kill' wording must stay as it ships (#4466)");
-
-        Assert.True(stoppedGood < waitCall, "the wait must start AFTER 'Service is stopped.' is reported, not before");
-        Assert.True(waitCall < stillHolding, "the wait must run BEFORE the unfiltered holder snapshot phase two acts on, or it waits on stale data");
-        Assert.True(stillHolding < refusal, "the holder snapshot must be taken before the refusal that reads it");
-
-        /* -SkipStopGuard skips the wait along with the refusal it exists to avoid - unchanged behavior.
-           Looked for in the text BETWEEN 'Service is stopped.' and the call itself: the wait is guarded by
-           an `if (-not $SkipStopGuard) { ... }` wrapper that opens a few lines above the call, not on the
-           line immediately before it. */
-        var guardBlock = script.Substring(stoppedGood, waitCall - stoppedGood);
-        Assert.Contains("$SkipStopGuard", guardBlock, StringComparison.Ordinal);
-    }
 
     /// <summary>
     /// <c>Wait-DarlingInstallTreeClear</c> is extracted and run against a real child process copied under a

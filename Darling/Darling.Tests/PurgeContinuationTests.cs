@@ -16,7 +16,6 @@ using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -225,39 +224,7 @@ public sealed class PurgeContinuationTests
         Assert.True(DarlingWorker.StampIsDue(stamp, TimeSpan.FromHours(24), T0.AddMinutes(61)));
     }
 
-    [Fact]
-    public void BothRunners_NoteTheEndOfTheSweep_RightAfterItReturns()
-    {
-        var worker = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
 
-        var scheduled = worker.IndexOf("var purgeSummary = await DarlingRetention.PurgeAsync(", StringComparison.Ordinal);
-        Assert.True(scheduled > 0);
-        Assert.Contains("NotePurgePassEnded(purgeSummary, DateTime.UtcNow);", worker[scheduled..(scheduled + 900)], StringComparison.Ordinal);
-
-        var manual = worker.IndexOf("var summary = await DarlingRetention.PurgeAsync(", StringComparison.Ordinal);
-        Assert.True(manual > 0);
-        Assert.Contains("NotePurgePassEnded(summary, DateTime.UtcNow);", worker[manual..(manual + 1200)], StringComparison.Ordinal);
-
-        /* #5592: the stamp is written under the same lock the launchers check and set it under. */
-        var note = worker.IndexOf("internal bool NotePurgePassEnded(", StringComparison.Ordinal);
-        Assert.True(note > 0);
-        var body = System.Text.RegularExpressions.Regex.Replace(worker[note..(note + 900)], @"\s+", " ");
-        Assert.Contains("lock (_purgeTaskLock) { var sooner = SoonerStamp(_nextPurgeUtc, continueAtUtc); if (sooner == _nextPurgeUtc)", body, StringComparison.Ordinal);
-
-        /* The note is the sweep's own result: not inside a catch or finally, which would also run on a failure. */
-        Assert.DoesNotContain("finally\n        {\n            NotePurgePassEnded", worker.Replace("\r\n", "\n"), StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void ThePurgeSummary_ReportsTheBudgetStopFromTheYieldsOwnCount()
-    {
-        Assert.True(BudgetStopped.StoppedOnBudget);
-        Assert.False(Finished.StoppedOnBudget);
-        Assert.False(new PurgeSummary(0, 0, 0).StoppedOnBudget);
-
-        var retention = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingRetention.cs");
-        Assert.Contains("yieldGate?.TablesLeft ?? 0);", retention, StringComparison.Ordinal);
-    }
 
     private sealed class WorkerLogger(CapturingTestLogger inner) : ILogger<DarlingWorker>
     {

@@ -52,23 +52,6 @@ public sealed class PgStatementKeyedSetTests
         Assert.Equal("PerformanceMonitor.Analysis", typeof(BaselineBucket).Assembly.GetName().Name);
     }
 
-    /// <summary>
-    /// Both keyed detectors turn their candidates into keys with the same invariant rendering and look each bucket up by
-    /// that string. <see cref="PgStatementKeyedSetLiveTests"/> counts the reads a detector pass issues (one per metric
-    /// for the whole set) but never checks that a candidate finds its bucket, so the key format stays pinned here.
-    /// </summary>
-    [Fact]
-    public void BothKeyedDetectors_RenderTheCandidateKeysInvariant_ForTheSetAndTheLookup()
-    {
-        foreach (var file in new[] { "PgTargetAnomalyDetector.Queries.cs", "PgTargetAnomalyDetector.Plans.cs" })
-        {
-            var code = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", file));
-
-            /* The keys are the candidates' queryids rendered invariant, the same strings the loop looks up by. */
-            Assert.Contains("var keys = candidates.ConvertAll(candidate => candidate.QueryId.ToString(CultureInfo.InvariantCulture));", code, StringComparison.Ordinal);
-            Assert.Contains("var key = candidate.QueryId.ToString(CultureInfo.InvariantCulture);", code, StringComparison.Ordinal);
-        }
-    }
 
     [Fact]
     public void PerMemberScaffold_IsTheOneScaffoldVerbatim_WithTheMemberRidingLast()

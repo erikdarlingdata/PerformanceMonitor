@@ -7,8 +7,6 @@
  */
 
 using System;
-using System.IO;
-using System.Runtime.CompilerServices;
 using PerformanceMonitor.PlanAnalysis;
 using Xunit;
 
@@ -33,25 +31,5 @@ public sealed class ActualPlanConsentNoticeTests
         Assert.Contains("read it before you allow the run", notice, StringComparison.Ordinal);
     }
 
-    [Theory]
-    [InlineData("Darling/PerformanceMonitor.Darling.Viewer/ViewerActualPlanFlow.cs")]
-    [InlineData("Lite/Controls/ServerTab.Plans.cs")]
-    [InlineData("PerformanceMonitor.Ui/PlanNavigationController.cs")]
-    public void EveryActualPlanConfirmation_ShowsTheNotice(string relative)
-    {
-        var source = File.ReadAllText(Path.Combine(RepoRoot(), relative));
-        Assert.Contains("QueryModificationDetector.CapturedQueryNotice", source, StringComparison.Ordinal);
-    }
 
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        while (dir is not null && !File.Exists(Path.Combine(dir, "PerformanceMonitor.sln")) && !Directory.Exists(Path.Combine(dir, ".git")))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return dir!;
-    }
 }

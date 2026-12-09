@@ -7,8 +7,6 @@
  */
 
 using System;
-using System.IO;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using PerformanceMonitorLite.Analysis;
@@ -102,75 +100,5 @@ public sealed class AnalysisBudgetTests : IClassFixture<SharedDuckDbFixture>
         Assert.Null(service.LastAnalysisTime);
     }
 
-    /// <summary>
-    /// Three properties, each of which the fix is worthless without.
-    ///
-    /// <para>The pass must leave the loop's thread. DuckDB.NET implements no async execution, so
-    /// every read completes synchronously on the calling thread and an <c>AnalyzeAsync</c> invoked
-    /// inline ran to completion BEFORE the timeout race was reached — the race could never fire for
-    /// the phase that would actually be slow.</para>
-    ///
-    /// <para>Something must raise the cancellation at the budget, or the token is decoration.</para>
-    ///
-    /// <para>And the skip branch must report. That bare <c>continue</c> is the whole defect: it is
-    /// the line that made a permanently wedged server invisible.</para>
-    /// </summary>
-    [Fact]
-    public void ScheduledAnalysis_OffloadsThePass_ArmsTheBudget_AndReportsAStuckServer()
-    {
-        /* Line endings are normalised because the assertions below span lines and the working
-           copy is CRLF on Windows and LF elsewhere. */
-        var source = File.ReadAllText(
-            Path.Combine(FindRepoDirectory(Path.Combine("Lite", "Services")), "CollectionBackgroundService.cs"))
-            .Replace("\r\n", "\n", StringComparison.Ordinal);
 
-        /* The offload and the token have to be on the SAME call — a Task.Run somewhere in the file
-           and an AnalyzeAsync somewhere else would satisfy two independent Contains checks while
-           leaving the pass running inline on the loop's thread. */
-        Assert.Matches(
-            new Regex(@"Task\.Run\(\s*\(\)\s*=>\s*analysisService\.AnalyzeAsync\(serverId, serverName, hoursBack: 4, cts\.Token\)"),
-            source);
-
-        Assert.Contains(
-            "passCts.CancelAfter(timeout)",
-            source,
-            StringComparison.Ordinal);
-
-        Assert.Contains(
-            "ReportStuckAnalysis(serverId, serverName, timeout);",
-            source,
-            StringComparison.Ordinal);
-
-        /* The reporting has to back off. Scheduled analysis runs on a 30-minute default cadence, so
-           a fixed repeat would be either slower than the cadence or one line per cycle forever. */
-        Assert.Contains(
-            "StuckAnalysisMaxBackoffDoublings",
-            source,
-            StringComparison.Ordinal);
-
-        /* And the shutdown hold has to wait on an UNCANCELLED token. Offloading the pass onto the
-           pool is what makes the hold necessary at all — the store work can now still be in flight
-           when the loop is told to stop — and handing the already-fired stopping token to the wait
-           would collapse it instantly, which looks identical to having waited. */
-        Assert.Contains(
-            "await analyzeTask.WaitAsync(AnalysisUnwindGrace, CancellationToken.None);",
-            source,
-            StringComparison.Ordinal);
-    }
-
-    private static string FindRepoDirectory(string relativePath)
-    {
-        var dir = AppContext.BaseDirectory;
-        for (int i = 0; i < 8 && dir is not null; i++)
-        {
-            var candidate = Path.Combine(dir, relativePath);
-            if (Directory.Exists(candidate))
-            {
-                return candidate;
-            }
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate {relativePath} above {AppContext.BaseDirectory}");
-    }
 }

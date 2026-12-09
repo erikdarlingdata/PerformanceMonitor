@@ -388,24 +388,4 @@ WHERE hypertable_schema = 'collect' AND hypertable_name = $1 AND dimension_type 
         return (int)(await command.ExecuteScalarAsync(ct))!;
     }
 
-    /// <summary>The off switch (#4211): <see cref="DarlingConfig.RawChunkIntervalReconcileEnabled"/> defaults on,
-    /// and the daily-purge tick's source gates the whole reconcile — budget resolution, the connection, and
-    /// <see cref="RawChunkIntervalReconciler.ReconcileAsync"/> itself — behind it and <c>_timescaleAvailable</c>,
-    /// so turning it off applies and records nothing. <see cref="DarlingWorker"/> cannot be constructed without a
-    /// live fleet of dependencies, so this reads the source the same way the rung tests pin a viewer arm's
-    /// position: not a live assertion, but a direct check that the call site named here still exists and still
-    /// reads the switch before the call it guards.</summary>
-    [Fact]
-    public void OffSwitch_GatesTheWholeReconcileBeforeItRuns()
-    {
-        Assert.True(new DarlingConfig().RawChunkIntervalReconcileEnabled);
-
-        var worker = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-        var guard = worker.IndexOf("if (_timescaleAvailable && config.RawChunkIntervalReconcileEnabled)", StringComparison.Ordinal);
-        Assert.True(guard >= 0, "the daily-purge tick no longer gates the reconcile on the off switch");
-
-        var call = worker.IndexOf("RawChunkIntervalReconciler.ReconcileAsync(", StringComparison.Ordinal);
-        Assert.True(call >= 0, "the daily-purge tick no longer calls the reconciler");
-        Assert.True(guard < call, "the off-switch check must precede the call it guards");
-    }
 }

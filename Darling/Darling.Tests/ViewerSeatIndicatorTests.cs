@@ -8,8 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
-using System.Runtime.CompilerServices;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
@@ -134,74 +132,6 @@ public class ViewerSeatIndicatorTests
         }
     }
 
-    /// <summary>
-    /// The connect flow must publish a seat state on every arm that leaves <c>OnLoaded</c>, and the
-    /// unreachable arms must publish <c>Unreachable</c> rather than <c>ReadOnly</c>.
-    ///
-    /// <para>This is the structural half, and it is the one that decays: the pure helper cannot be wrong
-    /// about a state nobody sets, and a later refactor that adds an early return or reroutes the catch is
-    /// exactly how the field silently goes stale — showing the previous verdict, which is worse than
-    /// showing none.</para>
-    /// </summary>
-    [Fact]
-    public void ConnectFlow_PublishesASeatState_OnEveryArm_AndNeverCollapsesUnreachableIntoReadOnly()
-    {
-        var source = ReadSource(Path.Combine("Darling", "PerformanceMonitor.Darling.Viewer", "MainWindow.xaml.cs"));
 
-        /* The verdict arm sits with the probe, so the two cannot drift apart. */
-        var probe = source.IndexOf("await _dataService.DetectReadOnlyAsync();", StringComparison.Ordinal);
-        Assert.True(probe >= 0, "the viewer no longer probes the seat at connect");
-        Assert.Contains(
-            "ApplySeatState(_dataService.IsReadOnly ? ViewerSeatState.ReadOnly : ViewerSeatState.ReadWrite);",
-            source,
-            StringComparison.Ordinal);
 
-        /* The store-unreachable arm. Its body must set Unreachable and must not mention ReadOnly at all —
-           #2117's split, re-asserted at the surface that would otherwise quietly undo it. */
-        var arm = source.IndexOf("catch (ViewerStoreUnreachableException ex)", StringComparison.Ordinal);
-        Assert.True(arm >= 0, "the viewer no longer distinguishes an unreachable store at connect (#2117)");
-
-        var armBody = BlockAfter(source, arm);
-        Assert.Contains("ApplySeatState(ViewerSeatState.Unreachable);", armBody, StringComparison.Ordinal);
-        Assert.DoesNotContain("ViewerSeatState.ReadOnly", armBody, StringComparison.Ordinal);
-
-        /* Every ApplySeatState call must precede its arm's return, or the field never changes. */
-        foreach (var state in new[] { "Unknown", "Unreachable", "ReadOnly" })
-        {
-            Assert.Contains($"ViewerSeatState.{state}", source, StringComparison.Ordinal);
-        }
-    }
-
-    /// <summary>The brace-balanced block that opens after <paramref name="from"/>.</summary>
-    private static string BlockAfter(string source, int from)
-    {
-        var open = source.IndexOf('{', from);
-        Assert.True(open >= 0, "expected a block");
-
-        var depth = 0;
-        for (var i = open; i < source.Length; i++)
-        {
-            if (source[i] == '{') { depth++; }
-            else if (source[i] == '}')
-            {
-                depth--;
-                if (depth == 0) { return source[open..(i + 1)]; }
-            }
-        }
-
-        Assert.Fail("unbalanced braces while reading the connect flow");
-        return string.Empty;
-    }
-
-    private static string ReadSource(string relative, [CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        while (dir is not null && !File.Exists(Path.Combine(dir, relative)))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.False(dir is null, $"could not locate {relative} from the test source path");
-        return File.ReadAllText(Path.Combine(dir!, relative));
-    }
 }

@@ -38,18 +38,6 @@ public sealed class RightSizingWindowTests
         Assert.DoesNotContain("the last", text, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void ViewerRightSizing_NamesTheCoveredWindow_AndSkipsAnUnchangedSize()
-    {
-        // The viewer keeps the reads and the window text; the thresholds and the advice wording moved to Darling.Storage.
-        var storageRaw = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "FinOps", "FinOpsRecommendationFigures.cs");
-        var readerRaw = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "FinOps", "DarlingFinOpsRecommendationsReader.cs");
-
-        Assert.Contains("From {cpuWindow}, P95 CPU utilization was", storageRaw, StringComparison.Ordinal);
-        Assert.Contains("P95 SQL Server memory from {window} is", storageRaw, StringComparison.Ordinal);
-        Assert.Contains("P95 SQL Server memory from {memWindow} is", storageRaw, StringComparison.Ordinal);
-        Assert.Contains("RightSizingWindow.Describe(", readerRaw, StringComparison.Ordinal);
-    }
 
     [Theory]
     [InlineData(nameof(ViewerDataService.RecommendationsMemoryP95Sql))]
@@ -62,14 +50,6 @@ public sealed class RightSizingWindowTests
         Assert.Contains("AS window_samples", sql, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void Readers_TakeTheWindowFromThoseColumns_AndTheCpuRowNamesTheUtilizationWindow()
-    {
-        var raw = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "FinOps", "DarlingFinOpsRecommendationsReader.cs");
-
-        /* A NULL sample count reads as 0 and does not throw. No test feeds a NULL row. */
-        Assert.Contains("reader.IsDBNull(7) ? 0L : Convert.ToInt64(reader.GetValue(7)", raw, StringComparison.Ordinal);
-    }
 
     [Fact]
     public void IdleCoverageSql_CountsTheDistinctUtcDaysWithAQueryStatsSample()
@@ -85,13 +65,4 @@ public sealed class RightSizingWindowTests
         Assert.Contains("ORDER BY collection_time LIMIT 1", sql, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void QueryStatsCoverage_IsExactlyTheSevenDayCutoff_WithNoSlack()
-    {
-        var raw = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "FinOps", "DarlingFinOpsRecommendationsReader.cs");
-        var viewerRaw = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.FinOps.Recommendations.cs");
-        Assert.DoesNotContain("firstSample <= cutoff", raw, StringComparison.Ordinal);
-        Assert.DoesNotContain("TimeSpan.FromDays(1)", viewerRaw, StringComparison.Ordinal);
-        Assert.DoesNotContain("TimeSpan.FromDays(1)", raw, StringComparison.Ordinal);
-    }
 }

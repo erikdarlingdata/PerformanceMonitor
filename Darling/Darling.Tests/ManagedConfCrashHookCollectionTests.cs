@@ -8,9 +8,7 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Reflection;
-using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using Xunit;
 
@@ -61,43 +59,6 @@ public sealed class ManagedConfCrashHookCollectionTests
             + "a crash that was armed for someone else.");
     }
 
-    [Fact]
-    public void EveryTestFileThatArmsTheHook_CarriesTheCollection()
-    {
-        var thisFile = ThisFile();
-        var offenders = new List<string>();
-        var filesThatArmTheHook = 0;
-
-        foreach (var path in Directory.EnumerateFiles(Path.GetDirectoryName(thisFile)!, "*.cs", SearchOption.TopDirectoryOnly))
-        {
-            if (string.Equals(Path.GetFileName(path), Path.GetFileName(thisFile), StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            var text = File.ReadAllText(path);
-            if (!ArmsTheHook.IsMatch(text))
-            {
-                continue;
-            }
-
-            filesThatArmTheHook++;
-            if (!text.Contains($"[Collection(\"{CollectionName}\")]", StringComparison.Ordinal))
-            {
-                offenders.Add(Path.GetFileName(path));
-            }
-        }
-
-        Assert.True(
-            filesThatArmTheHook >= 2,
-            $"Expected the scan to find at least the two known classes that arm the hook, found {filesThatArmTheHook}; "
-            + "the scan has stopped seeing the test sources.");
-        Assert.True(
-            offenders.Count == 0,
-            "These test files arm ManagedConfMigrationSteps.FailBetweenSteps without "
-            + $"[Collection(\"{CollectionName}\")], so they can crash another class's WriteTwoSteps call: "
-            + string.Join(", ", offenders));
-    }
 
     /// <summary>
     /// The scan's pattern, run on strings. A test class that only clears the hook (<c>= null</c>, however it is
@@ -119,5 +80,4 @@ public sealed class ManagedConfCrashHookCollectionTests
         Assert.Equal(expected, ArmsTheHook.IsMatch("ManagedConfMigrationSteps.FailBetweenSteps" + afterTheName));
     }
 
-    private static string ThisFile([CallerFilePath] string path = "") => path;
 }

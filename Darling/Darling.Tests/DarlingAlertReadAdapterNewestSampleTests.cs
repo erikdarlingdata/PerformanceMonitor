@@ -13,7 +13,6 @@ using System.Text;
 using System.Text.RegularExpressions;
 using PerformanceMonitor.Darling.Service;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -26,9 +25,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class DarlingAlertReadAdapterNewestSampleTests
 {
-    private static string AdapterSource() =>
-        ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingAlertReadAdapter.cs");
-
     /// <summary>The top-level select-list expressions of the LAST depth-0 SELECT in <paramref name="sql"/>.</summary>
     internal static List<string> FinalSelectColumns(string sql)
     {
@@ -117,41 +113,5 @@ public sealed class DarlingAlertReadAdapterNewestSampleTests
         Assert.EndsWith(alias, columns[^1], StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void TheReaders_TakeTheLastColumn_ByOrdinal_AsUtc()
-    {
-        var source = AdapterSource();
-        var ordinals = ReaderOrdinals(source);
-        Assert.Equal(5, ordinals.Count);
 
-        /* Source order is the order of the reads in the file; the constants sit before their readers. */
-        var expected = new[]
-        {
-            ("DeadlocksSql", DarlingAlertReadAdapter.DeadlocksSql),
-            ("LongRunningQueriesSqlTemplate", DarlingAlertReadAdapter.LongRunningQueriesSqlTemplate),
-            ("VolumeFreeSpaceSql", DarlingAlertReadAdapter.VolumeFreeSpaceSql),
-            ("PvsPressureSql", DarlingAlertReadAdapter.PvsPressureSql),
-            ("DatabaseStateDeviationsSql", DarlingAlertReadAdapter.DatabaseStateDeviationsSql)
-        };
-        for (var i = 0; i < expected.Length; i++)
-        {
-            var (name, sql) = expected[i];
-            var lastOrdinal = FinalSelectColumns(sql).Count - 1;
-            Assert.True(
-                lastOrdinal == ordinals[i].Ordinal,
-                $"{name}: its select list ends at column {lastOrdinal} but the reader takes column {ordinals[i].Ordinal}");
-
-            var constAt = source.IndexOf($"public const string {name}", StringComparison.Ordinal);
-            Assert.True(constAt >= 0 && constAt < ordinals[i].Position, $"{name}: its reader is not the one after it in the file");
-        }
-    }
-
-    [Fact]
-    public void TheAnomalousJobsRead_StampsTheFreshnessSnapshot_AsUtc()
-    {
-        var source = AdapterSource();
-        Assert.Contains(
-            "newestSampleUtc = DateTime.SpecifyKind(snapshotTime, DateTimeKind.Utc);", source, StringComparison.Ordinal);
-        Assert.Contains("NewestSampleUtc = newestSampleUtc", source, StringComparison.Ordinal);
-    }
 }

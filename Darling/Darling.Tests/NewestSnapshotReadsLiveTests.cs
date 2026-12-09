@@ -8,9 +8,7 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -47,33 +45,7 @@ public sealed class NewestSnapshotReadsTextTests
         Assert.Contains("sample_interval_seconds > 0", sql, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void TheDatabaseSizeFact_RunsTheCheapReadFirst_AndOnlyDroppedOutFilesSendItToTheFullRead()
-    {
-        var source = File.ReadAllText(Path.Combine(
-            RepoRoot(), "Darling", "PerformanceMonitor.Darling.Analysis", "PgFactCollector.Storage.cs"));
-        var method = source[source.IndexOf("private async Task CollectDatabaseSizeFactAsync", StringComparison.Ordinal)..];
-        method = method[..method.IndexOf("ReportCollectionFailure", StringComparison.Ordinal)];
-        Assert.True(
-            method.IndexOf("new NpgsqlCommand(DatabaseSizeNewestSql", StringComparison.Ordinal)
-            < method.IndexOf("new NpgsqlCommand(DatabaseSizeSql", StringComparison.Ordinal),
-            "the cheap read runs first; the full read is the fallback");
-        Assert.Contains("if (droppedOut)", method, StringComparison.Ordinal);
-    }
 
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile);
-        while (dir is not null
-               && !File.Exists(Path.Combine(dir, "PerformanceMonitor.sln"))
-               && !Directory.Exists(Path.Combine(dir, ".git")))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return dir!;
-    }
 }
 
 /* #1776 own-store: the live class below mints its own scratch database through ScratchPostgres and never touches

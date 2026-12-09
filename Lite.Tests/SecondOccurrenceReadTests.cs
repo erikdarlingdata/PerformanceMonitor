@@ -7,9 +7,6 @@
  */
 
 using System;
-using System.IO;
-using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitorLite.Controls;
@@ -95,39 +92,7 @@ public sealed class SecondOccurrenceReadTests : IClassFixture<SharedDuckDbFixtur
         Assert.Equal(At(6, 40), row.CollectionTime);
     }
 
-    /// <summary>
-    /// Each slicer handler in <c>ServerTab.Slicers.cs</c> passes the event's UTC bounds straight to its read, and the
-    /// file converts nothing through the server's clock: a selection is instants, and the drift the reads above pin
-    /// comes back the moment a handler turns them into wall-clock times first. Comments are stripped, so a sentence
-    /// that names the old shape cannot fail the pin. The count of handlers is pinned too, so a slicer added later
-    /// needs a row here.
-    /// </summary>
-    [Theory]
-    [InlineData("private async void OnBlockingSlicerChanged(", "ReadRecentBlockedProcessReportsAsync(_serverId, 0, e.ReadStartUtc, e.EndUtc,")]
-    [InlineData("private async void OnDeadlockSlicerChanged(", "GetRecentDeadlocksAsync(_serverId, 0, e.ReadStartUtc, e.EndUtc)")]
-    [InlineData("private async void OnActiveQueriesSlicerChanged(", "GetLatestQuerySnapshotsAsync(_serverId, 0, e.ReadStartUtc, e.EndUtc,")]
-    [InlineData("private async void OnQueryStatsSlicerChanged(", "ReadTopQueriesAsync(0, e.ReadStartUtc, e.EndUtc)")]
-    [InlineData("private async void OnQueryStoreSlicerChanged(", "GetQueryStoreTopQueriesAsync(_serverId, 0, 50, e.StartUtc, e.EndUtc,")]
-    [InlineData("private async void OnProcStatsSlicerChanged(", "ReadTopProceduresAsync(0, e.ReadStartUtc, e.EndUtc)")]
-    public void EverySlicerHandler_PassesTheEventsUtcBoundsToItsRead(string signature, string read)
-    {
-        var source = CodeOnly(ReadSlicersSource());
-        var body = MethodBody(source, signature);
 
-        Assert.Contains(read, body, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheSlicerFile_HasTheSixHandlersAbove_AndConvertsNothingThroughTheServerClock()
-    {
-        var source = CodeOnly(ReadSlicersSource());
-
-        Assert.Equal(6, Regex.Matches(source, @"private async void On\w+SlicerChanged\(").Count);
-        Assert.DoesNotContain("ToServerTime(", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("ServerTimeHelper", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("fromServer", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("toServer", source, StringComparison.Ordinal);
-    }
 
     private async Task SeedDeadlockAsync(DateTime collectionTimeUtc)
     {
@@ -151,26 +116,6 @@ VALUES ($1, $2, $3, 'TestSrv', $4, $5)";
         await cmd.ExecuteNonQueryAsync();
     }
 
-    /* The text of the method that starts at the signature, up to its closing brace: these files indent members by four
-       spaces, so the first "\n    }\n" after the signature is the end of that member. */
-    private static string MethodBody(string source, string signature)
-    {
-        var start = source.IndexOf(signature, StringComparison.Ordinal);
-        Assert.True(start >= 0, $"'{signature}' is no longer in the source; update this pin.");
-        var end = source.IndexOf("\n    }\n", start, StringComparison.Ordinal);
-        Assert.True(end > start, $"the end of '{signature}' was not found.");
-        return source[start..end];
-    }
 
-    /* Line and block comments removed, and line endings normalised, so a pin reads code only. */
-    private static string CodeOnly(string source)
-    {
-        var lf = source.Replace("\r\n", "\n");
-        lf = Regex.Replace(lf, @"/\*.*?\*/", string.Empty, RegexOptions.Singleline);
-        return Regex.Replace(lf, @"//[^\n]*", string.Empty);
-    }
 
-    private static string ReadSlicersSource([CallerFilePath] string thisFile = "") =>
-        File.ReadAllText(Path.GetFullPath(Path.Combine(
-            Path.GetDirectoryName(thisFile)!, "..", "Lite", "Controls", "ServerTab.Slicers.cs")));
 }

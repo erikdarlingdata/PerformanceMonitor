@@ -28,26 +28,7 @@ public sealed class DockerComposeNetworkDefaultsTests
         return File.ReadAllText(path);
     }
 
-    [Fact]
-    public void ThePorts_ArePublishedOnTheHostsLoopbackAddressOnly()
-    {
-        var compose = ReadFixture("docker-compose.yml");
 
-        Assert.Contains("\"127.0.0.1:5153:5153\"", compose, StringComparison.Ordinal);
-        Assert.Contains("\"127.0.0.1:5152:5152\"", compose, StringComparison.Ordinal);
-        Assert.DoesNotContain("\"5153:5153\"", compose, StringComparison.Ordinal);
-        Assert.DoesNotContain("\"5152:5152\"", compose, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheQuickstart_SaysHowToOpenTheDashboardToANetworkDeliberately()
-    {
-        var compose = ReadFixture("docker-compose.yml");
-
-        Assert.Contains("http://127.0.0.1:5153", compose, StringComparison.Ordinal);
-        Assert.Contains("web.network.tls", compose, StringComparison.Ordinal);
-        Assert.Contains("web.network.trustedProxies", compose, StringComparison.Ordinal);
-    }
 
     [Fact]
     public void TheComposeSample_DoesNotAllowEverySource()

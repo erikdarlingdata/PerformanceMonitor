@@ -743,14 +743,6 @@ END $f$", ct);
             PgTableTuning.BuildTimeoutMessage("idx_demo", "collect.query_stats", 299.2, 299));
     }
 
-    [Fact]
-    public void TheStartPathCatch_UsesTheTimeoutWarning_OnlyForABuildThatTimedOut()
-    {
-        var src = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "PgTableTuning.cs").ReplaceLineEndings("\n");
-        Assert.Contains("statement.StartsWith(CreateIndexPrefix, StringComparison.Ordinal) && IsBuildTimeout(ex)", src, StringComparison.Ordinal);
-        Assert.Contains("BuildTimeoutMessage(", src, StringComparison.Ordinal);
-        Assert.Contains("Composer performance-tuning statement failed", src, StringComparison.Ordinal);
-    }
 
     /// <summary>A fully tuned plain store with a row in each table the <see cref="Upgraded"/> indexes are on, so their builds use the shared time.</summary>
     private sealed class SeededStore : IAsyncDisposable

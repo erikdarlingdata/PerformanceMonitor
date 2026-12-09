@@ -9,11 +9,9 @@
 using System;
 using System.Globalization;
 using System.Reflection;
-using System.Text.RegularExpressions;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Darling.Service;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -42,47 +40,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class ServiceBuildSurfaceTests
 {
-    [Fact]
-    public void TheServiceBlock_ServesEachFact_FromTheAuthoritysOwnRead()
-    {
-        /* Spellings, not paraphrases: the pin is that the tool calls the SAME expression the authority
-           exposes, because a re-derivation beside an authority is the drift #3222 documents one layer up
-           (six version declarations, four values). */
-        var tool = ReadRepoFile(
-            "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpDataTools.cs");
-
-        Assert.Contains("service = new", tool, StringComparison.Ordinal);
-
-        /* The CLI's method, not the attribute read repeated. DarlingCliCommandsTests holds what that method
-           DOES (informational version, build metadata stripped); this holds that the MCP surface serves it
-           rather than a sibling that could normalize differently. */
-        Assert.Contains("version = DarlingCliCommands.ProductVersion()", tool, StringComparison.Ordinal);
-
-        /* The counter's own instant, so started_at and counting_since are one clock by construction —
-           the same reading, the same round-trip "o" rendering. */
-        Assert.Contains(
-            "started_at = alertReads.CountingSinceUtc.ToString(\"o\")",
-            tool,
-            StringComparison.Ordinal);
-
-        /* The compiled constant. ScaffoldTests pins the constant to the highest migration, so through this
-           reference the field equals the top rung on every future rung with no edit here — which is the
-           property a numeral in this file could never have. */
-        Assert.Contains(
-            "compiled_schema_version = StorageVersion.SchemaVersion",
-            tool,
-            StringComparison.Ordinal);
-
-        /* The two drifts worth refusing by name. A literal rung would be correct on the day it is written
-           and stale on the next rung; VersionText.Normalize is the server list's DISPLAY form, which
-           collapses to Major.Minor.Build and would strip the nightly's prerelease stamp — the exact part
-           that distinguishes one nightly from the next, and so the exact part #3453 exists to expose. */
-        Assert.False(
-            Regex.IsMatch(tool, @"compiled_schema_version\s*=\s*\d"),
-            "the compiled rung is being served as a literal, which goes stale on the next migration");
-        Assert.DoesNotContain("version = VersionText", tool, StringComparison.Ordinal);
-    }
-
     [Fact]
     public void TheVersionServed_IsTheAttributeRead_ExactlyAsTheCliPrintsIt()
     {

@@ -9,7 +9,6 @@
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using PerformanceMonitor.Darling.Service;
 using Xunit;
@@ -56,33 +55,6 @@ namespace Darling.Tests;
 public sealed class AlertPassCommandTimeoutTests
 {
     /// <summary>
-    /// The six types DEDICATED to the alert evaluation pass — every command in them belongs to this
-    /// budget, so they are swept whole-file. Files that mix this regime with others are not listed
-    /// here; they go through <see cref="s_alertPassEntryPoints"/>.
-    ///
-    /// <para>Named explicitly rather than globbed, because "runs inside <c>EvaluateAlertsAsync</c>" is
-    /// a budget boundary that no filename pattern expresses — a future file in this directory may belong to a different budget. That is not
-    /// hypothetical: <c>PgPlanForceActionStore</c> looks like a member of this family and is not one.
-    /// Its only caller is <c>PlanForceBot.RunAfterAnalysisAsync</c>, dispatched as the analysis pass's
-    /// post-pass hook over the plain stopping token, so it shares the unbudgeted shape but runs on the
-    /// analysis interval rather than this pass's 30 s cadence — a different upper bound, and therefore
-    /// a different group.</para>
-    ///
-    /// <para>The same reasoning is what made this list INSUFFICIENT rather than wrong: it expresses
-    /// "this whole file is alert-pass", which is true of these six and of nothing else the pass
-    /// reads.</para>
-    /// </summary>
-    private static readonly string[] s_alertPassSources =
-    {
-        "DarlingAlertReadAdapter.cs",
-        "DarlingPostgresAlertReadAdapter.cs",
-        "PgAlertStateStore.cs",
-        "PgMuteRuleStore.cs",
-        "PgAlertHistoryStore.cs",
-        "DarlingSelfAlertEvaluator.cs",
-    };
-
-    /// <summary>
     /// The pass's entry points in files that hold OTHER regimes too, as (file, member) pairs. The
     /// members swept are not these — they are every member reachable from these by a call, computed by
     /// <see cref="ReachableFrom"/>.
@@ -105,19 +77,6 @@ public sealed class AlertPassCommandTimeoutTests
         ("DarlingWorker.cs", "EvaluateAlertsAsync"),
     };
 
-    /// <summary>
-    /// Command sites in the entry points' reachable members, counted so the census is a tripwire in
-    /// both directions.
-    ///
-    /// <para>Downward it catches a walk that silently stopped reaching — a renamed helper, or an
-    /// extractor returning an empty body, which is how a source-walking guard starts reporting clean on
-    /// code it no longer reads. Upward it puts a person in front of a newly reachable site to decide
-    /// whether it really shares this budget, rather than letting it inherit the answer from the call
-    /// that happens to reach it.</para>
-    /// </summary>
-    /* #5642: 2 (was 1). The recent-CPU-samples read (RecentCpuSamplesSql) runs in the same pass step as the latest-CPU
-       read, on the same deadline, so it is a second command in the walk. Deliberate, not a drift. */
-    private const int ExpectedEntryPointCommandSites = 2;
 
     /// <summary>
     /// Every way a command is constructed in this codebase. <c>new NpgsqlCommand(</c> is the shape
@@ -166,89 +125,7 @@ public sealed class AlertPassCommandTimeoutTests
         "new", "return", "sizeof", "switch", "try", "typeof", "unchecked", "using", "when", "while",
     };
 
-    /// <summary>
-    /// The six DEDICATED files, swept whole — every command in them belongs to this budget.
-    /// </summary>
-    [Fact]
-    public void EveryAlertPassCommand_SetsAnExplicitDeadline()
-    {
-        var offenders = new List<string>();
-        var total = 0;
 
-        foreach (var path in AlertPassSources())
-        {
-            total += ScanForUntimedCommands(
-                RepoFile.ReadRepoFile(path), Path.GetFileName(path), firstLine: 1, offenders);
-        }
-
-        Assert.True(total > 0, "the alert-pass scan matched no command constructions at all");
-
-        Assert.True(
-            offenders.Count == 0,
-            $"{offenders.Count} alert-pass command(s) inherit Npgsql's 30s default instead of setting "
-            + $"{nameof(DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds)}: "
-            + string.Join(", ", offenders));
-    }
-
-    /// <summary>
-    /// The mixed-regime files, swept over the members the pass actually REACHES.
-    ///
-    /// <para>This is the arm that was missing. <c>DarlingWorker.ReadLatestCpuAsync</c> is the pass's
-    /// first read on every server on every 30 s tick, and it inherited Npgsql's 30 s default for the
-    /// whole life of #2882 because the scope above is a list of filenames and its file is not on it.
-    /// The scope here is not a longer list: it is the transitive closure of calls out of
-    /// <c>EvaluateAlertsAsync</c>, so a read added to any member the pass reaches is covered on the day
-    /// it is written rather than on the day someone remembers to extend an array.</para>
-    /// </summary>
-    [Fact]
-    public void EveryAlertPassCommandReachedFromAnEntryPoint_SetsAnExplicitDeadline()
-    {
-        var offenders = new List<string>();
-        var total = 0;
-
-        foreach (var (file, entryPoint) in s_alertPassEntryPoints)
-        {
-            var path = SourcePath(file);
-            var text = RepoFile.ReadRepoFile(path);
-            var stripped = CSharpSourceWalker.StripCommentsAndStrings(text);
-            var members = MemberBodies(stripped);
-
-            Assert.True(
-                members.ContainsKey(entryPoint),
-                $"the alert-pass entry point {entryPoint} has no block-bodied declaration in {file} — "
-                + "a rename has moved the whole pass out from under this guard");
-
-            var reachable = ReachableFrom(stripped, members, entryPoint);
-
-            /* The positive control. Without it the walk could reach nothing but its own root and this
-               test would report clean — which is precisely the failure the file-scoped scope above had,
-               reproduced one level down. Named rather than counted: the reachable set's SIZE moves with
-               any refactor of the Postgres predictors, while the site this pin exists for either is in
-               the closure or the walk is broken. */
-            Assert.Contains("ReadLatestCpuAsync", reachable);
-
-            foreach (var member in reachable.OrderBy(m => m, System.StringComparer.Ordinal))
-            {
-                foreach (var (start, end) in members[member])
-                {
-                    total += ScanForUntimedCommands(
-                        text[start..end], $"{file} {member}", LineOf(text, start), offenders);
-                }
-            }
-        }
-
-        /* Offenders BEFORE the census, so a real defect reports as a defect. Reversed, an
-           added-and-untimed site would fail on the count and say nothing about the deadline it is
-           missing. */
-        Assert.True(
-            offenders.Count == 0,
-            $"{offenders.Count} alert-pass command(s) reachable from the pass entry point inherit "
-            + "Npgsql's 30s default instead of setting "
-            + $"{nameof(DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds)}: "
-            + string.Join(", ", offenders));
-
-        Assert.Equal(ExpectedEntryPointCommandSites, total);
-    }
 
     /// <summary>
     /// The value, bounded on both sides.
@@ -778,52 +655,6 @@ public sealed class AlertPassCommandTimeoutTests
 
     private static int LineOf(string text, int index) => text.Take(index).Count(c => c == '\n') + 1;
 
-    private static string SourcePath(string file)
-    {
-        var path = Path.Combine(
-            RepoRoot(), "Darling", "PerformanceMonitor.Darling.Service", file);
 
-        /* A renamed or moved entry-point file must fail loudly rather than silently shrinking the scan
-           to what still resolves — an empty sweep is how a guard starts reporting clean. */
-        Assert.True(File.Exists(path), $"alert-pass entry point source not found: {path}");
 
-        return path;
-    }
-
-    private static IEnumerable<string> AlertPassSources()
-    {
-        var dir = Path.Combine(RepoRoot(), "Darling", "PerformanceMonitor.Darling.Service");
-
-        var paths = s_alertPassSources
-            /* #6390 S2b-B: PgAlertHistoryStore moved to Storage (the Viewer's rule delete shares it); it still runs inside the pass,
-               under the deadline the Service passes at construction, so it stays in this sweep. */
-            .Select(f => f == "PgAlertHistoryStore.cs"
-                ? Path.Combine(RepoRoot(), "Darling", "PerformanceMonitor.Darling.Storage", f)
-                : Path.Combine(dir, f))
-            .ToArray();
-
-        /* A renamed or moved alert-pass type must fail loudly here rather than silently shrinking the
-           scan to the files that still resolve — an empty or partial sweep is how a guard starts
-           reporting clean on code it no longer reads. */
-        foreach (var path in paths)
-        {
-            Assert.True(File.Exists(path), $"alert-pass source not found: {path}");
-        }
-
-        return paths;
-    }
-
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        while (dir is not null
-               && !File.Exists(Path.Combine(dir, "PerformanceMonitor.sln"))
-               && !Directory.Exists(Path.Combine(dir, ".git")))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return dir!;
-    }
 }

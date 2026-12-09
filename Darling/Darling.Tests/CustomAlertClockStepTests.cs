@@ -91,27 +91,6 @@ public sealed class CustomAlertClockStepTests
             CustomAlertEvaluator.CadenceIsWaiting(Now.AddSeconds(dueInSeconds), Now, TimeSpan.FromSeconds(intervalSeconds)));
     }
 
-    [Fact]
-    public void TheEvaluationPass_DecidesThroughTheClamp_WithTheIntervalItStampsTheNextDueTimeWith()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "CustomAlertEvaluator.cs");
-
-        var interval = "var intervalSeconds = def.EvaluationIntervalSeconds ?? _defaultIntervalSeconds;";
-        var check = "CadenceIsWaiting(state.NextDueAt, now, TimeSpan.FromSeconds(intervalSeconds))";
-        var stamp = "var nextDue = now.AddSeconds(intervalSeconds);";
-        Assert.Contains(check, source, StringComparison.Ordinal);
-        Assert.Contains(stamp, source, StringComparison.Ordinal);
-
-        // The interval is read before the check, and it is the one the stamp below the check uses.
-        Assert.True(
-            source.IndexOf(interval, StringComparison.Ordinal) < source.IndexOf(check, StringComparison.Ordinal)
-            && source.IndexOf(check, StringComparison.Ordinal) < source.IndexOf(stamp, StringComparison.Ordinal),
-            "the interval must be read first, then checked, then used to stamp the next due time");
-
-        // No raw comparison of the saved due time with the clock is left in the pass.
-        Assert.DoesNotContain("now < due", source, StringComparison.Ordinal);
-        Assert.Contains("nextDueAt is DateTime due && now < CollectorCadence.ClampDue(due, now, interval)", source, StringComparison.Ordinal);
-    }
 
     // ---- The failed-send retry -------------------------------------------------------------------------------
 

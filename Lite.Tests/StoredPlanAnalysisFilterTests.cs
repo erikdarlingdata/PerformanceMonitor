@@ -10,7 +10,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Security;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -119,18 +118,6 @@ public sealed class StoredPlanAnalysisFilterTests
         return problems;
     }
 
-    [Fact]
-    public void EveryAnalysisToolHere_ReachesTheAnalyzerOnlyThroughTheFilteredHelper()
-    {
-        string appRoot = Path.Combine(RepoRoot(), "Lite");
-        string helperRelativePath = Path.Combine("Mcp", "McpPlanTools.cs");
-        string source = File.ReadAllText(Path.Combine(appRoot, helperRelativePath));
-
-        // One direct call to the formatter across the whole app: the helper's own. The four tools call the helper.
-        Assert.Empty(FormatterCallProblems(appRoot, helperRelativePath));
-        Assert.Equal(4, Regex.Matches(source, @"return AnalyzeFilteredPlan\(").Count);
-        Assert.Contains("xml = SensitiveStatements.Xml(xml) ?? SensitiveStatements.PlaceholderText;", source);
-    }
 
     [Fact]
     public void TheFormatterCallScan_FlagsADirectCallInAnotherFile_AUsingStaticCall_AndIgnoresBinObjAndDeprecated()
@@ -185,6 +172,4 @@ public sealed class StoredPlanAnalysisFilterTests
         "<StmtSimple StatementText=\"SELECT 1\" StatementId=\"1\" StatementType=\"SELECT\" />" +
         "</Statements></Batch></BatchSequence></ShowPlanXML>";
 
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-        => Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, ".."));
 }

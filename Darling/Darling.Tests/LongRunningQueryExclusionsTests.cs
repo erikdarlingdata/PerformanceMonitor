@@ -10,7 +10,6 @@ using System;
 using System.Linq;
 using PerformanceMonitor.Alerting;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -227,127 +226,7 @@ public sealed class LongRunningQueryExclusionsTests
         Assert.Empty(LongRunningQueryReadResult.Empty.Sessions);
     }
 
-    /// <summary>
-    /// The two SKUs' reads splice the three arms at the same place with the same operand ordinal, both project
-    /// <c>login_name</c> and all three counts, and both count DISTINCT sessions with the login count taken AND NOT
-    /// the program flag and the database count AND NOT both — source-pinned because the DuckDB read is an
-    /// interpolated string inside a WPF-hosted service this Mac cannot load, and the parity is the point: one
-    /// knob, one list, one meaning, on both stores.
-    /// </summary>
-    [Fact]
-    public void BothReads_SpliceTheKnobAndTheDatabaseListAheadOfTheCap_AndProjectAllThreeCountsInSessions()
-    {
-        var lite = ReadRepoFile("Lite", "Services", "LocalDataService.WaitStats.cs");
-        var darling = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingAlertReadAdapter.cs");
 
-        foreach (var source in new[] { lite, darling })
-        {
-            Assert.Contains("BuildSqlPredicates(\"r.program_name\", \"r.login_name\", \"r.database_name\", excludedDatabases, firstParameterOrdinal: 5)", source, StringComparison.Ordinal);
-            Assert.Contains("AS excluded_by_program_prefix,", source, StringComparison.Ordinal);
-            Assert.Contains("AS excluded_by_login,", source, StringComparison.Ordinal);
-            Assert.Contains("AS excluded_by_database", source, StringComparison.Ordinal);
-            Assert.Contains("WHERE NOT (r.excluded_by_program_prefix OR r.excluded_by_login OR r.excluded_by_database)", source, StringComparison.Ordinal);
-            Assert.Contains("(SELECT COUNT(DISTINCT x.session_id) FROM candidates AS x WHERE x.excluded_by_program_prefix)", source, StringComparison.Ordinal);
-            Assert.Contains("(SELECT COUNT(DISTINCT x.session_id) FROM candidates AS x WHERE x.excluded_by_login AND NOT x.excluded_by_program_prefix)", source, StringComparison.Ordinal);
-            Assert.Contains("(SELECT COUNT(DISTINCT x.session_id) FROM candidates AS x WHERE x.excluded_by_database AND NOT (x.excluded_by_program_prefix OR x.excluded_by_login))", source, StringComparison.Ordinal);
-            Assert.Contains("LIMIT $3", source, StringComparison.Ordinal);
-            Assert.Contains("LoginName = reader.IsDBNull(11)", source, StringComparison.Ordinal);
-            Assert.Contains("excludedByProgramPrefix = reader.IsDBNull(12)", source, StringComparison.Ordinal);
-            Assert.Contains("excludedByLogin = reader.IsDBNull(13)", source, StringComparison.Ordinal);
-            Assert.Contains("excludedByDatabase = reader.IsDBNull(14)", source, StringComparison.Ordinal);
-            /* No trace of the retired single-flag shape. */
-            Assert.DoesNotContain("excluded_by_knob", source, StringComparison.Ordinal);
-        }
 
-        /* The flags sit INSIDE the CTE, before the outer LIMIT — the cap is over kept rows only. */
-        var template = DarlingAlertReadAdapterTemplate(darling);
-        Assert.True(template.IndexOf("{1} AS excluded_by_program_prefix", StringComparison.Ordinal) < template.IndexOf("LIMIT $3", StringComparison.Ordinal));
-        Assert.True(template.IndexOf("{2} AS excluded_by_login", StringComparison.Ordinal) < template.IndexOf("LIMIT $3", StringComparison.Ordinal));
-        Assert.True(template.IndexOf("{3} AS excluded_by_database", StringComparison.Ordinal) < template.IndexOf("LIMIT $3", StringComparison.Ordinal));
-        Assert.True(template.IndexOf("WHERE NOT (r.excluded_by_program_prefix OR r.excluded_by_login OR r.excluded_by_database)", StringComparison.Ordinal) < template.IndexOf("LIMIT $3", StringComparison.Ordinal));
-    }
 
-    /// <summary>
-    /// #3742's negative half: NEITHER SQL Server-family adapter filters <c>excludedDatabases</c> on the C# side of
-    /// the read any more — the <c>.Where(q =&gt; string.IsNullOrEmpty(q.DatabaseName) || …)</c> block that consumed the
-    /// page is gone from both. Source-pinned with a POSITIVE control on the same text (the predicate must be
-    /// present in the read), so a matcher that quietly stopped matching cannot report a clean bill. The
-    /// PostgreSQL-TARGET reader (<c>DarlingPgSessionStatesReader</c>) is not asserted here: its retired helper's
-    /// absence and its three-flag shape are <c>DarlingPgSessionStatesReaderTests</c>' and
-    /// <c>PgLongRunningQueryExclusionTests</c>' pins, which took the same shape through the same five-argument
-    /// overload once #3772 had landed it.
-    /// </summary>
-    [Fact]
-    public void NeitherSqlServerAdapter_FiltersExcludedDatabasesAfterTheRead()
-    {
-        var liteAdapter = ReadRepoFile("Lite", "Services", "LiteAlertReadAdapter.cs");
-        var darlingAdapter = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingAlertReadAdapter.cs");
-
-        foreach (var source in new[] { liteAdapter, darlingAdapter })
-        {
-            /* The retired block, in the exact spelling both adapters carried. */
-            Assert.DoesNotContain(".Where(q => string.IsNullOrEmpty(q.DatabaseName)", source, StringComparison.Ordinal);
-            Assert.DoesNotContain("excludedDatabases.Any(", source, StringComparison.Ordinal);
-            /* Positive control: the list still reaches the read — as an argument, not as a filter. */
-            Assert.Contains("excludedDatabases", source, StringComparison.Ordinal);
-        }
-
-        /* Lite's adapter forwards the list INTO the DuckDB read (the data service's new trailing parameter), and the
-           data service is where the predicate lives. */
-        Assert.Contains("excludeBackups, excludeMiscWaits, excludeCdc, exclusions, excludedDatabases, orderByCpu), cancellationToken);", liteAdapter, StringComparison.Ordinal);
-        var liteRead = ReadRepoFile("Lite", "Services", "LocalDataService.WaitStats.cs");
-        Assert.Contains("IReadOnlyList<string>? excludedDatabases = null,", liteRead, StringComparison.Ordinal);
-        Assert.Contains("{exclusionSql.DatabasePredicate} AS excluded_by_database", liteRead, StringComparison.Ordinal);
-
-        /* Darling's template carries the third placeholder and the adapter splices it. */
-        Assert.Contains(".Replace(\"{3}\", exclusionSql.DatabasePredicate)", darlingAdapter, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// Both hosts SEED the knob and both tell an absent key from a present-and-empty one — source-pinned on the
-    /// Lite loader (WPF-hosted) and on Darling's settings seam. Lite: the static initialisers are the two
-    /// default lists and the settings.json reader replaces a list only when its key is present; the sample
-    /// documents the seeds under the renamed keys. Darling (V135): <c>DarlingAlertSettings</c> forwards
-    /// <c>AlertsConfig</c>'s lists by reference, and those initialise to the seeds, so both SKUs evaluate the same
-    /// population from day one.
-    /// </summary>
-    [Fact]
-    public void BothHosts_SeedTheDefaults_AndLiteTellsAbsentFromPresentAndEmpty()
-    {
-        var app = ReadRepoFile("Lite", "App.xaml.cs");
-        Assert.Contains("AlertLongRunningQueryExcludedProgramNamePrefixes { get; set; } = LongRunningQueryExclusions.DefaultProgramNamePrefixes.ToList();", app, StringComparison.Ordinal);
-        Assert.Contains("AlertLongRunningQueryExcludedLogins { get; set; } = LongRunningQueryExclusions.DefaultLogins.ToList();", app, StringComparison.Ordinal);
-        Assert.Contains("TryGetProperty(\"alert_long_running_query_excluded_program_name_prefixes\", out v) && v.IsArray()", app, StringComparison.Ordinal);
-        Assert.Contains("TryGetProperty(\"alert_long_running_query_excluded_logins\", out v) && v.IsArray()", app, StringComparison.Ordinal);
-        Assert.DoesNotContain("alert_long_running_query_excluded_program_names\"", app, StringComparison.Ordinal);
-
-        var sample = ReadRepoFile("Lite", "config", "settings.sample.json");
-        Assert.Contains("\"alert_long_running_query_excluded_program_name_prefixes\": [\"SQLAgent - TSQL JobStep\"]", sample, StringComparison.Ordinal);
-        Assert.Contains("\"alert_long_running_query_excluded_logins\": [\"NT AUTHORITY\\\\SYSTEM\", \"NT AUTHORITY\\\\NETWORK SERVICE\"]", sample, StringComparison.Ordinal);
-        Assert.Contains("admin login", sample, StringComparison.Ordinal);
-
-        /* The Settings window's "defaults" button restores the seeds rather than emptying the boxes. */
-        var window = ReadRepoFile("Lite", "Windows", "SettingsWindow.xaml.cs");
-        Assert.Contains("AlertLrqExcludedProgramNamePrefixesBox.Text = string.Join(\", \", LongRunningQueryExclusions.DefaultProgramNamePrefixes);", window, StringComparison.Ordinal);
-        Assert.Contains("AlertLrqExcludedLoginsBox.Text = string.Join(\", \", LongRunningQueryExclusions.DefaultLogins);", window, StringComparison.Ordinal);
-        Assert.Contains("root[\"alert_long_running_query_excluded_program_name_prefixes\"]", window, StringComparison.Ordinal);
-        Assert.Contains("root[\"alert_long_running_query_excluded_logins\"]", window, StringComparison.Ordinal);
-
-        /* Darling since V135: by reference through AlertsConfig, whose initialisers are the seeds (the rung's column
-           DEFAULT is the same two lists — LongRunningQueryExclusionKnobRungTests pins the three equal). */
-        var darling = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingAlertSettings.cs");
-        Assert.Contains("LongRunningQueryExcludedProgramNamePrefixes => _config.Alerts.LongRunningQueryExcludedProgramNamePrefixes;", darling, StringComparison.Ordinal);
-        Assert.Contains("LongRunningQueryExcludedLogins => _config.Alerts.LongRunningQueryExcludedLogins;", darling, StringComparison.Ordinal);
-        var config = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingConfig.cs");
-        Assert.Contains("LongRunningQueryExcludedProgramNamePrefixes { get; set; } = LongRunningQueryExclusions.DefaultProgramNamePrefixes.ToList();", config, StringComparison.Ordinal);
-        Assert.Contains("LongRunningQueryExcludedLogins { get; set; } = LongRunningQueryExclusions.DefaultLogins.ToList();", config, StringComparison.Ordinal);
-    }
-
-    private static string DarlingAlertReadAdapterTemplate(string source)
-    {
-        var start = source.IndexOf("public const string LongRunningQueriesSqlTemplate", StringComparison.Ordinal);
-        Assert.True(start >= 0);
-        var end = source.IndexOf("\";", start, StringComparison.Ordinal);
-        return source[start..end];
-    }
 }

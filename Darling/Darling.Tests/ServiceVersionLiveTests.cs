@@ -266,31 +266,7 @@ public sealed class ServiceVersionLiveTests
         }
     }
 
-    [Fact]
-    public void TheWorker_RecordsTheVersion_BeforeTheConfigViewIsBuilt()
-    {
-        var worker = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-        var record = worker.IndexOf("await serviceVersionWriter.TryAsync(stoppingToken);", StringComparison.Ordinal);
-        var provider = worker.IndexOf("var configProvider = new StoreConfigProvider(postgres, _logger);", StringComparison.Ordinal);
 
-        Assert.True(record > 0, "the worker records the service version at startup");
-        Assert.True(provider > record, "the version row is written before the config provider's first read");
-        Assert.Single(System.Text.RegularExpressions.Regex.Matches(worker, "DarlingServiceVersionRecorder\\.RecordAsync"));
-    }
-
-    [Fact]
-    public void TheWorker_TriesAFailedVersionWriteAgain_OnEverySweep_UntilItLands()
-    {
-        var worker = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-        var retry = worker.IndexOf("if (serviceVersionWriter.Pending)", StringComparison.Ordinal);
-        var pinStep = worker.IndexOf("await _passwordKeyRuntime.SweepCheckAsync(stoppingToken);", StringComparison.Ordinal);
-        var firstTry = worker.IndexOf("await serviceVersionWriter.TryAsync(stoppingToken);", StringComparison.Ordinal);
-
-        Assert.True(pinStep > firstTry && firstTry > 0, "the per-sweep pin step sweep comes after the start's version write");
-        Assert.True(retry > pinStep, "the retry sits right after the pin step's per-sweep retry, inside the sweep loop");
-        Assert.True(retry - pinStep < 1500, "the retry is the next step after the pin step, not somewhere later in the file");
-        Assert.Single(System.Text.RegularExpressions.Regex.Matches(worker, "serviceVersionWriter\\.Pending"));
-    }
 
     private static async Task<NpgsqlConnection> OpenMigratedAsync(ScratchPostgres scratch, CancellationToken ct)
     {

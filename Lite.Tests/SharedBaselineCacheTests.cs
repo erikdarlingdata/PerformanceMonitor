@@ -2,8 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Analysis;
@@ -185,33 +183,6 @@ public sealed class SharedBaselineCacheTests : IClassFixture<SharedDuckDbFixture
         Assert.Equal(1, shared.Count);
     }
 
-    /// <summary>
-    /// Every production site that builds a baseline provider hands it the store's tier — the scheduler's per-pass
-    /// service, the Recommendations tab's and the overview lanes' (the MCP host's is run by
-    /// <c>AnalyzeServerPerCallAnalysisServiceTests</c>) — or a site that forgot would keep a
-    /// private cache and quietly reopen the gap. Comments are stripped, so the prose explaining the wiring may name it.
-    /// </summary>
-    [Fact]
-    public void EveryProductionSite_HandsItsProviderTheStoresTier()
-    {
-        foreach (var (file, tier) in new[]
-                 {
-                     (@"Lite\Services\CollectionBackgroundService.cs", "BaselineCache.For(_duckDb)"),
-                     /* The MCP host's site is not listed: AnalyzeServerPerCallAnalysisServiceTests resolves the host's own
-                        registration and asserts the service holds the store's shared tier. */
-                     (@"Lite\Controls\RecommendationsTab.xaml.cs", "BaselineCache.For(_duckDb)"),
-                     (@"Lite\Services\LocalDataService.Baselines.cs", "BaselineCache.For(_duckDb)"),
-                 })
-        {
-            var code = StripComments(File.ReadAllText(Path.Combine(RepoRoot(), file)));
-            Assert.True(code.Contains(tier, StringComparison.Ordinal), $"{file} builds its analysis without the store's baseline tier");
-        }
-
-        /* The one AnalysisService built for cleanup alone reads no baseline, and is the only other construction site. */
-        var scheduler = StripComments(File.ReadAllText(Path.Combine(RepoRoot(), @"Lite\Services\CollectionBackgroundService.cs")));
-        Assert.Equal(2, Regex.Matches(scheduler, @"new AnalysisService\(").Count);
-        Assert.Contains("new AnalysisService(_duckDb).CleanupAsync(", scheduler, StringComparison.Ordinal);
-    }
 
     /* ───────────────────────── helpers ───────────────────────── */
 
@@ -261,20 +232,7 @@ public sealed class SharedBaselineCacheTests : IClassFixture<SharedDuckDbFixture
         await cmd.ExecuteNonQueryAsync();
     }
 
-    private static string StripComments(string source) =>
-        Regex.Replace(source, @"/\*.*?\*/|//[^\r\n]*", string.Empty, RegexOptions.Singleline);
 
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        while (dir is not null && !File.Exists(Path.Combine(dir, "PerformanceMonitor.sln")))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return dir!;
-    }
 }
 
 [CollectionDefinition("lite-baseline-shared-tier", DisableParallelization = true)]

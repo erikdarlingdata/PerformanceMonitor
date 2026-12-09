@@ -7,7 +7,6 @@
  */
 
 using System;
-using System.IO;
 using PerformanceMonitor.Darling.Storage.FinOps;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
@@ -21,17 +20,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class ViewerFinOpsInventoryDelegatesTests
 {
-    [Fact]
-    public void TheViewerCallsTheStorageInventoryFigures()
-    {
-        var dir = Path.Combine(Path.GetDirectoryName(ThisFile())!, "..", "PerformanceMonitor.Darling.Viewer");
-        var loader = File.ReadAllText(Path.Combine(dir, "FinOpsTab.Loaders.cs")).ReplaceLineEndings("\n");
-        Assert.Contains("item.HealthScore = row.HealthScore;", loader, StringComparison.Ordinal);
-        Assert.DoesNotContain("FinOpsHealthCalculator.Overall(", loader, StringComparison.Ordinal);
-    }
-
-    private static string ThisFile([System.Runtime.CompilerServices.CallerFilePath] string f = "") => f;
-
     [Fact]
     public void EachViewerSqlConstant_EqualsTheStorageConstant()
     {

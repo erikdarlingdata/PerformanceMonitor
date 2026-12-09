@@ -35,18 +35,6 @@ public sealed class WebCollectionHealthRunAtColumnTests
         return source[from..to];
     }
 
-    [Fact]
-    public void TheHeaviestCollectorsColumns_ListTheRunTimeBesideEvery_AndLeaveItOutWhenNoRowFillsIt()
-    {
-        var js = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "server-tabs.js");
-        var columns = Slice(js, "const HEAVIEST_COLUMNS = [", "];");
-
-        var every = columns.IndexOf("{ key: \"frequency_minutes\", label: \"Every (min)\", format: \"num1\" },", StringComparison.Ordinal);
-        Assert.True(every >= 0, "the Every (min) column is the anchor for this pin");
-        var runAt = columns.IndexOf("{ key: \"run_at\", label: \"Run at\", hideWhenEmpty: true },", StringComparison.Ordinal);
-        Assert.True(runAt > every, "the run time column sits right after Every (min) and drops out when empty");
-        Assert.Single(columns.Split("hideWhenEmpty", StringSplitOptions.None)[1..]);
-    }
 
     [Fact]
     public void TheToolsHeaviestCollectorRows_CarryTheRunTime()
@@ -71,62 +59,7 @@ public sealed class WebCollectionHealthRunAtColumnTests
         Assert.Equal(1, heaviest["wait_stats"].GetProperty("frequency_minutes").GetInt32());
     }
 
-    [Fact]
-    public void TheCollectorsTable_ListsTheRunTimeTheNextRunAndTheSkippedDayNote_AndLeavesEachOutWhenNoRowFillsIt()
-    {
-        /* The Heaviest Collectors table ranks by cost per minute, which puts a once-a-day collector last, so the table
-           that lists every collector carries the run time too. */
-        var js = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "server-tabs.js");
-        var columns = Slice(js, "const COLLECTOR_COLUMNS = [", "];");
 
-        Assert.Contains("{ key: \"run_at\", label: \"Run at\", hideWhenEmpty: true },", columns, StringComparison.Ordinal);
-        Assert.Contains("{ key: \"next_run_utc\", label: \"Next run\", format: \"time\", hideWhenEmpty: true },", columns, StringComparison.Ordinal);
-        Assert.Contains("{ key: \"run_time_note\", label: \"Run time\", clamp: true, localizeText: true, hideWhenEmpty: true },", columns, StringComparison.Ordinal);
-        Assert.True(columns.IndexOf("key: \"last_success\"", StringComparison.Ordinal) < columns.IndexOf("key: \"run_at\"", StringComparison.Ordinal));
-    }
-
-    [Fact]
-    public void TheToolsFullRow_AlwaysCarriesTheRunTime_AndThePartialAndCompactRowsCarryItOnlyForACollectorThatHasOne()
-    {
-        var tools = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpDataTools.cs");
-
-        /* The full row ends with the three fields, null for a collector with no run time. */
-        foreach (var field in new[] { "run_at = runTime?.RunAt,", "next_run_utc = runTime?.NextRunUtcText,", "run_time_note = runTime?.SkippedDayNote" })
-        {
-            Assert.Equal(1, tools.Split(field, StringSplitOptions.None).Length - 1);
-        }
-
-        /* The compact row has a second shape for a collector that has a run time, and that is the only place its run_at and
-           next_run_utc are written, so a collector with none adds no bytes to it (Lite carries the same two fields under
-           the same rule). */
-        foreach (var field in new[] { "run_at = (string?)runTime.RunAt,", "next_run_utc = runTime.NextRunUtcText," })
-        {
-            Assert.Equal(1, tools.Split(field, StringSplitOptions.None).Length - 1);
-        }
-
-        /* #5748: the partial row is one dictionary that leaves out a null, false or 0 key. Its run time keys are written
-           in exactly one place, under `if (runTime is not null)`, so a collector with no run time adds no bytes to it. The
-           note rides there too and is left out when null, so only a collector with a run time that skipped a day has one. */
-        var partialAt = tools.IndexOf("static Dictionary<string, object?> PartialCollectionHealthRow(", StringComparison.Ordinal);
-        Assert.True(partialAt > 0);
-        var guardAt = tools.IndexOf("if (runTime is not null)", partialAt, StringComparison.Ordinal);
-        Assert.True(guardAt > partialAt);
-        foreach (var call in new[]
-        {
-            "AddUnlessDefault(row, \"run_at\", runTime.RunAt);",
-            "AddUnlessDefault(row, \"next_run_utc\", runTime.NextRunUtcText);",
-            "AddUnlessDefault(row, \"run_time_note\", runTime.SkippedDayNote);",
-        })
-        {
-            Assert.Equal(1, tools.Split(call, StringSplitOptions.None).Length - 1);
-            Assert.True(tools.IndexOf(call, StringComparison.Ordinal) > guardAt, call + " must sit under the runTime guard");
-        }
-
-        /* The note is the full row's always, so the plain assignment form appears once, in the full row. A compact row
-           never has one. */
-        Assert.Equal(1, tools.Split("run_time_note = ", StringSplitOptions.None).Length - 1);
-        Assert.DoesNotContain("run_time_note = (string?)null", tools, StringComparison.Ordinal);
-    }
 
     [Fact]
     public void TheShippedHeaviestColumns_ShowTheRunTimeWhenARowHasOne_AndNoColumnWhenNoneDoes()

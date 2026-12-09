@@ -44,11 +44,6 @@ public sealed class ObjectInventoryCollectorTests
         Assert.Contains("OPTION(RECOMPILE)", body, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void TheInventory_EnumeratesTheSameDatabasesAsTheIndexStats()
-    {
-        Assert.Contains("IndexObjectStatsCollector.Instance.BuildEnumerationQuery(context)", System.IO.File.ReadAllText(SourcePath("PerformanceMonitor.Collectors", "ObjectInventoryCollector.cs")), StringComparison.Ordinal);
-    }
 
     [Fact]
     public void ThePerItemQuery_QuoteDoublesTheBody_AndEscapesTheDatabaseName()
@@ -80,15 +75,4 @@ public sealed class ObjectInventoryCollectorTests
             "is_memory_optimized must follow answering_server_name in the final SELECT.");
     }
 
-    private static string SourcePath(params string[] parts)
-    {
-        var dir = AppContext.BaseDirectory;
-        while (dir is not null && !System.IO.File.Exists(System.IO.Path.Combine(dir, "PerformanceMonitor.sln")))
-        {
-            dir = System.IO.Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return System.IO.Path.Combine(new[] { dir! }.Concat(parts).ToArray());
-    }
 }

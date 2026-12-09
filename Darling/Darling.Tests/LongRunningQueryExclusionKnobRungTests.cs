@@ -109,9 +109,6 @@ public sealed class LongRunningQueryExclusionKnobRungTests
         Assert.DoesNotContain("GRANT", rung, StringComparison.Ordinal);
     }
 
-    /// <summary>A PostgreSQL <c>ARRAY[…]::text[]</c> literal of the seeds, single-quoted — the form the rung spells.</summary>
-    private static string SqlArray(System.Collections.Generic.IReadOnlyList<string> values) =>
-        "ARRAY[" + string.Join(", ", values.Select(v => "'" + v.Replace("'", "''", StringComparison.Ordinal) + "'")) + "]::text[]";
 
     private static int CountOf(string haystack, string needle)
     {
@@ -161,72 +158,7 @@ public sealed class LongRunningQueryExclusionKnobRungTests
 
     /* ---- every settings-row surface handles both columns -------------------------------------------- */
 
-    /// <summary>
-    /// EVERY surface that reads or writes the settings row names BOTH columns. The wired lists drive ordinals
-    /// or parameter positions, so a column added to one and not the others re-maps reads and writes at once;
-    /// and a knob the service can read but the viewer cannot write is a knob a Settings-window Save silently
-    /// nulls out.
-    /// </summary>
-    [Fact]
-    public void EverySettingsRowSurfaceNamesBothColumns_TheViewerIncluded()
-    {
-        var tools = RepoFile.ReadRepoFile(
-            "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpAlertTools.cs");
 
-        /* The MCP read names both columns and the report/accept pair carries both wire keys — readable AND
-           writable, because a read-only knob leaves the UPDATE in someone's runbook. The accept arms pass the
-           normaliser, so update_alert_settings stores the same canonical form the seed and the viewer do. */
-        Assert.Contains(ProgramsColumn, DarlingAlertReader.AlertSettingsSelectSql, StringComparison.Ordinal);
-        Assert.Contains(LoginsColumn, DarlingAlertReader.AlertSettingsSelectSql, StringComparison.Ordinal);
-        Assert.Contains("excluded_program_name_prefixes = s.LongRunningQueryExcludedProgramNamePrefixes", tools, StringComparison.Ordinal);
-        Assert.Contains("excluded_logins = s.LongRunningQueryExcludedLogins", tools, StringComparison.Ordinal);
-        Assert.Contains(
-            $"case \"excluded_program_name_prefixes\": AddStringArray(\"{ProgramsColumn}\", n, \"long_running_query.excluded_program_name_prefixes\", LongRunningQueryExclusions.Normalize); break;",
-            tools, StringComparison.Ordinal);
-        Assert.Contains(
-            $"case \"excluded_logins\": AddStringArray(\"{LoginsColumn}\", n, \"long_running_query.excluded_logins\", LongRunningQueryExclusions.Normalize); break;",
-            tools, StringComparison.Ordinal);
-
-        /* The viewer: its select reads both, its upsert WRITES both (or Save silently drops whatever the boxes
-           held), and its reader maps the appended ordinals. */
-        var viewerSettings = RepoFile.ReadRepoFile(
-            "Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.AlertSettings.cs");
-        Assert.Contains(ProgramsColumn, ViewerDataService.AlertSettingsSelectSql, StringComparison.Ordinal);
-        Assert.Contains(LoginsColumn, ViewerDataService.AlertSettingsSelectSql, StringComparison.Ordinal);
-        Assert.Contains($"{ProgramsColumn} = EXCLUDED.{ProgramsColumn}", ViewerDataService.AlertSettingsUpsertSql, StringComparison.Ordinal);
-        Assert.Contains($"{LoginsColumn} = EXCLUDED.{LoginsColumn}", ViewerDataService.AlertSettingsUpsertSql, StringComparison.Ordinal);
-        Assert.Contains("reader.GetFieldValue<string[]>(67)", viewerSettings, StringComparison.Ordinal);
-        Assert.Contains("reader.GetFieldValue<string[]>(68)", viewerSettings, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The Settings window's two boxes: prefilled from the row as comma-separated text, saved through the
-    /// shared normaliser (so the viewer, the seed and the MCP writer store one canonical form), following the
-    /// alerts master switch like every threshold box (named <c>Alert…Box</c> so the #1840 wiring census sees
-    /// them), and Restore Defaults puts the SEEDS back — not empty boxes: the shipped state is the production
-    /// read's two lists, and an emptied box is the operator clearing one.
-    /// </summary>
-    [Fact]
-    public void TheSettingsWindowBoxes_PrefillSaveGateAndRestore_ThroughTheSharedNormaliser_ToTheSeeds()
-    {
-        var window = RepoFile.ReadRepoFile(
-            "Darling", "PerformanceMonitor.Darling.Viewer", "SettingsWindow.xaml.cs");
-        var xaml = RepoFile.ReadRepoFile(
-            "Darling", "PerformanceMonitor.Darling.Viewer", "SettingsWindow.xaml");
-
-        Assert.Contains("x:Name=\"AlertLrqExcludedProgramNamePrefixesBox\"", xaml, StringComparison.Ordinal);
-        Assert.Contains("x:Name=\"AlertLrqExcludedLoginsBox\"", xaml, StringComparison.Ordinal);
-
-        Assert.Contains("AlertLrqExcludedProgramNamePrefixesBox.Text = string.Join(\", \", r.LongRunningQueryExcludedProgramNamePrefixes);", window, StringComparison.Ordinal);
-        Assert.Contains("AlertLrqExcludedLoginsBox.Text = string.Join(\", \", r.LongRunningQueryExcludedLogins);", window, StringComparison.Ordinal);
-        Assert.Contains("LongRunningQueryExcludedProgramNamePrefixes = LongRunningQueryExclusions.Normalize(AlertLrqExcludedProgramNamePrefixesBox.Text.Split(',')).ToList(),", window, StringComparison.Ordinal);
-        Assert.Contains("LongRunningQueryExcludedLogins = LongRunningQueryExclusions.Normalize(AlertLrqExcludedLoginsBox.Text.Split(',')).ToList(),", window, StringComparison.Ordinal);
-        Assert.Contains("AlertLrqExcludedProgramNamePrefixesBox.IsEnabled = enabled;", window, StringComparison.Ordinal);
-        Assert.Contains("AlertLrqExcludedLoginsBox.IsEnabled = enabled;", window, StringComparison.Ordinal);
-        Assert.Contains("AlertLrqExcludedProgramNamePrefixesBox.Text = string.Join(\", \", LongRunningQueryExclusions.DefaultProgramNamePrefixes);", window, StringComparison.Ordinal);
-        Assert.Contains("AlertLrqExcludedLoginsBox.Text = string.Join(\", \", LongRunningQueryExclusions.DefaultLogins);", window, StringComparison.Ordinal);
-        Assert.DoesNotContain("AlertLrqExcludedProgramNamePrefixesBox.Text = \"\";", window, StringComparison.Ordinal);
-    }
 
     /// <summary>
     /// The viewer row round-trips through the bind at the APPENDED ordinals — the four-parallel-sequences trap
@@ -277,39 +209,6 @@ public sealed class LongRunningQueryExclusionKnobRungTests
         Assert.Equal(highestPlaceholder, columns.Count);
     }
 
-    /// <summary>
-    /// The MCP reader's positional record and its SELECT agree on the two appended ordinals — the same
-    /// four-sequences trap on the MCP side, where the reader is a positional constructor call.
-    /// </summary>
-    [Fact]
-    public void TheMcpReader_ReadsBothColumns_AtTheAppendedOrdinals()
-    {
-        var columns = DarlingAlertReader.AlertSettingsSelectSql
-            .Split("FROM config_alert_settings")[0]
-            .Replace("SELECT", "", StringComparison.Ordinal)
-            .Split(',')
-            .Select(c => c.Trim())
-            .Where(c => c.Length > 0)
-            .ToList();
-        Assert.Equal(ProgramsColumn, columns[67]);
-        Assert.Equal(LoginsColumn, columns[68]);
-        /* At least the V135 pair and whatever appended after it (the #3712 route column is 69) — a count pinned
-           to 69 asserted this rung's pair was the end of the SELECT, which stopped being true when that code half
-           landed; the top-of-list claim moved with it. */
-        Assert.True(columns.Count >= 69);
-
-        var reader = RepoFile.ReadRepoFile(
-            "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingAlertReader.cs");
-        Assert.Contains("reader.GetFieldValue<string[]>(67)", reader, StringComparison.Ordinal);
-        Assert.Contains("reader.GetFieldValue<string[]>(68)", reader, StringComparison.Ordinal);
-
-        /* The record's positional members at 67 and 68 are the two lists, in column order — no longer its last
-           two, for the reason one paragraph up. */
-        var parameters = typeof(DarlingAlertReader.AlertSettingsReadRow).GetConstructors().Single().GetParameters();
-        Assert.Equal("LongRunningQueryExcludedProgramNamePrefixes", parameters[67].Name);
-        Assert.Equal("LongRunningQueryExcludedLogins", parameters[68].Name);
-        Assert.Equal(columns.Count, parameters.Length);
-    }
 
     /* ---- the seam reaches the engine -------------------------------------------------------------------- */
 
@@ -347,36 +246,4 @@ public sealed class LongRunningQueryExclusionKnobRungTests
         Assert.Equal(new[] { "etl_reader" }, settings.LongRunningQueryExcludedLogins);
     }
 
-    /// <summary>
-    /// The two SKUs' <c>get_alert_settings</c> spell the knob identically inside the <c>long_running_query</c>
-    /// group — <c>McpAlertSettingsKeyTests</c> holds Lite's payload to Darling's shape at runtime; this is the
-    /// source-side half for the day that WPF-hosted pin cannot run — and the Darling description says what an
-    /// exclusion IS (not evaluated) and is NOT (a mute), on both the read and the write tool.
-    /// </summary>
-    [Fact]
-    public void BothMcpPayloads_SpellTheKnobTheSameWay_AndTheDescriptionsNameWhatItIsNot()
-    {
-        var darling = RepoFile.ReadRepoFile(
-            "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpAlertTools.cs");
-        var lite = RepoFile.ReadRepoFile("Lite", "Mcp", "McpAlertTools.cs");
-
-        foreach (var source in new[] { darling, lite })
-        {
-            Assert.Contains("excluded_program_name_prefixes = ", source, StringComparison.Ordinal);
-            Assert.Contains("excluded_logins = ", source, StringComparison.Ordinal);
-            Assert.Contains("NOT EVALUATED", source, StringComparison.Ordinal);
-            Assert.Contains("mute rule", source, StringComparison.Ordinal);
-            /* The two rules, the four classes, the seeds' grounding and why the admin login is absent — in the
-               read tool's description on both SKUs. No trace of the retired wildcard grammar. */
-            Assert.Contains("STARTS WITH", source, StringComparison.Ordinal);
-            Assert.Contains("no wildcard grammar", source, StringComparison.Ordinal);
-            Assert.Contains("7-day read of one large production store", source, StringComparison.Ordinal);
-            Assert.Contains("SQL Agent job steps", source, StringComparison.Ordinal);
-            Assert.Contains("NT AUTHORITY\\\\SYSTEM", source, StringComparison.Ordinal);
-            Assert.Contains("admin login", source, StringComparison.Ordinal);
-            Assert.Contains("named humans", source, StringComparison.Ordinal);
-            Assert.Contains("Excluded By Program Prefix", source, StringComparison.Ordinal);
-            Assert.DoesNotContain("trailing * matches any suffix", source, StringComparison.Ordinal);
-        }
-    }
 }

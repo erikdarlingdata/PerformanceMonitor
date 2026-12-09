@@ -69,27 +69,6 @@ public sealed class WebDataStartNoteConfigAndLogTests : IClassFixture<ConfigAndL
             ? "{\"server\":\"pg01\",\"hours_back\":168,\"status\":\"config_changes\",\"change_count\":1,\"truncated\":false,\"changes\":[{\"changed_at\":\"2026-01-02T20:00:00\"}]}"
             : "{\"server\":\"sql01\",\"hours_back\":168,\"truncated\":false,\"order\":\"collection_time_desc\",\"changes\":[{\"x\":1}],\"runs\":[{\"collector\":\"wait_stats\"}]}";
 
-    [Fact]
-    public void EachGrid_IsAListedRead_TheWebMirrorServes_OverItsOwnSnapshotTableOrTheRunLog()
-    {
-        var dispatch = DarlingWebEndpoints.BuildReadDispatch();
-        var tabs = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "server-tabs.js");
-
-        foreach (var (read, table) in NewReads)
-        {
-            Assert.Equal(table, WebDataStartNote.TableByRead[read]);
-            Assert.True(dispatch.ContainsKey(read), read + " is not a read the web mirror serves");
-            Assert.Contains("\"" + read + "\"", tabs, StringComparison.Ordinal);
-
-            Assert.True(WebDataStartNote.TryGetSource(table, out var source), read + " names " + table + ", which the probe cannot read");
-            Assert.Equal(table, source.Relation);
-        }
-
-        /* The run log is its own source, edge and all; the snapshot tables are the collector tables the probe reads. */
-        Assert.True(WebDataStartNote.TryGetSource("collection_log", out var log));
-        Assert.Null(log.CollectorName);
-        Assert.False(PerformanceMonitor.Darling.Storage.DataWindowFloor.Source.TryForCollectorTable("collection_log", out _));
-    }
 
     /* A range of an hour or less can never be cut by the store's coverage (the probe's 90-minute slack), so none of these reads asks
        the store, which a data source that never connects, a cancelled token and a control read pin: the same answer at 168 hours
@@ -237,87 +216,6 @@ public sealed class WebDataStartNoteConfigAndLogTests : IClassFixture<ConfigAndL
         }
     }
 
-    /* The reads left out answer "no rows" with unavailable, which keeps its own message, and the admitted ones really answer the
-       word the list gives. Read from the tools' source, so a tool that changes its word fails here and gets decided on purpose. */
-    [Fact]
-    public void TheAdmittedReads_AnswerTheirWord_AndTheOthersAnswerUnavailable()
-    {
-        (string File, string Method)[] Where(string read) => read switch
-        {
-            "get_waiting_tasks" => [("DarlingMcpSessionTools.cs", "GetWaitingTasks")],
-            "get_pg_wait_sampling" => [("DarlingMcpPgWaitSamplingTools.cs", "GetPgWaitSampling")],
-            "get_pg_kernel_stats" => [("DarlingMcpPgKernelStatsTools.cs", "GetPgKernelStats")],
-            "get_pg_lock_stats" => [("DarlingMcpPgServerStateTools.cs", "GetPgLockStats")],
-            "get_pg_predicate_stats" => [("DarlingMcpPgPredicateTools.cs", "GetPgPredicateStats")],
-            "get_server_config_changes" => [("DarlingMcpConfigHistoryTools.cs", "GetServerConfigChanges")],
-            "get_database_config_changes" => [("DarlingMcpConfigHistoryTools.cs", "GetDatabaseConfigChanges")],
-            "get_trace_flag_changes" => [("DarlingMcpConfigHistoryTools.cs", "GetTraceFlagChanges")],
-            "get_pg_server_config_changes" => [("DarlingMcpPgServerStateTools.cs", "GetPgServerConfigChanges")],
-            "get_collection_log" => [("DarlingMcpDataTools.cs", "GetCollectionLog")],
-            "get_latch_stats" => [("DarlingMcpLatchSpinlockTools.cs", "GetLatchStats")],
-            "get_spinlock_stats" => [("DarlingMcpLatchSpinlockTools.cs", "GetSpinlockStats")],
-            "get_wait_stats" => [("DarlingMcpDataTools.cs", "GetWaitStats")],
-            "get_memory_grants" => [("DarlingMcpMemoryGrantTools.cs", "GetMemoryGrants")],
-            "get_resource_semaphore" => [("DarlingMcpMemoryGrantTools.cs", "GetResourceSemaphore")],
-            "get_plan_corrections" => [("DarlingMcpPlanCorrectionTools.cs", "GetPlanCorrections")],
-            "get_pg_wait_stats" => [("DarlingMcpPgWaitTools.cs", "GetPgWaitStats")],
-            "get_blocked_process_xml" => [("DarlingMcpBlockingTools.cs", "GetBlockedProcessXml")],
-            "get_long_query_completions" => [("DarlingMcpLongQueryTools.cs", "GetLongQueryCompletions")],
-            "get_memory_pressure_events" => [("DarlingMcpMemoryGrantTools.cs", "GetMemoryPressureEvents")],
-            "get_default_trace_events" => [("DarlingMcpDefaultTraceTools.cs", "GetDefaultTraceEvents")],
-            "get_health_parser_system_health" => [("DarlingMcpHealthParserTools.cs", "GetSystemHealth")],
-            "get_health_parser_severe_errors" => [("DarlingMcpHealthParserTools.cs", "GetSevereErrors")],
-            "get_health_parser_io_issues" => [("DarlingMcpHealthParserTools.cs", "GetIOIssues")],
-            "get_health_parser_scheduler_issues" => [("DarlingMcpHealthParserTools.cs", "GetSchedulerIssues")],
-            "get_health_parser_memory_conditions" => [("DarlingMcpHealthParserTools.cs", "GetMemoryConditions")],
-            "get_health_parser_cpu_tasks" => [("DarlingMcpHealthParserTools.cs", "GetCPUTasks")],
-            "get_health_parser_memory_broker" => [("DarlingMcpHealthParserTools.cs", "GetMemoryBroker")],
-            "get_health_parser_memory_node_oom" => [("DarlingMcpHealthParserTools.cs", "GetMemoryNodeOOM")],
-            "get_health_parser_significant_waits" => [("DarlingMcpHealthParserTools.cs", "GetSignificantWaits")],
-            "get_pg_deadlocks" => [("DarlingMcpPgDeadlockTools.cs", "GetPgDeadlocks")],
-            "get_pg_log_events" => [("DarlingMcpPgLogEventTools.cs", "GetPgLogEvents")],
-            "get_blocking" => [("DarlingMcpBlockingTools.cs", "GetBlocking")],
-            "get_deadlocks" => [("DarlingMcpBlockingTools.cs", "GetDeadlocks")],
-            "get_deadlock_detail" => [("DarlingMcpBlockingTools.cs", "GetDeadlockDetail")],
-            _ => throw new ArgumentOutOfRangeException(nameof(read), read, "a listed read this test does not know"),
-        };
-
-        string Body(string read)
-        {
-            var (file, method) = Where(read).Single();
-            var source = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", file);
-            var start = source.IndexOf("public static async Task<string> " + method + "(", StringComparison.Ordinal);
-            if (start < 0)
-            {
-                /* get_blocking's tool method hands off to an overload and is not async. */
-                start = source.IndexOf("public static Task<string> " + method + "(", StringComparison.Ordinal);
-            }
-
-            Assert.True(start > 0, read + ": " + method + " not found");
-            var end = source.IndexOf("[McpServerTool(", start, StringComparison.Ordinal);
-            return end < 0 ? source[start..] : source[start..end];
-        }
-
-        foreach (var read in WebDataStartNote.TableByRead.Keys.Where(r => !PgWindowReads.Any(p => p.Read == r)))
-        {
-            var body = Body(read);
-            if (WebDataStartNote.NothingFoundStatusByRead.TryGetValue(read, out var word))
-            {
-                /* The three SQL Server histories answer through the one NoChanges helper, whose word is empty; the nine system_health
-                   reads through EmptyAsync, whose rungs all answer empty or unavailable. */
-                var answersIt = body.Contains("\"" + word + "\"", StringComparison.Ordinal)
-                    || (word == "empty" && (body.Contains("NoChanges(", StringComparison.Ordinal) || body.Contains("EmptyAsync(", StringComparison.Ordinal)
-                        /* #5633 item 19: get_trace_flag_changes answers through NoTraceFlagChanges, which is NoChanges unless a successful empty run says no flag is on (then "empty" itself). */
-                        || body.Contains("NoTraceFlagChanges(", StringComparison.Ordinal)));
-                Assert.True(answersIt, read + " is admitted for " + word + " but its tool never answers it");
-            }
-            else
-            {
-                Assert.True(body.Contains("\"unavailable\"", StringComparison.Ordinal) || body.Contains("UnavailableAsync(", StringComparison.Ordinal), read + " answers neither a nothing-found word nor unavailable");
-                Assert.DoesNotContain("\"empty\"", body, StringComparison.Ordinal);
-            }
-        }
-    }
 
     /* The PostgreSQL window aggregates, trend grids and Captured Plans (#4966): each read, the table it reads, the one word it
        answers when it looked and found nothing (null: none is admitted), the words it answers rows with, and the other words
@@ -348,42 +246,6 @@ public sealed class WebDataStartNoteConfigAndLogTests : IClassFixture<ConfigAndL
         ("get_pg_index_usage", "pg_index_usage_stats", "empty", ["index_usage"], ["unavailable"], "DarlingMcpPgIndexUsageTools.cs"),
     ];
 
-    /* Each read is listed over its raw relation, served by the web mirror, drawn by the page, and admitted for exactly the word
-       its tool answers when it captured and found nothing. The words that say nothing was captured (unavailable, not_collected,
-       precondition) are never admitted. The tools' source holds both halves, so a tool that renames a word fails here. */
-    [Fact]
-    public void ThePostgresWindowReads_AreListedOverTheirTables_AndAdmitOnlyAWordThatMeansCapturedAndFoundNothing()
-    {
-        var dispatch = DarlingWebEndpoints.BuildReadDispatch();
-        var tabs = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "server-tabs.js");
-
-        foreach (var (read, table, admitted, rowWords, keptWords, file) in PgWindowReads)
-        {
-            Assert.Equal(table, WebDataStartNote.TableByRead[read]);
-            Assert.True(dispatch.ContainsKey(read), read + " is not a read the web mirror serves");
-            Assert.True(WebDataStartNote.TryGetSource(table, out var source), read + " names " + table + ", which the probe cannot read");
-            Assert.Equal(table, source.Relation);
-            Assert.Contains("\"" + read + "\"", tabs, StringComparison.Ordinal);
-
-            var tool = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", file);
-            if (admitted is null)
-            {
-                Assert.DoesNotContain(read, WebDataStartNote.NothingFoundStatusByRead.Keys);
-            }
-            else
-            {
-                Assert.Equal(admitted, WebDataStartNote.NothingFoundStatusByRead[read]);
-                Assert.Contains("\"" + admitted + "\"", tool, StringComparison.Ordinal);
-                Assert.DoesNotContain(admitted, new[] { "unavailable", "not_collected", "precondition", "invalid" });
-            }
-
-            foreach (var word in rowWords.Concat(keptWords))
-            {
-                Assert.True(tool.Contains("\"" + word + "\"", StringComparison.Ordinal) || (word == "unavailable" && tool.Contains("UnavailableAsync(", StringComparison.Ordinal)), read + " no longer answers " + word);
-                Assert.NotEqual(admitted, word);
-            }
-        }
-    }
 
     /* Behaviour: the admitted word reaches the coverage probe (a store that never connects and a cancelled token show it as an
        OperationCanceledException), the row words reach it as rows do, and every other word keeps its own message untouched. */

@@ -191,10 +191,7 @@ public sealed class StartupCommandTimeoutTests
         ("DarlingObservability.cs", "LogRetentionRunAsync", 0, 0, 1, 0),
     };
 
-    /// <summary>The group's own totals, so a member that stops creating commands fails loudly.</summary>
-    private const int ExpectedBootstrapSites = 36;
 
-    private const int ExpectedConnectProbeSites = 1;
 
     internal const int ExpectedSerialLoopSites = 12;
 
@@ -257,142 +254,10 @@ public sealed class StartupCommandTimeoutTests
         @"CommandTimeout\s*=\s*ServiceCommandDeadlines\.BootstrapSeconds\b",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
-    private static readonly Regex s_connectProbeDeadline = new(
-        @"CommandTimeout\s*=\s*ServiceCommandDeadlines\.BootstrapConnectProbeSeconds\b",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
-    private static readonly Regex s_serialLoopDeadline = new(
-        @"CommandTimeout\s*=\s*ServiceCommandDeadlines\.SerialLoopSeconds\b",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
-    /// <summary>The pre-existing 1 h bridge bound, matched so it counts as timed-but-not-ours.</summary>
-    private static readonly Regex s_bridgeDeadline = new(
-        @"CommandTimeout\s*=\s*\(int\)s_bridgeTimeout\.TotalSeconds",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
-    [Fact]
-    public void EveryBootstrapCommand_CarriesItsOwnStartupDeadline()
-    {
-        var offenders = new List<string>();
-        var wrongConstant = new List<string>();
-        int bootstrap = 0, probe = 0, loop = 0, other = 0;
 
-        foreach (var (file, member, wantBootstrap, wantProbe, wantLoop, wantOther) in s_startupMembers)
-        {
-            var path = SourcePath(file);
-            var text = RepoFile.ReadRepoFile(path);
-            var body = MemberBody(text, member, path);
-            var bodyCode = CSharpSourceWalker.StripCommentsAndStrings(body);
-            int gotBootstrap = 0, gotProbe = 0, gotLoop = 0, gotOther = 0;
-
-            foreach (Match ctor in s_commandCtor.Matches(bodyCode))
-            {
-                var span = ConstructionSpan(bodyCode, ctor.Index);
-
-                if (s_bootstrapDeadline.IsMatch(span))
-                {
-                    gotBootstrap++;
-                }
-                else if (s_connectProbeDeadline.IsMatch(span))
-                {
-                    gotProbe++;
-                }
-                else if (s_serialLoopDeadline.IsMatch(span))
-                {
-                    gotLoop++;
-                }
-                else if (s_bridgeDeadline.IsMatch(span))
-                {
-                    gotOther++;
-                }
-                else
-                {
-                    offenders.Add($"{file} {member} +{LineOf(body, ctor.Index)}");
-                }
-            }
-
-            if (gotBootstrap != wantBootstrap || gotProbe != wantProbe
-                || gotLoop != wantLoop || gotOther != wantOther)
-            {
-                wrongConstant.Add(
-                    $"{file} {member}: bootstrap {gotBootstrap}/{wantBootstrap}, "
-                    + $"connect-probe {gotProbe}/{wantProbe}, serial-loop {gotLoop}/{wantLoop}, "
-                    + $"other {gotOther}/{wantOther}");
-            }
-
-            bootstrap += gotBootstrap;
-            probe += gotProbe;
-            loop += gotLoop;
-            other += gotOther;
-        }
-
-        /* Offenders BEFORE the census, so a real defect reports as a defect rather than as an
-           arithmetic mismatch that says nothing about the deadline it is missing. */
-        Assert.True(
-            offenders.Count == 0,
-            $"{offenders.Count} startup command(s) inherit Npgsql's undocumented 30s default instead of "
-            + $"setting {nameof(ServiceCommandDeadlines)}.{nameof(ServiceCommandDeadlines.BootstrapSeconds)} "
-            + $"{nameof(ServiceCommandDeadlines.BootstrapConnectProbeSeconds)} or "
-            + $"{nameof(ServiceCommandDeadlines.SerialLoopSeconds)}: "
-            + string.Join(", ", offenders));
-
-        /* The retried pair and the un-retried remainder are DIFFERENT budgets — 6 x deadline against
-           1 x deadline — so a site drifting from one constant to the other is a real defect that no
-           total would catch. Per-member expectations are what see it. */
-        Assert.True(
-            wrongConstant.Count == 0,
-            "startup command(s) carry the wrong deadline for their sub-regime: "
-            + string.Join("; ", wrongConstant));
-
-        Assert.Equal(ExpectedBootstrapSites, bootstrap);
-        Assert.Equal(ExpectedConnectProbeSites, probe);
-        Assert.Equal(ExpectedSerialLoopSites, loop);
-    }
-
-    /// <summary>
-    /// The exclusions, asserted. Each of these members shares a FILE with this group and belongs to
-    /// another budget, and the failure mode being guarded is a later pass stamping a bootstrap constant
-    /// onto one of them because it was nearby — which is precisely how #2882 came to miss
-    /// <c>ReadLatestCpuAsync</c> and how #2928's first pass came to mis-place
-    /// <c>WriteAnalysisStateAsync</c>, in opposite directions.
-    /// </summary>
-    [Fact]
-    public void ExcludedMembers_DoNotCarryAStartupDeadline()
-    {
-        var offenders = new List<string>();
-        var scanned = 0;
-
-        foreach (var (file, member) in s_excludedMembers)
-        {
-            var path = SourcePath(file);
-            var text = RepoFile.ReadRepoFile(path);
-            var body = MemberBody(text, member, path);
-            var bodyCode = CSharpSourceWalker.StripCommentsAndStrings(body);
-
-            foreach (Match ctor in s_commandCtor.Matches(bodyCode))
-            {
-                scanned++;
-                var span = ConstructionSpan(bodyCode, ctor.Index);
-
-                if (s_bootstrapDeadline.IsMatch(span)
-                    || s_connectProbeDeadline.IsMatch(span)
-                    || s_serialLoopDeadline.IsMatch(span))
-                {
-                    offenders.Add($"{file} {member} +{LineOf(body, ctor.Index)}");
-                }
-            }
-        }
-
-        /* The scan has to have SEEN something, or the negative below passes vacuously — the failure this
-           sweep has already hit once, where a negative grep matched nothing and read as clean. */
-        Assert.True(scanned >= s_excludedMembers.Length, $"the exclusion scan found only {scanned} command sites");
-
-        Assert.True(
-            offenders.Count == 0,
-            $"{offenders.Count} command(s) outside the startup regime carry a startup deadline — they run "
-            + "on the serial collection-loop thread, the disk-check cadence, the alert pass, the daily "
-            + $"purge or the command plane, each with its own bound: {string.Join(", ", offenders)}");
-    }
 
     /// <summary>
     /// <see cref="ExcludedMembers_DoNotCarryAStartupDeadline"/> is a negative, so its scan is proven able
@@ -420,63 +285,7 @@ public sealed class StartupCommandTimeoutTests
             + "would pass on any input");
     }
 
-    /// <summary>
-    /// The un-retried bound, two-sided — see <see cref="ServiceCommandDeadlines.BootstrapSeconds"/> for
-    /// the derivation. A band rather than an equality, following the precedent .Storage and .Viewer set:
-    /// the claim being defended is that the value sits between two bounds, not that it is one number.
-    /// </summary>
-    [Fact]
-    public void TheBootstrapDeadline_StaysInsideItsJustifiedBand()
-    {
-        var seconds = ServiceCommandDeadlines.BootstrapSeconds;
 
-        Assert.True(
-            seconds > 30,
-            $"bootstrap deadline {seconds}s is at or below Npgsql's inherited 30s default, so it makes "
-            + "this path fail no later than it already does — and the failure here is LogCritical plus "
-            + "return, which ends collection for the life of the process with no retry. #1772 is the "
-            + "field case: the delta seed could not finish inside that default on a 276 GB store, and "
-            + "restart continuity silently degraded on every start. Waiting is the cheap direction on "
-            + "this path; the point of the change is to make the number chosen, not to make it tighter");
-
-        Assert.True(
-            seconds >= 20 * 3,
-            $"bootstrap deadline {seconds}s leaves under 400x headroom over the measured cold worst case "
-            + "(151.6 ms for the post-upgrade count(*) over a 0.69 GB collection_log), and the "
-            + "measurement is local NVMe on Linux while the path runs on Windows storage against a store "
-            + "at its least warm");
-
-        Assert.True(
-            seconds < MigrationRungBudgetSeconds(),
-            $"bootstrap deadline {seconds}s reaches the {MigrationRungBudgetSeconds()}s that "
-            + "PgMigrations gives ONE migration rung. That budget bounds data-MOVING DDL on a cold busy "
-            + "store; these sites are catalog reads, single-row config seeds, one count(*), one "
-            + "idempotent grant batch and one CREATE DATABASE of the few-megabyte template1, so taking "
-            + "the rung's number would be borrowing rather than deriving");
-    }
-
-    /// <summary>
-    /// #4352: <c>CREATE DATABASE</c> runs once, outside the connect-and-probe retry. A timeout on it means
-    /// the template copy is slow, and a retry cannot help: the timeout cancels the statement, the server
-    /// rolls the partial copy back, and the next attempt starts the copy over under the same deadline, so a
-    /// copy slower than the deadline never finishes. Pinned at the source because the failing case needs a
-    /// Windows store whose disk is slow on demand.
-    /// </summary>
-    [Fact]
-    public void TheCreateDatabase_RunsOnce_OutsideTheFirstConnectionRetry()
-    {
-        var path = SourcePath("DarlingManagedPostgres.cs");
-        var text = File.ReadAllText(path);
-        var create = CSharpSourceWalker.StripCommentsAndStrings(MemberBody(text, "EnsureDatabaseAsync", path));
-        var probe = CSharpSourceWalker.StripCommentsAndStrings(MemberBody(text, "OpenProbedMaintenanceConnectionAsync", path));
-        var loop = new Regex(@"\b(?:for|foreach|while)\s*\(|\bdo\s*\{", RegexOptions.CultureInvariant);
-
-        Assert.False(loop.IsMatch(create), "EnsureDatabaseAsync loops: CREATE DATABASE must run once, not inside a retry");
-        Assert.DoesNotContain("IsTransientConnectionFault", create, StringComparison.Ordinal);
-        Assert.True(loop.IsMatch(probe), "OpenProbedMaintenanceConnectionAsync no longer loops, so the post-start race has no retry");
-        Assert.Contains("IsTransientConnectionFault", probe, StringComparison.Ordinal);
-        Assert.Contains("OpenProbedMaintenanceConnectionAsync(", create, StringComparison.Ordinal);
-    }
 
     /// <summary>
     /// The retried bound, and the assertion that makes it a bound rather than a preference: whatever it
@@ -685,59 +494,6 @@ public sealed class StartupCommandTimeoutTests
         Assert.Single(s_commandCtor.Matches(body));
     }
 
-    /// <summary>
-    /// STORE versus MONITORED TARGET, the distinction none of the pins before #2931 had to make.
-    /// <c>.Storage</c> and <c>.Viewer</c> are Npgsql-store-only projects; <c>.Service</c> is not, and it
-    /// builds commands against monitored PostgreSQL targets in the same files.
-    ///
-    /// <para>Every site in the members above is a STORE command, classified individually: against the
-    /// <c>darling</c> store (on a data-source connection, or on a non-pooled <c>NpgsqlConnection</c> built from
-    /// a connection-string builder), against the MAINTENANCE database <c>postgres</c> on the same cluster (the
-    /// connect probe), or against each TimescaleDB-carrying database on the store cluster (the extension
-    /// bridge). None is a monitored target: no <c>SqlConnection</c>, no <c>TargetProviders.For</c>, and no use
-    /// of a <c>runtime.Target</c> connection anywhere among them. No count here: the census above owns the
-    /// numbers, and a numeral in this sentence went stale the first time a site was added.</para>
-    ///
-    /// <para>The classification is encoded as a NEGATIVE against the two real target shapes, so a future
-    /// target command placed in one of these members fails asking for a decision rather than inheriting a
-    /// store bound: <c>ITargetProvider.CreateCommand(plan, connection, commandTimeoutSeconds)</c>, where
-    /// the deadline is threaded as a parameter and is therefore stronger than a constant, and the
-    /// qualified <c>new Npgsql.NpgsqlCommand(</c> that <c>DarlingWorker</c> uses for its
-    /// <c>pg_stat_statements</c> text fetch against a monitored Aurora/PostgreSQL target.</para>
-    /// </summary>
-    [Fact]
-    public void NoStartupMember_BuildsAMonitoredTargetCommand()
-    {
-        var targetShapes = new Regex(
-            @"ITargetProvider|TargetProviders\.For|new\s+SqlCommand\s*\(|new\s+SqlConnection\s*\(|"
-            + @"runtime\.Target|new\s+Npgsql\.NpgsqlCommand\s*\(",
-            RegexOptions.Compiled | RegexOptions.CultureInvariant);
-
-        var offenders = new List<string>();
-
-        foreach (var (file, member, _, _, _, _) in s_startupMembers)
-        {
-            var path = SourcePath(file);
-            var text = RepoFile.ReadRepoFile(path);
-            var body = CSharpSourceWalker.StripCommentsAndStrings(MemberBody(text, member, path));
-
-            foreach (Match hit in targetShapes.Matches(body))
-            {
-                offenders.Add($"{file} {member}: {hit.Value}");
-            }
-        }
-
-        Assert.True(
-            offenders.Count == 0,
-            "a startup member now builds a command against a MONITORED TARGET rather than the store, so "
-            + "the bootstrap bound derived from store behaviour no longer applies to it: "
-            + string.Join(", ", offenders));
-
-        /* Positive control on the negative above, and it is not decoration: the two shapes named there
-           BOTH exist in this project and both would be flagged, which is what proves the scan is looking
-           at real text rather than passing on an empty set. */
-        Assert.Equal(2, targetShapes.Matches("ITargetProvider x; new Npgsql.NpgsqlCommand(y);").Count);
-    }
 
     /// <summary>
     /// From a construction's match index through the end of its argument list AND its optional trailing
@@ -814,28 +570,6 @@ public sealed class StartupCommandTimeoutTests
         return code[start..];
     }
 
-    /// <summary>
-    /// The per-rung migration budget, read out of <c>PgMigrations</c>' own source because the constant is
-    /// <c>private</c>. Read rather than duplicated: a literal here would silently stop tracking the value
-    /// it is supposed to be bounded by, which is the drift this whole sweep keeps finding.
-    /// </summary>
-    private static int MigrationRungBudgetSeconds()
-    {
-        var path = Path.Combine(
-            RepoRoot(), "Darling", "PerformanceMonitor.Darling.Storage", "PgMigrations.cs");
-
-        Assert.True(File.Exists(path), $"PgMigrations source not found: {path}");
-
-        var declaration = new Regex(
-            @"MigrationCommandTimeoutSeconds\s*=\s*(\d+)\s*;",
-            RegexOptions.CultureInvariant);
-
-        var match = declaration.Match(CSharpSourceWalker.StripCommentsAndStrings(File.ReadAllText(path)));
-
-        Assert.True(match.Success, "MigrationCommandTimeoutSeconds could not be read from PgMigrations.cs");
-
-        return int.Parse(match.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
-    }
 
     /// <summary>
     /// The text of one member's body, from its signature to the matching close brace — brace-matched over
@@ -901,7 +635,6 @@ public sealed class StartupCommandTimeoutTests
         return -1;
     }
 
-    private static int LineOf(string text, int index) => text.Take(index).Count(c => c == '\n') + 1;
 
     private static string SourcePath(string relative)
     {

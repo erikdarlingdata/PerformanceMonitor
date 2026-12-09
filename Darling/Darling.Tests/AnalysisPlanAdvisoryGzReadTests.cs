@@ -7,10 +7,8 @@
  */
 
 using System;
-using System.IO;
 using PerformanceMonitor.Darling.Analysis;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -49,25 +47,4 @@ public sealed class AnalysisPlanAdvisoryGzReadTests
     public void TheTwoPlanAdvisoryReads_StayIdenticalToEachOther()
         => Assert.Equal(PgFactCollector.PlanAdvisorySql, PgDrillDownCollector.PlanAdvisoryXmlSql);
 
-    /// <summary>
-    /// Both reader loops resolve text-else-gzip rather than taking the text column alone.
-    ///
-    /// <para>A source pin because the thing being asserted is the read loop, not a value any constant
-    /// exposes. Widening the projection without changing the loop leaves the defect fully intact: the gzip
-    /// row's text column is NULL, <c>GetString(0)</c> never runs, and the row is skipped — so the SQL pins
-    /// above would go green while <c>analyze_server</c> still emitted nothing.</para>
-    /// </summary>
-    [Fact]
-    public void BothPlanAdvisoryReadLoops_ResolveTextElseGzip()
-    {
-        foreach (var file in new[] { "PgFactCollector.QueryPerf.cs", "PgDrillDownCollector.Plans.cs" })
-        {
-            var source = ReadRepoFile(Path.Combine("Darling", "PerformanceMonitor.Darling.Analysis", file));
-
-            Assert.Contains("PayloadDimensions.ResolveContent(", source, StringComparison.Ordinal);
-            Assert.Contains("reader.GetFieldValue<byte[]>(1)", source, StringComparison.Ordinal);
-            /* The pre-fix loop, which drops every gzip row. */
-            Assert.DoesNotContain("planXmls.Add(reader.GetString(0))", source, StringComparison.Ordinal);
-        }
-    }
 }

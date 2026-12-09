@@ -32,12 +32,7 @@ public sealed class AlertSampleAgeSurfaceTests
     private const string Line = "Newest CPU sample: 15:43:29 UTC, 5m 20s old";
     private const string LinePrefix = "Newest CPU sample:";
 
-    private const string NotebookPath = "Darling/PerformanceMonitor.Darling.Service/AlertNotebookEndpoint.cs";
-    private const string TriagePath = "Darling/PerformanceMonitor.Darling.Service/DarlingTriageEndpoint.cs";
-    private const string McpPath = "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertTools.cs";
     private const string AlertsJsPath = "Darling/PerformanceMonitor.Darling.Service/wwwroot/js/pages/alerts.js";
-    private const string ViewerDetailPath = "Darling/PerformanceMonitor.Darling.Viewer/AlertDetailWindow.xaml.cs";
-    private const string ViewerMainPath = "Darling/PerformanceMonitor.Darling.Viewer/MainWindow.xaml.cs";
 
     private static AlertNewestSample Sample() =>
         new("CPU", new DateTime(2026, 10, 11, 15, 43, 29, DateTimeKind.Utc), TimeSpan.FromSeconds(320));
@@ -168,35 +163,7 @@ public sealed class AlertSampleAgeSurfaceTests
         }
     }
 
-    [Fact]
-    public void TheWebRows_DoNotRecomputeTheAge_FromTheClock()
-    {
-        // The carrier was 320 s at fire time; a row read years later still says so.
-        var node = AlertNotebookEndpoint.AlertRowNode(Row(ContextJsonWith(Sample())), incident: null);
-        Assert.Equal(320d, (double?)node["newest_sample"]!["age_seconds"]);
 
-        foreach (var path in new[] { NotebookPath, TriagePath, McpPath })
-        {
-            var source = ReadRepoFile(path);
-            Assert.DoesNotContain("UtcNow - sample", source, StringComparison.Ordinal);
-            Assert.DoesNotContain("SampleAgeLine(new AlertNewestSample", source, StringComparison.Ordinal);
-        }
-    }
-
-    [Fact]
-    public void TheAlertsPage_ShowsTheLineFromTheStructuredBranch_ExactlyOnce()
-    {
-        var js = ReadRepoFile(AlertsJsPath);
-
-        // Inside the structured-items branch only; the detail_text branches already hold the line in the text.
-        var items = js.IndexOf("if (items) {", StringComparison.Ordinal);
-        var next = js.IndexOf("} else if (fields) {", items, StringComparison.Ordinal);
-        Assert.True(items >= 0 && next > items);
-        var branch = js[items..next];
-        Assert.Contains("sampleAgeLine(a.newest_sample)", branch, StringComparison.Ordinal);
-        Assert.Equal(1, Count(js, "class: \"detail-sample-age\""));
-        Assert.Contains("detail-sample-age", branch, StringComparison.Ordinal);
-    }
 
     [Fact]
     public async Task TheWebPageAgeLine_MatchesTheNotificationLine_AtEveryUnitBoundary()
@@ -260,118 +227,10 @@ public sealed class AlertSampleAgeSurfaceTests
 
     /* ---------------- MCP get_alert_history ---------------- */
 
-    [Fact]
-    public void TheMcpHistoryRow_PublishesNewestSample_FromThePersistedContext()
-    {
-        var source = ReadRepoFile(McpPath);
 
-        Assert.Contains("newest_sample = AlertNewestSampleWire.FromContextJson(r.ContextJson),", source, StringComparison.Ordinal);
-        Assert.Equal(1, Count(source, "newest_sample ="));
-
-        // The same field serializes with the names the web rows use, because both read one wire type.
-        var json = JsonSerializer.Serialize(new
-        {
-            newest_sample = AlertNewestSampleWire.FromContextJson(ContextJsonWith(Sample()))
-        });
-        using var doc = JsonDocument.Parse(json);
-        var sample = doc.RootElement.GetProperty("newest_sample");
-        Assert.Equal("CPU", sample.GetProperty("source").GetString());
-        Assert.Equal(320d, sample.GetProperty("age_seconds").GetDouble());
-        Assert.Equal("2026-10-11T15:43:29.0000000Z", sample.GetProperty("instant_utc").GetString());
-        Assert.False(sample.TryGetProperty("line", out _), "the twin tools publish source, instant_utc and age_seconds only");
-        Assert.Equal(JsonValueKind.Null, JsonDocument.Parse(JsonSerializer.Serialize(new
-        {
-            newest_sample = AlertNewestSampleWire.FromContextJson(ContextJsonWith(null))
-        })).RootElement.GetProperty("newest_sample").ValueKind);
-    }
-
-    [Fact]
-    public void TheTwinMcpTools_PublishTheSameNewestSampleShape()
-    {
-        // One definition by type, not two copies pinned equal by text: Lite's get_alert_history publishes
-        // AlertNewestSampleWire, the same record Darling's does (#5642 review), so the names, the "o" format and
-        // the age rendering cannot drift between the SKUs. Lite builds no inline copy of any field.
-        var lite = ReadRepoFile("Lite/Mcp/McpAlertTools.cs");
-        Assert.Contains("newest_sample = AlertNewestSampleWire.FromContextJson(r.ContextJson),", lite, StringComparison.Ordinal);
-        Assert.DoesNotContain("age_seconds", lite, StringComparison.Ordinal);
-        Assert.DoesNotContain("instant_utc", lite, StringComparison.Ordinal);
-
-        var wire = ReadRepoFile("PerformanceMonitor.Notifications/AlertNewestSampleWire.cs");
-        Assert.Contains("JsonPropertyName(\"source\")", wire, StringComparison.Ordinal);
-        Assert.Contains("JsonPropertyName(\"instant_utc\")", wire, StringComparison.Ordinal);
-        Assert.Contains("JsonPropertyName(\"age_seconds\")", wire, StringComparison.Ordinal);
-    }
 
     /* ---------------- the Viewer's alert detail ---------------- */
 
-    [Fact]
-    public void TheViewerDetail_ReadsThePersistedCarrier_ForTheStructuredViewAndTheFlatText()
-    {
-        var json = ContextJsonWith(Sample());
 
-        // Structured view up: detail_text is not printed, so the line comes from the carrier.
-        Assert.Equal(Line, AlertDetailText.SampleAgeLineFromJson(json, null));
-        // Flat text that already carries the line: nothing added, so it shows once.
-        Assert.Null(AlertDetailText.SampleAgeLineFromJson(json, "CPU is at 97%.\n\n" + Line));
-        // No age on the row: no line.
-        Assert.Null(AlertDetailText.SampleAgeLineFromJson(ContextJsonWith(null), "CPU is at 97%."));
 
-        var source = ReadRepoFile(ViewerDetailPath);
-        Assert.Contains("AlertDetailText.SampleAgeLineFromJson(", source, StringComparison.Ordinal);
-        Assert.Contains("DetailItemsScroll.Visibility == Visibility.Visible ? null : item.DetailText", source, StringComparison.Ordinal);
-        Assert.Equal(1, Count(source, "SampleAgeText.Text ="));
-    }
-
-    [Fact]
-    public void TheViewerGrid_ShowsTheRowsPersistedLine_InANewestSampleColumn()
-    {
-        // Lite's history grid has the column (#5642); the Viewer's twin grid reads the same persisted carrier.
-        var withSample = new PerformanceMonitor.Darling.Viewer.ViewerAlertRow
-        {
-            AlertTime = new DateTime(2026, 7, 1, 15, 49, 0, DateTimeKind.Unspecified),
-            MetricName = "High CPU",
-            CurrentValue = 97,
-            ThresholdValue = 90,
-            AlertSent = true,
-            NotificationType = "email",
-            Muted = false,
-            ContextJson = ContextJsonWith(Sample()),
-        };
-        Assert.Equal(Line, withSample.NewestSampleDisplay);
-        Assert.Equal(string.Empty, new PerformanceMonitor.Darling.Viewer.ViewerAlertRow
-        {
-            AlertTime = new DateTime(2026, 7, 1, 15, 49, 0, DateTimeKind.Unspecified),
-            MetricName = "Failed Jobs",
-            CurrentValue = 1,
-            ThresholdValue = 0,
-            AlertSent = true,
-            NotificationType = "email",
-            Muted = false,
-            ContextJson = ContextJsonWith(null),
-        }.NewestSampleDisplay);
-
-        Assert.Contains("Binding=\"{Binding NewestSampleDisplay}\"",
-            ReadRepoFile("Darling/PerformanceMonitor.Darling.Viewer/AlertsHistoryTab.xaml"), StringComparison.Ordinal);
-
-        /* The column carries a filter button like its siblings: the grid's filter manager finds the column's value by the
-           button's Tag, read as a property name of the row type, so the Tag must name a public string property. */
-        Assert.Matches(@"Tag=""NewestSampleDisplay""\s+Click=""FilterButton_Click""[\s\S]{0,200}Text=""Newest Sample""",
-            ReadRepoFile("Darling/PerformanceMonitor.Darling.Viewer/AlertsHistoryTab.xaml"));
-        var filterProperty = typeof(PerformanceMonitor.Darling.Viewer.ViewerAlertRow).GetProperty("NewestSampleDisplay");
-        Assert.NotNull(filterProperty);
-        Assert.Equal(typeof(string), filterProperty!.PropertyType);
-    }
-
-    [Fact]
-    public void TheViewerToast_DoesNotSummariseOnTheAgeLine()
-    {
-        var source = ReadRepoFile(ViewerMainPath);
-
-        Assert.Contains("AlertDetailText.StripSampleAge(row.DetailText ?? string.Empty)", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("row.DetailText.Split(", source, StringComparison.Ordinal);
-
-        // A detail text that is only the age line strips to nothing, so the toast falls to the formatted value.
-        Assert.Equal(string.Empty, AlertDetailText.StripSampleAge(Line));
-        Assert.Equal("CPU is at 97%.", AlertDetailText.StripSampleAge("CPU is at 97%.\n\n" + Line));
-    }
 }

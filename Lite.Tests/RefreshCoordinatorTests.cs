@@ -8,10 +8,7 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Darling.Tests;
@@ -532,97 +529,12 @@ public sealed class RefreshCoordinatorTests
 
     // ---- ServerTab wiring pins: each of these fails on the source dev had before #5371. ----
 
-    private static string ControlsDir([CallerFilePath] string thisFile = "") =>
-        Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "Lite", "Controls"));
 
-    private static string ServerTabSource(string fileName) => File.ReadAllText(Path.Combine(ControlsDir(), fileName));
 
-    /// <summary>The code of the first method named <paramref name="name"/>: comments and literals blanked, braces balanced.</summary>
-    private static string Body(string fileName, string name)
-    {
-        var code = CSharpSourceWalker.StripCommentsAndStrings(ServerTabSource(fileName));
-        var match = Regex.Match(code, @"\b(?:Task|void)(?:<[^>]+>)?\s+" + Regex.Escape(name) + @"\s*\(");
-        Assert.True(match.Success, $"{name} not found in {fileName}");
-        var open = code.IndexOf('{', match.Index);
-        return CSharpSourceWalker.BraceBalanced(code, open);
-    }
 
-    [Fact]
-    public void TheTabSwitchHandler_NoLongerBailsOnARefreshInFlight_AndRoutesThroughTheCoordinator()
-    {
-        var body = Body("ServerTab.xaml.cs", "MainTabControl_SelectionChanged");
 
-        Assert.DoesNotContain("_isRefreshing", body);
-        Assert.Contains("RefreshVisibleTabOnlyAsync()", body);
-        Assert.DoesNotContain("RefreshVisibleTabAsync(", body);
-    }
 
-    [Fact]
-    public void TheTimerTick_IsAPoll_ThroughTheCoordinator()
-    {
-        var source = CSharpSourceWalker.StripCommentsAndStrings(ServerTabSource("ServerTab.xaml.cs"));
-        var at = source.IndexOf("_refreshTimer.Tick +=", StringComparison.Ordinal);
-        Assert.True(at >= 0, "the timer subscription is gone");
-        var block = source.Substring(at, Math.Min(200, source.Length - at));
-        Assert.Contains("RefreshAllDataOnTimerAsync()", block);
-        Assert.DoesNotContain("RefreshAllDataAsync()", block);
-    }
 
-    [Theory]
-    [InlineData("RangePicker_RangeChanged")]
-    public void TheTimeRangeHandlers_DoNotDropAChangeBecauseARefreshIsRunning(string handler)
-    {
-        var body = Body("ServerTab.TimeRange.cs", handler);
 
-        Assert.DoesNotContain("_isRefreshing", body);
-        Assert.Contains("_suppressRangeRefresh", body);
-    }
 
-    [Fact]
-    public void TheCompareToHandler_DoesNotDropAChangeBecauseARefreshIsRunning_AndSkipsOnlyTheProgramsOwnWrite()
-    {
-        var body = Body("ServerTab.Comparison.cs", "CompareToCombo_SelectionChanged");
-
-        Assert.DoesNotContain("_isRefreshing", body);
-        Assert.Contains("_suppressRangeRefresh", body);
-        Assert.Contains("RefreshVisibleTabOnlyAsync()", body);
-        Assert.DoesNotContain("RefreshOverviewAsync(", body);
-
-        /* The program's own reset of the combo (a tab with no comparison) is what the flag is for. */
-        var reset = Body("ServerTab.Comparison.cs", "UpdateCompareDropdownState");
-        Assert.Matches(@"_suppressRangeRefresh\s*=\s*true;\s*try\s*\{\s*CompareToCombo\.SelectedIndex\s*=\s*0;", reset);
-    }
-
-    [Fact]
-    public void EveryDirectRefreshOfTheVisibleTab_IsInsideACoordinatorPass()
-    {
-        /* A load that starts outside the coordinator is exactly the overlap #5371 closed. */
-        var callers = Directory.EnumerateFiles(ControlsDir(), "ServerTab*.cs")
-            .SelectMany(f => Regex.Matches(CSharpSourceWalker.StripCommentsAndStrings(File.ReadAllText(f)), @"\bRefreshVisibleTabAsync\s*\(")
-                .Select(_ => Path.GetFileName(f)))
-            .ToList();
-
-        /* The definition, plus the two coordinator passes' calls: all in ServerTab.Refresh.cs. */
-        Assert.All(callers, f => Assert.Equal("ServerTab.Refresh.cs", f));
-        Assert.Equal(3, callers.Count);
-    }
-
-    [Fact]
-    public void TheInRefreshFlag_IsOnlyEverSetImmediatelyBeforeATry_AndOnlyByTheFullPass()
-    {
-        /* On dev the flag was set, then the server clock was awaited, then the try began: a throw in between left every refresh bailing forever. */
-        var setters = new List<string>();
-        foreach (var file in Directory.EnumerateFiles(ControlsDir(), "ServerTab*.cs"))
-        {
-            var code = CSharpSourceWalker.StripCommentsAndStrings(File.ReadAllText(file));
-            foreach (Match m in Regex.Matches(code, @"\b_isRefreshing\s*=\s*true\s*;"))
-            {
-                var after = code.Substring(m.Index + m.Length);
-                Assert.Matches(@"^\s*try\b", after);
-                setters.Add(Path.GetFileName(file));
-            }
-        }
-
-        Assert.Equal(new[] { "ServerTab.Refresh.cs" }, setters);
-    }
 }

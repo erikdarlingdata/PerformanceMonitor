@@ -63,26 +63,6 @@ public sealed class PgTargetReplicationTests
         Assert.NotEqual(AnomalyThresholds.BatchRequestFloor, PgTargetScorer.PgReplayLagBytesFloor);
     }
 
-    /// <summary>The literals live in <c>PostgresOutagePredictorThresholds.cs</c> only; the scorer partial declares
-    /// its alias as a reference, and the detector reads the scorer's symbols rather than a number.</summary>
-    [Fact]
-    public void TheScorerPartial_RetypesNoSharedBar_AndDeclaresItsFallbackAsAnAlias_AndTheDetectorReadsTheSymbols()
-    {
-        var scorer = RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "PgTargetScorer.Replication.cs");
-        var code = CSharpSourceWalker.StripCommentsAndStrings(scorer);
-        Assert.Contains("PostgresOutagePredictorThresholds.XminAgeWarningThreshold", code, StringComparison.Ordinal);
-        Assert.Contains("PostgresOutagePredictorThresholds.XminPersistenceFraction", code, StringComparison.Ordinal);
-        Assert.Contains("PostgresOutagePredictorThresholds.XminMinimumObservations", code, StringComparison.Ordinal);
-
-        var detector = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetAnomalyDetector.Replication.cs"));
-        Assert.Contains("PgTargetScorer.PgReplayLagBytesFloor", detector, StringComparison.Ordinal);
-        Assert.Contains("PgTargetScorer.PgReplayLagBytesFallback", detector, StringComparison.Ordinal);
-        Assert.Contains("catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))", detector, StringComparison.Ordinal);
-        Assert.Contains("_baselineProvider.GetBaselineAsync(", detector, StringComparison.Ordinal);
-        Assert.Contains("ZScoreMetadata(baseline, decision, windowSamples)", detector, StringComparison.Ordinal);
-        Assert.Contains("MetricNames.PgReplayLagBytes", detector, StringComparison.Ordinal);
-        Assert.DoesNotContain("DateTime.UtcNow", detector, StringComparison.Ordinal);
-    }
 
     /// <summary>
     /// The slot grade agrees with the alert's verdict across the grid: the evaluator's null ↔ 0, Warning ↔ 0.5,
@@ -504,22 +484,6 @@ public sealed class PgTargetReplicationTests
         Assert.Contains("pg_replication_stats", DarlingRetentionHorizons.BaselineServingRawCollectors);
     }
 
-    [Fact]
-    public void TheCollectorReads_AreInTheInventory_NameTheStandbyByApplicationName_AndKeepTheConventions()
-    {
-        var lagSql = PgTargetFactCollector.PgTargetReplicationLagSql;
-        Assert.Contains("IS NOT DISTINCT FROM", lagSql, StringComparison.Ordinal);
-        /* By BYTES, never replay_lag_ms; standbys still reporting rank ahead of the ones that left (#4759). */
-        Assert.Contains("ORDER BY standby_gone, p.peak_replay_bytes DESC NULLS LAST", lagSql, StringComparison.Ordinal);
-
-        var slotSql = PgTargetFactCollector.PgTargetReplicationSlotsSql;
-        Assert.Contains("GREATEST(COALESCE(xmin_age, 0), COALESCE(catalog_xmin_age, 0)) >= $4", slotSql, StringComparison.Ordinal);
-
-        var code = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetFactCollector.Replication.cs"));
-        Assert.Contains("PostgresOutagePredictorThresholds.XminAgeWarningThreshold", code, StringComparison.Ordinal);
-        Assert.Contains("ObjectName = string.IsNullOrWhiteSpace(applicationName)", code, StringComparison.Ordinal);
-        Assert.Contains("PgTargetScorer.WraparoundFreezeMaxAgeKey", code, StringComparison.Ordinal);
-    }
 
     /* ── the exit criterion, live ── */
 

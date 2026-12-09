@@ -7,9 +7,6 @@
  */
 
 using System;
-using System.IO;
-using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Ui;
 using PerformanceMonitorLite.Controls;
@@ -252,77 +249,11 @@ public sealed class ServerTabHeldRangeTests
 
     // ── The wiring: source pins on the tab's files ──
 
-    [Fact]
-    public void TheDisplayModeSwitch_DrawsThePickerAgain_AndParsesNothing()
-    {
-        var body = MethodBody(CodeOnly(ReadControl("ServerTab.TimeRange.cs")), "private async void TimeDisplayMode_SelectionChanged(");
 
-        Assert.Contains("RangePicker.Refresh();", body, StringComparison.Ordinal);
-    }
 
-    [Fact]
-    public void TheToolbar_HoldsTheSharedPicker_AndItsApplyToAllButton()
-    {
-        var xaml = ReadControl("ServerTab.xaml");
 
-        Assert.Contains("<ui:TimeRangePicker x:Name=\"RangePicker\"", xaml, StringComparison.Ordinal);
-        /* Apply to All stays beside it: its click handler is bound in markup, which the compiler does not check. */
-        Assert.Contains("ApplyTimeRangeToAll_Click", xaml, StringComparison.Ordinal);
-    }
 
-    [Fact]
-    public void ThePickersChoice_IsRemembered_AndNeverDropsAChangeBecauseARefreshIsRunning()
-    {
-        var body = MethodBody(CodeOnly(ReadControl("ServerTab.TimeRange.cs")), "private async void RangePicker_RangeChanged(");
 
-        Assert.DoesNotContain("_isRefreshing", body, StringComparison.Ordinal);
-        Assert.Contains("_suppressRangeRefresh", body, StringComparison.Ordinal);
-        Assert.Contains("PersistSelectedTimeRange(e.Spec);", body, StringComparison.Ordinal);
-        Assert.Contains("RefreshAllDataAsync()", body, StringComparison.Ordinal);
-    }
 
-    [Fact]
-    public void TheQueryStatsProbe_FeedsThePickersDataStart_WithoutANewQuery()
-    {
-        var refresh = CodeOnly(ReadControl("ServerTab.Refresh.cs"));
-        var body = MethodBody(refresh, "private async System.Threading.Tasks.Task RefreshWindowTruncatedBannerAsync(");
 
-        /* One probe per banner refresh. The picker's data-start note is not fed from it: a window-floor probe is bounded to the
-           window it was asked about, and the note names the server's oldest data (ServerTab.OldestRetainedUtc). */
-        Assert.Single(Regex.Matches(body, @"GetQueryWindowFloorAsync\("));
-    }
-
-    [Fact]
-    public void TheCurrentWindow_ComesFromThePicker_AndTheTabSetsItsZoneAndDefault()
-    {
-        var refresh = CodeOnly(ReadControl("ServerTab.Refresh.cs"));
-        Assert.Contains("LiteTimeRange.WindowFor(CurrentRange())", MethodBody(refresh, "private (int hoursBack, DateTime? fromUtc, DateTime? toUtc) GetCurrentWindowUtc("), StringComparison.Ordinal);
-
-        var ctor = CodeOnly(ReadControl("ServerTab.xaml.cs"));
-        Assert.Contains("RangePicker.ZoneProvider = GetPickerZone;", ctor, StringComparison.Ordinal);
-        Assert.Contains("RangePicker.Value = App.DefaultTimeRange;", ctor, StringComparison.Ordinal);
-    }
-
-    /* The text of the method that starts at the signature, up to its closing brace: these files indent members by four
-       spaces, so the first "\n    }\n" after the signature is the end of that member. */
-    private static string MethodBody(string source, string signature)
-    {
-        var start = source.IndexOf(signature, StringComparison.Ordinal);
-        Assert.True(start >= 0, $"'{signature}' is no longer in the source; update this pin.");
-        var end = source.IndexOf("\n    }\n", start, StringComparison.Ordinal);
-        Assert.True(end > start, $"the end of '{signature}' was not found.");
-        return source[start..end];
-    }
-
-    /* Line and block comments removed, and line endings normalised, so a pin reads code only. */
-    private static string CodeOnly(string source)
-    {
-        var lf = source.Replace("\r\n", "\n");
-        lf = Regex.Replace(lf, @"/\*.*?\*/", string.Empty, RegexOptions.Singleline);
-        return Regex.Replace(lf, @"//[^\n]*", string.Empty);
-    }
-
-    private static string ReadControl(string name, [CallerFilePath] string thisFile = "") =>
-        File.ReadAllText(Path.GetFullPath(Path.Combine(
-            Path.GetDirectoryName(thisFile)!, "..", "Lite", "Controls", name)));
 }

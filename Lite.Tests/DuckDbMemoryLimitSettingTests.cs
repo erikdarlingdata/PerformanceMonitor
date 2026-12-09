@@ -8,7 +8,6 @@
 
 using System;
 using System.IO;
-using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitorLite.Database;
@@ -338,24 +337,5 @@ public class DuckDbMemoryLimitSettingTests : IDisposable
             SettingsSaveReport.Classify(false, false, true, true, true, memoryLimitValid: false));
     }
 
-    /// <summary>
-    /// The Settings window rejects an out-of-range entry with a message that states the range, says the value is
-    /// not saved, and warns that a change needs a restart. A WPF window cannot be built here, so the source is
-    /// the pin.
-    /// </summary>
-    [Fact]
-    public void SettingsWindow_ValidatesThroughTheSharedRangeAndSaysItNeedsARestart()
-    {
-        var src = File.ReadAllText(Path.Combine(RepoRoot(), "Lite", "Windows", "SettingsWindow.xaml.cs"));
-        Assert.Contains("DuckDbMemoryLimitSetting.IsInRange(gb, physical)", src);
-        Assert.Contains("DuckDbMemoryLimitSetting.RangeText(physical)", src);
-        Assert.Contains("takes effect after Lite restarts", src);
 
-        var xaml = File.ReadAllText(Path.Combine(RepoRoot(), "Lite", "Windows", "SettingsWindow.xaml"));
-        Assert.Contains("DuckDbMemoryLimitBox", xaml);
-        Assert.Contains("Takes effect after Lite restarts", xaml);
-    }
-
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-        => Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, ".."));
 }

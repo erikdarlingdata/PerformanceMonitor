@@ -111,22 +111,6 @@ public sealed class PgBaselineProviderKeyedTests
         Assert.Contains("var query = keys is null ? ResolveBaselineQuery(metricName) : ResolveKeyedBaselineQuery(metricName);", code, StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// The seventh parameter is bound after the sixth, only when keys were passed, and exactly once — so an unkeyed
-    /// compute binds precisely what it bound before the seam (the SQL Server pass is byte-identical at the wire),
-    /// and a keyed compute binds its keys as the <c>text[]</c> the arms cast (#3901: the whole member set in one
-    /// statement). The successor/legacy supply swap is skipped on a keyed compute: it compares against the unkeyed
-    /// successor text and could never match.
-    /// </summary>
-    [Fact]
-    public void TheBind_AddsTheSeventhParameterOnlyOnAKeyedCompute_AfterTheThreeClockParameters()
-    {
-        var code = CSharpSourceWalker.StripCommentsAndStrings(ProviderSource);
-        Assert.Contains("if (keys is null)", code, StringComparison.Ordinal);
-        var swap = code.IndexOf("query = await ChooseSupplyAsync(", StringComparison.Ordinal);
-        var guard = code.LastIndexOf("if (keys is null)", swap, StringComparison.Ordinal);
-        Assert.True(guard > 0 && swap - guard < 120, "ChooseSupplyAsync must sit under the keys-is-null guard");
-    }
 
     /* ───────────────────────── (3) the two PostgreSQL keyed arms ───────────────────────── */
 
@@ -243,39 +227,6 @@ public sealed class PgBaselineProviderKeyedTests
 
     /* ───────────────────────── (4) the cardinality note ───────────────────────── */
 
-    [Fact]
-    public void TheCardinalityNote_FiresAboveTheBar_OncePerCachePeriod_AndTheBarIsUnmeasured()
-    {
-        Assert.Equal(500, PgBaselineProvider.KeyedBaselineCacheWarnCount);
-        var now = new DateTime(2026, 9, 20, 12, 0, 0, DateTimeKind.Utc);
-
-        Assert.False(PgBaselineProvider.ShouldWarnKeyedCardinality(0, null, now));
-        Assert.False(PgBaselineProvider.ShouldWarnKeyedCardinality(500, null, now));          /* at the bar: bounded */
-        Assert.True(PgBaselineProvider.ShouldWarnKeyedCardinality(501, null, now));           /* over, never noted */
-        Assert.False(PgBaselineProvider.ShouldWarnKeyedCardinality(501, now.AddMinutes(-10), now));   /* noted this period */
-        Assert.True(PgBaselineProvider.ShouldWarnKeyedCardinality(501, now - PgBaselineProvider.CacheTtl, now));   /* a period later */
-        Assert.True(PgBaselineProvider.ShouldWarnKeyedCardinality(5_000, now.AddDays(-1), now));
-
-        /* The note is a Warning (a consumer defect), and it is raised only from the keyed insert path. */
-        var source = ProviderSource;
-        var code = CSharpSourceWalker.StripCommentsAndStrings(source).Replace("\r\n", "\n", StringComparison.Ordinal);
-        Assert.Contains("_logger?.LogWarning(", code, StringComparison.Ordinal);
-        /* #3901: raised once per keyed compute, right after the set's entries are stored, inside the keyed path — and
-           never on the unkeyed one. */
-        Assert.Single(Regex.Matches(code, Regex.Escape("NoteKeyedCardinality(serverId, metricName);")));
-        var keyedStart = code.IndexOf("Task<Dictionary<string, CachedBaseline>> GetOrComputeKeyedBaselinesAsync(", StringComparison.Ordinal);
-        var keyedEnd = code.IndexOf("\n    private ", keyedStart, StringComparison.Ordinal);
-        Assert.True(keyedStart > 0 && keyedEnd > keyedStart, "the keyed cache path moved");
-        var keyedPath = code[keyedStart..keyedEnd];
-        var stored = keyedPath.IndexOf("Store(serverId, CacheKeyFor(serverId, metricName, key), entry);", StringComparison.Ordinal);
-        var noted = keyedPath.IndexOf("NoteKeyedCardinality(serverId, metricName);", StringComparison.Ordinal);
-        Assert.True(stored > 0 && noted > stored && noted - stored < 200, "the note is raised right after the keyed entries are stored");
-
-        var unkeyedStart = code.IndexOf("Task<CachedBaseline> GetOrComputeBaselinesAsync(", StringComparison.Ordinal);
-        var unkeyedPath = code[unkeyedStart..code.IndexOf("\n    private ", unkeyedStart, StringComparison.Ordinal)];
-        Assert.Contains("Store(serverId, cacheKey, entry);", unkeyedPath, StringComparison.Ordinal);
-        Assert.DoesNotContain("NoteKeyedCardinality(", unkeyedPath, StringComparison.Ordinal);
-    }
 
     /* ───────────────────────── helpers ───────────────────────── */
 

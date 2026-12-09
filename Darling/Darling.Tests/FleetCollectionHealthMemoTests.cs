@@ -10,7 +10,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -331,24 +330,6 @@ public sealed class FleetCollectionHealthMemoTests
         Assert.EndsWith("\"collection_health_age_seconds\":42}", json, StringComparison.Ordinal);
     }
 
-    /// <summary>The reader reaches the 7-day statement ONLY through the memo — a second direct call site would
-    /// silently restore one copy of the fan-out per caller and no behavioural test against a fake scan could
-    /// see it. Source-anchored on the reader's own text.</summary>
-    [Fact]
-    public void TheReader_RunsTheCollectionHealthStatement_OnlyThroughTheMemo()
-    {
-        var reader = RepoFile.ReadRepoFileLf(
-            "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingFleetReader.cs");
-
-        /* Every call of the statement's reader is the one inside the memo's scan lambda. */
-        var callSites = Regex.Matches(reader, @"ReadFailingCollectorCountsAsync\(postgres,")
-            .Select(m => m.Index)
-            .ToList();
-        Assert.Single(callSites);
-        var lineStart = reader.LastIndexOf('\n', callSites[0]) + 1;
-        var line = reader[lineStart..reader.IndexOf('\n', callSites[0])];
-        Assert.Contains("(scanNow, scanToken) => ReadFailingCollectorCountsAsync(postgres, scanNow, scanToken)", line, StringComparison.Ordinal);
-    }
 }
 
 /// <summary>

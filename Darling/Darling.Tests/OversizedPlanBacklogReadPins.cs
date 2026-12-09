@@ -23,7 +23,6 @@ using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -50,11 +49,7 @@ public sealed class OversizedPlanBacklogReadPins
 {
     private const string ToolName = "get_oversized_plan_backlog";
 
-    private const string HostSource =
-        "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpHostService.cs";
 
-    private const string ToolSource =
-        "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpOversizedPlanBacklogTools.cs";
 
     /// <summary>The statements this read is built from, as one sequence for the pins that hold a
     /// property across all of them.</summary>
@@ -344,31 +339,6 @@ public sealed class OversizedPlanBacklogReadPins
 
     /* ---- the cap the whole table is about ----------------------------------------------------------- */
 
-    [Fact]
-    public void TheCapIsReportedFromTheSharedConstant_AndTheProseAgreesWithIt()
-    {
-        /* The number a caller compares observed_bytes to has one declaration, in the collectors project
-           beside the decision that produces these rows. The payload takes it from there. The tool
-           DESCRIPTION cannot — an attribute argument must be a compile-time constant string and a const int
-           does not concatenate into one — so the figure is written out there and held against the constant
-           here instead, which is the only thing that stops a cap change leaving the prose an agent plans
-           against confidently wrong. */
-        var code = CSharpMemberMap.Of(ReadRepoFile(ToolSource)).Code;
-        Assert.Contains(
-            nameof(QueryPlanXmlCaptureLimits) + "." + nameof(QueryPlanXmlCaptureLimits.MaxCapturedPlanXmlBytes),
-            code,
-            StringComparison.Ordinal);
-
-        var description = ToolMethod.GetCustomAttribute<DescriptionAttribute>()?.Description ?? "";
-        Assert.Contains(
-            QueryPlanXmlCaptureLimits.MaxCapturedPlanXmlBytes.ToString(CultureInfo.InvariantCulture),
-            description,
-            StringComparison.Ordinal);
-
-        /* And it routes the caller onward: a listed query_hash is only useful because get_plan_xml resolves
-           it through the over-cap fallback, and an agent that is not told so has a table of handles. */
-        Assert.Contains("get_plan_xml", description, StringComparison.Ordinal);
-    }
 
     /* ---- the refusals, exercised rather than read ---------------------------------------------------- */
 

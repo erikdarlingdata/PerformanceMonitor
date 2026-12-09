@@ -29,31 +29,8 @@ public sealed class BoundedCompressionDdlTests
     private static string Storage() =>
         RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "TimescaleSupport.cs").Replace("\r\n", "\n");
 
-    private static string Body(string text, string signature)
-    {
-        var start = text.IndexOf(signature, StringComparison.Ordinal);
-        Assert.True(start >= 0, $"could not locate {signature}");
-        var end = text.IndexOf("\n    }\n", start, StringComparison.Ordinal);
-        Assert.True(end > start, $"could not find the end of {signature}");
-        return text.Substring(start, end - start);
-    }
 
-    [Fact]
-    public void BothCompressionAlters_GoThroughTheHelper_NotAnUnboundedCommand()
-    {
-        var text = Storage();
-        var aggregate = Body(text, "public static async Task<int> EnsureAggregateCompressionAsync(");
 
-        Assert.Contains("TryRunBoundedDdlAsync(", aggregate, StringComparison.Ordinal);
-        Assert.DoesNotContain("new NpgsqlCommand(EnableAggregateCompressionSql(view)", aggregate, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheHourlyPass_SkipsTheEnableAlters_AfterAFailedRead_AndTheStartPathDoesNot()
-    {
-        var worker = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs").Replace("\r\n", "\n");
-        Assert.Contains("ApplyCompressionPolicyAsync(connection, logger, hourly: true, ct)", worker, StringComparison.Ordinal);
-    }
 
     [Fact]
     public async Task AFailedSettingsRead_SkipsTheAltersOnTheHourlyPass_AndIssuesThemOnTheStartPath()

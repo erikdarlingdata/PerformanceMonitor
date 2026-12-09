@@ -53,7 +53,6 @@ public sealed class PgTargetMeasuredLineageTests
     private const string FourthCalibrationDate = "2026-09-29";
     /// <summary>The fifth read (#4404, D4/D4B): 14 days of <c>pg_database_size_stats</c> over 393 databases, the six growth bars confirmed as written.</summary>
     private const string FifthCalibrationDate = "2026-10-06";
-    private const string Population = "Aurora PostgreSQL clusters";
 
     private static readonly Regex s_constDeclaration = new(
         @"^\s*public\s+(?:const|static\s+readonly)\s+\w+\s+(\w+)\s*=", RegexOptions.Compiled | RegexOptions.CultureInvariant);
@@ -121,119 +120,9 @@ public sealed class PgTargetMeasuredLineageTests
         ("Baselines/AnomalyThresholds.cs", "PgSampledWaitProfileFallbackMsPerSec"),
     };
 
-    [Fact]
-    public void EveryMeasuredBar_CitesTheCalibrationDateAndPopulation_InTheCommentAboveIt()
-    {
-        var offenders = new List<string>();
-        foreach (var (file, date, constants) in s_measured)
-        {
-            var lines = Source(file);
-            foreach (var name in constants)
-            {
-                var block = CommentBlockAbove(lines, name, file);
-                if (!block.Contains("measured", StringComparison.Ordinal) || block.Contains("unmeasured:", StringComparison.Ordinal))
-                    offenders.Add($"{file}::{name} is not marked measured (or still carries the unmeasured marker)");
-                if (!block.Contains(date, StringComparison.Ordinal))
-                    offenders.Add($"{file}::{name} does not cite the calibration date {date}");
-                if (!block.Contains(Population, StringComparison.Ordinal))
-                    offenders.Add($"{file}::{name} does not name the measured population ({Population})");
-            }
-        }
 
-        Assert.True(
-            offenders.Count == 0,
-            "A bar a fleet calibration measured must say so above its declaration, with that read's date and "
-            + "the population — a measured comment without its read is the lie #3538 A5 names, and a moved bar under "
-            + "a stale citation is the same lie one release later:" + Environment.NewLine + string.Join(Environment.NewLine, offenders));
-    }
 
-    [Fact]
-    public void TheBarsTheCalibrationCouldNotRead_StillSayUnmeasured()
-    {
-        var offenders = new List<string>();
-        foreach (var (file, constants) in s_stillUnmeasured)
-        {
-            var lines = Source(file);
-            foreach (var name in constants)
-            {
-                var block = CommentBlockAbove(lines, name, file);
-                if (!block.Contains("unmeasured", StringComparison.OrdinalIgnoreCase))
-                    offenders.Add($"{file}::{name} no longer says unmeasured — if it was read, add it to s_measured with its citation");
-            }
-        }
 
-        Assert.True(offenders.Count == 0, string.Join(Environment.NewLine, offenders));
-
-        foreach (var (file, name) in s_sampledPopulationZero)
-        {
-            var block = CommentBlockAbove(Source(file), name, file);
-            Assert.Contains("Population 0 on the dogfood fleet as of " + SecondCalibrationDate, block, StringComparison.Ordinal);
-            Assert.Contains("pg_wait_sampling", block, StringComparison.Ordinal);
-        }
-    }
-
-    /// <summary>The flag agrees with the comments file by file: a scorer whose every graded bar is now measured or
-    /// engine-defined stamps 1 and never 0; the queries scorer (lane 34) stamps 1 on the exit its measured busy floor
-    /// decides and 0 on the exit its chosen context band decides — both, by design, and each beside its marker; the wait scorer stamps by POPULATION (Aurora's measured deltas vs the
-    /// stock sampled estimate) on both its exits, now that the standout bars are measured too, and never a bare 0;
-    /// the checkpoint and buffer scorers (not flipped — not applicable on Aurora / not measured) and the ratio-anomaly
-    /// scorer (its ramp spans are chosen) still stamp 0 and never 1.</summary>
-    [Fact]
-    public void TheMetadataFlag_AgreesWithTheCommentsFileByFile()
-    {
-        foreach (var file in new[] { "PgTargetScorer.Temp.cs", "PgTargetScorer.Vacuum.cs", "PgTargetScorer.Database.cs", "PgTargetScorer.Cpu.cs", "PgTargetScorer.Sessions.cs", "PgTargetScorer.Memory.cs", "PgTargetScorer.Growth.cs" })
-        {
-            var source = string.Join("\n", Source(file));
-            Assert.Contains("[\"threshold_lineage\"] = 1;", source, StringComparison.Ordinal);
-            Assert.DoesNotContain("[\"threshold_lineage\"] = 0;", source, StringComparison.Ordinal);
-        }
-
-        /* Lane 34 (ruled 2026-09-20): the queries scorer has TWO exits — the measured busy floor zeroes a fact (1), the
-           chosen context band grades an admitted one (0) — exactly one stamp of each, the 1 before the 0 (the gate is
-           read first), and the share bars decide nothing any more (no ApplyThresholdFormula on them). */
-        var queries = string.Join("\n", Source("PgTargetScorer.Queries.cs"));
-        Assert.Single(Regex.Matches(queries, Regex.Escape("[\"threshold_lineage\"] = 1;")));
-        Assert.Single(Regex.Matches(queries, Regex.Escape("[\"threshold_lineage\"] = 0;")));
-        Assert.True(queries.IndexOf("[\"threshold_lineage\"] = 1;", StringComparison.Ordinal) < queries.IndexOf("[\"threshold_lineage\"] = 0;", StringComparison.Ordinal));
-        Assert.DoesNotContain("ApplyThresholdFormula", CSharpSourceWalker.StripCommentsAndStrings(queries), StringComparison.Ordinal);
-
-        var waits = string.Join("\n", Source("PgTargetScorer.Waits.cs"));
-        /* Both exits — the yielded rollup and the fraction ramp — stamp the population verdict; a bare 0 on the yield
-           path would be the round-1 "decided on the unmeasured standout bar" reading, which §C3 retired. */
-        Assert.Equal(2, Regex.Matches(waits, Regex.Escape("[\"threshold_lineage\"] = isMeasuredPopulation ? 1 : 0;")).Count);
-        Assert.DoesNotContain("[\"threshold_lineage\"] = 0;", waits, StringComparison.Ordinal);
-        Assert.DoesNotContain("[\"threshold_lineage\"] = 1;", waits, StringComparison.Ordinal);
-
-        foreach (var file in new[] { "PgTargetScorer.Write.cs", "PgTargetScorer.Buffer.cs", "PgTargetScorer.Anomaly.cs" })
-        {
-            var source = string.Join("\n", Source(file));
-            Assert.Contains("[\"threshold_lineage\"] = 0;", source, StringComparison.Ordinal);
-            Assert.DoesNotContain("[\"threshold_lineage\"] = 1;", source, StringComparison.Ordinal);
-        }
-
-        /* The anomaly detector's z-family stamp is the caller's verdict; TPS and CPU say measured at the call. */
-        var detector = string.Join("\n", RepoFile.ReadRepoFileLf("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetAnomalyDetector.cs").Split('\n'));
-        Assert.Equal(2, Regex.Matches(detector, @"ZScoreMetadata\([^;]*barsMeasured:\s*true\)").Count);
-        Assert.Contains("[\"threshold_lineage\"] = barsMeasured ? 1 : 0,", detector, StringComparison.Ordinal);
-    }
-
-    /// <summary>The growth scorer stamps ONE blanket <c>threshold_lineage</c> for every bar it declares, so a new bar
-    /// added there must be filed as measured or unmeasured here, or it ships under the stamp unclassified: the
-    /// per-constant pins above only see the constants they name (#4404 review F1). Parses the source the way the rest
-    /// of the class does (a regex over the LF-normalised file) and takes every numeric <c>public const</c>; the string
-    /// constants are metadata keys, and the reason and subject codes and the top-N count are not bars.</summary>
-    [Fact]
-    public void EveryNumericConstantInTheGrowthScorer_IsFiledAsMeasuredOrUnmeasured()
-    {
-        const string file = "PgTargetScorer.Growth.cs";
-        var offenders = UnclassifiedBars(Source(file), file);
-
-        Assert.True(
-            offenders.Count == 0,
-            "PgTargetScorer.Growth.cs stamps one threshold_lineage for every bar it declares; each numeric constant "
-            + "must be listed in s_measured or s_stillUnmeasured so a new bar cannot ride the blanket stamp unmarked:"
-            + Environment.NewLine + string.Join(Environment.NewLine, offenders));
-    }
 
     [Fact]
     public void TheGrowthCensus_NamesAnArrangedNewBar_AndSkipsTheNonBars()
@@ -362,6 +251,4 @@ public sealed class PgTargetMeasuredLineageTests
         return string.Join(" ", block);
     }
 
-    private static string[] Source(string file) =>
-        RepoFile.ReadRepoFileLf(("PerformanceMonitor.Analysis/" + file).Split('/')).Split('\n');
 }

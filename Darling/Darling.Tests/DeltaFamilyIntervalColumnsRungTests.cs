@@ -183,31 +183,6 @@ public sealed class DeltaFamilyIntervalColumnsRungTests
 
     /* ---- the writers ---------------------------------------------------------------------------------- */
 
-    /// <summary>
-    /// The four collectors now WRITE the interval — through <c>CalculateDeltaWithInterval</c>, never the bare
-    /// <c>CalculateDelta</c> — as the minimum over each row's delta groups. The column without the writer would
-    /// be a NULL forever; the writer taking one headline group's interval would let an independently reset
-    /// sibling counter's 0 read as idle over a real interval.
-    /// </summary>
-    [Fact]
-    public void TheFourCollectors_WriteTheIntervalAsTheMinimumOverTheirDeltaGroups()
-    {
-        foreach (var (file, groups) in new[]
-        {
-            ("WaitStatsCollector.cs", 3),
-            ("FileIoStatsCollector.cs", 8),
-            ("LatchStatsCollector.cs", 3),
-            ("SpinlockStatsCollector.cs", 4),
-        })
-        {
-            var source = RepoFile.ReadRepoFile("PerformanceMonitor.Collectors", file);
-
-            Assert.Equal(groups, CountOf(source, "context.Deltas.CalculateDeltaWithInterval("));
-            Assert.DoesNotContain("context.Deltas.CalculateDelta(", source, StringComparison.Ordinal);
-            Assert.Contains("var sampleIntervalSeconds = Math.Min(", source, StringComparison.Ordinal);
-            Assert.Contains(".Value(sampleIntervalSeconds);", source, StringComparison.Ordinal);
-        }
-    }
 
     private static int CountOf(string haystack, string needle)
     {

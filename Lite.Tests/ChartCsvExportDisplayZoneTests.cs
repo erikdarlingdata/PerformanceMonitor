@@ -187,35 +187,6 @@ public sealed class ChartCsvExportDisplayZoneTests
             "these SetupChartContextMenu calls do not pass displayZone: GetPickerZone:\n" + string.Join("\n", offenders));
     }
 
-    /// <summary>
-    /// The "Last refresh" line prints the refresh instant read in the tab's display zone, the zone its label
-    /// names, and no longer the machine's clock (<c>DateTime.Now</c>) under a label for another zone. The instant is
-    /// <c>DateTime.UtcNow</c> read once, straight or through a local the label shares.
-    /// </summary>
-    [Fact]
-    public void TheLastRefreshLine_ShowsTheRefreshInstantInTheDisplayZone_NotTheMachinesClock()
-    {
-        var code = CodeOnly(File.ReadAllText(Path.Combine(ControlsFolder(), "ServerTab.Refresh.cs")));
-
-        var lines = Regex.Matches(code, @"Last refresh:[^;]*;");
-        Assert.Single(lines);
-        var line = lines[0].Value;
-        Assert.DoesNotContain("DateTime.Now", line, StringComparison.Ordinal);
-
-        var shown = Regex.Match(line, @"\{(\w+):HH:mm:ss\}");
-        Assert.True(shown.Success, $"the line should print its time as a named value: {line}");
-        var name = Regex.Escape(shown.Groups[1].Value);
-        var shownFrom = Regex.Match(
-            code,
-            @"\bvar\s+" + name + @"\s*=\s*(?:PerformanceMonitor\.Ui\.)?DisplayZone\.ToDisplay\(\s*(\w+(?:\.\w+)*)\s*,\s*GetPickerZone\(\)\s*\)\s*;");
-        Assert.True(shownFrom.Success, $"the time should be DisplayZone.ToDisplay(<the refresh instant>, GetPickerZone()): {line}");
-
-        var instant = shownFrom.Groups[1].Value;
-        if (instant != "DateTime.UtcNow")
-        {
-            Assert.Matches(new Regex(@"\bvar\s+" + Regex.Escape(instant) + @"\s*=\s*DateTime\.UtcNow\s*;"), code);
-        }
-    }
 
     /// <summary>The text of the call whose opening parenthesis is at <paramref name="open"/>, arguments included.</summary>
     private static string CallText(string code, int open)

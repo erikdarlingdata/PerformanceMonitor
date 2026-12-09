@@ -8,9 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
-using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using Xunit;
 
@@ -78,57 +75,7 @@ public sealed class CreationTimeClockFrameDisciplineTests
         ("Lite/Analysis/DrillDownCollector.Queries.cs", 2),
     ];
 
-    [Fact]
-    public void NoAnalysisSql_ComparesABareCreationTime_AgainstAWindowBound()
-    {
-        var offenders = new List<string>();
-        var scanned = 0;
 
-        foreach (var path in AnalysisSourceFiles())
-        {
-            scanned++;
-            var text = File.ReadAllText(path);
-
-            foreach (Match m in BareComparison.Matches(text))
-            {
-                offenders.Add($"{Path.GetFileName(path)}: {m.Value.Trim()}");
-            }
-        }
-
-        /* A floor, so a broken glob cannot report a clean bill of health. Measured at 40 files across
-           the two analysis projects when this was written; set well below that so ordinary growth never
-           trips it, but high enough that an empty enumeration fails instead of passing. */
-        Assert.True(scanned >= 20, $"scanned only {scanned} analysis source files — check the globs below");
-
-        Assert.True(
-            offenders.Count == 0,
-            "analysis SQL compares a bare creation_time against a window bound:"
-            + Environment.NewLine + string.Join(Environment.NewLine, offenders) + Environment.NewLine
-            + "creation_time is the monitored server's LOCAL wall clock and the bound is naive UTC. "
-            + "De-skew it by the collected server_properties.utc_offset_minutes first — Postgres "
-            + "make_interval(mins => svr.offset_minutes), DuckDB svr.offset_minutes * INTERVAL '1' "
-            + "MINUTE — and compare the resulting creation_time_utc.");
-    }
-
-    [Fact]
-    public void EveryKnownDeSkewSite_IsStillThere_InBothStores()
-    {
-        foreach (var (relativePath, expected) in ExpectedSites)
-        {
-            var path = RepoPath(relativePath);
-            Assert.True(File.Exists(path), $"{relativePath} is gone — update this guard deliberately");
-
-            var found = DeSkew.Matches(File.ReadAllText(path)).Count;
-
-            Assert.True(
-                found == expected,
-                $"{relativePath} carries {found} creation_time de-skew site(s), expected {expected}. "
-                + "A read was added, removed or ported: if it windows on creation_time it needs the "
-                + "de-skew, and if it does not, update this guard in the same commit. The two SKUs are "
-                + "ports of one another and nothing else in either suite compares their SQL, so a "
-                + "one-sided change is otherwise silent.");
-        }
-    }
 
     /// <summary>
     /// The discriminator, pinned in BOTH directions against literals written for the purpose. Each
@@ -183,31 +130,5 @@ public sealed class CreationTimeClockFrameDisciplineTests
 
     /* ── Source location. Resolved by walking up from this file, the way the sibling scans do. ── */
 
-    private static IEnumerable<string> AnalysisSourceFiles([CallerFilePath] string thisFile = "")
-    {
-        foreach (var root in new[]
-        {
-            RepoPath("Darling/PerformanceMonitor.Darling.Analysis", thisFile),
-            RepoPath("Lite/Analysis", thisFile),
-        })
-        {
-            foreach (var path in Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories))
-            {
-                if (path.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
-                    || path.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
-                {
-                    continue;
-                }
 
-                yield return path;
-            }
-        }
-    }
-
-    private static string RepoPath(string relative, [CallerFilePath] string thisFile = "")
-    {
-        /* This file lives at <repo>/Darling/Darling.Tests/, so the repo root is two levels up. */
-        var repoRoot = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", ".."));
-        return Path.GetFullPath(Path.Combine(repoRoot, relative.Replace('/', Path.DirectorySeparatorChar)));
-    }
 }

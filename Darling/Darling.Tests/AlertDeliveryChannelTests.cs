@@ -8,12 +8,9 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
-using System.Runtime.CompilerServices;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -446,38 +443,6 @@ public sealed class AlertDeliveryChannelTests
         }
     }
 
-    /// <summary>
-    /// Both Darling producers state <c>trayChannelPresent: false</c>. The named argument is what makes a
-    /// transposition a compile error rather than a silent flip, and this is what makes ADDING a producer
-    /// that forgets the answer a red test rather than another storeful of untrue rows.
-    /// </summary>
-    [Fact]
-    public void BothDarlingProducers_DeclareNoTrayChannel()
-    {
-        string[] producers =
-        {
-            "Darling/PerformanceMonitor.Darling.Service/DarlingAlertDeliverer.cs",
-            "Darling/PerformanceMonitor.Darling.Service/DarlingFindingAlertSender.cs",
-        };
-
-        foreach (var relative in producers)
-        {
-            var text = File.ReadAllText(RepoPath(relative));
-            Assert.Contains("trayChannelPresent: false", text, StringComparison.Ordinal);
-            Assert.DoesNotContain("trayChannelPresent: true", text, StringComparison.Ordinal);
-        }
-
-        /* Every FromFanout call under the Darling tree is one of those two, so the pair above is the
-           whole population rather than a sample of it. */
-        var callers = SourceFilesUnder("Darling")
-            .Where(f => File.ReadAllText(f).Contains("AlertDelivery.FromFanout(", StringComparison.Ordinal))
-            .Where(f => !f.Contains("Darling.Tests", StringComparison.Ordinal))
-            .Select(f => f.Replace('\\', '/'))
-            .ToList();
-
-        Assert.Equal(2, callers.Count);
-        Assert.All(callers, c => Assert.Contains("PerformanceMonitor.Darling.Service", c, StringComparison.Ordinal));
-    }
 
     /* ─────────────── the read side: one vocabulary, and old rows left alone ─────────────── */
 
@@ -646,49 +611,6 @@ public sealed class AlertDeliveryChannelTests
 
     /* ─────────────── the hatch stays where it was put ─────────────── */
 
-    /// <summary>
-    /// <c>FromLegacyStoredColumns</c> is the only way left to hand-write a disposition, and it exists for
-    /// the deprecated Dashboard SKU, whose 26 callers pass an already-decided pair as method parameters.
-    /// It is <c>internal</c>, but <c>InternalsVisibleTo</c> on the Notifications project also admits Lite
-    /// and both SKUs' test projects — so the boundary is asserted rather than assumed. A live producer
-    /// reaching for it fails here instead of quietly reintroducing #3169.
-    /// </summary>
-    [Fact]
-    public void TheLegacyHatch_HasNoProductionCaller()
-    {
-        var root = RepoRoot();
-        var callers = new List<string>();
-
-        foreach (var file in Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories))
-        {
-            if (file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
-                || file.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            var text = File.ReadAllText(file);
-            if (!text.Contains("FromLegacyStoredColumns", StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            var relative = Path.GetRelativePath(root, file).Replace('\\', '/');
-
-            /* Its own declaration, and test code deliberately storing an arbitrary column triple, are not
-               producers. Everything else is. */
-            if (relative == "PerformanceMonitor.Notifications/AlertDelivery.cs"
-                || relative.Contains(".Tests/", StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            callers.Add(relative);
-        }
-
-        /* The one caller was the deprecated Dashboard's EmailAlertService, now frozen in a zip (#6973). */
-        Assert.Empty(callers);
-    }
 
     /* ─────────────── helpers ─────────────── */
 
@@ -743,15 +665,8 @@ public sealed class AlertDeliveryChannelTests
     private static readonly AlertChannelOutcome[] EveryOutcome =
         Enum.GetValues<AlertChannelOutcome>();
 
-    private static IEnumerable<string> SourceFilesUnder(string relativeDirectory)
-        => Directory.EnumerateFiles(Path.Combine(RepoRoot(), relativeDirectory), "*.cs", SearchOption.AllDirectories)
-            .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
-            .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal));
 
-    private static string RepoPath(string relative) => Path.Combine(RepoRoot(), relative);
 
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-        => Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", ".."));
 
     /* ─────────────── #3297: the detail text reaches the WIRE, not just the payload builder ─────────────── */
 

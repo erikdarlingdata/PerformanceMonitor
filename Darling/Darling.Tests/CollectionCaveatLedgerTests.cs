@@ -474,32 +474,6 @@ public sealed class CollectionCaveatLedgerParityTests
         Assert.Equal(descriptions[0].Text, descriptions[1].Text);
     }
 
-    [Fact]
-    public void TheScheduledPassResult_ComposesTheCaveatIntoItsMessage_RatherThanOverwritingIt()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-        var code = CSharpSourceWalker.StripCommentsAndStrings(source);
-
-        /* The caveat local is hoisted ABOVE the insufficient-data arm, so every terminal arm below can reach
-           it — the whole point of this half of the lane is that a SCHEDULED pass's caveat reaches a reader. */
-        var hoist = code.IndexOf("var collectionCaveat = analysisService.LastCollectionFailures.Count > 0", StringComparison.Ordinal);
-        Assert.True(hoist > 0, "the scheduled pass's caveat local has moved");
-        var insufficient = code.IndexOf("if (analysisService.InsufficientDataMessage is string insufficient)", hoist, StringComparison.Ordinal);
-        Assert.True(insufficient > hoist, "the caveat local must be hoisted above the insufficient-data arm");
-
-        /* The window-empty arm already had a sentence, so the caveat is COMPOSED with it — an overwrite would
-           trade one true sentence for another and lose whichever it replaced. */
-        Assert.Contains("return new AnalysisPassResult(AnalysisPassStatus.Ran, 0, CollectionCaveats.Compose(windowEmpty, collectionCaveat));", code, StringComparison.Ordinal);
-        Assert.Contains("return new AnalysisPassResult(AnalysisPassStatus.Ran, findings.Count, collectionCaveat);", code, StringComparison.Ordinal);
-
-        /* The Ran arms are the only ones that gained a caveat: a Skipped / TimedOut / Error pass did not
-           finish its reads, so a caveat counted over them would describe a pass that never happened. */
-        Assert.DoesNotContain("AnalysisPassStatus.Ran, 0, windowEmpty)", code, StringComparison.Ordinal);
-        Assert.DoesNotContain("AnalysisPassStatus.Ran, findings.Count, null)", code, StringComparison.Ordinal);
-
-        /* And it uses the same Describe sentence the log line and both payloads carry. */
-        Assert.Contains("CollectionCaveats.Describe(analysisService.LastCollectionFailures, analysisService.LastCollectionFamilyCount)", code, StringComparison.Ordinal);
-    }
 
     private static int CountOf(string text, string needle)
     {

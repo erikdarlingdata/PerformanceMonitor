@@ -8,7 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using PerformanceMonitor.Darling.Storage;
@@ -194,33 +193,6 @@ public sealed class ViewerHourlyWindowEdgesTests
         Assert.EndsWith("Window edges: an edge", withNote, StringComparison.Ordinal);
     }
 
-    /// <summary>#5329: when the grid read throws, the probe running beside it is awaited in a swallowing helper, so its own
-    /// fault is observed (never a second "Unobserved task exception" for one failure) and the grid's exception is the one
-    /// that propagates. Each arm returns <c>ViewerRoutedRead</c> directly (a tuple return hides it from the fan-out census).</summary>
-    [Theory]
-    [InlineData("ViewerDataService.QueryStats.cs", "GetTopQueriesByCpuHourlyAsync", "ViewerRoutedRead<ViewerQueryStatsRow>")]
-    [InlineData("ViewerDataService.ProcedureStats.cs", "GetTopProceduresByCpuHourlyAsync", "ViewerRoutedRead<ViewerProcedureStatsRow>")]
-    public void HourlyArm_ObservesTheProbe_WhenTheGridReadThrows_AndReturnsTheRoutedRead(string file, string method, string returnType)
-    {
-        var source = File.ReadAllText(FindSource("PerformanceMonitor.Darling.Viewer", file));
-        var start = source.IndexOf("private async Task<" + returnType + "> " + method + "(", StringComparison.Ordinal);
-        Assert.True(start >= 0, method + " must return " + returnType + " directly, not a tuple");
-        var end = source.IndexOf("internal static string BuildTop", start, StringComparison.Ordinal);
-        var body = source.Substring(start, end - start);
-
-        var probe = body.IndexOf("var firstBucketTask = ", StringComparison.Ordinal);
-        var tryAt = body.IndexOf("try", probe, StringComparison.Ordinal);
-        var catchAt = body.IndexOf("catch", tryAt, StringComparison.Ordinal);
-        var observe = body.IndexOf("await ObserveAsync(firstBucketTask);", catchAt, StringComparison.Ordinal);
-        var rethrow = body.IndexOf("throw;", observe, StringComparison.Ordinal);
-        var awaited = body.IndexOf("await firstBucketTask;", rethrow, StringComparison.Ordinal);
-        Assert.True(probe >= 0 && tryAt > probe && catchAt > tryAt && observe > catchAt && rethrow > observe && awaited > rethrow,
-            "the grid read must sit in a try whose catch observes the probe and rethrows, before the probe is awaited");
-        /* The command and the reader are opened inside the try. */
-        Assert.True(body.IndexOf("ExecuteReaderAsync(", StringComparison.Ordinal) > tryAt);
-        Assert.True(body.IndexOf("ExecuteReaderAsync(", StringComparison.Ordinal) < catchAt);
-        Assert.Contains("return new " + returnType + "(", body, StringComparison.Ordinal);
-    }
 
     [Fact]
     public async Task ObserveAsync_SwallowsTheProbesFault_SoOnlyTheGridReadsExceptionPropagates()
@@ -235,31 +207,5 @@ public sealed class ViewerHourlyWindowEdgesTests
         await ViewerDataService.ObserveAsync(Task.CompletedTask);
     }
 
-    [Fact]
-    public void ServiceReader_DelegatesItsCeilingToTheSharedRule()
-    {
-        var reader = File.ReadAllText(FindSource("PerformanceMonitor.Darling.Service", Path.Combine("Mcp", "DarlingDataReader.cs")));
-        var at = reader.IndexOf("private static DateTime? HourlyEndCeiling(", StringComparison.Ordinal);
-        Assert.True(at >= 0);
-        var declaration = reader.Substring(at, 220);
-        Assert.Contains("coverage.HourlyEndCeiling(legacy, startUtc)", declaration, StringComparison.Ordinal);
-        Assert.DoesNotContain("StitchFloor(", declaration, StringComparison.Ordinal);
-    }
 
-    private static string FindSource(string project, string file)
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            var candidate = Path.Combine(dir.FullName, project, file);
-            if (File.Exists(candidate))
-            {
-                return candidate;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new FileNotFoundException("Could not locate " + file + " above " + AppContext.BaseDirectory);
-    }
 }

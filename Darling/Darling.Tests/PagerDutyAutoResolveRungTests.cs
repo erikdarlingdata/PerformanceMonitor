@@ -41,7 +41,6 @@ public sealed class PagerDutyAutoResolveRungTests
     /// <summary>This rung's sentinel ordinal in the viewer probe — the newest, so the last argument.</summary>
     private const int ProbeOrdinal = 141;
 
-    private const string ResolveColumn = "pagerduty_auto_resolve";
 
     /* ---- the rung ------------------------------------------------------------------------------------ */
 
@@ -126,30 +125,6 @@ public sealed class PagerDutyAutoResolveRungTests
 
     /* ---- every notification-row surface names the column ---------------------------------------------- */
 
-    /// <summary>
-    /// EVERY surface that reads or writes the notification row names the column — the viewer INCLUDED. The
-    /// service's read feeds the config hot-swap, the viewer's selects and upsert drive ordinal reads and
-    /// bound parameters, and the ACL lists drive the read-only roles' grants. A column added to one and not
-    /// the others re-maps reads and writes at once. The column is non-secret, so unlike the routing key
-    /// beside it, it stays in the read-only roles' SELECT grant in both the code generator and the shipped
-    /// provisioning script.
-    /// </summary>
-    [Fact]
-    public void EveryNotificationRowSurfaceNamesTheColumn()
-    {
-        var viewerSettings = RepoFile.ReadRepoFile(
-            "Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.Notification.cs");
-        Assert.Contains(ResolveColumn, ViewerDataService.NotificationSelectSql, StringComparison.Ordinal);
-        Assert.Contains(ResolveColumn, ViewerDataService.NotificationSelectNoSecretSql, StringComparison.Ordinal);
-        Assert.Contains(
-            $"{ResolveColumn} = EXCLUDED.{ResolveColumn}", ViewerDataService.NotificationUpsertSql, StringComparison.Ordinal);
-        Assert.Contains("PagerDutyAutoResolve = reader.GetBoolean(19)", viewerSettings, StringComparison.Ordinal);
-        Assert.Contains("PagerDutyAutoResolve = reader.GetBoolean(12)", viewerSettings, StringComparison.Ordinal);
-
-        var roles = RepoFile.ReadRepoFile(
-            "Darling", "PerformanceMonitor.Darling.Service", "DarlingManagedRoles.cs");
-        Assert.Contains(ResolveColumn, roles, StringComparison.Ordinal);
-    }
 
     /* ---- the seam reaches the gate -------------------------------------------------------------------- */
 

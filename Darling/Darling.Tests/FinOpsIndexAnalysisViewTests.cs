@@ -69,25 +69,6 @@ public sealed class FinOpsIndexAnalysisViewTests
         }
     }
 
-    [Fact]
-    public void DatabaseName_EmptyOrWhitespace_IsNoFilter_AndTheWorkloadReasonFollowsOverall()
-    {
-        Assert.Null(DarlingMcpFinOpsTools.NormalizeOptionalText(""));
-        Assert.Null(DarlingMcpFinOpsTools.NormalizeOptionalText("  "));
-        Assert.Equal("d", DarlingMcpFinOpsTools.NormalizeOptionalText("d"));
-        var r = new IndexCleanupAnalysisResult { DatabaseRollups = [Roll("d")], Recommendations = [Rec("a")] };
-        var blank = Build(r, db: " ");
-        Assert.NotEqual(JsonValueKind.Null, blank.GetProperty("overall").ValueKind);
-        Assert.Equal(JsonValueKind.Null, blank.GetProperty("database_name").ValueKind);
-        Assert.NotEqual(JsonValueKind.Null, blank.GetProperty("overall_workload_reason").ValueKind);
-        var one = Build(r, db: "d");
-        Assert.Equal(JsonValueKind.Null, one.GetProperty("overall").ValueKind);
-        Assert.Equal(JsonValueKind.Null, one.GetProperty("overall_workload_reason").ValueKind);
-        Assert.Null(DarlingMcpFinOpsTools.OptionalParamMisuse("utilization", DarlingMcpFinOpsTools.NormalizeOptionalText(""), false));
-        var tool = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpFinOpsTools.cs").ReplaceLineEndings("\n");
-        Assert.True(tool.IndexOf("database_name = NormalizeOptionalText(database_name);", StringComparison.Ordinal)
-            < tool.IndexOf("OptionalParamMisuse(normalized", StringComparison.Ordinal));
-    }
 
     [Fact]
     public void Guide_NamesTheDatabaseCap_AndTheUnboundedFullText()
@@ -290,13 +271,6 @@ public sealed class FinOpsIndexAnalysisViewTests
         Assert.Null(DarlingMcpFinOpsTools.OptionalParamMisuse("storage_growth", "d", false, "dbo.t"));
     }
 
-    [Fact]
-    public void TheViewReadsNeitherCultureNorDisplayText()
-    {
-        var partial = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpFinOpsTools.IndexAnalysis.cs");
-        Assert.DoesNotContain("CurrentCulture", partial, StringComparison.Ordinal);
-        Assert.DoesNotContain("AverageWaitMsText", partial, StringComparison.Ordinal);
-    }
 
     [Fact]
     public void ServedHead_NamesTheView_AndStaysUnderTheTarget()

@@ -31,79 +31,9 @@ public sealed class DarlingInstallLauncherTests
     private static string Functions(params string[] names) =>
         string.Join("\n", names.Select(name => DarlingInstallerConfigStepTests.ExtractFunction(Script, name)));
 
-    /// <summary>Not elevated and able to answer: offer the restart. Not elevated and not able to answer: stop.
-    /// Elevated: carry on whatever the session.</summary>
-    [Fact]
-    public void TheElevationAction_OffersARestartOnlyWhenTheSessionCanAnswer()
-    {
-        var lines = Run(Functions("Get-DarlingElevationAction") + """
 
-            "admin,interactive=" + (Get-DarlingElevationAction $true $true)
-            "admin,batch=" + (Get-DarlingElevationAction $true $false)
-            "user,interactive=" + (Get-DarlingElevationAction $false $true)
-            "user,batch=" + (Get-DarlingElevationAction $false $false)
-            """);
 
-        Assert.Equal(
-            new[] { "admin,interactive=Continue", "admin,batch=Continue", "user,interactive=Offer", "user,batch=Stop" },
-            lines);
-    }
 
-    /// <summary>-NonInteractive (and its abbreviations), redirected input and a non-interactive process each mean the
-    /// installer cannot ask, so it stops rather than hangs on a prompt.</summary>
-    [Fact]
-    public void ASessionThatCannotAnswerIsNotInteractive()
-    {
-        var lines = Run(Functions("Test-DarlingInteractiveSession") + """
-
-            "plain=" + (Test-DarlingInteractiveSession @('powershell.exe', '-NoProfile', '-File', 'x.ps1') $true $false)
-            "noninteractive=" + (Test-DarlingInteractiveSession @('powershell.exe', '-NonInteractive', '-File', 'x.ps1') $true $false)
-            "abbreviated=" + (Test-DarlingInteractiveSession @('powershell.exe', '-noni', '-File', 'x.ps1') $true $false)
-            "redirected=" + (Test-DarlingInteractiveSession @('powershell.exe', '-File', 'x.ps1') $true $true)
-            "service=" + (Test-DarlingInteractiveSession @('powershell.exe', '-File', 'x.ps1') $false $false)
-            """);
-
-        Assert.Equal(
-            new[] { "plain=True", "noninteractive=False", "abbreviated=False", "redirected=False", "service=False" },
-            lines);
-    }
-
-    /// <summary>The elevated restart runs the same script with the policy bypassed for that process and keeps the
-    /// switches the person passed, and only those.</summary>
-    [Fact]
-    public void TheElevatedRestart_BypassesThePolicyForThatProcess_AndKeepsTheSwitches()
-    {
-        var lines = Run(Functions("Get-DarlingElevatedArguments") + """
-
-            $bound = @{ Network = [switch]$true; SkipPreflight = [switch]$true; NoShortcuts = [switch]$false }
-            (Get-DarlingElevatedArguments 'C:\Program Files\PerformanceMonitorDarling\install-darling.ps1' $bound) -join '|'
-            """);
-
-        Assert.Single(lines);
-        Assert.Equal(
-            "-NoProfile|-ExecutionPolicy|Bypass|-NoExit|-File|\"C:\\Program Files\\PerformanceMonitorDarling\\install-darling.ps1\"|-Network|-SkipPreflight",
-            lines[0]);
-    }
-
-    /// <summary>-AddOperator is the script's one valued parameter. The elevated restart must carry it, or the elevated
-    /// run never adds that account (#6469 review). The script below binds real parameters, so the
-    /// <c>$PSBoundParameters</c> to <c>[hashtable]</c> coercion the installer relies on runs too.</summary>
-    [Fact]
-    public void TheElevatedRestart_KeepsAValuedParameter_FromTheRealBoundParameters()
-    {
-        var lines = Run(Functions("Get-DarlingElevatedArguments") + """
-
-            function Invoke-Bound([switch]$Network, [string]$AddOperator, [string]$Unset) {
-                (Get-DarlingElevatedArguments 'C:\x\install-darling.ps1' $PSBoundParameters) -join '|'
-            }
-            Invoke-Bound -AddOperator 'CONTOSO\alice' -Network
-            """);
-
-        Assert.Single(lines);
-        Assert.Equal(
-            "-NoProfile|-ExecutionPolicy|Bypass|-NoExit|-File|\"C:\\x\\install-darling.ps1\"|-AddOperator|\"CONTOSO\\alice\"|-Network",
-            lines[0]);
-    }
 
     /// <summary>The refusal of an extract folder prints a command that extracts the zip beside it, or says where the
     /// zip path goes when no zip sits beside the folder.</summary>

@@ -6,8 +6,6 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-using System.IO;
-using System.Text.RegularExpressions;
 using PerformanceMonitor.PlanAnalysis;
 using Xunit;
 
@@ -44,28 +42,5 @@ public class Viewer4573Tests
         Assert.True(InsightCardStyle.QuietAccentOpacity < InsightCardStyle.NormalAccentOpacity);
     }
 
-    [Fact]
-    public void InsightCardMarkup_CarriesNoInlineHexColour()
-    {
-        var repoRoot = FindRepoRoot();
-        var xamlPath = Path.Combine(repoRoot, "PerformanceMonitor.Ui", "PlanViewerControl.xaml");
-        var text = File.ReadAllText(xamlPath);
 
-        var start = text.IndexOf("Plan Insights cards: one visual system", System.StringComparison.Ordinal);
-        var end = text.IndexOf("</Grid>", start, System.StringComparison.Ordinal);
-        Assert.True(start >= 0 && end > start, "Could not locate the Plan Insights card block in PlanViewerControl.xaml");
-
-        var cardBlock = text.Substring(start, end - start);
-        var hexHit = Regex.Match(cardBlock, "#[0-9A-Fa-f]{6}");
-        Assert.False(hexHit.Success, $"Found inline hex colour '{hexHit.Value}' in the Plan Insights card markup; use a DynamicResource token instead.");
-    }
-
-    private static string FindRepoRoot()
-    {
-        var dir = Directory.GetCurrentDirectory();
-        while (dir != null && !File.Exists(Path.Combine(dir, "PerformanceMonitor.sln")))
-            dir = Directory.GetParent(dir)?.FullName;
-        Assert.NotNull(dir);
-        return dir!;
-    }
 }

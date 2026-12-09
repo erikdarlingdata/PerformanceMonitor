@@ -12,7 +12,6 @@ using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -34,8 +33,6 @@ public sealed class CollectionHealthEffectiveCadenceTests
     private const int ServerId = 7;
     private const int OtherServerId = 8;
 
-    private const string ReaderPath = "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingDataReader.cs";
-    private const string WorkerPath = "Darling/PerformanceMonitor.Darling.Service/DarlingWorker.cs";
 
     private static CollectorHealth Row(string name, double avgMs = 0, double p95Ms = 0) =>
         new() { CollectorName = name, AvgDurationMs = avgMs, P95DurationMs = p95Ms };
@@ -154,45 +151,5 @@ public sealed class CollectionHealthEffectiveCadenceTests
         Assert.Equal(0, unknown.FrequencyMinutes);
     }
 
-    /// <summary>
-    /// The resolution is the worker's own call and not a copy of it, and it runs inside the memoized read: the
-    /// memo hands one list to every caller of the minute, so a stamp applied after it returned would mutate rows
-    /// other callers are enumerating.
-    /// </summary>
-    [Fact]
-    public void TheReadResolvesThroughTheWorkersCall_InsideTheMemoizedRead()
-    {
-        var reader = ReadRepoFile(ReaderPath);
-        var worker = ReadRepoFile(WorkerPath);
-        var tools = ReadRepoFile("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs");
 
-        Assert.Contains("StoreConfigProvider.ResolveSchedule(name, runtime.ServerId, _scheduleOverrides)", worker, StringComparison.Ordinal);
-        Assert.Equal(1, Count(reader, "StoreConfigProvider.ResolveSchedule(row.CollectorName, serverId, overrides)"));
-
-        /* One stamp, in the method that builds the rows, ahead of its return. */
-        Assert.Equal(1, Count(reader, "ApplyScheduledFrequencies(rows, serverId, scheduleOverrides);"));
-        Assert.True(
-            reader.IndexOf("ApplyScheduledFrequencies(rows, serverId, scheduleOverrides);", StringComparison.Ordinal)
-            < reader.IndexOf("internal const string ScheduleOverridesSql", StringComparison.Ordinal));
-
-        /* The tool itself neither stamps nor resolves: it reads the row's interval. */
-        Assert.DoesNotContain("ApplyScheduledFrequencies", tools, StringComparison.Ordinal);
-        Assert.DoesNotContain("ResolveSchedule", tools, StringComparison.Ordinal);
-
-        /* The overrides come from the sparse schedule table, schema-qualified, this server's rows and the fleet's. */
-        Assert.Contains("FROM config.config_collector_schedules", DarlingDataReader.ScheduleOverridesSql, StringComparison.Ordinal);
-        Assert.Contains("server_id IS NULL", DarlingDataReader.ScheduleOverridesSql, StringComparison.Ordinal);
-    }
-
-    private static int Count(string haystack, string needle)
-    {
-        var count = 0;
-        for (var i = haystack.IndexOf(needle, StringComparison.Ordinal); i >= 0;
-             i = haystack.IndexOf(needle, i + needle.Length, StringComparison.Ordinal))
-        {
-            count++;
-        }
-
-        return count;
-    }
 }

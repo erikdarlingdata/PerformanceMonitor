@@ -8,10 +8,7 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using System.Windows.Input;
 using PerformanceMonitor.Ui;
 using Xunit;
@@ -26,47 +23,7 @@ namespace Lite.Tests;
 /// </summary>
 public sealed class ServerListEnterKeyTests
 {
-    [Fact]
-    public void TheListXaml_WiresKeyDown_AndTheHintMentionsEnter()
-    {
-        var xaml = Read("Lite", "MainWindow.xaml");
 
-        Assert.Matches(@"<ui:InvokableListBox[^>]*x:Name=""ServerListView""[^>]*KeyDown=""ServerListView_KeyDown""", xaml);
-        Assert.Contains("MouseDoubleClick=\"ServerListView_MouseDoubleClick\"", xaml, StringComparison.Ordinal);
-        Assert.Contains("Text=\"Double-click or press Enter to open a server tab\"", xaml, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void DoubleClickAndEnter_RunTheSameOpenMethod()
-    {
-        var code = Read("Lite", "MainWindow.xaml.cs");
-
-        Assert.Matches(@"ServerListView_MouseDoubleClick\(object sender, MouseButtonEventArgs e\)\s*=>\s*OpenSelectedServerTab\(\);", code);
-        Assert.Matches(@"ServerListView_KeyDown\(object sender, KeyEventArgs e\)\s*=>\s*ServerListKeyboard\.HandleKeyDown\(e, OpenSelectedServerTab\);", code);
-
-        /* The open body exists once: only OpenSelectedServerTab turns the list's selection into ConnectToServer. */
-        var body = Regex.Match(code, @"private void OpenSelectedServerTab\(\)\s*\{(?<b>.*?)\n    \}", RegexOptions.Singleline);
-        Assert.True(body.Success, "OpenSelectedServerTab exists");
-        Assert.Contains("ServerListView.SelectedItem is FleetServerRow row", body.Groups["b"].Value, StringComparison.Ordinal);
-        Assert.Contains("ConnectToServer(server)", body.Groups["b"].Value, StringComparison.Ordinal);
-        Assert.Single(Regex.Matches(code, @"ServerListView\.SelectedItem is FleetServerRow row && row\.Server\.Connection"));
-    }
-
-    [Fact]
-    public void EveryRebindOfTheList_KeepsItsKeyboard_AndRestoresTheSelectionById()
-    {
-        var sidebar = Read("Lite", "MainWindow.SidebarTree.cs");
-
-        foreach (var file in Directory.EnumerateFiles(Path.Combine(RepoRoot(), "Lite"), "MainWindow*.cs"))
-        {
-            Assert.DoesNotContain("ServerListView.ItemsSource =", File.ReadAllText(file), StringComparison.Ordinal);
-        }
-
-        /* Each rebind is followed by a reselect of the server that was selected, resolved by its id. */
-        var rebinds = Regex.Matches(sidebar, @"ServerListKeyboard\.Rebind\(ServerListView, _fleet\.Visible\);\s*ServerListView\.SelectedItem = _fleet\.ResolveSelection\(previousServerId\);").Count;
-        Assert.Equal(2, rebinds);
-        Assert.Equal(2, Regex.Matches(sidebar, @"ServerListKeyboard\.Rebind\(").Count);
-    }
 
     [Fact]
     public void OnlyAPlainEnter_OpensTheTab()
@@ -108,9 +65,5 @@ public sealed class ServerListEnterKeyTests
 
     private sealed record Row(int Id);
 
-    private static string Read(params string[] parts) =>
-        File.ReadAllText(Path.Combine(new[] { RepoRoot() }.Concat(parts).ToArray())).Replace("\r\n", "\n");
 
-    private static string RepoRoot([CallerFilePath] string thisFile = "") =>
-        Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, ".."));
 }

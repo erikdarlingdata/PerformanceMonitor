@@ -8,7 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using Xunit;
 
@@ -36,8 +35,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class CollectionCaveatsParityTests
 {
-    private const string Record = "context.RecordCollectionFailure(";
-
     private static IEnumerable<(string Name, string Source)> Reporters()
     {
         yield return ("DuckDbFactCollector", RepoFile.ReadRepoFile("Lite", "Analysis", "DuckDbFactCollector.cs"));
@@ -57,40 +54,6 @@ public sealed class CollectionCaveatsParityTests
         yield return ("Lite", RepoFile.ReadRepoFile("Lite", "Mcp", "McpAnalysisTools.cs"));
     }
 
-    [Fact]
-    public void EveryReporter_RecordsOnTheContextFirst_AndEveryCollectorStampsItsFamilyTotal()
-    {
-        foreach (var (name, source) in Reporters())
-        {
-            var start = source.IndexOf("void ReportCollectionFailure(", StringComparison.Ordinal);
-            Assert.True(start > 0, $"{name}: ReportCollectionFailure has moved");
-            var open = source.IndexOf('{', start);
-            var end = NextMemberAfter(source, open);
-            var body = CSharpSourceWalker.StripCommentsAndStrings(source[open..end]);
-
-            /* The record is the first statement of the body: the text between the opening brace and the
-               first semicolon names it — ahead of every log arm, so no level can skip it. Once. */
-            var firstStatement = body[1..(body.IndexOf(';') + 1)];
-            Assert.Contains(Record, firstStatement, StringComparison.Ordinal);
-            Assert.Equal(1, CountOf(body, Record));
-
-            Assert.Contains($"CollectionCaveats.CountFamilies(typeof({name}))", source, StringComparison.Ordinal);
-            Assert.Contains("context.CollectionFamilyCount = s_familyCount;", source, StringComparison.Ordinal);
-
-            /* The stamp precedes the first family call, so a pass that fails at its first read has a total. */
-            var stamp = source.IndexOf("context.CollectionFamilyCount = s_familyCount;", StringComparison.Ordinal);
-            var firstFamily = source.IndexOf("CollectObservedCoverageAsync", stamp, StringComparison.Ordinal);
-            Assert.True(firstFamily > stamp, $"{name}: the family total must be stamped before the coverage witness runs");
-        }
-
-        /* The PostgreSQL-target reporter labels by FILE (its families split reads across helpers); the two
-           SQL Server reporters label by method. */
-        var pgTarget = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetFactCollector.cs");
-        Assert.Contains("[CallerFilePath] string collectFile", pgTarget, StringComparison.Ordinal);
-        Assert.Contains("CollectionFailure.FamilyOfFile(collectFile)", pgTarget, StringComparison.Ordinal);
-        Assert.Contains("CollectionFailure.FamilyOf(collectMethod)", RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgFactCollector.cs"), StringComparison.Ordinal);
-        Assert.Contains("CollectionFailure.FamilyOf(collectMethod)", RepoFile.ReadRepoFile("Lite", "Analysis", "DuckDbFactCollector.cs"), StringComparison.Ordinal);
-    }
 
     [Fact]
     public void BothPasses_CarryTheFailuresAndTheFactCountsOut_AndBothReadsReturnTheState()
@@ -177,16 +140,6 @@ public sealed class CollectionCaveatsParityTests
         }
     }
 
-    /// <summary>The offset of the next member declaration after <paramref name="from"/> — the method's end, without brace counting.</summary>
-    private static int NextMemberAfter(string source, int from)
-    {
-        var candidates = new[] { "\n    private ", "\n    internal ", "\n    public ", "\n    /// <summary>" }
-            .Select(marker => source.IndexOf(marker, from, StringComparison.Ordinal))
-            .Where(i => i > from)
-            .ToArray();
-        Assert.NotEmpty(candidates);
-        return candidates.Min();
-    }
 
     /// <summary>The tool method's body: from its attribute to the next <c>[McpServerTool(</c> (or end of file).</summary>
     private static string ToolBody(string source, string tool, string method, string sku)

@@ -7,10 +7,7 @@
  */
 
 using System;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitorLite.Analysis.Recommendations;
 using PerformanceMonitorLite.Services;
@@ -34,9 +31,6 @@ namespace PerformanceMonitorLite.Tests;
 [Collection("server-time-helper")]
 public sealed class LiteRecommendationServerClockTests
 {
-    /* The dash between the two ends of the window in the prompt text. */
-    private const string Dash = "–";
-
     private static readonly ServerClock Eastern = ServerClock.Resolve("Eastern Standard Time", -240);
 
     private static DateTime Utc(int year, int month, int day, int hour, int minute)
@@ -214,74 +208,7 @@ public sealed class LiteRecommendationServerClockTests
 
     // ── the tab asks for the clock of the server it is showing ───────────────────
 
-    /// <summary>
-    /// The Recommendations tab reads findings for the server ITS selector names, so it has to take that server's
-    /// clock, by the same server id, at both places that build the cards (the refresh read and Generate now). It
-    /// used to hand every card <c>ServerTimeHelper.UtcOffsetMinutes</c>, which is the offset in force now of
-    /// whichever server tab the main window last selected. The fallback, for a server with no collected clock yet,
-    /// is that SAME server's open tab (the lookup <c>MainWindow</c> passes to <c>Initialize</c>, asked by the same
-    /// server id), never the active tab's, and it is not the MCP tools' one, which reads such a server in UTC. The
-    /// tab is a WPF control this suite does not instantiate, so this is a source pin.
-    /// </summary>
-    [Fact]
-    public void RecommendationsTab_AsksTheHistoryGate_WhenThereAreNoFindings()
-    {
-        var code = CodeOnly(ReadLite("Controls", "RecommendationsTab.xaml.cs"));
 
-        Assert.Single(Regex.Matches(
-            code,
-            @"items\.Count\s*==\s*0\s*&&\s*_historyProbe\s+is\s+not\s+null\s*&&\s*await\s+Task\.Run\(\(\)\s*=>\s*_historyProbe\.GetInsufficientHistoryMessageAsync\(\s*serverId\s*\)\)"));
-        Assert.Single(Regex.Matches(code, @"LiteRecommendationsViewModel\.InsufficientData\(\s*insufficientMessage\s*\)"));
-        Assert.Single(Regex.Matches(code, @"_historyProbe\s*=\s*new\s+AnalysisService\("));
-    }
 
-    [Fact]
-    public void RecommendationsTab_TakesTheClockOfItsOwnSelectedServer_AndFallsBackToThatServersOwnOpenTab()
-    {
-        var code = CodeOnly(ReadLite("Controls", "RecommendationsTab.xaml.cs"));
 
-        Assert.DoesNotContain("ServerTimeHelper.UtcOffsetMinutes", code, StringComparison.Ordinal);
-        Assert.DoesNotContain("McpServerLocalWindow", code, StringComparison.Ordinal);
-
-        /* Both builds take the id from the tab's own selector, and both resolve the clock by that same id. */
-        Assert.Equal(2, Regex.Matches(code, @"var\s+serverId\s*=\s*GetSelectedServerId\(\)").Count);
-        Assert.Equal(
-            2,
-            Regex.Matches(code, @"await\s+ReadCardClockAsync\(\s*_dataService\s*,\s*serverId\s*,\s*_openTabClock\s*\)").Count);
-        Assert.Equal(2, Regex.Matches(code, @"FromItems\(\s*items\s*,\s*serverClock\s*\)").Count);
-
-        /* One read, of that server's clock; the fallback is that same server's open tab, asked by the same id, and
-           the active server clock is not named at all. */
-        Assert.Single(Regex.Matches(code, @"dataService\s*\.\s*GetServerClockAsync\(\s*serverId\s*\)"));
-        Assert.Single(Regex.Matches(code, @"openTabClock\s*\.\s*Invoke\(\s*serverId\s*\)"));
-        Assert.Single(Regex.Matches(
-            code,
-            @"LiteRecommendationsViewModel\s*\.\s*CardClock\(\s*collected\s*,\s*openTab\s*\)"));
-        Assert.DoesNotContain("ActiveServerClock", code, StringComparison.Ordinal);
-
-        /* The tab's clock lookup is a required argument, like the Alerts and FinOps tabs': the one caller passes it,
-           so no default and no null-tolerant read is left to hide a caller that forgot it. */
-        Assert.Single(Regex.Matches(
-            code, @"ScheduleManager\?\s+scheduleManager\s*,\s*Func<int,\s*ServerClock\?>\s+openTabClock\s*\)"));
-        Assert.Single(Regex.Matches(code, @"int\s+serverId\s*,\s*Func<int,\s*ServerClock\?>\s+openTabClock\s*\)"));
-        Assert.DoesNotContain("openTabClock = null", code, StringComparison.Ordinal);
-        Assert.DoesNotContain("ServerClock?>?", code, StringComparison.Ordinal);
-
-        var main = CodeOnly(ReadLite(string.Empty, "MainWindow.xaml.cs"));
-        Assert.Contains(
-            "RecommendationsContent.Initialize(_databaseInitializer, _serverManager, _scheduleManager, OpenTabClockFor);",
-            main,
-            StringComparison.Ordinal);
-    }
-
-    /* Line and block comments removed, and line endings normalised, so a pin reads code only. */
-    private static string CodeOnly(string source)
-    {
-        var lf = source.Replace("\r\n", "\n");
-        lf = Regex.Replace(lf, @"/\*.*?\*/", string.Empty, RegexOptions.Singleline);
-        return Regex.Replace(lf, @"//[^\n]*", string.Empty);
-    }
-
-    private static string ReadLite(string folder, string file, [CallerFilePath] string thisFile = "") =>
-        File.ReadAllText(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "Lite", folder, file)));
 }

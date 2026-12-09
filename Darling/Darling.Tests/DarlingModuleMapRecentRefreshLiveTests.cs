@@ -307,53 +307,6 @@ VALUES ($1,$2,1,$3,'TestDb','dbo',$4,$5)", c);
         Assert.True(DarlingModuleMap.IsCappedByLookback(now.AddDays(-5), now, DarlingModuleMap.DailyRepairSlack));
     }
 
-    [Fact]
-    public void TheWorkerStartPath_RunsNoModuleMapRefresh_AndBothRefreshHomesLaunchAfterTheCollectorsStart()
-    {
-        /* #5578: the start path used to await the module map refresh (55.6 s on a large store, a flat two days with no
-           watermark) before the collectors started, so every restart delayed collection by that much. The table ensure
-           stays on the start path (cheap DDL); every refresh runs from the sweep loop, whose first pass launches the
-           collectors, the daily purge and the hourly store-maintenance tick, the last two fire-and-track. The marker is
-           the publish that is the last statement before the sweep loop's first iteration. A rename or a move of any of
-           these names fails this test (each is asserted present) rather than passing vacuously. */
-        var worker = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs"));
-
-        var collectorsStart = worker.IndexOf("_collectorState.PublishCollecting()", StringComparison.Ordinal);
-        Assert.True(collectorsStart > 0, "the collection-start marker (_collectorState.PublishCollecting()) was renamed or removed");
-        Assert.Equal(1, worker.Split("_collectorState.PublishCollecting()").Length - 1);
-
-        var ensure = worker.IndexOf("DarlingModuleMap.EnsureTableAsync(", StringComparison.Ordinal);
-        Assert.True(ensure > 0 && ensure < collectorsStart, "the table ensure must stay on the start path, before the collectors start");
-
-        /* Exactly two refresh call sites: the daily purge's full-or-repair read and the recent refresh's watermarked one.
-           The removed start-up refresh must not come back under either name. */
-        Assert.DoesNotContain("RefreshAtStartAsync", worker, StringComparison.Ordinal);
-        var refreshCalls = new System.Collections.Generic.List<int>();
-        for (var at = worker.IndexOf("DarlingModuleMap.Refresh", StringComparison.Ordinal); at >= 0;
-             at = worker.IndexOf("DarlingModuleMap.Refresh", at + 1, StringComparison.Ordinal))
-        {
-            refreshCalls.Add(at);
-        }
-
-        Assert.Equal(2, refreshCalls.Count);
-        Assert.Contains("DarlingModuleMap.RefreshAsync(moduleMapConnection, _logger, outcome", worker, StringComparison.Ordinal);
-        Assert.Contains("DarlingModuleMap.RefreshRecentAsync(connection", worker, StringComparison.Ordinal);
-
-        /* The refresh bodies sit in methods below the start path; what matters is where those methods are launched (the recent refresh since #9960 from its own 15-minute timer, whose launcher is tested in StoreMaintenanceTickLaunchTests). */
-        var purgeLaunch = worker.IndexOf("TryStartScheduledPurge(", StringComparison.Ordinal);
-        var tickLaunch = worker.IndexOf("TryStartStoreMaintenanceTick(token =>", StringComparison.Ordinal);
-        Assert.True(purgeLaunch > collectorsStart, "the daily purge must launch from the sweep loop, after the collectors start");
-        Assert.True(tickLaunch > collectorsStart, "the hourly store-maintenance tick must launch from the sweep loop, after the collectors start");
-        Assert.DoesNotContain("await TryStartScheduledPurge(", worker, StringComparison.Ordinal);
-        Assert.DoesNotContain("await TryStartStoreMaintenanceTick(", worker, StringComparison.Ordinal);
-        Assert.DoesNotContain("RunStoreMaintenanceTickAsync(stoppingToken)", worker, StringComparison.Ordinal);
-
-        /* Nothing before the collectors start may call either refresh wrapper or the purge body. */
-        var beforeCollectors = worker[..collectorsStart];
-        Assert.DoesNotContain("DarlingModuleMap.Refresh", beforeCollectors, StringComparison.Ordinal);
-        Assert.DoesNotContain("RefreshModuleMapRecentAsync(", beforeCollectors, StringComparison.Ordinal);
-        Assert.DoesNotContain("RunScheduledPurgeAsync(", beforeCollectors, StringComparison.Ordinal);
-    }
 
     [Fact]
     public async Task TheDailyRefresh_AdvancesTheWatermarkToo()

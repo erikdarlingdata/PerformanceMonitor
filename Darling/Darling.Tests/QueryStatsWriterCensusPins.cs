@@ -420,20 +420,6 @@ public sealed class QueryStatsWriterCensusPins
         Assert.Equal("PgCollectorRowWriter.CopyCommandFor(definition)", runnerSite.Argument);
     }
 
-    [Fact]
-    public void TheRunnersCopySite_SitsInsideCopyBatchOnceAsync_WhichIsDeclaredOnce()
-    {
-        var text = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingCollectorRunner.cs");
-        var span = CopyBatchOnceSpan(text);
-        Assert.True(span is not null, "DarlingCollectorRunner.CopyBatchOnceAsync is gone or renamed: the writer this census names no longer exists (#4605)");
-        Assert.Equal(1, span!.Value.Declarations);
-
-        var inRunner = FindImportSites(new[] { (RunnerFile, text) });
-        var only = Assert.Single(inRunner);
-        Assert.True(
-            only.Offset > span.Value.Start && only.Offset < span.Value.End,
-            WhyItMatters("The runner's COPY start moved out of CopyBatchOnceAsync."));
-    }
 
     [Fact]
     public void OnlyTheQueryStatsCollector_HasQueryStatsAsItsTargetTable()

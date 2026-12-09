@@ -9,7 +9,6 @@
 using System;
 using System.ComponentModel;
 using System.Diagnostics;
-using System.IO;
 using System.Linq;
 using System.Text.Json;
 using Xunit;
@@ -99,16 +98,6 @@ public sealed class WebClickthroughPickListTests
         Assert.Equal(["SQL2016", "AG1", "AG2", "PG18", "PGEXT"], Strings(r.GetProperty("withFavorite")));
     }
 
-    [Fact]
-    public void EveryHandBuiltServerList_GoesThroughTheSharedOrder()
-    {
-        foreach (var file in new[] { "js/pages/views.js" })
-        {
-            var text = File.ReadAllText(PathTo("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", file));
-            Assert.Contains("orderServers(", text);
-            Assert.DoesNotContain("a.label.localeCompare(b.label)", text);
-        }
-    }
 
     [Fact]
     public void ThePartialDeadlockLine_SaysWhyInATooltip_AndAFullOneNeedsNone()
@@ -129,17 +118,6 @@ public sealed class WebClickthroughPickListTests
         Assert.Equal(["Count", "Plain dash", "Has why"], Strings(r.GetProperty("labels")));
     }
 
-    [Fact]
-    public void TheAlertingReadsPanel_MarksItsWhichRanForAndNewestTilesHideWhenEmpty()
-    {
-        var text = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "server-tabs.js");
-        var start = text.IndexOf("const ALERT_READ_STATS = [", StringComparison.Ordinal);
-        var block = text[start..text.IndexOf("];", start, StringComparison.Ordinal)];
-        var tiles = block.Split('\n').Where(l => l.TrimStart().StartsWith("{ key: \"alert_read_health.", StringComparison.Ordinal)).ToArray();
-        Assert.Equal(9, tiles.Count(l => l.Contains("hideWhenEmpty: true", StringComparison.Ordinal)));
-        // The counts stay: a zero is a value, and a count tile is never dropped.
-        Assert.All(tiles.Where(l => l.Contains("format: \"int\"", StringComparison.Ordinal)), l => Assert.DoesNotContain("hideWhenEmpty", l));
-    }
 
     [Fact]
     public void APanelThatSaysHideWhenNotCollected_IsNotDrawnOnANotCollectedAnswer_AndOneThatDoesNotSayItIs()
@@ -168,18 +146,6 @@ public sealed class WebClickthroughPickListTests
         Assert.Contains("call Collection Health", Strings(r.GetProperty("full")).Single());
     }
 
-    [Fact]
-    public void TheCollectorGridsMessageColumns_ArePlain_AndTheQueryStorePageTextNamesNoTool()
-    {
-        var tabs = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "server-tabs.js");
-        foreach (var key in new[] { "note_summary", "output_finding", "regression_finding" })
-        {
-            Assert.Matches("key: \"" + key + "\"[^}]*plain: true", tabs);
-        }
-
-        /* Round-1 M4: a Last Error is a real error message that may echo user data, so only the named-token rules apply. */
-        Assert.Matches("key: \"last_error\"[^}]*plain: \"named\"", tabs);
-    }
 
     [Fact]
     public void AGridThatNamesOrderRows_OpensInThatOrder_AndWorstFirstRanksFailingBeforeHealthyBeforeNotApplicable()

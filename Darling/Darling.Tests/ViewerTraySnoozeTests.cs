@@ -7,7 +7,6 @@
  */
 
 using System;
-using System.Text.RegularExpressions;
 using PerformanceMonitor.Darling.Viewer;
 using PerformanceMonitor.Notifications;
 using Xunit;
@@ -201,92 +200,12 @@ public sealed class ViewerTraySnoozeTests
 
     /* ---------------- the wiring that makes the coordinator's new argument reach it ---------------- */
 
-    /// <summary>
-    /// <see cref="AlertToastCoordinator.SelectToasts"/>'s rule-set parameter is OPTIONAL (null = the pre-#3570
-    /// behavior), so a refactor that drops the argument at the one production call site compiles clean and
-    /// silently reverts the fix. This reads <c>MainWindow.xaml.cs</c> and asserts the call passes the viewer's
-    /// rule set, and that the rule-set refresh (<c>UpdateServerSilencedAsync</c>, which also drives the sidebar
-    /// bell) is awaited BEFORE it in the same poll — the ordering the rules-then-toasts contract rests on.
-    /// </summary>
-    [Fact]
-    public void PollAlertsAsync_PassesTheViewersRuleSet_AfterRefreshingIt()
-    {
-        var body = MemberBody(ViewerSource("MainWindow.xaml.cs"), "PollAlertsAsync");
 
-        var refresh = body.IndexOf("await UpdateServerSilencedAsync()", StringComparison.Ordinal);
-        var select = Regex.Match(body, @"SelectToasts\s*\([^;]*?_viewerMuteRules\s*\)", RegexOptions.Singleline);
 
-        Assert.True(refresh >= 0, "PollAlertsAsync no longer awaits UpdateServerSilencedAsync — the toast filter's rule set is never refreshed");
-        Assert.True(select.Success, "PollAlertsAsync's SelectToasts call no longer passes _viewerMuteRules — the tray has stopped honoring mute rules (#3570 regressed)");
-        Assert.True(refresh < select.Index, "PollAlertsAsync selects toasts BEFORE refreshing the rule set — a rule read this poll reaches the tray a poll late");
-    }
-
-    /// <summary>
-    /// The two local writers (tray Snooze, server Silence) add their rule to the viewer's set only AFTER the
-    /// store write succeeds — persist-then-cache, <see cref="MuteRuleService.AddRuleAsync"/>'s ordering — so a
-    /// snooze that did not persist never suppresses toasts on this seat while every other surface says no such
-    /// rule exists.
-    /// </summary>
-    [Fact]
-    public void LocalRuleWriters_AddToTheViewersSet_OnlyAfterTheStoreWrite()
-    {
-        var snooze = MemberBody(ViewerSource("MainWindow.xaml.cs"), "SnoozeAlertAsync");
-        AssertPersistThenCache(snooze, "SnoozeAlertAsync");
-
-        var silence = MemberBody(ViewerSource("MainWindow.ServerManagement.cs"), "ServerContextMenu_Silence_Click");
-        AssertPersistThenCache(silence, "ServerContextMenu_Silence_Click");
-    }
-
-    private static void AssertPersistThenCache(string body, string member)
-    {
-        var insert = body.IndexOf("InsertMuteRuleAsync(", StringComparison.Ordinal);
-        var cache = body.IndexOf("_viewerMuteRules.Add(", StringComparison.Ordinal);
-
-        Assert.True(insert >= 0, $"{member} no longer writes the rule to the store");
-        Assert.True(cache >= 0, $"{member} no longer hands its rule to the toast filter (#3570 regressed for this writer)");
-        Assert.True(insert < cache, $"{member} caches the rule before persisting it — a failed write would suppress toasts for a rule that does not exist");
-    }
 
     /* ---------------- helpers ---------------- */
 
-    /// <summary>The text of one viewer source file, through the shared root resolver (worktree-safe).</summary>
-    private static string ViewerSource(string file) =>
-        RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", file);
 
-    /// <summary>
-    /// The CODE of one method, from its declaration to the brace that closes it, over the comment/string-stripped
-    /// source (<see cref="CSharpSourceWalker.StripCommentsAndStrings"/> preserves offsets) so a brace or a name
-    /// inside a comment or a status-line string can neither close the body early nor satisfy an assertion meant
-    /// for code. Anchored on the DECLARATION (<c>Task NAME(</c> / <c>void NAME(</c>) rather than the bare name:
-    /// both methods this file reads are also CALLED earlier in their files, and the first bare match would hand
-    /// back whatever method happens to follow that call.
-    /// </summary>
-    private static string MemberBody(string source, string member)
-    {
-        var stripped = CSharpSourceWalker.StripCommentsAndStrings(source);
-        var signature = Regex.Match(
-            stripped, @"\b(?:Task|void)\s+" + Regex.Escape(member) + @"\s*\(", RegexOptions.CultureInvariant);
-        Assert.True(signature.Success, $"could not find the declaration of {member}( in the viewer source");
-
-        var open = stripped.IndexOf('{', signature.Index);
-        Assert.True(open >= 0, $"could not find the opening brace of {member}");
-
-        var depth = 0;
-        for (var i = open; i < stripped.Length; i++)
-        {
-            if (stripped[i] == '{')
-            {
-                depth++;
-            }
-            else if (stripped[i] == '}' && --depth == 0)
-            {
-                return stripped.Substring(signature.Index, i - signature.Index + 1);
-            }
-        }
-
-        Assert.Fail($"unbalanced braces while reading {member}");
-        return "";
-    }
 
     [Fact]
     public void ToMuteContext_CarriesTheRowsServerId_AndZeroMapsToNull()

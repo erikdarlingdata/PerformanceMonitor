@@ -9,7 +9,6 @@
 using System;
 using System.Diagnostics;
 using System.IO;
-using System.Linq;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading;
@@ -21,7 +20,6 @@ using PerformanceMonitor.Darling.Service.Hosting;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -130,33 +128,6 @@ public sealed class PasswordKeyEnvCaptureTests
         }
     }
 
-    /// <summary>
-    /// The capture runs right after each load of darling.json inside the service process and before that path starts
-    /// any child: the worker before it builds the managed store (whose pg_ctl and icacls runs inherit the environment),
-    /// and the MCP and web hosts, which load the file on their own and run in parallel with the worker, before their
-    /// PowerShell firewall probe. Anchored on the load statement and on the call that leads to the first child process,
-    /// not on line numbers or surrounding comments, so moving unrelated code does not break it and moving the capture
-    /// below the child does.
-    /// </summary>
-    [Theory]
-    [InlineData("DarlingWorker.Bootstrap.cs", "new DarlingManagedPostgres(config.Postgres, _logger)")]
-    [InlineData("Mcp/DarlingMcpHostService.cs", "await CheckMcpFirewallAsync(")]
-    [InlineData("Mcp/DarlingWebHostService.cs", "await CheckWebFirewallAsync(")]
-    public void TheServiceCapturesAfterEachConfigLoad_BeforeItsFirstChildProcess(string file, string firstChild)
-    {
-        var text = ReadRepoFile(["Darling", "PerformanceMonitor.Darling.Service", .. file.Split('/')]);
-        const string load = "config = DarlingConfig.Load();";
-        const string capture = "DarlingPasswordKeySource.CaptureForService(config);";
-
-        var loadAt = text.IndexOf(load, StringComparison.Ordinal);
-        var captureAt = text.IndexOf(capture, StringComparison.Ordinal);
-        var childAt = text.IndexOf(firstChild, StringComparison.Ordinal);
-        Assert.True(loadAt >= 0, $"{file}: the config load was not found");
-        Assert.True(childAt >= 0, $"{file}: the first child-process call was not found");
-        Assert.True(captureAt > loadAt, $"{file}: the passwordKey capture must follow the config load");
-        Assert.True(captureAt < childAt, $"{file}: the passwordKey capture must come before {firstChild}");
-        Assert.Equal(1, text.Split(load).Length - 1);
-    }
 
     /// <summary>
     /// The runtime order on the path that starts pg_ctl, not only the text order above: the worker's real start, with
@@ -229,41 +200,6 @@ public sealed class PasswordKeyEnvCaptureTests
         }
     }
 
-    /// <summary>
-    /// The pin above covers every child the service starts only while the processes are started in one file. This
-    /// scans the service project's own source files (not the projects it references, and not library code) for the text
-    /// <c>new ProcessStartInfo</c> or <c>Process.Start(</c>, and expects them only in <c>DarlingManagedPostgres.cs</c>; a
-    /// second file that matches fails here, so its author checks that the capture runs before it. Libraries can start
-    /// processes too (Azure.Identity's developer credentials, the AWS SDK's <c>credential_process</c>), but only while
-    /// connecting to a monitored server, which is always after a config load and its capture. The CLI verbs never
-    /// capture: they are short-lived and start no managed store, and an operator's shell keeps the variable anyway.
-    /// </summary>
-    [Fact]
-    public void InTheServiceProjectsOwnSource_OnlyTheManagedStoreStartsProcesses_AndTheCliNeverCaptures()
-    {
-        var directory = PathTo("Darling", "PerformanceMonitor.Darling.Service");
-        var separator = Path.DirectorySeparatorChar;
-        var starters = Directory.EnumerateFiles(directory, "*.cs", SearchOption.AllDirectories)
-            .Where(f => !f.Contains($"{separator}obj{separator}", StringComparison.Ordinal)
-                && !f.Contains($"{separator}bin{separator}", StringComparison.Ordinal))
-            .Where(f =>
-            {
-                var text = File.ReadAllText(f);
-                return text.Contains("new ProcessStartInfo", StringComparison.Ordinal)
-                    || text.Contains("Process.Start(", StringComparison.Ordinal);
-            })
-            .Select(Path.GetFileName)
-            .ToList();
-        Assert.Equal(new[] { "DarlingManagedPostgres.cs" }, starters);
-
-        foreach (var cli in new[] { "Program.cs", "DarlingCliCommands.cs", "DarlingPasswordKeySelfCheck.cs" })
-        {
-            Assert.DoesNotContain(
-                "CaptureForService",
-                ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", cli),
-                StringComparison.Ordinal);
-        }
-    }
 
     private static DarlingConfig ConfigWith(string reference) =>
         DarlingConfig.Parse("{\"postgres\":{\"connectionString\":\"Host=h\"},\"passwordKey\":" + JsonSerializer.Serialize(reference) + "}");

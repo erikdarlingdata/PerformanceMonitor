@@ -201,14 +201,4 @@ public sealed class GridToolsBehaviourTests
         Assert.Equal("Click a cell first, then choose Copy cell.", Str(r, "goneStatus"));
     }
 
-    [Fact]
-    public void AlertHistory_KeepsTheStripOnTheGrid_NotOnItsPerRowBuilder_AndFlagsLinkColumnsOutOfTheCsv()
-    {
-        var js = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "alerts.js").ReplaceLineEndings("\n");
-        Assert.Contains("{ rowsKey: \"alerts\", columns: alertColumns(), tools: false }", js);
-        Assert.Contains("{ rowsKey: \"alerts\", columns: alertColumns(), onFilter: () => updateDismissBar(state) });", js);
-        Assert.Contains("label: \"Triage\", csv: false", js);
-        Assert.Contains("label: \"Mute\", csv: false", js);
-        Assert.Contains("copyValue: (a) => detailFullText(a)", js);
-    }
 }

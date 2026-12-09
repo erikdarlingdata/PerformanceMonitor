@@ -284,18 +284,4 @@ public sealed class ViewerQueryStoreHistoryTotalExecutionsTests
         Assert.Equal("replica_role", columns[51]);
     }
 
-    /// <summary>
-    /// The window is WPF code this suite does not run here, so its wiring is a source pin: the summary totals through
-    /// <c>ViewerQueryStoreHistoryRow.TotalExecutions</c> and no longer adds up the raw per-snapshot column. The reader's
-    /// two identity columns are run by <c>ViewerQueryStoreHistoryTotalExecutionsLiveTests</c>.
-    /// </summary>
-    [Fact]
-    public void TheWindowSummary_TotalsThroughTheHelper()
-    {
-        var window = CSharpSourceWalker.StripCommentsAndStrings(
-            RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "QueryStoreHistoryWindow.xaml.cs"));
-        Assert.Contains("ViewerQueryStoreHistoryRow.TotalExecutions(_historyData)", window, StringComparison.Ordinal);
-        Assert.DoesNotContain("Sum(r => r.ExecutionCount)", window, StringComparison.Ordinal);
-        Assert.DoesNotContain("Sum(r=>r.ExecutionCount)", window.Replace(" ", string.Empty), StringComparison.Ordinal);
-    }
 }

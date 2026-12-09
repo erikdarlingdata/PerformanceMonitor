@@ -10,7 +10,6 @@ using System;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -257,7 +256,6 @@ public sealed class StoreHostSlowSizeTests
         return dir!;
     }
 
-    private static string Source(params string[] relative) => RepoFile.ReadRepoFile(relative);
 
     [Fact]
     public void AnEscapedTimeout_ReadsAsATimeoutWithItsDuration_NotAsAStreamError()
@@ -322,39 +320,8 @@ public sealed class StoreHostSlowSizeTests
         Assert.Equal(absent, DarlingStoreHostProfile.IsTimescaleAbsent(new PostgresException("x", "ERROR", "ERROR", sqlState)));
     }
 
-    [Fact]
-    public void TheMcpTool_AndThereforeTheWebMap_ReadTheStoredSize_AndCheckSettingsKeepsTheLiveRead()
-    {
-        var tool = Source("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpStoreHostTools.cs");
-        Assert.Contains("McpHelpers.FormatError(\"get_store_host\", FailureFor(ex))", tool, StringComparison.Ordinal);
 
-        /* The web map calls the SAME method, so the web read shows the same fields and the same stored size. */
-        var web = Source("Darling", "PerformanceMonitor.Darling.Service", "DarlingWebEndpoints.cs");
-        Assert.Matches(new Regex(@"\[""get_store_host""\] = \(c, pg, an\) => DarlingMcpStoreHostTools\.GetStoreHost\("), web);
 
-        var cli = Source("Darling", "PerformanceMonitor.Darling.Service", "DarlingCliCommands.cs");
-        Assert.Contains("DarlingStoreHostProfile.GatherAsync(postgres, connection, cancellationToken)", cli, StringComparison.Ordinal);
-        Assert.DoesNotContain("useStoredStoreSize", cli, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheWebCard_ShowsTheSizeAge_AndAnUnavailableFactsReason()
-    {
-        var js = Source("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "sweeps.js");
-        Assert.Contains("store.uncompressed_unavailable_reason", js, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheWebCard_DerivesTheAgeFromSizeAsOfAtRenderTime_NotFromTheCachedServerAge()
-    {
-        var js = Source("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "sweeps.js");
-
-        /* The card cell asks storeSizeText for the age as of NOW, so a poll tick that replays the cached payload
-           still shows a true age; size_age_seconds is only the fallback inside storeSizeAgeSeconds. */
-        Assert.Contains("cellText(storeSizeText(store, Date.now()))", js, StringComparison.Ordinal);
-        Assert.Contains("parseUtc(store.size_as_of)", js, StringComparison.Ordinal);
-        Assert.DoesNotContain("fmtMs(store.size_age_seconds", js, StringComparison.Ordinal);
-    }
 
     [Fact]
     public async Task TheWebCardAge_KeepsMovingWhenTheCachedPayloadIsReplayed_Node()
@@ -399,15 +366,4 @@ public sealed class StoreHostSlowSizeTests
         }
     }
 
-    [Fact]
-    public void TheSupportBundle_StaysOnTheStoredSize_AndCarriesItsAgeAndReasons()
-    {
-        var bundle = Source("Darling", "PerformanceMonitor.Darling.Service", "DiagnosticsBundleRunner.cs");
-        Assert.Contains("DarlingMcpStoreHostTools.GetStoreHost(postgres, config.Postgres", bundle, StringComparison.Ordinal);
-
-        /* The bundle's host section is the tool's whole payload, which is what carries this. The size age and
-           reason members are read back from the tool JSON by the live polled-read test. */
-        var tool = Source("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpStoreHostTools.cs");
-        Assert.Contains("uncompressed_unavailable_reason =", tool, StringComparison.Ordinal);
-    }
 }

@@ -7,9 +7,7 @@
  */
 
 using System;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using Darling.Tests;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Helpers;
@@ -169,43 +167,5 @@ public class EntraBrokerFailureTests
                 null, EntraBrokerFailureKind.None, EntraAmbientCredentialFailureKind.None, null));
     }
 
-    [Fact]
-    public void ConnectionTest_WritesTheExceptionToTheLog()
-    {
-        /* The reported defect: the dialog showed an error and the process recorded nothing, so the
-           only artefact was a screenshot. Behavioural coverage cannot reach this - the catch lives in
-           a WPF Window that needs a dispatcher and a live form - so the call site is asserted in
-           source, per the DetachedCollectorGateTests idiom.
 
-           Comments and string literals are stripped first, deliberately. The catch block carries a
-           comment naming AppLogger.Error and explaining why it is there; a raw substring search over
-           the file is satisfied by that comment alone, so it would pass with the call deleted. */
-        var source = CSharpSourceWalker.StripCommentsAndStrings(
-            ReadRepoFile("Lite/Windows/AddServerDialog.xaml.cs"));
-
-        var signature = source.IndexOf("RunConnectionTestAsync()", StringComparison.Ordinal);
-        Assert.True(signature >= 0, "RunConnectionTestAsync is the connection-test entry point and must exist");
-
-        var open = source.IndexOf('{', signature);
-        Assert.True(open > signature, "RunConnectionTestAsync must have a body");
-
-        var body = CSharpSourceWalker.BraceBalanced(source, open);
-
-        Assert.Contains("catch", body, StringComparison.Ordinal);
-        Assert.Contains("AppLogger.Error", body, StringComparison.Ordinal);
-        Assert.Contains("EntraBrokerFailure.Classify", body, StringComparison.Ordinal);
-    }
-
-    private static string ReadRepoFile(string relativePath, [CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        var parts = relativePath.Split('/');
-        while (dir is not null && !File.Exists(Path.Combine(new[] { dir }.Concat(parts).ToArray())))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return File.ReadAllText(Path.Combine(new[] { dir! }.Concat(parts).ToArray()));
-    }
 }

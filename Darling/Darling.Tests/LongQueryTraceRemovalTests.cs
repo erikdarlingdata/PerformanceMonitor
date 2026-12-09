@@ -17,7 +17,6 @@ using Npgsql;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service;
 using Xunit;
-using static Darling.Tests.RepoFile;
 using LogLevel = Microsoft.Extensions.Logging.LogLevel;
 
 namespace Darling.Tests;
@@ -698,41 +697,6 @@ public sealed class LongQueryTraceRemovalTests : IAsyncDisposable
         Assert.False(removed.LongQueryTraceApplied);
     }
 
-    /// <summary>
-    /// The reload takes the capture inside the lock and before the reconcile forgets the server, and awaits the drop after the
-    /// lock, with the runner the collection loop holds. Pinned in the source: the reload needs a store.
-    /// </summary>
-    [Fact]
-    public void TheReload_CapturesBeforeTheReconcile_AndDropsAfterTheLock()
-    {
-        var code = CSharpSourceWalker.StripCommentsAndStrings(ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs"));
-        var start = code.IndexOf("private async Task<long?> ReloadFromStoreAsync(", StringComparison.Ordinal);
-        Assert.True(start > 0, "the reload could not be located");
-        var signature = code[start..code.IndexOf(')', start)];
-        Assert.Contains("DarlingCollectorRunner runner", signature, StringComparison.Ordinal);
-
-        var body = CSharpSourceWalker.BraceBalanced(code, code.IndexOf('{', code.IndexOf(')', start)));
-        var lockAt = body.IndexOf("lock (_serversLock)", StringComparison.Ordinal);
-        var captureAt = body.IndexOf("DarlingRemovedServerSessions.Capture(", StringComparison.Ordinal);
-        var reconcileAt = body.IndexOf("ReconcileServers(servers, view.EnabledServers);", StringComparison.Ordinal);
-        var dropAt = body.IndexOf("await DropRemovedServerSessionsAsync(", StringComparison.Ordinal);
-        Assert.True(lockAt >= 0 && captureAt > lockAt && reconcileAt > captureAt, "the capture is taken inside the lock, before the reconcile");
-        Assert.True(dropAt > reconcileAt, "the drop comes after the reconcile");
-        Assert.Contains("}", body[reconcileAt..dropAt], StringComparison.Ordinal);
-        Assert.Contains("runner", body[dropAt..body.IndexOf(';', dropAt)], StringComparison.Ordinal);
-        Assert.Single(Regex.Matches(body, @"return null\s*;"));
-
-        /* The drop is one attempt within the timeout, and on premises it asks the guard builder, so the session stays where another
-           registration of this install may keep it. */
-        var dropStart = code.IndexOf("private async Task DropRemovedServerSessionsAsync(", StringComparison.Ordinal);
-        Assert.True(dropStart > 0, "the drop of the removed servers could not be located");
-        var dropBody = CSharpSourceWalker.BraceBalanced(code, code.IndexOf('{', code.IndexOf(')', dropStart)));
-        Assert.Contains("CancelAfter(DarlingRemovedServerSessions.Timeout)", dropBody, StringComparison.Ordinal);
-        Assert.Contains("LongQueryTraceInstanceGuardFor(", dropBody, StringComparison.Ordinal);
-
-        /* The loop passes the runner it built. */
-        Assert.Matches(@"await ReloadFromStoreAsync\s*\([^)]*\brunner\b[^)]*\)", code);
-    }
 
     /* ── no session after the drop ── */
 

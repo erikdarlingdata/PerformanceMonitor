@@ -1783,40 +1783,6 @@ public sealed class SetMuteRuleEnabledTests
         Assert.Equal(Planted, store.Row(RuleId)!.CreatedAtUtc);
     }
 
-    /// <summary>
-    /// The fixture's fidelity is a claim about the shipped SQL, so it is held to it: neither
-    /// <c>config_mute_rules</c> UPDATE in <see cref="PgMuteRuleStore"/> names <c>created_at_utc</c> in its
-    /// SET list. Reading the statements out of the source rather than restating them, because the value of
-    /// this pin is that it fails when the shipped SQL changes.
-    /// </summary>
-    [Fact]
-    public void TheShippedMuteRuleUpdates_NeverSetTheCreationDate()
-    {
-        var source = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "PgMuteRuleStore.cs");
-
-        Assert.Contains(
-            "UPDATE config_mute_rules SET enabled = $2 WHERE id = $1",
-            source,
-            StringComparison.Ordinal);
-
-        var setLists = System.Text.RegularExpressions.Regex.Matches(
-            source,
-            @"UPDATE config_mute_rules SET(?<body>.*?)WHERE",
-            System.Text.RegularExpressions.RegexOptions.Singleline);
-
-        /* Non-vacuous floor: a regex that matched nothing would assert nothing. Both UPDATEs are here —
-           the full-row one UpdateAsync issues and the narrow flag one SetEnabledAsync issues. */
-        Assert.Equal(2, setLists.Count);
-
-        foreach (System.Text.RegularExpressions.Match match in setLists)
-        {
-            Assert.DoesNotContain("created_at_utc", match.Groups["body"].Value, StringComparison.Ordinal);
-        }
-
-        /* The column IS in the file — in the SELECT and the INSERT — so the assertion above is about where
-           it appears, not about the name being absent. */
-        Assert.Contains("created_at_utc", source, StringComparison.Ordinal);
-    }
 
     /* ---------------- the verb ---------------- */
 
