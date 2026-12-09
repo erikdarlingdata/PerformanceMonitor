@@ -117,9 +117,18 @@ CROSS JOIN LATERAL (SELECT CAST(1000 + (q * 131 + d * 17 + h * 7) % 90000 AS big
 
     internal static async Task<Store> SeedAsync(CancellationToken ct)
     {
-        var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
+        /* #11184: TimescaleDB's launcher starts a scheduler in every new database, and a scheduler can hold a snapshot that keeps a VACUUM
+           from removing what a build or fill left. The scheduler is started here (scheduler: true) so the stop that follows is never sent
+           before the launcher has started it, the order that cannot hang the stop (#7430), and then stopped so nothing in this database
+           holds a snapshot while a test runs. No class on this store needs a TimescaleDB job to run. */
+        var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, scheduler: true);
         var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
+        if (scratch.TimescaleEnabled)
+        {
+            await ExecuteAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        }
+
         await PgMigrations.MigrateAsync(connection, ct);
         var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
         var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator());
