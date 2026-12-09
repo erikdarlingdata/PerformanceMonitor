@@ -579,7 +579,8 @@ public static class ResizeEngine
 
     private static double Round(double value) => Math.Round(value, 2, MidpointRounding.AwayFromZero);
 
-    /// <summary>A multiplier to 2 places, or in full when 2 places show 1.0, so a multiplier other than 1 never reads as today's queries.</summary>
+    /// <summary>A multiplier as <see cref="CpuHeadroomEngine.ShownMultiplierText"/> writes it (to 2 places, or a positive one under 0.005 to two
+    /// significant digits, #11073), or in full when 2 places show 1.0, so a multiplier other than 1 never reads as today's queries.</summary>
     private static string Times(double multiplier) =>
-        multiplier.ToString("0.0#", CultureInfo.InvariantCulture) switch { "1.0" => multiplier.ToString("R", CultureInfo.InvariantCulture), var s => s };
+        CpuHeadroomEngine.ShownMultiplierText(multiplier, 1) switch { "1.0" => multiplier.ToString("R", CultureInfo.InvariantCulture), var s => s };
 }

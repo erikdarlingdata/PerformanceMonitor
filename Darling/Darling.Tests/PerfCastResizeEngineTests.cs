@@ -238,6 +238,8 @@ public sealed class PerfCastResizeEngineTests
     [InlineData(1.004, "at 1.004x queries")]
     [InlineData(0.999, "at 0.999x queries")]
     [InlineData(1.3, "at 1.3x queries")]
+    [InlineData(0.004, "at 0.004x queries")]
+    [InlineData(1e-16, "at 0.0000000000000001x queries")]
     public void AMultiplierThatTwoPlacesShowAsOne_IsShownInFull_NeverAsTodaysQueries(double multiplier, string atLoad)
     {
         var result = Compute(Run(Start, 200, 50.0, 60.0, 1000.0, 10000.0), peak: 100.0, multiplier: multiplier, loadCheckPassed: false, todayPeak: 100.0);
