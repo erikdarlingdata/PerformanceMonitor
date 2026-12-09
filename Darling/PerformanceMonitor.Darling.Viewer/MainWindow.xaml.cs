@@ -699,12 +699,16 @@ public partial class MainWindow : Window
            growth), so polling the whole aggregate tab every NocRefreshIntervalSeconds re-ran its costliest reads
            (including the raw query_stats top-consumer grids and the object-growth bounds scan) for numbers that
            had not moved since the last poll; and the Overview has its OWN timer, so this one skips it (they'd
-           otherwise double-refresh the same grid). Every other aggregate tab still auto-refreshes. */
+           otherwise double-refresh the same grid). PerfCast (#11075) refreshes on tab-activation, its pickers and its
+           own Refresh button ONLY: its projection is made from whole hours of up to 28 days, and a tick that lands
+           while a pick's load runs would queue a second full load behind it. Every other aggregate tab still
+           auto-refreshes. */
         if (ReferenceEquals(MainTabs.SelectedItem, RecommendationsTab)
             || ReferenceEquals(MainTabs.SelectedItem, JobHistoryTabItem)
             || ReferenceEquals(MainTabs.SelectedItem, DatabaseProtectionTabItem)
             || ReferenceEquals(MainTabs.SelectedItem, AgentAlertsTabItem)
             || ReferenceEquals(MainTabs.SelectedItem, FinOpsTab)
+            || ReferenceEquals(MainTabs.SelectedItem, PerfCastTabItem)
             || ReferenceEquals(MainTabs.SelectedItem, OverviewTab))
         {
             return;
@@ -1126,6 +1130,11 @@ public partial class MainWindow : Window
         {
             FinOpsContent.BeginFirstOpen();
         }
+        else if (ReferenceEquals(MainTabs.SelectedItem, PerfCastTabItem))
+        {
+            /* #11075: the open's clock starts here, so a wait behind another tab's refresh counts in a slow open's line. */
+            PerfCastContent.BeginOpen();
+        }
         else if (ReferenceEquals(MainTabs.SelectedItem, JobHistoryTabItem))
         {
             JobHistoryContent.BeginFirstOpen();
@@ -1348,10 +1357,13 @@ public partial class MainWindow : Window
             return;
         }
 
-        await _refreshLanes.RunLaneAsync(() => MainTabs.SelectedItem is TabItem { Content: ViewerServerTab }, LoadVisibleTabAsync);
+        await _refreshLanes.RunLaneWithReplayAsync(() => MainTabs.SelectedItem is TabItem { Content: ViewerServerTab }, LoadVisibleTabAsync);
     }
 
-    private async Task LoadVisibleTabAsync()
+    /// <summary>Loads the tab on screen. <paramref name="replay"/> is true on a lane pass a trigger asked for while an earlier pass ran
+    /// (<see cref="ViewerRefreshLanes"/>): the PerfCast tab starts no load then when the earlier pass's load already answered its picks
+    /// (#11075).</summary>
+    private async Task LoadVisibleTabAsync(bool replay = false)
     {
         /* The tab whose load this is, read once: the reader may have moved to another tab by the time the load finishes or fails, and
            its stamp or its failure belongs to this one. */
@@ -1399,7 +1411,7 @@ public partial class MainWindow : Window
                     await IdentityCapacityContent.RefreshAsync();
                     break;
                 case TabItem tab when ReferenceEquals(tab, PerfCastTabItem):
-                    await PerfCastContent.RefreshAsync();
+                    await PerfCastContent.RefreshAsync(replay);
                     break;
                 case TabItem tab when ReferenceEquals(tab, AvailabilityGroupsTabItem):
                     await RefreshAvailabilityGroupsAsync();
