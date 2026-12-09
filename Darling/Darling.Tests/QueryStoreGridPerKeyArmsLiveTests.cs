@@ -346,7 +346,10 @@ ANALYZE {Wide};", ct);
             {
                 Assert.True(leaf.Loops == pairs,
                     $"{statements.Label}: {leaf.Relation} ran {leaf.Loops} times, not once per distinct pair ({pairs}): {leaf.Conditions}");
-                Assert.True(leaf.Conditions.Contains("fk.fk_database_name", StringComparison.Ordinal) && leaf.Conditions.Contains("fk.fk_query_id", StringComparison.Ordinal),
+                /* EXPLAIN names the pair by the DISTINCT's own columns (fk.fk_*) or by the unnest under it (u.*). */
+                Assert.True(
+                    (leaf.Conditions.Contains("(database_name = fk.fk_database_name)", StringComparison.Ordinal) || leaf.Conditions.Contains("(database_name = u.database_name)", StringComparison.Ordinal))
+                    && (leaf.Conditions.Contains("(query_id = fk.fk_query_id)", StringComparison.Ordinal) || leaf.Conditions.Contains("(query_id = u.query_id)", StringComparison.Ordinal)),
                     $"{statements.Label}: {leaf.Relation} does not search by the pair: {leaf.Conditions}");
             }
 
