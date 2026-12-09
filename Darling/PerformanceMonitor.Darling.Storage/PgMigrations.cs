@@ -4273,6 +4273,9 @@ END $$;";
         /* V350 (#10165): collect.query_snapshots.command, the request's sys.dm_exec_requests.command. Nullable, no DEFAULT, no backfill. An older build
            writes NULL there and reads nothing different, so no rollback line. */
         new Migration(QuerySnapshotCommand.Version, "query-snapshot-command", QuerySnapshotCommand.MigrationSql),
+        /* V351 (#11061): the slicer's per-hour rollup and its stamp on the built table, created empty. The service's tick fills them. An older
+           build ignores both: it reads query_store_slicer_hourly as it always did. */
+        new Migration(QueryStoreSlicerHourRollup.Version, "query-store-slicer-hour-rollup", QueryStoreSlicerHourRollup.MigrationSql),
     };
 
     /// <summary>

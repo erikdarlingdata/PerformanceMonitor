@@ -16,5 +16,5 @@ namespace PerformanceMonitor.Darling.Storage;
 /// </summary>
 public static class StorageVersion
 {
-    public const int SchemaVersion = QuerySnapshotCommand.Version;
+    public const int SchemaVersion = QueryStoreSlicerHourRollup.Version;
 }
