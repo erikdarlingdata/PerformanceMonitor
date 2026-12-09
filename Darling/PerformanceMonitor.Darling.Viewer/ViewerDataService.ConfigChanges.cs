@@ -139,7 +139,9 @@ public sealed partial class ViewerDataService
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
     {
         var snapshots = await ReadServerConfigSnapshotsAsync(serverId, endUtc, cancellationToken);
-        return ConfigChangeDiff.DiffServerConfigChanges(snapshots, startUtc, endUtc)
+        /* #11030: the hourly checks that stored nothing start a change's gap, as the MCP tool and the analysis finding do. */
+        var noChangeRuns = await ReadEmptyServerConfigRunsAsync(serverId, startUtc, endUtc, cancellationToken);
+        return ConfigChangeDiff.DiffServerConfigChanges(snapshots, noChangeRuns, startUtc, endUtc)
             .Select(c => new ServerConfigChangeRow(c))
             .ToList();
     }
@@ -254,11 +256,20 @@ public sealed partial class ViewerDataService
         return rows;
     }
 
-    private async Task<List<DateTime>> ReadEmptyTraceFlagRunsAsync(
-        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
+    private Task<List<DateTime>> ReadEmptyTraceFlagRunsAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken) =>
+        ReadEmptyRunsAsync(DarlingRetentionHorizons.EmptyTraceFlagRunsSql, serverId, startUtc, endUtc, cancellationToken);
+
+    /// <summary>#11030: the server_config checks that stored nothing because no value changed.</summary>
+    private Task<List<DateTime>> ReadEmptyServerConfigRunsAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken) =>
+        ReadEmptyRunsAsync(DarlingRetentionHorizons.EmptyServerConfigRunsSql, serverId, startUtc, endUtc, cancellationToken);
+
+    private async Task<List<DateTime>> ReadEmptyRunsAsync(
+        string sql, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
     {
         var times = new List<DateTime>();
-        await using var command = _dataSource.CreateCommand(DarlingRetentionHorizons.EmptyTraceFlagRunsSql);
+        await using var command = _dataSource.CreateCommand(sql);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified) });

@@ -201,6 +201,21 @@ if [ $docs_only -eq 1 ] && [ ${#want_d[@]} -eq 0 ] && [ ${#want_l[@]} -eq 0 ]; t
   if [ $DRY -eq 1 ]; then echo "GATE DRY-RUN: $docs_green: the gate ends GATE GREEN with no build"; exit 0; fi
   echo "GATE GREEN: $docs_green"; exit 0
 fi
+# 1a. locked-mode restore (#11126): CI restores every project with --locked-mode, and a plain build restores without it, so a
+# lock file that no longer matches its package graph (NU1004) built green here and went red in CI. A diff that touches a package
+# file runs the restore CI runs. The WPF smoke harness is outside the solution and Windows-only, so CI alone checks it.
+if [ $BUILD -eq 1 ] && grep -qE '(^|/)Directory\.Packages\.props$|\.csproj$|(^|/)packages\.lock\.json$' "$SCRATCH/changed.txt"; then
+  if [ $DRY -eq 1 ]; then
+    echo "restore: would run locked mode (a package file changed)"
+  else
+    if ! dotnet restore PerformanceMonitor.sln --locked-mode --nologo -v q > "$SCRATCH/restore.log" 2>&1; then
+      grep -E 'error NU|error [A-Z]+[0-9]+' "$SCRATCH/restore.log" | sort -u | head -n 10 | cut -c1-200
+      echo "If the errors above are NU1004, a lock file is out of step with its package graph: regenerate with 'dotnet restore PerformanceMonitor.sln --force-evaluate' and, on Windows, 'dotnet restore tools/ui-smoke-wpf/UiSmokeWpf.csproj --force-evaluate' (the WPF smoke harness is outside the solution, so the first command does not rewrite its lock file), and commit every packages.lock.json they rewrite. Do not remove --locked-mode: the lock files are the only pin on the transitive closure, and the props diff does not show it moving. Any other error is not a lock file mismatch, and regenerating does not clear it."
+      echo "GATE RED: locked-mode restore failed (log $SCRATCH/restore.log)"; exit 1
+    fi
+    echo "restore: locked mode clean (a package file changed)"
+  fi
+fi
 # 1. build
 # A documentation-only diff (#10035) builds only the project that holds a selected class, and runs no Guard stage.
 if [ $DRY -eq 0 ] && [ $BUILD -eq 1 ]; then
