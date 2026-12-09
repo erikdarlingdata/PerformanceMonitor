@@ -327,9 +327,9 @@ INSERT INTO collect.query_store_interval_wide
  avg_rowcount, query_plan_hash, runtime_stats_interval_id, interval_start_time_utc)
 VALUES
 ('{At(lateCollected)}', 1, 'db0', 9911, 9911, 'Regular', TIMESTAMP '2026-01-13 10:35:00', TIMESTAMP '2026-01-13 10:50:00',
- 'h9911', 1000, 90000000, 5, 5, 5, 5, 'edge', 9911, TIMESTAMP '2026-01-13 10:30:00'),
+ 'h9911', 1000, 90000000, 5, 5, 5, 5, 5, 'edge', 9911, TIMESTAMP '2026-01-13 10:30:00'),
 (TIMESTAMP '2026-01-13 09:30:00', 1, 'db0', 9912, 9912, 'Regular', TIMESTAMP '2026-01-13 10:35:00', TIMESTAMP '2026-01-13 10:50:00',
- 'h9912', 1000, 80000000, 5, 5, 5, 5, 'edge', 9912, TIMESTAMP '2026-01-13 10:30:00')", ct);
+ 'h9912', 1000, 80000000, 5, 5, 5, 5, 5, 'edge', 9912, TIMESTAMP '2026-01-13 10:30:00')", ct);
 
             var answer = await ReadAsync(connection, source, start, end, null, null, null, ct);
             Assert.Equal(ReadScope.SourceHourlySummary, answer.Source);
