@@ -313,6 +313,26 @@ public static class CeilingsEngine
     /// lists fewer consumers than the answer takes this clause out, so its own count is the only one (#10677).</summary>
     public static string LeftOffClause(int leftOff) => string.Create(CultureInfo.InvariantCulture, $" {leftOff} more were left off the list.");
 
+    /// <summary>
+    /// #10536: <paramref name="consumers"/> stably split, the ones <paramref name="rankedLower"/> leaves in first and the ones it ranks
+    /// lower last, each group in its given order. No consumer's ceiling, crossing, clears, CPU or share changes, and none is added or
+    /// left out.
+    /// </summary>
+    public static IReadOnlyList<ConsumerCeiling> RankLowerLast(IReadOnlyList<ConsumerCeiling> consumers, Func<ConsumerCeiling, bool> rankedLower)
+    {
+        ArgumentNullException.ThrowIfNull(consumers);
+        ArgumentNullException.ThrowIfNull(rankedLower);
+        var first = new List<ConsumerCeiling>(consumers.Count);
+        var last = new List<ConsumerCeiling>();
+        foreach (var consumer in consumers)
+        {
+            (rankedLower(consumer) ? last : first).Add(consumer);
+        }
+
+        first.AddRange(last);
+        return first;
+    }
+
     /// <summary>The lookahead in words: whole weeks as weeks, else days.</summary>
     internal static string LookaheadWords(int days) => days % 7 == 0
         ? string.Create(CultureInfo.InvariantCulture, $"{days / 7} week{(days == 7 ? "" : "s")}")
