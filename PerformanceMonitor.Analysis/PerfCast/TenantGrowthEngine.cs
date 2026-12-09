@@ -589,7 +589,7 @@ public static class TenantGrowthEngine
             /* #10967: when the read found an index run, the index collector has run, and the empty note names that run, so the reason
                says the run is too old to give a schema a size rather than that the collector may not have run. */
             return request.NewestIndexRunUtc is not null
-                ? "No module CPU and no index size tied to a schema were read for this server in the window, so there is no tenant schema to add more of. The newest index_object_stats run is older than the recent days that give a schema its size, and no procedure_stats row in the window counts module CPU (the collector has not run in it, has stored only baseline rows, or the server runs no procedure, trigger or function)."
+                ? "No module CPU and no index size tied to a schema were read for this server in the window, so there is no tenant schema to add more of. The newest index usage collection is older than the recent days that give a schema its size, and no procedure_stats row in the window counts module CPU (the collector has not run in it, has stored only baseline rows, or the server runs no procedure, trigger or function)."
                 : "No module CPU and no index size tied to a schema were read for this server in the window, so there is no tenant schema to add more of. The procedure_stats and index_object_stats collectors have not run in it, or the server runs no procedure, trigger or function.";
         }
 

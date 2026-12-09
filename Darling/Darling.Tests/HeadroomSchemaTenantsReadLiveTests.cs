@@ -331,7 +331,7 @@ FROM generate_series(0, 19) AS g",
             var root = await AnswerAsync(postgres, 2, "schema", ct);
             Assert.Equal("empty", Text(root, "tenants_status"));
             Assert.Contains("No module CPU and no index size tied to a schema were read", Text(root, "tenants_note"), StringComparison.Ordinal);
-            Assert.EndsWith("The read found no index_object_stats run at or before as_of.", Text(root, "tenants_note"), StringComparison.Ordinal);
+            Assert.EndsWith("The read found no index usage collection at or before as_of.", Text(root, "tenants_note"), StringComparison.Ordinal);
             Assert.Equal(1.0, root.GetProperty("cpu").GetProperty("queries_multiplier_applied").GetDouble());
         });
     }
@@ -355,9 +355,9 @@ FROM generate_series(0, 9) AS g",
             var root = await AnswerAsync(postgres, 2, "schema", ct);
             Assert.Equal("empty", Text(root, "tenants_status"));
             Assert.False(root.TryGetProperty("tenants", out var section) && section.ValueKind == JsonValueKind.Object);
-            Assert.EndsWith($"The newest index_object_stats run at or before as_of is at {legacyRun.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)} UTC.", Text(root, "tenants_note"), StringComparison.Ordinal);
+            Assert.EndsWith($"The newest index usage collection at or before as_of ran at {legacyRun.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)} UTC.", Text(root, "tenants_note"), StringComparison.Ordinal);
             // #10967: beside a named run the reason says the run is too old, not that the index collector may not have run.
-            Assert.Contains("The newest index_object_stats run is older than the recent days that give a schema its size", Text(root, "tenants_note"), StringComparison.Ordinal);
+            Assert.Contains("The newest index usage collection is older than the recent days that give a schema its size", Text(root, "tenants_note"), StringComparison.Ordinal);
             Assert.DoesNotContain("index_object_stats collectors have not run", Text(root, "tenants_note"), StringComparison.Ordinal);
         });
     }
