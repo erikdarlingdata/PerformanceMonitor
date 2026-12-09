@@ -512,12 +512,14 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(data
     /// or with <paramref name="configuredTail"/> it is set against the writers' configured park tail, as in the product. With
     /// <paramref name="microsPerRowAtHold"/> a later hold's rows cost what it gives for the hold's number in place of
     /// <paramref name="hostMicrosPerRow"/>, and <paramref name="rowsAHold"/> gets the rows of each hold after the first by its number.
+    /// With <paramref name="firstSetup"/> the first hold counts that as spent before its statement less its key pass, else none.
     /// Returns the holds, the time of each hold after the first and the lines the read logged, and asserts that each window's
     /// candidates are its own statement's.
     /// </summary>
     private async Task<(int Holds, List<TimeSpan> Later, List<string> Lines)> ReadTwelveAsync(
         TimeSpan firstHold, TimeSpan keyPass, TimeSpan firstSpent, TimeSpan holdFixedCost, TimeSpan laterFixed, double hostMicrosPerRow,
-        bool configuredTail = false, Func<int, double>? microsPerRowAtHold = null, Dictionary<int, long>? rowsAHold = null)
+        bool configuredTail = false, Func<int, double>? microsPerRowAtHold = null, Dictionary<int, long>? rowsAHold = null,
+        TimeSpan? firstSetup = null)
     {
         var holds = 0;
         var later = new List<TimeSpan>();
@@ -529,6 +531,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(data
         DuckDbFactCollector.SetRemainderCeilingForTests(configuredTail ? null : TimeSpan.Zero);
         DuckDbFactCollector.SetFirstHoldSpentForTests(firstSpent);
         DuckDbFactCollector.SetKeyPassTimeForTests(keyPass);
+        DuckDbFactCollector.SetFirstHoldSetupForTests(firstSetup);
         DuckDbFactCollector.SetHoldTimeForTests((rows, _) =>
         {
             /* Each hold's time is asked for when it is reported and again when the next hold is sized. Db01 is read by the first hold
@@ -556,6 +559,7 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(data
             DuckDbFactCollector.SetRemainderCeilingForTests(null);
             DuckDbFactCollector.SetFirstHoldSpentForTests(null);
             DuckDbFactCollector.SetKeyPassTimeForTests(null);
+            DuckDbFactCollector.SetFirstHoldSetupForTests(null);
             DuckDbFactCollector.SetHoldTimeForTests(null);
             PlanRegressionHoldPrice.ReplaceForTests(_duckDb);
         }
@@ -617,6 +621,47 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, '{ServerName}', {Constant(data
         Assert.Contains(
             $" over {TwelveSmallestRows} rows in {(long)(firstHold - keyPass).TotalMilliseconds} ms (the hold less its key pass of {(long)keyPass.TotalMilliseconds} ms) at {(long)holdFixedCost.TotalMilliseconds} ms a hold, ",
             remainder, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// #9994: a first hold that spends more than the path's fixed cost before its statement, past its key pass, sizes the holds after
+    /// it with that as their fixed cost and its statement's rate. Twelve databases, the derived path's fixed cost, a host whose holds
+    /// spend 450 ms before their statement and 20 ms a row, and a first hold that reads 8 rows after a key pass of 1.64 s. With the
+    /// setup as the fixed cost, the first hold's rate is the host's, and the second hold takes as many databases as that rate fits
+    /// inside the one-sample limit (#10689) less the setup. Counted at the path's fixed cost, the setup past it goes into the rate,
+    /// which is more than twice the host's, and the second hold takes half the databases. Every hold after the first ends inside the
+    /// ceiling, and the read takes fewer holds than one and a hold a database.
+    /// </summary>
+    [Fact]
+    public async Task TheHoldsAfterTheFirst_AreSizedWithTheFirstHoldsSetupAsTheirFixedCost_WhenItIsPastThePathsFixedCost()
+    {
+        const double HostMicrosPerRow = 20_000;
+        SeedTwelve();
+        var holdFixedCost = DuckDbFactCollector.PlanRegressionDerivedHoldFixedCost;
+        var setup = holdFixedCost + TimeSpan.FromMilliseconds(200);
+        var keyPass = TimeSpan.FromMilliseconds(1_640);
+        var firstSpent = keyPass + setup;
+        var firstHold = firstSpent + TimeSpan.FromMicroseconds(TwelveSmallestRows * HostMicrosPerRow);
+        var rowsAHold = new Dictionary<int, long>();
+
+        var (holds, later, _) = await ReadTwelveAsync(
+            firstHold, keyPass, firstSpent, holdFixedCost, setup, HostMicrosPerRow, rowsAHold: rowsAHold, firstSetup: setup);
+
+        var ceiling = DuckDbFactCollector.PlanRegressionOneHoldCeiling;
+        var oneSample = DuckDbFactCollector.PlanRegressionOneSampleHoldCeiling(DuckDbFactCollector.PlanRegressionComparePairHoldTarget);
+        var secondHold = (int)((oneSample - setup).TotalMicroseconds / HostMicrosPerRow) / TwelveRowsADatabase;
+        /* Not vacuous: at the first hold's rate with the setup past the path's fixed cost in it, the one-sample limit fits fewer. */
+        var rateWithSetup = (firstHold - keyPass - holdFixedCost).TotalMicroseconds / TwelveSmallestRows;
+        var secondHoldWithSetupInTheRate = (int)((oneSample - holdFixedCost).TotalMicroseconds / rateWithSetup) / TwelveRowsADatabase;
+        Assert.InRange(secondHold, 2, 10);
+        Assert.InRange(secondHoldWithSetupInTheRate, 1, secondHold - 1);
+        Assert.Equal(secondHold * TwelveRowsADatabase, rowsAHold[2]);
+        /* The second hold reads 4 databases in 1.73 s at the host's rate, and the third, sized at the slower of the two holds' rates
+           inside the ceiling, the 7 left in 2.69 s. Counted at the path's fixed cost, the second hold reads 2 and the read takes 4. */
+        Assert.Equal(3, holds);
+        Assert.True(holds < 1 + 11, $"the read took {holds} holds, one and a hold a database");
+        Assert.NotEmpty(later);
+        Assert.All(later, held => Assert.True(held <= ceiling, $"a hold took {held} at the host's rate"));
     }
 
     /// <summary>
