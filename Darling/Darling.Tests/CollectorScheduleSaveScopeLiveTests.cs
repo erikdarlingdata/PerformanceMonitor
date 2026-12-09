@@ -21,8 +21,8 @@ namespace Darling.Tests;
 /// <summary>
 /// The Collector Schedules Save's re-read against a real store (#11130): the window opens (both reads), a second session changes
 /// the store, and the Save plans through <see cref="CollectorScheduleOverlay.PlanSaveAsync"/> with the store's own reads, then writes
-/// the plan when it is not refused. A Save is refused only when rows it writes changed (the scope's schedule rows, the fleet rows
-/// under a server's own rows, and the run-time rows it writes), and saved when only other rows changed.
+/// the plan when it is not refused. A Save is refused only when rows it writes or is checked against changed (the scope's schedule
+/// rows, the fleet rows under a server's own rows, and the run-time rows it writes), and saved when only other rows changed.
 /// </summary>
 /* #1776 own-store: each fact mints its own scratch database through ScratchPostgres and never touches the shared store's tables. */
 public sealed class CollectorScheduleSaveScopeLiveTests
@@ -129,7 +129,7 @@ public sealed class CollectorScheduleSaveScopeLiveTests
         }
     }
 
-    /// <summary>(a) A server put back on "Use default schedule" writes no schedule row and checks none, so a fleet row another
+    /// <summary>(a) A server put back on "Use default schedule" inserts no schedule row and checks none, so a fleet row another
     /// session changed while the window was open does not refuse it: the server's rows are deleted and the fleet row stays.</summary>
     [Fact]
     public Task ADefaultScheduleServersSave_IsSaved_WhenAnotherSessionChangedAFleetRow() => InStoreAsync(async (connection, window, other, ct) =>
@@ -198,5 +198,19 @@ public sealed class CollectorScheduleSaveScopeLiveTests
 
         Assert.Null(await SaveAsync(window, opened, ct));
         Assert.Equal($"{ServerId}/{Daily}=120,{ServerId}/{AnotherDaily}=180,{OtherServerId}/{Daily}=240", await RunTimesAsync(connection, ct));
+    });
+
+    /// <summary>(f) A server opened on "Use default schedule", while another session stored a schedule row for that server, is
+    /// refused and writes nothing: its Save replaces the server's scope with no rows, so it would delete the other session's row,
+    /// and that row stays.</summary>
+    [Fact]
+    public Task ADefaultScheduleServersSave_IsRefused_AndWritesNothing_WhenAnotherSessionStoredThatServersRow() => InStoreAsync(async (connection, window, other, ct) =>
+    {
+        Assert.Equal(0L, await ServerRowCountAsync(connection, ServerId, ct));
+        var opened = await OpenAsync(window, ServerId, usesDefault: true, ct);
+        await SavedAsync(other, ServerId, Frequency(7), ct);
+
+        Assert.Equal(CollectorScheduleOverlay.FleetRowsChangedRefusal, await SaveAsync(window, opened, ct));
+        Assert.Equal(7, await FrequencyAsync(connection, ServerId, ct));
     });
 }

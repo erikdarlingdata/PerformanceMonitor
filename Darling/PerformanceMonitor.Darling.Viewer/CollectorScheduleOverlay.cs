@@ -590,11 +590,12 @@ public static class CollectorScheduleOverlay
         return new CollectorScheduleSavePlan(null, rows, runTimeChanges, clearRunTimes);
     }
 
-    /// <summary>Why a Save is refused when rows it writes, or rows its check and its writes read, changed after the window read them
-    /// (#11044, #11130): the schedule rows of the scope, the fleet rows under a server's own rows, and the run-time rows the Save
-    /// writes. A Save judged on the old rows would overwrite another session's change, or store a time the service then drops.</summary>
+    /// <summary>Why a Save is refused when rows it writes, or the fleet rows it is checked against, changed after the window read them
+    /// (#11044, #11130): the schedule rows of the scope, the fleet rows under a server's own rows (which that Save does not write),
+    /// and the run-time rows the Save writes. A Save judged on the old rows would overwrite another session's change, or store a time
+    /// the service then drops.</summary>
     public const string FleetRowsChangedRefusal =
-        "The schedule or run times this Save writes were changed after this window read them (by another session or tool), so this Save would overwrite rows it never showed. " +
+        "The schedule or run times this Save writes, or the fleet-wide default schedule it is checked against, were changed after this window read them (by another session or tool). " +
         "Nothing was saved. Close this window and open it again to read the current schedules.";
 
     /// <summary>
@@ -602,7 +603,7 @@ public static class CollectorScheduleOverlay
     /// (<see cref="FleetRowsChangedRefusal"/>) when the rows of <see cref="ScheduleScope"/> differ from <paramref name="scheduleRows"/>,
     /// the ones the window read and shows. Then the edited rows are checked
     /// (<see cref="ValidateSchedule(IReadOnlyList{CollectorScheduleEditItem}, int?, IReadOnlyList{CollectorScheduleRow}, out string)"/>,
-    /// skipped for a server on "Use default schedule", which writes none) and the plan is <see cref="BuildSavePlan"/>'s. A plan that
+    /// skipped for a server on "Use default schedule", which inserts no row) and the plan is <see cref="BuildSavePlan"/>'s. A plan that
     /// writes a run-time change, or clears the scope's run times, reads the run times again too, and is refused in the same words
     /// when a run-time row it writes (<see cref="WrittenRunTimes"/>) differs from <paramref name="runTimes"/>. A re-read that fails,
     /// does not finish within <paramref name="readBound"/> or is cancelled through <paramref name="cancellationToken"/> refuses too:
@@ -683,8 +684,9 @@ public static class CollectorScheduleOverlay
     /// <summary>
     /// The schedule rows a Save compares at its re-read (#11130), by their <c>server_id</c>. A fleet Save writes the fleet rows. A
     /// server's own Save writes that server's rows, and its rows and its run-time check read the fleet rows under them (#11044,
-    /// <see cref="ToServerOverrideRows"/>), so both are compared. A server on "Use default schedule" writes no row and checks none,
-    /// so no schedule row refuses it.
+    /// <see cref="ToServerOverrideRows"/>), so both are compared. A server on "Use default schedule" checks no row, but its Save
+    /// replaces that server's scope with no rows, which deletes every schedule row the server has, so that server's rows are
+    /// compared and a fleet row never refuses it.
     /// </summary>
     internal static Func<int?, bool> ScheduleScope(int? serverId, bool usesDefault)
     {
@@ -695,7 +697,7 @@ public static class CollectorScheduleOverlay
 
         if (usesDefault)
         {
-            return _ => false;
+            return id => id == server;
         }
 
         return id => id is null || id == server;
