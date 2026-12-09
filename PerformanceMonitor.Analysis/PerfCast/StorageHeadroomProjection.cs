@@ -649,7 +649,7 @@ public static class StorageHeadroomProjection
         {
             state = PerfCastHeadroomState.NotReached;
             sharedSentence = string.Create(CultureInfo.InvariantCulture,
-                $"{todaySentence} The {limitName} is not reached within {lookaheadDays} days at up to {MaxDataMultiplier:0}x data.");
+                $"{todaySentence} The {limitName} is not reached within {DaysWords(lookaheadDays)} at up to {MaxDataMultiplier:0}x data.");
         }
         else
         {
@@ -671,7 +671,7 @@ public static class StorageHeadroomProjection
                     ? string.Create(CultureInfo.InvariantCulture, $" At {multiplier:0.##}x data used size is already at it.")
                     : string.Create(CultureInfo.InvariantCulture, $" At {multiplier:0.##}x data it is full by {r:yyyy-MM-dd}.");
             sharedSentence = string.Create(CultureInfo.InvariantCulture,
-                $"{todaySentence} The {limitName} is reached within {lookaheadDays} days at {served:0.0#}x data.{dateClause}");
+                $"{todaySentence} The {limitName} is reached within {DaysWords(lookaheadDays)} at {served:0.0#}x data.{dateClause}");
         }
         var sharedLimit = new PerfCastLimit("storage", (double)first.LimitUsedMb, "MB used", LimitBasis(first.Kind, settings, volumeTaken, oneAdded));
         var sharedHeadroom = new PerfCastHeadroom(
@@ -686,6 +686,9 @@ public static class StorageHeadroomProjection
             limitsAtMultiplier, first, headroom, headroomMultiplier, fullBy, status, summary,
             sharedLimit, sharedHeadroom, lowConfidence);
     }
+
+    /// <summary>#11116: a count of days in words, "1 day" or "7 days", the way the CPU sentence writes its lookahead.</summary>
+    internal static string DaysWords(int days) => string.Create(CultureInfo.InvariantCulture, $"{days} day{(days == 1 ? "" : "s")}");
 
     /// <summary>A file's status at data multiplier <paramref name="m"/>, with <paramref name="headroom"/> the room left
     /// at that multiplier: its date when it fills inside the lookahead, and its sentence.</summary>
@@ -727,7 +730,7 @@ public static class StorageHeadroomProjection
             var fullBy = asOfUtc.AddDays(Math.Max(daysToLimit, 0));
             return (StorageProjectionStatus.FullBy, fullBy, $"Full by {fullBy.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)} at the {limitName}, {Mb(headroom)} left.");
         }
-        return (StorageProjectionStatus.NotFullWithinLookahead, null, $"No limit reached within {lookaheadDays} days, {Mb(headroom)} left to the {limitName}.");
+        return (StorageProjectionStatus.NotFullWithinLookahead, null, $"No limit reached within {DaysWords(lookaheadDays)},{Mb(headroom)} left to the {limitName}.");
     }
 
     /// <summary>When the projection at <paramref name="multiplier"/>, a straight line from the latest reading along the
