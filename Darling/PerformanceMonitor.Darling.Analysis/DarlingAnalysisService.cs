@@ -1914,6 +1914,35 @@ UNION ALL
  LIMIT 1)";
 
     /// <summary>
+    /// The successful <c>server_config</c> runs that stored zero rows (#11030): the hourly checks that found every value equal to the
+    /// newest stored capture. Each one saw the old value still in place, so the attribution starts a change's observation gap at the
+    /// newest of them before the change's capture, not at the previous stored capture (up to a day older). The runs inside the window plus
+    /// the newest one before it (the baseline capture's own window rule), SUCCESS only (a failed run proves nothing) and
+    /// <c>rows_collected = 0</c> only. <c>$1</c> server_id, <c>$2</c> window start, <c>$3</c> window end. Reads the base
+    /// <c>collection_log</c> like <see cref="EmptyTraceFlagRunsForAttributionSql"/>. No retention floor: a run older than the capture the
+    /// change is diffed against is never the newest between the two.
+    /// </summary>
+    public const string EmptyServerConfigRunsForAttributionSql = @"
+(SELECT collection_time
+ FROM collection_log
+ WHERE server_id = $1
+ AND   collector_name = 'server_config'
+ AND   status = 'SUCCESS'
+ AND   rows_collected = 0
+ AND   collection_time >= $2
+ AND   collection_time <= $3)
+UNION ALL
+(SELECT collection_time
+ FROM collection_log
+ WHERE server_id = $1
+ AND   collector_name = 'server_config'
+ AND   status = 'SUCCESS'
+ AND   rows_collected = 0
+ AND   collection_time < $2
+ ORDER BY collection_time DESC
+ LIMIT 1)";
+
+    /// <summary>
     /// The <c>trace_flags</c> snapshots the attribution set-diffs (#3653 A10, slice two): the same window
     /// rule again, over the per-enabled-flag rows <c>DBCC TRACESTATUS(-1)</c> yields. The baseline subquery
     /// finds the last capture WITH rows before the window — the collector writes none when no flag is enabled,
@@ -2063,6 +2092,7 @@ ORDER BY event_time_local";
             List<ConfigChangeDiff.DatabaseConfigSnapshot> databaseSnapshots = [];
             List<ConfigChangeDiff.TraceFlagSnapshot> traceFlagSnapshots = [];
             List<DateTime> emptyTraceFlagRuns = [];
+            List<DateTime> noChangeServerConfigRuns = [];
             if (!await StageDeadline.RunUnownedAsync(context, StageTimeBudget.ConfigChangeCheck, async () =>
                 {
                     await using (var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFindings, context.CancellationToken))
@@ -2088,16 +2118,18 @@ ORDER BY event_time_local";
                     databaseSnapshots = await ReadDatabaseConfigSnapshotsAsync(context);
                     traceFlagSnapshots = await ReadTraceFlagSnapshotsAsync(context);
                     emptyTraceFlagRuns = await ReadEmptyTraceFlagRunsAsync(context);
+                    noChangeServerConfigRuns = await ReadEmptyServerConfigRunsAsync(context);
                 }))
             {
                 return;
             }
 
             var serverEvents = ConfigChangeAttribution.GroupIntoEvents(
-                ConfigChangeDiff.DiffServerConfigChanges(snapshots, context.TimeRangeStart, context.TimeRangeEnd)
+                ConfigChangeDiff.DiffServerConfigChanges(snapshots, noChangeServerConfigRuns, context.TimeRangeStart, context.TimeRangeEnd)
                     .Select(c => (c.ChangeTime, new ConfigChangeAttribution.SettingChange(
                         c.ConfigurationName, c.OldValueConfigured, c.NewValueConfigured, c.OldValueInUse, c.NewValueInUse, c.RequiresRestart))),
-                snapshots.Select(s => s.CaptureTime));
+                /* #11030: the hourly checks that stored nothing are observations too, so the event's previous time is the newest of them. */
+                snapshots.Select(s => s.CaptureTime).Concat(noChangeServerConfigRuns));
             var databaseEvents = ConfigChangeAttribution.GroupIntoEvents(
                 ConfigChangeDiff.DiffDatabaseConfigChanges(databaseSnapshots, context.TimeRangeStart, context.TimeRangeEnd)
                     .Where(c => ConfigChangeAttribution.IsAttributableDatabaseSetting(c.SettingName))
@@ -2218,11 +2250,19 @@ ORDER BY event_time_local";
 
     /// <summary>The times of the successful trace_flags runs that stored no row (#5633 item 19), through
     /// <see cref="EmptyTraceFlagRunsForAttributionSql"/>. No catch of its own, for the reason <see cref="ReadDatabaseConfigSnapshotsAsync"/> states.</summary>
-    private async Task<List<DateTime>> ReadEmptyTraceFlagRunsAsync(AnalysisContext context)
+    private Task<List<DateTime>> ReadEmptyTraceFlagRunsAsync(AnalysisContext context) =>
+        ReadEmptyRunTimesAsync(EmptyTraceFlagRunsForAttributionSql, context);
+
+    /// <summary>The times of the successful server_config checks that stored nothing because no value changed (#11030), through
+    /// <see cref="EmptyServerConfigRunsForAttributionSql"/>. No catch of its own, for the same reason.</summary>
+    private Task<List<DateTime>> ReadEmptyServerConfigRunsAsync(AnalysisContext context) =>
+        ReadEmptyRunTimesAsync(EmptyServerConfigRunsForAttributionSql, context);
+
+    private async Task<List<DateTime>> ReadEmptyRunTimesAsync(string sql, AnalysisContext context)
     {
         var times = new List<DateTime>();
         await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFindings, context.CancellationToken);
-        using var cmd = new NpgsqlCommand(EmptyTraceFlagRunsForAttributionSql, connection) { CommandTimeout = AnalysisCommandTimeoutSeconds };
+        using var cmd = new NpgsqlCommand(sql, connection) { CommandTimeout = AnalysisCommandTimeoutSeconds };
         cmd.Parameters.AddWithValue(context.ServerId);
         cmd.Parameters.AddWithValue(DateTime.SpecifyKind(context.TimeRangeStart, DateTimeKind.Unspecified));
         cmd.Parameters.AddWithValue(DateTime.SpecifyKind(context.TimeRangeEnd, DateTimeKind.Unspecified));

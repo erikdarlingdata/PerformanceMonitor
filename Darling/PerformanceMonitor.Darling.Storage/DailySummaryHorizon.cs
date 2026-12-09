@@ -197,6 +197,35 @@ public static class DarlingRetentionHorizons
          ORDER BY collection_time DESC
          LIMIT 1)
         """;
+
+    /// <summary>
+    /// The successful server_config runs that stored ZERO rows (#11030). The collector checks hourly and stores a capture only on a
+    /// change or once a day, so such a run is the proof the old value was still in place at its time. The change diff starts a change's
+    /// observation gap at the newest of them before the change's capture. Bounded like <see cref="EmptyTraceFlagRunsSql"/>: the runs inside
+    /// the window $2..$3 (naive UTC) plus the one newest run at or before $2. No retention floor: a run older than the capture the change
+    /// is diffed against never becomes the start. SUCCESS only (a failed run proves nothing) and <c>rows_collected = 0</c> only (NULL is
+    /// not recorded). $1 server_id.
+    /// </summary>
+    public const string EmptyServerConfigRunsSql = """
+        (SELECT collection_time
+         FROM v_collection_log
+         WHERE server_id = $1
+         AND   collector_name = 'server_config'
+         AND   status = 'SUCCESS'
+         AND   rows_collected = 0
+         AND   collection_time > $2
+         AND   collection_time <= $3)
+        UNION ALL
+        (SELECT collection_time
+         FROM v_collection_log
+         WHERE server_id = $1
+         AND   collector_name = 'server_config'
+         AND   status = 'SUCCESS'
+         AND   rows_collected = 0
+         AND   collection_time <= $2
+         ORDER BY collection_time DESC
+         LIMIT 1)
+        """;
 }
 
 /// <summary>
