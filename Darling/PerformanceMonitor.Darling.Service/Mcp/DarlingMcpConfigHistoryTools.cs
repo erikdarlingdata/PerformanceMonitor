@@ -35,8 +35,10 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 ///
 /// <para>
 /// Each change tool's Description states the two honest caveats plainly (they are NOT silently dropped):
-/// (1) config is captured ON CONNECT only, so change granularity equals the connect/restart cadence and a
-/// stable deployment may show no changes until the next connect; (2) the tools emit only the values Darling
+/// (1) server configuration (<c>server_config</c>) is checked on its collector schedule, hourly by default or at a set run time,
+/// so a change shows at the next run that sees it, while database configuration and trace flags are captured ON CONNECT, so
+/// their change granularity equals the connect/restart cadence and a stable deployment may show no changes until the next
+/// connect; (2) the tools emit only the values Darling
 /// collects — the Dashboard's <c>requires_restart</c> / <c>description</c> / <c>setting_type</c> /
 /// generated <c>change_description</c> enrichment is not collected here and is omitted.
 /// </para>
@@ -84,11 +86,16 @@ public sealed class DarlingMcpConfigHistoryTools
                 }
 
                 var emptyNotice = await ReadNoticeAsync(postgres, "server_config", resolved.ServerName, windowStart, windowEndNaive, emptyAnswer: true, logger, cancellationToken);
+                var captures = DistinctCaptures(snapshots.Select(s => s.CaptureTime), UpperEdge(as_of, windowEndNaive));
                 /* #7167: an offline server's empty window answers unavailable, as the get_pg_* reads do. */
                 /* #10250: a collector with no run ever logged looked at nothing, so the empty answer is unavailable (an offline server keeps its offline
                    answer). Lite's twin. */
-                return await DarlingRuntimePrecondition.NeverRanAsync(postgres, resolved.ServerId, resolved.DisplayName, "server_config",
-                    await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, NoChanges(resolved.DisplayName, hours_back, DistinctCaptures(snapshots.Select(s => s.CaptureTime), UpperEdge(as_of, windowEndNaive)), emptyNotice, serverConfig: true), cancellationToken, windowStart), cancellationToken);
+                var answer = await DarlingRuntimePrecondition.NeverRanAsync(postgres, resolved.ServerId, resolved.DisplayName, "server_config",
+                    await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, NoChanges(resolved.DisplayName, hours_back, captures, emptyNotice, serverConfig: true), cancellationToken, windowStart), cancellationToken);
+                /* #11044: with no capture stored, runs that all timed out or failed read nothing from the server, so that is unavailable too. */
+                return captures == 0
+                    ? await DarlingRuntimePrecondition.NoRunSucceededAsync(postgres, resolved.ServerId, resolved.DisplayName, "server_config", answer, cancellationToken)
+                    : answer;
             }
 
             var notice = await ReadNoticeAsync(postgres, "server_config", resolved.ServerName, windowStart, windowEndNaive, emptyAnswer: false, logger, cancellationToken);

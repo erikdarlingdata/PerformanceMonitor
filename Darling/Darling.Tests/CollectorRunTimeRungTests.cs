@@ -139,10 +139,8 @@ public sealed class CollectorRunTimeRungTests
             RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "CollectorScheduleEditorWindow.xaml.cs"));
         var reset = window[window.IndexOf("private void ResetDefaults_Click(", StringComparison.Ordinal)..window.IndexOf("private void CopyFromServer_Click(", StringComparison.Ordinal)];
         Assert.Contains("_resetToDefaults = true;", reset, StringComparison.Ordinal);
-        /* #4938: the Save's plan (CollectorScheduleOverlay.BuildSavePlan) carries the clear: the window hands it the armed Reset and
-           "Use default schedule", the plan clears on either (unless the run-time read failed), and the window sends what the plan holds. */
-        Assert.Contains("usesDefault, _resetToDefaults, schedulesRead:", window, StringComparison.Ordinal);
-        Assert.Contains(".SaveCollectorScheduleAsync(_scopeServerId, plan.Rows, plan.RunTimeChanges, plan.ClearRunTimes)", window, StringComparison.Ordinal);
+        /* #4938: the Save's plan carries the clear, and CollectorScheduleEditorSaveGuardTests drives the window's Save and checks it sends the
+           scope it started on, and nothing when the plan is refused. */
         Assert.Single(Regex.Matches(window, @"\.ResetAllServerSchedulesAsync\("));
         Assert.DoesNotContain("ResetAllServerRunTimes", window, StringComparison.Ordinal);
     }
