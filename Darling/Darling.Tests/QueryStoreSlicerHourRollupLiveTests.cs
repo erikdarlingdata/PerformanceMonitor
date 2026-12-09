@@ -66,10 +66,15 @@ FROM (VALUES ('rollA', 910005), ('rollB', 910006)) AS r(database_name, interval_
             $"{b.BucketTime:O}|{b.SessionCount}|{b.TotalCpu:F6}|{b.TotalElapsed:F6}|{b.TotalReads:F6}|{b.TotalWrites:F6}|{b.TotalPhysicalReads:F6}"))
         .ToList();
 
-    private static async Task<QueryStoreClosedDayRollupLiveTests.Store> SeedAndTickAsync(CancellationToken ct)
+    private static async Task<QueryStoreClosedDayRollupLiveTests.Store> SeedAndTickAsync(CancellationToken ct, Func<QueryStoreClosedDayRollupLiveTests.Store, Task>? beforeTick = null)
     {
         var store = await QueryStoreClosedDayRollupLiveTests.SeedAsync(ct);
         Assert.Equal(2, await QueryStoreClosedDayRollupLiveTests.ExecuteAsync(store.Connection, TwinRowsSql, ct, ("server_id", ServerId), ("twin", TwinHour)));
+        if (beforeTick is not null)
+        {
+            await beforeTick(store);
+        }
+
         var tick = await QueryStoreClosedDayRollupLiveTests.TickAsync(store, QueryStoreClosedDayRollupLiveTests.KeepEverything, ct);
         Assert.True(tick.Built >= 38, $"the tick built {tick.Built} day(s), all 38 seeded days are closed");
         return store;
@@ -261,7 +266,15 @@ SELECT COUNT(*) FROM
     {
         Assert.SkipWhen(string.IsNullOrEmpty(QueryStoreClosedDayRollupLiveTests.BaseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the #11061 slicer per-hour live test.");
         var ct = TestContext.Current.CancellationToken;
-        await using var store = await SeedAndTickAsync(ct);
+        string[] rebuilt = ["collect.query_store_grid_daily", "collect.query_store_slicer_hourly", "collect.query_store_slicer_hour_rollup"];
+        var vacuumsBefore = new Dictionary<string, long>();
+        await using var store = await SeedAndTickAsync(ct, async seeded =>
+        {
+            foreach (var table in rebuilt)
+            {
+                vacuumsBefore[table] = await VacuumCountAsync(seeded, table, ct);
+            }
+        });
 
         Assert.True(await QueryStoreClosedDayRollupLiveTests.ScalarAsync<long>(store.Connection, "SELECT COUNT(*) FROM collect.query_store_slicer_hour_rollup WHERE server_id = @server_id", ct, ("server_id", ServerId)) > 0,
             "the tick wrote no per-hour row");
@@ -269,11 +282,11 @@ SELECT COUNT(*) FROM
         Assert.Equal(0L, await QueryStoreClosedDayRollupLiveTests.ScalarAsync<long>(store.Connection,
             "SELECT COUNT(*) FROM collect.query_store_closed_day_built WHERE server_id = @server_id AND NOT removed AND slicer_hour_built_at IS DISTINCT FROM built_at", ct, ("server_id", ServerId)));
 
-        /* The VACUUM after the builds set the visibility map of the tables the builds rewrote: VACUUM is what writes relallvisible. */
-        foreach (var table in new[] { "query_store_grid_daily", "query_store_slicer_hourly", "query_store_slicer_hour_rollup" })
+        /* The tick ran one VACUUM of each table its builds rewrote, after the builds committed. */
+        foreach (var table in rebuilt)
         {
-            var (pages, allVisible) = await PagesAsync(store.Connection, table, ct);
-            Assert.True(pages > 0 && allVisible == pages, $"collect.{table}: {allVisible} of {pages} page(s) all-visible after the tick, so no VACUUM ran after its builds");
+            var after = await VacuumCountAsync(store, table, ct);
+            Assert.True(after == vacuumsBefore[table] + 1, $"{table}: VACUUM count {vacuumsBefore[table]} before the tick and {after} after it, so the tick did not run one VACUUM of it after its builds");
         }
 
         /* A build of the twin day that fails at its per-hour insert: the transaction rolls back, and the day's rows and stamp are the last build's. */
@@ -329,21 +342,35 @@ CREATE TRIGGER fail_hour_rollup_11061 BEFORE INSERT ON collect.query_store_slice
         await using var store = await SeedAndTickAsync(ct);
         var day = DateOnly.FromDateTime(TwinHour);
 
-        /* A tick whose budget is spent once its one fill is done: the fill commits and no VACUUM starts. ANALYZE copies the visibility map's
-           count into relallvisible and sets no bit, so the pages the fill rewrote read as not all-visible. */
+        const string Table = "collect.query_store_slicer_hour_rollup";
+
+        /* A tick whose budget is spent once its one fill is done: the fill commits and no VACUUM starts, so the table's VACUUM count stays. */
         Assert.Equal(1, await UnstampAsync(store, day, ct));
+        var beforeSpent = await VacuumCountAsync(store, Table, ct);
         await TickOnClockAsync(store, QueryStoreClosedDayRollupLiveTests.TickNow, SpentAfter(2), ct);
         Assert.Equal(0L, await StaleAsync(store, day, ct));
-        await QueryStoreClosedDayRollupLiveTests.ExecuteAsync(store.Connection, "ANALYZE collect.query_store_slicer_hour_rollup", ct);
-        var (pages, allVisible) = await PagesAsync(store.Connection, "query_store_slicer_hour_rollup", ct);
-        Assert.True(pages > 0 && allVisible < pages, $"collect.query_store_slicer_hour_rollup: {allVisible} of {pages} page(s) all-visible after a tick whose budget was spent before its VACUUM, so the VACUUM ran past the budget");
+        var afterSpent = await VacuumCountAsync(store, Table, ct);
+        Assert.True(afterSpent == beforeSpent, $"{Table}: VACUUM count {beforeSpent} before and {afterSpent} after a tick whose budget was spent before its VACUUM, so the VACUUM ran past the budget");
 
-        /* The same fill on a tick with time left: the VACUUM runs after it. */
+        /* The same fill on a tick with time left: one VACUUM of the table runs after it. */
         Assert.Equal(1, await UnstampAsync(store, day, ct));
         await TickOnClockAsync(store, QueryStoreClosedDayRollupLiveTests.TickNow, () => TimeSpan.Zero, ct);
         Assert.Equal(0L, await StaleAsync(store, day, ct));
-        (pages, allVisible) = await PagesAsync(store.Connection, "query_store_slicer_hour_rollup", ct);
-        Assert.True(pages > 0 && allVisible == pages, $"collect.query_store_slicer_hour_rollup: {allVisible} of {pages} page(s) all-visible after a tick with time left, so no VACUUM ran after its fill");
+        var afterLeft = await VacuumCountAsync(store, Table, ct);
+        Assert.True(afterLeft == afterSpent + 1, $"{Table}: VACUUM count {afterSpent} before and {afterLeft} after a tick with time left, so the tick did not run one VACUUM of it after its fill");
+    }
+
+    /// <summary>
+    /// #11184: how many times a VACUUM statement has run on <paramref name="table"/>. The count is what shows a tick's VACUUM ran: it rises
+    /// by one for each VACUUM of the table (autovacuum keeps its own count), whatever a snapshot held elsewhere in the database lets that
+    /// VACUUM remove, which the visibility map does not show. Read on its own connection after <c>pg_stat_clear_snapshot()</c>, so no
+    /// statistics snapshot cached earlier hides a VACUUM that has returned.
+    /// </summary>
+    private static async Task<long> VacuumCountAsync(QueryStoreClosedDayRollupLiveTests.Store store, string table, CancellationToken ct)
+    {
+        await using var connection = await store.Postgres.OpenConnectionAsync(ct);
+        await QueryStoreClosedDayRollupLiveTests.ExecuteAsync(connection, "SELECT pg_stat_clear_snapshot()", ct);
+        return await QueryStoreClosedDayRollupLiveTests.ScalarAsync<long>(connection, "SELECT pg_stat_get_vacuum_count(CAST(@name AS regclass))", ct, ("name", table));
     }
 
     [Fact]
@@ -398,14 +425,5 @@ CREATE TRIGGER fail_day_fill_11061 BEFORE INSERT ON collect.query_store_slicer_h
         Assert.Equal(0, last.Failed);
         Assert.Equal(builtAt, await QueryStoreClosedDayRollupLiveTests.ScalarAsync<string>(store.Connection, BuiltAtSql, ct, ("server_id", ServerId), ("day", faulted)));
         Assert.True(await StaleAsync(store, faulted, ct) == 0, "the failed day was not filled once its backoff had passed");
-    }
-
-    private static async Task<(int Pages, int AllVisible)> PagesAsync(NpgsqlConnection connection, string table, CancellationToken ct)
-    {
-        await using var command = new NpgsqlCommand("SELECT relpages, relallvisible FROM pg_class WHERE oid = to_regclass(@name)", connection);
-        command.Parameters.AddWithValue("name", "collect." + table);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        Assert.True(await reader.ReadAsync(ct), $"collect.{table} not found");
-        return (reader.GetInt32(0), reader.GetInt32(1));
     }
 }
