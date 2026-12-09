@@ -805,6 +805,71 @@ public sealed class DarlingAlertReadAdapterTests
     }
 
     /// <summary>
+    /// #10165: the backups switch drops a request by its command (sys.dm_exec_requests.command), not only by its wait or its statement
+    /// text. A BACKUP DATABASE request sampled in ASYNC_IO_COMPLETION with no statement text is dropped with the switch on and kept with it
+    /// off, and a RESTORE VERIFYONLY request in BACKUPTHREAD is dropped too. A SELECT, and a row from before the column (NULL command, no text
+    /// naming a backup, a non-backup wait), stay in the read.
+    /// </summary>
+    [Fact]
+    public async Task LongRunningRead_BackupsSwitch_DropsABackupRequestByItsCommand_WhateverItsWaitOrText()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live alert-read test.");
+
+        var ct = TestContext.Current.CancellationToken;
+
+        using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteTestRowsAsync(connection, ct);
+
+        await using var postgres = NpgsqlDataSource.Create(connectionString!);
+        var adapter = new DarlingAlertReadAdapter(postgres);
+
+        var bodySucceeded = false;
+        try
+        {
+            var collectionTime = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified).AddMinutes(-1);
+            /* The text of each backup row names no backup, so only the command can identify it. */
+            await InsertLongRunningRowAsync(connection, collectionTime, 201, "ASYNC_IO_COMPLETION", queryText: "EXEC dbo.NightlyJob");
+            await InsertLongRunningRowAsync(connection, collectionTime, 202, "BACKUPTHREAD", queryText: null);
+            await InsertLongRunningRowAsync(connection, collectionTime, 203, "ASYNC_IO_COMPLETION", queryText: "EXEC dbo.NightlyJob");
+            await InsertLongRunningRowAsync(connection, collectionTime, 204, "ASYNC_IO_COMPLETION", queryText: "EXEC dbo.NightlyJob");
+            await InsertLongRunningRowAsync(connection, collectionTime, 205, "ASYNC_IO_COMPLETION", queryText: "EXEC dbo.NightlyJob");
+            await SetCommandAsync(connection, 201, "BACKUP DATABASE");
+            await SetCommandAsync(connection, 202, "RESTORE VERIFYONLY");
+            await SetCommandAsync(connection, 203, "SELECT");
+            await SetCommandAsync(connection, 204, "BACKUP LOG");
+            /* 205 keeps a NULL command: a row stored before the column. */
+
+            async Task<int[]> ReadAsync(bool backups)
+            {
+                var read = await adapter.GetLongRunningQueriesAsync(
+                    TestServerKey, thresholdMinutes: 5, maxResults: 10,
+                    excludeSpServerDiagnostics: false, excludeWaitFor: false, excludeBackups: backups,
+                    excludeMiscWaits: false, excludeCdc: true,
+                    excludedDatabases: new List<string>(), LongRunningQueryExclusions.None, cancellationToken: ct);
+                return read.Sessions.Select(q => q.SessionId).OrderBy(id => id).ToArray();
+            }
+
+            Assert.Equal(new[] { 203, 205 }, await ReadAsync(backups: true));
+            Assert.Equal(new[] { 201, 202, 203, 204, 205 }, await ReadAsync(backups: false));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteTestRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>Stores the request's command on a row <see cref="InsertLongRunningRowAsync"/> wrote (#10165).</summary>
+    private static Task SetCommandAsync(NpgsqlConnection connection, int sessionId, string command) =>
+        InsertAsync(connection, $"UPDATE query_snapshots SET command = $1 WHERE server_id = {TestServerId} AND session_id = {sessionId}", command);
+
+    /// <summary>
     /// The program-prefix, login and database exclusions, the CDC opt-out, the monitor-session filter and the statement-text
     /// half of the sp_server_diagnostics opt-out each keep a row whose column is NULL: a session with no program name, login,
     /// database or statement text is on no excluded list. The three named rows show each exclusion is on and counted.

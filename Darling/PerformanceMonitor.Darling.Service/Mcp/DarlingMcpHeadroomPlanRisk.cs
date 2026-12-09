@@ -75,11 +75,12 @@ internal static class DarlingMcpHeadroomPlanRisk
     /// A PostgreSQL target answers <see cref="StateNotCollected"/>, a read that throws or runs past <paramref name="commandTimeoutSeconds"/>
     /// answers <see cref="StateFailed"/>, and only the caller's own cancellation propagates. <paramref name="knownEngineKind"/> is the
     /// engine kind the limits read found, null reads it here. <paramref name="toolName"/> is the calling tool, which a failure's warning
-    /// line names.
+    /// line names. <paramref name="cpuSampleHours"/> are the hours the projection's CPU read found holding a SQL Server CPU sample over the
+    /// same window (#11048), so the ranking does not read the raw CPU rows again. Null ranks over the hours it reads itself.
     /// </summary>
     internal static async Task<PlanRiskSection> ReadSectionAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, string toolName, DateTime windowEnd, int lookbackDays, int commandTimeoutSeconds,
-        ILogger? logger, CancellationToken cancellationToken, EngineKindRead? knownEngineKind = null)
+        ILogger? logger, CancellationToken cancellationToken, EngineKindRead? knownEngineKind = null, IReadOnlyCollection<DateTime>? cpuSampleHours = null)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(commandTimeoutSeconds));
@@ -106,7 +107,7 @@ internal static class DarlingMcpHeadroomPlanRisk
                 /* #10977: the read is shared with the Viewer's PerfCast tab (DarlingPlanRiskRead), so both answer the same queries. */
                 var result = await DarlingPlanRiskRead.ComputeAsync(
                     postgres, serverId, windowEnd, lookbackDays, commandTimeoutSeconds, rollupsOf,
-                    beforePlanParse, t, beforePlansRead, beforeSpillsRead, spillsReadDeadline);
+                    beforePlanParse, t, beforePlansRead, beforeSpillsRead, spillsReadDeadline, cpuSampleHours: cpuSampleHours);
                 return new PlanRiskSection(Fitted(result, SectionBytes), result);
             }, token);
         }

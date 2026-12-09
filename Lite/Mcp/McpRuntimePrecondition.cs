@@ -105,6 +105,41 @@ internal static class McpRuntimePrecondition
     }
 
     /// <summary>
+    /// #11044: the <c>empty</c> answer of a read with nothing stored, turned <c>unavailable</c> when the collector has logged runs and none of
+    /// them succeeded (every run timed out or failed), so nothing was ever read from the server. Asked after <see cref="NeverRanAsync"/>: a
+    /// collector with no run at all keeps that answer, and any answer that is not <c>empty</c> (an offline server's among them) comes back
+    /// unchanged. A failed probe gives no verdict, so the empty answer stands. Darling's twin is <c>DarlingRuntimePrecondition.NoRunSucceededAsync</c>.
+    /// </summary>
+    public static async Task<string> NoRunSucceededAsync(
+        LocalDataService dataService,
+        int serverId,
+        string serverName,
+        string collectorName,
+        string answer)
+    {
+        if (!McpHelpers.IsEmptyEnvelope(answer))
+        {
+            return answer;
+        }
+
+        bool succeeded;
+        try
+        {
+            succeeded = await dataService.HasCollectorSucceededAsync(serverId, collectorName);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return answer;
+        }
+
+        return succeeded
+            ? answer
+            : McpHelpers.NeverRanUnavailable(answer, serverName, collectorName,
+                $"Every {collectorName} run in the retained collection log for {serverName} failed (timed out or errored), so nothing has been read from the server and this is NOT an all-clear. "
+                + "get_collection_log names the failures. Check that the collector can complete against this server before concluding nothing changed.");
+    }
+
+    /// <summary>
     /// #6453: the sentence for a read that found no stored rows while the collector serving it is HEALTHY (its newest run is
     /// <c>SUCCESS</c> with no note), or null so the caller keeps its own <c>unavailable</c> text. The caller answers it with
     /// <c>empty</c>. Darling's twin is <c>DarlingRuntimePrecondition.HealthyEmptyMessageAsync</c>; both build the sentence in

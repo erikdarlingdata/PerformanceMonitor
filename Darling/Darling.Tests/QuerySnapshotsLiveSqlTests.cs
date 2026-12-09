@@ -393,8 +393,8 @@ public sealed class QuerySnapshotsLiveSqlTests
                 reader.IsDBNull(3) ? null : reader.GetString(3),
                 reader.IsDBNull(4) ? null : reader.GetString(4),
                 reader.IsDBNull(5) ? null : reader.GetValue(5).ToString(),
-                reader.FieldCount > 35 && !reader.IsDBNull(35) ? Convert.ToInt32(reader.GetValue(35), CultureInfo.InvariantCulture) : null,
-                reader.FieldCount > 37 && !reader.IsDBNull(37) ? reader.GetString(37) : null));
+                reader.FieldCount > 36 && !reader.IsDBNull(36) ? Convert.ToInt32(reader.GetValue(36), CultureInfo.InvariantCulture) : null,
+                reader.FieldCount > 38 && !reader.IsDBNull(38) ? reader.GetString(38) : null));
         }
 
         return rows;

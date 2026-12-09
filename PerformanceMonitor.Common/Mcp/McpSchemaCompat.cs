@@ -221,7 +221,7 @@ public static class McpSchemaCompat
     /// added it, added as a singleton instance otherwise. Registered as a service, so <c>get_tool_guide</c>
     /// receives it by injection and it never appears in that tool's advertised schema.
     /// </summary>
-    private static McpToolGuideCatalog GuideCatalogOf(IServiceCollection services)
+    internal static McpToolGuideCatalog GuideCatalogOf(IServiceCollection services)
     {
         foreach (var descriptor in services)
         {
