@@ -119,34 +119,46 @@ api = StubApi({
         {"id": 2, "name": "Test leg 2/2", "conclusion": "success"},
         {"id": 3, "name": "Cancelled one", "conclusion": "cancelled"}]},
     "repos/o/r/actions/jobs/1/logs": LOG.encode(),
-    "repos/o/r/actions/runs/11/artifacts": {"artifacts": [
-        {"id": 50, "name": "ci-test-results-1", "size_in_bytes": 10, "expired": False},
-        {"id": 51, "name": "ci-test-build-darling", "size_in_bytes": 10, "expired": False},
-        {"id": 52, "name": "ci-test-results-2", "size_in_bytes": 10, "expired": True}]},
-    "repos/o/r/actions/artifacts/50/zip": zdata,
 })
 rec = cr.attempt_record(api, REPO, dict(RUN), 1, 1, {})
 check("record: pull request found by head commit", rec["pr"], 9)
 check("record: failed jobs are the failure conclusions only", rec["failed_jobs"], ["Test leg 1/2"])
 check("record: failed tests", [(f["class"], f["method"]) for f in rec["failed"]][:1], [("Darling.Tests.OtherTests", "ARule")])
 check("record: logs ok", rec["logs"], "ok")
-check("record: classes that ran, from the results artifact only", rec["classes_ran"], ["A.B", "E.F", "L.M"])
 check("record: not a fork", rec["fork"], False)
-check("record: no read of a build artifact or an expired one", [c for c in api.calls if "artifacts/5" in c], ["repos/o/r/actions/artifacts/50/zip"])
+check("record: a run line has no kind", "kind" in rec, False)
 
 ok_run = dict(RUN, id=12, conclusion="success", pull_requests=[{"number": 4}])
-api2 = StubApi({"repos/o/r/actions/runs/12/artifacts": {"artifacts": []}})
+api2 = StubApi({})
 rec2 = cr.attempt_record(api2, REPO, ok_run, 1, 1, {})
-check("record: a green run reads no jobs and no logs", (rec2["failed_jobs"], rec2["logs"], rec2["pr"], rec2["classes_ran"]), ([], "none", 4, None))
-check("record: a green run's calls are the artifact list only", api2.calls, ["repos/o/r/actions/runs/12/artifacts"])
+check("record: a green run reads no jobs and no logs", (rec2["failed_jobs"], rec2["logs"], rec2["pr"]), ([], "none", 4))
+check("record: a green run with its pull request known makes no call", api2.calls, [])
 
-# An earlier attempt cannot read artifacts (a re-run overwrote them), and a sweep short of budget skips them.
-api3 = StubApi({"repos/o/r/actions/runs/11/attempts/1/jobs": {"total_count": 0, "jobs": []}}, left=5)
+api3 = StubApi({"repos/o/r/actions/runs/11/attempts/1/jobs": {"total_count": 0, "jobs": []}})
 rec3 = cr.attempt_record(api3, REPO, dict(RUN, pull_requests=[{"number": 1}], head_repository={"full_name": "x/fork"}), 1, 2, {})
-check("record: an earlier attempt has no classes_ran", rec3["classes_ran"], None)
 check("record: a fork run is marked", rec3["fork"], True)
-rec4 = cr.attempt_record(StubApi({"repos/o/r/actions/runs/12/artifacts": {"artifacts": []}}, left=5), REPO, ok_run, 1, 1, {})
-check("record: too little budget left reads no artifact", rec4["classes_ran"], None)
+
+# An expired log is said so, not read as a failed job with no failing test.
+api3b = StubApi({"repos/o/r/actions/runs/11/attempts/1/jobs": {"total_count": 1, "jobs": [{"id": 1, "name": "Test leg 1/2", "conclusion": "failure"}]},
+                 "repos/o/r/actions/jobs/1/logs": None})
+rec3b = cr.attempt_record(api3b, REPO, dict(RUN, pull_requests=[{"number": 1}]), 1, 1, {})
+check("record: an expired log", (rec3b["logs"], rec3b["failed_jobs"], rec3b["failed"]), ("expired", ["Test leg 1/2"], []))
+
+# -- the classes line --------------------------------------------------------------------------------------------------------------------
+ARTS = {"artifacts": [
+    {"id": 50, "name": "ci-test-results-1", "size_in_bytes": 10, "expired": False},
+    {"id": 51, "name": "ci-test-build-darling", "size_in_bytes": 10, "expired": False},
+    {"id": 52, "name": "ci-test-results-2", "size_in_bytes": 10, "expired": True},
+    {"id": 53, "name": "ci-test-results-3", "size_in_bytes": 10 * 1024 * 1024 * 1024, "expired": False}]}
+api4 = StubApi({"repos/o/r/actions/runs/11/artifacts": ARTS, "repos/o/r/actions/artifacts/50/zip": zdata})
+c = cr.classes_record(api4, REPO, dict(RUN, run_attempt=2))
+check("classes: the classes that ran, from the readable results artifacts only", (c["kind"], c["attempt"], c["classes_ran"]), ("classes", 2, ["A.B", "E.F", "L.M"]))
+check("classes: no read of a build artifact, an expired one or an oversize one", [x for x in api4.calls if "artifacts/5" in x], ["repos/o/r/actions/artifacts/50/zip"])
+check("classes: a run with no result artifact gets a null line, so it is not looked at again",
+      cr.classes_record(StubApi({"repos/o/r/actions/runs/12/artifacts": {"artifacts": []}}), REPO, dict(ok_run, run_attempt=1))["classes_ran"], None)
+check("classes: too little budget for every download gives no line",
+      cr.classes_record(StubApi({"repos/o/r/actions/runs/11/artifacts": {"artifacts": ARTS["artifacts"][:1] * 3}}, left=2), REPO, dict(RUN, run_attempt=1)), None)
+check("keys: a classes line and a run line of one attempt do not collide", cr.run_key(c) != cr.run_key(rec), True)
 
 # -- which attempts a sweep reads ------------------------------------------------------------------------------------------------------
 listing = {"workflow_runs": [
@@ -154,8 +166,10 @@ listing = {"workflow_runs": [
     {"id": 20, "run_attempt": 1, "event": "schedule", "created_at": "2026-12-09T01:00:00Z"},
     {"id": 10, "run_attempt": 1, "event": "push", "created_at": "2026-12-09T00:00:00Z"}]}
 api5 = StubApi({"repos/o/r/actions/workflows/pr.yml/runs": listing, "repos/o/r/actions/workflows/nightly.yml/runs": {"workflow_runs": []}})
-todo = cr.candidates(api5, REPO, "2026-12-08", {(30, 1)})
-check("candidates: oldest first, a scheduled re-dispatch left out, an attempt already recorded left out",
+runs = cr.list_runs(api5, REPO, "2026-12-08")
+check("list: a scheduled re-dispatch is left out", [r["id"] for r in runs], [30, 10])
+todo = cr.candidates(runs, {("run", 30, 1)})
+check("candidates: oldest first, an attempt already recorded left out",
       [(r["id"], a, latest) for r, a, latest in todo], [(10, 1, 1), (30, 2, 2)])
 
 # -- publishing to ci-data -------------------------------------------------------------------------------------------------------------

@@ -16,8 +16,13 @@ push race). A sweep stops reading at --budget API calls and publishes what it ha
 
 A line holds: run_id, attempt, workflow, event, branch, head_sha, pr (the pull request number, or null), fork, conclusion, created_at,
 finished_at, failed_jobs (the names of the jobs that ended in failure), failed (each failed test's class and method, from the `[FAIL]`
-lines of those jobs' logs), logs ("ok", "expired", or "none" when no job failed), and classes_ran (the distinct classes whose tests
-passed or failed in the run's xunit XML, or null when the run uploaded none or the sweep ran out of budget before reading it).
+lines of those jobs' logs) and logs ("ok", "expired", or "none" when no job failed).
+
+Reading a run's xunit XML costs one list call and up to 16 downloads, so it is a second pass that runs only on the calls left after
+every run is recorded, newest runs first (the artifacts expire after 7 days). Its result is a separate line for the same run and attempt,
+`{"kind":"classes","run_id":..,"attempt":..,"created_at":..,"classes_ran":[..]}`: the distinct classes whose tests passed or failed in the
+run's xunit XML, or null when the run uploaded none that can still be read. A reader joins it to the run's line on run_id and attempt.
+A run line has no "kind". A run whose classes line is missing was not reached yet, or its artifacts expired first.
 
 What it reads is data and never code: the run's metadata, its jobs, the failed jobs' log text (matched with a regex) and the xunit XML
 inside the run's result artifacts (matched with a regex, size-capped, never handed to an XML parser, and never extracted to disk).
@@ -43,9 +48,8 @@ SKIP_EVENTS = ("schedule",)
 XUNIT_ARTIFACT = re.compile(r"^(?:ci-test-results-\d+|lite-tests-timing-nightly-\d+)$")
 MAX_ARTIFACT_BYTES = 25 * 1024 * 1024
 MAX_MEMBER_BYTES = 60 * 1024 * 1024
-# Calls that must be left to read a run's artifacts: one list plus the downloads. Fewer left than this and the run is recorded with
-# classes_ran null rather than half read.
-ARTIFACT_RESERVE = 30
+# The artifacts expire after 7 days (retention-days in pr.yml and nightly.yml), so the classes pass looks no further back than this.
+ARTIFACT_DAYS = 6
 PUSH_TRIES = 5
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -138,7 +142,7 @@ class Api:
 
 
 def run_key(rec):
-    return (int(rec["run_id"]), int(rec["attempt"]))
+    return (rec.get("kind", "run"), int(rec["run_id"]), int(rec["attempt"]))
 
 
 def month_files(data_dir):
@@ -218,10 +222,11 @@ def sync(data_dir, remote):
         return True
     if have.returncode != 2:
         raise RuntimeError("git ls-remote failed: " + have.stderr.strip()[:300])
-    with open(os.path.join(data_dir, "README.md"), "w", encoding="utf-8", newline="\n") as f:
-        f.write(README)
-    git(data_dir, "add", "README.md")
-    git(data_dir, "commit", "-q", "-m", "Start the ci-data branch (#11106)")
+    if git(data_dir, "rev-parse", "-q", "--verify", "HEAD", check=False).returncode != 0:
+        with open(os.path.join(data_dir, "README.md"), "w", encoding="utf-8", newline="\n") as f:
+            f.write(README)
+        git(data_dir, "add", "README.md")
+        git(data_dir, "commit", "-q", "-m", "Start the ci-data branch (#11106)")
     return False
 
 
@@ -254,7 +259,7 @@ def attempt_record(api, repo, run, attempt, latest, pr_cache):
         "branch": run.get("head_branch"), "head_sha": run.get("head_sha"), "pr": None,
         "fork": bool(run.get("head_repository")) and run["head_repository"].get("full_name") != repo,
         "conclusion": run.get("conclusion"), "created_at": run["created_at"], "finished_at": run.get("updated_at"),
-        "failed_jobs": [], "failed": [], "logs": "none", "classes_ran": None,
+        "failed_jobs": [], "failed": [], "logs": "none",
     }
     prs = run.get("pull_requests") or []
     if prs:
@@ -288,24 +293,28 @@ def attempt_record(api, repo, run, attempt, latest, pr_cache):
                     tests |= set(failed_tests_of_log(text.decode("utf-8", "replace")))
             rec["failed"] = [{"class": c, "method": m} for c, m in sorted(tests)]
             rec["logs"] = "expired" if expired and not tests else "ok"
-    # Artifacts belong to a run, and a re-run overwrites them, so only the run's latest attempt can read them. A cancelled run ran part
-    # of the suite, so its classes are not a record of what a full run covers.
-    if attempt == latest and run.get("conclusion") in ("success", "failure") and api.left() >= ARTIFACT_RESERVE:
-        arts = api.json("repos/%s/actions/runs/%d/artifacts?per_page=100" % (repo, rid)) or {}
-        want = [a for a in arts.get("artifacts", []) if XUNIT_ARTIFACT.match(a["name"]) and not a.get("expired")
-                and a.get("size_in_bytes", 0) <= MAX_ARTIFACT_BYTES]
-        if want and api.left() >= len(want):
-            classes = set()
-            for a in want:
-                data = api.raw("repos/%s/actions/artifacts/%d/zip" % (repo, a["id"]))
-                if data is not None:
-                    classes |= classes_of_artifact_zip(data)
-            rec["classes_ran"] = sorted(classes) if classes else None
     return rec
 
 
-def candidates(api, repo, since, have):
-    """Every completed run attempt in the window the branch lacks, oldest first, as (run, attempt, latest attempt)."""
+def classes_record(api, repo, run):
+    """The classes line of a run's latest attempt, or None when the budget cannot cover every download. Artifacts belong to a run
+    and a re-run overwrites them, so only the latest attempt can be read."""
+    arts = api.json("repos/%s/actions/runs/%d/artifacts?per_page=100" % (repo, run["id"])) or {}
+    want = [a for a in arts.get("artifacts", []) if XUNIT_ARTIFACT.match(a["name"]) and not a.get("expired")
+            and a.get("size_in_bytes", 0) <= MAX_ARTIFACT_BYTES]
+    if len(want) > api.left():
+        return None
+    classes = set()
+    for a in want:
+        data = api.raw("repos/%s/actions/artifacts/%d/zip" % (repo, a["id"]))
+        if data is not None:
+            classes |= classes_of_artifact_zip(data)
+    return {"kind": "classes", "run_id": run["id"], "attempt": int(run["run_attempt"]), "created_at": run["created_at"],
+            "classes_ran": sorted(classes) if classes else None}
+
+
+def list_runs(api, repo, since):
+    """Every completed run of the recorded workflows created since `since` (a date), the scheduled re-dispatches left out."""
     out = []
     for wf in WORKFLOWS:
         page = 1
@@ -313,16 +322,21 @@ def candidates(api, repo, since, have):
             got = api.json("repos/%s/actions/workflows/%s/runs?status=completed&created=%%3E%%3D%s&per_page=100&page=%d"
                            % (repo, wf, since, page))
             runs = (got or {}).get("workflow_runs", [])
-            for run in runs:
-                if run.get("event") in SKIP_EVENTS:
-                    continue
-                latest = int(run["run_attempt"])
-                for a in range(1, latest + 1):
-                    if (run["id"], a) not in have:
-                        out.append((run, a, latest))
+            out += [r for r in runs if r.get("event") not in SKIP_EVENTS]
             if len(runs) < 100:
                 break
             page += 1
+    return out
+
+
+def candidates(runs, have):
+    """Every attempt of `runs` the branch lacks, oldest first, as (run, attempt, latest attempt)."""
+    out = []
+    for run in runs:
+        latest = int(run["run_attempt"])
+        for a in range(1, latest + 1):
+            if ("run", run["id"], a) not in have:
+                out.append((run, a, latest))
     out.sort(key=lambda t: (t[0]["created_at"], t[0]["id"], t[1]))
     return out
 
@@ -335,7 +349,8 @@ def cmd_record(args):
     since = (datetime.now(timezone.utc) - timedelta(days=args.days)).strftime("%Y-%m-%d")
     recs, pr_cache = [], {}
     try:
-        todo = candidates(api, args.repo, since, have)
+        runs = list_runs(api, args.repo, since)
+        todo = candidates(runs, have)
         print("branch %s, %d runs and attempts to record since %s" % ("exists" if exists else "is new", len(todo), since))
         for run, attempt, latest in todo:
             if attempt != latest:
@@ -344,11 +359,21 @@ def cmd_record(args):
                 if run is None or run.get("status") != "completed":
                     continue
             recs.append(attempt_record(api, args.repo, run, attempt, latest, pr_cache))
+        # The classes pass: what is left of the budget, newest runs first.
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=ARTIFACT_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        for run in sorted(runs, key=lambda r: (r["created_at"], r["id"]), reverse=True):
+            if run["created_at"] < cutoff or run.get("conclusion") not in ("success", "failure"):
+                continue
+            if ("classes", run["id"], int(run["run_attempt"])) in have:
+                continue
+            rec = classes_record(api, args.repo, run)
+            if rec is not None:
+                recs.append(rec)
     except OutOfBudget as e:
         print("stopping early: %s" % e)
     print("%d records, %d API calls" % (len(recs), api.calls))
     if args.dry_run:
-        for r in recs[:20]:
+        for r in recs[:12]:
             print(json.dumps(r, separators=(",", ":"))[:300])
         return 0
     if recs:
