@@ -67,17 +67,21 @@ internal static class DarlingMcpHeadroomCeilings
     /// <summary>The engine's answer and the findings read for its listed query consumers (#10533), keyed by query hash. A null
     /// <paramref name="Links"/> is no links read: one that failed or timed out, or a saved projection's section, which reads none
     /// (<see cref="DarlingMcpSavedCeilings"/>), and <paramref name="LinksNote"/> says which. On a read that
-    /// succeeded, <paramref name="LinksNote"/> names the spill source's shorter reach when it has one (<see cref="SpillReachNote"/>).
+    /// succeeded, <paramref name="LinksNote"/> names the spill source's shorter reach when it has one (<see cref="SpillReachNote"/>) and
+    /// counts the listed query consumers with no stored plan when there are any (<see cref="NoStoredPlanNote"/>), or says the
+    /// missing_index read failed or timed out (<see cref="MissingIndexTimedOutNote"/>, <see cref="MissingIndexFailedNote"/>).
     /// <paramref name="AsOfUtc"/> is the section's window end, which a spill link passes as its as_of (<see cref="LinkWindow"/>).
     /// <paramref name="RankedLowerKeys"/> are the query hashes of the listed consumers <see cref="RankByClassAsync"/> lists last (#10536),
     /// already reordered in <paramref name="Result"/>, so every fit of the section keeps the order. Null is not judged: no links read, or a
     /// class record that was not read, which <paramref name="ClassRankNote"/> then says. <paramref name="FarBelowClasses"/> are the far-below
     /// class records the ranking read, by class, and <paramref name="LeadRankedLowerKey"/> the engine's first consumer's key when it is
-    /// ranked lower, so each fit's class_rank_note is written from the consumers it still lists (#11179).</summary>
+    /// ranked lower, so each fit's class_rank_note is written from the consumers it still lists (#11179). <paramref name="Replay"/> is a
+    /// call that gave as_of, whose missing_index links name no tool (<see cref="LinkNode"/>).</summary>
     internal sealed record CeilingsFit(
         CeilingsResult Result, IReadOnlyDictionary<string, IReadOnlyList<CeilingConsumerLink>>? Links, string? LinksNote = null,
         DateTime? AsOfUtc = null, string? ServerName = null, IReadOnlySet<string>? RankedLowerKeys = null, string? ClassRankNote = null,
-        IReadOnlyDictionary<string, PerfCastAppliedClassRecord>? FarBelowClasses = null, string? LeadRankedLowerKey = null);
+        IReadOnlyDictionary<string, PerfCastAppliedClassRecord>? FarBelowClasses = null, string? LeadRankedLowerKey = null,
+        bool Replay = false);
 
     /// <summary>The most links one consumer lists, newest sighting first. links_left_off counts the rest.</summary>
     internal const int LinksPerConsumer = 3;
@@ -89,11 +93,12 @@ internal static class DarlingMcpHeadroomCeilings
     /// registry's name each link passes as server_name (the display name when null). <paramref name="knownEngineKind"/> is the engine kind
     /// the limits read already read (#10677), so it is not read again. Null reads it here. <paramref name="cpuCounts"/> are the CPU count
     /// samples the projection converted its hours at, so the SQL Server CPU time bound takes each lookback hour at its own count. Null
-    /// bounds every hour at today's count.</summary>
+    /// bounds every hour at today's count. <paramref name="replay"/> is a call that gave as_of (#11159).</summary>
     internal static async Task<CeilingsSection> ReadSectionAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, DateTime windowEnd, int lookbackDays, int lookaheadDays,
         CpuProjection projection, int commandTimeoutSeconds, ILogger? logger, CancellationToken cancellationToken, int? engineEdition = null,
-        string? storedServerName = null, EngineKindRead? knownEngineKind = null, IReadOnlyList<CpuCountSample>? cpuCounts = null)
+        string? storedServerName = null, EngineKindRead? knownEngineKind = null, IReadOnlyList<CpuCountSample>? cpuCounts = null,
+        bool replay = false)
     {
         ArgumentNullException.ThrowIfNull(projection);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -146,7 +151,8 @@ internal static class DarlingMcpHeadroomCeilings
             }
 
             var result = CeilingsEngine.Compute(request);
-            var withLinks = await ReadLinksAsync(postgres, serverId, storedServerName ?? serverName, start, end, result, commandTimeoutSeconds, logger, cancellationToken, token);
+            var withLinks = (await ReadLinksAsync(postgres, serverId, storedServerName ?? serverName, start, end, result, commandTimeoutSeconds, logger, cancellationToken, token))
+                with { Replay = replay };
             var ranked = await RankByClassAsync(postgres, serverId, withLinks, commandTimeoutSeconds, logger, cancellationToken, token);
             return new(Fitted(ranked, SectionBytes), ranked);
         }
@@ -188,11 +194,29 @@ internal static class DarlingMcpHeadroomCeilings
                 $"{source}, so they cover {DarlingPlanRiskRead.SpillCoveredSpan(floor, end)} of the section's {lookbackHours} hours. A consumer's empty links then means no spill in that reach, and no forced plan or plan correction in the whole lookback.");
     }
 
+    /// <summary>The links_note sentence when <paramref name="withoutPlan"/> listed query consumers have no stored plan in the section's window
+    /// (#11159): a missing_index link reads the newest stored plan, so such a consumer cannot show one, and its absence there is not a plan
+    /// that asks for no index. Null when every listed query consumer has a stored plan.</summary>
+    internal static string? NoStoredPlanNote(int withoutPlan) => withoutPlan switch
+    {
+        <= 0 => null,
+        1 => "1 listed query has no stored plan in the section's window, so it cannot show a missing_index link, and the lack of one does not mean its plan asks for no index.",
+        _ => string.Create(Inv, $"{withoutPlan} listed queries have no stored plan in the section's window, so they cannot show a missing_index link, and the lack of one does not mean their plans ask for no index."),
+    };
+
+    /// <summary>The links_note sentences that apply, in order, joined by a space. Null when none does.</summary>
+    private static string? LinksNote(params string?[] sentences)
+    {
+        var present = sentences.Where(s => !string.IsNullOrEmpty(s)).ToList();
+        return present.Count == 0 ? null : string.Join(" ", present);
+    }
+
     /// <summary>
     /// The findings the store holds for <paramref name="result"/>'s listed query consumers (#10533), read only when it lists one, under
-    /// the section's own deadline (<paramref name="token"/>). No source keys a procedure, so a procedure's links are always empty. A read
-    /// that throws or runs past the deadline leaves the consumers listed with null links and a links_note, and only the caller's own
-    /// cancellation propagates.
+    /// the section's own deadline (<paramref name="token"/>). No source keys a procedure, so a procedure's links are always empty. A store
+    /// links or spill floor read that throws or runs past the deadline leaves the consumers listed with null links and a links_note. The
+    /// missing_index read runs last, isolated (<see cref="ReadMissingIndexLinksAsync"/>), so its failure keeps the store links. Only the
+    /// caller's own cancellation propagates.
     /// </summary>
     private static async Task<CeilingsFit> ReadLinksAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, DateTime start, DateTime end, CeilingsResult result, int commandTimeoutSeconds,
@@ -219,14 +243,21 @@ internal static class DarlingMcpHeadroomCeilings
                 t => DarlingHeadroomReader.ReadCeilingsLinksAsync(postgres, serverId, start, end, hashes, commandTimeoutSeconds, t), token);
             var spillFloor = await StoreReadDeadline.WithinAsync(
                 t => DarlingHeadroomReader.ReadSpillReachFloorAsync(postgres, start, DateTime.UtcNow, rollupsOf, t), token);
-            /* A spill older than the spill reach links to an answer that does not hold it, so it is not linked, and the note says so. */
-            var links = spillFloor is not { } floor
-                ? read
-                : read.ToDictionary(
-                    p => p.Key,
-                    p => (IReadOnlyList<CeilingConsumerLink>)p.Value.Where(l => l.Source != DarlingHeadroomReader.SpillLinkSource || l.SeenUtc >= floor).ToList(),
-                    StringComparer.Ordinal);
-            return new(result, links, SpillReachNote(spillFloor, start, end), AsOfUtc: end, ServerName: serverName);
+            var (missingIndex, missingIndexNote) = await ReadMissingIndexLinksAsync(
+                postgres, serverId, start, end, hashes, commandTimeoutSeconds, logger, cancellationToken, token);
+            /* A spill older than the spill reach links to an answer that does not hold it, so it is not linked, and the note says so. The
+               missing_index links join each consumer's list newest sighting first, after a store link seen at the same instant. */
+            var links = read.ToDictionary(
+                p => p.Key,
+                p => (IReadOnlyList<CeilingConsumerLink>)p.Value
+                    .Where(l => spillFloor is not { } floor || l.Source != DarlingHeadroomReader.SpillLinkSource || l.SeenUtc >= floor)
+                    .Concat(missingIndex is not null && missingIndex.Links.TryGetValue(p.Key, out var mi) ? mi : [])
+                    .OrderByDescending(l => l.SeenUtc)
+                    .ToList(),
+                StringComparer.Ordinal);
+            return new(result, links,
+                LinksNote(SpillReachNote(spillFloor, start, end), NoStoredPlanNote(missingIndex?.WithoutPlan ?? 0), missingIndexNote),
+                AsOfUtc: end, ServerName: serverName);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
@@ -235,6 +266,56 @@ internal static class DarlingMcpHeadroomCeilings
             return new(result, null, timedOut
                 ? string.Create(Inv, $"The findings read timed out inside the section's {commandTimeoutSeconds} s, so links is null on every consumer. The consumers are complete.")
                 : $"The findings read failed ({ex.GetType().Name}), so links is null on every consumer. The consumers are complete.");
+        }
+    }
+
+    /// <summary>The missing_index read's own bound in seconds (#11159). The read also stops at the section's deadline when that comes
+    /// first, so a slow plan read leaves the class rank read after it its time.</summary>
+    internal const int MissingIndexReadSeconds = 5;
+
+    /// <summary>Test seam (#11159): runs just before the missing_index read with the token it reads under, so a test can fail or stall it.</summary>
+    internal static readonly AsyncLocal<Func<CancellationToken, Task>?> TestOnlyBeforeMissingIndexRead = new();
+
+    /// <summary>Test seam (#11159): the missing_index read's bound in place of <see cref="MissingIndexReadSeconds"/>. Null keeps it.</summary>
+    internal static readonly AsyncLocal<TimeSpan?> TestOnlyMissingIndexBound = new();
+
+    /// <summary>links_note's sentence when the missing_index read timed out (#11159).</summary>
+    internal const string MissingIndexTimedOutNote =
+        "The missing_index plan read timed out, so no consumer shows a missing_index link. The other links are complete.";
+
+    /// <summary>links_note's sentence when the missing_index read failed (#11159).</summary>
+    internal static string MissingIndexFailedNote(Exception ex) =>
+        $"The missing_index plan read failed ({ex.GetType().Name}), so no consumer shows a missing_index link. The other links are complete.";
+
+    /// <summary>
+    /// The missing_index links of <paramref name="hashes"/> (#11159), read after the store links and the spill floor, in a try of its own,
+    /// under <see cref="MissingIndexReadSeconds"/> linked to the section's deadline (<paramref name="token"/>). A read that throws or runs
+    /// past either bound gives a null read and its links_note sentence, so the store links stand, and only the caller's own cancellation
+    /// propagates.
+    /// </summary>
+    private static async Task<(CeilingsMissingIndexRead? Read, string? Note)> ReadMissingIndexLinksAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, IReadOnlyCollection<string> hashes, int commandTimeoutSeconds,
+        ILogger? logger, CancellationToken cancellationToken, CancellationToken token)
+    {
+        using var bound = CancellationTokenSource.CreateLinkedTokenSource(token);
+        bound.CancelAfter(TestOnlyMissingIndexBound.Value ?? TimeSpan.FromSeconds(MissingIndexReadSeconds));
+        try
+        {
+            if (TestOnlyBeforeMissingIndexRead.Value is { } seam)
+            {
+                await seam(bound.Token);
+            }
+
+            return (await StoreReadDeadline.WithinAsync(
+                t => DarlingHeadroomReader.ReadCeilingsMissingIndexLinksAsync(
+                    postgres, serverId, start, end, hashes, Math.Min(commandTimeoutSeconds, MissingIndexReadSeconds), t), bound.Token), null);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            logger?.LogWarning(ex, "get_headroom_projection: the missing_index read for server {ServerId} failed; the consumers list without missing_index links.", serverId);
+            return (null, ex is TimeoutException || ex.InnerException is TimeoutException || ex is OperationCanceledException
+                ? MissingIndexTimedOutNote
+                : MissingIndexFailedNote(ex));
         }
     }
 
@@ -344,10 +425,12 @@ internal static class DarlingMcpHeadroomCeilings
     private static string ClassRankNoteOf(int moved, List<PerfCastAppliedClassRecord> classes, bool leadMoved)
     {
         string names = string.Join(" or ", classes.Select(c => c.ChangeClass));
+        // "an index change", "a plan_force change": the article goes by the first class named.
+        string article = "aeiou".Contains(names[0], StringComparison.Ordinal) ? "an" : "a";
         string delivers = classes.Count == 1 ? "that class delivers" : "each of those classes delivers";
         string head = moved == 1
-            ? $"1 consumer is listed after the others because every link it has is a {names} change, and {delivers} far below its ceilings here."
-            : string.Create(Inv, $"{moved} consumers are listed after the others because every link they have is a {names} change, and {delivers} far below its ceilings here.");
+            ? $"1 consumer is listed after the others because every link it has is {article} {names} change, and {delivers} far below its ceilings here."
+            : string.Create(Inv, $"{moved} consumers are listed after the others because every link they have is {article} {names} change, and {delivers} far below its ceilings here.");
         string records = string.Join(" ", classes.Select(c => DarlingMcpAppliedChangesSection.ClassSentence(
             c.ChangeClass, c.Applied, c.Measured, c.MeasuredWithCeiling, c.MedianDeliveredFraction, c.FarBelow)));
         string lead = leadMoved ? " The section's sentence names the largest ceiling, which is listed later for this reason." : "";
@@ -416,7 +499,7 @@ internal static class DarlingMcpHeadroomCeilings
             return [];
         }
 
-        return PickLinks(links).Select(l => LinkNode(l, consumer.Key, fit.AsOfUtc, fit.ServerName)).ToList();
+        return PickLinks(links).Select(l => LinkNode(l, consumer.Key, fit.AsOfUtc, fit.ServerName, fit.Replay)).ToList();
     }
 
     /// <summary>
@@ -463,6 +546,11 @@ internal static class DarlingMcpHeadroomCeilings
     internal const string ForcedPlansTool = "get_forced_plans";
     internal const string PlanCorrectionsTool = "get_plan_corrections";
     internal const string QueryTrendTool = "get_query_trend";
+    internal const string AnalyzeQueryPlanTool = "analyze_query_plan";
+
+    /// <summary>A missing_index link's tool_note on an as_of call (#11159), which names no tool.</summary>
+    internal const string MissingIndexReplayToolNote =
+        "analyze_query_plan reads the newest stored plan, which can be newer than as_of, so it is not offered on a replay. The request shown is from the newest plan before as_of.";
 
     private static int? LinksLeftOff(CeilingsFit fit, ConsumerCeiling consumer) =>
         fit.Links is null ? null
@@ -472,8 +560,46 @@ internal static class DarlingMcpHeadroomCeilings
     /// <summary>One link as the reply carries it: the source, the tool that reads it, and only argument names that tool takes. Every link
     /// names the server, since a store with more than one target refuses a call without one. A forced plan or plan correction link names
     /// the consumer's Query Store query id, so the tool's default page holds the consumer's rows whatever else its database holds.</summary>
-    private static object LinkNode(CeilingConsumerLink link, string queryHash, DateTime? sectionEndUtc, string? serverName)
+    private static object LinkNode(CeilingConsumerLink link, string queryHash, DateTime? sectionEndUtc, string? serverName, bool replay)
     {
+        /* #11159: a missing_index link shows the request of the consumer's newest plan in the section's window, its table and column lists
+           as analyze_query_plan's missing_indexes[] names them, always beside the shared caveat (CONTRIBUTING.md), and never the request as
+           a statement to run. Its change_class is index, as on every link the class its source maps to, so a reader sees why the consumer
+           moved. analyze_query_plan takes no window and reads the newest plan the store holds, so on a call without as_of the link names
+           it with no window, and on an as_of call, where that plan can be newer than as_of, the link names no tool and tool_note says why. */
+        if (link.Source == DarlingHeadroomReader.MissingIndexLinkSource && link.Index is { } index)
+        {
+            if (replay)
+            {
+                return new
+                {
+                    source = link.Source,
+                    change_class = DarlingHeadroomReader.ChangeClassOfLinkSource(link.Source),
+                    table = index.Table,
+                    equality_columns = index.EqualityColumns,
+                    inequality_columns = index.InequalityColumns,
+                    include_columns = index.IncludeColumns,
+                    requests = index.Requests,
+                    caveat = PerformanceMonitor.PlanAnalysis.McpPlanAnalysisFormatter.MissingIndexCaveat,
+                    tool_note = MissingIndexReplayToolNote,
+                };
+            }
+
+            return new
+            {
+                source = link.Source,
+                change_class = DarlingHeadroomReader.ChangeClassOfLinkSource(link.Source),
+                table = index.Table,
+                equality_columns = index.EqualityColumns,
+                inequality_columns = index.InequalityColumns,
+                include_columns = index.IncludeColumns,
+                requests = index.Requests,
+                caveat = PerformanceMonitor.PlanAnalysis.McpPlanAnalysisFormatter.MissingIndexCaveat,
+                tool = AnalyzeQueryPlanTool,
+                args = new { server_name = serverName, query_hash = queryHash, database_name = link.DatabaseName },
+            };
+        }
+
         var tool = link.Source switch
         {
             DarlingHeadroomReader.ForcedPlanLinkSource => ForcedPlansTool,

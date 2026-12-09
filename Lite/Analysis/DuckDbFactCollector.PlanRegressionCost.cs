@@ -1381,12 +1381,17 @@ HAVING bool_or(two_plans)";
     /// and stays out of the rate's floor (#9994). The first
     /// hold's pricing, the one-hold limit, and the rule that sets the rest against the writers' configured park tail are the same.
     /// </para>
+    /// <para>
+    /// With <paramref name="listPriceableCpu"/> (#11174, the one-window cost read) the list names only the databases that hold a query the
+    /// statement can return a row for (<see cref="ReadPlanRegressionDatabasesAsync"/>), so a database with none takes no hold, a list of
+    /// one database reads that database alone, and a list of none runs no statement.
+    /// </para>
     /// </summary>
     internal static async Task<(List<T> Rows, PlanRegressionStatementTime Time)> ReadPlanRegressionByDatabaseAsync<T>(
         DuckDbInitializer duckDb, AnalysisContext context, ArchiveReadPlan plan,
         Func<DuckDBConnection, IReadOnlyList<string>?, QueryStoreReducedSource?, Task<List<T>>> readOne, Action? betweenReads, ISet<string>? onlyDatabases,
         TimeSpan? holdTarget, PlanRegressionCostWindow? window, IReadOnlyList<QueryStoreReducedSource.Window>? reducedWindows,
-        bool firstBatchInListHold = false, PlanRegressionKeyPass? keyPass = null)
+        bool firstBatchInListHold = false, PlanRegressionKeyPass? keyPass = null, double? listPriceableCpu = null)
     {
         var time = default(PlanRegressionStatementTime);
         var rows = new List<T>();
@@ -1491,7 +1496,9 @@ HAVING bool_or(two_plans)";
         {
             if (onlyDatabases is not null) databases = databases.Where(d => onlyDatabases.Contains(d.Name)).ToList();
             listedRows = databases.Sum(d => d.Rows);
-            readBatches = databases.Count > 1;
+            /* #11174: a list of the databases that can return a row names a database by name even when it is the only one, because
+               a statement with no database predicate would read every database the list left out. */
+            readBatches = databases.Count > 1 || (listPriceableCpu is not null && databases.Count == 1);
             /* Largest first, name second, so the order is the same every time. */
             if (readBatches) pending = databases.OrderByDescending(d => d.Rows).ThenBy(d => d.Name, StringComparer.Ordinal).ToList();
         }
@@ -1556,14 +1563,14 @@ HAVING bool_or(two_plans)";
             var firstSetupTime = TimeSpan.Zero;
             if (reducedWindows is null)
             {
-                Listed(await ReadPlanRegressionDatabasesAsync(connection, context, plan, window));
+                Listed(await ReadPlanRegressionDatabasesAsync(connection, context, plan, window, priceableCpu: listPriceableCpu));
             }
             else if (!firstBatchInListHold)
             {
                 var scan = window ?? PlanRegressionCostWindow.Exact(context);
                 Listed(await QueryStoreReducedSource.RunAsync(
                     connection, duckDb, plan, context.ServerId, [new QueryStoreReducedSource.Window(scan.ScanStart, scan.ScanEnd)],
-                    source => ReadPlanRegressionDatabasesAsync(connection, context, plan, window, source), context.CancellationToken));
+                    source => ReadPlanRegressionDatabasesAsync(connection, context, plan, window, source, listPriceableCpu), context.CancellationToken));
             }
             else
             {
@@ -1630,6 +1637,9 @@ HAVING bool_or(two_plans)";
         }
 
         WriteHoldLines();
+
+        /* #11174: a list of only the databases that can return a row, with none in it, leaves no statement to run. */
+        if (first && listPriceableCpu is not null && pending.Count == 0) first = false;
 
         while (first || pending.Count > 0)
         {
@@ -1740,7 +1750,9 @@ HAVING bool_or(two_plans)";
     /// <summary>
     /// The cost statement's candidates in its own order and cut (#9353): the CPU lost, the factor second, the row's key last, the first
     /// <see cref="PlanRegressionCostCap"/> (#9888). Read in batches of databases (<see cref="ReadPlanRegressionByDatabaseAsync{T}"/>), and the
-    /// same rows in the same order as one statement over every database gives, ties included. The rows the statement returned beyond the cap
+    /// same rows in the same order as one statement over every database gives, ties included. Only the databases that hold a query with two
+    /// plans whose rows reach the statement's CPU floor are read (#11174, <see cref="PlanRegressionPriceableCpuMicroseconds"/>): no other
+    /// database can return a row, so a server with none runs the list and no statement. The rows the statement returned beyond the cap
     /// are counted in <see cref="PlanRegressionStatementTime.LeftOut"/>. A read for a server, scan window and secondary-database scope that
     /// was made under <see cref="PlanRegressionCostKeep.KeepFor"/> ago is answered from the rows it returned, without the statement
     /// (#9888): the periodic pass, a user's read and a repeated compare share one scan. The keep belongs to the store, so every collector
@@ -1765,7 +1777,7 @@ HAVING bool_or(two_plans)";
                 _duckDb, context, plan,
                 (connection, databases, source) => ReadRankedPlanRegressionCandidatesAsync(connection, context, plan, PlanRegressionCostSql, databases, scan, source),
                 AfterPlanRegressionDatabaseReadForTests, null, PlanRegressionHoldTargetForTests, scan,
-                [new QueryStoreReducedSource.Window(scan.ScanStart, scan.ScanEnd)]);
+                [new QueryStoreReducedSource.Window(scan.ScanStart, scan.ScanEnd)], listPriceableCpu: PlanRegressionPriceableCpuMicroseconds);
             time.KeepHitsSincePreviousStatement = keep.Store(key, ranked);
         }
         else
@@ -2115,17 +2127,35 @@ HAVING bool_or(two_plans)";
     internal const int PlanRegressionCandidateLimit = 100;
 
     /// <summary>
+    /// The least CPU, in microseconds, a query's Regular rows in the window must add up to for the one-window cost read to list its
+    /// database (#11174): the statement's 10 s floor on the latest plan's total CPU (<c>latest_total_cpu_us &gt;= 10000000</c> in
+    /// <c>candidates</c>) less a tenth of a percent. The sum over every row of a query (each interval's re-collections included, the
+    /// avg_cpu_time_us times execution_count of each) is never below the total over the newest row of each interval of any one of its
+    /// plans, because no term is negative, so a query under it has no plan that reaches the floor. The tenth of a percent keeps a query
+    /// the statement's own double sums put at the floor from falling under it by a rounding.
+    /// </summary>
+    internal const double PlanRegressionPriceableCpuMicroseconds = 9_990_000;
+
+    /// <summary>
     /// The databases that hold Regular runs inside the cost statement's window, for the pass that reads them in turn (#9353). It is
     /// read under its own short hold of the store's read lock.
+    /// <para>
+    /// With <paramref name="priceableCpu"/> (#11174, the one-window cost read) it lists only the databases that hold a query the
+    /// statement can return a row for: one with two distinct non-NULL plan hashes, as the statement's first step (<c>multi_plan</c>)
+    /// keeps, a non-NULL query_id, as its join needs, and Regular rows whose CPU adds up to <paramref name="priceableCpu"/> or more
+    /// (<see cref="PlanRegressionPriceableCpuMicroseconds"/>). Every other database returns no row, so it takes no hold. Each listed
+    /// database keeps the count of every Regular row it holds in the window, as the plain list gives it.
+    /// </para>
     /// </summary>
     internal static async Task<List<PlanRegressionDatabase>> ReadPlanRegressionDatabasesAsync(
         DuckDBConnection connection, AnalysisContext context, ArchiveReadPlan plan, PlanRegressionCostWindow? window = null,
-        QueryStoreReducedSource? source = null)
+        QueryStoreReducedSource? source = null, double? priceableCpu = null)
     {
         var scan = window ?? PlanRegressionCostWindow.Exact(context);
         var databases = new List<PlanRegressionDatabase>();
         using var cmd = connection.CreateCommand();
-        cmd.CommandText = @"
+        cmd.CommandText = priceableCpu is null
+            ? @"
 SELECT database_name, count(*)
 FROM /*QSS*/v_query_store_stats
 WHERE server_id = $1
@@ -2134,10 +2164,33 @@ AND   last_execution_time >= $2
 AND   collection_time <= $3
 AND   database_name IS NOT NULL
 GROUP BY database_name
+ORDER BY database_name"
+            : @"
+WITH query_keys AS
+(
+    SELECT
+        database_name,
+        count(*) AS row_count,
+        coalesce(min(query_plan_hash) <> max(query_plan_hash), false)
+        AND query_id IS NOT NULL
+        AND coalesce(sum(avg_cpu_time_us::DOUBLE * execution_count), 0) >= $4 AS priceable
+    FROM /*QSS*/v_query_store_stats
+    WHERE server_id = $1
+    AND   execution_type_desc = 'Regular'
+    AND   last_execution_time >= $2
+    AND   collection_time <= $3
+    AND   database_name IS NOT NULL
+    GROUP BY database_name, query_id, replica_role
+)
+SELECT database_name, sum(row_count)::BIGINT
+FROM query_keys
+GROUP BY database_name
+HAVING bool_or(priceable)
 ORDER BY database_name";
         cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
         cmd.Parameters.Add(new DuckDBParameter { Value = scan.ScanStart });
         cmd.Parameters.Add(new DuckDBParameter { Value = scan.ScanEnd });
+        if (priceableCpu is double floor) cmd.Parameters.Add(new DuckDBParameter { Value = floor });
         if (source is not null) cmd.CommandText = source.Apply(cmd, cmd.CommandText);
         cmd.CommandText = plan.Apply(cmd.CommandText);
         using var reader = await cmd.ExecuteProfiledReaderAsync("plan-regression-databases", context.CancellationToken);

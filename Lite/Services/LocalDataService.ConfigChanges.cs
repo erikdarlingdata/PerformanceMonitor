@@ -97,7 +97,10 @@ public sealed class DatabaseConfigChangeRow(ConfigChangeDiff.DatabaseConfigChang
 /// <see cref="ConfigChangeDiff.TraceFlagChange"/> (enabled / disabled / modified set-diff outcome).</summary>
 public sealed class TraceFlagChangeRow(ConfigChangeDiff.TraceFlagChange change)
 {
-    public string ChangeTimeLocal => ConfigChangeRowFormat.Local(change.ChangeTime);
+    /* #11187: as the server grid, the change happened between the previous capture and the first one that shows it. */
+    public string ChangeTimeLocal => ConfigChangeRowFormat.FirstSeen(change.ChangeTime, change.PreviousCaptureTime);
+    /// <summary>#11187: the capture the diff compared the change with, for the MCP layer's ISO output.</summary>
+    public DateTime? PreviousCaptureTime => change.PreviousCaptureTime;
     /// <summary>Raw naive-UTC change time (capture_time) for the MCP layer's ISO output.</summary>
     public DateTime ChangeTime => change.ChangeTime;
     public int TraceFlag => change.TraceFlag;

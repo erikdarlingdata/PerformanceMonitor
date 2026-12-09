@@ -2218,6 +2218,11 @@ public class QueryTrendPoint
     /// The rates are over this, not over the whole interval, and are null when it is under 60 seconds. Null on a closed interval and
     /// on every other trend. Darling's twin is <c>QueryDurationTrendPoint.PartialCoveredSeconds</c>.</summary>
     public double? PartialCoveredSeconds { get; set; }
+
+    /// <summary>#11187: set only on a Query Store point: the stored end of its interval (naive UTC, as <see cref="CollectionTime"/> is the
+    /// start), so the span is read, not guessed from the gap to the next point. Null where the point stored no end, and on every
+    /// other trend. Darling's twin is <c>QueryDurationTrendPoint.IntervalEnd</c>.</summary>
+    public DateTime? IntervalEnd { get; set; }
 }
 
 public class QueryStatsRow

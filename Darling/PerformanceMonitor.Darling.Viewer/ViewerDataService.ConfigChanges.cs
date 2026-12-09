@@ -381,7 +381,8 @@ public sealed class TraceFlagChangeRow(ConfigChangeDiff.TraceFlagChange change)
     /// <summary>enabled / disabled / modified (the set-diff outcome).</summary>
     public string ChangeType => change.ChangeType;
 
-    public string ChangeTimeDisplay => ViewerTimeHelper.FormatForDisplay(change.ChangeTime, "yyyy-MM-dd HH:mm:ss");
+    /// <summary>#11187: as the server grid, the change happened between the previous capture and the first one that shows it.</summary>
+    public string ChangeTimeDisplay => ConfigChangeRowText.FirstSeen(change.ChangeTime, change.PreviousCaptureTime);
     public string PreviousStatusDisplay => change.PreviousStatusDisplay;
     public string NewStatusDisplay => change.NewStatusDisplay;
     public string GlobalDisplay => change.GlobalDisplay;
