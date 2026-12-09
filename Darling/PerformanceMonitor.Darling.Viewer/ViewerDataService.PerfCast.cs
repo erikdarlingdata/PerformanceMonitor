@@ -451,7 +451,7 @@ public sealed partial class ViewerDataService
     /// #11039, #10977: the plan risk read's spills read deadline in the PerfCast tab, half of the tab's own plan risk deadline
     /// (<paramref name="timeoutSeconds"/>) rounded up to a whole second, so the plan read and the plan parse keep the other half after a
     /// slow spills read and the spills_not_read sentence names the deadline the read took. The MCP section passes none and takes
-    /// <see cref="DarlingPlanRiskRead.SpillsReadSeconds"/> of its 10 s.
+    /// <see cref="DarlingPlanRiskRead.SpillsReadSeconds"/> of its own deadline, the ceilings' bound.
     /// </summary>
     internal static TimeSpan PlanRiskSpillsDeadline(int timeoutSeconds) =>
         TimeSpan.FromSeconds(Math.Max(1, Math.Ceiling(timeoutSeconds / 2.0)));
