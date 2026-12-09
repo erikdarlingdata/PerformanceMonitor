@@ -9,7 +9,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -24,7 +23,8 @@ namespace Darling.Tests;
 /// A Save of the Collector Schedules window that follows a failed read (#4938): no successful read, no write. A failed read leaves
 /// the window holding nothing for it, which looks the same as a store with nothing stored, so a Save must not write what the window
 /// never saw. The Save's contents come from a pure plan (<see cref="CollectorScheduleOverlay.BuildSavePlan"/>), tested here without
-/// a window or a store, and rendered window tests drive its Save (#11044) with the re-read held, refused, hung, cancelled or outlived.
+/// a window or a store, and rendered window tests drive its Save (#11044) with the re-read held, refused, hung, cancelled or outlived,
+/// its open and "Apply Default to All Servers" with reads that fail or work, and the one write a Save makes.
 /// </summary>
 [Trait("Stage", "Guard")]
 public sealed class CollectorScheduleEditorSaveGuardTests
@@ -38,9 +38,6 @@ public sealed class CollectorScheduleEditorSaveGuardTests
 
     /// <summary>The Save's run-time re-read of a store that holds no run times.</summary>
     private static Task<List<CollectorRunTimeRow>> NoRunTimes(CancellationToken _) => Task.FromResult(new List<CollectorRunTimeRow>());
-
-    private static string Window() => CSharpSourceWalker.StripCommentsAndStrings(
-        RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "CollectorScheduleEditorWindow.xaml.cs"));
 
     /// <summary>A server whose only override is a run-time row (set from the command line, say) opens on "Use default schedule" when
     /// the run-time read fails, because the window then holds no run times. A plain Save of that window, nothing changed, must not
@@ -184,9 +181,13 @@ public sealed class CollectorScheduleEditorSaveGuardTests
 
     private const int OtherServerId = 42;
 
-    /// <summary>A real Collector Schedules window (never shown, so Loaded never reads the store) on the first server's scope, with
-    /// the Save's write and message box replaced by recorders.</summary>
-    private static CollectorScheduleEditorWindow ScopedWindow(List<string> messages, List<int?> written)
+    /// <summary>One call of the Save's write, as the window made it.</summary>
+    private sealed record SaveCall(int? ServerId, List<CollectorScheduleRow> Rows, IReadOnlyList<CollectorRunTimeChange> RunTimeChanges, bool ClearRunTimes);
+
+    /// <summary>A real Collector Schedules window (never shown, so Loaded never reads the store unless a test raises it) on the
+    /// scope at <paramref name="scope"/> (0 the fleet, 1 the first server), with the Save's write and message box replaced by
+    /// recorders and its re-read of the schedule rows answering none.</summary>
+    private static CollectorScheduleEditorWindow ScopedWindow(List<string> messages, List<int?> written, int scope = 1, List<SaveCall>? calls = null)
     {
         _ = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         var viewer = new ViewerDataService("Host=127.0.0.1;Port=1;Username=u;Database=d");
@@ -197,13 +198,15 @@ public sealed class CollectorScheduleEditorSaveGuardTests
         });
         window.ShowSaveMessage = (text, _, _) => messages.Add(text);
         window.ReadRunTimesForSave = NoRunTimes;
-        window.WriteSchedules = (serverId, _, _, _) =>
+        window.ReadSchedulesForSave = _ => Task.FromResult(new List<CollectorScheduleRow>());
+        window.WriteSchedules = (serverId, rows, runTimeChanges, clearRunTimes) =>
         {
             written.Add(serverId);
+            calls?.Add(new SaveCall(serverId, rows.ToList(), runTimeChanges, clearRunTimes));
             return Task.CompletedTask;
         };
         window.PopulateScopeCombos();
-        window.ScopeCombo.SelectedIndex = 1;
+        window.ScopeCombo.SelectedIndex = scope;
         return window;
     }
 
@@ -351,24 +354,268 @@ public sealed class CollectorScheduleEditorSaveGuardTests
         });
     }
 
-    /// <summary>The window records a failed read and keeps its warning in front of every later status text. Its status line is
-    /// written in ONE place, because any other assignment to it is what overwrote the warning.</summary>
-    [Fact]
-    public void TheWindow_KeepsAFailedReadsWarningVisible_AndBuildsItsSaveFromThePlan()
+    private const string ScheduleWarning = "Could not read the current schedules: store gone";
+    private const string RunTimeWarning = "Could not read the run times: store gone";
+    private static readonly CollectorScheduleResetCounts Removed = new(ScheduleOverrides: 2, RunTimes: 1);
+
+    /// <summary>Sets the window's own reads (at open and after "Apply Default to All Servers"): the one named fails, the other works.
+    /// The stubs return finished tasks, so a click or the open runs to its end before it returns.</summary>
+    private static void SetReads(CollectorScheduleEditorWindow window, bool schedulesFail, bool runTimesFail)
     {
-        var window = Window();
+        window.ReadSchedules = () => schedulesFail
+            ? Task.FromException<List<CollectorScheduleRow>>(new InvalidOperationException("store gone"))
+            : Task.FromResult(new List<CollectorScheduleRow>());
+        window.ReadRunTimes = () => runTimesFail
+            ? Task.FromException<List<CollectorRunTimeRow>>(new InvalidOperationException("store gone"))
+            : Task.FromResult(new List<CollectorRunTimeRow>());
+    }
 
-        Assert.Single(Regex.Matches(window, @"StatusText\.Text = "));
+    /// <summary>Runs the window's open (its Loaded handler) without showing it.</summary>
+    private static void Open(CollectorScheduleEditorWindow window) =>
+        window.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
 
-        /* Both reads set a warning of their own when they fail, and the same reads clear it when they work. */
-        var runTimeRead = window[window.IndexOf("private async Task ReloadRunTimesAsync(", StringComparison.Ordinal)..window.IndexOf("private void ShowStatus(", StringComparison.Ordinal)];
-        Assert.Contains("_runTimeReadWarning = ", runTimeRead, StringComparison.Ordinal);
-        var scheduleRead = window[window.IndexOf("private async Task ReloadSchedulesAsync(", StringComparison.Ordinal)..window.IndexOf("private async Task ReloadRunTimesAsync(", StringComparison.Ordinal)];
-        Assert.Contains("_scheduleReadWarning = ", scheduleRead, StringComparison.Ordinal);
+    private static void Click(ButtonBase button) => button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
 
-        /* "Apply Default to All Servers" re-reads through the same two steps, so a re-read that fails guards the next Save too. */
-        var applyAll = window[window.IndexOf("private async void ApplyDefaultToAll_Click(", StringComparison.Ordinal)..window.IndexOf("private void CancelButton_Click(", StringComparison.Ordinal)];
-        Assert.Contains("await ReloadSchedulesAsync();", applyAll, StringComparison.Ordinal);
-        Assert.Contains("await ReloadRunTimesAsync();", applyAll, StringComparison.Ordinal);
+    /// <summary>The grid row of a collector, as the Save reads it.</summary>
+    private static CollectorScheduleEditItem Row(CollectorScheduleEditorWindow window, string collector) =>
+        ((IEnumerable<CollectorScheduleEditItem>)window.ScheduleGrid.ItemsSource).Single(i => i.Name == collector);
+
+    /// <summary>#4938: a read that fails at open shows its warning, and every later status (a scope change here) keeps it in front
+    /// of the new text, because the warning is what says the Save is refused. The refused Save leaves it showing.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AFailedReadAtOpen_ShowsItsWarning_InFrontOfEveryLaterStatus(bool runTimeReadFails)
+    {
+        StaTestThread.Run(async () =>
+        {
+            var messages = new List<string>();
+            var written = new List<int?>();
+            var window = ScopedWindow(messages, written, scope: 0);
+            window.AskYesNo = (_, _, _) => MessageBoxResult.Yes;
+            SetReads(window, schedulesFail: !runTimeReadFails, runTimesFail: runTimeReadFails);
+            var warning = runTimeReadFails ? RunTimeWarning : ScheduleWarning;
+            try
+            {
+                Open(window);
+                Assert.StartsWith(warning, window.StatusText.Text, StringComparison.Ordinal);
+                Assert.Contains("Fleet-wide default schedule.", window.StatusText.Text, StringComparison.Ordinal);
+
+                window.ScopeCombo.SelectedIndex = 1;
+                Assert.StartsWith(warning, window.StatusText.Text, StringComparison.Ordinal);
+                Assert.Contains("Using the fleet-wide default (read-only).", window.StatusText.Text, StringComparison.Ordinal);
+
+                /* The Save each failed read refuses: any Save after a failed schedule read, a Reset after a failed run-time read. */
+                window.ScopeCombo.SelectedIndex = 0;
+                if (runTimeReadFails)
+                {
+                    Click(window.ResetDefaultsButton);
+                }
+
+                ClickSave(window);
+                await Until(() => messages.Count > 0);
+                Assert.Equal(runTimeReadFails ? CollectorScheduleOverlay.RunTimesUnreadRefusal : CollectorScheduleOverlay.SchedulesUnreadRefusal, Assert.Single(messages));
+                Assert.Empty(written);
+                Assert.StartsWith(warning, window.StatusText.Text, StringComparison.Ordinal);
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+    }
+
+    /// <summary>#4938: reads that work after reads that failed clear both warnings: "Apply Default to All Servers" reads again,
+    /// its status is the reset's text alone, and the next Save is written.</summary>
+    [Fact]
+    public void AReadThatWorks_AfterOneThatFailed_ClearsItsWarning()
+    {
+        StaTestThread.Run(async () =>
+        {
+            var messages = new List<string>();
+            var written = new List<int?>();
+            var window = ScopedWindow(messages, written, scope: 0);
+            var closed = false;
+            window.Closed += (_, _) => closed = true;
+            window.AskYesNo = (_, _, _) => MessageBoxResult.Yes;
+            window.ResetAllServerSchedules = () => Task.FromResult(Removed);
+            SetReads(window, schedulesFail: true, runTimesFail: true);
+            try
+            {
+                Open(window);
+                Assert.StartsWith(ScheduleWarning, window.StatusText.Text, StringComparison.Ordinal);
+                Assert.Contains(RunTimeWarning, window.StatusText.Text, StringComparison.Ordinal);
+
+                SetReads(window, schedulesFail: false, runTimesFail: false);
+                Click(window.ApplyDefaultToAllButton);
+                Assert.Equal(CollectorScheduleOverlay.FormatResetStatus(Removed), window.StatusText.Text);
+
+                ClickSave(window);
+                await Until(() => written.Count > 0);
+                Assert.Equal(new int?[] { null }, written);
+                Assert.Empty(messages);
+            }
+            finally
+            {
+                CloseIfOpen(window, closed);
+            }
+        });
+    }
+
+    /// <summary>#4938: "Apply Default to All Servers" is one reset write, then reads the schedules and the run times again so the
+    /// window shows what is stored now. It writes nothing else: no Save write and no run-time write of its own. The one-transaction
+    /// half is the data service's, proved live by
+    /// <see cref="CollectorRunTimeViewerLiveTests.ApplyDefaultToAllServers_ThatFailsAfterTheScheduleDelete_LeavesTheScheduleRowsAndTheRunTimesInPlace"/>.</summary>
+    [Fact]
+    public void ApplyDefaultToAllServers_MakesOneResetWrite_AndReadsTheSchedulesAndTheRunTimesAgain()
+    {
+        StaTestThread.Run(() =>
+        {
+            var messages = new List<string>();
+            var written = new List<int?>();
+            var window = ScopedWindow(messages, written, scope: 0);
+            window.AskYesNo = (_, _, _) => MessageBoxResult.Yes;
+            int resets = 0, scheduleReads = 0, runTimeReads = 0;
+            window.ResetAllServerSchedules = () =>
+            {
+                resets++;
+                return Task.FromResult(Removed);
+            };
+            window.ReadSchedules = () =>
+            {
+                scheduleReads++;
+                return Task.FromResult(new List<CollectorScheduleRow>());
+            };
+            window.ReadRunTimes = () =>
+            {
+                runTimeReads++;
+                return Task.FromResult(new List<CollectorRunTimeRow>());
+            };
+            try
+            {
+                Click(window.ApplyDefaultToAllButton);
+
+                Assert.Equal(1, resets);
+                Assert.Equal(1, scheduleReads);
+                Assert.Equal(1, runTimeReads);
+                Assert.True(window.Saved);
+                Assert.Empty(written);
+                Assert.Empty(messages);
+                Assert.Equal(CollectorScheduleOverlay.FormatResetStatus(Removed), window.StatusText.Text);
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+    }
+
+    /// <summary>#4938: a read that fails after "Apply Default to All Servers" sets its warning in front of the reset's text, and
+    /// that warning guards the next Save: any Save after a failed schedule read, a Reset after a failed run-time read.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ApplyDefaultToAllServers_WhoseReReadFails_SetsTheWarningThatGuardsTheNextSave(bool runTimeReadFails)
+    {
+        StaTestThread.Run(async () =>
+        {
+            var messages = new List<string>();
+            var written = new List<int?>();
+            var window = ScopedWindow(messages, written, scope: 0);
+            window.AskYesNo = (_, _, _) => MessageBoxResult.Yes;
+            window.ResetAllServerSchedules = () => Task.FromResult(Removed);
+            SetReads(window, schedulesFail: !runTimeReadFails, runTimesFail: runTimeReadFails);
+            var warning = runTimeReadFails ? RunTimeWarning : ScheduleWarning;
+            try
+            {
+                Click(window.ApplyDefaultToAllButton);
+                Assert.StartsWith(warning, window.StatusText.Text, StringComparison.Ordinal);
+                Assert.EndsWith(CollectorScheduleOverlay.FormatResetStatus(Removed), window.StatusText.Text, StringComparison.Ordinal);
+
+                if (runTimeReadFails)
+                {
+                    Click(window.ResetDefaultsButton);
+                }
+
+                ClickSave(window);
+                await Until(() => messages.Count > 0);
+                Assert.Equal(runTimeReadFails ? CollectorScheduleOverlay.RunTimesUnreadRefusal : CollectorScheduleOverlay.SchedulesUnreadRefusal, Assert.Single(messages));
+                Assert.Empty(written);
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+    }
+
+    /// <summary>#4938: a Save that changes a schedule row and a run time makes ONE write that carries both, so the store can write
+    /// them in one transaction and a schedule write that fails takes the run time back. That half is the data service's, proved
+    /// live by <see cref="CollectorRunTimeViewerLiveTests.AScheduleWriteThatFails_LeavesTheRunTimeUnsaved_BecauseTheSaveIsOneTransaction"/>.</summary>
+    [Fact]
+    public void TheWindowsSave_WithAScheduleAndARunTimeChange_MakesOneWrite_CarryingBoth()
+    {
+        StaTestThread.Run(async () =>
+        {
+            var messages = new List<string>();
+            var written = new List<int?>();
+            var calls = new List<SaveCall>();
+            var window = ScopedWindow(messages, written, scope: 0, calls: calls);
+            var closed = false;
+            window.Closed += (_, _) => closed = true;
+            try
+            {
+                Row(window, "wait_stats").FrequencyMinutes = 10;
+                Row(window, Daily).RunAtText = "02:00";
+
+                ClickSave(window);
+                await Until(() => written.Count > 0);
+
+                var call = Assert.Single(calls);
+                Assert.Null(call.ServerId);
+                Assert.Contains(call.Rows, r => r.ServerId is null && r.CollectorName == "wait_stats" && r.FrequencyMinutes == 10);
+                Assert.Equal(new CollectorRunTimeChange(null, Daily, 120), Assert.Single(call.RunTimeChanges));
+                Assert.False(call.ClearRunTimes);
+                Assert.Empty(messages);
+            }
+            finally
+            {
+                CloseIfOpen(window, closed);
+            }
+        });
+    }
+
+    /// <summary>#4938: "Reset to Defaults" then Save makes the one write with the scope's run-time clear set, so the scope's run
+    /// times go with its schedule rows. The store deleting them in the same transaction is proved live by
+    /// <see cref="CollectorRunTimeViewerLiveTests.ASaveAfterAReset_LeavesNoRunTimeRowForTheScope_AndKeepsEveryOtherScopes"/>.</summary>
+    [Fact]
+    public void TheWindowsSave_AfterResetToDefaults_SendsTheScopesRunTimeClearInItsOneWrite()
+    {
+        StaTestThread.Run(async () =>
+        {
+            var messages = new List<string>();
+            var written = new List<int?>();
+            var calls = new List<SaveCall>();
+            var window = ScopedWindow(messages, written, scope: 0, calls: calls);
+            var closed = false;
+            window.Closed += (_, _) => closed = true;
+            window.AskYesNo = (_, _, _) => MessageBoxResult.Yes;
+            try
+            {
+                Click(window.ResetDefaultsButton);
+                ClickSave(window);
+                await Until(() => written.Count > 0);
+
+                var call = Assert.Single(calls);
+                Assert.Null(call.ServerId);
+                Assert.True(call.ClearRunTimes);
+                Assert.Empty(call.RunTimeChanges);
+                Assert.Empty(messages);
+            }
+            finally
+            {
+                CloseIfOpen(window, closed);
+            }
+        });
     }
 }

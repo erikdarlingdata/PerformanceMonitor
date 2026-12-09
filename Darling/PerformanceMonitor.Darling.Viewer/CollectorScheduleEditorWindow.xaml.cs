@@ -85,7 +85,20 @@ public partial class CollectorScheduleEditorWindow : Window
     /// <summary>The Save's write (scope, rows, run-time changes, clear the scope's run times), the store's unless a test sets it.</summary>
     internal Func<int?, IEnumerable<CollectorScheduleRow>, IReadOnlyList<CollectorRunTimeChange>, bool, Task> WriteSchedules { get; set; }
 
-    /// <summary>How the Save shows a refusal or an error (text, caption, icon), a message box unless a test sets it.</summary>
+    /// <summary>The window's read of the schedule rows (at open and after "Apply Default to All Servers"), the store's read unless a test sets it.</summary>
+    internal Func<Task<List<CollectorScheduleRow>>> ReadSchedules { get; set; }
+
+    /// <summary>The window's read of the run times (at open and after "Apply Default to All Servers"), the store's read unless a test sets it.</summary>
+    internal Func<Task<List<CollectorRunTimeRow>>> ReadRunTimes { get; set; }
+
+    /// <summary>"Apply Default to All Servers"'s one write (every server's schedule rows and run times), the store's unless a test sets it.</summary>
+    internal Func<Task<CollectorScheduleResetCounts>> ResetAllServerSchedules { get; set; }
+
+    /// <summary>How "Reset to Defaults" and "Apply Default to All Servers" ask to go on (text, caption, icon), a Yes/No message box unless a test sets it.</summary>
+    internal Func<string, string, MessageBoxImage, MessageBoxResult> AskYesNo { get; set; } =
+        static (text, caption, image) => MessageBox.Show(text, caption, MessageBoxButton.YesNo, image);
+
+    /// <summary>How the Save and "Apply Default to All Servers" show a refusal or an error (text, caption, icon), a message box unless a test sets it.</summary>
     internal Action<string, string, MessageBoxImage> ShowSaveMessage { get; set; } =
         static (text, caption, image) => MessageBox.Show(text, caption, MessageBoxButton.OK, image);
 
@@ -100,6 +113,9 @@ public partial class CollectorScheduleEditorWindow : Window
         InitializeComponent();
         _dataService = dataService;
         _servers = servers;
+        ReadSchedules = () => _dataService.GetCollectorSchedulesAsync();
+        ReadRunTimes = () => _dataService.GetCollectorRunTimesAsync();
+        ResetAllServerSchedules = () => _dataService.ResetAllServerSchedulesAsync();
         ReadSchedulesForSave = cancellationToken => _dataService.GetCollectorSchedulesAsync(cancellationToken);
         ReadRunTimesForSave = cancellationToken => _dataService.GetCollectorRunTimesAsync(cancellationToken);
         WriteSchedules = (serverId, rows, runTimeChanges, clearRunTimes) =>
@@ -162,7 +178,7 @@ public partial class CollectorScheduleEditorWindow : Window
     {
         try
         {
-            _allOverrides = await _dataService.GetCollectorSchedulesAsync();
+            _allOverrides = await ReadSchedules();
             _scheduleReadWarning = "";
         }
         catch (Exception ex)
@@ -183,7 +199,7 @@ public partial class CollectorScheduleEditorWindow : Window
     {
         try
         {
-            _runTimes = await _dataService.GetCollectorRunTimesAsync();
+            _runTimes = await ReadRunTimes();
             _runTimeReadWarning = "";
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -493,9 +509,9 @@ public partial class CollectorScheduleEditorWindow : Window
 
     private void ResetDefaults_Click(object sender, RoutedEventArgs e)
     {
-        var result = MessageBox.Show(
+        var result = AskYesNo(
             "Replace the current values with the built-in default frequencies and retention, and clear every run time?",
-            "Reset to Defaults", MessageBoxButton.YesNo, MessageBoxImage.Question);
+            "Reset to Defaults", MessageBoxImage.Question);
 
         if (result != MessageBoxResult.Yes)
         {
@@ -627,11 +643,11 @@ public partial class CollectorScheduleEditorWindow : Window
             return;
         }
 
-        var result = MessageBox.Show(
+        var result = AskYesNo(
             "Reset EVERY server to the fleet-wide default schedule?\n\n" +
             "This removes all per-server schedule overrides and run times; the fleet-wide default schedule and run times are not changed. " +
             "This can't be undone.",
-            "Apply Default to All Servers", MessageBoxButton.YesNo, MessageBoxImage.Warning);
+            "Apply Default to All Servers", MessageBoxImage.Warning);
 
         if (result != MessageBoxResult.Yes)
         {
@@ -643,7 +659,7 @@ public partial class CollectorScheduleEditorWindow : Window
         {
             /* #4938: a server's run time is part of its override, so this one call deletes every server's schedule rows and
                run times together, in one transaction. */
-            var removed = await _dataService.ResetAllServerSchedulesAsync();
+            var removed = await ResetAllServerSchedules();
             Saved = true;
 
             /* Re-read the overrides so the editor reflects the reset (every per-server row is now gone) and
@@ -657,15 +673,15 @@ public partial class CollectorScheduleEditorWindow : Window
         }
         catch (ViewerReadOnlyException ex)
         {
-            MessageBox.Show(ex.Message, "Read-only connection", MessageBoxButton.OK, MessageBoxImage.Warning);
+            ShowSaveMessage(ex.Message, "Read-only connection", MessageBoxImage.Warning);
         }
         catch (ViewerSchemaSkewException ex)
         {
-            MessageBox.Show(ex.Message, "Store out of date", MessageBoxButton.OK, MessageBoxImage.Warning);
+            ShowSaveMessage(ex.Message, "Store out of date", MessageBoxImage.Warning);
         }
         catch (Exception ex)
         {
-            MessageBox.Show($"Could not reset the schedules:\n\n{ex.Message}", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
+            ShowSaveMessage($"Could not reset the schedules:\n\n{ex.Message}", "Error", MessageBoxImage.Error);
         }
         finally
         {
