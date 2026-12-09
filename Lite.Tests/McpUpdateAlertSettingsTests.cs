@@ -129,6 +129,30 @@ public sealed class McpUpdateAlertSettingsTests : IDisposable
         Assert.Equal(FindingRoute.Page, App.AnalysisUncorroboratedRoute);
     }
 
+    /// <summary>#10165: the Long-Running Job absolute limit is a settable and readable field, persisted under the key the loader reads.</summary>
+    [Fact]
+    public async Task TheLongRunningJobMaxMinutes_IsAccepted_Persisted_AndReturnedByGetAlertSettings()
+    {
+        var result = JsonNode.Parse(Call("""{"long_running_job":{"max_minutes":720}}"""))!;
+
+        Assert.Equal("updated", result["status"]!.GetValue<string>());
+        Assert.Equal(720, App.AlertLongRunningJobMaxMinutes);
+        Assert.Equal(720, _document["alert_long_running_job_max_minutes"]!.GetValue<int>());
+        Assert.Equal(720, result["settings"]!["long_running_job"]!["max_minutes"]!.GetValue<int>());
+
+        var read = JsonNode.Parse(await McpAlertTools.GetAlertSettings())!;
+        Assert.Equal(720, read["long_running_job"]!["max_minutes"]!.GetValue<int>());
+
+        App.AlertLongRunningJobMaxMinutes = 0;
+        ReloadFromDocument();
+        Assert.Equal(720, App.AlertLongRunningJobMaxMinutes);
+
+        /* 0 is a value, not an absent field: it turns the limit off. */
+        var off = JsonNode.Parse(Call("""{"long_running_job":{"max_minutes":0}}"""))!;
+        Assert.Equal("updated", off["status"]!.GetValue<string>());
+        Assert.Equal(0, App.AlertLongRunningJobMaxMinutes);
+    }
+
     [Fact]
     public void ThePreviousValuesAndTheUndo_PutTheSentFieldsBack()
     {
@@ -180,6 +204,8 @@ public sealed class McpUpdateAlertSettingsTests : IDisposable
     [InlineData("""{"analysis":{"uncorroborated_route":"sometimes"}}""", "analysis.uncorroborated_route")]
     [InlineData("""{"file_growth":{"lookback_minutes":4}}""", "file_growth.lookback_minutes")]
     [InlineData("""{"long_running_job":{"multiplier":1}}""", "long_running_job.multiplier")]
+    [InlineData("""{"long_running_job":{"max_minutes":10081}}""", "long_running_job.max_minutes")]
+    [InlineData("""{"long_running_job":{"max_minutes":-1}}""", "long_running_job.max_minutes")]
     [InlineData("""{"excluded_databases":["a",5]}""", "excluded_databases")]
     [InlineData("""{"excluded_volumes":"C:\\"}""", "excluded_volumes")]
     [InlineData("""{"cpu":{"nonsense":1}}""", "cpu.nonsense")]
