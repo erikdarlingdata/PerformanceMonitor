@@ -113,49 +113,16 @@ public sealed class CollectorRunTimeRungTests
         }
     }
 
-    /// <summary>The Collector Schedules window's Save is ONE call in ONE transaction (#4938): it never commits the run times as a
-    /// transaction of their own ahead of the schedule rows, because a schedule write that then fails would leave the run time
-    /// saved. The window calls the combined write once and none of the three single writes, and the combined write's scope writer
-    /// runs the run-time statements on the connection and transaction it opened for the schedule rows, ahead of their delete.</summary>
-    [Fact]
-    public void TheWindowsSave_IsOneCallInOneTransaction_AndNeverCommitsTheRunTimesOnItsOwn()
-    {
-        var window = CSharpSourceWalker.StripCommentsAndStrings(
-            RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "CollectorScheduleEditorWindow.xaml.cs"));
-        Assert.Single(Regex.Matches(window, @"\.SaveCollectorScheduleAsync\("));
-        Assert.DoesNotContain(".SaveCollectorRunTimesAsync(", window, StringComparison.Ordinal);
-        Assert.DoesNotContain(".ReplaceFleetSchedulesAsync(", window, StringComparison.Ordinal);
-        Assert.DoesNotContain(".ReplaceServerSchedulesAsync(", window, StringComparison.Ordinal);
-    }
-
-    /// <summary>A schedule Reset deletes that scope's run times in the same transaction as its schedule rows (#4938). The window's
-    /// "Reset to Defaults" arms the scope clear and its Save passes it on, "Apply Default to All Servers" is the one call that
-    /// resets both tables (and the window has no run-time reset of its own), and that call opens exactly one transaction and
-    /// deletes the schedule rows ahead of the run times.</summary>
-    [Fact]
-    public void AScheduleReset_DeletesTheScopesRunTimes_InTheSameTransactionAsItsScheduleRows()
-    {
-        var window = CSharpSourceWalker.StripCommentsAndStrings(
-            RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "CollectorScheduleEditorWindow.xaml.cs"));
-        var reset = window[window.IndexOf("private void ResetDefaults_Click(", StringComparison.Ordinal)..window.IndexOf("private void CopyFromServer_Click(", StringComparison.Ordinal)];
-        Assert.Contains("_resetToDefaults = true;", reset, StringComparison.Ordinal);
-        /* #4938: the Save's plan carries the clear, and CollectorScheduleEditorSaveGuardTests drives the window's Save and checks it sends the
-           scope it started on, and nothing when the plan is refused. */
-        Assert.Single(Regex.Matches(window, @"\.ResetAllServerSchedulesAsync\("));
-        Assert.DoesNotContain("ResetAllServerRunTimes", window, StringComparison.Ordinal);
-    }
-
+    /// <summary>The service reads the run times from their own table, never from a column of the schedules table. A store at V159
+    /// has no such table, and its load reads no run times with nothing else failing: proved live by
+    /// <see cref="CollectorRunTimeRungLiveTests.LoadViewAsync_OnAStoreWithoutTheRunTimeTable_ReadsNoRunTimes_WithNoWarningAndNoError"/>.
+    /// The window's Save and resets are driven rendered in <see cref="CollectorScheduleEditorSaveGuardTests"/>.</summary>
     [Fact]
     public void TheServiceReadsTheSchedulesWithoutARunTimeColumn_AndTheRunTimesFromTheirOwnTable()
     {
-        var service = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "StoreConfigProvider.cs");
-
         Assert.Equal(
             $"SELECT server_id, collector_name, run_at_minute FROM config.{Table} ORDER BY server_id NULLS FIRST, collector_name",
             StoreConfigProvider.RunTimesSelectSql);
-
-        /* A store at V159 has no table: that read, and only that one, answers 42P01 with no run times. */
-        Assert.Contains("catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)", service, StringComparison.Ordinal);
     }
 
     /* ---- the layering (pure) --------------------------------------------------------------------------- */
