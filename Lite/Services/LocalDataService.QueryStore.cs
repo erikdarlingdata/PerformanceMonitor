@@ -1454,6 +1454,8 @@ raw AS
         point_time,
         SUM(execution_count * avg_duration_us / 1000.0) AS total_duration_ms,
         SUM(execution_count) AS total_executions,
+        -- #11187: the interval's stored end, null for a point whose rows stored none (arm 2, or collected before the column).
+        MAX(interval_end_time_utc) AS interval_end,
         -- #4765: the interval's OWN length, its stored end less its start. Query Store stores no row for an
         -- interval with no executions, so the gap to the previous stored point is the interval's length PLUS
         -- every quiet interval before it. Only a point whose rows stored no end (collected before the column)
@@ -1476,6 +1478,7 @@ rated AS
         point_time,
         total_duration_ms,
         total_executions,
+        interval_end,
         CASE WHEN open_covered_seconds < interval_seconds
              THEN CASE WHEN open_covered_seconds >= 60 THEN open_covered_seconds END
              ELSE interval_seconds
@@ -1492,7 +1495,9 @@ SELECT
     /* #8073: the interval's stored executions, a count the store holds whether or not the interval's length is knowable. */
     CAST(total_executions AS BIGINT) AS execution_count,
     /* #8575: the seconds an OPEN interval's rates cover, null on a closed interval. */
-    covered_seconds
+    covered_seconds,
+    /* #11187: the interval's stored end, so a consumer need not guess the span from the gap to the next point. */
+    interval_end
 FROM rated
 ORDER BY point_time";
 
@@ -1517,7 +1522,9 @@ ORDER BY point_time";
                 ExecutionCount = reader.IsDBNull(3) ? null : ToInt64(reader.GetValue(3)),
                 ExecutionsPerSecond = reader.IsDBNull(2) ? null : ToDouble(reader.GetValue(2)),
                 /* #8575: the open interval's covered seconds, the statement's last column; null on a closed one. */
-                PartialCoveredSeconds = reader.IsDBNull(4) ? null : ToDouble(reader.GetValue(4))
+                PartialCoveredSeconds = reader.IsDBNull(4) ? null : ToDouble(reader.GetValue(4)),
+                /* #11187: the interval's stored end, the statement's last column; null where the point stored none. */
+                IntervalEnd = reader.IsDBNull(5) ? null : reader.GetDateTime(5)
             });
         }
         return items;

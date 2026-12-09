@@ -140,6 +140,13 @@ public sealed class QueryStoreOpenIntervalTrendLiveTests
         Assert.False(trend[0].TryGetProperty("partial", out _));
         Assert.False(trend[1].TryGetProperty("partial", out _));
 
+        /* #11187: every point, the open one included, carries its interval's stored end (each was seeded an hour long). */
+        foreach (var point in trend.EnumerateArray())
+        {
+            var start = DateTime.Parse(point.GetProperty("time").GetString()!, System.Globalization.CultureInfo.InvariantCulture);
+            Assert.Equal(start.AddHours(1).ToString("o"), point.GetProperty("interval_end").GetString());
+        }
+
         var open = trend[2];
         Assert.Equal(OpenExecutions, open.GetProperty("execution_count").GetInt64());
         Assert.Equal(OpenExecutions / 1410d, open.GetProperty("executions_per_second").GetDouble(), 6);
@@ -156,6 +163,8 @@ public sealed class QueryStoreOpenIntervalTrendLiveTests
         Assert.Equal(4_955_449d / 3600d, points[1].ExecutionsPerSecond!.Value, 6);
         Assert.Null(points[0].PartialCoveredSeconds);
         Assert.Null(points[1].PartialCoveredSeconds);
+        /* #11187: the raw points of the rollup route carry the stored end too. */
+        Assert.True(points.All(p => p.IntervalEnd == p.CollectionTime.AddHours(1)));
         Assert.Equal(OpenExecutions / 1410d, points[2].ExecutionsPerSecond!.Value, 6);
         Assert.Equal(1410, points[2].PartialCoveredSeconds!.Value, 6);
         Assert.True(points.All(p => p.HasRate));

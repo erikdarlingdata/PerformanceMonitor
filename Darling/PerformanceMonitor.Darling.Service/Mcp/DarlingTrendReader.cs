@@ -103,6 +103,11 @@ internal static class DarlingTrendReader
         /// length. The rates are over this, not over the whole interval, and are null when it is under
         /// <see cref="DarlingMcpTrendTools.PartialIntervalMinSeconds"/>. Null on a closed interval, a rollup point and every plan-cache point.</summary>
         public double? PartialCoveredSeconds { get; init; }
+
+        /// <summary>#11187: set only on a raw Query Store point: the stored end of its interval (naive UTC, as <see cref="CollectionTime"/>
+        /// is the start), so the span is read, not guessed from the gap to the next point. Null where the point stored no end, on a
+        /// rollup point and on every plan-cache point. Lite's twin is <c>QueryTrendPoint.IntervalEnd</c>.</summary>
+        public DateTime? IntervalEnd { get; init; }
     }
 
     /// <summary>One point of a single query's history (Lite's <c>QueryStatsHistoryRow</c>, the columns get_query_trend
@@ -1294,6 +1299,8 @@ internal static class DarlingTrendReader
                 point_time,
                 SUM(execution_count * avg_duration_us / 1000.0) AS total_duration_ms,
                 SUM(execution_count) AS total_executions,
+                /* #11187: the interval's stored end, NULL for a point whose rows stored none (arm 2, or collected before the column). */
+                MAX(interval_end_time_utc) AS interval_end,
                 /* #4765: the interval's OWN length, its stored end less its start. Query Store stores no row
                    for an interval with no executions, so the gap to the previous stored point is the
                    interval's length PLUS every quiet interval before it. Only a point whose rows stored no
@@ -1320,6 +1327,7 @@ internal static class DarlingTrendReader
                 point_time,
                 total_duration_ms,
                 total_executions,
+                interval_end,
                 CASE WHEN open_covered_seconds < interval_seconds
                      THEN CASE WHEN open_covered_seconds >= 60 THEN open_covered_seconds END
                      ELSE interval_seconds
@@ -1334,7 +1342,9 @@ internal static class DarlingTrendReader
             /* #8073: the interval's stored executions, a count the store holds whether or not the interval's length is knowable. */
             CAST(total_executions AS bigint) AS execution_count,
             /* #8575: the seconds an OPEN interval's rates cover, null on a closed one. */
-            covered_seconds
+            covered_seconds,
+            /* #11187: the interval's stored end, so a consumer need not guess the span from the gap to the next point. */
+            interval_end
         FROM rated
         ORDER BY point_time
         """;
@@ -1592,6 +1602,8 @@ internal static class DarlingTrendReader
                 UnratedCollections = reader.IsDBNull(1) ? 1 : 0,
                 /* #8575: the open interval's covered seconds, the statement's last column; null on a closed one. */
                 PartialCoveredSeconds = reader.FieldCount > 4 && !reader.IsDBNull(4) ? Convert.ToDouble(reader.GetValue(4)) : null,
+                /* #11187: the interval's stored end, the statement's last column; null where the point stored none and on a rollup point. */
+                IntervalEnd = reader.FieldCount > 5 && !reader.IsDBNull(5) ? reader.GetDateTime(5) : null,
             });
         }
 

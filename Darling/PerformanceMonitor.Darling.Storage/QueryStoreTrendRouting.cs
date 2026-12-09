@@ -351,6 +351,8 @@ raw_points AS
         point_time,
         SUM(execution_count * avg_duration_us / 1000.0) AS total_duration_ms,
         SUM(execution_count) AS total_executions,
+        /* #11187: the interval's stored end, NULL when no row of the point stored one. */
+        MAX(interval_end_time_utc) AS interval_end,
         /* #4765: the interval's OWN length, its stored end less its start. NULL when no row of the point
            stored an end (collected before the column); the rated step below then falls back to the spacing
            to the previous point. Computed here, where the end can still be aggregated per point. */
@@ -370,9 +372,9 @@ united AS
        same instant twice. Each point carries its CLASS, because the two classes are rated over different
        denominators below. A rollup point has no own length to carry (its denominator is the bucket width),
        so its column is an untyped NULL that takes the raw arm's type. */
-    SELECT point_time, total_duration_ms, total_executions, NULL AS own_interval_seconds, NULL AS open_covered_seconds, TRUE AS from_rollup FROM rollup_points
+    SELECT point_time, total_duration_ms, total_executions, NULL AS own_interval_seconds, NULL AS open_covered_seconds, CAST(NULL AS timestamp) AS interval_end, TRUE AS from_rollup FROM rollup_points
     UNION ALL
-    SELECT point_time, total_duration_ms, total_executions, own_interval_seconds, open_covered_seconds, FALSE AS from_rollup FROM raw_points
+    SELECT point_time, total_duration_ms, total_executions, own_interval_seconds, open_covered_seconds, interval_end, FALSE AS from_rollup FROM raw_points
 ),
 rated AS
 (
@@ -411,7 +413,8 @@ rated AS
              THEN {DurationTrendRouting.HourlyBucketSecondsSql}
              ELSE COALESCE(own_interval_seconds, extract(epoch FROM (date_trunc('second', point_time) - date_trunc('second', LAG(point_time) OVER (ORDER BY point_time)))))
         END AS interval_seconds,
-        open_covered_seconds
+        open_covered_seconds,
+        interval_end
     FROM united
 ),
 rated_open AS
@@ -427,7 +430,8 @@ rated_open AS
              THEN CASE WHEN open_covered_seconds >= 60 THEN open_covered_seconds END
              ELSE interval_seconds
         END AS interval_seconds,
-        CASE WHEN open_covered_seconds < interval_seconds THEN open_covered_seconds END AS covered_seconds
+        CASE WHEN open_covered_seconds < interval_seconds THEN open_covered_seconds END AS covered_seconds,
+        interval_end
     FROM rated
 )
 SELECT
@@ -443,7 +447,9 @@ SELECT
        the store holds whether or not the point's length is knowable. */
     CAST(total_executions AS bigint) AS execution_count,
     /* #8575: the seconds an OPEN interval's rates cover, null on a closed interval and on every rollup point. */
-    covered_seconds
+    covered_seconds,
+    /* #11187: the interval's stored end, null on a rollup point (an hour bucket, not a Query Store interval) and on a point that stored none. */
+    interval_end
 FROM rated_open
 ORDER BY point_time
 """;
