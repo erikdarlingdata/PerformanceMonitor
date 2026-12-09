@@ -59,10 +59,12 @@ internal static class DarlingMcpAppliedChangesSection
         Suggestions? Suggested = null);
 
     /// <summary>
-    /// #10536: the server's plan forces offered as applied-change records: every one the read kept (newest capture first), the count left
-    /// out for a missing query hash, the server name the record tool takes, and the reason when the read failed (then nothing else).
+    /// #10536: the server's plan forces offered as applied-change records: every one the read kept (newest capture first), the offerable
+    /// forces in the whole window (#11185), the window's count left out for a missing query hash, the server name the record tool takes,
+    /// and the reason when the read failed (then nothing else).
     /// </summary>
-    internal sealed record Suggestions(IReadOnlyList<PerfCastPlanForceCandidate> Offered, int WithoutHash, string ServerName, string? UnavailableReason = null);
+    internal sealed record Suggestions(
+        IReadOnlyList<PerfCastPlanForceCandidate> Offered, int OfferableTotal, int WithoutHash, string ServerName, string? UnavailableReason = null);
 
     /// <summary>
     /// Reads one page of the server's rows from <paramref name="offset"/>, the store's class counts, which are read whether or not this
@@ -130,39 +132,20 @@ internal static class DarlingMcpAppliedChangesSection
         catch (NpgsqlException ex) when (!cancellationToken.IsCancellationRequested)
         {
             string why = ex is PostgresException pg ? "SQLSTATE " + pg.SqlState : "the read failed or timed out";
-            return new Suggestions([], 0, serverName, $"The change watches' plan forces could not be read ({why}), so no suggested record is offered.");
+            return new Suggestions([], 0, 0, serverName, $"The change watches' plan forces could not be read ({why}), so no suggested record is offered.");
         }
     }
 
     /// <summary>
     /// The candidates offered as suggested records: a forcing type of MANUAL or unknown (AUTO is automatic plan correction, SQL Server's
-    /// action, and NONE is an unforce), a query hash (a candidate without one is counted, not offered) and no record already matching it.
+    /// action, and NONE is an unforce). The read already left out the recorded forces and the forces without a query hash, before its
+    /// limit, and took both counts over the whole window (#11185).
     /// </summary>
-    internal static Suggestions Pick(IReadOnlyList<PerfCastPlanForceCandidate> candidates, string serverName)
+    internal static Suggestions Pick(PerfCastPlanForceSuggestions read, string serverName)
     {
-        ArgumentNullException.ThrowIfNull(candidates);
-        var offered = new List<PerfCastPlanForceCandidate>();
-        int withoutHash = 0;
-        foreach (var candidate in candidates)
-        {
-            if (!IsOfferedForcingType(candidate.Change.PlanForcingType))
-            {
-                continue;
-            }
-
-            if (candidate.QueryHash is null)
-            {
-                withoutHash++;
-                continue;
-            }
-
-            if (!candidate.Recorded)
-            {
-                offered.Add(candidate);
-            }
-        }
-
-        return new Suggestions(offered, withoutHash, serverName);
+        ArgumentNullException.ThrowIfNull(read);
+        var offered = read.Candidates.Where(c => IsOfferedForcingType(c.Change.PlanForcingType)).ToList();
+        return new Suggestions(offered, read.OfferableTotal, read.WithoutHash, serverName);
     }
 
     private static bool IsOfferedForcingType(string? forcingType) =>
@@ -271,7 +254,8 @@ internal static class DarlingMcpAppliedChangesSection
         }
         else if (suggested is not null)
         {
-            int suggestionsLeftOut = suggested.Offered.Count - keptSuggestions.Count;
+            /* #11185: the window's offerable total, not the page read, less the entries kept after the byte cut. */
+            int suggestionsLeftOut = suggested.OfferableTotal - keptSuggestions.Count;
             node["applied_suggestions"] = new JsonArray(keptSuggestions.Select(e => (JsonNode)e.DeepClone()).ToArray());
             node["applied_suggestions_without_hash"] = suggested.WithoutHash;
             if (suggestionsLeftOut > 0)

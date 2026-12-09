@@ -834,6 +834,88 @@ public sealed class PerfCastAppliedChangesLiveTests
         });
     }
 
+    /// <summary>#11185: the read leaves the recorded forces out before its row limit, so an unrecorded manual force older than a full
+    /// read's worth of recorded ones is still offered.</summary>
+    [Fact]
+    public async Task AManualForceBehindAFullReadOfRecordedForces_IsStillOffered()
+    {
+        await WithStoreAsync(Servers(0), async (postgres, connection, ct) =>
+        {
+            /* One query forced again and again: its one record, inside 24 hours of every capture, records them all. */
+            var watchId = await BaseWatchAsync(connection, postgres, ct);
+            for (int i = 0; i < PerfCastAppliedChangeStore.SuggestionReadRows; i++)
+            {
+                await ForceAsync(connection, watchId, "pf:recorded" + i.ToString(CultureInfo.InvariantCulture), Now.AddMinutes(-(i + 1)), 1500,
+                    ChangeWatchPlanForcing.Manual, ct);
+            }
+
+            await TextAsync(connection, 1500, "0xE0", ct);
+            await PerfCastAppliedChangeStore.RecordAsync(postgres, Changed, "plan_force", "query", "0xE0", Now.AddMinutes(-30), Now, "mcp:test", null, 30, ct);
+            await ForceAsync(connection, watchId, "pf:unrecorded-behind", Now.AddHours(-3), 1599, ChangeWatchPlanForcing.Manual, ct);
+            await TextAsync(connection, 1599, "0xE9", ct);
+
+            var root = await WatchesAsync(postgres, ct);
+            Assert.Equal(["pf:unrecorded-behind"], SuggestedKeys(root));
+            Assert.Equal(0, root.GetProperty("applied_suggestions_without_hash").GetInt32());
+            Assert.False(root.TryGetProperty("applied_suggestions_left_out", out _));
+        });
+    }
+
+    /// <summary>#11185: the read leaves the forces without a query hash out before its row limit and counts them over the window, so a
+    /// manual force with a hash older than a full read's worth of forces without one is still offered, and all of those are counted.</summary>
+    [Fact]
+    public async Task AManualForceBehindAFullReadOfForcesWithoutAHash_IsStillOffered_AndTheyAreAllCounted()
+    {
+        await WithStoreAsync(Servers(0), async (postgres, connection, ct) =>
+        {
+            var watchId = await BaseWatchAsync(connection, postgres, ct);
+            for (int i = 0; i < PerfCastAppliedChangeStore.SuggestionReadRows; i++)
+            {
+                await ForceAsync(connection, watchId, "pf:no-hash" + i.ToString(CultureInfo.InvariantCulture), Now.AddMinutes(-(i + 1)), 1600 + i,
+                    ChangeWatchPlanForcing.Manual, ct);
+            }
+
+            await ForceAsync(connection, watchId, "pf:hashed-behind", Now.AddHours(-3), 1699, ChangeWatchPlanForcing.Manual, ct);
+            await TextAsync(connection, 1699, "0xF9", ct);
+
+            var root = await WatchesAsync(postgres, ct);
+            Assert.Equal(["pf:hashed-behind"], SuggestedKeys(root));
+            Assert.Equal(PerfCastAppliedChangeStore.SuggestionReadRows, root.GetProperty("applied_suggestions_without_hash").GetInt32());
+            Assert.StartsWith(PerfCastAppliedChangeStore.SuggestionReadRows.ToString(CultureInfo.InvariantCulture) + " plan forces are not offered",
+                root.GetProperty("applied_suggestions_note").GetString(), StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#11185: applied_suggestions_left_out is the window's offerable total less the entries kept, not the page read less them,
+    /// and a recorded force or one without a hash is in neither.</summary>
+    [Fact]
+    public async Task MoreOfferableForcesThanTheReadTakes_AreAllCountedInLeftOut()
+    {
+        await WithStoreAsync(Servers(0), async (postgres, connection, ct) =>
+        {
+            var watchId = await BaseWatchAsync(connection, postgres, ct);
+            int offerable = PerfCastAppliedChangeStore.SuggestionReadRows + 10;
+            for (int i = 0; i < offerable; i++)
+            {
+                await ForceAsync(connection, watchId, "pf:offer" + i.ToString("D2", CultureInfo.InvariantCulture), Now.AddMinutes(-(i + 1)), 1700 + i,
+                    ChangeWatchPlanForcing.Manual, ct);
+                await TextAsync(connection, 1700 + i, "0x17" + i.ToString("D2", CultureInfo.InvariantCulture), ct);
+            }
+
+            await ForceAsync(connection, watchId, "pf:old-no-hash", Now.AddHours(-5), 1798, ChangeWatchPlanForcing.Manual, ct);
+            await ForceAsync(connection, watchId, "pf:old-recorded", Now.AddHours(-6), 1799, ChangeWatchPlanForcing.Manual, ct);
+            await TextAsync(connection, 1799, "0x1799", ct);
+            await PerfCastAppliedChangeStore.RecordAsync(postgres, Changed, "plan_force", "query", "0x1799", Now.AddHours(-6), Now, "mcp:test", null, 30, ct);
+
+            var root = await WatchesAsync(postgres, ct);
+            var shown = SuggestedKeys(root);
+            Assert.InRange(shown.Count, 1, DarlingMcpAppliedChangesSection.SuggestionsShown);
+            Assert.Equal(Enumerable.Range(0, shown.Count).Select(i => "pf:offer" + i.ToString("D2", CultureInfo.InvariantCulture)), shown);
+            Assert.Equal(offerable - shown.Count, root.GetProperty("applied_suggestions_left_out").GetInt32());
+            Assert.Equal(1, root.GetProperty("applied_suggestions_without_hash").GetInt32());
+        });
+    }
+
     /// <summary>#11179 item 2: each count in the suggestions note reads in the singular for 1 and the plural above it.</summary>
     [Fact]
     public void TheSuggestionsNote_IsSingularForACountOfOne()
