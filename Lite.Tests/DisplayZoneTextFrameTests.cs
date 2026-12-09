@@ -246,6 +246,8 @@ public sealed class DisplayZoneTextFrameTests : IDisposable
         return files.Select(f => (Path.GetFileName(f), CodeOnly(File.ReadAllText(f))));
     }
 
+    private static string Line(string code, int index) =>
+        (code.Take(index).Count(c => c == '\n') + 1).ToString();
 
 
     /* The text between the parenthesis at <open> and its matching close, so a nested call such as GetPickerZone() stays whole. */

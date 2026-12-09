@@ -86,11 +86,16 @@ public sealed class QsCaptureModeRouteKnobToastRungTests
     /// file one rung ago.</summary>
     private const int ProbeOrdinal = 112;
 
+    private const string HealthTable = "query_store_health";
+    private const string SettingsTable = "config_alert_settings";
+    private const string MetricsTable = "store_metrics";
 
     private static readonly string[] CaptureModeColumns = { "query_capture_mode", "wait_stats_capture_mode" };
+    private const string RouteColumn = "analysis_uncorroborated_route";
     private static readonly string[] ToastColumns = { "toast_bytes", "toast_live_bytes" };
     private static readonly string[] CheckpointerColumns = { "checkpoint_write_ms", "checkpoint_sync_ms", "checkpoints_requested" };
 
+    private const string RouteCheckName = "config_alert_settings_analysis_uncorroborated_route_check";
 
     private static PgMigrations.Migration V137 => PgMigrations.Scripts.Single(m => m.Version == RungVersion);
 

@@ -51,6 +51,8 @@ namespace Darling.Tests;
    the shared database's tables, so it cannot race the live collection and serializing it would be pure slowdown. */
 public sealed class UncorroboratedRouteStoreKnobTests
 {
+    private const string RouteColumn = "analysis_uncorroborated_route";
+
     /// <summary>The column's FIXED ordinal on every settings-row SELECT — appended after V135's two lists (67, 68).
     /// It was the last of 70 columns until V177 (#5641) appended the Runnable Queue switch and bars at 70-72, so this
     /// file pins the position and no longer the count: the rung that appends owns the pin on its own columns

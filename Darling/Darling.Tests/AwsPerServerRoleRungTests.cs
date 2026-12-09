@@ -31,6 +31,7 @@ public sealed class AwsPerServerRoleRungTests
     /// <summary>This rung's sentinel ordinal in the viewer probe. No longer the last argument: V170's sentinel (#5495) follows it.</summary>
     internal const int ProbeOrdinal = 144;
 
+    private const string RoleColumn = "aws_role_arn";
 
     [Fact]
     public void TheRungIsRegisteredAtItsVersion()

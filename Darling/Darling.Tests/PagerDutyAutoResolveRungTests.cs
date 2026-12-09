@@ -41,6 +41,7 @@ public sealed class PagerDutyAutoResolveRungTests
     /// <summary>This rung's sentinel ordinal in the viewer probe — the newest, so the last argument.</summary>
     private const int ProbeOrdinal = 141;
 
+    private const string ResolveColumn = "pagerduty_auto_resolve";
 
     /* ---- the rung ------------------------------------------------------------------------------------ */
 

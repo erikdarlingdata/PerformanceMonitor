@@ -44,6 +44,7 @@ public sealed class SelfDiskWarnGbFloorRungTests
     /// appended its own — so this is a position within the signature rather than its end.</summary>
     private const int ProbeOrdinal = 101;
 
+    private const string FloorColumn = "self_disk_free_warn_gb";
 
     /* ---- the rung ------------------------------------------------------------------------------------ */
 

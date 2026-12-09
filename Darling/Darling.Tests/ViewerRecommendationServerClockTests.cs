@@ -34,6 +34,9 @@ namespace Darling.Tests;
 [Collection("viewer-time-statics")]
 public sealed class ViewerRecommendationServerClockTests
 {
+    /* The dash between the two ends of the window in the prompt text. */
+    private const string Dash = "–";
+
     private static readonly ServerClock Eastern = ServerClock.Resolve("Eastern Standard Time", -240);
 
     private static DateTime Utc(int year, int month, int day, int hour, int minute)

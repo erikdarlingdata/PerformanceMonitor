@@ -44,6 +44,8 @@ public sealed class PgAlertCountKnobRungTests
     /// appended its own — so this is a position within the signature rather than its end.</summary>
     private const int ProbeOrdinal = 97;
 
+    private const string DeadlockColumn = "pg_deadlock_count_threshold";
+    private const string BlockingColumn = "pg_blocking_count_threshold";
 
     [Fact]
     public void TheRungIsRegisteredAtItsVersion()

@@ -45,7 +45,9 @@ public sealed class PgNumbackendsAndSampledMsRungTests
     private const int RungVersion = 133;
 
 
+    private const string DatabaseStatsTable = "pg_database_stats";
     private const string DatabaseStatsColumn = "numbackends";
+    private const string WaitSamplingTable = "pg_wait_sampling";
     private const string WaitSamplingColumn = "sampled_ms";
 
     private static PgMigrations.Migration V133 => PgMigrations.Scripts.Single(m => m.Version == RungVersion);

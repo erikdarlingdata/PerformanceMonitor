@@ -31,6 +31,9 @@ namespace PerformanceMonitorLite.Tests;
 [Collection("server-time-helper")]
 public sealed class LiteRecommendationServerClockTests
 {
+    /* The dash between the two ends of the window in the prompt text. */
+    private const string Dash = "–";
+
     private static readonly ServerClock Eastern = ServerClock.Resolve("Eastern Standard Time", -240);
 
     private static DateTime Utc(int year, int month, int day, int hour, int minute)

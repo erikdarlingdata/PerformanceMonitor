@@ -109,6 +109,9 @@ public sealed class LongRunningQueryExclusionKnobRungTests
         Assert.DoesNotContain("GRANT", rung, StringComparison.Ordinal);
     }
 
+    /// <summary>A PostgreSQL <c>ARRAY[…]::text[]</c> literal of the seeds, single-quoted — the form the rung spells.</summary>
+    private static string SqlArray(System.Collections.Generic.IReadOnlyList<string> values) =>
+        "ARRAY[" + string.Join(", ", values.Select(v => "'" + v.Replace("'", "''", StringComparison.Ordinal) + "'")) + "]::text[]";
 
     private static int CountOf(string haystack, string needle)
     {

@@ -30,6 +30,8 @@ namespace Darling.Tests;
 [Collection("timing")]
 public sealed class CallerPlanXmlTests
 {
+    private const string Ns = "http://schemas.microsoft.com/sqlserver/2004/07/showplan";
+
     private static string Wrap(string inner) =>
         $"<ShowPlanXML xmlns=\"{Ns}\" Version=\"1.564\" Build=\"16.0.1000.6\">{inner}</ShowPlanXML>";
 
