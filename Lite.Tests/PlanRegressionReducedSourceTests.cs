@@ -566,6 +566,41 @@ FROM range(2000) AS r(i)");
         Assert.True(batchRows < 3000, $"a batch of Db1 read {batchRows} Parquet rows");
     }
 
+    /// <summary>
+    /// #11148: the build delay seam waits without yielding its thread, so a read under the store's thread-affine read lock stays on the
+    /// thread that took the lock. With the delay set and a run that is already complete, the read is complete when the call returns. A
+    /// wait that yields leaves it running on another thread every time.
+    /// </summary>
+    [Fact]
+    public async Task TheBuildDelay_DoesNotYieldItsThread_SoAReadUnderTheLockIsCompleteWhenTheCallReturns()
+    {
+        var store = await NewStoreAsync();
+        var token = TestContext.Current.CancellationToken;
+        var plan = await store.PlanArchiveReadAsync(Table, "last_execution_time", Now.AddHours(-2), token);
+        /* The lock is taken, held and released on one thread with no await between, as its thread affinity needs. */
+        var completeOnReturn = await Task.Run(() => global::PerformanceMonitorLite.Tests.OwnThread.Run(() =>
+        {
+            QueryStoreReducedSource.SetBuildDelayForTests(TimeSpan.FromMilliseconds(20));
+            try
+            {
+                using var readLock = store.AcquireReadLock(token);
+                using var connection = store.CreateConnection();
+                connection.Open();
+                var read = QueryStoreReducedSource.RunAsync(connection, store, plan, ServerId,
+                    [new QueryStoreReducedSource.Window(Now.AddHours(-2), Now)], _ => Task.FromResult(true), token);
+                var complete = read.IsCompleted;
+                Assert.True(read.GetAwaiter().GetResult());
+                return complete;
+            }
+            finally
+            {
+                QueryStoreReducedSource.SetBuildDelayForTests(null);
+            }
+        }), token);
+
+        Assert.True(completeOnReturn, "the read under the lock was still running when RunAsync returned: the build delay yielded its thread");
+    }
+
     private static long ParquetRowsRead(string profile)
     {
         using var document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(profile), new System.Text.Json.JsonDocumentOptions { MaxDepth = 4096 });
