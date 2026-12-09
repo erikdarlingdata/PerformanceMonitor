@@ -581,12 +581,19 @@ ANALYZE {Wide};", ct);
 
     /// <summary>Whether <paramref name="conditions"/> hold the pair's two equalities: an <c>=</c> with the column's name on both sides, by
     /// the column names alone. EXPLAIN qualifies either side by whatever alias it deparses (the DISTINCT's fk.fk_*, the unnest's u.* or u_1.*,
-    /// a leaf's own name) and may cast it, so neither the alias nor the cast is matched.</summary>
+    /// a leaf's own name) and may cast it, so neither the alias nor the cast is matched. The by-keys text's join to its keys row is the
+    /// same plain equality (<c>k_2.database_name = database_name</c>), and it comes with a null-safe companion on the same alias
+    /// (<c>COALESCE(k_2.database_name, ''::text) = COALESCE(database_name, ''::text)</c>, the by-keys KeyMatch), so an equality whose
+    /// alias also sits in a COALESCE of that column is the keys join, not the pair.</summary>
     private static bool SearchesByThePair(string conditions) =>
-        PairEquality("database_name").IsMatch(conditions) && PairEquality("query_id").IsMatch(conditions);
+        HasPairEquality(conditions, "database_name") && HasPairEquality(conditions, "query_id");
+
+    private static bool HasPairEquality(string conditions, string column) =>
+        PairEquality(column).Matches(conditions).Any(m => !new[] { m.Groups["left"], m.Groups["right"] }.Any(alias =>
+            alias.Success && conditions.Contains($"COALESCE({alias.Value}.{column},", StringComparison.Ordinal)));
 
     private static System.Text.RegularExpressions.Regex PairEquality(string column) => new(
-        $@"(?<![\w.])(?:\w+\.)?\w*{column}\)?(?:::[\w ]+)? = \(?(?:\w+\.)?\w*{column}\b", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        $@"(?<![\w.])(?:(?<left>\w+)\.)?\w*{column}\)?(?:::[\w ]+)? = \(?(?:(?<right>\w+)\.)?\w*{column}\b", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     /// <summary>The scans of a plan, by the relation read, with the conditions they carry (a bitmap scan's index conditions marked "Index:"),
     /// how many times they ran, the rows they returned, the indexes under them and the nearest Append or nested loop above them.</summary>
