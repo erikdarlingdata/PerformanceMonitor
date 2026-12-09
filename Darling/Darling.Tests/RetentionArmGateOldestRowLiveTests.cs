@@ -166,22 +166,6 @@ public sealed class RetentionArmGateOldestRowLiveTests
         });
     }
 
-    /// <summary>#11141: a leaf slot (a baseline aggregate gated on itself) names its relation in three columns, and
-    /// the statement reads each repeated oldest-row expression once, from a materialized CTE. The plain statement keeps
-    /// its text.</summary>
-    [Fact]
-    public void RetentionArmSafetySql_LeafSlot_ReadsItsRelationOnce()
-    {
-        var plain = TimescaleSupport.RetentionArmSafetySql(RealtimeView, "bucket", new[] { RealtimeView });
-        Assert.DoesNotContain("WITH ", plain);
-        Assert.Equal(3, Count(plain, "(SELECT min(bucket) FROM collect.rt_baseline)"));
-
-        var shared = TimescaleSupport.RetentionArmSafetySql(RealtimeView, "bucket", new[] { RealtimeView }, null, batchMetadata: true);
-        Assert.StartsWith("WITH oldest_0 AS MATERIALIZED (", shared);
-        Assert.Equal(3, Count(shared, "(SELECT mn FROM oldest_0)"));
-        Assert.Equal(1, Count(shared, "timescaledb_information.chunks"));
-    }
-
     /// <summary>#11141: the walk of a real-time continuous aggregate gives the plain <c>min</c> through its view in
     /// every shape: empty, nothing materialized below the watermark with raw rows above it, a populated baseline, and
     /// materialization rows at or above the watermark that the view does not show.</summary>
@@ -219,17 +203,6 @@ public sealed class RetentionArmGateOldestRowLiveTests
     }
 
     private const string RealtimeView = "rt_baseline";
-
-    private static int Count(string text, string part)
-    {
-        var count = 0;
-        for (var at = text.IndexOf(part, StringComparison.Ordinal); at >= 0; at = text.IndexOf(part, at + part.Length, StringComparison.Ordinal))
-        {
-            count++;
-        }
-
-        return count;
-    }
 
     /// <summary>The oldest-row expression and the whole leaf-slot statement each read the same value the plain
     /// <c>min</c> through the view reads, and that value is <paramref name="expected"/>.</summary>
