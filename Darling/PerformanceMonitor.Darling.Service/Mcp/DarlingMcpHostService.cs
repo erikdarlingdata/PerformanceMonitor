@@ -1811,6 +1811,10 @@ public sealed class DarlingMcpHostService : BackgroundService
                accepts, collapsing nullable type unions and dropping the default keyword: the companion to stateless transport for issue #1074.
                Which of them a caller is served is the write policy's decision (DarlingMcpWritePolicy.Apply, above), by tool name. */
             .WithDarlingTools()
+            /* #11112: the reading guides as an MCP skill for clients that support Skills, built from the tools registered just above and the
+               topic guides, so it must stay after WithDarlingTools. get_tool_guide and the instructions are unchanged. The skill rides this
+               route, behind the same token gate as the tools, and its files are swept by the statement filter (AddReadResourceFilter below). */
+            .WithGuideSkill("darling-reading-guides", "Performance Monitor Darling")
             /* Five call-tool filters, each registered ONCE and each covering every tool with no
                per-tool change — the seam that exists precisely so a decision about all ~147 reads
                is made in one place.
@@ -1901,6 +1905,9 @@ public sealed class DarlingMcpHostService : BackgroundService
 
                 filters.AddCallToolFilter(McpDataDetailFilter.Instance);
                 filters.AddCallToolFilter(SensitiveStatementOutputFilter.Instance);
+
+                /* #11112: the same statement filter over a resource read, which is how a skill's guide files are served. */
+                filters.AddReadResourceFilter(SensitiveStatementOutputFilter.ReadResourceInstance);
             });
     }
 
