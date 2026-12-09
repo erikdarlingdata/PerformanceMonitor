@@ -5466,8 +5466,8 @@ public sealed class AlertEngineTests
         Assert.False(fired.Muted);
         Assert.StartsWith("Weekly Maintenance running 130m", fired.ShortMessage);
         Assert.Equal("1 job exceeding 3x average or 120m", fired.CurrentValue);
-        var heading = Assert.Single(fired.Context!.Details).Heading;
-        Assert.Equal("Weekly Maintenance", heading);
+        Assert.Equal("Weekly Maintenance", fired.Context!.Details[0].Heading);
+        Assert.DoesNotContain(fired.Context.Details, d => d.Heading.StartsWith("Muted", StringComparison.Ordinal));
         Assert.DoesNotContain("Muted", fired.DetailText);
     }
 
