@@ -165,7 +165,7 @@ public sealed class McpAnalysisTools
                acts. A failed read does not fail the tool: the reason lands on every target's state_note
                and eligible is then explicitly the finding-only verdict. */
             var (forcePlanStates, forcePlanStateNote) =
-                await analysisService.TryGetForcePlanTargetStatesAsync(resolved.ServerId, findings);
+                await analysisService.TryGetForcePlanTargetStatesAsync(resolved.ServerId, findings, cancellationToken);
 
             /* #3691: collection.Attach returns this very object on a clean pass — same object, same
                serializer call, same bytes — and a JsonObject with collection_caveats appended last otherwise. */
