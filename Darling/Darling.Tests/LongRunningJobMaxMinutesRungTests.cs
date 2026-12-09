@@ -9,9 +9,13 @@
 using System;
 using System.Linq;
 using System.Reflection;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
@@ -69,6 +73,102 @@ public sealed class LongRunningJobMaxMinutesRungTests
         {
             await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
         }
+    }
+
+    /// <summary>#10165: update_alert_settings accepts long_running_job.max_minutes 720 and refuses 10081, get_alert_settings returns it, and the Viewer's
+    /// read and save carry it, so the three surfaces move one stored value.</summary>
+    [Fact]
+    public async Task TheMcpPairAndTheViewer_ReadAndWriteTheLimit()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the V352 surface test (it mints its own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+            await new StoreConfigProvider(dataSource).SeedIfEmptyAsync(new DarlingConfig(), ct);
+            Assert.Equal(0, McpLimit(await DarlingMcpAlertTools.GetAlertSettings(dataSource)));
+
+            var updated = await DarlingMcpAlertTools.UpdateAlertSettings(dataSource, "{\"long_running_job\":{\"max_minutes\":720}}");
+            Assert.False(McpHelpers.IsErrorEnvelope(updated), updated);
+            Assert.Equal(720, await StoredLimitAsync(connection, ct));
+            Assert.Equal(720, McpLimit(await DarlingMcpAlertTools.GetAlertSettings(dataSource)));
+
+            var refused = await DarlingMcpAlertTools.UpdateAlertSettings(dataSource, "{\"long_running_job\":{\"max_minutes\":10081}}");
+            Assert.Contains("long_running_job.max_minutes", refused, StringComparison.Ordinal);
+            Assert.Equal(720, await StoredLimitAsync(connection, ct));
+
+            /* The Viewer reads what the MCP wrote and its save writes the column back. */
+            await using var viewer = new ViewerDataService(scratch.ConnectionString);
+            var row = await viewer.GetAlertSettingsAsync(ct);
+            Assert.NotNull(row);
+            Assert.Equal(720, row.LongRunningJobMaxMinutes);
+            row.LongRunningJobMaxMinutes = 90;
+            await viewer.UpsertAlertSettingsAsync(row, ct);
+            Assert.Equal(90, await StoredLimitAsync(connection, ct));
+            Assert.Equal(90, (await viewer.GetAlertSettingsAsync(ct))!.LongRunningJobMaxMinutes);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>#10165: a Viewer can open a store an older service has not migrated yet. On a store below V352 its read and save run the statements
+    /// that do not name the column, so neither fails and the column is not created.</summary>
+    [Fact]
+    public async Task TheViewerOnAStoreBelowV352_LeavesTheColumnAlone()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the V352 surface test (it mints its own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await using (var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString))
+            {
+                await new StoreConfigProvider(dataSource).SeedIfEmptyAsync(new DarlingConfig(), ct);
+            }
+
+            await RungRewindArtifacts.DropSentinelsAboveAsync(connection, 351, ct);
+            await ExecAsync(connection, "DELETE FROM darling_schema_version WHERE version >= 352", ct);
+            Assert.Null(await ColumnFactsAsync(connection, ct));
+
+            await using var viewer = new ViewerDataService(scratch.ConnectionString);
+            Assert.False(await viewer.StoreHasLongRunningJobMaxMinutesAsync(ct));
+            var row = await viewer.GetAlertSettingsAsync(ct);
+            Assert.NotNull(row);
+            Assert.Equal(0, row.LongRunningJobMaxMinutes);
+
+            row.LongRunningJobMaxMinutes = 500;
+            row.CooldownMinutes = 17;
+            await viewer.UpsertAlertSettingsAsync(row, ct);
+            Assert.Equal(17, (await viewer.GetAlertSettingsAsync(ct))!.CooldownMinutes);
+            Assert.Null(await ColumnFactsAsync(connection, ct));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    private static int McpLimit(string json) => JsonNode.Parse(json)!["long_running_job"]!["max_minutes"]!.GetValue<int>();
+
+    private static async Task<int> StoredLimitAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand("SELECT long_running_job_max_minutes FROM config.config_alert_settings WHERE id = 1", connection) { CommandTimeout = 60 };
+        return (int)(await command.ExecuteScalarAsync(ct))!;
     }
 
     private static async Task<int> ProbedVersionAsync(NpgsqlConnection connection, CancellationToken ct)

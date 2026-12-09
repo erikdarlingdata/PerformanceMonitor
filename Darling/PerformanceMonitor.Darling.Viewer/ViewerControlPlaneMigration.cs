@@ -292,6 +292,7 @@ public sealed class ViewerControlPlaneMigration
             LowDiskThresholdGb = s.AlertLowDiskThresholdGb,
             LongRunningJobEnabled = s.AlertLongRunningJobEnabled,
             LongRunningJobMultiplier = s.AlertLongRunningJobMultiplier,
+            LongRunningJobMaxMinutes = s.AlertLongRunningJobMaxMinutes,
             FailedJobEnabled = s.AlertFailedJobEnabled,
             FailedJobLookbackMinutes = s.AlertFailedJobLookbackMinutes,
             CooldownMinutes = s.AlertCooldownMinutes,

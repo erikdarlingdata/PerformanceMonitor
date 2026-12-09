@@ -236,7 +236,7 @@ export const GROUP_FIELDS = {
     "store_job_cadence_warn_percent", "retention_hold_warn_ratio", "retention_hold_critical_ratio"],
   pvs: ["enabled", "threshold_percent", "floor_gb"],
   file_growth: ["enabled", "rise_mb", "volume_percent", "lookback_minutes"],
-  long_running_job: ["enabled", "multiplier"],
+  long_running_job: ["enabled", "multiplier", "max_minutes"],
   failed_job: ["enabled", "lookback_minutes"],
   database_state: ["enabled"],
   backup_overdue: ["enabled", "threshold_hours"],

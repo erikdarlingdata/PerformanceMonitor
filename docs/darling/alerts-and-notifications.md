@@ -53,6 +53,7 @@ The shared alert engine's switches and thresholds. Every default mirrors Lite's 
 | `lowDiskThresholdGb` | `5` | Fire below X GB free; `0` disables this dimension |
 | `longRunningJobEnabled` | `true` | SQL Agent job running long vs. its history |
 | `longRunningJobMultiplier` | `3` | Fires at 3x the job's historical average |
+| `longRunningJobMaxMinutes` | `0` | Also fires when a job with at least one successful run has run this many minutes. 0 = off. 0 to 10080. Also a per-server override key, `long_running_job.max_minutes` |
 | `failedJobEnabled` | `true` | Live msdb check for recently failed jobs |
 | `failedJobLookbackMinutes` | `60` | Clamped 1–1440 |
 | `agentAlertGapsEnabled` | `false` | The "Agent Alert Gaps" alert (#6874): fires when a server's SQL Server Agent alert setup has a gap (no alert for severities 19 to 25 or errors 823 to 825, an alert that tells no operator, a disabled alert, or a firing that told no one). SQL Server only. Off by default, like the other alerts that start firing on upgrade |
@@ -79,7 +80,8 @@ The backups switch, `longRunningQueryExcludeBackups`, matches different things o
 
 The default `longRunningQueryExcludedProgramNamePrefixes` entry, `SQLAgent - TSQL JobStep`, removes every Agent T-SQL job step from Long-Running Query. The alert does not read those requests at all. A maintenance step that runs for many hours, or hangs, never pages here. Two other alerts can watch it:
 
-- **Long-Running Job** compares a run with that job's own average (`longRunningJobMultiplier`, default 3). A job that is always long never fires, however long it runs.
+- **Long-Running Job** compares a run with that job's own average (`longRunningJobMultiplier`, default 3). A job that is always long never fires on the multiplier, however long it runs.
+- **The Long-Running Job limit** (`longRunningJobMaxMinutes`, default 0 = off) catches that job. When it is set, a running job fires once its current run reaches that many minutes. It counts only jobs that have at least one successful run in the last 30 days, so a job with no history never fires on it. The multiplier still applies beside it. A mute on one job hides only that job. The first job that is not muted heads the alert, so a muted job no longer hides the others.
 - **A custom alert rule on running jobs** gives an absolute limit. This rule warns when any running job passes 12 hours and is critical at 24 hours. It names the job in the fire text with `labelBy`. It leaves out one job by name with `not_like`.
 
 ```json
