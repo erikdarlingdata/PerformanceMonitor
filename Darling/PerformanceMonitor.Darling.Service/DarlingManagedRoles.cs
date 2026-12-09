@@ -1621,15 +1621,19 @@ GRANT INSERT ON {config}.perfcast_projection_headroom TO {mcp};
 $v338s$;
    END IF;
 END $$;
--- The MCP PerfCast applied change tool (#10536): record_perfcast_applied_change inserts one config.perfcast_applied_changes row. INSERT
--- only: a record is never changed or removed over MCP, and the hourly applied-change pass that writes its state runs as the owner. The id
--- is GENERATED ALWAYS AS IDENTITY, so no sequence grant, and its RETURNING row and get_change_watches read on SELECT on all of config.
--- Created by V346 and guarded on the table, so a store below V346 skips the grant and still commits the rest. No grant to web.
+-- The MCP PerfCast applied change tools (#10536): record_perfcast_applied_change inserts one config.perfcast_applied_changes row, and
+-- remove_perfcast_applied_change deletes one and returns the rows its record may have changed to measuring (DELETE, and UPDATE on state
+-- and measured_at only: COLUMN-level, so no other column of a record changes over MCP). The hourly applied-change pass that writes the
+-- control set and the result runs as the owner. The id is GENERATED ALWAYS AS IDENTITY, so no sequence grant, and the RETURNING rows and
+-- get_change_watches read on SELECT on all of config. Created by V346 and guarded on the table, so a store below V346 skips the grants
+-- and still commits the rest. No grant to web.
 DO $$
 BEGIN
    IF pg_catalog.to_regclass('{config}.perfcast_applied_changes') IS NOT NULL THEN
       EXECUTE $v346a$
 GRANT INSERT ON {config}.perfcast_applied_changes TO {mcp};
+GRANT DELETE ON {config}.perfcast_applied_changes TO {mcp};
+GRANT UPDATE (state, measured_at) ON {config}.perfcast_applied_changes TO {mcp};
 $v346a$;
    END IF;
 END $$;

@@ -330,7 +330,9 @@ internal sealed class ReadScope
         }
     }
 
-    /// <summary>Notes which source answered. Ignored outside a scope or for a name outside the fixed vocabulary.</summary>
+    /// <summary>Notes which source answered. Ignored outside a scope or for a name outside the fixed vocabulary. Inside a
+    /// <see cref="CaptureSources"/> capture for this scope the note goes to the capture, not the scope; otherwise the later
+    /// note replaces the earlier one.</summary>
     internal static void NoteSource(string source, string? reason = null)
     {
         var scope = s_current.Value;
@@ -339,11 +341,55 @@ internal sealed class ReadScope
             return;
         }
 
+        var kept = reason is { Length: > 64 } ? reason[..64] : reason;
+        if (s_sourceCapture.Value is { } capture && ReferenceEquals(capture.Scope, scope))
+        {
+            lock (capture)
+            {
+                capture.Source = source;
+                capture.Reason = kept;
+            }
+
+            return;
+        }
+
         lock (scope._gate)
         {
             scope._source = source;
-            scope._sourceReason = reason is { Length: > 64 } ? reason[..64] : reason;
+            scope._sourceReason = kept;
         }
+    }
+
+    /* #11137: a part of one read that runs beside other parts of it (get_headroom_projection's sections) notes its source here, so
+       the read keeps one part's source by a rule of its own instead of whichever part noted last. */
+    private static readonly AsyncLocal<SourceCapture?> s_sourceCapture = new();
+
+    /// <summary>The source and reason one part of a read noted (#11137), held apart from the scope's own.</summary>
+    internal sealed class SourceCapture
+    {
+        internal SourceCapture(ReadScope? scope) => Scope = scope;
+
+        /// <summary>The scope the capture takes notes for: a note made inside another scope goes to that scope as usual.</summary>
+        internal ReadScope? Scope { get; }
+
+        /// <summary>The source the part noted last, or null.</summary>
+        internal string? Source { get; set; }
+
+        /// <summary>The reason noted with <see cref="Source"/>, cut to 64 characters, or null.</summary>
+        internal string? Reason { get; set; }
+    }
+
+    /// <summary>
+    /// Starts taking this flow's source notes apart from the current scope (#11137) and returns the capture they go to. Called first
+    /// inside an async method that runs one part of a read beside others: the assignment stays in that method's flow and the work it
+    /// starts, and never reaches its caller. The caller then notes the one source it keeps with <see cref="NoteSource"/>. Outside a
+    /// scope the capture takes nothing, as <see cref="NoteSource"/> notes nothing there.
+    /// </summary>
+    internal static SourceCapture CaptureSources()
+    {
+        var capture = new SourceCapture(s_current.Value);
+        s_sourceCapture.Value = capture;
+        return capture;
     }
 
     /// <summary>Notes the row count the read returned. Ignored outside a scope.</summary>

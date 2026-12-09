@@ -89,6 +89,8 @@ public sealed class PgClusterObjectCensusTests
             "renders the shipped compose-store role statements and retargets them at a per-run role; the fixed roles are not written",
         ["PerfCastSaveProjectionLiveTests"] =
             "lifts the shipped mcp INSERT grants on the four PerfCast projection tables out of the provisioning text and runs them retargeted at a per-run role; the batch itself is never executed",
+        ["PerfCastAppliedChangesLiveTests"] =
+            "lifts the shipped mcp grants on config.perfcast_applied_changes out of the provisioning text and runs them retargeted at a per-run role; the batch itself is never executed",
     };
 
     /// <summary>

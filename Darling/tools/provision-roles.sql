@@ -3175,10 +3175,12 @@ END $do$;
 
 -- 3e8. PerfCast applied changes (#10536): the MCP record_perfcast_applied_change tool inserts one config.perfcast_applied_changes row,
 --      and get_change_watches reads the table, so mcp gets INSERT and mcp and the read roles get SELECT (step 2's SELECT on all of
---      config reaches it too once the table exists). INSERT only: a record is never changed or removed over MCP, and the hourly
---      applied-change pass that writes the state and the result runs as the owner. The id is GENERATED ALWAYS AS IDENTITY, so no
---      sequence grant. The table is created by V346: on a store below it the block warns and skips, so the rest of the script still
---      runs. Re-run the script once the service has migrated the store. Until then the record answers a permission error.
+--      config reaches it too once the table exists). remove_perfcast_applied_change deletes one row and returns the rows its record
+--      may have changed to measuring, so mcp gets DELETE and UPDATE on state and measured_at only (COLUMN-level: no other column of a
+--      record changes over MCP). The hourly applied-change pass that writes the control set and the result runs as the owner. The id
+--      is GENERATED ALWAYS AS IDENTITY, so no sequence grant. The table is created by V346: on a store below it the block warns and
+--      skips, so the rest of the script still runs. Re-run the script once the service has migrated the store. Until then the record
+--      and the remove answer a permission error.
 DO $do$
 BEGIN
    IF pg_catalog.to_regclass('config.perfcast_applied_changes') IS NULL THEN
@@ -3187,6 +3189,8 @@ BEGIN
    END IF;
 
    GRANT INSERT ON config.perfcast_applied_changes TO mcp;
+   GRANT DELETE ON config.perfcast_applied_changes TO mcp;
+   GRANT UPDATE (state, measured_at) ON config.perfcast_applied_changes TO mcp;
    GRANT SELECT ON config.perfcast_applied_changes TO mcp, admin, viewer, web;
 END $do$;
 

@@ -389,6 +389,7 @@ public sealed class DarlingMcpServedToolsPerPolicyTests
         "remove_alert_source 00100 StoreRequired",
         "remove_identity_capacity_exclusion 01100 StoreRequired",
         "remove_maintenance_job 01100 StoreRequired server_name",
+        "remove_perfcast_applied_change 01100 StoreRequired server_name",
         "remove_perfcast_problem_mark 01100 StoreRequired server_name",
         "remove_server 00100 StoreRequired server_name",
         "remove_webhook_signing_key 01100 StoreRequired",

@@ -344,6 +344,8 @@ public static partial class DarlingWebEndpoints
         "save_perfcast_projection",
         /* #10536: recording a PerfCast applied change is an MCP write under mcp.allowWrites. The web has no route for it. */
         "record_perfcast_applied_change",
+        /* #10536: removing a PerfCast applied change is an MCP write under mcp.allowWrites. The web has no route for it. */
+        "remove_perfcast_applied_change",
         /* #10531: the saved PerfCast projections and their marks are read over MCP only. No web page shows them yet. */
         "get_saved_perfcast_projections",
     };
