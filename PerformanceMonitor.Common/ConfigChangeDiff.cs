@@ -204,8 +204,20 @@ public static class ConfigChangeDiff
     /// <paramref name="endUtc"/>], newest first.
     /// </summary>
     public static List<ServerConfigChange> DiffServerConfigChanges(
-        IReadOnlyList<ServerConfigSnapshot> snapshots, DateTime startUtc, DateTime endUtc)
+        IReadOnlyList<ServerConfigSnapshot> snapshots, DateTime startUtc, DateTime endUtc) =>
+        DiffServerConfigChanges(snapshots, [], startUtc, endUtc);
+
+    /// <summary>
+    /// #11030: <paramref name="noChangeRunTimes"/> are the times of successful <c>server_config</c> runs that stored nothing because
+    /// the values matched the newest stored capture (Darling checks hourly and stores on change or once a day). Each one is an
+    /// observation of the old value, so a change's <see cref="ServerConfigChange.PreviousCaptureTime"/> is the newest such run
+    /// between the two captures when one is newer than the previous capture: the setting changed after it, not after the previous
+    /// stored capture. They are never snapshots, so they add no change. Lite stores every check and passes none.
+    /// </summary>
+    public static List<ServerConfigChange> DiffServerConfigChanges(
+        IReadOnlyList<ServerConfigSnapshot> snapshots, IEnumerable<DateTime> noChangeRunTimes, DateTime startUtc, DateTime endUtc)
     {
+        var runs = noChangeRunTimes.Distinct().OrderBy(t => t).ToList();
         var changes = new List<ServerConfigChange>();
         foreach (var group in snapshots.GroupBy(s => s.ConfigurationName))
         {
@@ -218,7 +230,8 @@ public static class ConfigChangeDiff
                 {
                     changes.Add(new ServerConfigChange(
                         cur.CaptureTime, cur.ConfigurationName, prev.ValueConfigured, cur.ValueConfigured,
-                        prev.ValueInUse, cur.ValueInUse, cur.IsDynamic, cur.IsAdvanced, prev.CaptureTime));
+                        prev.ValueInUse, cur.ValueInUse, cur.IsDynamic, cur.IsAdvanced,
+                        runs.Where(t => t > prev.CaptureTime && t < cur.CaptureTime).DefaultIfEmpty(prev.CaptureTime).Max()));
                 }
 
                 prev = cur;

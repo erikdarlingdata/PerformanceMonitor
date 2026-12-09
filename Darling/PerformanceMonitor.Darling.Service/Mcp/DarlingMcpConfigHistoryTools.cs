@@ -45,7 +45,7 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 public sealed class DarlingMcpConfigHistoryTools
 {
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_server_config_changes"), Description("Gets server configuration change history by diffing sp_configure (sys.configurations) snapshots. Shows which settings changed and their old vs new configured/in-use values. NOTE: the configuration is checked hourly and written when it changes, with a full capture at least daily, so a change shows at the next check and needs at least two captures. On a daily run time every run stores a capture: the change check applies only to sub-daily cadences. requires_restart and the setting description are not collected and are omitted.")]
+    [McpServerTool(Name = "get_server_config_changes"), Description("Gets server configuration change history by diffing sp_configure (sys.configurations) snapshots. Shows which settings changed and their old vs new configured/in-use values. NOTE: the configuration is checked hourly by default, and a check stores a capture when a setting changed or the newest capture is a day old. A daily or slower schedule (a run time, or a frequency of a day or more) stores every successful run. Either way a change shows at the next run that sees it and needs at least two captures. requires_restart and the setting description are not collected and are omitted.")]
     public static async Task<string> GetServerConfigChanges(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -68,7 +68,10 @@ public sealed class DarlingMcpConfigHistoryTools
             /* Unanchored, the tool still reads the full history and only lower-bounds — see UpperEdge, which
                keeps DateTime.MaxValue as the (no-op) upper edge so the shared both-edges diff reproduces the
                prior behaviour exactly. An as_of anchor is what closes the upper edge. */
-            var changes = ConfigChangeDiff.DiffServerConfigChanges(snapshots, windowStart, UpperEdge(as_of, windowEndNaive));
+            /* #11030: the hourly checks that stored nothing saw the old value still in place, so previous_capture_time is the newest of them
+               before the change, the same start the analysis finding and the change watch use. */
+            var noChangeRuns = await DarlingCollectorRunFactsReader.ReadEmptyServerConfigRunsAsync(postgres, resolved.ServerId, windowStart, windowEndNaive, cancellationToken);
+            var changes = ConfigChangeDiff.DiffServerConfigChanges(snapshots, noChangeRuns, windowStart, UpperEdge(as_of, windowEndNaive));
             if (changes.Count == 0)
             {
                 /* Decide not_collected first: it carries no notice, so probing before it would throw the probe away. */
@@ -497,13 +500,13 @@ public sealed class DarlingMcpConfigHistoryTools
             "empty",
             snapshotCount <= 1
                 ? serverConfig
-                    /* #11009: server_config is checked hourly, or once a day at a run time, and stored when a setting changed or the
-                       newest capture is a day old, so fewer than two captures (counted over the stored history up to the answer's
+                    /* #11009: server_config is checked hourly by default and stored when a setting changed or the newest capture is a
+                       day old, and a daily or slower schedule stores every successful run (#11045), so fewer than two captures (counted over the stored history up to the answer's
                        upper edge, DistinctCaptures) leave nothing to compare. Zero and one say different things. */
                     ? (snapshotCount == 0
                         ? "No server configuration capture is stored for this server yet."
                         : "Only one server configuration capture is stored for this server, so there is nothing to compare it with.")
-                      + " The service checks the configuration hourly, or once a day at the collector's run time when one is set, and stores a capture when a setting changed or the newest capture is a day old. A change shows after the next check that sees it."
+                      + " The service checks the configuration hourly by default and stores a capture when a setting changed or the newest capture is a day old. A daily or slower schedule (a run time, or a frequency of a day or more) stores every successful run. A change shows after the next run that sees it."
                     : (databaseScope is null
                         ? "No configuration change history yet: fewer than two config snapshots have been captured for this server."
                         : $"No configuration change history yet: fewer than two config snapshots have been captured for {databaseScope} on this server.")

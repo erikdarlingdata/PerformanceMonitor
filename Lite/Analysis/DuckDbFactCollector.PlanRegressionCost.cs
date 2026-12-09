@@ -814,7 +814,8 @@ HAVING bool_or(two_plans)";
     internal const double PlanRegressionRemainderRateMargin = 1.5;
 
     /// <summary>
-    /// The least share of a hold's whole time per row that its statement's time per row is taken at (#10330): a quarter. The fixed cost
+    /// The least share of a hold's time per row, less the setup it measured (#9994), that its statement's time per row is taken at
+    /// (#10330): a quarter. The fixed cost
     /// of a hold is a constant, measured on one host and rounded, so a hold that took little more than it says almost nothing of a row's
     /// time: on a host whose fixed cost is lower, the hold less the constant leaves a rate near zero, which would size the next hold, and
     /// estimate the rest, as if rows cost nothing. The floor makes the rate err high there. It binds only when the fixed cost is more than
@@ -825,14 +826,18 @@ HAVING bool_or(two_plans)";
 
     /// <summary>
     /// A hold's time per row past <paramref name="holdFixedCost"/> (#10330), in microseconds: its time less the fixed cost over its
-    /// <paramref name="rowsRead"/> rows, never below <see cref="PlanRegressionStatementRateFloorShare"/> of the whole hold's time per row.
-    /// A hold that took no longer than its fixed cost says nothing of a row's time, so its whole time is the rate's.
+    /// <paramref name="rowsRead"/> rows, never below <see cref="PlanRegressionStatementRateFloorShare"/> of the time per row of the hold
+    /// less <paramref name="setup"/>, what the hold was measured to spend before its statement (#9994, none when it is not known). The
+    /// floor stands in for a fixed cost that is a constant, so a setup the hold measured stays out of it as it stays out of the rate:
+    /// a hold that is mostly its setup and a cheap statement is priced at the statement's rate, not at a quarter of the setup a row. A
+    /// hold that took no longer than its fixed cost says nothing of a row's time, so its whole time is the rate's.
     /// </summary>
-    internal static double StatementMicrosPerRow(long rowsRead, TimeSpan held, TimeSpan holdFixedCost)
+    internal static double StatementMicrosPerRow(long rowsRead, TimeSpan held, TimeSpan holdFixedCost, TimeSpan setup = default)
     {
         var whole = Math.Max(0, held.TotalMicroseconds) / rowsRead;
         var statement = (held.TotalMicroseconds - Math.Max(0, holdFixedCost.TotalMicroseconds)) / rowsRead;
-        return statement > 0 ? Math.Max(statement, whole * PlanRegressionStatementRateFloorShare) : whole;
+        var floor = Math.Max(0, held.TotalMicroseconds - Math.Max(0, setup.TotalMicroseconds)) / rowsRead * PlanRegressionStatementRateFloorShare;
+        return statement > 0 ? Math.Max(statement, floor) : whole;
     }
 
     /// <summary>
@@ -851,18 +856,18 @@ HAVING bool_or(two_plans)";
     /// that end's time per row before the margin, so the log line reproduces the estimate.
     /// </summary>
     internal static (TimeSpan Estimate, TimeSpan FixedCost, double MicrosPerRow) RemainderEstimate(
-        long remainderRows, long rowsRead, TimeSpan held, TimeSpan holdFixedCost, TimeSpan lowestHoldFixedCost)
+        long remainderRows, long rowsRead, TimeSpan held, TimeSpan holdFixedCost, TimeSpan lowestHoldFixedCost, TimeSpan setup = default)
     {
         if (rowsRead <= 0) return (TimeSpan.MaxValue / 2, holdFixedCost, 0);
 
-        static (double Micros, double MicrosPerRow) At(long remainderRows, long rowsRead, TimeSpan held, TimeSpan fixedCost)
+        static (double Micros, double MicrosPerRow) At(long remainderRows, long rowsRead, TimeSpan held, TimeSpan fixedCost, TimeSpan setup)
         {
-            var microsPerRow = StatementMicrosPerRow(rowsRead, held, fixedCost);
+            var microsPerRow = StatementMicrosPerRow(rowsRead, held, fixedCost, setup);
             return (Math.Max(0, fixedCost.TotalMicroseconds) + Math.Max(0, remainderRows) * microsPerRow * PlanRegressionRemainderRateMargin, microsPerRow);
         }
 
-        var high = At(remainderRows, rowsRead, held, holdFixedCost);
-        var low = At(remainderRows, rowsRead, held, lowestHoldFixedCost);
+        var high = At(remainderRows, rowsRead, held, holdFixedCost, setup);
+        var low = At(remainderRows, rowsRead, held, lowestHoldFixedCost, setup);
         var (micros, rate, cost) = high.Micros >= low.Micros ? (high.Micros, high.MicrosPerRow, holdFixedCost) : (low.Micros, low.MicrosPerRow, lowestHoldFixedCost);
         var estimate = micros >= TimeSpan.MaxValue.TotalMicroseconds / 2 ? TimeSpan.MaxValue / 2 : TimeSpan.FromMicroseconds(micros);
         return (estimate, cost, rate);
@@ -920,12 +925,12 @@ HAVING bool_or(two_plans)";
     /// database's rows, so a hold is never sized below one database. A last hold that took no longer than its fixed cost says nothing of
     /// a row's time, so the next is sized from the whole hold (<see cref="NextBatchRows(long, TimeSpan, TimeSpan)"/>), with the same floor.
     /// </summary>
-    internal static long NextBatchRows(long rowsRead, TimeSpan held, TimeSpan target, TimeSpan holdFixedCost, long floorRows)
+    internal static long NextBatchRows(long rowsRead, TimeSpan held, TimeSpan target, TimeSpan holdFixedCost, long floorRows, TimeSpan setup = default)
     {
         var floor = Math.Max(0, floorRows);
         var statement = held - holdFixedCost;
         if (statement <= TimeSpan.Zero || rowsRead <= 0) return Math.Max(NextBatchRows(rowsRead, held, target), floor);
-        var microsPerRow = StatementMicrosPerRow(rowsRead, held, holdFixedCost);
+        var microsPerRow = StatementMicrosPerRow(rowsRead, held, holdFixedCost, setup);
         var rows = Math.Max(0, (target - holdFixedCost).TotalMicroseconds) / microsPerRow;
         if (rows >= long.MaxValue) return long.MaxValue;
         return Math.Max((long)rows, floor);
@@ -937,10 +942,11 @@ HAVING bool_or(two_plans)";
     /// The rows a fixed cost sizes rise with it when the last hold ended inside the target and fall with it when the hold ran past, so
     /// the fewer of the two ends' rows is never more than the hold's true fixed cost would size.
     /// </summary>
-    internal static long NextBatchRows(long rowsRead, TimeSpan held, TimeSpan target, TimeSpan holdFixedCost, TimeSpan lowestHoldFixedCost, long floorRows) =>
+    internal static long NextBatchRows(
+        long rowsRead, TimeSpan held, TimeSpan target, TimeSpan holdFixedCost, TimeSpan lowestHoldFixedCost, long floorRows, TimeSpan setup = default) =>
         Math.Min(
-            NextBatchRows(rowsRead, held, target, holdFixedCost, floorRows),
-            NextBatchRows(rowsRead, held, target, lowestHoldFixedCost, floorRows));
+            NextBatchRows(rowsRead, held, target, holdFixedCost, floorRows, setup),
+            NextBatchRows(rowsRead, held, target, lowestHoldFixedCost, floorRows, setup));
 
     /// <summary>
     /// The fixed cost of one hold of a compare's split read on the derived path (#10330): the source build, the database list, the
@@ -1049,7 +1055,7 @@ HAVING bool_or(two_plans)";
     /// compare's 1.3 s target on the derived path at factor 1. Zero when even the fixed cost does not fit. The row price was measured
     /// on the statement that groups every row for its two-plan queries, which the keyed statement does not, so it errs long here. A
     /// later hold takes the more rows of this and of what the rate the hold before it measured allows
-    /// (<see cref="NextBatchRows(long, TimeSpan, TimeSpan, TimeSpan, TimeSpan, long)"/>): on a host whose fixed cost a hold is past the
+    /// (<see cref="NextBatchRows(long, TimeSpan, TimeSpan, TimeSpan, TimeSpan, long, TimeSpan)"/>): on a host whose fixed cost a hold is past the
     /// constant, the rate alone sizes a hold of one database, and a read of a few million rows then pays that fixed cost once for each
     /// database. The rows this lifts a hold to are never more than that rate fits inside the one-hold ceiling
     /// (<see cref="CeilingHoldRows(long, TimeSpan, TimeSpan)"/>), and one hold's rate never lifts a hold that far alone (#10689): the
@@ -1079,12 +1085,13 @@ HAVING bool_or(two_plans)";
 
     /// <summary>
     /// The same rows against <paramref name="ceiling"/> in place of <see cref="PlanRegressionOneHoldCeiling"/>: the rows the rate a hold
-    /// measured fits inside <paramref name="ceiling"/> less <paramref name="holdFixedCost"/>.
+    /// measured fits inside <paramref name="ceiling"/> less <paramref name="holdFixedCost"/>, the rate's floor taken from the hold less
+    /// <paramref name="setup"/> (<see cref="StatementMicrosPerRow"/>).
     /// </summary>
-    internal static long CeilingHoldRows(long rowsRead, TimeSpan held, TimeSpan holdFixedCost, TimeSpan ceiling)
+    internal static long CeilingHoldRows(long rowsRead, TimeSpan held, TimeSpan holdFixedCost, TimeSpan ceiling, TimeSpan setup = default)
     {
         if (rowsRead <= 0) return 0;
-        var microsPerRow = StatementMicrosPerRow(rowsRead, held, holdFixedCost);
+        var microsPerRow = StatementMicrosPerRow(rowsRead, held, holdFixedCost, setup);
         if (!(microsPerRow > 0)) return long.MaxValue;
         var rows = Math.Max(0, (ceiling - holdFixedCost).TotalMicroseconds) / microsPerRow;
         return rows >= long.MaxValue ? long.MaxValue : (long)rows;
@@ -1260,6 +1267,42 @@ HAVING bool_or(two_plans)";
     /// </summary>
     internal static void SetKeyPassTimeForTests(TimeSpan? keyPassTime) => s_keyPassTime.Value = keyPassTime;
 
+    private static readonly AsyncLocal<TimeSpan?> s_firstHoldSetup = new();
+
+    /// <summary>
+    /// A test seam, per async flow: what a keyed read's first hold counts as having spent before its statement less its key pass, the
+    /// connection and the source build (#9994), in place of the time it spent, so a test can give the first hold a slow setup without
+    /// timing anything. A hold time given through <see cref="SetHoldTimeForTests"/> stands for the whole hold, so with it and no setup
+    /// time the setup counts as none. Null for the time the hold spent, as in production.
+    /// </summary>
+    internal static void SetFirstHoldSetupForTests(TimeSpan? setup) => s_firstHoldSetup.Value = setup;
+
+    private static readonly AsyncLocal<TimeSpan?> s_laterHoldSetup = new();
+
+    /// <summary>
+    /// A test seam, per async flow: what each hold of a keyed read after the first counts as having spent before its statement, the
+    /// connection and the source build (#9994), in place of the time it spent. A hold time given through
+    /// <see cref="SetHoldTimeForTests"/> stands for the whole hold, so with it and no setup time the setup counts as none. Null for
+    /// the time the hold spent, as in production.
+    /// </summary>
+    internal static void SetLaterHoldSetupForTests(TimeSpan? setup) => s_laterHoldSetup.Value = setup;
+
+    private static readonly AsyncLocal<List<(TimeSpan KeyPass, TimeSpan Setup, TimeSpan Held)>?> s_firstHoldTimes = new();
+
+    /// <summary>
+    /// A test seam, per async flow: from here on, each keyed read's first hold adds its key pass time, its setup time and its whole
+    /// time, as the hold after it is sized from them (#9994), to the list returned.
+    /// </summary>
+    internal static List<(TimeSpan KeyPass, TimeSpan Setup, TimeSpan Held)> CaptureFirstHoldTimesForTests()
+    {
+        var times = new List<(TimeSpan KeyPass, TimeSpan Setup, TimeSpan Held)>();
+        s_firstHoldTimes.Value = times;
+        return times;
+    }
+
+    /// <summary>Stops <see cref="CaptureFirstHoldTimesForTests"/> on this async flow.</summary>
+    internal static void StopFirstHoldTimesForTests() => s_firstHoldTimes.Value = null;
+
     private static readonly AsyncLocal<TimeSpan?> s_remainderCeiling = new();
 
     /// <summary>
@@ -1320,7 +1363,7 @@ HAVING bool_or(two_plans)";
     /// estimated inside the writers' configured park tail (<see cref="RemainderCeilingEstimate"/>, <see cref="RemainderCeiling"/>,
     /// #10330): each hold carries the fixed cost of the path in use (<see cref="HoldFixedCost"/>). Otherwise it goes in batches, each
     /// under a hold of its own with a source of its own, sized from the statement's own time per row in the hold before it, the hold's
-    /// time less its fixed cost (<see cref="NextBatchRows(long, TimeSpan, TimeSpan, TimeSpan, TimeSpan, long)"/>), and never below the
+    /// time less its fixed cost (<see cref="NextBatchRows(long, TimeSpan, TimeSpan, TimeSpan, TimeSpan, long, TimeSpan)"/>), and never below the
     /// next database. The first hold's remainder, and any later one that goes in one final hold, logs the rule that decided with its
     /// figures (<see cref="DescribeRemainder"/>). A hold that runs past the target logs its estimate and its actual time
     /// (<see cref="DescribeHoldPastTarget"/>).
@@ -1333,7 +1376,9 @@ HAVING bool_or(two_plans)";
     /// row price lifts the second hold no further than the first hold's rate fits inside <see cref="PlanRegressionOneSampleHoldCeiling"/>,
     /// and each hold from the third on, its rest folded into one final hold included, takes no more than the ceiling at the slower of the
     /// last two holds' rates fits (<see cref="CeilingHoldRows(long, TimeSpan, TimeSpan)"/>). The key
-    /// pass is timed apart and taken out of the first hold's time before that rate is made from it (#10673). The first
+    /// pass is timed apart and taken out of the first hold's time before that rate is made from it (#10673), and what each hold spent
+    /// before its statement, the first hold's key pass left out, is a fixed cost the hold after it is sized with, never below the path's,
+    /// and stays out of the rate's floor (#9994). The first
     /// hold's pricing, the one-hold limit, and the rule that sets the rest against the writers' configured park tail are the same.
     /// </para>
     /// </summary>
@@ -1370,7 +1415,7 @@ HAVING bool_or(two_plans)";
            fold budget is then every row. Otherwise its fold budget is none, so no batch folds the rest in
            past the tail the rule refused. The first hold's remainder logs which, with its figures, and so does a later one that goes in
            one final hold. Any other read sizes them from the whole hold and folds against that size. */
-        void SizeNextHold(long rowsRead, TimeSpan held, TimeSpan keyPassTime)
+        void SizeNextHold(long rowsRead, TimeSpan held, TimeSpan keyPassTime, TimeSpan setupTime)
         {
             if (!firstBatchInListHold)
             {
@@ -1386,8 +1431,17 @@ HAVING bool_or(two_plans)";
                stays in, so the rate is the statement's on this host. */
             var keyPassLeftOut = keyPassTime < held ? keyPassTime : held;
             held -= keyPassLeftOut;
+            /* #9994: what a hold spent before its statement (setupTime: the connection and the source build, timed apart inside each
+               hold, the first hold's key pass left out) can be most of it: the first hold reads the fewest rows of the call, often the
+               smallest database alone, and a small later hold is no different. Every hold spends that before its statement, so it is a
+               fixed cost of the hold: the next hold is sized with a fixed cost of at least setupTime at both ends of the path's, and its
+               rate is made from the hold's statement, with the rate's floor a share of the hold less setupTime (StatementMicrosPerRow).
+               A setupTime past the lower end of the path's fixed cost raises that end, and one past the path's fixed cost raises both. */
+            var setup = setupTime < held ? setupTime : held;
+            var fixedCost = setup > holdFixedCost ? setup : holdFixedCost;
             var lowest = lowestHoldFixedCost < holdFixedCost ? lowestHoldFixedCost : holdFixedCost;
-            budget = NextBatchRows(rowsRead, held, target, holdFixedCost, lowest, pending.Count > 0 ? pending[0].Rows : 0);
+            if (setup > lowest) lowest = setup;
+            budget = NextBatchRows(rowsRead, held, target, fixedCost, lowest, pending.Count > 0 ? pending[0].Rows : 0, setup);
             /* #9994: a keyed read's later hold reads no key again, so it is sized at the row price as well, and takes the more rows of
                the two. The lift never passes the rows the measured rate, the key pass taken out, fits inside the one-hold ceiling, at
                either end of the path's fixed cost, so on a host whose rows cost more than the price the row price never lifts a hold
@@ -1401,12 +1455,14 @@ HAVING bool_or(two_plans)";
             long? capRows = null;
             if (keyPass is not null)
             {
-                var ceilingRows = Math.Min(CeilingHoldRows(rowsRead, held, holdFixedCost), CeilingHoldRows(rowsRead, held, lowest));
+                var ceilingRows = Math.Min(
+                    CeilingHoldRows(rowsRead, held, fixedCost, PlanRegressionOneHoldCeiling, setup),
+                    CeilingHoldRows(rowsRead, held, lowest, PlanRegressionOneHoldCeiling, setup));
                 var oneSample = PlanRegressionOneSampleHoldCeiling(target);
                 var liftRows = previousCeilingRows is long previous
                     ? Math.Min(ceilingRows, previous)
-                    : Math.Min(CeilingHoldRows(rowsRead, held, holdFixedCost, oneSample), CeilingHoldRows(rowsRead, held, lowest, oneSample));
-                budget = Math.Max(budget, Math.Min(PricedHoldRows(target, holdFixedCost, firstPriceFactor, listedRows), liftRows));
+                    : Math.Min(CeilingHoldRows(rowsRead, held, fixedCost, oneSample, setup), CeilingHoldRows(rowsRead, held, lowest, oneSample, setup));
+                budget = Math.Max(budget, Math.Min(PricedHoldRows(target, fixedCost, firstPriceFactor, listedRows), liftRows));
                 if (previousCeilingRows is not null)
                 {
                     capRows = liftRows;
@@ -1419,7 +1475,7 @@ HAVING bool_or(two_plans)";
 
             var remainder = pending.Sum(d => d.Rows);
             var ceiling = s_remainderCeiling.Value ?? RemainderCeiling(duckDb);
-            var (estimate, estimateFixedCost, estimateRate) = RemainderEstimate(remainder, rowsRead, held, holdFixedCost, lowest);
+            var (estimate, estimateFixedCost, estimateRate) = RemainderEstimate(remainder, rowsRead, held, fixedCost, lowest, setup);
             /* #10689: a remainder past capRows is not folded, however cheap the last hold was: it splits at the capped budget. */
             var folds = RemainderTakesOneHold(estimate, ceiling) && !(capRows is long cap && remainder > cap);
             if (folds) foldBudget = long.MaxValue;
@@ -1497,6 +1553,7 @@ HAVING bool_or(two_plans)";
             var firstBatchRows = 0L;
             var firstCovered = 0L;
             var firstKeyPassTime = TimeSpan.Zero;
+            var firstSetupTime = TimeSpan.Zero;
             if (reducedWindows is null)
             {
                 Listed(await ReadPlanRegressionDatabasesAsync(connection, context, plan, window));
@@ -1528,6 +1585,13 @@ HAVING bool_or(two_plans)";
                         /* The statement reads Regular runs only, as the list does: a list with no database is a window with no row the
                            statement could return, so no statement runs (the failures read beside it reads non-Regular rows, and has its own). */
                         if (listedRows == 0) return new List<T>();
+                        if (keyPass is not null)
+                        {
+                            /* #9994: what the hold has spent before its statement less its key pass, the connection and the source
+                               build, which the holds after this one are sized with as a fixed cost a hold (SizeNextHold). */
+                            firstSetupTime = s_firstHoldSetup.Value
+                                ?? (s_holdTime.Value is null ? Stopwatch.GetElapsedTime(heldFrom) - firstKeyPassTime : TimeSpan.Zero);
+                        }
                         var heldBefore = s_firstHeldBefore.Value ?? Stopwatch.GetElapsedTime(heldFrom);
                         firstPriced = true;
                         /* The row price scaled by what the store's earlier holds taught it: 1 until a hold ran past its target. */
@@ -1558,7 +1622,11 @@ HAVING bool_or(two_plans)";
                 time.FirstBatch = new FirstBatchPricing(listedRows, firstEstimatedHold, time.Held, firstPriceFactor);
                 ReportHold(firstCovered, firstHeldBefore, time.Held, firstPriceFactor, firstHold: true, noRoom: firstNoRoom);
             }
-            if (!first) SizeNextHold(firstBatchRows, time.Held, firstKeyPassTime);
+            if (!first)
+            {
+                if (keyPass is not null) s_firstHoldTimes.Value?.Add((firstKeyPassTime, firstSetupTime, time.Held));
+                SizeNextHold(firstBatchRows, time.Held, firstKeyPassTime, firstSetupTime);
+            }
         }
 
         WriteHoldLines();
@@ -1605,7 +1673,12 @@ HAVING bool_or(two_plans)";
                 var held = Stopwatch.GetElapsedTime(heldFrom);
                 if (held > time.Held) time.Held = held;
                 ReportHold(batchRows, heldBefore, held, 1.0, firstHold: false, noRoom: false);
-                SizeNextHold(batchRows, held, TimeSpan.Zero);
+                /* #9994: what a later hold of a keyed read spent before its statement is its setup, a fixed cost the hold after it is
+                   sized with, as after the first hold (SizeNextHold). Other reads time no setup, as their first hold does not. */
+                var laterSetup = keyPass is null
+                    ? TimeSpan.Zero
+                    : s_laterHoldSetup.Value ?? (s_holdTime.Value is null ? heldBefore : TimeSpan.Zero);
+                SizeNextHold(batchRows, held, TimeSpan.Zero, laterSetup);
             }
 
             WriteHoldLines();

@@ -81,6 +81,7 @@ public sealed class StatementColumnCensusTests
         ["query_snapshots.query_text"] = Hooked("8", "R6", pending: false),
         ["query_snapshots.query_plan"] = Hooked("8", "R6", pending: false),
         ["query_snapshots.live_query_plan"] = Hooked("8", "R6", pending: false),
+        ["query_snapshots.command"] = Exempt("the request's sys.dm_exec_requests.command, a verb such as BACKUP DATABASE or SELECT, never the statement text (#10165)"),
 
         /* Rows 9-11: blocked process reports (R4). */
         ["blocked_process_report.blocked_sql_text"] = Hooked("9", "R4", pending: false),

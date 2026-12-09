@@ -41,18 +41,18 @@ public sealed class QuerySnapshotsPlanReuseTests
         SnapshotPlanCache = cache,
     };
 
-    /// <summary>One query row: the 35 payload columns and the three plan columns that follow them.</summary>
+    /// <summary>One query row: the 36 payload columns and the three plan columns that follow them.</summary>
     private static object[] QueryRow(int sessionId, object queryPlan, int planState, object planKey, bool livePlanOverCap = false)
     {
-        var row = new object[38];
+        var row = new object[39];
         Array.Fill(row, DBNull.Value);
         row[0] = sessionId;
         row[3] = "SELECT 1";
         row[4] = queryPlan;
         row[6] = "running";
-        row[35] = planState;
-        row[36] = livePlanOverCap;
-        row[37] = planKey;
+        row[36] = planState;
+        row[37] = livePlanOverCap;
+        row[38] = planKey;
         return row;
     }
 
@@ -162,7 +162,7 @@ public sealed class QuerySnapshotsPlanReuseTests
         /* The stored row carries the plan itself, in the plan column a reader already opens. */
         var writer = new RecordingCollectorRowWriter();
         QuerySnapshotsCollector.Instance.WritePayload(rows[0], writer, context);
-        Assert.Equal(35, writer.Values.Count);
+        Assert.Equal(36, writer.Values.Count);
         Assert.Equal(PlanXml, writer.Values[4]);
     }
 
