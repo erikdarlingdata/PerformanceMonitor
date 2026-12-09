@@ -1,0 +1,72 @@
+name: CI record
+
+# #11106: record each finished PR CI and Nightly Build run's test results on the `ci-data` branch (runs/<YYYY-MM>.jsonl), so anyone who
+# wants the history reads it with `git fetch origin ci-data` instead of thousands of API calls. The script is ci-record.py, which
+# says what a line holds. The branch is created by the first run.
+#
+# Two triggers, because of where GitHub gets a workflow's file from:
+# - `push` to dev runs dev's copy of this file, so recording starts as soon as this file is on dev. A dev push is a merged, reviewed
+#   commit: the checkout below is that commit.
+# - `workflow_run` and `schedule` run the default branch's copy, which is main, and main takes nothing between releases. So the
+#   `workflow_run` trigger records each run promptly from the next release on, and until then a dev push records everything
+#   finished since the last one (the script sweeps the last days, it does not read the event). A manual dispatch runs any ref's
+#   copy and takes a longer window for a catch-up. There is no `schedule`: it would run main's copy too and add nothing the other
+#   triggers do not cover.
+#
+# What keeps a pull request's code away from the write token:
+# - the only checkout is the commit GitHub started this workflow from (a dev commit, or main's), never a pull request's head, and it
+#   holds only .github/scripts. Nothing of any run is built, executed or extracted: the script reads the run list, the jobs, the failed
+#   jobs' log text and the XML inside the result artifacts as text matched by regular expressions;
+# - the event payload is never read, so a branch name, a title or a test name reaches no `run:` line and no command line, only the
+#   JSON lines the script writes;
+# - the write token reaches git only as an environment-supplied header for github.com, and the one ref pushed is `ci-data`.
+
+on:
+  workflow_run:
+    workflows: [PR CI, Nightly Build]
+    types: [completed]
+  push:
+    branches: [dev]
+  workflow_dispatch:
+    inputs:
+      days:
+        description: 'How many days back to sweep for runs the branch lacks (1 to 14). Test result artifacts expire after 7 days, so an older run is recorded without its classes_ran.'
+        required: false
+        type: number
+        default: 2
+
+# No permission at the top: the one job asks for what it uses.
+permissions: {}
+
+# One sweep at a time, and a waiting one is not cancelled by a newer: they are cheap, and the sweep is idempotent, so the one that
+# waits (GitHub keeps only the newest) sees everything the earlier one did.
+concurrency:
+  group: ci-data-record
+  cancel-in-progress: false
+
+jobs:
+  record:
+    name: Record finished runs on ci-data
+    # A `schedule` run of either workflow only re-dispatches the real one, so it holds no results and needs no sweep.
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.event != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write # the push to ci-data
+      actions: read # the run list, the jobs, their logs and the result artifacts
+    steps:
+      # No ref: github.sha is this repository's code (dev's on a push, main's on a workflow_run), never a pull request's.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+          sparse-checkout-cone-mode: false
+
+      - name: Record the runs the branch lacks
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DAYS: ${{ inputs.days || 2 }}
+        run: |
+          set -euo pipefail
+          python -I .github/scripts/ci-record.py record --repo "${GITHUB_REPOSITORY}" --days "${DAYS}" --data-dir "${RUNNER_TEMP}/ci-data"

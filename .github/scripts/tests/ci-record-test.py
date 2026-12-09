@@ -1,0 +1,236 @@
+#!/usr/bin/env python3
+"""Checks for ci-record.py (#11106). Run: python -I .github/scripts/tests/ci-record-test.py
+
+No check talks to GitHub: the API is a stub and the `ci-data` remote is a bare repository in a temp folder. The failed-test log lines are
+copied from the failed job of run 48199067436 (the shard scripts tag each runner line with `[darling 6-main] ` after the time stamp)."""
+import importlib.util
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+here = os.path.dirname(os.path.abspath(__file__))
+script = os.path.join(here, "..", "ci-record.py")
+failures = []
+
+if not os.path.exists(script):
+    print("ci-record.py: the script does not exist, so none of the checks below can pass")
+    sys.exit(1)
+
+spec = importlib.util.spec_from_file_location("cr", script)
+cr = importlib.util.module_from_spec(spec)
+sys.modules["cr"] = cr
+spec.loader.exec_module(cr)
+
+
+def check(name, actual, expected):
+    if actual != expected:
+        failures.append(f"{name}: expected {expected!r}, got {actual!r}")
+
+
+# -- the [FAIL] lines of a job log ---------------------------------------------------------------------------------------------------
+LOG = "\n".join([
+    "2026-12-09T00:53:31.1666474Z [darling 6-main]     Darling.Tests.RebuiltCorrectedDailyBelowFloorLiveTests.TheClamp_OnAStoreThatIsNotFrozen_StaysAtF [FAIL]",
+    # The same test failing again in a later chunk and a second class: the test is listed once.
+    "2026-12-09T00:54:55.9600728Z [darling 6-main]     Darling.Tests.RebuiltCorrectedDailyBelowFloorLiveTests.TheClamp_OnAStoreThatIsNotFrozen_StaysAtF [FAIL]",
+    "2026-12-09T00:54:56.0000000Z [darling 6-main]     Darling.Tests.OtherTests.ARule [FAIL]",
+    # A theory case: the arguments are left off, and they may hold dots.
+    "2026-12-09T00:54:57.0000000Z     Lite.Tests.ParserTests.Reads(input: \"a.b.c\", n: 3) [FAIL]",
+    # A nested class joins with `+`.
+    "2026-12-09T00:54:58.0000000Z \x1b[31m    Lite.Tests.Outer+Inner.Case [FAIL]\x1b[0m",
+    # A test's own output and stack trace sit at 6 spaces: a [FAIL] printed there is not a result line.
+    "2026-12-09T00:54:59.0000000Z [darling 6-main]       Output: the helper printed Some.Fake.Name [FAIL]",
+    "2026-12-09T00:54:59.1000000Z       Printed.By.ATest.Itself [FAIL]",
+    # A passing line and a summary are not failures.
+    "2026-12-09T00:55:00.0000000Z [darling 6-main]     Darling.Tests.GoodTests.Works [PASS]",
+    "2026-12-09T00:55:01.0000000Z   Darling.Tests.dll  Total: 10, Errors: 0, Failed: 3, Skipped: 0",
+]) + "\n"
+check("log: failed tests, deduped, theory arguments and tags removed",
+      cr.failed_tests_of_log(LOG),
+      [("Darling.Tests.OtherTests", "ARule"),
+       ("Darling.Tests.RebuiltCorrectedDailyBelowFloorLiveTests", "TheClamp_OnAStoreThatIsNotFrozen_StaysAtF"),
+       ("Lite.Tests.Outer+Inner", "Case"),
+       ("Lite.Tests.ParserTests", "Reads")])
+check("log: a log with no failure lists none", cr.failed_tests_of_log("2026-12-09T00:00:00.0Z hello\n"), [])
+
+# -- the classes that ran, from xunit XML ----------------------------------------------------------------------------------------------
+XML = ('<assemblies><assembly><collection name="timing">'
+       '<test id="1" name="A.B.One" result="Pass" time="1" type="A.B" method="One" />'
+       '<test id="2" name="A.B.Two" result="Fail" time="1" type="A.B" method="Two" />'
+       '<test id="3" name="C.D.Skipped" result="Skip" time="0" type="C.D" method="Skipped" />'
+       '<test id="4" name="E.F.Three" result="Pass" time="1" type="E.F" method="Three" />'
+       '</collection></assembly></assemblies>')
+check("xunit: classes with a passed or failed test, a skipped-only class left out", sorted(cr.classes_of_xunit(XML)), ["A.B", "E.F"])
+
+
+def make_zip(files):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, text in files.items():
+            z.writestr(name, text)
+    return buf.getvalue()
+
+
+zdata = make_zip({
+    "P/TestResults/darling-timing-0-main-1-a1.xml": XML,
+    "P/TestResults/lite-timing-0-main-1-a1.xml": XML.replace("A.B", "L.M"),
+    "P/TestResults/darling-timing-0-main-1-a1.xml.cpu.json": "{}",
+    "P/TestResults/darling-ci-0-main-1.trx": XML.replace("A.B", "NotRead.Trx"),
+    "_temp/darling-pg.log": "text",
+})
+check("artifact zip: only the timing XML files are read", sorted(cr.classes_of_artifact_zip(zdata)), ["A.B", "E.F", "L.M"])
+
+# -- one run attempt's record, with a stub for the API ---------------------------------------------------------------------------------
+
+
+class StubApi:
+    def __init__(self, routes, left=1000):
+        self.routes = routes
+        self.calls = []
+        self._left = left
+
+    def left(self):
+        return self._left
+
+    def _get(self, path):
+        self.calls.append(path.split("?")[0])
+        for prefix, value in self.routes.items():
+            if path.startswith(prefix):
+                return value
+        raise AssertionError("unexpected call " + path)
+
+    def json(self, path):
+        return self._get(path)
+
+    def raw(self, path):
+        return self._get(path)
+
+
+REPO = "o/r"
+RUN = {"id": 11, "name": "PR CI", "event": "pull_request", "head_branch": "fix/1-x", "head_sha": "abc", "pull_requests": [],
+       "head_repository": {"full_name": "o/r"}, "conclusion": "failure", "created_at": "2026-12-09T00:00:00Z", "updated_at": "2026-12-09T01:00:00Z"}
+api = StubApi({
+    "repos/o/r/commits/abc/pulls": [{"number": 7, "head": {"sha": "zzz"}}, {"number": 9, "head": {"sha": "abc"}}],
+    "repos/o/r/actions/runs/11/attempts/1/jobs": {"total_count": 3, "jobs": [
+        {"id": 1, "name": "Test leg 1/2", "conclusion": "failure"},
+        {"id": 2, "name": "Test leg 2/2", "conclusion": "success"},
+        {"id": 3, "name": "Cancelled one", "conclusion": "cancelled"}]},
+    "repos/o/r/actions/jobs/1/logs": LOG.encode(),
+    "repos/o/r/actions/runs/11/artifacts": {"artifacts": [
+        {"id": 50, "name": "ci-test-results-1", "size_in_bytes": 10, "expired": False},
+        {"id": 51, "name": "ci-test-build-darling", "size_in_bytes": 10, "expired": False},
+        {"id": 52, "name": "ci-test-results-2", "size_in_bytes": 10, "expired": True}]},
+    "repos/o/r/actions/artifacts/50/zip": zdata,
+})
+rec = cr.attempt_record(api, REPO, dict(RUN), 1, 1, {})
+check("record: pull request found by head commit", rec["pr"], 9)
+check("record: failed jobs are the failure conclusions only", rec["failed_jobs"], ["Test leg 1/2"])
+check("record: failed tests", [(f["class"], f["method"]) for f in rec["failed"]][:1], [("Darling.Tests.OtherTests", "ARule")])
+check("record: logs ok", rec["logs"], "ok")
+check("record: classes that ran, from the results artifact only", rec["classes_ran"], ["A.B", "E.F", "L.M"])
+check("record: not a fork", rec["fork"], False)
+check("record: no read of a build artifact or an expired one", [c for c in api.calls if "artifacts/5" in c], ["repos/o/r/actions/artifacts/50/zip"])
+
+ok_run = dict(RUN, id=12, conclusion="success", pull_requests=[{"number": 4}])
+api2 = StubApi({"repos/o/r/actions/runs/12/artifacts": {"artifacts": []}})
+rec2 = cr.attempt_record(api2, REPO, ok_run, 1, 1, {})
+check("record: a green run reads no jobs and no logs", (rec2["failed_jobs"], rec2["logs"], rec2["pr"], rec2["classes_ran"]), ([], "none", 4, None))
+check("record: a green run's calls are the artifact list only", api2.calls, ["repos/o/r/actions/runs/12/artifacts"])
+
+# An earlier attempt cannot read artifacts (a re-run overwrote them), and a sweep short of budget skips them.
+api3 = StubApi({"repos/o/r/actions/runs/11/attempts/1/jobs": {"total_count": 0, "jobs": []}}, left=5)
+rec3 = cr.attempt_record(api3, REPO, dict(RUN, pull_requests=[{"number": 1}], head_repository={"full_name": "x/fork"}), 1, 2, {})
+check("record: an earlier attempt has no classes_ran", rec3["classes_ran"], None)
+check("record: a fork run is marked", rec3["fork"], True)
+rec4 = cr.attempt_record(StubApi({"repos/o/r/actions/runs/12/artifacts": {"artifacts": []}}, left=5), REPO, ok_run, 1, 1, {})
+check("record: too little budget left reads no artifact", rec4["classes_ran"], None)
+
+# -- which attempts a sweep reads ------------------------------------------------------------------------------------------------------
+listing = {"workflow_runs": [
+    {"id": 30, "run_attempt": 2, "event": "pull_request", "created_at": "2026-12-09T02:00:00Z"},
+    {"id": 20, "run_attempt": 1, "event": "schedule", "created_at": "2026-12-09T01:00:00Z"},
+    {"id": 10, "run_attempt": 1, "event": "push", "created_at": "2026-12-09T00:00:00Z"}]}
+api5 = StubApi({"repos/o/r/actions/workflows/pr.yml/runs": listing, "repos/o/r/actions/workflows/nightly.yml/runs": {"workflow_runs": []}})
+todo = cr.candidates(api5, REPO, "2026-12-08", {(30, 1)})
+check("candidates: oldest first, a scheduled re-dispatch left out, an attempt already recorded left out",
+      [(r["id"], a, latest) for r, a, latest in todo], [(10, 1, 1), (30, 2, 2)])
+
+# -- publishing to ci-data -------------------------------------------------------------------------------------------------------------
+
+
+def sh(*args, cwd=None):
+    p = subprocess.run(args, cwd=cwd, capture_output=True, text=True, encoding="utf-8")
+    if p.returncode != 0:
+        raise AssertionError(" ".join(args) + ": " + p.stderr)
+    return p.stdout
+
+
+def mk(run_id, attempt=1, created="2026-12-09T00:00:00Z"):
+    return {"run_id": run_id, "attempt": attempt, "created_at": created, "conclusion": "success"}
+
+
+def remote_lines(remote, month):
+    out = sh("git", "-C", remote, "show", "ci-data:runs/%s.jsonl" % month)
+    return [json.loads(x)["run_id"] for x in out.splitlines()]
+
+
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+    remote = os.path.join(tmp, "remote.git")
+    sh("git", "init", "-q", "--bare", remote)
+    work = os.path.join(tmp, "w1")
+
+    # The branch is missing: the first sweep creates it, with a README and the month's file.
+    check("publish: a missing branch is created", (cr.sync(work, remote), cr.publish(work, remote, [mk(1), mk(2, created="2026-11-30T23:00:00Z")])), (False, 2))
+    check("publish: the lines land in their creation month's file", (remote_lines(remote, "2026-12"), remote_lines(remote, "2026-11")), ([1], [2]))
+    check("publish: the README is on the branch", "CI data" in sh("git", "-C", remote, "show", "ci-data:README.md"), True)
+
+    # A second sweep over the same runs writes nothing and makes no commit.
+    before = sh("git", "-C", remote, "rev-parse", "ci-data")
+    work2 = os.path.join(tmp, "w2")
+    cr.sync(work2, remote)
+    check("publish: runs already recorded write nothing", cr.publish(work2, remote, [mk(1), mk(2, created="2026-11-30T23:00:00Z")]), 0)
+    check("publish: and the branch does not move", sh("git", "-C", remote, "rev-parse", "ci-data"), before)
+
+    # A retry (attempt 2 of run 1) is its own key.
+    check("publish: a new attempt is recorded", cr.publish(work2, remote, [mk(1, attempt=2)]), 1)
+
+    # The race: a second sweep pushes between this sweep's commit and its push. The loser fetches, appends on top and pushes: both
+    # sweeps' lines are on the branch, a run both recorded appears once, and the winner's commit is still in the history.
+    work3 = os.path.join(tmp, "w3")
+    cr.sync(work3, remote)
+    work4 = os.path.join(tmp, "w4")
+    cr.sync(work4, remote)
+
+    def other_sweep_wins(attempt):
+        if attempt == 0:
+            cr.publish(work4, remote, [mk(3), mk(4)])
+
+    n = cr.publish(work3, remote, [mk(4), mk(5)], before_push=other_sweep_wins)
+    check("publish race: the loser writes only what the winner did not", n, 1)
+    check("publish race: every run is on the branch once", sorted(remote_lines(remote, "2026-12")), [1, 1, 3, 4, 5])
+    log = sh("git", "-C", remote, "log", "--format=%s", "ci-data")
+    check("publish race: history is linear and keeps the winner's commit", ("Record 2 runs (3 to 4)" in log, "Record 1 runs (4 to 5)" in log), (True, True))
+
+    # A push that keeps losing gives up with an error instead of looping.
+    work5 = os.path.join(tmp, "w5")
+    cr.sync(work5, remote)
+    counter = [100]
+
+    def always_loses(attempt):
+        counter[0] += 1
+        cr.publish(work4, remote, [mk(counter[0])])
+
+    try:
+        cr.publish(work5, remote, [mk(999)], tries=2, before_push=always_loses)
+        check("publish: a push that loses every try raises", "no error", "an error")
+    except RuntimeError:
+        pass
+
+if failures:
+    print(f"{len(failures)} check(s) failed:")
+    print("\n".join(failures))
+    sys.exit(1)
+print("ci-record-test.py: all checks passed")
