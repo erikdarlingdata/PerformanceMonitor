@@ -142,8 +142,9 @@ internal static class DarlingMcpAppliedChangesSection
     }
 
     /// <summary>
-    /// #10536: one class's record over the store: its counts, the median delivered fraction over its measured changes with a ceiling,
-    /// <c>far_below</c> (<see cref="PerfCastAppliedClassRecord.FarBelow"/>) and a sentence in those numbers.
+    /// #10536: one class's record over the store: its counts, the median delivered fraction over its changes measured with an effect
+    /// number and a ceiling above 0, <c>far_below</c> (<see cref="PerfCastAppliedClassRecord.FarBelow"/>) and a sentence in those numbers.
+    /// The median is the record's, rounded where it is read, so far_below, median_delivered_fraction and the sentence use one value.
     /// </summary>
     internal static JsonObject ClassEntry(PerfCastAppliedClassRecord record)
     {
@@ -156,7 +157,7 @@ internal static class DarlingMcpAppliedChangesSection
             ["applied"] = record.Applied,
             ["measured"] = record.Measured,
             ["measured_with_ceiling"] = record.MeasuredWithCeiling,
-            ["median_delivered_fraction"] = Round(median, 3),
+            ["median_delivered_fraction"] = median,
             ["far_below"] = farBelow,
             ["sentence"] = ClassSentence(record.ChangeClass, record.Applied, record.Measured, record.MeasuredWithCeiling, median, farBelow),
         };
@@ -172,8 +173,9 @@ internal static class DarlingMcpAppliedChangesSection
                 $"{changeClass} changes here: {applied} recorded and {measured} measured, and none measured with a ceiling and an effect number, so no delivered share of the ceiling is shown.");
         }
 
+        // The median is the record's, rounded to 3 digits where it is read, so the percent has at most one decimal: 0.245 reads 24.5%.
         string head = string.Create(ci,
-            $"{changeClass} changes here deliver a median {Math.Round(m * 100, 0, MidpointRounding.AwayFromZero):0}% of their ceiling ({measuredWithCeiling} measured).");
+            $"{changeClass} changes here deliver a median {Math.Round(m * 100, 1, MidpointRounding.AwayFromZero):0.#}% of their ceiling ({measuredWithCeiling} measured).");
         if (!AppliedChangeRules.IsJudged(changeClass))
         {
             return head + " The other class is counted but never judged far below.";
