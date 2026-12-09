@@ -36,6 +36,9 @@ public sealed class CollectorScheduleEditorSaveGuardTests
     /// <summary>The grid of a scope the window read nothing for: every cell the code default, every Run at cell "Use default".</summary>
     private static List<CollectorScheduleEditItem> Grid() => CollectorSchedulePresets.BuildDefaultSchedule();
 
+    /// <summary>The Save's run-time re-read of a store that holds no run times.</summary>
+    private static Task<List<CollectorRunTimeRow>> NoRunTimes(CancellationToken _) => Task.FromResult(new List<CollectorRunTimeRow>());
+
     private static string Window() => CSharpSourceWalker.StripCommentsAndStrings(
         RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "CollectorScheduleEditorWindow.xaml.cs"));
 
@@ -142,7 +145,7 @@ public sealed class CollectorScheduleEditorSaveGuardTests
                 reads++;
                 return System.Threading.Tasks.Task.FromResult(new List<CollectorScheduleRow> { new(null, "server_config", 120, null, null) });
             },
-            readBound: Bound, cancellationToken: default);
+            readRunTimes: NoRunTimes, readBound: Bound, cancellationToken: default);
 
         Assert.Equal(1, reads);
         Assert.Equal(CollectorScheduleOverlay.FleetRowsChangedRefusal, plan.Refusal);
@@ -162,18 +165,18 @@ public sealed class CollectorScheduleEditorSaveGuardTests
 
         var underFleet = await CollectorScheduleOverlay.PlanSaveAsync(
             grid, Array.Empty<CollectorRunTimeRow>(), ServerId, usesDefault: false, resetToDefaults: false, schedulesRead: true, runTimesRead: true,
-            scheduleRows: fleet, readSchedules: _ => System.Threading.Tasks.Task.FromResult(new List<CollectorScheduleRow>(fleet)), readBound: Bound, cancellationToken: default);
+            scheduleRows: fleet, readSchedules: _ => System.Threading.Tasks.Task.FromResult(new List<CollectorScheduleRow>(fleet)), readRunTimes: NoRunTimes, readBound: Bound, cancellationToken: default);
         Assert.Equal(global::PerformanceMonitor.Collectors.CollectorRunTime.IntervalRefusalMessage("server_config", 60), underFleet.Refusal);
 
         var onDefault = await CollectorScheduleOverlay.PlanSaveAsync(
             grid, Array.Empty<CollectorRunTimeRow>(), ServerId, usesDefault: false, resetToDefaults: false, schedulesRead: true, runTimesRead: true,
-            scheduleRows: Array.Empty<CollectorScheduleRow>(), readSchedules: _ => System.Threading.Tasks.Task.FromResult(new List<CollectorScheduleRow>()), readBound: Bound, cancellationToken: default);
+            scheduleRows: Array.Empty<CollectorScheduleRow>(), readSchedules: _ => System.Threading.Tasks.Task.FromResult(new List<CollectorScheduleRow>()), readRunTimes: NoRunTimes, readBound: Bound, cancellationToken: default);
         Assert.Null(onDefault.Refusal);
         Assert.Contains(onDefault.RunTimeChanges, c => c.CollectorName == "server_config");
 
         var failed = await CollectorScheduleOverlay.PlanSaveAsync(
             grid, Array.Empty<CollectorRunTimeRow>(), ServerId, usesDefault: false, resetToDefaults: false, schedulesRead: true, runTimesRead: true,
-            scheduleRows: Array.Empty<CollectorScheduleRow>(), readSchedules: _ => throw new InvalidOperationException("store gone"), readBound: Bound, cancellationToken: default);
+            scheduleRows: Array.Empty<CollectorScheduleRow>(), readSchedules: _ => throw new InvalidOperationException("store gone"), readRunTimes: NoRunTimes, readBound: Bound, cancellationToken: default);
         Assert.StartsWith("Could not read the schedules again before saving: store gone", failed.Refusal, StringComparison.Ordinal);
         Assert.Empty(failed.Rows);
         Assert.Empty(failed.RunTimeChanges);
@@ -193,6 +196,7 @@ public sealed class CollectorScheduleEditorSaveGuardTests
             new(OtherServerId, "Tenant01", "Tenant01", true, null),
         });
         window.ShowSaveMessage = (text, _, _) => messages.Add(text);
+        window.ReadRunTimesForSave = NoRunTimes;
         window.WriteSchedules = (serverId, _, _, _) =>
         {
             written.Add(serverId);
@@ -261,8 +265,8 @@ public sealed class CollectorScheduleEditorSaveGuardTests
         });
     }
 
-    /// <summary>#11044: a Save whose re-read finds the fleet rows changed shows the refusal, writes nothing, and gives the scope,
-    /// the grid and Save back.</summary>
+    /// <summary>#11044: a fleet Save whose re-read finds the fleet rows changed shows the refusal, writes nothing, and gives the
+    /// scope, the grid and Save back.</summary>
     [Fact]
     public void TheWindowsSave_WhosePlanIsRefused_SendsNothing_AndEnablesTheWindowAgain()
     {
@@ -271,6 +275,7 @@ public sealed class CollectorScheduleEditorSaveGuardTests
             var messages = new List<string>();
             var written = new List<int?>();
             var window = ScopedWindow(messages, written);
+            window.ScopeCombo.SelectedIndex = 0;
             window.ReadSchedulesForSave = _ => Task.FromResult(new List<CollectorScheduleRow> { new(null, "server_config", 120, null, null) });
             try
             {

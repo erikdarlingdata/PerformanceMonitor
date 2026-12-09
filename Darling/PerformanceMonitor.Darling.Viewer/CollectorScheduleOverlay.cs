@@ -590,29 +590,35 @@ public static class CollectorScheduleOverlay
         return new CollectorScheduleSavePlan(null, rows, runTimeChanges, clearRunTimes);
     }
 
-    /// <summary>Why a Save is refused when the fleet-wide schedule rows changed after the window read them (#11044): the run-time
-    /// check and the per-server rows a Save writes both read the fleet rows, so a Save judged on the old ones can store a time the
-    /// service then drops.</summary>
+    /// <summary>Why a Save is refused when rows it writes, or rows its check and its writes read, changed after the window read them
+    /// (#11044, #11130): the schedule rows of the scope, the fleet rows under a server's own rows, and the run-time rows the Save
+    /// writes. A Save judged on the old rows would overwrite another session's change, or store a time the service then drops.</summary>
     public const string FleetRowsChangedRefusal =
-        "The fleet-wide default schedule was changed after this window read it (by another session or tool), so this Save would be checked against rows that are no longer stored. " +
+        "The schedule or run times this Save writes were changed after this window read them (by another session or tool), so this Save would overwrite rows it never showed. " +
         "Nothing was saved. Close this window and open it again to read the current schedules.";
 
     /// <summary>
-    /// The Save's decision (#11044): the stored schedule rows are read again at Save, and the Save is refused
-    /// (<see cref="FleetRowsChangedRefusal"/>) when the fleet-wide rows differ from <paramref name="scheduleRows"/>, the ones the
-    /// window read and shows. A re-read that fails, does not finish within <paramref name="readBound"/> or is cancelled through
-    /// <paramref name="cancellationToken"/> refuses too: no successful read, no write. Otherwise the edited rows are checked
+    /// The Save's decision (#11044, #11130): the stored schedule rows are read again at Save, and the Save is refused
+    /// (<see cref="FleetRowsChangedRefusal"/>) when the rows of <see cref="ScheduleScope"/> differ from <paramref name="scheduleRows"/>,
+    /// the ones the window read and shows. Then the edited rows are checked
     /// (<see cref="ValidateSchedule(IReadOnlyList{CollectorScheduleEditItem}, int?, IReadOnlyList{CollectorScheduleRow}, out string)"/>,
-    /// skipped for a server on "Use default schedule", which writes none) and the plan is <see cref="BuildSavePlan"/>'s.
+    /// skipped for a server on "Use default schedule", which writes none) and the plan is <see cref="BuildSavePlan"/>'s. A plan that
+    /// writes a run-time change, or clears the scope's run times, reads the run times again too, and is refused in the same words
+    /// when a run-time row it writes (<see cref="WrittenRunTimes"/>) differs from <paramref name="runTimes"/>. A re-read that fails,
+    /// does not finish within <paramref name="readBound"/> or is cancelled through <paramref name="cancellationToken"/> refuses too:
+    /// no successful read, no write.
     /// </summary>
     public static async Task<CollectorScheduleSavePlan> PlanSaveAsync(
         IReadOnlyList<CollectorScheduleEditItem> edited, IReadOnlyList<CollectorRunTimeRow> runTimes, int? serverId,
         bool usesDefault, bool resetToDefaults, bool schedulesRead, bool runTimesRead, IReadOnlyList<CollectorScheduleRow> scheduleRows,
-        Func<CancellationToken, Task<List<CollectorScheduleRow>>> readSchedules, TimeSpan readBound, CancellationToken cancellationToken)
+        Func<CancellationToken, Task<List<CollectorScheduleRow>>> readSchedules,
+        Func<CancellationToken, Task<List<CollectorRunTimeRow>>> readRunTimes, TimeSpan readBound, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(edited);
+        ArgumentNullException.ThrowIfNull(runTimes);
         ArgumentNullException.ThrowIfNull(scheduleRows);
         ArgumentNullException.ThrowIfNull(readSchedules);
+        ArgumentNullException.ThrowIfNull(readRunTimes);
 
         if (schedulesRead)
         {
@@ -623,17 +629,10 @@ public static class CollectorScheduleOverlay
             }
             catch (Exception ex)
             {
-                /* A hung read (the bound) and a cancelled one refuse in the same words as a failed one, and the window re-enables Save. */
-                var reason = ex switch
-                {
-                    TimeoutException => $"the read did not finish within {readBound.TotalSeconds.ToString("0.###", CultureInfo.InvariantCulture)} seconds.",
-                    OperationCanceledException => "the read was cancelled.",
-                    _ => ex.Message,
-                };
-                return CollectorScheduleSavePlan.Refused($"Could not read the schedules again before saving: {reason} Nothing was saved.");
+                return CollectorScheduleSavePlan.Refused(ReReadRefusal(ex, readBound));
             }
 
-            if (!SameFleetRows(scheduleRows, stored))
+            if (!SameRows(scheduleRows, stored, ScheduleScope(serverId, usesDefault)))
             {
                 return CollectorScheduleSavePlan.Refused(FleetRowsChangedRefusal);
             }
@@ -644,15 +643,99 @@ public static class CollectorScheduleOverlay
             }
         }
 
-        return BuildSavePlan(edited, runTimes, serverId, usesDefault, resetToDefaults, schedulesRead, runTimesRead, scheduleRows);
+        var plan = BuildSavePlan(edited, runTimes, serverId, usesDefault, resetToDefaults, schedulesRead, runTimesRead, scheduleRows);
+        if (plan.Refusal is not null || (plan.RunTimeChanges.Count == 0 && !plan.ClearRunTimes))
+        {
+            return plan;
+        }
+
+        List<CollectorRunTimeRow> storedRunTimes;
+        try
+        {
+            storedRunTimes = await readRunTimes(cancellationToken).WaitAsync(readBound, cancellationToken).ConfigureAwait(true);
+        }
+        catch (Exception ex)
+        {
+            return CollectorScheduleSavePlan.Refused(ReReadRefusal(ex, readBound));
+        }
+
+        if (!SameRunTimes(runTimes, storedRunTimes, WrittenRunTimes(plan, serverId)))
+        {
+            return CollectorScheduleSavePlan.Refused(FleetRowsChangedRefusal);
+        }
+
+        return plan;
     }
 
-    /// <summary>True when both lists hold the same fleet-wide (server_id NULL) rows, in any order, collector names ignoring case.</summary>
-    internal static bool SameFleetRows(IReadOnlyList<CollectorScheduleRow> read, IReadOnlyList<CollectorScheduleRow> stored)
+    /// <summary>The refusal of a Save whose re-read failed. A hung read (the bound) and a cancelled one refuse in the same words as a
+    /// failed one, and the window re-enables Save.</summary>
+    private static string ReReadRefusal(Exception ex, TimeSpan readBound)
     {
-        static List<string> Keys(IReadOnlyList<CollectorScheduleRow> rows) => rows
-            .Where(r => r.ServerId is null)
+        var reason = ex switch
+        {
+            TimeoutException => $"the read did not finish within {readBound.TotalSeconds.ToString("0.###", CultureInfo.InvariantCulture)} seconds.",
+            OperationCanceledException => "the read was cancelled.",
+            _ => ex.Message,
+        };
+        return $"Could not read the schedules again before saving: {reason} Nothing was saved.";
+    }
+
+    /// <summary>
+    /// The schedule rows a Save compares at its re-read (#11130), by their <c>server_id</c>. A fleet Save writes the fleet rows. A
+    /// server's own Save writes that server's rows, and its rows and its run-time check read the fleet rows under them (#11044,
+    /// <see cref="ToServerOverrideRows"/>), so both are compared. A server on "Use default schedule" writes no row and checks none,
+    /// so no schedule row refuses it.
+    /// </summary>
+    internal static Func<int?, bool> ScheduleScope(int? serverId, bool usesDefault)
+    {
+        if (serverId is not int server)
+        {
+            return id => id is null;
+        }
+
+        if (usesDefault)
+        {
+            return _ => false;
+        }
+
+        return id => id is null || id == server;
+    }
+
+    /// <summary>The run-time rows a plan writes (#11130): every row of the scope when it clears them, else the rows of the scope
+    /// for each collector it changes, collector names ignoring case.</summary>
+    internal static Func<CollectorRunTimeRow, bool> WrittenRunTimes(CollectorScheduleSavePlan plan, int? serverId)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        var changed = plan.RunTimeChanges.Select(c => c.CollectorName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return r => r.ServerId == serverId && (plan.ClearRunTimes || changed.Contains(r.CollectorName));
+    }
+
+    /// <summary>True when both lists hold the same run-time rows that <paramref name="inScope"/> takes, in any order, collector
+    /// names ignoring case.</summary>
+    internal static bool SameRunTimes(
+        IReadOnlyList<CollectorRunTimeRow> read, IReadOnlyList<CollectorRunTimeRow> stored, Func<CollectorRunTimeRow, bool> inScope)
+    {
+        List<string> Keys(IReadOnlyList<CollectorRunTimeRow> rows) => rows
+            .Where(inScope)
             .Select(r => string.Join("|",
+                r.ServerId?.ToString(CultureInfo.InvariantCulture) ?? "-",
+                r.CollectorName.ToUpperInvariant(),
+                r.RunAtMinute.ToString(CultureInfo.InvariantCulture)))
+            .OrderBy(k => k, StringComparer.Ordinal)
+            .ToList();
+
+        return Keys(read).SequenceEqual(Keys(stored), StringComparer.Ordinal);
+    }
+
+    /// <summary>True when both lists hold the same schedule rows whose <c>server_id</c> <paramref name="inScope"/> takes, in any
+    /// order, collector names ignoring case.</summary>
+    internal static bool SameRows(
+        IReadOnlyList<CollectorScheduleRow> read, IReadOnlyList<CollectorScheduleRow> stored, Func<int?, bool> inScope)
+    {
+        List<string> Keys(IReadOnlyList<CollectorScheduleRow> rows) => rows
+            .Where(r => inScope(r.ServerId))
+            .Select(r => string.Join("|",
+                r.ServerId?.ToString(CultureInfo.InvariantCulture) ?? "-",
                 r.CollectorName.ToUpperInvariant(),
                 r.FrequencyMinutes?.ToString(CultureInfo.InvariantCulture) ?? "-",
                 r.RetentionDays?.ToString(CultureInfo.InvariantCulture) ?? "-",

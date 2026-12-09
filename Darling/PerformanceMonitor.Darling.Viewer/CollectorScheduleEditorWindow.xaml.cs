@@ -79,6 +79,9 @@ public partial class CollectorScheduleEditorWindow : Window
     /// <summary>The Save's re-read of the schedule rows (#11044), the store's read unless a test sets it.</summary>
     internal Func<CancellationToken, Task<List<CollectorScheduleRow>>> ReadSchedulesForSave { get; set; }
 
+    /// <summary>The Save's re-read of the run times (#11130), the store's read unless a test sets it.</summary>
+    internal Func<CancellationToken, Task<List<CollectorRunTimeRow>>> ReadRunTimesForSave { get; set; }
+
     /// <summary>The Save's write (scope, rows, run-time changes, clear the scope's run times), the store's unless a test sets it.</summary>
     internal Func<int?, IEnumerable<CollectorScheduleRow>, IReadOnlyList<CollectorRunTimeChange>, bool, Task> WriteSchedules { get; set; }
 
@@ -98,6 +101,7 @@ public partial class CollectorScheduleEditorWindow : Window
         _dataService = dataService;
         _servers = servers;
         ReadSchedulesForSave = cancellationToken => _dataService.GetCollectorSchedulesAsync(cancellationToken);
+        ReadRunTimesForSave = cancellationToken => _dataService.GetCollectorRunTimesAsync(cancellationToken);
         WriteSchedules = (serverId, rows, runTimeChanges, clearRunTimes) =>
             _dataService.SaveCollectorScheduleAsync(serverId, rows, runTimeChanges, clearRunTimes);
 
@@ -562,11 +566,12 @@ public partial class CollectorScheduleEditorWindow : Window
                worked out against an empty scope: no delete for a "Use default" cell, and an insert for every time the grid holds.
                No successful read, no write: after a failed run-time read the plan carries no run-time change and no clear, and
                after a failed schedule read the Save is refused (CollectorScheduleOverlay.BuildSavePlan). */
-            /* #11044: the schedule rows are read again first, and a Save whose fleet-wide rows changed since this window read them is
-               refused, so the run-time check and the server rows are never judged on fleet rows that are no longer stored. */
+            /* #11044, #11130: the schedule rows, and the run times when the plan writes one, are read again first, and a Save is
+               refused when the rows it writes changed since this window read them (the fleet rows under a server's own rows too), so
+               it never overwrites another session's change or is judged on rows that are no longer stored. */
             var plan = await CollectorScheduleOverlay.PlanSaveAsync(
                 editing, runTimes, scopeServerId, usesDefault, resetToDefaults, schedulesRead, runTimesRead,
-                scheduleRows, ReadSchedulesForSave, SaveReReadBound, _closing.Token);
+                scheduleRows, ReadSchedulesForSave, ReadRunTimesForSave, SaveReReadBound, _closing.Token);
             if (_closed)
             {
                 /* The window closed during the re-read: nothing is saved and nothing is shown. */
