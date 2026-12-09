@@ -314,6 +314,70 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval 
     }
 
     [Fact]
+    public async Task TheSlowReadSource_IsTheSlowestSections_WhicheverSectionNotesLast()
+    {
+        /* #11137: resize and maintenance each note a source from a hook inside the section, once the test releases that section's gate.
+           The test releases them in one order, then the other, waiting for each note before the next release, and takes maintenance as
+           the slower section (900 ms to 100 ms, the test's own times). Both calls keep maintenance's source and reason. */
+        await WithStoreAsync(tagged: true, null, async (postgres, ct) =>
+        {
+            var first = await SourceWhenNotedInOrderAsync(postgres, resizeFirst: true, ct);
+            var second = await SourceWhenNotedInOrderAsync(postgres, resizeFirst: false, ct);
+
+            Assert.Equal((ReadScope.SourceIntervalTable, "maintenance_hook"), first);
+            Assert.Equal(first, second);
+        });
+    }
+
+    /// <summary>#11137: one call with resize and maintenance noting their sources in the order given, and the source and reason the call's
+    /// scope keeps.</summary>
+    private static async Task<(string? Source, string? Reason)> SourceWhenNotedInOrderAsync(NpgsqlDataSource postgres, bool resizeFirst, CancellationToken ct)
+    {
+        var resizeGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var maintenanceGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resizeNoted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var maintenanceNoted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        DarlingMcpHeadroomResizeSection.TestOnlyBeforeQueryHoursRead.Value = async t =>
+        {
+            await resizeGate.Task.WaitAsync(t);
+            ReadScope.NoteSource(ReadScope.SourceRaw, "resize_hook");
+            resizeNoted.TrySetResult();
+        };
+        DarlingEngineCapability.ReasonsReadSeam.Value = async (collector, t) =>
+        {
+            if (collector != "job_history") return;
+            await maintenanceGate.Task.WaitAsync(t);
+            ReadScope.NoteSource(ReadScope.SourceIntervalTable, "maintenance_hook");
+            maintenanceNoted.TrySetResult();
+        };
+        DarlingMcpHeadroomTools.TestOnlySectionElapsedMs.Value = name => name switch { "maintenance" => 900, "resize" => 100, _ => 10 };
+        try
+        {
+            using var opened = ReadScope.Open(null);
+            var call = DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, ServerName, lookback_days: 14, as_of: AsOfText, cancellationToken: ct);
+            var (firstGate, firstNoted, secondGate, secondNoted) = resizeFirst
+                ? (resizeGate, resizeNoted, maintenanceGate, maintenanceNoted)
+                : (maintenanceGate, maintenanceNoted, resizeGate, resizeNoted);
+            firstGate.TrySetResult();
+            await firstNoted.Task.WaitAsync(ct);
+            secondGate.TrySetResult();
+            await secondNoted.Task.WaitAsync(ct);
+            var root = Parse(await call);
+
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            Assert.NotEqual("failed", root.GetProperty("resize").GetProperty("state").GetString());
+            Assert.Equal("ok", root.GetProperty("maintenance_status").GetString());
+            return (opened.Scope.Source, opened.Scope.SourceReason);
+        }
+        finally
+        {
+            DarlingMcpHeadroomResizeSection.TestOnlyBeforeQueryHoursRead.Value = null;
+            DarlingEngineCapability.ReasonsReadSeam.Value = null;
+            DarlingMcpHeadroomTools.TestOnlySectionElapsedMs.Value = null;
+        }
+    }
+
+    [Fact]
     public async Task OneCall_ReadsTheEngineKindOnce()
     {
         /* #11048: limits reads the engine kind, and ceilings, resize and plan_risk take it, so the registry's engine_kind is read once a
