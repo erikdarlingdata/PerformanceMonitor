@@ -210,9 +210,10 @@ public sealed class DarlingMcpHeadroomTools
             var resizeTask = TogetherAsync(together, DarlingMcpHeadroomResizeSection.ReadSectionAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, lookback_days, computed.Request, projection, DarlingMcpHeadroomResizeSection.ReadSeconds, logger, sectionsToken,
                 guardrailTripped: computed.Guardrail?.Tripped == true, knownEngineKind: limits.EngineKind));
             /* #10535: the plan risks of the top queries by CPU under data growth, read on every answer (quiet servers included) under the
-               section's own deadline, with the engine kind the limits read found. */
+               section's own deadline, with the engine kind the limits read found. #11048: its ranking takes the hours the CPU read found
+               holding a CPU sample over the same window, so the call scans the raw CPU rows once. */
             var planRiskTask = TogetherAsync(together, DarlingMcpHeadroomPlanRisk.ReadSectionAsync(postgres, resolved.ServerId, resolved.DisplayName, "get_headroom_projection", windowEnd, lookback_days,
-                DarlingMcpHeadroomPlanRisk.ReadSeconds, logger, sectionsToken, limits.EngineKind));
+                DarlingMcpHeadroomPlanRisk.ReadSeconds, logger, sectionsToken, limits.EngineKind, read.CpuHours.Select(h => h.HourUtc).ToList()));
             /* #10525: the storage section, read after the CPU projection so a storage failure never costs the CPU answer. */
             var storageTask = TogetherAsync(together, StorageProjectAsync(postgres, resolved.ServerId, DarlingMcpHeadroomTenants.StorageDatabaseName(database_name, tenantStorage), windowEnd, lookahead_days, boxed, cpuAnswered: true, logger, sectionsToken,
                 DarlingMcpHeadroomTenants.Addition(tenantStorage), DarlingMcpHeadroomTenants.UpperAddition(tenantStorage),

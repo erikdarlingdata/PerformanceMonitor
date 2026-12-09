@@ -363,12 +363,20 @@ WITH hours AS (
     AND   date_trunc('hour', coalesce(u.sample_time_utc, u.collection_time)) = ANY($4::timestamp[])
 ),";
 
+    /* #11048: the ranking's hours as the caller hands them, for a caller whose CPU read already holds the hours with a SQL Server CPU
+       sample by those rules, so the statement does not scan the raw CPU rows again. */
+    private const string PlanRiskRankGivenHours = @"
+WITH hours AS (
+    SELECT DISTINCT h.hour_utc
+    FROM unnest($4::timestamp[]) AS h (hour_utc)
+),";
+
     /// <summary>
     /// The plan-risk candidates in one statement (#10535): the query kind's CPU per hash from <paramref name="per"/>'s (consumer_key, cpu_ms)
-    /// arms, over the hours holding a CPU sample, summed per hash and ranked in the store, the $5 with the most CPU, ties to the smaller hash.
-    /// Each arm groups by hash only, so no per-hour row is built or carried up.
+    /// arms, over the hours holding a CPU sample (<paramref name="hoursCte"/>), summed per hash and ranked in the store, the $5 with the most
+    /// CPU, ties to the smaller hash. Each arm groups by hash only, so no per-hour row is built or carried up.
     /// </summary>
-    private static string PlanRiskRankSql(string per) => PlanRiskRankHours + $@"
+    private static string PlanRiskRankSql(string per, string hoursCte = PlanRiskRankHours) => hoursCte + $@"
 per AS ({per}
 )
 SELECT p.consumer_key, sum(p.cpu_ms) AS cpu_ms
@@ -398,14 +406,25 @@ LIMIT $5";
     GROUP BY 1";
 
     /// <summary>The ranking over the raw query_stats rows only, [$2, $3], a row collected at as_of in (#10677).</summary>
-    internal static readonly string PlanRiskRankRawSql = PlanRiskRankSql(PlanRiskRankRawArm("s.collection_time >= $2 AND s.collection_time <= $3"));
+    internal static readonly string PlanRiskRankRawSql = PlanRiskRankRawSqlOver(PlanRiskRankHours);
+
+    /// <summary><see cref="PlanRiskRankRawSql"/> over the caller's hours in $4 (#11048).</summary>
+    internal static readonly string PlanRiskRankRawGivenHoursSql = PlanRiskRankRawSqlOver(PlanRiskRankGivenHours);
+
+    private static string PlanRiskRankRawSqlOver(string hoursCte) =>
+        PlanRiskRankSql(PlanRiskRankRawArm("s.collection_time >= $2 AND s.collection_time <= $3"), hoursCte);
 
     /// <summary>
     /// The ranking over the stitched hourly (<see cref="CeilingsRollupPlaceholder"/>, alias f) for its whole hours [$6, $7) and the raw
     /// query_stats rows at the edges, [$2, $6) below and [$7, $3] above. A bucket counts only when its hour holds a CPU sample (the semi-join
     /// on hours), so each arm reads the same hours.
     /// </summary>
-    internal static readonly string PlanRiskRankStitchedSql = PlanRiskRankSql($@"
+    internal static readonly string PlanRiskRankStitchedSql = PlanRiskRankStitchedSqlOver(PlanRiskRankHours);
+
+    /// <summary><see cref="PlanRiskRankStitchedSql"/> over the caller's hours in $4 (#11048).</summary>
+    internal static readonly string PlanRiskRankStitchedGivenHoursSql = PlanRiskRankStitchedSqlOver(PlanRiskRankGivenHours);
+
+    private static string PlanRiskRankStitchedSqlOver(string hoursCte) => PlanRiskRankSql($@"
 {PlanRiskRankRawArm("s.collection_time >= $2 AND s.collection_time < $6")}
     UNION ALL
     SELECT
@@ -420,7 +439,7 @@ LIMIT $5";
     AND   f.query_hash IS NOT NULL
     GROUP BY f.query_hash
     UNION ALL
-{PlanRiskRankRawArm("s.collection_time >= $7 AND s.collection_time <= $3")}");
+{PlanRiskRankRawArm("s.collection_time >= $7 AND s.collection_time <= $3")}", hoursCte);
 
     /// <summary>
     /// The <paramref name="limit"/> query hashes with the most query_stats CPU at <paramref name="hoursUtc"/> inside [<paramref name="start"/>,
@@ -437,10 +456,25 @@ LIMIT $5";
 
     /// <summary><see cref="ReadPlanRiskCandidatesAsync(NpgsqlDataSource, int, DateTime, DateTime, IReadOnlyList{DateTime}, int, int, CancellationToken)"/>
     /// routed on the coverage <paramref name="coverageOf"/> answers, as the ceilings read routes its query kind.</summary>
-    internal static async Task<IReadOnlyList<PlanRiskCandidateCpu>> ReadPlanRiskCandidatesAsync(
+    internal static Task<IReadOnlyList<PlanRiskCandidateCpu>> ReadPlanRiskCandidatesAsync(
         NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, IReadOnlyList<DateTime> hoursUtc, int limit,
         int commandTimeoutSeconds, Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> coverageOf,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        ReadPlanRiskCandidatesAsync(postgres, serverId, start, end, hoursUtc, hoursHoldCpu: false, limit, commandTimeoutSeconds, coverageOf, cancellationToken);
+
+    /// <summary><see cref="ReadPlanRiskCandidatesAsync(NpgsqlDataSource, int, DateTime, DateTime, IReadOnlyList{DateTime}, int, int, Func{NpgsqlDataSource, CancellationToken, ValueTask{RollupCoverage}}, CancellationToken)"/>
+    /// over <paramref name="cpuHoursUtc"/>, the hours the caller's CPU read found holding a SQL Server CPU sample inside [start, end) by the
+    /// ranking's own rules (#11048): the statement takes them as they are and does not read the raw CPU rows.</summary>
+    internal static Task<IReadOnlyList<PlanRiskCandidateCpu>> ReadPlanRiskCandidatesOverCpuHoursAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, IReadOnlyList<DateTime> cpuHoursUtc, int limit,
+        int commandTimeoutSeconds, Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> coverageOf,
+        CancellationToken cancellationToken = default) =>
+        ReadPlanRiskCandidatesAsync(postgres, serverId, start, end, cpuHoursUtc, hoursHoldCpu: true, limit, commandTimeoutSeconds, coverageOf, cancellationToken);
+
+    private static async Task<IReadOnlyList<PlanRiskCandidateCpu>> ReadPlanRiskCandidatesAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, IReadOnlyList<DateTime> hoursUtc, bool hoursHoldCpu, int limit,
+        int commandTimeoutSeconds, Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> coverageOf,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(postgres);
         ArgumentNullException.ThrowIfNull(coverageOf);
@@ -455,7 +489,9 @@ LIMIT $5";
         var coverage = await coverageOf(postgres, cancellationToken);
         var (relation, rollupFrom, rollupTo) = await QueryRouteAsync(
             postgres, coverage, TimescaleSupport.QueryStatsHourlyView, TimescaleSupport.QueryStatsIoHourlyView, start, end, commandTimeoutSeconds, cancellationToken);
-        var sql = relation is null ? PlanRiskRankRawSql : PlanRiskRankStitchedSql.Replace(CeilingsRollupPlaceholder, relation, StringComparison.Ordinal);
+        var sql = relation is null
+            ? (hoursHoldCpu ? PlanRiskRankRawGivenHoursSql : PlanRiskRankRawSql)
+            : (hoursHoldCpu ? PlanRiskRankStitchedGivenHoursSql : PlanRiskRankStitchedSql).Replace(CeilingsRollupPlaceholder, relation, StringComparison.Ordinal);
         await using var command = CeilingsCommand(postgres, sql, serverId, start, end, hours, Math.Max(limit, 0), commandTimeoutSeconds);
         if (relation is not null)
         {

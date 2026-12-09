@@ -333,6 +333,42 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval 
     }
 
     [Fact]
+    public async Task OneCall_ScansTheRawCpuRowsOnce()
+    {
+        /* #11048: the plan_risk ranking takes the hours the CPU read found holding a CPU sample, so its statement is the one over the
+           given hours and the call reads the raw CPU rows only in the CPU read. A Wednesday 14:00 CPU peak with hourly query CPU gives
+           the ranking a query to rank. Counted through the statement capture every MCP read runs under. */
+        await WithStoreAsync(tagged: true, async (c, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "UPDATE collect.cpu_utilization_stats SET sqlserver_cpu_utilization = 95 WHERE server_id = $1 AND extract(dow FROM collection_time) = 3 AND extract(hour FROM collection_time) = 14",
+                ServerId);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
+SELECT extract(epoch FROM t)::bigint * 10 + p.n, t + interval '30 minutes', $1, $2, 'db', p.q, '0x0' || p.n::text, p.cpu * 274, p.cpu * 274, 10, 3600
+FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval '1 hour') AS t
+CROSS JOIN (VALUES (1, '0x01', 30000000::bigint), (2, '0x02', 70000000::bigint)) AS p(n, q, cpu)",
+                ServerId, ServerName, DarlingMcpTestData.Naive(AsOf.AddDays(-14)), DarlingMcpTestData.Naive(AsOf));
+        }, async (postgres, ct) =>
+        {
+            ReadStatementCapture.Register();
+            using var opened = ReadScope.Open(null);
+            var scope = opened.Scope;
+            scope.CaptureStatements = true;
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, ServerName, lookback_days: 14, as_of: AsOfText, cancellationToken: ct));
+
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            var planRisk = root.GetProperty("plan_risk");
+            Assert.NotEqual("failed", planRisk.GetProperty("state").GetString());
+            Assert.True(planRisk.GetProperty("queries_checked").GetInt32() > 0, planRisk.ToString());
+            var statements = scope.Snapshot();
+            Assert.Equal(1, statements.Count(s => s.Hash == StatementLabel.Hash(DarlingHeadroomReader.CpuHoursSql)));
+            Assert.Equal(1, statements.Count(s => s.Hash == StatementLabel.Hash(DarlingHeadroomReader.PlanRiskRankRawGivenHoursSql)));
+            Assert.Equal(0, statements.Count(s => s.Hash == StatementLabel.Hash(DarlingHeadroomReader.PlanRiskRankRawSql)));
+        });
+    }
+
+    [Fact]
     public async Task TheCallersOwnCancel_DuringTheMaintenanceRead_Propagates()
     {
         await WithStoreAsync(tagged: true, null, async (postgres, ct) =>

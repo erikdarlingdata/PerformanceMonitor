@@ -106,12 +106,15 @@ internal static class DarlingPlanRiskRead
     /// <param name="spillsReadDeadline">The spills read's own deadline. Null takes <see cref="SpillsReadSeconds"/>.</param>
     /// <param name="spillsBeforePlans">True reads the spills, then the plans and semaphores, one after the other, for a caller that holds
     /// one pooled connection for the read (#11075). False reads them side by side.</param>
+    /// <param name="cpuSampleHours">The UTC hours holding a SQL Server CPU sample over the same [start, end), as the projection's CPU read
+    /// (<see cref="DarlingHeadroomReader.CpuHoursSql"/>) found them (#11048). Given, the ranking takes them and does not read the raw CPU
+    /// rows again. Null ranks over the hours the statement reads itself.</param>
     internal static async Task<PlanRiskResult> ComputeAsync(
         NpgsqlDataSource postgres, int serverId, DateTime windowEnd, int lookbackDays, int commandTimeoutSeconds,
         Func<NpgsqlDataSource, CancellationToken, ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)>>? rollupsOf,
         Func<CancellationToken, Task>? beforePlanParse, CancellationToken token,
         Func<CancellationToken, Task>? beforePlansRead = null, Func<CancellationToken, Task>? beforeSpillsRead = null,
-        TimeSpan? spillsReadDeadline = null, bool spillsBeforePlans = false)
+        TimeSpan? spillsReadDeadline = null, bool spillsBeforePlans = false, IReadOnlyCollection<DateTime>? cpuSampleHours = null)
     {
         var end = DateTime.SpecifyKind(windowEnd, DateTimeKind.Utc);
         var start = end.AddDays(-lookbackDays);
@@ -119,14 +122,22 @@ internal static class DarlingPlanRiskRead
             .Select(i => CpuHeadroomEngine.HourOf(start).AddHours(i))
             .Where(h => h < end)
             .ToList();
+        if (cpuSampleHours is not null)
+        {
+            var sampled = cpuSampleHours.Select(h => DateTime.SpecifyKind(h, DateTimeKind.Utc)).ToHashSet();
+            hours = hours.Where(sampled.Contains).ToList();
+        }
+
         /* One ranking statement in the store over the hours holding a CPU sample: no other section reads the query kind at every hour
            of the lookback (ceilings reads only the crossing hours of the week), so there is no read to share. */
-        var ranked = rollupsOf is null
+        Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> coverageOf = rollupsOf is null
+            ? async (source, ct) => (await ComposeStoreAvailability.GetRollupsAsync(source, ct)).Coverage
+            : async (source, ct) => (await rollupsOf(source, ct)).Coverage;
+        var ranked = cpuSampleHours is null
             ? await DarlingHeadroomReader.ReadPlanRiskCandidatesAsync(
-                postgres, serverId, start, end, hours, DarlingHeadroomReader.PlanRiskCandidates, commandTimeoutSeconds, token)
-            : await DarlingHeadroomReader.ReadPlanRiskCandidatesAsync(
-                postgres, serverId, start, end, hours, DarlingHeadroomReader.PlanRiskCandidates, commandTimeoutSeconds,
-                async (source, ct) => (await rollupsOf(source, ct)).Coverage, token);
+                postgres, serverId, start, end, hours, DarlingHeadroomReader.PlanRiskCandidates, commandTimeoutSeconds, coverageOf, token)
+            : await DarlingHeadroomReader.ReadPlanRiskCandidatesOverCpuHoursAsync(
+                postgres, serverId, start, end, hours, DarlingHeadroomReader.PlanRiskCandidates, commandTimeoutSeconds, coverageOf, token);
         var top = Ranked(ranked);
         if (top.Count == 0)
         {
