@@ -18,8 +18,8 @@ using PerformanceMonitor.Analysis.PerfCast;
 
 namespace PerformanceMonitor.Darling.Storage;
 
-/// <summary>The plan of one query hash read from its newest <see cref="DarlingHeadroomReader.PlanRiskRecentRows"/> samples at or before
-/// as_of (#10535). <paramref name="Xml"/> is null when none was read, and <paramref name="TooLarge"/> then says one of those samples was not
+/// <summary>The plan of one query hash read from the samples of its ranked database among the hash's newest
+/// <see cref="DarlingHeadroomReader.PlanRiskWalkRows"/> inside the lookback (#10535, #11115). <paramref name="Xml"/> is null when none was read, and <paramref name="TooLarge"/> then says one of those samples was not
 /// stored for its size and no backlog copy was read.</summary>
 public sealed record PlanRiskStoredPlan(string QueryHash, string? Xml, string? DatabaseName, bool FromBacklog, bool TooLarge);
 
@@ -30,8 +30,10 @@ public sealed record PlanRiskPlansRead(IReadOnlyDictionary<string, PlanRiskStore
 /// <paramref name="Executions"/> their delta_execution_count, the executions of the intervals that spilled.</summary>
 public sealed record PlanRiskSpill(string QueryHash, long Spills, long Executions, DateTime LastSpillUtc);
 
-/// <summary>One plan-risk candidate: a query hash and its query_stats CPU over the lookback's hours holding a CPU sample (#10535).</summary>
-public sealed record PlanRiskCandidateCpu(string QueryHash, double CpuMs);
+/// <summary>One plan-risk candidate: a query hash and its query_stats CPU over the lookback's hours holding a CPU sample, summed across
+/// its databases (#10535). <paramref name="DatabaseName"/> is the database with the most of that CPU, ties to the name that sorts first
+/// ordinal, and <paramref name="OtherDatabases"/> counts its other databases with CPU in those hours (#11115).</summary>
+public sealed record PlanRiskCandidateCpu(string QueryHash, double CpuMs, string? DatabaseName = null, int OtherDatabases = 0);
 
 public static partial class DarlingHeadroomReader
 {
@@ -39,11 +41,22 @@ public static partial class DarlingHeadroomReader
     public const int PlanRiskCandidates = 10;
 
     /// <summary>
-    /// How many of a candidate's newest query_stats samples at or before as_of the plan read looks at (#10535). A hash whose newest 100
-    /// samples carry no plan has its plan capture off or its plan too large for the store, and an older plan would be the plan of a query
-    /// that has since changed, so the read never walks the hash's whole history: each candidate costs at most this many index rows.
+    /// How many of a candidate's newest query_stats samples the plan read looks at (#10535, #11115): the samples of its ranked database
+    /// among the hash's newest <see cref="PlanRiskWalkRows"/> inside the lookback, (lookback start, as_of]. A hash whose newest 100 samples
+    /// carry no plan has its plan capture off or its plan too large for the store, and an older plan would be the plan of a query that has
+    /// since changed.
     /// </summary>
     public const int PlanRiskRecentRows = 100;
+
+    /// <summary>
+    /// How many rows the plan read walks per candidate (#11115): the hash's newest samples inside the lookback across all its databases,
+    /// in the read's tie order, among which its ranked database's are kept. It is <see cref="PlanRiskRecentRows"/>, so a candidate costs
+    /// what one walk of the hash's newest rows costs. The database is not in idx_query_stats_server_hash_time, so a wider walk reaches
+    /// older chunks for every hash whose ranked database holds fewer than the kept rows among them, and on a compressed chunk that
+    /// decompresses the server's batches (query_stats compresses segmented by server_id). A ranked database with no sample among these
+    /// rows has no plan read: the hash counts in plans_missing and its row still names that database.
+    /// </summary>
+    public const int PlanRiskWalkRows = PlanRiskRecentRows;
 
     /// <summary>
     /// How many times the plan read runs for a hash whose picked plan is gzip content that inflates to no content (#10992). The store cannot
@@ -71,11 +84,17 @@ public static partial class DarlingHeadroomReader
     /// <summary>
     /// The plan read (#10535), one statement for every candidate. $1 server_id, $2 the hashes (text[]), $3 as_of, $4 the capture cap in
     /// bytes, $5 the lookback start, $6 <see cref="PlanRiskRecentRows"/>, $7 the digests whose gzip content inflated to no content in an
-    /// earlier read of this call (bytea[], empty on the first).
+    /// earlier read of this call (bytea[], empty on the first), $8 each hash's database (text[], in $2's order, a null element for rows
+    /// with no database name), $9 <see cref="PlanRiskWalkRows"/>.
     /// <list type="bullet">
-    /// <item>recent: each hash's newest $6 query_stats rows at or before as_of, one LIMIT read per hash on idx_query_stats_server_hash_time,
-    /// carrying small columns only: no plan text leaves the table here, but the content test reads the first toast chunk of each row's
-    /// inline xml (below). Rows at one collection_time keep picked's tie order (#10978): one
+    /// <item>recent: each hash's rows in its database among the hash's newest $9 rows in ($5, $3] (#11115), at most $6. The inner walk is
+    /// one LIMIT $9 read per hash over (server_id, query_hash, collection_time) across all its databases, on
+    /// idx_query_stats_server_hash_time where the store has it, so each candidate reads no further back than the hash's newest $9 rows
+    /// however few samples its database holds (on a hypertable, the hash's rows in each chunk the walk crosses, newest chunk first, until
+    /// it holds $9), and none from before the lookback start. The database is a filter on those rows, then LIMIT $6. A database with no sample
+    /// among them reads no plan, and the hash counts in plans_missing. No content test runs in the inner walk: the xml
+    /// column passes through it unread, and the content test reads the first toast chunk of each kept row's inline xml (below), at most $6
+    /// per hash. Rows at one collection_time keep picked's tie order (#10978), in both walks: one
     /// hash can hold more than $6 rows at its newest time (one per cached plan of an unparameterized query), and the cut keeps the larger
     /// grants. The index gives collection_time order, so the other keys sort only the rows within one collection_time.</item>
     /// <item>picked: the newest of those rows whose plan is still stored (inline xml, or a digest whose plan dimension row holds content), ties
@@ -108,26 +127,47 @@ WITH recent AS MATERIALIZED (
         r.statement_start_offset,
         r.statement_end_offset,
         r.database_name
-    FROM unnest($2::text[]) AS h(query_hash)
+    FROM unnest($2::text[], $8::text[]) AS h(query_hash, database_name)
     CROSS JOIN LATERAL (
         SELECT
-            s.collection_id,
-            s.collection_time,
-            s.query_plan_digest,
-            s.query_plan_xml IS NOT NULL AND (substr(s.query_plan_xml, 1, 64) ~ '[^ \t\r\n\uFEFF]' OR s.query_plan_xml ~ '[^ \t\r\n\uFEFF]') AS has_inline,
-            s.query_plan_xml_bytes,
-            s.max_grant_kb,
-            s.plan_handle,
-            s.sql_handle,
-            s.statement_start_offset,
-            s.statement_end_offset,
-            s.database_name
-        FROM collect.query_stats AS s
-        WHERE s.server_id = $1
-        AND   s.query_hash = h.query_hash
-        AND   s.collection_time <= $3
-        ORDER BY s.collection_time DESC, s.max_grant_kb DESC NULLS LAST, s.query_plan_digest DESC NULLS LAST, s.collection_id DESC
-        LIMIT $6
+            k.collection_id,
+            k.collection_time,
+            k.query_plan_digest,
+            k.query_plan_xml IS NOT NULL AND (substr(k.query_plan_xml, 1, 64) ~ '[^ \t\r\n\uFEFF]' OR k.query_plan_xml ~ '[^ \t\r\n\uFEFF]') AS has_inline,
+            k.query_plan_xml_bytes,
+            k.max_grant_kb,
+            k.plan_handle,
+            k.sql_handle,
+            k.statement_start_offset,
+            k.statement_end_offset,
+            k.database_name
+        FROM (
+            SELECT w.*
+            FROM (
+                SELECT
+                    s.collection_id,
+                    s.collection_time,
+                    s.query_plan_digest,
+                    s.query_plan_xml,
+                    s.query_plan_xml_bytes,
+                    s.max_grant_kb,
+                    s.plan_handle,
+                    s.sql_handle,
+                    s.statement_start_offset,
+                    s.statement_end_offset,
+                    s.database_name
+                FROM collect.query_stats AS s
+                WHERE s.server_id = $1
+                AND   s.query_hash = h.query_hash
+                AND   s.collection_time > $5
+                AND   s.collection_time <= $3
+                ORDER BY s.collection_time DESC, s.max_grant_kb DESC NULLS LAST, s.query_plan_digest DESC NULLS LAST, s.collection_id DESC
+                LIMIT $9
+            ) AS w
+            WHERE w.database_name IS NOT DISTINCT FROM h.database_name
+            ORDER BY w.collection_time DESC, w.max_grant_kb DESC NULLS LAST, w.query_plan_digest DESC NULLS LAST, w.collection_id DESC
+            LIMIT $6
+        ) AS k
     ) AS r
 ),
 picked AS (
@@ -231,27 +271,37 @@ AND   s.delta_spills > 0
 GROUP BY s.query_hash";
 
     /// <summary>
-    /// The plans of <paramref name="queryHashes"/> from each one's newest <see cref="PlanRiskRecentRows"/> samples collected at or before
-    /// <paramref name="asOf"/>, the backlog copy for a hash with no plan among them and a too-large row, and the highest grant among those
+    /// The plans of <paramref name="queries"/> from each hash's samples in its database (a null database matches rows with no database
+    /// name) among the hash's newest <see cref="PlanRiskWalkRows"/> samples collected after <paramref name="lookbackStart"/> and at or
+    /// before <paramref name="asOf"/>, the backlog copy for a hash with no plan among them and a too-large row, and the highest grant among those
     /// samples (<see cref="PlanRiskPlanReadSql"/>). One statement for every hash, run again only for the hashes whose picked gzip content
     /// inflated to no content, at most <see cref="PlanRiskPickRounds"/> times in all. The grant is the first read's, over every hash.
     /// </summary>
     public static async Task<PlanRiskPlansRead> ReadPlanRiskPlansAsync(
-        NpgsqlDataSource postgres, int serverId, IReadOnlyCollection<string> queryHashes, DateTime lookbackStart, DateTime asOf,
-        long captureCapBytes, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
+        NpgsqlDataSource postgres, int serverId, IReadOnlyCollection<(string QueryHash, string? DatabaseName)> queries, DateTime lookbackStart,
+        DateTime asOf, long captureCapBytes, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(postgres);
-        ArgumentNullException.ThrowIfNull(queryHashes);
-        var hashes = queryHashes.Where(h => !string.IsNullOrEmpty(h)).Distinct(StringComparer.Ordinal).ToArray();
+        ArgumentNullException.ThrowIfNull(queries);
+        /* One database per hash: the first one given for it. */
+        var databaseOf = new Dictionary<string, string?>(StringComparer.Ordinal);
+        foreach (var (hash, database) in queries)
+        {
+            if (!string.IsNullOrEmpty(hash))
+            {
+                databaseOf.TryAdd(hash, database);
+            }
+        }
+
         var plans = new Dictionary<string, PlanRiskStoredPlan>(StringComparer.Ordinal);
-        if (hashes.Length == 0)
+        if (databaseOf.Count == 0)
         {
             return new PlanRiskPlansRead(plans, null);
         }
 
         long? largest = null;
         var excluded = new List<byte[]>();
-        string[] pending = hashes;
+        string[] pending = databaseOf.Keys.ToArray();
         for (int round = 0; round < PlanRiskPickRounds && pending.Length > 0; round++)
         {
             var again = new List<string>();
@@ -264,6 +314,8 @@ GROUP BY s.query_hash";
             command.Parameters.AddWithValue(DateTime.SpecifyKind(lookbackStart, DateTimeKind.Unspecified));
             command.Parameters.AddWithValue(PlanRiskRecentRows);
             command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Bytea, excluded.ToArray());
+            command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Text, pending.Select(h => databaseOf[h]).ToArray());
+            command.Parameters.AddWithValue(PlanRiskWalkRows);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
@@ -372,28 +424,41 @@ WITH hours AS (
 ),";
 
     /// <summary>
-    /// The plan-risk candidates in one statement (#10535): the query kind's CPU per hash from <paramref name="per"/>'s (consumer_key, cpu_ms)
-    /// arms, over the hours holding a CPU sample (<paramref name="hoursCte"/>), summed per hash and ranked in the store, the $5 with the most
-    /// CPU, ties to the smaller hash. Each arm groups by hash only, so no per-hour row is built or carried up.
+    /// The plan-risk candidates in one statement (#10535): the query kind's CPU per hash from <paramref name="per"/>'s (consumer_key,
+    /// database_name, cpu_ms) arms, over the hours holding a CPU sample (<paramref name="hoursCte"/>), summed per hash across its databases
+    /// and ranked in the store, the $5 with the most CPU, ties to the smaller hash. Each arm groups by hash and database only, so no per-hour
+    /// row is built or carried up. Each hash's database is the one with the most of its CPU, ties to the name that sorts first ordinal, a null
+    /// name last (#11115), and other_databases counts its other databases with CPU above 0, from the same rows.
     /// </summary>
     private static string PlanRiskRankSql(string per, string hoursCte = PlanRiskRankHours) => hoursCte + $@"
 per AS ({per}
+),
+by_database AS (
+    SELECT p.consumer_key, p.database_name, sum(p.cpu_ms) AS cpu_ms
+    FROM per AS p
+    GROUP BY p.consumer_key, p.database_name
 )
-SELECT p.consumer_key, sum(p.cpu_ms) AS cpu_ms
-FROM per AS p
-GROUP BY p.consumer_key
-HAVING sum(p.cpu_ms) > 0
-ORDER BY sum(p.cpu_ms) DESC, p.consumer_key
+SELECT
+    b.consumer_key,
+    sum(b.cpu_ms) AS cpu_ms,
+    (array_agg(b.database_name ORDER BY b.cpu_ms DESC, b.database_name COLLATE ""C"" NULLS LAST) FILTER (WHERE b.cpu_ms > 0))[1] AS database_name,
+    greatest(count(*) FILTER (WHERE b.cpu_ms > 0) - 1, 0)::integer AS other_databases
+FROM by_database AS b
+GROUP BY b.consumer_key
+HAVING sum(b.cpu_ms) > 0
+ORDER BY sum(b.cpu_ms) DESC, b.consumer_key
 LIMIT $5";
 
     /// <summary>
     /// The raw query_stats rows in one time range (<paramref name="time"/>) whose collection_time hour is one of the ranking's hours, CPU
-    /// per hash. Each row is counted by the ceilings read's own rules (<see cref="CeilingsRawCpuMs"/> and <see cref="PerfCastRawCpu.Counts"/>):
-    /// in an edge hour only the part of its interval inside the window and that hour, in a whole hour the whole row.
+    /// per hash and database. Each row is counted by the ceilings read's own rules (<see cref="CeilingsRawCpuMs"/> and
+    /// <see cref="PerfCastRawCpu.Counts"/>): in an edge hour only the part of its interval inside the window and that hour, in a whole hour
+    /// the whole row.
     /// </summary>
     private static string PlanRiskRankRawArm(string time) => $@"
     SELECT
         {QueryKey} AS consumer_key,
+        s.database_name,
         {CeilingsRawCpuMs} AS cpu_ms
     FROM collect.query_stats AS s
     WHERE s.server_id = $1
@@ -403,7 +468,7 @@ LIMIT $5";
     AND   s.sample_interval_seconds IS DISTINCT FROM 0
     AND   {PerfCastRawCpu.Counts("s.")}
     AND   {QueryFilter}
-    GROUP BY 1";
+    GROUP BY 1, 2";
 
     /// <summary>The ranking over the raw query_stats rows only, [$2, $3], a row collected at as_of in (#10677).</summary>
     internal static readonly string PlanRiskRankRawSql = PlanRiskRankRawSqlOver(PlanRiskRankHours);
@@ -429,6 +494,7 @@ LIMIT $5";
     UNION ALL
     SELECT
         f.query_hash AS consumer_key,
+        f.database_name,
         sum(f.worker_time_sum)::double precision / 1000.0 AS cpu_ms
     FROM {CeilingsRollupPlaceholder}
     WHERE f.server_id = $1
@@ -437,7 +503,7 @@ LIMIT $5";
     AND   f.bucket IN (SELECT h.hour_utc FROM hours AS h)
     AND   f.worker_time_sum IS NOT NULL
     AND   f.query_hash IS NOT NULL
-    GROUP BY f.query_hash
+    GROUP BY f.query_hash, f.database_name
     UNION ALL
 {PlanRiskRankRawArm("s.collection_time >= $7 AND s.collection_time <= $3")}", hoursCte);
 
@@ -502,7 +568,8 @@ LIMIT $5";
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            candidates.Add(new PlanRiskCandidateCpu(reader.GetString(0), reader.GetDouble(1)));
+            candidates.Add(new PlanRiskCandidateCpu(
+                reader.GetString(0), reader.GetDouble(1), reader.IsDBNull(2) ? null : reader.GetString(2), reader.GetInt32(3)));
         }
 
         return candidates;
