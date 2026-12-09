@@ -405,6 +405,8 @@ public sealed class ViewerAlertRulesLiveTests
         var ct = TestContext.Current.CancellationToken;
         await MigrateAsync(cs, ct);
         var role = "vw_gate_" + Guid.NewGuid().ToString("N")[..12];
+        /* The role has a password, so the connect works on a store that authenticates by password as well as under trust (#11165). */
+        const string RolePassword = "vw-gate-live-pw";
         var bodySucceeded = false;
         try
         {
@@ -413,7 +415,7 @@ public sealed class ViewerAlertRulesLiveTests
                 await admin.OpenAsync(ct);
                 foreach (var sql in new[]
                 {
-                    $"CREATE ROLE {role} LOGIN",
+                    $"CREATE ROLE {role} LOGIN PASSWORD '{RolePassword}'",
                     $"GRANT USAGE ON SCHEMA config TO {role}",
                     $"GRANT SELECT ON config.custom_alert_rules TO {role}",
                     // Holds what the mute-rule and dismiss probes ask for, but not the rules table's write grants.
@@ -425,7 +427,7 @@ public sealed class ViewerAlertRulesLiveTests
                 }
             }
 
-            var roleCs = new NpgsqlConnectionStringBuilder(cs) { Username = role, Password = null }.ConnectionString;
+            var roleCs = new NpgsqlConnectionStringBuilder(cs) { Username = role, Password = RolePassword }.ConnectionString;
             await using (var viewer = new ViewerDataService(roleCs))
             {
                 Assert.False(await viewer.DetectReadOnlyAsync(ct), "the mute-rule probe says writable");

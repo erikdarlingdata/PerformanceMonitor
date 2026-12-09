@@ -113,13 +113,15 @@ BEGIN
     END IF;
     RETURN true;
 END $$", ct);
-            await ExecAsync(connection, "CREATE ROLE " + role + " LOGIN", ct);
+            /* The role has a password, so the connect works on a store that authenticates by password as well as under trust (#11165). */
+            const string RolePassword = "qs-deadline-live-pw";
+            await ExecAsync(connection, "CREATE ROLE " + role + " LOGIN PASSWORD '" + RolePassword + "'", ct);
             await ExecAsync(connection, "GRANT USAGE ON SCHEMA collect, config, public TO " + role, ct);
             await ExecAsync(connection, "GRANT SELECT ON ALL TABLES IN SCHEMA collect, config TO " + role, ct);
             await ExecAsync(connection, "ALTER TABLE collect.query_store_interval_wide ENABLE ROW LEVEL SECURITY", ct);
             await ExecAsync(connection, "CREATE POLICY qs_slow ON collect.query_store_interval_wide FOR SELECT TO " + role + " USING (public.qs_slow_gate())", ct);
 
-            var slowRole = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Username = role, Password = null }.ConnectionString;
+            var slowRole = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Username = role, Password = RolePassword }.ConnectionString;
             var gridEnd = WindowStart.AddDays(3);
             var slicerStart = WindowStart.AddDays(-22);
             var slicerEnd = WindowStart.AddDays(8);

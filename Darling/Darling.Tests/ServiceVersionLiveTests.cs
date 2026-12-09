@@ -34,6 +34,9 @@ public sealed class ServiceVersionLiveTests
 
     private const string SkipReason = "Set DARLING_TEST_PG to run the service version live pins (each mints its own scratch database).";
 
+    /* The role a test connects as has a password, so the connect works on a store that authenticates by password as well as under trust (#11165). */
+    private const string RolePassword = "service-version-live-pw";
+
     [Fact]
     public async Task TheReader_ReturnsEveryHostsRow_InHostOrder_WithMicrosecondTimes()
     {
@@ -115,8 +118,8 @@ public sealed class ServiceVersionLiveTests
         try
         {
             /* A login that can connect but was granted nothing on the config schema: the SELECT fails with 42501, not 42P01. */
-            await ExecAsync(owner, $"CREATE ROLE {role} LOGIN NOSUPERUSER; GRANT CONNECT ON DATABASE \"{scratch.DatabaseName}\" TO {role};", ct);
-            var builder = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Username = role, Pooling = false };
+            await ExecAsync(owner, $"CREATE ROLE {role} LOGIN NOSUPERUSER PASSWORD '{RolePassword}'; GRANT CONNECT ON DATABASE \"{scratch.DatabaseName}\" TO {role};", ct);
+            var builder = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Username = role, Password = RolePassword, Pooling = false };
             await using var noAccess = NpgsqlDataSource.Create(builder.ConnectionString);
 
             var ex = await Assert.ThrowsAsync<PostgresException>(() => ServiceVersionTable.ReadAsync(noAccess, 15, ct));
