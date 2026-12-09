@@ -310,12 +310,13 @@ internal static partial class DarlingDataReader
     /// a miss. <paramref name="VcoreCount"/> is the vCore count the collector parses from an Azure SQL Database's
     /// service objective (null off Azure SQL Database, and for a DTU-model objective or an elastic pool, which name no vCores) — what
     /// the database is given there, where <paramref name="CpuCount"/> is the schedulers it can see (possibly more than its vCores) and
-    /// the memory, socket, cores-per-socket and hyperthread figures beside it describe the HOST.</summary>
+    /// the memory, socket, cores-per-socket and hyperthread figures beside it describe the HOST. <paramref name="SqlServerStartTime"/> is the instance start in the
+    /// server's LOCAL wall clock (#11197), null where the engine did not report it; <c>get_server_properties</c> moves it to UTC with the offset and zone above.</summary>
     public sealed record ServerPropertiesReadRow(
         DateTime CollectionTime, string Edition, string ProductVersion, string ProductLevel, string? ProductUpdateLevel,
         int EngineEdition, int CpuCount, int HyperthreadRatio, long PhysicalMemoryMb, int SocketCount, int CoresPerSocket,
         bool IsHadrEnabled, bool IsClustered, string? EnterpriseFeatures, string? ServiceObjective,
-        int? UtcOffsetMinutes = null, string? TimeZoneId = null, int? VcoreCount = null);
+        int? UtcOffsetMinutes = null, string? TimeZoneId = null, int? VcoreCount = null, DateTime? SqlServerStartTime = null);
 
     /* ─────────────────────────── CPU ─────────────────────────── */
 
@@ -5746,7 +5747,8 @@ FROM config.config_collector_schedules";
             service_objective,
             utc_offset_minutes,
             time_zone_id,
-            vcore_count
+            vcore_count,
+            sqlserver_start_time
         FROM server_properties
         WHERE server_id = $1
         ORDER BY collection_time DESC
@@ -5785,7 +5787,9 @@ FROM config.config_collector_schedules";
                would claim UTC of a row that never recorded one, and an empty zone would claim a name. */
             reader.IsDBNull(15) ? null : reader.GetInt32(15),
             reader.IsDBNull(16) ? null : reader.GetString(16),
-            reader.IsDBNull(17) ? null : reader.GetInt32(17));
+            reader.IsDBNull(17) ? null : reader.GetInt32(17),
+            /* #11197: the instance start in the server's LOCAL wall clock; null where the engine did not report it. */
+            reader.IsDBNull(18) ? null : reader.GetDateTime(18));
     }
 
     /* ─────────────────────────── parameter helpers ─────────────────────────── */
