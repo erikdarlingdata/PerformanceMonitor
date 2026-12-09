@@ -10,7 +10,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
-using System.Text.RegularExpressions;
 using PerformanceMonitor.Darling.Service;
 using Xunit;
 
@@ -86,13 +85,6 @@ public sealed class DarlingAlertReadAdapterNewestSampleTests
         return columns;
     }
 
-    /// <summary>The ordinal each <c>NewestSampleUtc = reader.IsDBNull(N) ...</c> reads, in source order.</summary>
-    private static List<(int Position, int Ordinal)> ReaderOrdinals(string source) =>
-        Regex.Matches(
-                source,
-                @"NewestSampleUtc = reader\.IsDBNull\((\d+)\) \? null : DateTime\.SpecifyKind\(reader\.GetDateTime\(\1\), DateTimeKind\.Utc\)")
-            .Select(m => (m.Index, int.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture)))
-            .ToList();
 
     public static IEnumerable<object[]> Reads() => new[]
     {

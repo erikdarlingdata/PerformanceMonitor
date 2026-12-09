@@ -9,7 +9,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -200,60 +199,5 @@ public sealed class MuteRuleReloadRetentionTests
     /* ---------------- helpers ---------------- */
 
 
-    /// <summary>
-    /// One named member's body, in both spellings at the same offsets.
-    ///
-    /// <para>Both are needed and for opposite reasons. A keyword scan has to read STRIPPED source or the
-    /// paragraph explaining why a <c>catch</c> is gone satisfies a scan for one — every member this file
-    /// reads now carries such a paragraph. A scan for a read name or a table name has to read RAW source,
-    /// because those live in string literals and stripping blanks them. Returning one value carrying both
-    /// keeps a call site from reaching for whichever it happens to have.</para>
-    /// </summary>
-    private static (string Raw, string Stripped) Member(string source, string member)
-    {
-        var stripped = CSharpSourceWalker.StripCommentsAndStrings(source);
 
-        var decl = Regex.Match(
-            stripped,
-            @"^[ \t]*(?:private|internal|public|protected)[^\r\n=]*?\b" + Regex.Escape(member) + @"\s*\(",
-            RegexOptions.Multiline);
-
-        Assert.True(decl.Success, $"{member} has no declaration — a rename has moved it out from under this pin");
-
-        var open = stripped.IndexOf('{', decl.Index);
-        Assert.True(open > 0, $"{member} has no block body");
-
-        var body = CSharpSourceWalker.BraceBalanced(stripped, open);
-        return (source[open..(open + body.Length)], body);
-    }
-
-    /// <summary>
-    /// The innermost <c>try { … }</c> block containing <paramref name="offset"/>, or null when the offset
-    /// sits in no try at all. Every try in the file is brace-balanced and the TIGHTEST enclosing one wins,
-    /// rather than trusting the nearest preceding <c>try</c> token — a call in a sibling block after an
-    /// unrelated try would otherwise read as guarded.
-    /// </summary>
-    private static (int Start, int End)? EnclosingTryBlock(string stripped, int offset)
-    {
-        (int Start, int End)? tightest = null;
-
-        foreach (Match m in Regex.Matches(stripped, @"\btry\s*\{"))
-        {
-            var open = stripped.IndexOf('{', m.Index);
-            var block = CSharpSourceWalker.BraceBalanced(stripped, open);
-            var end = open + block.Length;
-
-            if (offset <= open || offset >= end)
-            {
-                continue;
-            }
-
-            if (tightest is null || open > tightest.Value.Start)
-            {
-                tightest = (open, end);
-            }
-        }
-
-        return tightest;
-    }
 }

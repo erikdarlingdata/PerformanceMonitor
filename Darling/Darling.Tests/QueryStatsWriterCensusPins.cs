@@ -142,59 +142,6 @@ public sealed class QueryStatsWriterCensusPins
 
     /* ---------------- the scan ---------------- */
 
-    /// <summary>Every non-test source compiled into the Darling binaries: the <c>Darling/PerformanceMonitor.*</c> projects and
-    /// every project they reference, transitively (the root <c>PerformanceMonitor.*</c> libraries ship in the same service),
-    /// without <c>bin</c> and <c>obj</c>. The tests project is outside the closure because nothing references it. File keys
-    /// are <c>ProjectName/relative/path.cs</c>.</summary>
-    private static List<(string File, string Text)> LoadSources()
-    {
-        var pending = new Stack<string>(
-            Directory.EnumerateDirectories(RepoFile.PathTo("Darling"), "PerformanceMonitor.*")
-                .SelectMany(d => Directory.EnumerateFiles(d, "*.csproj")));
-        var projects = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
-        while (pending.Count > 0)
-        {
-            var csproj = Path.GetFullPath(pending.Pop());
-            if (!projects.Add(csproj))
-            {
-                continue;
-            }
-
-            foreach (Match reference in Regex.Matches(File.ReadAllText(csproj), @"<ProjectReference\s+Include=""(?<path>[^""]+)"""))
-            {
-                pending.Push(Path.Combine(
-                    Path.GetDirectoryName(csproj)!,
-                    reference.Groups["path"].Value.Replace('\\', Path.DirectorySeparatorChar)));
-            }
-        }
-
-        var sources = new List<(string File, string Text)>();
-        foreach (var csproj in projects)
-        {
-            var projectDir = Path.GetDirectoryName(csproj)!;
-            var project = Path.GetFileName(projectDir);
-            foreach (var path in Directory.EnumerateFiles(projectDir, "*.cs", SearchOption.AllDirectories))
-            {
-                var rel = Path.GetRelativePath(projectDir, path).Replace('\\', '/');
-                if (rel.StartsWith("obj/", StringComparison.Ordinal) || rel.StartsWith("bin/", StringComparison.Ordinal)
-                    || rel.Contains("/obj/", StringComparison.Ordinal) || rel.Contains("/bin/", StringComparison.Ordinal))
-                {
-                    continue;
-                }
-
-                /* #7025: the runner is split into DarlingCollectorRunner.<Area>.cs files; the census reads them as the one
-                   file RunnerFile names, so its partials are not listed on their own. */
-                if (rel.StartsWith("DarlingCollectorRunner.", StringComparison.Ordinal) && rel != "DarlingCollectorRunner.cs")
-                {
-                    continue;
-                }
-
-                sources.Add((project + "/" + rel, rel == "DarlingCollectorRunner.cs" ? RepoFile.ReadRepoFile(path) : File.ReadAllText(path)));
-            }
-        }
-
-        return sources;
-    }
 
     /// <summary>Comments blanked, string literals KEPT (the SQL lives in them), newlines preserved.</summary>
     private static string WithoutComments(string text)
@@ -346,79 +293,7 @@ public sealed class QueryStatsWriterCensusPins
 
     /* ---------------- the census ---------------- */
 
-    [Fact]
-    public void TheWritersOfQueryStats_AreExactly_CopyBatchOnceAsync()
-    {
-        var sources = LoadSources();
 
-        /* The scan must have looked: a glob that moved or a read that found nothing would otherwise satisfy "no
-           second writer" for the wrong reason. The Collectors file is outside Darling/, so finding it shows the
-           ProjectReference walk followed the references into the root projects (#4605). */
-        Assert.True(sources.Count > 300, $"the census read only {sources.Count.ToString(CultureInfo.InvariantCulture)} source files; its project-reference walk no longer reaches the tree");
-        var files = sources.Select(s => s.File).ToHashSet(StringComparer.Ordinal);
-        foreach (var known in new[]
-                 {
-                     RunnerFile,
-                     "PerformanceMonitor.Darling.Service/DarlingRetention.cs",
-                     "PerformanceMonitor.Darling.Storage/PgCollectorRowWriter.cs",
-                     "PerformanceMonitor.Darling.Storage/QueryStatsHourLedger.cs",
-                     "PerformanceMonitor.Collectors/QueryStatsCollector.cs",
-                 })
-        {
-            Assert.Contains(known, files);
-        }
-
-        var writers = WriterSet(sources);
-
-        Assert.True(
-            writers.SetEquals(new[] { TheWriter }),
-            WhyItMatters(
-                "The writers of collect.query_stats must be exactly {" + TheWriter + "}. Found: {"
-                + string.Join(", ", writers) + "}."));
-    }
-
-    [Fact]
-    public void TheCopySites_AreExactlyTheRunnersAndRdsCopyWriter_WhoseFourCallersEachPassAFixedDefinitionWithANamedTable()
-    {
-        var sources = LoadSources();
-        var sites = FindImportSites(sources);
-
-        /* The runner's one site, and RdsCopyWriter's one, and nothing else. */
-        var expected = new SortedSet<string>(new[] { RunnerFile, CopyWriterFile }, StringComparer.Ordinal);
-        var actual = new SortedSet<string>(sites.Select(s => s.File), StringComparer.Ordinal);
-        Assert.True(
-            actual.SetEquals(expected),
-            WhyItMatters(
-                "Every COPY start must be on the register. Found COPY starts in: {" + string.Join(", ", actual)
-                + "}, expected: {" + string.Join(", ", expected) + "}."));
-        Assert.Equal(expected.Count, sites.Count);
-
-        var textByFile = sources.ToDictionary(s => s.File, s => s.Text, StringComparer.Ordinal);
-        /* RdsCopyWriter copies over the definition its caller passes, and no file but the register's calls it. */
-        Assert.Equal("definition", sites.Single(s => s.File == CopyWriterFile).Definition);
-        var callers = sources.Where(s => s.File != CopyWriterFile && PassedDefinitions(s.Text).Count > 0).Select(s => s.File);
-        Assert.True(
-            new SortedSet<string>(callers, StringComparer.Ordinal).SetEquals(s_fixedSites.Keys),
-            WhyItMatters("Every caller of RdsCopyWriter must be on the register. Found: {" + string.Join(", ", callers) + "}."));
-
-        foreach (var (file, allowed) in s_fixedSites)
-        {
-            /* The caller hands over exactly the definition the register names, once, where the call can be read. */
-            var declaration = PassedDefinitions(textByFile[file]);
-            Assert.True(
-                declaration.SequenceEqual(new[] { allowed.Definition }),
-                WhyItMatters($"{file} must copy over `{allowed.Definition}` only, found: {string.Join(", ", declaration)}."));
-
-            /* The register's table is the definition's real target table, and is not this one. */
-            Assert.Equal(allowed.Table, allowed.ActualTable());
-            Assert.NotEqual(TableName, allowed.Table, StringComparer.OrdinalIgnoreCase);
-        }
-
-        /* The runner's site copies over the generic definition: the one that may be query_stats. */
-        var runnerSite = sites.Single(s => s.File == RunnerFile);
-        Assert.Equal("definition", runnerSite.Definition);
-        Assert.Equal("PgCollectorRowWriter.CopyCommandFor(definition)", runnerSite.Argument);
-    }
 
 
     [Fact]

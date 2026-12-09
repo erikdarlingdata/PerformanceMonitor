@@ -78,82 +78,9 @@ public class StoreLogSeverityLocaleTests
     // ── Deriving each side ────────────────────────────────────────────────────────────────
 
 
-    /// <summary>Every <c>ConfMarkerV*</c> constant the class declares, by name and value.</summary>
-    private static (string Name, string Value)[] DeclaredConfMarkers() =>
-        typeof(DarlingManagedPostgres)
-            .GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)
-            .Where(f => f.IsLiteral
-                        && f.FieldType == typeof(string)
-                        && f.Name.StartsWith("ConfMarker", StringComparison.Ordinal))
-            .Select(f => (f.Name, Value: (string)f.GetRawConstantValue()!))
-            .OrderBy(m => m.Name, StringComparer.Ordinal)
-            .ToArray();
-
-    /// <summary>
-    /// Every conf block the product can append, with the factory that produced it — discovered by reflection
-    /// over the <c>Build*ConfAppend</c> methods rather than listed, so a setting pinned from a future block is
-    /// still found and a block that stops existing is not silently skipped. The arguments are placeholders:
-    /// these factories are pure, and nothing read out of the text here depends on a size or a port.
-    /// </summary>
-    private static (string Name, string Block)[] ConfFactoryBlocks()
-    {
-        var factories = typeof(DarlingManagedPostgres)
-            .GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)
-            .Where(m => m.Name.StartsWith("Build", StringComparison.Ordinal)
-                        && m.Name.EndsWith("ConfAppend", StringComparison.Ordinal)
-                        && m.ReturnType == typeof(string))
-            .OrderBy(m => m.Name, StringComparer.Ordinal)
-            .ToArray();
-
-        var blocks = new List<(string Name, string Block)>(factories.Length);
-
-        foreach (var factory in factories)
-        {
-            var arguments = factory.GetParameters().Select(p => Placeholder(factory, p)).ToArray();
-            blocks.Add((factory.Name, (string)factory.Invoke(null, arguments)!));
-        }
-
-        return blocks.ToArray();
-    }
 
 
-    /// <summary>A stand-in value for a conf factory's parameter, or a failure naming the signature this scan
-    /// cannot fill — never a skip, which would drop the block from the scan without saying so.</summary>
-    private static object? Placeholder(MethodInfo factory, ParameterInfo parameter)
-    {
-        if (parameter.ParameterType == typeof(int))
-        {
-            return 32;
-        }
 
-        if (parameter.ParameterType == typeof(long))
-        {
-            return 16L * 1024 * 1024 * 1024;
-        }
-
-        /* #3899: the v13 block restates the effective shared_preload_libraries list it is handed; v1's value is
-           the one a real heal hands it on a fresh cluster. Keyed on the name, so a different string parameter
-           still fails loudly here rather than being fed a value that means nothing to it. */
-        if (parameter.ParameterType == typeof(string) && parameter.Name == "effectivePreloadList")
-        {
-            return "timescaledb";
-        }
-
-        /* #5459: BuildWalSizingConfAppend restates the max_wal_size already in force so a restart near a WAL size
-           step does not rewrite the file. A fresh store has no file in force, and that is the path the block's text
-           comes from, so null is the right stand-in. Keyed on type and name, so a different long? parameter still
-           fails loudly here. */
-        if (parameter.ParameterType == typeof(long?) && parameter.Name == "inForceMaxWalSizeMb")
-        {
-            return null;
-        }
-
-        Assert.Fail(
-            $"{factory.Name} takes a {parameter.ParameterType.Name} parameter '{parameter.Name}' this scan cannot "
-            + "supply, so its block would go unscanned. Extend the placeholders rather than excluding the block.");
-
-        return null!;
-    }
 
 
 

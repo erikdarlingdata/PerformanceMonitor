@@ -9,7 +9,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
 using System.Linq;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Storage;
@@ -849,21 +848,6 @@ public sealed class PgIndexBloatCoverageTests
     private static PgIndexBloatCoverageVerdict Case(PgIndexBloatCoverageArm arm) =>
         s_cases.First(c => c.Verdict.Arm == arm).Verdict;
 
-    /// <summary>
-    /// The two surfaces that report this collector's coverage to a person, the member on each that does it,
-    /// and the accessor that member has to obtain the verdict FROM.
-    ///
-    /// <para>The accessor differs per surface and that is not incidental: the MCP tool calls the store reader
-    /// directly while the panel goes through the viewer's data service, and asserting one name for both would
-    /// have to be the looser of the two to pass.</para>
-    /// </summary>
-    private static IEnumerable<(string File, string Member, string Accessor)> Surfaces =>
-    [
-        ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgIndexTools.cs",
-            "GetPgIndexBloat", "DarlingPgIndexBloatReader.GetCoverageVerdictAsync"),
-        ("Darling/PerformanceMonitor.Darling.Viewer/ViewerServerTab.Postgres.cs",
-            "LoadPgIndexBloatAsync", "_dataService.GetPgIndexBloatCoverageAsync"),
-    ];
 
 
 

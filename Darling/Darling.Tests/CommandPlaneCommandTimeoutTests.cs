@@ -68,48 +68,6 @@ namespace Darling.Tests;
 public sealed class CommandPlaneCommandTimeoutTests
 {
     /// <summary>
-    /// Every store-touching member in this group, with the regime constant it must take. Named rather
-    /// than globbed, and paired with its constant rather than merely listed.
-    ///
-    /// <para><b>Why the executor's four and the hypothetical-index lookup share one number.</b> Each is a
-    /// single row on a keyed, non-hypertable relation — <c>config.config_command</c> by its identity PK,
-    /// <c>config.config_service</c> by <c>id = 1</c>, <c>config.config_monitored_servers</c> by
-    /// <c>server_id</c>, <c>collect.pg_statement_text</c> by its <c>(server_id, queryid)</c> PK — and each
-    /// runs on the same serial 5 s command loop under the same claim.</para>
-    ///
-    /// <para><b>Why the actual-plan resolve does not.</b> Same token, same loop, nothing re-runs either —
-    /// so by the token test they are one regime — but none of its three resolvers predicates on
-    /// <c>collection_time</c>, the partitioning column, so each is a <c>LIMIT 1</c> over every chunk in
-    /// retention on a table measured at 62.5 GB across 19 chunks (#2795). Its FLOOR is larger than the
-    /// plane's entire value, which is the split this sweep's own rule demands: a wrong bound is worse than
-    /// no bound.</para>
-    ///
-    /// <para><b>What is deliberately absent, and why each is a different budget.</b>
-    /// <c>DarlingWorker.ReadLatestCpuAsync</c> belongs to #2882's alert pass (10 s off a 30 s cadence) — a
-    /// site that pin's file-scoped list missed, not a member of this regime. <c>ReadStoreSizeBytesAsync</c>
-    /// runs on the 5-minute disk-check cadence. <c>StoreConfigProvider</c>'s other twelve sites seed and
-    /// reconcile ONCE per process start, unlike the beacon below which the sweep re-runs every 15 s for the
-    /// life of the process. <c>DarlingDeltaCalculator</c>'s seeds (ten since #3540 A4) are startup seeds.
-    /// <c>DarlingCommandExecutor</c>'s <c>test_connect</c>, <c>snapshot_now</c>, <c>analyze_now</c>,
-    /// <c>purge_now</c>, <c>fetch_plan</c> and <c>fetch_active_queries</c> branches touch the store through
-    /// members other groups own or not at all.</para>
-    /// </summary>
-    private static readonly (string File, string Member, string Constant)[] s_sites =
-    {
-        ("DarlingCommandExecutor.cs", "ReclaimStaleCommandsAsync", nameof(ServiceCommandDeadlines.CommandPlaneSeconds)),
-        ("DarlingCommandExecutor.cs", "ClaimNextAsync", nameof(ServiceCommandDeadlines.CommandPlaneSeconds)),
-        ("DarlingCommandExecutor.cs", "ExecuteStoreWriteAsync", nameof(ServiceCommandDeadlines.CommandPlaneSeconds)),
-        ("DarlingCommandExecutor.cs", "ReportAsync", nameof(ServiceCommandDeadlines.CommandPlaneSeconds)),
-        ("DarlingWorker.cs", "RunTestHypotheticalIndexAsync", nameof(ServiceCommandDeadlines.CommandPlaneSeconds)),
-        ("DarlingWorker.cs", "RunExecuteActualPlanAsync", nameof(ServiceCommandDeadlines.ActualPlanResolveSeconds)),
-        ("QueryStoreBackfill.cs", "GetCandidateDatabasesAsync", nameof(ServiceCommandDeadlines.QueryStoreBackfillReadSeconds)),
-        ("QueryStoreBackfill.cs", "GetStoredFloorAsync", nameof(ServiceCommandDeadlines.QueryStoreBackfillReadSeconds)),
-        ("QueryStoreBackfill.cs", "DropGoneDatabasesAsync", nameof(ServiceCommandDeadlines.QueryStoreBackfillReadSeconds)),
-        ("StoreConfigProvider.cs", "ReadConfigVersionAsync", nameof(ServiceCommandDeadlines.ConfigReloadBeaconSeconds)),
-    };
-
-
-    /// <summary>
     /// All FIVE construction shapes this sweep now knows about. The bare method group is absent from this
     /// project and the qualified type name occurs once (already timed, and a monitored-target command), but
     /// "absent today" is not a guard — the qualified shape was found only because a red-first variant came

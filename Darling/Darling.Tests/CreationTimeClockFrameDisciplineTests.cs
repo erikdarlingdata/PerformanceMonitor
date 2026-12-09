@@ -62,18 +62,6 @@ public sealed class CreationTimeClockFrameDisciplineTests
             + @"|creation_time\s*-\s*make_interval\s*\(\s*mins\s*=>\s*\w+\.offset_minutes\s*\)\s*<=\s*\$\d+\s*\+\s*interval\s*'1 hour'",
             RegexOptions.IgnoreCase);
 
-    /// <summary>
-    /// The de-skew sites, per file, as of #2991 — a floor AND a ceiling. Naming the count per file is
-    /// what makes a site silently dropped from one SKU fail here: a bare total would let a Darling site
-    /// move to Lite and still add up.
-    /// </summary>
-    private static readonly (string RelativePath, int Sites)[] ExpectedSites =
-    [
-        ("Darling/PerformanceMonitor.Darling.Analysis/PgFactCollector.QueryPerf.cs", 1),
-        ("Darling/PerformanceMonitor.Darling.Analysis/PgDrillDownCollector.Queries.cs", 2),
-        ("Lite/Analysis/DuckDbFactCollector.QueryPerf.cs", 1),
-        ("Lite/Analysis/DrillDownCollector.Queries.cs", 2),
-    ];
 
 
 

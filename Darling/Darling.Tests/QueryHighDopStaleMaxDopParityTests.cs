@@ -81,16 +81,6 @@ public sealed class QueryHighDopStaleMaxDopParityTests
     /// </summary>
     internal const int LiteGuardCopies = 1;
 
-    /// <summary>
-    /// The cross-check, per file, across BOTH stores — a floor and a ceiling — with the config source
-    /// each store legitimately reads. Naming the count per file is what makes a copy silently dropped
-    /// from one SKU fail: a bare total would let a Darling copy move to Lite and still add up.
-    /// </summary>
-    private static readonly (string RelativePath, int Copies, string ConfigSource)[] ExpectedCopies =
-    [
-        ("Darling/PerformanceMonitor.Darling.Analysis/PgFactCollector.QueryPerf.cs", 1, "server_config"),
-        ("Lite/Analysis/DuckDbFactCollector.QueryPerf.cs", 1, "v_server_config"),
-    ];
 
     /// <summary>
     /// Every read that COUNTS high-DOP queries at all, guarded or not. This is the census the cross-check

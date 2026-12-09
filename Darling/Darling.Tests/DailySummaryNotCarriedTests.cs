@@ -51,6 +51,13 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class DailySummaryNotCarriedTests
 {
+    private static readonly (RetentionTier Tier, string Relation)[] RoutedForms =
+    {
+        (RetentionTier.Hourly, TimescaleSupport.QueryStatsHourlyView),
+        (RetentionTier.Hourly, TimescaleSupport.QueryStatsIntervalHourlyView),
+        (RetentionTier.Daily, TimescaleSupport.QueryStatsDailyView),
+    };
+
     /// <summary>
     /// The outer select passes the NULL through and the presence arm reads the count. On raw both spellings are
     /// the old ones by another name (a COUNT is never NULL), which is what lets one outer text serve every tier;

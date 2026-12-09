@@ -222,23 +222,6 @@ public sealed class StartupCommandTimeoutTests
         return MemberBody(RepoFile.ReadRepoFile(path), member, path);
     }
 
-    /// <summary>
-    /// Members whose command sites must NOT carry either bootstrap deadline — the exclusions above,
-    /// asserted rather than merely documented so a later pass cannot sweep them in by adjacency. This is
-    /// a NEGATIVE, so <see cref="TheExclusionScan_CanSeeABootstrapStamp"/> positive-controls it through
-    /// the identical scan: a negative that passes by matching nothing is not a guard.
-    /// </summary>
-    private static readonly (string File, string Member)[] s_excludedMembers =
-    {
-        ("StoreConfigProvider.cs", "ReadConfigVersionAsync"),
-        /* #3854 split the latest-CPU read: ReadLatestCpuAsync is now an expression-bodied forwarder over the
-           retry seam — which MemberBody deliberately does not read as a declaration, and which creates no
-           command anyway — and ReadLatestCpuCoreAsync is the sibling holding the NpgsqlCommand on the
-           alert-pass deadline. The guard follows the command. */
-        ("DarlingWorker.cs", "ReadLatestCpuCoreAsync"),
-        ("DarlingWorker.cs", "RunTestHypotheticalIndexAsync"),
-        ("DarlingWorker.cs", "RunExecuteActualPlanAsync"),
-    };
 
     /// <summary>
     /// All FIVE construction shapes this sweep now knows about, including the qualified type name

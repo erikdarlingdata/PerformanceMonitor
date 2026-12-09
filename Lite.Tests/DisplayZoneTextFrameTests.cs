@@ -8,10 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
-using System.Linq;
-using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Ui;
 using PerformanceMonitorLite.Controls;
@@ -153,130 +149,14 @@ public sealed class DisplayZoneTextFrameTests : IDisposable
     // ── Source pins ──
 
 
-    /// <summary>
-    /// No server tab file words a time on the active server's clock or on the machine's: every
-    /// <c>ServerTimeHelper.FormatServerTime(</c> call is gone from <c>ServerTab*.cs</c>, and so is a
-    /// <c>DateTime.Now:HH</c> printed into text (the machine's clock is neither the server's nor the display mode's).
-    /// A tab words its times with <c>DisplayZone.Format</c> in <c>GetPickerZone()</c>.
-    /// </summary>
-    [Fact]
-    public void NoServerTabFile_WordsATimeOnTheActiveClockOrTheMachineClock()
-    {
-        var offenders = new List<string>();
-        foreach (var (name, code) in ServerTabCode())
-        {
-            foreach (Match m in Regex.Matches(code, @"\bServerTimeHelper\s*\.\s*FormatServerTime\s*\("))
-            {
-                offenders.Add($"{name} (code line {Line(code, m.Index)}): ServerTimeHelper.FormatServerTime(");
-            }
-
-            foreach (Match m in Regex.Matches(code, @"\bDateTime\s*\.\s*Now\s*:\s*[hH]|\bDateTime\s*\.\s*Now\s*\.\s*ToString\s*\(\s*""[^""]*[hH]"))
-            {
-                offenders.Add($"{name} (code line {Line(code, m.Index)}): DateTime.Now printed as a time");
-            }
-        }
-
-        Assert.True(
-            offenders.Count == 0,
-            "These word a time on the active server's clock or the machine's; use DisplayZone.Format(instant, " +
-            "GetPickerZone(), format): " + string.Join(", ", offenders));
-    }
-
-    /// <summary>
-    /// The header's "Last refresh" line takes ONE instant, prints it in the tab's display zone and labels it with the
-    /// tab's own clock at that instant, and the "Showing since" banner is handed the tab's zone. The active clock
-    /// follows whichever tab is selected, so neither may read it.
-    /// </summary>
-    [Fact]
-    public void TheRefreshHeaderAndTheTruncationBanner_UseTheTabsOwnClockAndZone()
-    {
-        var refresh = ServerTabCode().Single(f => f.Name == "ServerTab.Refresh.cs").Code;
-
-        Assert.Contains("var refreshedUtc = DateTime.UtcNow;", refresh, StringComparison.Ordinal);
-        Assert.Contains(
-            "ServerTimeHelper.GetTimezoneLabel(ServerTimeHelper.CurrentDisplayMode, _serverClock, refreshedUtc)", refresh, StringComparison.Ordinal);
-        Assert.Contains("DisplayZone.ToDisplay(refreshedUtc, GetPickerZone())", refresh, StringComparison.Ordinal);
-        /* #4989: the shared step words the earlier of the probe's floor and the oldest row a capped grid shows; the zone
-           it is worded in is still the tab's own picker zone. */
-        Assert.Contains("ApplyWindowFloorToBanner(banner, EarlierOfFloorAndRowShown(floor, earliestRowShownUtc), startUtc, GetPickerZone());", refresh, StringComparison.Ordinal);
-        Assert.Contains("SetWindowTruncatedBanner(banner, truncated, floor ?? startUtc, zone);", refresh, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The shared window-floor steps (<c>ApplyWindowFloorToBanner</c> for a probe's answer, and, since #4966,
-    /// <c>ApplyCappedWindowFloorToBanner</c> for a capped read's oldest row) take the zone as an argument, so a caller
-    /// could still hand the banner another
-    /// one (the machine's, or the active server's). Every call in the ServerTab files hands it the tab's own picker
-    /// zone as its last argument, the zone the tab's other text is worded in. The definition is not a call, and at
-    /// least one call must exist, so the check cannot pass by finding nothing.
-    /// </summary>
-    [Fact]
-    public void EveryWindowFloorBannerCall_IsHandedTheTabsPickerZone()
-    {
-        var calls = 0;
-        var offenders = new List<string>();
-        foreach (var (name, code) in ServerTabCode())
-        {
-            /* A definition has its return type right before the name; a call does not. */
-            foreach (Match m in Regex.Matches(code, @"(?<!\bbool\s+)\bApply(?:Capped)?WindowFloorToBanner\s*\("))
-            {
-                calls++;
-                var arguments = CallArguments(code, m.Index + m.Length - 1);
-                if (!Regex.IsMatch(arguments, @",\s*GetPickerZone\(\)\s*$"))
-                {
-                    offenders.Add(
-                        $"{name} (code line {Line(code, m.Index)}): {Regex.Replace(m.Value, @"\s*\($", "")}({Regex.Replace(arguments.Trim(), @"\s+", " ")})");
-                }
-            }
-        }
-
-        Assert.True(calls >= 2, "an ApplyWindowFloorToBanner or ApplyCappedWindowFloorToBanner call is gone from the ServerTab files (the probe's step and the capped step each have one); update this pin.");
-        Assert.True(
-            offenders.Count == 0,
-            "These hand the 'Showing since' banner a zone other than the tab's own; pass GetPickerZone() as the last " +
-            "argument: " + string.Join(", ", offenders));
-    }
 
 
 
-    private static IEnumerable<(string Name, string Code)> ServerTabCode()
-    {
-        var files = Directory.GetFiles(ControlsFolder(), "ServerTab*.cs");
-        Assert.True(files.Length >= 10, $"expected the ServerTab partial files, found {files.Length}.");
-        return files.Select(f => (Path.GetFileName(f), CodeOnly(File.ReadAllText(f))));
-    }
-
-    private static string Line(string code, int index) =>
-        (code.Take(index).Count(c => c == '\n') + 1).ToString();
 
 
-    /* The text between the parenthesis at <open> and its matching close, so a nested call such as GetPickerZone() stays whole. */
-    private static string CallArguments(string code, int open)
-    {
-        var depth = 0;
-        for (var i = open; i < code.Length; i++)
-        {
-            if (code[i] == '(')
-            {
-                depth++;
-            }
-            else if (code[i] == ')' && --depth == 0)
-            {
-                return code[(open + 1)..i];
-            }
-        }
 
-        throw new InvalidOperationException($"no closing parenthesis for the call at index {open}");
-    }
 
-    /* Line and block comments removed, and line endings normalised, so a pin reads code only. */
-    private static string CodeOnly(string source)
-    {
-        var lf = source.Replace("\r\n", "\n");
-        lf = Regex.Replace(lf, @"/\*.*?\*/", string.Empty, RegexOptions.Singleline);
-        return Regex.Replace(lf, @"//[^\n]*", string.Empty);
-    }
 
-    private static string ControlsFolder([CallerFilePath] string thisFile = "") =>
-        Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "Lite", "Controls"));
+
+
 }

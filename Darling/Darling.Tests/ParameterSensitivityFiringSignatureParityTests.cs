@@ -92,18 +92,6 @@ public sealed class ParameterSensitivityFiringSignatureParityTests
     /// </summary>
     internal const int LiteSignatureCopies = 3;
 
-    /// <summary>
-    /// The signature, per file, across BOTH stores — a floor and a ceiling. Naming the count per file is
-    /// what makes a copy silently dropped from one SKU fail: a bare total would let a Darling copy move to
-    /// Lite and still add up.
-    /// </summary>
-    private static readonly (string RelativePath, int Copies)[] ExpectedCopies =
-    [
-        ("Darling/PerformanceMonitor.Darling.Analysis/PgFactCollector.QueryPerf.cs", 1),
-        ("Darling/PerformanceMonitor.Darling.Analysis/PgDrillDownCollector.Queries.cs", 2),
-        ("Lite/Analysis/DuckDbFactCollector.QueryPerf.cs", 1),
-        ("Lite/Analysis/DrillDownCollector.Queries.cs", 2),
-    ];
 
     /// <summary>
     /// The signature as a shape: every token pinned literally EXCEPT the four numbers, which are captured

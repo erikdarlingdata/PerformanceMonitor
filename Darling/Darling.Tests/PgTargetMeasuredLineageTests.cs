@@ -111,14 +111,6 @@ public sealed class PgTargetMeasuredLineageTests
         ("PgTargetScorer.Anomaly.cs", new[] { "RatioAnomalySaturation", "WaitProfileModifiedZSpan" }),
     };
 
-    /// <summary>The sampled-wait bars (#3765 / lane 24) must state the reason they are STILL unmeasured after round 2:
-    /// the fleet has no <c>pg_wait_sampling</c> population to read (§C6), and the note keeps anyone from re-reading an
-    /// empty table for them.</summary>
-    private static readonly (string File, string Constant)[] s_sampledPopulationZero =
-    {
-        ("PgTargetScorer.Waits.cs", "WaitSampledMinimumSamples"),
-        ("Baselines/AnomalyThresholds.cs", "PgSampledWaitProfileFallbackMsPerSec"),
-    };
 
 
 

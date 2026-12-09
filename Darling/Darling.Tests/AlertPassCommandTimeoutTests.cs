@@ -7,7 +7,6 @@
  */
 
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 using PerformanceMonitor.Darling.Service;
@@ -54,28 +53,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class AlertPassCommandTimeoutTests
 {
-    /// <summary>
-    /// The pass's entry points in files that hold OTHER regimes too, as (file, member) pairs. The
-    /// members swept are not these — they are every member reachable from these by a call, computed by
-    /// <see cref="ReachableFrom"/>.
-    ///
-    /// <para>One entry today. <c>DarlingWorker.EvaluateAlertsAsync</c> is where the pass begins: it is
-    /// dispatched from <c>ProcessServerSweepAsync</c> on <c>s_alertSweepInterval</c> with the plain
-    /// stopping token, which is both why the pass has no enclosing budget and why everything it calls
-    /// shares the bound derived for that budget.</para>
-    ///
-    /// <para><b>What the walk deliberately does NOT reach, measured rather than assumed.</b>
-    /// <c>DarlingWorker.cs</c> has seven command sites and this scope claims exactly one. The other six
-    /// are <c>TryRefreshPgStatementTextAsync</c> (2) and <c>ReadCollectorWatermarksAsync</c>, which are
-    /// the collection sweep's (#2928); <c>ReadStoreSizeBytesAsync</c>, on the disk-check cadence; and
-    /// <c>RunTestHypotheticalIndexAsync</c> / <c>RunExecuteActualPlanAsync</c>, which are the command
-    /// plane. None is reachable from this entry point, so the derived scope excludes them without
-    /// needing to name them — the property a whole-file sweep of this file could not have.</para>
-    /// </summary>
-    private static readonly (string File, string EntryPoint)[] s_alertPassEntryPoints =
-    {
-        ("DarlingWorker.cs", "EvaluateAlertsAsync"),
-    };
 
 
     /// <summary>

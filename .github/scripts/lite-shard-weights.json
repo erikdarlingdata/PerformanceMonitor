@@ -1249,7 +1249,6 @@
     "PerformanceMonitorLite.Tests.ServerTabBarCellWatchLifetimeTests": 7.39,
     "PerformanceMonitorLite.Tests.ServerTabChartCardsTests": 2.59,
     "PerformanceMonitorLite.Tests.ServerTabChartLayoutTests": 55.01,
-    "PerformanceMonitorLite.Tests.ServerTabChartUtcFrameTests": 0.04,
     "PerformanceMonitorLite.Tests.ServerTabChartWindowTests": 0.01,
     "PerformanceMonitorLite.Tests.ServerTabDrillWindowTests": 0.37,
     "PerformanceMonitorLite.Tests.ServerTabEmptyStateAndNamesTests": 0.11,
