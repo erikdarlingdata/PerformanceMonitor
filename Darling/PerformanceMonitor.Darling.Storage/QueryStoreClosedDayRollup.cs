@@ -373,6 +373,67 @@ SELECT
 FROM collect.query_store_interval_wide AS w{DayRowsWhereSql}
 GROUP BY w.server_id, date_trunc('hour', COALESCE(w.interval_start_time_utc, w.collection_time)), w.database_name, w.query_id;";
 
+    /// <summary>#11061: clears one (server, day) of the per-hour slicer table. $1 server_id, $2 day.</summary>
+    public const string DeleteSlicerHourDaySql = @"
+DELETE FROM collect.query_store_slicer_hour_rollup
+WHERE server_id = $1
+  AND hour_utc >= $2::timestamp
+  AND hour_utc < $2::timestamp + interval '1 day';";
+
+    /// <summary>#11061: fills one (server, day) of the per-hour slicer table from the day's <c>query_store_slicer_hourly</c> rows: the hour's
+    /// distinct query count across every database and the five sums, the unfiltered 60 minute slicer's own aggregate over those rows. $1
+    /// server_id, $2 day.</summary>
+    public const string BuildSlicerHourDaySql = @"
+INSERT INTO collect.query_store_slicer_hour_rollup
+    (server_id, hour_utc, query_count, cpu_wsum, duration_wsum, logical_reads_wsum, logical_writes_wsum, physical_reads_wsum)
+SELECT
+    h.server_id, h.hour_utc, COUNT(DISTINCT h.query_id),
+    SUM(h.cpu_wsum), SUM(h.duration_wsum), SUM(h.logical_reads_wsum), SUM(h.logical_writes_wsum), SUM(h.physical_reads_wsum)
+FROM collect.query_store_slicer_hourly AS h
+WHERE h.server_id = $1
+  AND h.hour_utc >= $2::timestamp
+  AND h.hour_utc < $2::timestamp + interval '1 day'
+GROUP BY h.server_id, h.hour_utc;";
+
+    /// <summary>#11061: stamps the day's per-hour rows as the current build's. $1 server_id, $2 day.</summary>
+    public const string RecordSlicerHourBuiltSql = @"
+UPDATE collect.query_store_closed_day_built
+SET slicer_hour_built_at = built_at
+WHERE server_id = $1
+  AND day_utc = $2;";
+
+    /// <summary>#11061: the built days whose per-hour rows are not the current build's (built before V350, or rebuilt by an older build),
+    /// newest first. Their <c>query_store_slicer_hourly</c> rows are the current build's, so the per-hour rows are filled from them.</summary>
+    private const string PlanSlicerHourFillsSql = @"
+SELECT server_id, day_utc
+FROM collect.query_store_closed_day_built
+WHERE NOT removed
+  AND NOT rebuild_needed
+  AND slicer_hour_built_at IS DISTINCT FROM built_at
+ORDER BY day_utc DESC, server_id
+LIMIT $1;";
+
+    /// <summary>#11061: takes the day's built row for a per-hour fill, so a build or a writer's mark of the same day waits for it. No row when
+    /// the day was removed, marked or filled since the plan. $1 server_id, $2 day.</summary>
+    private const string ClaimSlicerHourFillSql = @"
+SELECT 1
+FROM collect.query_store_closed_day_built
+WHERE server_id = $1
+  AND day_utc = $2
+  AND NOT removed
+  AND NOT rebuild_needed
+  AND slicer_hour_built_at IS DISTINCT FROM built_at
+FOR UPDATE;";
+
+    /// <summary>#11061: the tables a day's build rewrites. A VACUUM after the tick's builds commit sets their hint bits and visibility map
+    /// bits, so the first read of a rebuilt day neither writes the pages back nor fetches the heap for an index-only scan.</summary>
+    public const string VacuumRebuiltTablesSql =
+        "VACUUM collect.query_store_grid_daily, collect.query_store_slicer_hourly, collect.query_store_slicer_hour_rollup, "
+        + "collect.query_store_clutter_plan_daily, collect.query_store_clutter_collections_daily, collect.query_store_closed_day_built";
+
+    /// <summary>#11061: how long the VACUUM after a tick's builds may run.</summary>
+    private const int VacuumCommandTimeoutSeconds = 1800;
+
     /// <summary>#9148: clears one (server, day) of the clutter plan table. $1 server_id, $2 day.</summary>
     public const string DeleteClutterPlanDaySql = @"
 DELETE FROM collect.query_store_clutter_plan_daily
@@ -1400,13 +1461,93 @@ WHERE b.server_id = f.server_id
         NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, DateOnly day, CancellationToken cancellationToken, bool keepClutter = false)
     {
         foreach (var sql in keepClutter
-            ? new[] { DeleteGridDaySql, DeleteSlicerDaySql, DeleteClutterDayStampSql }
-            : new[] { DeleteGridDaySql, DeleteSlicerDaySql, DeleteClutterPlanDaySql, DeleteClutterCollectionsDaySql, DeleteClutterDayStampSql })
+            ? new[] { DeleteGridDaySql, DeleteSlicerDaySql, DeleteSlicerHourDaySql, DeleteClutterDayStampSql }
+            : new[] { DeleteGridDaySql, DeleteSlicerDaySql, DeleteSlicerHourDaySql, DeleteClutterPlanDaySql, DeleteClutterCollectionsDaySql, DeleteClutterDayStampSql })
         {
             await using var delete = new NpgsqlCommand(sql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds };
             delete.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
             delete.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Date, Value = day });
             await delete.ExecuteNonQueryAsync(cancellationToken);
+        }
+    }
+
+    /// <summary>#11061: clears the day's per-hour rows, fills them from its <c>query_store_slicer_hourly</c> rows and stamps them as the
+    /// current build's, in the caller's transaction.</summary>
+    private static async Task FillSlicerHoursAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, DateOnly day, CancellationToken cancellationToken)
+    {
+        foreach (var sql in new[] { DeleteSlicerHourDaySql, BuildSlicerHourDaySql, RecordSlicerHourBuiltSql })
+        {
+            await using var command = new NpgsqlCommand(sql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds };
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Date, Value = day });
+            await command.ExecuteNonQueryAsync(cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// #11061: fills the per-hour rows of one built day whose stamp is not its build's (a day built before V350, or rebuilt by an older
+    /// build), each day in its own transaction under its built row. Returns true when the day was filled, false when it was removed,
+    /// marked or filled since the plan.
+    /// </summary>
+    public static async Task<bool> FillStaleSlicerHoursAsync(
+        NpgsqlConnection connection, int serverId, DateOnly day, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await using (var timeout = new NpgsqlCommand(StatementTimeoutSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
+        {
+            await timeout.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await using (var claim = new NpgsqlCommand(ClaimSlicerHourFillSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
+        {
+            claim.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
+            claim.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Date, Value = day });
+            if (await claim.ExecuteScalarAsync(cancellationToken) is null)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                return false;
+            }
+        }
+
+        await FillSlicerHoursAsync(connection, transaction, serverId, day, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return true;
+    }
+
+    /// <summary>#11061: the built days whose per-hour rows a tick fills, newest first, at most <see cref="MaxBuildsPerTick"/>.</summary>
+    private static async Task<List<(int ServerId, DateOnly Day)>> PlanSlicerHourFillsAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
+    {
+        var plan = new List<(int, DateOnly)>();
+        await using var command = new NpgsqlCommand(PlanSlicerHourFillsSql, connection) { CommandTimeout = CommandTimeoutSeconds };
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = MaxBuildsPerTick });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            plan.Add((reader.GetInt32(0), reader.GetFieldValue<DateOnly>(1)));
+        }
+
+        return plan;
+    }
+
+    /// <summary>#11061: VACUUM (not FULL) of the tables a day's build rewrites (<see cref="VacuumRebuiltTablesSql"/>), outside any
+    /// transaction, after the builds committed. A failure is logged and the tick goes on: autovacuum still reaches the tables.</summary>
+    public static async Task<bool> VacuumRebuiltTablesAsync(NpgsqlConnection connection, ILogger logger, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentNullException.ThrowIfNull(logger);
+        try
+        {
+            await using var vacuum = new NpgsqlCommand(VacuumRebuiltTablesSql, connection) { CommandTimeout = VacuumCommandTimeoutSeconds };
+            await vacuum.ExecuteNonQueryAsync(cancellationToken);
+            return true;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Query Store closed-day rollups: the VACUUM after the builds failed; autovacuum still covers the tables: {Message}", ex.Message);
+            return false;
         }
     }
 
@@ -1470,6 +1611,9 @@ WHERE b.server_id = f.server_id
             slicer.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Date, Value = day });
             await slicer.ExecuteNonQueryAsync(cancellationToken);
         }
+
+        /* #11061: the per-hour rows from the hourly rows just written, and their stamp, under the same claim. */
+        await FillSlicerHoursAsync(connection, transaction, serverId, day, cancellationToken);
 
         /* #9148: the clutter rollups of raw query_store_stats, in the same transaction and under the same claim, so a late raw row marks
            and rebuilds the day the way a late interval row does. */
@@ -1602,9 +1746,37 @@ WHERE b.server_id = f.server_id
             }
         }
 
+        /* #11061: the built days whose per-hour slicer rows are not their build's, filled from their hourly rows. Each in its own transaction
+           with its own catch, after the builds, within the same tick budget. */
+        var hoursFilled = 0;
+        var hourFills = elapsed() < MaxTickDuration ? await PlanSlicerHourFillsAsync(connection, cancellationToken) : new List<(int ServerId, DateOnly Day)>();
+        foreach (var item in hourFills)
+        {
+            if (elapsed() >= MaxTickDuration)
+            {
+                break;
+            }
+
+            try
+            {
+                if (await FillStaleSlicerHoursAsync(connection, item.ServerId, item.Day, cancellationToken))
+                {
+                    hoursFilled++;
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogWarning(ex, "Query Store closed-day rollups: the per-hour slicer rows of server {ServerId} day {Day:yyyy-MM-dd} failed and are retried next tick: {Message}",
+                    item.ServerId, item.Day, ex.Message);
+            }
+        }
+
+        /* #11061: after the builds commit, so the first read of a rebuilt day finds its pages' hint bits and visibility bits set. */
+        var vacuumed = (built > 0 || hoursFilled > 0) && await VacuumRebuiltTablesAsync(connection, logger, cancellationToken);
+
         var deferred = plan.Count - started;
-        logger.LogInformation("Query Store closed-day rollups: built {Built}, failed {Failed}, deferred {Deferred}, removed {Removed} day(s), unstamped {Unstamped} empty clutter day(s), {ElapsedMs} ms",
-            built, failed, deferred, removed, unstamped, (long)elapsed().TotalMilliseconds);
+        logger.LogInformation("Query Store closed-day rollups: built {Built}, failed {Failed}, deferred {Deferred}, removed {Removed} day(s), unstamped {Unstamped} empty clutter day(s), filled the per-hour slicer rows of {HoursFilled} day(s), vacuumed {Vacuumed}, {ElapsedMs} ms",
+            built, failed, deferred, removed, unstamped, hoursFilled, vacuumed, (long)elapsed().TotalMilliseconds);
         return new TickResult(built, failed, removed, deferred, hours.Built, hours.Failed, hours.Removed, hours.Deferred, folded.Built, hours.PruneFailure, folded.Failed);
     }
 }

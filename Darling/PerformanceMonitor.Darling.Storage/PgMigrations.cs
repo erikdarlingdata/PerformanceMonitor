@@ -4270,6 +4270,9 @@ END $$;";
         /* V349 (#11042): collect.resource_governor_stats.request_max_memory_grant_percent, the workload group's per-request memory grant cap. Nullable,
            no DEFAULT, no backfill, on a plain table. An older build writes NULL there and reads nothing different, so no rollback line. */
         new Migration(ResourceGovernorGrantPercent.Version, "resource-governor-grant-percent", ResourceGovernorGrantPercent.MigrationSql),
+        /* V350 (#11061): the slicer's per-hour rollup and its stamp on the built table, created empty. The service's tick fills them. An older
+           build ignores both: it reads query_store_slicer_hourly as it always did. */
+        new Migration(QueryStoreSlicerHourRollup.Version, "query-store-slicer-hour-rollup", QueryStoreSlicerHourRollup.MigrationSql),
     };
 
     /// <summary>

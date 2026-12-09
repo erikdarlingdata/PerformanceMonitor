@@ -391,6 +391,7 @@ public sealed class StoreSelfMetricsTests
             ["collect.query_store_top_daily_built"] = "per-day build bookkeeping for the daily summary, bytes too small to matter (V161 doc)",
             ["collect.query_store_grid_daily"] = "the closed-day rollup the Query Store grid reads whole days from, rebuilt from the interval table (V283 doc)",
             ["collect.query_store_slicer_hourly"] = "the closed-day rollup the Query Store slicer reads whole days from, rebuilt from the interval table (V283 doc)",
+            ["collect.query_store_slicer_hour_rollup"] = "the per-hour rollup the unfiltered 60 minute Query Store slicer reads whole days from, one row per server and hour, built from query_store_slicer_hourly (V350 doc)",
             ["collect.query_store_closed_day_built"] = "per-day build bookkeeping for the closed-day rollups, bytes too small to matter (V283 doc)",
             ["collect.query_stats_host_hourly"] = "the hourly rollup of query_stats the top-queries read ranks whole hours from, one row per server, hour, database, query hash and host object, pruned to query_stats retention and derived from query_stats rather than collected (V287 doc)",
             ["collect.query_stats_host_hourly_built"] = "per-hour build bookkeeping for the hourly host rollup, bytes too small to matter (V287 doc)",
