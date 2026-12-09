@@ -79,6 +79,58 @@ public sealed class SensitiveStatementOutputFilterTests
         Assert.Equal(Marker, rethrown.Message);
     }
 
+    private static McpRequestHandler<ReadResourceRequestParams, ReadResourceResult> ResourceHandler(
+        Func<ReadResourceResult> read) =>
+        SensitiveStatementOutputFilter.ReadResourceInstance((_, _) => ValueTask.FromResult(read()));
+
+    private static ReadResourceResult ResourceOf(string text, JsonObject? meta) => new()
+    {
+        Contents = new List<ResourceContents>
+        {
+            new TextResourceContents { Uri = "skill://x/SKILL.md", MimeType = "text/markdown", Text = text },
+        },
+        Meta = meta,
+    };
+
+    [Fact]
+    public async Task AResourceResultsMetaThatNamesAStatement_IsKeptAndSwept_WhetherOrNotTheContentChanged()
+    {
+        // #11140: the resource-read path sweeps the result's _meta as the call-tool path does, and carries it forward
+        // when a named content makes it build a new result.
+        var cleanContent = await ResourceHandler(() => ResourceOf(
+            "plain row", new JsonObject { ["named"] = StatementScrubCanary.CanaryStatement, ["k"] = "v" }))(null!, CancellationToken.None);
+        Assert.Equal("plain row", ((TextResourceContents)cleanContent.Contents[0]).Text);
+        Assert.NotNull(cleanContent.Meta);
+        Assert.Equal(Marker, (string?)cleanContent.Meta!["named"]);
+        Assert.Equal("v", (string?)cleanContent.Meta["k"]);
+        Assert.DoesNotContain("S3cret-canary-ssf", cleanContent.Meta.ToJsonString());
+
+        var namedContent = await ResourceHandler(() => ResourceOf(
+            StatementScrubCanary.CanaryStatement, new JsonObject { ["k"] = "v" }))(null!, CancellationToken.None);
+        Assert.Equal(Marker, ((TextResourceContents)namedContent.Contents[0]).Text);
+        Assert.NotNull(namedContent.Meta);
+        Assert.Equal("v", (string?)namedContent.Meta!["k"]);
+    }
+
+    [Fact]
+    public async Task AResourceReadThatThrowsAnMcpExceptionNamingAStatement_IsRethrownWithItsMessageSwept()
+    {
+        // #11140: the SDK writes a thrown McpException's message into an error response outside the result sweep
+        var inner = new InvalidOperationException("inner");
+        var swept = await Assert.ThrowsAnyAsync<McpException>(async () =>
+            await ResourceHandler(() => throw new McpProtocolException(
+                StatementScrubCanary.CanaryStatement, inner, McpErrorCode.InvalidParams))(null!, CancellationToken.None));
+
+        var rethrown = Assert.IsType<McpProtocolException>(swept);
+        Assert.Equal(McpErrorCode.InvalidParams, rethrown.ErrorCode);
+        Assert.Same(inner, rethrown.InnerException);
+        Assert.Equal(Marker, rethrown.Message);
+
+        var plain = await Assert.ThrowsAnyAsync<McpException>(async () =>
+            await ResourceHandler(() => throw new McpException("resource not found"))(null!, CancellationToken.None));
+        Assert.Equal("resource not found", plain.Message);
+    }
+
     private static CallToolResult Text(string text, bool? isError = null) => new()
     {
         Content = new List<ContentBlock> { new TextContentBlock { Text = text } },
