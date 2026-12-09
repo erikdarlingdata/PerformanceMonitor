@@ -118,6 +118,42 @@ on:
 # The group lives on the `review` job instead, which only exists once the decision says a review
 # is due. See there.
 
+# THE SHAPE CHECK, written once (#11100). Two steps ask the same question of a verdict body: the
+# review job's check, which fails the run when the verdict it just posted is malformed (#3710), and
+# the decide job, which must not take a follow-up's base from a verdict that check would have
+# failed. Neither job can read a shared script (the decide job's comment below says why: a file the
+# pull request can edit must not steer the review), and a copy in each place would drift, so the
+# function is this one literal. A step runs `eval "$VERDICT_SHAPE_FN"` and then
+# `verdict_shape STATE BODY [EXPECTED_MARKER]`. It sets vs_header, vs_ledger and vs_marker (what it
+# found, for the log) and vs_missing, which is empty exactly when the verdict is well formed. The
+# marker is compared only when the caller passes the marker it expects: the review job knows its own
+# pass and head, while the decide job holds a marker's head against the verdict's commit itself.
+env:
+  VERDICT_SHAPE_FN: |
+    verdict_shape() {
+      local vs_state=$1 vs_body vs_expected=${3:-} vs_ledger_verdict
+      # CRs stripped: a body typed through a Windows client can carry them, and the anchors
+      # below are line-anchored.
+      vs_body=$(printf '%s' "$2" | tr -d '\r')
+      vs_header=$(printf '%s\n' "$vs_body" | grep -E -m1 '^## Verdict: (LGTM|CHANGES REQUESTED)[[:space:]]*$' || true)
+      vs_ledger=$(printf '%s\n' "$vs_body" | grep -E -m1 '^<!-- review-ledger: verdict=(LGTM|CHANGES_REQUESTED) verified=[0-9]+ unverified=[0-9]+ refuted=[0-9]+ traps=[0-9]+ tier=(full|light) model=[^[:space:]]+ -->[[:space:]]*$' || true)
+      vs_marker=$(printf '%s\n' "$vs_body" | grep -E '^<!-- review-pass: (full|follow-up)( head=[0-9a-f]{40})? -->[[:space:]]*$' | tail -n 1 | sed -E 's/[[:space:]]+$//' || true)
+      vs_missing=''
+      if [ -z "$vs_header" ]; then vs_missing="$vs_missing the '## Verdict: LGTM | CHANGES REQUESTED' header;"; fi
+      if [ -z "$vs_ledger" ]; then vs_missing="$vs_missing the '<!-- review-ledger: ... -->' line;"; fi
+      if [ -n "$vs_expected" ] && [ "$vs_marker" != "$vs_expected" ]; then
+        vs_missing="$vs_missing the '$vs_expected' line (found: ${vs_marker:-none});"
+      fi
+      if [ -n "$vs_header" ] && [ -n "$vs_ledger" ]; then
+        vs_ledger_verdict=$(printf '%s' "$vs_ledger" | sed -E 's/.*verdict=([A-Z_]+).*/\1/')
+        case "$vs_state:$vs_ledger_verdict" in
+          CHANGES_REQUESTED:CHANGES_REQUESTED|COMMENTED:LGTM) ;;
+          *) vs_missing="$vs_missing a ledger verdict ($vs_ledger_verdict) that agrees with the review's state ($vs_state);" ;;
+        esac
+      fi
+      return 0
+    }
+
 jobs:
   # THE ONE DECISION -- full, follow-up or skip -- is made here and nowhere else. The guard
   # (claude-review-guard.yml) does not repeat it: it reads what this run did (the review job ran, or
@@ -206,6 +242,19 @@ jobs:
             [ "$errfile" != /dev/null ] && rm -f "$errfile" || true
           }
 
+          # #11100: true when a verdict body fails the review job's shape check, the one copy of it in
+          # VERDICT_SHAPE_FN at the top of this file. The check wants the review's state, and a change
+          # request someone dismissed reads as DISMISSED, which the check knows as CHANGES_REQUESTED
+          # (only that state and an approval can be dismissed, and the bot never approves). The
+          # review-pass marker is not graded: the code below holds it against the verdict's commit.
+          eval "$VERDICT_SHAPE_FN"
+          newest_is_malformed() {
+            local state=$1
+            if [ "$state" = DISMISSED ]; then state=CHANGES_REQUESTED; fi
+            verdict_shape "$state" "$2"
+            [ -n "$vs_missing" ]
+          }
+
           pass=''; base=''; reason=''; marker_note=''
           # #6782: true only when the bot has already posted a verdict whose ledger says tier=full on
           # this pull request, and this pass was not asked for by the `re-review` label. The tier step
@@ -248,20 +297,27 @@ jobs:
             if ! lookup --paginate "repos/$R/pulls/$PR/reviews?per_page=100" \
                 --jq '.[] | select(.user.login == env.REVIEW_BOT and .submitted_at != null
                                    and ((.body // "") | length) > 0)
-                      | "\(.id)\t\(if ((.body // "") | test(env.LEDGER_FULL_RE)) then 1 else 0 end)\t\(.commit_id // "")"'; then
+                      | "\(.id)\t\(if ((.body // "") | test(env.LEDGER_FULL_RE)) then 1 else 0 end)\t\(.state)\t\(.commit_id // "")"'; then
               pass=full; reason="the reviews could not be read ($LOOKUP_ERR)"
             else
-              # The middle field says whether that verdict's ledger names the full tier (#6782); the commit
-              # stays last so an empty commit_id is a trailing empty field, which `read` keeps.
+              # The second field says whether that verdict's ledger names the full tier (#6782), the
+              # third is its review state (#11100). The commit stays last so an empty commit_id is a
+              # trailing empty field, which `read` keeps.
               if printf '%s\n' "$LOOKUP_OUT" | grep -qE $'^[0-9]+\t1\t'; then prior_full=true; fi
               newest=$(printf '%s\n' "$LOOKUP_OUT" | tail -n 1)
               if [ -z "$newest" ]; then
                 # No verdict yet: its full review was cancelled or never ran.
                 pass=full; reason="$REVIEW_BOT has posted no verdict on this pull request yet"
               else
-                IFS=$'\t' read -r last_id _ last_commit <<<"$newest"
+                IFS=$'\t' read -r last_id _ last_state last_commit <<<"$newest"
                 if ! lookup "repos/$R/pulls/$PR/reviews/$last_id" --jq '.body // ""'; then
                   pass=full; reason="the newest verdict could not be read ($LOOKUP_ERR)"
+                elif newest_is_malformed "$last_state" "$LOOKUP_OUT"; then
+                  # #11100: a verdict that fails the review job's shape check turned that job red and
+                  # was never a review, so the commits up to it have no valid verdict. A follow-up
+                  # from its head would cover only what came after, and its LGTM would clear the merge
+                  # over them. No base comes from it: this push gets a full review.
+                  pass=full; reason="the newest verdict is malformed (it lacks:$vs_missing), so no commit is known to be reviewed and this push gets a full review"
                 else
                   # The kind the verdict marked itself with, and the head it reviewed. The LAST matching
                   # line wins: the prompt puts it directly above the ledger at the end of the body. The
@@ -951,30 +1007,21 @@ jobs:
             fi
             [ "$errfile" != /dev/null ] && rm -f "$errfile" || true
 
-            # CRs stripped: a body typed through a Windows client can carry them, and the anchors
-            # below are line-anchored.
-            body=$(printf '%s' "$body" | tr -d '\r')
-            header=$(printf '%s\n' "$body" | grep -E -m1 '^## Verdict: (LGTM|CHANGES REQUESTED)[[:space:]]*$' || true)
-            ledger=$(printf '%s\n' "$body" | grep -E -m1 '^<!-- review-ledger: verdict=(LGTM|CHANGES_REQUESTED) verified=[0-9]+ unverified=[0-9]+ refuted=[0-9]+ traps=[0-9]+ tier=(full|light) model=[^[:space:]]+ -->[[:space:]]*$' || true)
-            sections=$(printf '%s\n' "$body" | grep -E '^### ' | tr '\n' ';' || true)
-            marker=$(printf '%s\n' "$body" | grep -E '^<!-- review-pass: (full|follow-up)( head=[0-9a-f]{40})? -->[[:space:]]*$' | tail -n 1 | sed -E 's/[[:space:]]+$//' || true)
+            # #11100: the check itself is VERDICT_SHAPE_FN at the top of this file, shared with the
+            # decide job, which will not take a follow-up's base from a verdict that fails it.
+            eval "$VERDICT_SHAPE_FN"
             expected_marker="<!-- review-pass: $PASS head=$HEAD_SHA -->"
+            verdict_shape "$verdict_state" "$body" "$expected_marker"
+            header=$vs_header; ledger=$vs_ledger; marker=$vs_marker; missing=$vs_missing
+            body=$(printf '%s' "$body" | tr -d '\r')
+            sections=$(printf '%s\n' "$body" | grep -E '^### ' | tr '\n' ';' || true)
             echo "newest verdict: $verdict_state $verdict_url"
             echo "  header: ${header:-<missing>}"
             echo "  ledger: ${ledger:-<missing>}"
             echo "  pass marker: ${marker:-<missing>} (expected: $expected_marker)"
             echo "  sections: ${sections:-<none>}"
 
-            missing=''
-            [ -z "$header" ] && missing="$missing the '## Verdict: LGTM | CHANGES REQUESTED' header;"
-            [ -z "$ledger" ] && missing="$missing the '<!-- review-ledger: ... -->' line;"
-            [ "$marker" != "$expected_marker" ] && missing="$missing the '$expected_marker' line (found: ${marker:-none});"
             if [ -n "$header" ] && [ -n "$ledger" ]; then
-              ledger_verdict=$(printf '%s' "$ledger" | sed -E 's/.*verdict=([A-Z_]+).*/\1/')
-              case "$verdict_state:$ledger_verdict" in
-                CHANGES_REQUESTED:CHANGES_REQUESTED|COMMENTED:LGTM) ;;
-                *) missing="$missing a ledger verdict ($ledger_verdict) that agrees with the review's state ($verdict_state);" ;;
-              esac
               ledger_tier=$(printf '%s' "$ledger" | sed -E 's/.*tier=([a-z]+).*/\1/')
               if [ -n "$TIER" ] && [ "$ledger_tier" != "$TIER" ]; then
                 echo "::warning title=Ledger tier disagrees with the tier step::The ledger says"\
