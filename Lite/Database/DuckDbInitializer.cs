@@ -820,7 +820,7 @@ public partial class DuckDbInitializer : IDisposable
     /// <summary>
     /// Current schema version. Increment this when schema changes require table rebuilds.
     /// </summary>
-    internal const int CurrentSchemaVersion = 92;
+    internal const int CurrentSchemaVersion = 93;
 
     /* #9425: what this instance's start did to the schema, for the build history row. The version stamp the file carried before
        the first open (0 for a fresh file), the stamp after the last one, and the milliseconds the migration steps took. A start
@@ -3888,6 +3888,15 @@ public partial class DuckDbInitializer : IDisposable
             _logger?.LogInformation("Running migration to v92: adding database_states.log_reuse_wait_desc");
             await AddMissingColumnsAsync(connection, AddedColumnsForVersion(92));
         }
+
+        if (fromVersion < 93)
+        {
+            /* v93 (#10165, twinning Darling's V350): query_snapshots gains command (sys.dm_exec_requests.command), so the Long-Running Query
+               read drops BACKUP and RESTORE requests by what they are, whatever wait a sample caught. Nullable VARCHAR, appended last; rows
+               stored before v93 and archived Parquet files without the column read NULL, and the read falls back to the wait and text match. */
+            _logger?.LogInformation("Running migration to v93: adding query_snapshots.command");
+            await AddMissingColumnsAsync(connection, AddedColumnsForVersion(93));
+        }
     }
 
     /* #5990: set when a migration step failed in a way that must be retried at the next start; the stamp then stops at this
@@ -4017,6 +4026,7 @@ public partial class DuckDbInitializer : IDisposable
         /* #8882: tempdb's autogrow-all-files flag on a data-file row (Darling's V270 column). NULL on a row stored before v84. */
         (84, "database_size_stats", "is_autogrow_all_files", "BOOLEAN"),
         (92, "database_states", "log_reuse_wait_desc", "VARCHAR"),
+        (93, "query_snapshots", "command", "VARCHAR"),
     };
 
     internal static IEnumerable<(int Version, string Table, string Column, string Type)> AddedColumnsForVersion(int version) =>

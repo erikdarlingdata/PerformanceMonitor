@@ -86,6 +86,8 @@ public sealed class QuerySnapshotsCollector : CollectorDefinitionBase<QuerySnaps
         public double? TranLogUsedMb { get; set; }
         public DateTime? TranStartTime { get; set; }
         public int RequestId { get; set; }
+        /// <summary>#10165: sys.dm_exec_requests.command (BACKUP DATABASE, RESTORE VERIFYONLY ...), null on a row stored before the column.</summary>
+        public string? Command { get; set; }
     }
 
     /// <summary>
@@ -125,9 +127,9 @@ public sealed class QuerySnapshotsCollector : CollectorDefinitionBase<QuerySnaps
     private const int PlanStateShared = 4;
 
     /* The three columns the query returns after the payload. They are read, never stored. */
-    private const int PlanStateOrdinal = 35;
-    private const int LivePlanOverCapOrdinal = 36;
-    private const int PlanKeyOrdinal = 37;
+    private const int PlanStateOrdinal = 36;
+    private const int LivePlanOverCapOrdinal = 37;
+    private const int PlanKeyOrdinal = 38;
 
     /* A query built with no held plans: the predicate is constant, so plan_state is never 1 and no parameter is
        bound. This is the predicate of the form Lite's live snapshot button runs and of the on-demand live reads. */
@@ -254,6 +256,7 @@ SELECT /* PerformanceMonitorLite */
     tran_log_used_mb = trn.tran_log_used_mb,
     tran_start_time = trn.tran_start_time,
     der.request_id,
+    der.command,
     plan_state = CASE WHEN der.plan_state = 0 AND der.plan_rank > {3} THEN 2 ELSE der.plan_state END,
     live_plan_over_cap = {5},
     der.plan_key
@@ -277,6 +280,7 @@ FROM
     SELECT
         rk.session_id,
         rk.request_id,
+        rk.command,
         rk.database_id,
         rk.sql_handle,
         rk.plan_handle,
@@ -326,6 +330,7 @@ FROM
         SELECT
             r.session_id,
             r.request_id,
+            r.command,
             r.database_id,
             r.sql_handle,
             r.plan_handle,
@@ -534,6 +539,7 @@ SELECT
     rk.percent_complete,
     rk.query_hash,
     rk.request_id,
+    rk.command,
     /* #9529: which requests get a plan this run. The estimated plan of one (plan_handle, statement offsets,
        query_plan_hash) does not change while it stays cached, so plan_key names it, and a request whose key
        the host already holds (plan_state 1) is not rendered again: its plan handle reaches
@@ -593,6 +599,7 @@ FROM
         der.percent_complete,
         der.query_hash,
         der.request_id,
+        der.command,
         pk.plan_key,
         key_state = ps.plan_state,
         key_ordinal =
@@ -690,6 +697,7 @@ SELECT /* PerformanceMonitorLite */
     tran_log_used_mb = trn.tran_log_used_mb,
     tran_start_time = trn.tran_start_time,
     der.request_id,
+    der.command,
     plan_state = CASE WHEN der.plan_state = 0 AND der.plan_rank > {3} THEN 2 ELSE der.plan_state END,
     live_plan_over_cap = {5},
     der.plan_key
@@ -1031,6 +1039,9 @@ OUTER APPLY
         new CollectorColumn("tran_log_used_mb", CollectorColumnType.Double),
         new CollectorColumn("tran_start_time", CollectorColumnType.Timestamp),
         new CollectorColumn("request_id", CollectorColumnType.Integer),
+        /* #10165: appended LAST. The request's command (BACKUP DATABASE, RESTORE VERIFYONLY), which the long-running read uses to drop backup and
+           restore requests by what they are, whatever wait a sample catches. */
+        new CollectorColumn("command", CollectorColumnType.Varchar),
     };
 
     public override async ValueTask<List<Row>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
@@ -1147,6 +1158,7 @@ OUTER APPLY
                 TranLogUsedMb = reader.IsDBNull(32) ? null : Convert.ToDouble(reader.GetValue(32), CultureInfo.InvariantCulture),
                 TranStartTime = reader.IsDBNull(33) ? null : reader.GetDateTime(33),
                 RequestId = reader.IsDBNull(34) ? 0 : Convert.ToInt32(reader.GetValue(34), CultureInfo.InvariantCulture),
+                Command = reader.IsDBNull(35) ? null : reader.GetString(35),
             });
         }
 
@@ -1230,7 +1242,8 @@ OUTER APPLY
             .Value(row.TempdbAllocationsMb)
             .Value(row.TranLogUsedMb)
             .Value(row.TranStartTime)
-            .Value(row.RequestId);
+            .Value(row.RequestId)
+            .Value(row.Command);
     }
 
     /// <summary>
