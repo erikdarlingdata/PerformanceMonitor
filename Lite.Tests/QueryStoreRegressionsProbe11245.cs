@@ -90,6 +90,6 @@ public sealed class QueryStoreRegressionsProbe11245 : IDisposable
             }
         }
 
-        File.WriteAllText(Environment.GetEnvironmentVariable("QS_OUT") ?? Path.Combine(Path.GetTempPath(), "qs11245.txt"), sb.ToString());
+        Assert.Fail("PROBE " + sb.ToString());
     }
 }
