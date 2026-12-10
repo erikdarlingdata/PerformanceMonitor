@@ -218,11 +218,9 @@ public sealed class DarlingMcpFindQueriesByTextTools
         var index = pieces == 0
             ? "    AND   t.query_sql_text ILIKE '%' || $3 || '%'"
             : string.Join(
-                "
-",
+                Environment.NewLine,
                 Enumerable.Range(0, pieces).Select(i => $"    AND   t.query_sql_text ILIKE '%' || ${5 + i} || '%'"))
-              + "
-    AND   (t.query_sql_text || '') ILIKE '%' || $3 || '%'";
+              + Environment.NewLine + "    AND   (t.query_sql_text || '') ILIKE '%' || $3 || '%'";
         return @"
 SELECT m.database_name,
        m.query_id,
