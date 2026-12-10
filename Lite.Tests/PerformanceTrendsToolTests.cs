@@ -337,6 +337,46 @@ public sealed class PerformanceTrendsToolTests : IClassFixture<SharedDuckDbFixtu
         Assert.Equal(JsonValueKind.Null, trend[1].GetProperty("interval_end").ValueKind);
     }
 
+    /// <summary>
+    /// #11223: a week of hourly Query Store points ran past the 32,768-byte response budget with no word of it. The reply now keeps the
+    /// newest whole points that fit, says how many of how many fit and where it starts, and a small window comes back whole.
+    /// </summary>
+    [Fact]
+    public async Task QueryStoreTrend_AWeekOfHourlyPoints_IsHeldToTheBudget_KeepingTheNewest()
+    {
+        var service = new LocalDataService(_duckDb);
+        const int weekOfHours = 168;
+        var end = Truncate(DateTime.UtcNow.AddHours(-1));
+        end = new DateTime(end.Year, end.Month, end.Day, end.Hour, 0, 0, DateTimeKind.Utc);
+        var asOf = end.ToString("o");
+        for (var i = 0; i < weekOfHours; i++)
+        {
+            var start = end.AddHours(-weekOfHours + i);
+            await SeedQueryStoreAsync(start.AddMinutes(30), 2000 + i, start, executions: 10_000 + (i * 137), avgDurationUs: 1_234 + (i * 7), intervalEnd: start.AddHours(1));
+        }
+
+        var reply = await McpQueryTools.GetQueryStoreDurationTrend(service, _serverManager, ServerName, weekOfHours, asOf);
+        Assert.True(System.Text.Encoding.UTF8.GetByteCount(reply) <= PerformanceMonitor.Common.McpResponseBudget.DefaultBytes);
+
+        var root = JsonDocument.Parse(reply).RootElement;
+        var trend = root.GetProperty("trend");
+        var kept = trend.GetArrayLength();
+        Assert.InRange(kept, 1, weekOfHours - 1);
+        Assert.True(root.GetProperty("budget_truncated").GetBoolean());
+        var note = root.GetProperty("budget_note").GetString()!;
+        Assert.Contains($"{weekOfHours} points were read", note, StringComparison.Ordinal);
+        Assert.Contains($"only {kept} fit", note, StringComparison.Ordinal);
+
+        /* The newest point is present, the oldest returned point's time is in the note, and the points still run oldest first. */
+        Assert.Equal(end.AddHours(-1), DateTime.Parse(trend[kept - 1].GetProperty("time").GetString()!, System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal));
+        Assert.Contains(end.AddHours(-kept).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'"), note, StringComparison.Ordinal);
+
+        var small = JsonDocument.Parse(await McpQueryTools.GetQueryStoreDurationTrend(service, _serverManager, ServerName, 6, asOf)).RootElement;
+        Assert.Equal(6, small.GetProperty("trend").GetArrayLength());
+        Assert.False(small.TryGetProperty("budget_truncated", out var smallCut) && smallCut.ValueKind == JsonValueKind.True);
+    }
+
     /// <summary>The keys every Performance-Trends envelope carries — six since #3541 A2, seven since #3897 added
     /// <c>bucket_minutes</c> beside its word — in the order they are written: the same order on the data path, the
     /// empty path, and on Darling.</summary>

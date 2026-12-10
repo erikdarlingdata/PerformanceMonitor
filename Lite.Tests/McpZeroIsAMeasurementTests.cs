@@ -92,7 +92,7 @@ public sealed class McpZeroIsAMeasurementTests : IClassFixture<SharedDuckDbFixtu
         var never = JsonDocument.Parse(await McpHealthParserTools.GetMemoryNodeOOM(service, _serverManager, ServerName, 24, 50)).RootElement;
         Assert.Equal("empty", never.GetProperty("status").GetString());
         Assert.True(never.GetProperty("source_observed").GetBoolean());
-        Assert.Equal(stored.ToString("o"), never.GetProperty("last_captured_at").GetString());
+        Assert.Equal(UtcText(stored), never.GetProperty("last_captured_at").GetString());
         Assert.Equal(JsonValueKind.Null, never.GetProperty("last_captured_of_type_at").ValueKind);
         Assert.Contains("the absence is a measurement", never.GetProperty("message").GetString()!, StringComparison.Ordinal);
         Assert.DoesNotContain("EVER", never.GetProperty("message").GetString()!, StringComparison.Ordinal);
@@ -105,7 +105,7 @@ public sealed class McpZeroIsAMeasurementTests : IClassFixture<SharedDuckDbFixtu
         var quiet = JsonDocument.Parse(await McpHealthParserTools.GetMemoryNodeOOM(service, _serverManager, ServerName, 1, 50)).RootElement;
         Assert.Equal("empty", quiet.GetProperty("status").GetString());
         Assert.True(quiet.GetProperty("source_observed").GetBoolean());
-        Assert.Equal(oldOom.ToString("o"), quiet.GetProperty("last_captured_of_type_at").GetString());
+        Assert.Equal(UtcText(oldOom), quiet.GetProperty("last_captured_of_type_at").GetString());
         Assert.Contains("widen hours_back", quiet.GetProperty("message").GetString()!, StringComparison.Ordinal);
         Assert.DoesNotContain("EVER", quiet.GetProperty("message").GetString()!, StringComparison.Ordinal);
 
@@ -113,7 +113,7 @@ public sealed class McpZeroIsAMeasurementTests : IClassFixture<SharedDuckDbFixtu
         var hit = JsonDocument.Parse(await McpHealthParserTools.GetMemoryNodeOOM(service, _serverManager, ServerName, 72, 50)).RootElement;
         Assert.Equal(ServerName, hit.GetProperty("server").GetString());
         Assert.True(hit.GetProperty("source_observed").GetBoolean());
-        Assert.Equal(stored.ToString("o"), hit.GetProperty("last_captured_at").GetString());
+        Assert.Equal(UtcText(stored), hit.GetProperty("last_captured_at").GetString());
         Assert.Equal(1, hit.GetProperty("event_count").GetInt32());
 
         /* Rung 1 — captured IN the window and gated out: the memory-conditions read over the same
@@ -169,7 +169,7 @@ public sealed class McpZeroIsAMeasurementTests : IClassFixture<SharedDuckDbFixtu
 
         var quiet = JsonDocument.Parse(await McpHealthParserTools.GetMemoryNodeOOM(service, _serverManager, ServerName, 1, 50)).RootElement;
         Assert.Equal("empty", quiet.GetProperty("status").GetString());
-        Assert.Equal(oldOom.ToString("o"), quiet.GetProperty("last_captured_of_type_at").GetString());
+        Assert.Equal(UtcText(oldOom), quiet.GetProperty("last_captured_of_type_at").GetString());
 
         await SeedRunAsync("system_health_events", DateTime.UtcNow.AddMinutes(-1), "PERMISSIONS", "The user does not have permission to perform this action.");
 
@@ -194,6 +194,10 @@ VALUES ($1, $2, $3, $4, $5, 5, $6, $7)";
         cmd.Parameters.Add(new DuckDBParameter { Value = (object?)errorMessage ?? DBNull.Value });
         await cmd.ExecuteNonQueryAsync();
     }
+
+    /* #11216: the reply writes a stored capture time as a UTC instant ending in Z. */
+    private static string UtcText(DateTime stored) =>
+        DateTime.SpecifyKind(stored, DateTimeKind.Utc).ToString("o", System.Globalization.CultureInfo.InvariantCulture);
 
     private static DateTime Truncate(DateTime value) =>
         DateTime.SpecifyKind(new DateTime(value.Ticks - (value.Ticks % TimeSpan.TicksPerSecond)), DateTimeKind.Unspecified);

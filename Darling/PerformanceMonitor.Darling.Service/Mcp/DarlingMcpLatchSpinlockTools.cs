@@ -126,11 +126,11 @@ public sealed class DarlingMcpLatchSpinlockTools
                 {
                     delta_wait_time_ms = r.LatestIntervalSeconds is null ? (long?)null : r.LatestDeltaWaitTimeMs,
                     interval_seconds = r.LatestIntervalSeconds is double seconds ? Math.Round(seconds, 0) : (double?)null,
-                    captured_at = r.LatestCollectionTime.ToString("o")
+                    captured_at = McpHelpers.FormatUtcInstant(r.LatestCollectionTime)
                 },
                 description = DarlingLatchSpinlockReader.LatchDescription(r.LatchClass),
                 recommendation = DarlingLatchSpinlockReader.LatchRecommendation(r.LatchClass),
-                latest_collection_time = r.LatestCollectionTime.ToString("o")
+                latest_collection_time = McpHelpers.FormatUtcInstant(r.LatestCollectionTime)
             });
 
 
@@ -217,7 +217,7 @@ public sealed class DarlingMcpLatchSpinlockTools
                    why-key the latch row and both of Lite's twins carry. */
                 interval_seconds = r.LatestIntervalSeconds is double intervalSeconds ? Math.Round(intervalSeconds, 0) : (double?)null,
                 description = DarlingLatchSpinlockReader.SpinlockDescription(r.SpinlockName),
-                latest_collection_time = r.LatestCollectionTime.ToString("o")
+                latest_collection_time = McpHelpers.FormatUtcInstant(r.LatestCollectionTime)
             });
 
 

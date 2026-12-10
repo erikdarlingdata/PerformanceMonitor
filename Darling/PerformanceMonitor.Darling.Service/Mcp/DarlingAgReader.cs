@@ -777,11 +777,11 @@ public sealed class AvailabilityGroupView
     /// <summary>When the reporting server's newest REPLICA-grain snapshot was taken (naive UTC). The collectors
     /// write nothing for a server with no AGs, so a group that stops refreshing keeps its last instant here —
     /// surfaced rather than silently aged out.</summary>
-    [JsonPropertyName("collection_time")] public DateTime CollectionTime { get; init; }
+    [JsonPropertyName("collection_time")] [JsonConverter(typeof(UtcInstantJsonConverter))] public DateTime CollectionTime { get; init; }
 
     /// <summary>When the newest DATABASE-grain snapshot was taken; may differ from
     /// <see cref="CollectionTime"/> (separate collector sweeps) and is null when the group has no database rows.</summary>
-    [JsonPropertyName("database_collection_time")] public DateTime? DatabaseCollectionTime { get; init; }
+    [JsonPropertyName("database_collection_time")] [JsonConverter(typeof(NullableUtcInstantJsonConverter))] public DateTime? DatabaseCollectionTime { get; init; }
 
     /// <summary>The primary: the replica holding the PRIMARY role in this view, else the primary the engine reported to this replica (stored, #6159; the
     /// monitored server's display name when it is one). Null when neither is known.</summary>
@@ -816,7 +816,7 @@ public sealed class AvailabilityGroupView
 /// serialized result. An AG-less fleet returns zero groups, not an error.</summary>
 public sealed class AgHealthResult
 {
-    [JsonPropertyName("generated_at")] public DateTime GeneratedAt { get; init; }
+    [JsonPropertyName("generated_at")] [JsonConverter(typeof(UtcInstantJsonConverter))] public DateTime GeneratedAt { get; init; }
 
     /// <summary>How many (reporting server, AG) groups are below — the card count, NOT the number of distinct
     /// AGs (see <see cref="DistinctAgCount"/>).</summary>

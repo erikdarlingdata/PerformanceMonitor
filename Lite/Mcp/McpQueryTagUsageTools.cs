@@ -166,8 +166,8 @@ public sealed class McpQueryTagUsageTools
                     ["scope"] = allServers ? "fleet" : "server",
                     ["server"] = allServers ? null : scope[0].Name,
                     ["hours_back"] = hours_back,
-                    ["window_start"] = windowStart.ToString("o", CultureInfo.InvariantCulture),
-                    ["window_end"] = windowEnd.ToString("o", CultureInfo.InvariantCulture),
+                    ["window_start"] = McpHelpers.FormatUtcInstant(windowStart),
+                    ["window_end"] = McpHelpers.FormatUtcInstant(windowEnd),
                     ["tag"] = null,
                     ["sections_additive"] = false,
                 };
@@ -231,8 +231,8 @@ public sealed class McpQueryTagUsageTools
             payload["scope"] = allServers ? "fleet" : "server";
             payload["server"] = allServers ? null : scope[0].Name;
             payload["hours_back"] = hours_back;
-            payload["window_start"] = windowStart.ToString("o", CultureInfo.InvariantCulture);
-            payload["window_end"] = windowEnd.ToString("o", CultureInfo.InvariantCulture);
+            payload["window_start"] = McpHelpers.FormatUtcInstant(windowStart);
+            payload["window_end"] = McpHelpers.FormatUtcInstant(windowEnd);
             payload["tag"] = tagFilter is int id ? data.Tags.First(t => t.Id == id).Name : null;
             payload["sections_additive"] = false;
             var tagMissed = tagFilter is not null && !anyData && anyUnfiltered;

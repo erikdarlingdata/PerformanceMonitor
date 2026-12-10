@@ -346,8 +346,8 @@ public sealed class DarlingMcpQueryTagRollupTools
             payload["scope"] = fleet ? "fleet" : "server";
             payload["server"] = fleet ? null : names[scope[0].ServerId];
             payload["hours_back"] = hours_back;
-            payload["window_start"] = windowStart.ToString("o", CultureInfo.InvariantCulture);
-            payload["window_end"] = windowEnd.ToString("o", CultureInfo.InvariantCulture);
+            payload["window_start"] = McpHelpers.FormatUtcInstant(windowStart);
+            payload["window_end"] = McpHelpers.FormatUtcInstant(windowEnd);
             if (!notice.IsUnavailable)
             {
                 payload["effective_start"] = notice.EffectiveStart;
@@ -423,8 +423,8 @@ public sealed class DarlingMcpQueryTagRollupTools
             ["scope"] = fleet ? "fleet" : "server",
             ["server"] = fleet ? null : names[scope[0].ServerId],
             ["hours_back"] = hoursBack,
-            ["window_start"] = windowStart.ToString("o", CultureInfo.InvariantCulture),
-            ["window_end"] = windowEnd.ToString("o", CultureInfo.InvariantCulture),
+            ["window_start"] = McpHelpers.FormatUtcInstant(windowStart),
+            ["window_end"] = McpHelpers.FormatUtcInstant(windowEnd),
         };
         if (!notice.IsUnavailable)
         {

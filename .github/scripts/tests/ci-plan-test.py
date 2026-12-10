@@ -313,6 +313,20 @@ check("classes lite: missing from the map is full", cc([LT + "Gone.cs"])["lite_s
 check("classes lite: product file keeps today's rules", cc([LT + "L1Tests.cs", "Lite/X.cs"])["lite_scope"], "full")
 check("classes: a push is never narrowed", run([DT + "D1Tests.cs"], event="push", base="dev", cat=cc_cat)["areas"], "all")
 check("classes: a non-dev base is never narrowed", run([DT + "D1Tests.cs"], base="main", cat=cc_cat)["areas"], "all")
+# #11284: a pull request into main (a release) settles "every area" before any class scan, and the one scan it still needs for the
+# estimate skips the Reads=Lite / Reads=Darling traits, which no full-scope estimate reads. It loaded the whole catalog, test files in
+# the list or not, which took over 8 minutes on a runner for a plan whose answer was known from the base alone.
+_loads = []
+_real_load = cp.load_catalog
+cp.load_catalog = lambda root=cp.ROOT, reads=True: (_loads.append(reads), cc_cat)[1]
+try:
+    _main_plan = cp.plan("pull_request", "main", "dev", [], [DT + "D1Tests.cs", "Lite/X.cs", "README.md"], rules)
+    _dev_plan = cp.plan("pull_request", "dev", "x", [], [DT + "D1Tests.cs"], rules)
+finally:
+    cp.load_catalog = _real_load
+check("base main: the catalog loads once, without the Reads scan, and the plan is every class", (_loads[:1], _main_plan["areas"], _main_plan["darling_scope"]),
+      ([False], "all", "full"))
+check("base dev: a narrowed plan still loads the whole catalog", _loads[1:2], [True])
 
 # A same-file helper (no test) stays safe but is never picked: the test host's class listing may not name it (#6734).
 with tempfile.TemporaryDirectory() as hroot:

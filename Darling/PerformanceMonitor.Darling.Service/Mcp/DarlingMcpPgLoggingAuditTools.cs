@@ -128,7 +128,7 @@ public sealed class DarlingMcpPgLoggingAuditTools
             status = "logging_audit",
             /* The snapshot's collection time, under the #3541 A10 name every stamped latest read uses. It
                is how old this state is, not a window. */
-            captured_at = audit.CapturedAt.ToString("o"),
+            captured_at = McpHelpers.FormatUtcInstant(audit.CapturedAt),
             source = "pg_server_config, newest snapshot - stored configuration, not the live server",
             hosting = audit.Managed ? "managed (RDS/Aurora)" : "self-hosted",
             hosting_evidence = audit.HostingEvidence,

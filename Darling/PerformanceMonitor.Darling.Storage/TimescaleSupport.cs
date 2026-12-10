@@ -376,6 +376,18 @@ public static partial class TimescaleSupport
     /// </summary>
     public const string AttentionEventsSegmentBy = CompressionSegmentByColumn + ", event_kind";
 
+    /// <summary>The collector table the file I/O collector writes (the bare name, as <c>hypertable_name</c> spells it).</summary>
+    public const string FileIoStatsTable = "file_io_stats";
+
+    /// <summary>
+    /// file_io_stats's segmentby (#11222): by database as well as by server. get_file_io_trend asks for one server, a window and,
+    /// usually, a handful of named databases. With <c>server_id</c> alone every compressed batch of the server's window was read and
+    /// decompressed to keep one database's rows (the database filter was a vectorized filter after decompression), so a one-database
+    /// read of 168 hours read as many blocks as an all-databases read. Spelled with ", " for the reason
+    /// <see cref="CollectionLogSegmentBy"/> gives. The orderby is not set, so it stays what the table already had (<c>collection_time DESC</c>).
+    /// </summary>
+    public const string FileIoStatsSegmentBy = CompressionSegmentByColumn + ", database_name";
+
     /// <summary>
     /// How many chunks one run of the attention_events compression policy may compress (#9267): the policy config key
     /// <c>maxchunks_to_compress</c>. A store that already holds weeks of attention events, when the policy is first added,
@@ -400,7 +412,7 @@ public static partial class TimescaleSupport
     /// <summary>
     /// The segmentby the enable statement sets for <paramref name="table"/> and the convergence read compares
     /// against: <see cref="CollectionLogSegmentBy"/> for collection_log, <see cref="PerfmonStatsSegmentBy"/> for
-    /// perfmon_stats (#5574), <see cref="AttentionEventsSegmentBy"/> for attention_events (#9216),
+    /// perfmon_stats (#5574), <see cref="AttentionEventsSegmentBy"/> for attention_events (#9216), <see cref="FileIoStatsSegmentBy"/> for file_io_stats (#11222),
     /// <see cref="CompressionSegmentByColumn"/> for every other table. Keyed by the bare
     /// name, which is how <see cref="CollectionLogTable"/>, <see cref="PerfmonStatsTable"/> and the read's
     /// <c>hypertable_name</c> spell it; a schema-qualified name (<c>collect.collection_log</c>) is matched by
@@ -426,6 +438,11 @@ public static partial class TimescaleSupport
         if (bare.Equals(AttentionEventsTable, StringComparison.Ordinal))
         {
             return AttentionEventsSegmentBy;
+        }
+
+        if (bare.Equals(FileIoStatsTable, StringComparison.Ordinal))
+        {
+            return FileIoStatsSegmentBy;
         }
 
         return bare.Equals(PerfmonStatsTable, StringComparison.Ordinal) ? PerfmonStatsSegmentBy : CompressionSegmentByColumn;
@@ -4375,9 +4392,10 @@ END $$;";
     /// covering index under a temporary name first, drops the narrow one, and renames the new one, so the narrow index stays available to readers
     /// until the covering one is built and the exclusive lock of the DROP lasts only to the commit. Every build is issued against the aggregate's
     /// view, which TimescaleDB routes to the materialization, so the owner of a database needs no privilege on <c>_timescaledb_internal</c> (#9691).
-    /// A store without TimescaleDB, or without the view, returns before touching anything.
+    /// A store without TimescaleDB, or without the view, returns before touching anything. <paramref name="keyColumns"/> is the key (the hash and
+    /// the bucket by default, #11206 passes a key that leads with the server).
     /// </summary>
-    private static string FleetSummaryCoveringIndexBlock(string view, string indexName, string includeColumns) => $@"
+    private static string FleetSummaryCoveringIndexBlock(string view, string indexName, string includeColumns, string keyColumns = "query_hash, bucket DESC") => $@"
 DO $$
 DECLARE
     v_mat_oid regclass;
@@ -4414,11 +4432,11 @@ BEGIN
     WHERE i.indrelid = v_mat_oid AND c.relname = '{indexName}';
 
     IF v_old IS NULL THEN
-        EXECUTE format('CREATE INDEX IF NOT EXISTS {indexName} ON %I.%I (query_hash, bucket DESC) INCLUDE ({includeColumns})', 'collect', '{view}');
+        EXECUTE format('CREATE INDEX IF NOT EXISTS {indexName} ON %I.%I ({keyColumns}) INCLUDE ({includeColumns})', 'collect', '{view}');
         RETURN;
     END IF;
 
-    EXECUTE format('CREATE INDEX IF NOT EXISTS {indexName}_new ON %I.%I (query_hash, bucket DESC) INCLUDE ({includeColumns})', 'collect', '{view}');
+    EXECUTE format('CREATE INDEX IF NOT EXISTS {indexName}_new ON %I.%I ({keyColumns}) INCLUDE ({includeColumns})', 'collect', '{view}');
     EXECUTE format('DROP INDEX %s', v_old);
 
     SELECT i.indexrelid::regclass INTO v_new
@@ -4479,16 +4497,48 @@ END $$;";
         "SET LOCAL lock_timeout = '" + (PgMigrations.MigrationCommandTimeoutSeconds - 20) + "s';"
         + FleetSummaryCoveringIndexBlock(QueryStatsIoHourlyView, QueryStatsIoHourlyHashCoveringIndexName, PlanCacheFleetSummaryIncludeColumns);
 
+    /// <summary>The name of the covering (server_id, query_hash, bucket DESC) index on <see cref="QueryStatsIoHourlyView"/>'s materialization (#11206).
+    /// <see cref="QueryStatsIoHourlyHashCoveringIndexName"/> stays: it serves the fleet summary, which filters on the hash alone.</summary>
+    public const string QueryStatsIoHourlyHashBucketCoveringIndexName = "ix_query_stats_io_hourly_hash_bucket_cov";
+
+    /// <summary><see cref="QueryStatsIoHourlyHashBucketCoveringIndexName"/>'s twin on <see cref="QueryStatsIoDailyView"/>'s materialization (#11206).</summary>
+    public const string QueryStatsIoDailyHashBucketCoveringIndexName = "ix_query_stats_io_daily_hash_bucket_cov";
+
+    /// <summary>The key of the io rollups' plan_risk rank index (#11206): one server, then each hash's rows newest first.</summary>
+    private const string IoHashBucketKeyColumns = "server_id, query_hash, bucket DESC";
+
+    /// <summary>The columns the plan_risk rank reads besides the key (#11206): the database and the CPU sum it ranks on.</summary>
+    private const string IoHashBucketIncludeColumns = "database_name, worker_time_sum";
+
+    /// <summary>
+    /// #11206 (V353): the covering index under the plan_risk two-pass rank, on the io hourly's and the io daily's materializations. The rank reads one
+    /// server's rows by hash and bucket and sums <c>worker_time_sum</c> per (hash, database). A compressed chunk is read through its own compressed
+    /// layout and is unchanged by this index, but each uncompressed chunk (the newest days, inside the rollups' compress-after window) was read from the
+    /// heap row by row. With the database and the sum in the index the planner answers those chunks from the index. Built the way
+    /// <see cref="CreateQueryStatsIoHourlyHashCoveringIndexSql"/> is: the same block (a catalog read when the index is there, a plain
+    /// <c>CREATE INDEX IF NOT EXISTS</c> issued against the aggregate's view otherwise, never CONCURRENTLY, as TimescaleDB refuses it on a hypertable)
+    /// under the same <c>SET LOCAL lock_timeout</c>, in the rung's own transaction. A store without TimescaleDB, or whose view is not built yet,
+    /// returns before touching anything: the views are created by the ensure sweep, which builds both indexes with them
+    /// (<see cref="QueryStatsHourlyCoveringIndexSql"/>).
+    /// </summary>
+    public static readonly string CreateQueryStatsIoHashBucketCoveringIndexesSql =
+        "SET LOCAL lock_timeout = '" + (PgMigrations.MigrationCommandTimeoutSeconds - 20) + "s';"
+        + FleetSummaryCoveringIndexBlock(QueryStatsIoHourlyView, QueryStatsIoHourlyHashBucketCoveringIndexName, IoHashBucketIncludeColumns, IoHashBucketKeyColumns)
+        + "\n" + FleetSummaryCoveringIndexBlock(QueryStatsIoDailyView, QueryStatsIoDailyHashBucketCoveringIndexName, IoHashBucketIncludeColumns, IoHashBucketKeyColumns);
+
     /// <summary>
     /// #9149: the plan cache hourly rollups' covering hash indexes by view, run right after each view is created (a fresh store) and on every
     /// convergence pass, next to <see cref="QueryStoreRollupKeptIndexesSql"/>. A catalog read when the index is there. The io hourly's entry
-    /// (#10226) is the same block, so a fresh store and an upgraded one end with the same index.
+    /// (#10226) is the same block, so a fresh store and an upgraded one end with the same index. The io hourly and io daily also get the plan_risk rank's
+    /// covering index here (<see cref="CreateQueryStatsIoHashBucketCoveringIndexesSql"/>, #11206), so a fresh store matches a migrated one.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> QueryStatsHourlyCoveringIndexSql = new Dictionary<string, string>(StringComparer.Ordinal)
     {
         [QueryStatsIntervalHourlyView] = FleetSummaryCoveringIndexBlock(QueryStatsIntervalHourlyView, QueryStatsIntervalHourlyHashCoveringIndexName, PlanCacheFleetSummaryIncludeColumns),
         [QueryStatsHourlyView] = FleetSummaryCoveringIndexBlock(QueryStatsHourlyView, QueryStatsHourlyHashCoveringIndexName, PlanCacheFleetSummaryIncludeColumns),
-        [QueryStatsIoHourlyView] = FleetSummaryCoveringIndexBlock(QueryStatsIoHourlyView, QueryStatsIoHourlyHashCoveringIndexName, PlanCacheFleetSummaryIncludeColumns),
+        [QueryStatsIoHourlyView] = FleetSummaryCoveringIndexBlock(QueryStatsIoHourlyView, QueryStatsIoHourlyHashCoveringIndexName, PlanCacheFleetSummaryIncludeColumns)
+            + "\n" + FleetSummaryCoveringIndexBlock(QueryStatsIoHourlyView, QueryStatsIoHourlyHashBucketCoveringIndexName, IoHashBucketIncludeColumns, IoHashBucketKeyColumns),
+        [QueryStatsIoDailyView] = FleetSummaryCoveringIndexBlock(QueryStatsIoDailyView, QueryStatsIoDailyHashBucketCoveringIndexName, IoHashBucketIncludeColumns, IoHashBucketKeyColumns),
     };
 
     /// <summary>
@@ -16474,6 +16524,9 @@ SELECT (SELECT e.extversion FROM pg_extension AS e WHERE e.extname = 'timescaled
     /// (comma, no space), which is not how the hypertable-level view spells it.</summary>
     internal static readonly string PerfmonStatsChunkSegmentBy = PerfmonStatsSegmentBy.Replace(", ", ",", StringComparison.Ordinal);
 
+    /// <summary>file_io_stats's wanted segmentby in the per-chunk view's spelling (#11222), as <see cref="PerfmonStatsChunkSegmentBy"/> is for perfmon_stats.</summary>
+    internal static readonly string FileIoStatsChunkSegmentBy = FileIoStatsSegmentBy.Replace(", ", ",", StringComparison.Ordinal);
+
     /// <summary>The first TimescaleDB release with <c>timescaledb_information.chunk_compression_settings</c> (#5574).
     /// Settings can change with compressed chunks from 2.14.0
     /// (<see cref="CompressionSettingsChangeWithCompressedChunksFrom"/>), but the per-chunk view that says which grouping
@@ -16490,7 +16543,7 @@ SELECT (SELECT e.extversion FROM pg_extension AS e WHERE e.extname = 'timescaled
        (SELECT string_agg(cs.attname, ', ' ORDER BY cs.segmentby_column_index)
         FROM timescaledb_information.compression_settings AS cs
         WHERE cs.hypertable_schema = 'collect'
-        AND   cs.hypertable_name = 'perfmon_stats'
+        AND   cs.hypertable_name = $1
         AND   cs.segmentby_column_index IS NOT NULL)";
 
     /// <summary>
@@ -16509,7 +16562,7 @@ FROM timescaledb_information.chunks AS c
 LEFT JOIN timescaledb_information.chunk_compression_settings AS s
   ON s.chunk = to_regclass(format('%I.%I', c.chunk_schema, c.chunk_name))
 WHERE c.hypertable_schema = 'collect'
-AND   c.hypertable_name = 'perfmon_stats'
+AND   c.hypertable_name = $3
 AND   c.is_compressed
 AND   c.range_end > now() - make_interval(days => $1)
 AND   s.segmentby IS DISTINCT FROM $2
@@ -16524,11 +16577,13 @@ ORDER BY c.range_start DESC";
     /// would write it with the OLD grouping again, and the next pass would find it again). An unknown version is not a
     /// reason, for the reason <see cref="CompressionSettingsChangeBlocked"/> gives; the view test covers it.
     /// </summary>
-    internal static string? PerfmonRegroupBlockedReason(Version? timescaleVersion, bool hasPerChunkSettingsView, string? hypertableSegmentBy)
+    internal static string? PerfmonRegroupBlockedReason(
+        Version? timescaleVersion, bool hasPerChunkSettingsView, string? hypertableSegmentBy,
+        string table = PerfmonStatsTable, string wantedSegmentBy = PerfmonStatsSegmentBy)
     {
         if (timescaleVersion is not null && timescaleVersion < CompressionSettingsChangeWithCompressedChunksFrom)
         {
-            return $"TimescaleDB {timescaleVersion} cannot change compression settings while compressed chunks exist, so perfmon_stats was never re-grouped";
+            return $"TimescaleDB {timescaleVersion} cannot change compression settings while compressed chunks exist, so {table} was never re-grouped";
         }
 
         if (!hasPerChunkSettingsView)
@@ -16536,9 +16591,9 @@ ORDER BY c.range_start DESC";
             return $"this TimescaleDB has no timescaledb_information.chunk_compression_settings (added in {PerChunkCompressionSettingsViewFrom}), so a chunk's grouping cannot be read";
         }
 
-        if (!string.Equals(hypertableSegmentBy, PerfmonStatsSegmentBy, StringComparison.Ordinal))
+        if (!string.Equals(hypertableSegmentBy, wantedSegmentBy, StringComparison.Ordinal))
         {
-            return $"perfmon_stats still has segmentby '{hypertableSegmentBy ?? "(none)"}', not '{PerfmonStatsSegmentBy}' (the settings change has not applied), and a chunk compressed now would get the old grouping again";
+            return $"{table} still has segmentby '{hypertableSegmentBy ?? "(none)"}', not '{wantedSegmentBy}' (the settings change has not applied), and a chunk compressed now would get the old grouping again";
         }
 
         return null;
@@ -16634,8 +16689,18 @@ ORDER BY c.range_start DESC";
     /// one would undo the work) and the candidates are read fresh, so a chunk the compression policy has meanwhile
     /// compressed with the new grouping drops out of the list on its own.</para>
     /// </summary>
-    internal static async Task<PerfmonRegroupRead> ReadPerfmonRegroupCandidatesAsync(
+    internal static Task<PerfmonRegroupRead> ReadPerfmonRegroupCandidatesAsync(
         NpgsqlConnection connection, ILogger? logger, int reachDays, CancellationToken cancellationToken)
+        => ReadRegroupCandidatesAsync(connection, logger, reachDays, PerfmonStatsTable, PerfmonStatsSegmentBy, PerfmonStatsChunkSegmentBy, cancellationToken);
+
+    /// <summary><see cref="ReadPerfmonRegroupCandidatesAsync"/> for file_io_stats (#11222): its chunks compressed by <c>server_id</c> alone.</summary>
+    internal static Task<PerfmonRegroupRead> ReadFileIoRegroupCandidatesAsync(
+        NpgsqlConnection connection, ILogger? logger, int reachDays, CancellationToken cancellationToken)
+        => ReadRegroupCandidatesAsync(connection, logger, reachDays, FileIoStatsTable, FileIoStatsSegmentBy, FileIoStatsChunkSegmentBy, cancellationToken);
+
+    private static async Task<PerfmonRegroupRead> ReadRegroupCandidatesAsync(
+        NpgsqlConnection connection, ILogger? logger, int reachDays, string table, string wantedSegmentBy, string wantedChunkSegmentBy,
+        CancellationToken cancellationToken)
     {
         if (connection is null)
         {
@@ -16649,7 +16714,7 @@ ORDER BY c.range_start DESC";
             bool hasView;
             string? current;
             using (var state = new NpgsqlCommand(PerfmonRegroupStateSql, connection) { CommandTimeout = JobCatalogReadTimeoutSeconds })
-            await using (var reader = await state.ExecuteReaderAsync(cancellationToken))
+            await using (var reader = await ExecuteStateReaderAsync(state, table, cancellationToken))
             {
                 if (!await reader.ReadAsync(cancellationToken))
                 {
@@ -16661,20 +16726,21 @@ ORDER BY c.range_start DESC";
                 current = reader.IsDBNull(2) ? null : reader.GetString(2);
             }
 
-            var blocked = PerfmonRegroupBlockedReason(version, hasView, current);
+            var blocked = PerfmonRegroupBlockedReason(version, hasView, current, table, wantedSegmentBy);
             if (blocked is not null)
             {
-                logger?.LogDebug("TimescaleDB: perfmon_stats chunks are not re-grouped now: {Reason} (#5574)", blocked);
+                logger?.LogDebug("TimescaleDB: {Table} chunks are not re-grouped now: {Reason} (#5574, #11222)", table, blocked);
                 return new PerfmonRegroupRead(PerfmonRegroupReadStatus.Blocked, candidates, blocked);
             }
 
             using var find = new NpgsqlCommand(PerfmonRegroupCandidatesSql, connection) { CommandTimeout = JobCatalogReadTimeoutSeconds };
             find.Parameters.AddWithValue(reachDays);
-            find.Parameters.AddWithValue(PerfmonStatsChunkSegmentBy);
+            find.Parameters.AddWithValue(wantedChunkSegmentBy);
+            find.Parameters.AddWithValue(table);
             await using var chunks = await find.ExecuteReaderAsync(cancellationToken);
             while (await chunks.ReadAsync(cancellationToken))
             {
-                candidates.Add(new PerfmonRegroupCandidate(chunks.GetString(0), chunks.IsDBNull(1) ? null : chunks.GetString(1)));
+                candidates.Add(new PerfmonRegroupCandidate(chunks.GetString(0), chunks.IsDBNull(1) ? null : chunks.GetString(1), table, wantedChunkSegmentBy));
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -16684,6 +16750,12 @@ ORDER BY c.range_start DESC";
         }
 
         return new PerfmonRegroupRead(PerfmonRegroupReadStatus.Candidates, candidates, null);
+    }
+
+    private static Task<NpgsqlDataReader> ExecuteStateReaderAsync(NpgsqlCommand state, string table, CancellationToken cancellationToken)
+    {
+        state.Parameters.AddWithValue(table);
+        return state.ExecuteReaderAsync(cancellationToken);
     }
 
     /// <summary>

@@ -404,6 +404,17 @@ internal static class TrendBuckets
             : $"The oldest points were left off and the first point returned is at {stamp}. Narrow hours_back, or {before}.";
     }
 
+    /// <summary>
+    /// <see cref="BudgetCutRemedy"/> for a trend that has no <c>bucket_minutes</c> (#11223, get_query_store_duration_trend: one point per Query Store
+    /// interval, or per hour on the rollup, whatever the window): the first point the reply starts at, then the two ways to the points left off, an
+    /// earlier <c>as_of</c> or a shorter <c>hours_back</c>. It never offers a wider bucket, which the read does not take.
+    /// </summary>
+    public static string BudgetCutRemedyWithoutBucket(DateTime firstKept)
+    {
+        var stamp = firstKept.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+        return $"The oldest points were left off and the first point returned is at {stamp}. Set as_of to {stamp} to read the points before it, or narrow hours_back.";
+    }
+
     /// <summary>The width as a word for the payload's <c>bucket</c> key: <c>1 minute</c>, <c>10 minutes</c>,
     /// <c>1 hour</c>, <c>6 hours</c>, <c>1 day</c>. The hourly tier's existing spelling (<c>1 hour</c>) is the same
     /// word, so an hourly answer reads as it always did.</summary>
@@ -442,11 +453,11 @@ internal static class TrendBuckets
     /// <summary>
     /// <see cref="AggregateNote"/>'s twin for a read of LEVELS — memory, tempdb space, CPU percentages, a gauge
     /// counter (#3960) — where summing would be meaningless: each level is averaged over the bucket's samples and the
-    /// highest single sample kept as the peak. <paramref name="firstAtWindowStart"/> is false for CPU, whose points
-    /// sit on each sample's own instant and a collection can report a sample from before the window's start.
+    /// highest single sample kept as the peak. CPU says the same first-bucket sentence as the rest (#11218): its
+    /// first point is stamped at the window's start too.
     /// </summary>
-    public static string LevelNote(int bucketMinutes, bool requested, int budgetPoints, bool firstAtWindowStart = true) =>
-        $"Each point averages the samples in one {Adjective(bucketMinutes)} bucket and is stamped at the bucket's start{(firstAtWindowStart ? " (a point in the window's first bucket at the window's start)" : string.Empty)}. "
+    public static string LevelNote(int bucketMinutes, bool requested, int budgetPoints) =>
+        $"Each point averages the samples in one {Adjective(bucketMinutes)} bucket and is stamped at the bucket's start (a point in the window's first bucket at the window's start). "
         + "A level is averaged, never summed, and peak_* is the highest single sample inside the bucket, so a spike survives the rollup. "
         + Sizing(requested, budgetPoints);
 
