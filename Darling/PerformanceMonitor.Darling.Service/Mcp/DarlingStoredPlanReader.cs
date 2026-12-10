@@ -319,6 +319,13 @@ internal static class DarlingStoredPlanReader
     /// map has no row for that plan_id. A group with no snapshot in the window has no row. $1 server_id, $2 database names (text[]),
     /// $3 query ids (bigint[], the same length, paired by position), $4 window start, $5 window end.
     /// <para>
+    /// The raw pick carries two filters the join to <c>wanted</c> already implies, <c>s.query_id = ANY($3)</c> and
+    /// <c>s.database_name = ANY($2)</c> (#11220). Without them the planner has no condition on the stats table but the server and the
+    /// window, so it reads every snapshot of the server in the window and only then joins to the few wanted groups. With them the
+    /// (server_id, database_name, query_id) index takes the pair as an index condition on an uncompressed chunk, and a compressed chunk
+    /// is filtered in one vectorized pass, so only the wanted groups' rows reach the join. A probe per wanted group (a LATERAL top-1)
+    /// reads fewer rows but walks and decompresses every compressed chunk once per group, which loses at the default page of 30 groups.
+    /// The filters drop no row the join would keep, so the pick is the same plan per group as before.
     /// The raw snapshots answer first. A group with NO raw snapshot in the window (a regression read from the interval tables, for an
     /// <c>as_of</c> older than raw retention or a long window, names groups raw no longer holds) takes the same pick from
     /// <c>query_store_interval_wide</c>, as the regression read falls back to that tier (#10848 review). Without it both fields would
@@ -332,7 +339,7 @@ internal static class DarlingStoredPlanReader
     public static readonly string QueryStoreRecentPlansSql = $$"""
         WITH wanted AS
         (
-            SELECT w.database_name, w.query_id
+            SELECT DISTINCT w.database_name, w.query_id
             FROM unnest($2::text[], $3::bigint[]) AS w(database_name, query_id)
         ),
         picked_raw AS
@@ -348,6 +355,8 @@ internal static class DarlingStoredPlanReader
             AND   s.collection_time <= $5
             AND   s.last_execution_time >= $4
             AND   s.plan_id IS NOT NULL
+            AND   s.query_id = ANY($3::bigint[])
+            AND   s.database_name = ANY($2::text[])
             ORDER BY s.database_name, s.query_id, s.last_execution_time DESC, s.plan_id DESC
         ),
         picked_interval AS

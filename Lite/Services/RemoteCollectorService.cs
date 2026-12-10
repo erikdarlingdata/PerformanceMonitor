@@ -758,6 +758,15 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
+    /// #11264: a post-collection CHECKPOINT that holds the write lock for at least this long writes one log line with the hold and the
+    /// lock wait, so a field log says how long UI reads waited behind it. A shorter hold writes nothing.
+    /// </summary>
+    internal static readonly TimeSpan CheckpointHoldLogThreshold = TimeSpan.FromMilliseconds(250);
+
+    /// <summary>Test seam (#11264): the clock the CHECKPOINT's lock wait and hold are timed on. Production leaves the system clock.</summary>
+    internal TimeProvider CheckpointClockForTests { get; set; } = TimeProvider.System;
+
+    /// <summary>
     /// Runs CHECKPOINT after a collection round, once all collector connections are closed. The write lock ensures no
     /// UI readers have stale file offsets when CHECKPOINT reorganizes/truncates the database file.
     ///
@@ -771,12 +780,27 @@ public partial class RemoteCollectorService
     {
         try
         {
-            using var writeLock = _duckDb.AcquireWriteLock(timeout: writeLockBudget);
-            using var conn = _duckDb.CreateConnection();
-            await conn.OpenAsync(cancellationToken);
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = "CHECKPOINT";
-            await cmd.ExecuteNonQueryAsync(cancellationToken);
+            var clock = CheckpointClockForTests;
+            var waitStarted = clock.GetTimestamp();
+            TimeSpan lockWait;
+            TimeSpan hold;
+            using (var writeLock = _duckDb.AcquireWriteLock(timeout: writeLockBudget))
+            {
+                var acquired = clock.GetTimestamp();
+                lockWait = clock.GetElapsedTime(waitStarted, acquired);
+                using var conn = _duckDb.CreateConnection();
+                await conn.OpenAsync(cancellationToken);
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = "CHECKPOINT";
+                await cmd.ExecuteNonQueryAsync(cancellationToken);
+                hold = clock.GetElapsedTime(acquired, clock.GetTimestamp());
+            }
+
+            if (hold >= CheckpointHoldLogThreshold)
+            {
+                AppLogger.Info("Collector", $"Post-collection CHECKPOINT held the database write lock for {hold.TotalMilliseconds:0} ms after waiting {lockWait.TotalMilliseconds:0} ms for it. UI reads wait for the hold");
+            }
+
             return true;
         }
         catch (TimeoutException)

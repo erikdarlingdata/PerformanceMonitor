@@ -437,6 +437,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         var quiet = Parse(await McpAlertTools.GetAlertHistory(_dataService, 24, 50));
         Assert.Equal("empty", quiet.GetProperty("status").GetString());
         Assert.DoesNotContain("dismissed", quiet.GetProperty("message").GetString()!, StringComparison.Ordinal);
+        /* #11215: the quiet answer carries the count too, as 0, at the path the dismissed answer and a non-empty page use. */
+        Assert.Equal(0L, quiet.GetProperty("hints").GetProperty("dismissed_excluded_count").GetInt64());
     }
 
     /// <summary>#6703: one dismissed alert reads "1 dismissed alert was excluded", not "1 dismissed alert(s) were".</summary>
