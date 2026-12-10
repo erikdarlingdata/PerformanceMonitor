@@ -147,6 +147,7 @@ public sealed class FleetHoleScanLiveTests
             }
 
             await RefreshAsync(connection, h0, H(96), ct);
+            Assert.NotNull(materialization);
             await DeleteRollupAsync(connection, materialization.Value, new[] { H(9), H(70) }, null, ct);
             await using (var c = new NpgsqlCommand($"SELECT count(compress_chunk(c, true)) FROM show_chunks('\"{materialization.Value.Schema}\".\"{materialization.Value.Name}\"'::regclass) AS c", connection))
             {
