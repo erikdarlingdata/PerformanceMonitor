@@ -38,6 +38,15 @@ internal static class InvestigationFieldMasking
         new HashSet<string>(StringComparer.Ordinal) { "root_cause", "summary", "text", "missed_step", "comment", "reason", "note" };
 
     /// <summary>
+    /// #11269: the tools whose answers carry <see cref="ProseKeys"/> that the tool itself masked through <see cref="Mask"/>
+    /// (the stored brief a claim returns, and the reports read). The host filter keeps those keys in these answers, because
+    /// <c>text</c> is a statement key there and would be masked a second time as SQL. Their other keys, and every other
+    /// tool's <c>text</c>, are still masked by the field table.
+    /// </summary>
+    internal static readonly IReadOnlySet<string> MaskedAnswerTools =
+        new HashSet<string>(StringComparer.Ordinal) { "claim_investigation_request", "get_investigation_reports" };
+
+    /// <summary>
     /// Masks <paramref name="node"/>'s structured fields by key, then sets each of <paramref name="freeText"/>, masked as
     /// free text, in place of its <c>null</c> placeholder. A node the masker cannot read becomes
     /// <c>{"withheld": Refusal}</c>. Under <c>full</c> the node comes back as built.

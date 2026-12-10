@@ -57,10 +57,25 @@ public sealed class McpDataDetailMasker
     private readonly Dictionary<string, string> _hostsTaken = new(StringComparer.Ordinal);
     private readonly PseudonymKey? _key;
 
+    private IReadOnlySet<string>? _selfMaskedKeys;
+
     private McpDataDetailMasker(McpDataDetail mode, PseudonymKey? key)
     {
         _mode = mode;
         _key = key;
+    }
+
+    /// <summary>
+    /// #11269: this answer's masker, told that the tool that built the answer already masked the values under
+    /// <paramref name="keys"/> by its own rule, so <see cref="Json(string, bool)"/> and <see cref="Answer(string)"/> keep them. The
+    /// host filter masks every answer by key, and <c>text</c> is a statement key, so a correction's or a note's <c>text</c>, which
+    /// <see cref="FreeProse"/> already masked as a sentence, would be masked a second time as SQL and <c>session's</c> would
+    /// turn into <c>session'?'</c> again. Every other key of the answer is still judged by the table.
+    /// </summary>
+    public McpDataDetailMasker KeepingSelfMasked(IEnumerable<string> keys)
+    {
+        _selfMaskedKeys = keys.Select(McpDataDetailKeys.Normalize).ToHashSet(StringComparer.Ordinal);
+        return this;
     }
 
     /// <summary>
@@ -222,6 +237,7 @@ public sealed class McpDataDetailMasker
     private string? Value(string? key, string? value, bool freeText, bool prose = false)
     {
         if (string.IsNullOrEmpty(value)) return value;
+        if (_selfMaskedKeys is not null && !string.IsNullOrEmpty(key) && _selfMaskedKeys.Contains(McpDataDetailKeys.Normalize(key))) return value;
         if (StartsWithAngle(value)) return Xml(key, value);
         McpDataDetailClass cls = string.IsNullOrEmpty(key) ? McpDataDetailClass.Statement : McpDataDetailKeys.Classify(key);
         if (cls == McpDataDetailClass.Kept && freeText) cls = McpDataDetailClass.Statement;
@@ -402,11 +418,13 @@ public sealed class McpDataDetailMasker
 
     /// <summary>
     /// #7106: <see cref="MaskLiterals"/> for text an agent or a person wrote in sentences, such as a report notice's root
-    /// cause. An apostrophe right after a letter or digit (<c>session's</c>, <c>doesn't</c>, <c>O'Brien</c>, <c>sessions' locks</c>)
-    /// is part of a word, not the start of a quoted string, so the rest of the sentence stays readable. A string prefix
-    /// keeps its literal: <c>N'abc'</c>, <c>'abc'</c>, <c>name='abc'</c> and <c>'it''s'</c> are still masked. <c>--</c> and
-    /// <c>/*</c> are not comments in prose (an agent writes " -- " as a dash), though a quoted value after them is still
-    /// masked. Everything else is as <see cref="MaskLiterals"/>.
+    /// cause. An apostrophe after an ASCII letter that makes a contraction or a possessive (<c>session's</c>, <c>doesn't</c>,
+    /// <c>we'll</c>, <c>sessions' locks</c>) is part of a word, not the start of a quoted string, so the rest of the sentence
+    /// stays readable (#11269). Any other quote is a literal: <c>N'abc'</c>, <c>'abc'</c>, <c>name='abc'</c>, <c>'it''s'</c>,
+    /// <c>THEN'abc'</c>, a quote after a non-ASCII letter (<c>值为'Smith'的行</c>) and the apostrophe of <c>O'Brien</c>.
+    /// <c>--</c> is not a comment in prose (an agent writes " -- " as a dash), though a quoted value after it is still masked.
+    /// A <c>/* */</c> comment is blanked as in SQL text (#11269), since it can carry a name or a number. Everything else is as
+    /// <see cref="MaskLiterals"/>.
     /// SQL text keeps using <see cref="MaskLiterals"/>, where an apostrophe is always a quote.
     /// </summary>
     public static string MaskProse(string text) => MaskCore(text, prose: true);
@@ -452,7 +470,7 @@ public sealed class McpDataDetailMasker
                 end = eol < 0 ? text.Length : eol;
                 replacement = "--";
             }
-            else if (!prose && c == '/' && i + 1 < text.Length && text[i + 1] == '*')
+            else if (c == '/' && i + 1 < text.Length && text[i + 1] == '*')
             {
                 int close = text.IndexOf("*/", i + 2, StringComparison.Ordinal);
                 end = close < 0 ? text.Length : close + 2;
@@ -548,17 +566,39 @@ public sealed class McpDataDetailMasker
         return text.Length;
     }
 
-    /// <summary>True when the apostrophe at <paramref name="index"/> follows a letter or digit, so it is part of a word
-    /// (#7106): <c>session's</c>, <c>doesn't</c>, <c>O'Brien</c> and the possessive plural <c>sessions' locks</c>. A single
-    /// string-prefix letter that starts a token (<c>N'abc'</c>, <c>E'abc'</c>, <c>B'101'</c>, <c>X'1F'</c>) is not a word, so
-    /// that apostrophe still opens a literal. An apostrophe at the start or after a space, <c>=</c>, <c>(</c>, <c>,</c> or
-    /// other punctuation opens one too.</summary>
+    /// <summary>True when the apostrophe at <paramref name="index"/> is part of an English word (#7106, #11269): it follows an
+    /// ASCII letter and what comes next is a contraction or possessive ending (<c>s</c>, <c>t</c>, <c>d</c>, <c>m</c>,
+    /// <c>ll</c>, <c>re</c> or <c>ve</c>, then no letter, as in <c>session's</c> and <c>doesn't</c>), or it is the <c>s'</c> of a
+    /// possessive plural before white space or the end (<c>sessions' locks</c>). Every other apostrophe opens a literal:
+    /// one after a non-ASCII letter, a digit or punctuation, one before any other word (<c>THEN'secret'ELSE</c>,
+    /// <c>O'Brien</c>), and one after a single string-prefix letter that starts a token (<c>N'abc'</c>, <c>E'abc'</c>,
+    /// <c>B'101'</c>, <c>X'1F'</c>).</summary>
     private static bool IsWordApostrophe(string text, int index)
     {
-        if (index == 0 || !char.IsLetterOrDigit(text[index - 1])) return false;
+        if (index == 0 || !char.IsAsciiLetter(text[index - 1])) return false;
         bool prefixLetter = "NnEeBbXx".Contains(text[index - 1])
             && (index == 1 || !(char.IsLetterOrDigit(text[index - 2]) || text[index - 2] == '_'));
-        return !prefixLetter;
+        if (prefixLetter) return false;
+
+        int end = index + 1;
+        while (end < text.Length && char.IsLetter(text[end]))
+        {
+            end++;
+        }
+
+        ReadOnlySpan<char> ending = text.AsSpan(index + 1, end - index - 1);
+        if (ending.Length > 0)
+        {
+            return ending.Equals("s", StringComparison.OrdinalIgnoreCase)
+                || ending.Equals("t", StringComparison.OrdinalIgnoreCase)
+                || ending.Equals("d", StringComparison.OrdinalIgnoreCase)
+                || ending.Equals("m", StringComparison.OrdinalIgnoreCase)
+                || ending.Equals("ll", StringComparison.OrdinalIgnoreCase)
+                || ending.Equals("re", StringComparison.OrdinalIgnoreCase)
+                || ending.Equals("ve", StringComparison.OrdinalIgnoreCase);
+        }
+
+        return text[index - 1] is 's' or 'S' && (end >= text.Length || char.IsWhiteSpace(text[end]));
     }
 
     /// <summary>True when the character before <paramref name="index"/> continues a name, so a digit there is part of

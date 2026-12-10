@@ -45,7 +45,7 @@ public static class McpDataDetailFilter
             try
             {
                 CallToolResult result = await next(request, cancellationToken).ConfigureAwait(false);
-                return Mask(result, mode, await PseudonymKeySources.KeyForAsync(keySource, mode, cancellationToken).ConfigureAwait(false));
+                return Mask(result, mode, await PseudonymKeySources.KeyForAsync(keySource, mode, cancellationToken).ConfigureAwait(false), request.Params?.Name);
             }
             catch (McpException ex)
             {
@@ -59,7 +59,16 @@ public static class McpDataDetailFilter
 
     /// <summary><paramref name="result"/> masked at <paramref name="mode"/> with the store's pseudonym <paramref name="key"/>
     /// (#6066); null numbers logins and hosts per answer.</summary>
-    public static CallToolResult Mask(CallToolResult result, McpDataDetail mode, PseudonymKey? key)
+    public static CallToolResult Mask(CallToolResult result, McpDataDetail mode, PseudonymKey? key) => Mask(result, mode, key, null);
+
+    /// <summary>
+    /// <paramref name="result"/> masked at <paramref name="mode"/> as the answer of the tool named <paramref name="toolName"/>
+    /// (#11269). A tool in <see cref="InvestigationFieldMasking.MaskedAnswerTools"/> has already masked the prose it wrote
+    /// (<see cref="InvestigationFieldMasking.ProseKeys"/>) as a sentence, so the filter keeps those keys instead of masking
+    /// them again as SQL: <c>text</c> is a statement key, and a correction's <c>the session's lock</c> would come back as
+    /// <c>the session'?'</c>. Every other key of that answer, and every key of any other tool's answer, is masked by the table.
+    /// </summary>
+    public static CallToolResult Mask(CallToolResult result, McpDataDetail mode, PseudonymKey? key, string? toolName)
     {
         if (result is null || mode == McpDataDetail.Full) return result!;
 
@@ -68,6 +77,8 @@ public static class McpDataDetailFilter
             // One masker for the whole answer (#5632): every block and the structured content share one set of
             // pseudonyms, so one login reads the same throughout the answer.
             McpDataDetailMasker masker = McpDataDetailMasker.ForAnswer(mode, key);
+            if (toolName is not null && InvestigationFieldMasking.MaskedAnswerTools.Contains(toolName))
+                masker.KeepingSelfMasked(InvestigationFieldMasking.ProseKeys);
             bool changed = false;
             List<ContentBlock>? content = null;
             if (result.Content is { Count: > 0 } blocks)

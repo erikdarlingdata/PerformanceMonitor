@@ -11,6 +11,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
 using PerformanceMonitor.Common;
@@ -419,6 +420,49 @@ public sealed class DarlingMcpInvestigationToolsTests
         Assert.Equal(Masked, (string?)root["journal"]![0]!["reason"]);
         Assert.Equal(Masked, (string?)root["brief"]!["earlier_reports"]![0]!["root_cause"]);
         Assert.DoesNotContain("zq-secret", (string?)root["brief"]!["findings"]![0]!["story"], StringComparison.Ordinal);
+    }
+
+    /// <summary>Test-only tools: <c>get_investigation_reports</c> answers what the reports read built at maskLiterals, and
+    /// <c>other_tool</c> answers a <c>text</c> key as any other tool does.</summary>
+    [McpServerToolType]
+    public sealed class ReportsProbeTools
+    {
+        internal static string ReportsAnswer { get; set; } = "{}";
+
+        [McpServerTool(Name = "get_investigation_reports"), System.ComponentModel.Description("Test-only: the reports read, masked by the tool.")]
+        public static string Reports() => ReportsAnswer;
+
+        [McpServerTool(Name = "other_tool"), System.ComponentModel.Description("Test-only: a text key outside the investigation tools.")]
+        public static string Other() => new JsonObject { ["text"] = "the session's lock" }.ToJsonString();
+    }
+
+    /* #11269: the host filter masks every answer by key and text is a statement key, so a correction's text, which the tool already
+       masked as a sentence, was masked a second time as SQL and session's came back as session'?'. The call goes through the
+       real MCP pipeline with the real host filter. Another tool's text is still SQL text. */
+    [Fact]
+    public async Task ReportsThroughTheHostFilter_KeepAPossessiveInACorrection_AndStillMaskAQuotedValue_ButAnotherToolsTextIsSql()
+    {
+        var stored = StoredRead();
+        var report = stored.Reports[0] with
+        {
+            Corrections = [new InvestigationReportCorrection(DateTime.UtcNow, "the session's lock held by 'abc'")],
+        };
+        ReportsProbeTools.ReportsAnswer = InvestigationToolCore.ReportsAnswer(stored with { Reports = [report] }, 24, McpDataDetail.MaskLiterals);
+
+        await using var host = await McpInProcessHost.StartAsync(
+            [typeof(ReportsProbeTools)], _ => false, _ => null, installGuard: false, TestContext.Current.CancellationToken,
+            builder =>
+            {
+                builder.Services.AddSingleton(new McpDataDetailSetting(McpDataDetail.MaskLiterals));
+                builder.WithRequestFilters(filters => filters.AddCallToolFilter(McpDataDetailFilter.Instance));
+            });
+
+        var reports = await host.Client.CallToolAsync("get_investigation_reports", cancellationToken: TestContext.Current.CancellationToken);
+        var served = JsonNode.Parse(McpInProcessHost.TextOf(reports))!;
+        Assert.Equal("the session's lock held by '?'", (string?)served["reports"]![0]!["corrections"]![0]!["text"]);
+
+        var other = await host.Client.CallToolAsync("other_tool", cancellationToken: TestContext.Current.CancellationToken);
+        Assert.Equal("the session'?'", (string?)JsonNode.Parse(McpInProcessHost.TextOf(other))!["text"]);
     }
 
     [Fact]
