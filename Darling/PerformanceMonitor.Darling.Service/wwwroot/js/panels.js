@@ -633,7 +633,9 @@ function gridTools(desc, cols, tbody) {
 /* Column filters (#4843). Every column that has text to match carries a small header button (`filter: false` on a
    column or the descriptor opts out; a `copy: false` control column has none) that opens a text box above the
    table. Typing alone is a case-insensitive substring match of the cell's rendered text, so it matches what the
-   user sees, a list-valued cell included. A small "Match" list beside the box offers the desktop's other operators
+   user sees, a list-valued cell included. A comma in Contains separates alternatives (a cell holding any of them
+   matches), and Does not contain, offered wherever Contains is, passes a cell holding none of them (a blank cell
+   passes), as on the desktop (#11288). A small "Match" list beside the box offers the desktop's other operators
    for the column's kind (the kind the sort decides, sortKindOf): a number column adds Equals, Not equals, >, >=, <
    and <=, which compare the SAME raw value the sort orders by (sortKeyOf over columnValue), never the formatted text,
    so "> 900" does not match "1,000" the way a string comparison would; a text column adds Equals, Not equals, Starts
@@ -673,6 +675,7 @@ const tbodyFilter = new WeakMap();
 
 const FILTER_OP_LABELS = {
   contains: "Contains",
+  notContains: "Does not contain",
   equals: "Equals",
   notEquals: "Not equals",
   gt: ">",
@@ -685,9 +688,9 @@ const FILTER_OP_LABELS = {
   isNotEmpty: "Is not empty",
 };
 const FILTER_OPS_BY_KIND = {
-  number: ["contains", "equals", "notEquals", "gt", "gte", "lt", "lte", "isEmpty", "isNotEmpty"],
-  time: ["contains", "isEmpty", "isNotEmpty"],
-  text: ["contains", "equals", "notEquals", "startsWith", "endsWith", "isEmpty", "isNotEmpty"],
+  number: ["contains", "notContains", "equals", "notEquals", "gt", "gte", "lt", "lte", "isEmpty", "isNotEmpty"],
+  time: ["contains", "notContains", "isEmpty", "isNotEmpty"],
+  text: ["contains", "notContains", "equals", "notEquals", "startsWith", "endsWith", "isEmpty", "isNotEmpty"],
 };
 const filterNeedsNoText = (op) => op === "isEmpty" || op === "isNotEmpty";
 /* Whether the text part of a filter narrows anything, and whether the filter as a whole does. */
@@ -778,7 +781,13 @@ function filterPasses(op, kind, term, c, raw, text) {
   if (op === "isNotEmpty") return !filterCellEmpty(c, raw, text);
   const lower = text.toLowerCase();
   const t = String(term).trim().toLowerCase();
-  if (op === "contains") return lower.includes(t);
+  if (op === "contains" || op === "notContains") {
+    /* A comma separates alternatives, as on the desktop (#11288): Contains matches a cell holding any of them, Does
+       not contain passes a cell holding none of them. A blank cell holds none, so it passes Does not contain. */
+    const parts = t.split(",").map((x) => x.trim()).filter(Boolean);
+    if (!parts.length) return true;
+    return op === "contains" ? parts.some((x) => lower.includes(x)) : parts.every((x) => !lower.includes(x));
+  }
   if (kind === "number" && op !== "startsWith" && op !== "endsWith") {
     const want = parseFilterNumber(term);
     const have = sortKeyOf("number", raw);

@@ -75,6 +75,8 @@ Both feature auto-refresh, chart drill-down to Active Queries, right-click CSV e
 
 Both also share one time range picker with the web pages. It has presets, calendar periods, and typed ranges such as `last 3 days` or `since 9am`. A text column's filter lists its values to tick, like Excel, and stays set across refreshes and restarts.
 
+A column's text filter has a Match list. **Contains** and **Does not contain** are offered on every filterable column, in the desktop apps and on the web dashboard. A comma separates alternatives, so `db1, db2` means either one. **Contains** keeps a row when its cell holds any of them. **Does not contain** keeps a row only when its cell holds none of them. A blank cell holds nothing, so it passes **Does not contain**. Both ignore case. A filter set to **Does not contain** is kept in a field that older builds do not read, so after a rollback the filter is dropped, never turned into **Contains**.
+
 Lite has Investigations and Manage Query Tags buttons in its sidebar. The Darling viewer opens Investigations from Settings.
 
 The Darling viewer adds a fleet sidebar and per-server tabs, and it shows a PostgreSQL target on its own set of tabs. See [Darling/README.md](../Darling/README.md). The deprecated Dashboard's six-tab-group layout is documented in the Dashboard README inside the [frozen source zip](../deprecated/README.md).
