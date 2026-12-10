@@ -405,6 +405,9 @@ public sealed class DarlingMcpMemoryGrantTools
                     postgres, resolved.ServerId, resolved.DisplayName, now,
                     McpHelpers.Status("empty", "No memory pressure events found in the requested time range.", notice.AsHints()), cancellationToken, windowStart);
 
+            string? rowCapNote = page.Truncated
+                ? $"Showing the newest {page.ShownEvents} of {page.TotalEvents} events in the window (limit {limit}); the older {Math.Max(0, page.TotalEvents - page.ShownEvents)} are left out. Raise limit (max {McpHelpers.MaxTop}) or narrow the window with hours_back and as_of to see them. summary counts the whole window."
+                : null;
             var payload = new
             {
                 server = resolved.DisplayName,
@@ -423,9 +426,7 @@ public sealed class DarlingMcpMemoryGrantTools
                 order = "oldest_first",
                 oldest_returned_at = McpHelpers.FormatEffectiveStart(rows[0].SampleTime),
                 newest_returned_at = McpHelpers.FormatEffectiveStart(rows[^1].SampleTime),
-                limit_note = page.Truncated
-                    ? $"Showing the newest {page.ShownEvents} of {page.TotalEvents} events in the window (limit {limit}); the older {Math.Max(0, page.TotalEvents - page.ShownEvents)} are left out. Raise limit (max {McpHelpers.MaxTop}) or narrow the window with hours_back and as_of to see them. summary counts the whole window."
-                    : null,
+                limit_note = rowCapNote,
                 summary = new
                 {
                     total_events = page.TotalEvents,
@@ -452,7 +453,7 @@ public sealed class DarlingMcpMemoryGrantTools
             /* #11243: the page is capped by rows (limit), not by bytes, so the default 200 rows of a busy week still ran past the 32,768-byte
                response budget with no word of it. The MCP tool keeps the newest events that fit, whole events only, still oldest first (the
                page is the newest limit rows, so it is the oldest that go), and says so (budget_truncated, budget_note) beside the limit_note,
-               which keeps describing the row cap. The counts that describe the array are rewritten for the rows kept. Lite's twin does the
+               which keeps describing the row cap until the budget cut the page, then names the events kept and drops "Raise limit". The counts that describe the array are rewritten for the rows kept. Lite's twin does the
                same. The web mirror passes no budget. */
             return responseByteBudget is int byteBudget
                 ? McpResponseBudget.CapArrayInReply(
@@ -462,7 +463,11 @@ public sealed class DarlingMcpMemoryGrantTools
                     onKept: (payload, kept) =>
                     {
                         var keptRows = rows.Skip(rows.Count - kept).ToList();
-                        payload["events_returned"] = DarlingMemoryGrantReader.CountEvents(keptRows);
+                        var shownEvents = DarlingMemoryGrantReader.CountEvents(keptRows);
+                        payload["events_returned"] = shownEvents;
+                        /* The row cap's "Raise limit" sentence is wrong once the budget cut the page: a larger limit cannot return more. Every
+                           measured size sets the note, so the uncut size gets the row cap's own back. */
+                        payload["limit_note"] = page.Truncated && kept < rows.Count ? McpEventListBudget.BudgetCutLimitNote(shownEvents, page.TotalEvents) : rowCapNote;
                         payload["rows_returned"] = kept;
                         payload["oldest_returned_at"] = McpHelpers.FormatEffectiveStart(keptRows[0].SampleTime);
                     },

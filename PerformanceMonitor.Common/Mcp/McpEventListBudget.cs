@@ -20,6 +20,15 @@ namespace PerformanceMonitor.Common;
 public static class McpEventListBudget
 {
     /// <summary>
+    /// The <c>limit_note</c> of a page the response budget cut below its row cap (#11243). The row-cap wording says to raise <c>limit</c>,
+    /// but once the budget has cut the page a larger limit returns no more rows, and it names the requested limit while the page holds
+    /// fewer events. This one names the events kept, the window's total, and leaves the way to the older events to <c>budget_note</c>.
+    /// </summary>
+    public static string BudgetCutLimitNote(long shownEvents, long totalEvents) =>
+        string.Create(CultureInfo.InvariantCulture,
+            $"Showing the newest {shownEvents} of {totalEvents} events in the window. The older {Math.Max(0, totalEvents - shownEvents)} are left out, and the reply ran out of room before the row cap did. budget_note says how to read them. summary counts the whole window.");
+
+    /// <summary>
     /// Names the events left off (<paramref name="leftOff"/>, "oldest"), the <c>limit</c> that fits a page, and the ways to the events not
     /// shown: a shorter <c>hours_back</c>, and an earlier <c>as_of</c> when <paramref name="oldestShownUtc"/> is known, so the window ends
     /// at the oldest event the reply carries. Asking for the same window with a smaller limit returns the same newest events, so the

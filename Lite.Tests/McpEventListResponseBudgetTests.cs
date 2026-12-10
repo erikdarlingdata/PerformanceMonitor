@@ -96,9 +96,34 @@ FROM generate_series(1, 250) AS s(g)",
         Assert.Equal(events.Count, root.GetProperty("events_returned").GetInt32());
         Assert.Equal(Anchor.AddMinutes(-1), ParseUtc(root.GetProperty("newest_returned_at").GetString()!));
         Assert.Equal(ParseUtc(events[0].GetProperty("sample_time").GetString()!), ParseUtc(root.GetProperty("oldest_returned_at").GetString()!));
-        /* The row cap is its own statement and is still made. */
+        /* The row cap is its own statement and is still made, but once the budget cut the page it names the events kept, not the limit. */
         Assert.True(root.GetProperty("truncated").GetBoolean());
-        Assert.Contains("limit 200", root.GetProperty("limit_note").GetString(), StringComparison.Ordinal);
+        Assert.Contains($"newest {events.Count} of 250", root.GetProperty("limit_note").GetString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// #11243: at the default limit the page is already over the budget, so raising <c>limit</c> cannot return more rows. The
+    /// <c>limit_note</c> must not tell the reader to, and must not name the requested limit as the page size.
+    /// </summary>
+    [Fact]
+    public async Task MemoryPressureEvents_AnOverBudgetPageAtTheDefaultLimit_DoesNotTellTheReaderToRaiseTheLimit()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        await _seed.ExecuteAsync(@"
+INSERT INTO memory_pressure_events (collection_id, collection_time, server_id, server_name, sample_time, memory_notification, memory_indicators_process, memory_indicators_system, memory_node_id)
+SELECT $1 + g, $2, $3, $4, $2 - (g * INTERVAL 1 MINUTE), 'RESOURCE_MEMPHYSICAL_LOW', 3, 2, 64
+FROM generate_series(1, 250) AS s(g)",
+            1L, Naive(Anchor), _serverId, ServerName);
+        _seed.Flush();
+
+        var text = await McpMemoryTools.GetMemoryPressureEvents(new LocalDataService(_duckDb), _serverManager, ServerName, 168, as_of: AsOf);
+
+        var root = JsonDocument.Parse(text).RootElement;
+        Assert.True(root.GetProperty("budget_truncated").GetBoolean());
+        var limitNote = root.GetProperty("limit_note").GetString()!;
+        Assert.DoesNotContain("Raise limit", limitNote, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("limit 200", limitNote, StringComparison.Ordinal);
+        Assert.Contains($"newest {root.GetProperty("events_returned").GetInt32()} of 250", limitNote, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -264,6 +264,9 @@ public sealed class McpMemoryTools
                 () => dataService.GetQueryWindowFloorAsync(QueryWindowRelation.MemoryPressureEvents, resolved.ServerId, requestedStart, windowEnd),
                 requestedStart, windowEnd, "memory_pressure_events");
 
+            string? rowCapNote = page.Truncated
+                ? $"Showing the newest {page.ShownEvents} of {page.TotalEvents} events in the window (limit {limit}); the older {Math.Max(0, page.TotalEvents - page.ShownEvents)} are left out. Raise limit (max {McpHelpers.MaxTop}) or narrow the window with hours_back and as_of to see them. summary counts the whole window."
+                : null;
             var reply = JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
@@ -283,9 +286,7 @@ public sealed class McpMemoryTools
                 order = "oldest_first",
                 oldest_returned_at = McpHelpers.FormatEffectiveStart(rows[0].SampleTime),
                 newest_returned_at = McpHelpers.FormatEffectiveStart(rows[^1].SampleTime),
-                limit_note = page.Truncated
-                    ? $"Showing the newest {page.ShownEvents} of {page.TotalEvents} events in the window (limit {limit}); the older {Math.Max(0, page.TotalEvents - page.ShownEvents)} are left out. Raise limit (max {McpHelpers.MaxTop}) or narrow the window with hours_back and as_of to see them. summary counts the whole window."
-                    : null,
+                limit_note = rowCapNote,
                 summary = new
                 {
                     total_events = page.TotalEvents,
@@ -310,7 +311,7 @@ public sealed class McpMemoryTools
             /* #11243: the page above is capped by rows (limit), not by bytes, so the default 200 rows of a busy week still ran past the
                32,768-byte response budget with no word of it. The newest events that fit are kept, whole events only, still oldest first
                (the page is the newest limit rows, so it is the oldest that go). budget_truncated and budget_note say so beside the
-               limit_note, which keeps describing the row cap. The counts that describe the array are rewritten for the rows kept.
+               limit_note, which keeps describing the row cap until the budget cut the page, then names the events kept and drops "Raise limit". The counts that describe the array are rewritten for the rows kept.
                Darling's twin does the same. */
             return McpResponseBudget.CapArrayInReply(
                 reply, "events", "newest events kept, oldest first", "events",
@@ -319,7 +320,11 @@ public sealed class McpMemoryTools
                 onKept: (payload, kept) =>
                 {
                     var keptRows = rows.Skip(rows.Count - kept).ToList();
-                    payload["events_returned"] = LocalDataService.CountMemoryPressureEvents(keptRows);
+                    var shownEvents = LocalDataService.CountMemoryPressureEvents(keptRows);
+                    payload["events_returned"] = shownEvents;
+                    /* The row cap's "Raise limit" sentence is wrong once the budget cut the page: a larger limit cannot return more. Every measured size
+                       sets the note, so the uncut size gets the row cap's own back. */
+                    payload["limit_note"] = page.Truncated && kept < rows.Count ? McpEventListBudget.BudgetCutLimitNote(shownEvents, page.TotalEvents) : rowCapNote;
                     payload["rows_returned"] = kept;
                     payload["oldest_returned_at"] = McpHelpers.FormatEffectiveStart(keptRows[0].SampleTime);
                 },
