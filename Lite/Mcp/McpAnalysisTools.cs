@@ -43,6 +43,7 @@ public sealed class McpAnalysisTools
            must still persist. AnalysisContext.AsOfUtc means "anchored", not "the window ends somewhere". */
         var anchor = string.IsNullOrWhiteSpace(as_of) ? (DateTime?)null : windowEnd;
 
+        var callStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         try
         {
             var findings = await analysisService.AnalyzeAsync(
@@ -164,8 +165,10 @@ public sealed class McpAnalysisTools
                verification in minutes, and the verdict has to describe the plan as it is when the reader
                acts. A failed read does not fail the tool: the reason lands on every target's state_note
                and eligible is then explicitly the finding-only verdict. */
+            var tail = new AnalysisPhaseSplit();
             var (forcePlanStates, forcePlanStateNote) =
                 await analysisService.TryGetForcePlanTargetStatesAsync(resolved.ServerId, findings, cancellationToken);
+            tail.Mark("remediation state read");
 
             /* #3691: collection.Attach returns this very object on a clean pass — same object, same
                serializer call, same bytes — and a JsonObject with collection_caveats appended last otherwise. */
@@ -265,7 +268,7 @@ public sealed class McpAnalysisTools
                the trimmed form does not fit), and the smaller findings behind it are still tried. truncated / findings_returned / findings_left_out /
                truncation_note say what was left off and where it is read. finding_count still counts every finding, and an
                unanchored run persisted them all before this cut. */
-            return AnalysisFindingsBudget.Pack(findingNodes, findingLabels, packed => JsonSerializer.Serialize(packed.Annotate(JsonSerializer.SerializeToNode(collection.Attach(new
+            var reply = AnalysisFindingsBudget.Pack(findingNodes, findingLabels, packed => JsonSerializer.Serialize(packed.Annotate(JsonSerializer.SerializeToNode(collection.Attach(new
             {
                 server = resolved.DisplayName,
                 status = "findings",
@@ -290,6 +293,11 @@ public sealed class McpAnalysisTools
                 },
                 findings = packed.FindingsArray()
             }, McpHelpers.JsonOptions), McpHelpers.JsonOptions)!.AsObject()), McpHelpers.JsonOptions)).Json;
+            tail.Mark("response build");
+            AnalysisService.ReportAnalyzeServerPhases(
+                $"{resolved.ServerName} (server {resolved.ServerId})",
+                System.Diagnostics.Stopwatch.GetElapsedTime(callStarted), analysisService.LastPhaseSplit, tail);
+            return reply;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
