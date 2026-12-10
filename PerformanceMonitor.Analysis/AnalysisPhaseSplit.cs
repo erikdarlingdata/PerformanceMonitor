@@ -67,10 +67,13 @@ public sealed class AnalysisPhaseSplit
     /// </summary>
     public static string DescribeCall(string call, TimeSpan total, AnalysisPhaseSplit? pass, AnalysisPhaseSplit tail)
     {
-        var accounted = (pass?.Total ?? TimeSpan.Zero) + tail.Total;
+        /* A pass that stopped early shows no phases, so its time is not accounted for and falls into "other". */
+        var accounted = (pass is { ReachedFindings: true } ? pass.Total : TimeSpan.Zero) + tail.Total;
         var other = total > accounted ? total - accounted : TimeSpan.Zero;
-        return string.Create(CultureInfo.InvariantCulture,
-            $"{call} took {(long)total.TotalMilliseconds} ms: {(pass is { ReachedFindings: true } ? pass.Describe() : "pass stopped before its findings")}, " +
-            $"{tail.Describe()}, other {(long)other.TotalMilliseconds} ms");
+        var parts = new List<string> { pass is { ReachedFindings: true } ? pass.Describe() : "pass stopped before its findings" };
+        if (tail.Phases.Count > 0)
+            parts.Add(tail.Describe());
+        parts.Add(string.Create(CultureInfo.InvariantCulture, $"other {(long)other.TotalMilliseconds} ms"));
+        return string.Create(CultureInfo.InvariantCulture, $"{call} took {(long)total.TotalMilliseconds} ms: {string.Join(", ", parts)}");
     }
 }

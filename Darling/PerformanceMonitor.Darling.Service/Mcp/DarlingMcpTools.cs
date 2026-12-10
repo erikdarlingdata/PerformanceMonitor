@@ -101,13 +101,15 @@ public sealed class DarlingMcpTools
         var anchor = string.IsNullOrWhiteSpace(as_of) ? (DateTime?)null : windowEnd;
 
         var callStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+        /* #11246: this call's own splits. The service is shared, so a split kept on it would show whichever pass ended last. They are
+           made here so the finally below logs the slow call on every way out: findings, empty, insufficient data, an error. */
+        var pass = new AnalysisPhaseSplit();
+        var tail = new AnalysisPhaseSplit();
         try
         {
             if (BeforeThePassForTests.Value is { } beforeThePass)
                 await beforeThePass();
 
-            /* #11246: this call's own split. The service is shared, so a split kept on it would show whichever pass ended last. */
-            var pass = new AnalysisPhaseSplit();
             var findings = await analysisService.AnalyzeAsync(
                 resolved.ServerId, resolved.ServerName, hours_back, cancellationToken: cancellationToken, asOfUtc: anchor, passClock: passClock, phases: pass);
             if (FindingsForTests.Value is { } findingsForTest)
@@ -289,7 +291,6 @@ public sealed class DarlingMcpTools
                below and leaves the tool (the catch filter lets it out) rather than becoming a partial answer. */
             using var passEnd = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             passClock.Arm(passEnd, analysisService.OnDemandPassEndBudget);
-            var tail = new AnalysisPhaseSplit();
             var (forcePlanStates, forcePlanStateNote, forcePlanStateLeftOut) =
                 await DarlingForcePlanTargetStateReader.TryReadByAsync(postgres, resolved.ServerId, findings, McpCommandDeadlines.ReadSeconds, passEnd.Token, logger: logger);
             tail.Mark("remediation state read");
@@ -429,21 +430,23 @@ public sealed class DarlingMcpTools
                 findings = packed.FindingsArray()
             }, McpHelpers.JsonOptions), familiesLeftOut, familyBudget, McpHelpers.JsonOptions), stageCuts, McpHelpers.JsonOptions), McpHelpers.JsonOptions)!.AsObject()), McpHelpers.JsonOptions)).Json;
             tail.Mark("response build");
-            /* #11246: the phase split of a slow call, the way Lite logs it. The detector runs beside the family reads on an on-demand
-               pass, so the fact pass phase holds its time too. */
-            var callTime = System.Diagnostics.Stopwatch.GetElapsedTime(callStarted);
-            if (callTime > SlowCallThreshold)
-            {
-                logger?.LogInformation("{Line}", AnalysisPhaseSplit.DescribeCall(
-                    $"analyze_server for {resolved.ServerName} (server {resolved.ServerId})", callTime, pass, tail));
-            }
-
             return reply;
         }
         catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
         {
             /* #9563: a cancelled token is not a failure to report. It leaves the tool, so a cancelled task ends cancelled, not completed with an error. */
             return McpHelpers.FormatError("analyze_server", ex);
+        }
+        finally
+        {
+            /* #11246: the phase split of a slow call, the way Lite logs it, on every way out. The detector runs beside the family reads on
+               an on-demand pass, so the fact pass phase holds its time too. */
+            var callTime = System.Diagnostics.Stopwatch.GetElapsedTime(callStarted);
+            if (callTime > SlowCallThreshold)
+            {
+                logger?.LogInformation("{Line}", AnalysisPhaseSplit.DescribeCall(
+                    $"analyze_server for {resolved.ServerName} (server {resolved.ServerId})", callTime, pass, tail));
+            }
         }
     }
 

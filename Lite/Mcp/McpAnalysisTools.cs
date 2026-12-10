@@ -44,10 +44,12 @@ public sealed class McpAnalysisTools
         var anchor = string.IsNullOrWhiteSpace(as_of) ? (DateTime?)null : windowEnd;
 
         var callStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+        /* #11246: this call's own splits. The service is shared, so a split kept on it would show whichever pass ended last. They are
+           made here so the finally below logs the slow call on every way out: findings, empty, insufficient data, an error. */
+        var pass = new AnalysisPhaseSplit();
+        var tail = new AnalysisPhaseSplit();
         try
         {
-            /* #11246: this call's own split. The service is shared, so a split kept on it would show whichever pass ended last. */
-            var pass = new AnalysisPhaseSplit();
             var findings = await analysisService.AnalyzeAsync(
                 resolved.ServerId, resolved.ServerName, hours_back, cancellationToken: cancellationToken, asOfUtc: anchor, phases: pass);
 
@@ -167,7 +169,6 @@ public sealed class McpAnalysisTools
                verification in minutes, and the verdict has to describe the plan as it is when the reader
                acts. A failed read does not fail the tool: the reason lands on every target's state_note
                and eligible is then explicitly the finding-only verdict. */
-            var tail = new AnalysisPhaseSplit();
             var (forcePlanStates, forcePlanStateNote) =
                 await analysisService.TryGetForcePlanTargetStatesAsync(resolved.ServerId, findings, cancellationToken);
             tail.Mark("remediation state read");
@@ -296,14 +297,17 @@ public sealed class McpAnalysisTools
                 findings = packed.FindingsArray()
             }, McpHelpers.JsonOptions), McpHelpers.JsonOptions)!.AsObject()), McpHelpers.JsonOptions)).Json;
             tail.Mark("response build");
-            AnalysisService.ReportAnalyzeServerPhases(
-                $"{resolved.ServerName} (server {resolved.ServerId})",
-                System.Diagnostics.Stopwatch.GetElapsedTime(callStarted), pass, tail);
             return reply;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return McpHelpers.FormatError("analyze_server", ex);
+        }
+        finally
+        {
+            AnalysisService.ReportAnalyzeServerPhases(
+                $"{resolved.ServerName} (server {resolved.ServerId})",
+                System.Diagnostics.Stopwatch.GetElapsedTime(callStarted), pass, tail);
         }
     }
 
