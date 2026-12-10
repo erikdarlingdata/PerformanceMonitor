@@ -316,10 +316,13 @@ public sealed class McpLatestSnapshotStampTests
     [Fact]
     public void ServerSummary_NamesItsThreeClocks_OnBothSkus()
     {
+        /* #11216: Lite builds the reply in ServerSummaryPayload, declared above the tool, so its clocks sit outside the tool's own body. */
+        var liteSource = ReadRepoFileLf("Lite", "Mcp", "McpHealthTools.cs");
+        var litePayload = liteSource[liteSource.IndexOf("internal static string ServerSummaryPayload", StringComparison.Ordinal)..liteSource.IndexOf("[McpServerTool(Name = \"get_server_summary\")", StringComparison.Ordinal)];
         foreach (var body in new[]
                  {
                      ToolBody(ReadRepoFileLf(DarlingFileOf(typeof(DarlingMcpHealthTools)).Split('/')), "get_server_summary"),
-                     ToolBody(ReadRepoFileLf("Lite", "Mcp", "McpHealthTools.cs"), "get_server_summary"),
+                     litePayload + ToolBody(liteSource, "get_server_summary"),
                  })
         {
             var text = Strip(body);
@@ -340,7 +343,7 @@ public sealed class McpLatestSnapshotStampTests
            knowable — the marker's stored 0 is not a measurement (#3642), and neither is a band from it. */
         Assert.Contains("delta_wait_time_ms = r.LatestIntervalSeconds is null ? (long?)null : r.LatestDeltaWaitTimeMs", body, StringComparison.Ordinal);
         Assert.Contains("interval_seconds =", body, StringComparison.Ordinal);
-        Assert.Contains("captured_at = r.LatestCollectionTime", body, StringComparison.Ordinal);
+        Assert.Contains("captured_at = McpHelpers.FormatUtcInstant(r.LatestCollectionTime)", body, StringComparison.Ordinal);
 
         var sql = DarlingLatchSpinlockReader.LatchStatsTopNSql;
         Assert.Contains("AS latest_interval_seconds", sql, StringComparison.Ordinal);
@@ -998,8 +1001,8 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
     }
 
     /// <summary>A seeded naive-UTC instant as the tools emit it: <c>ToString("o")</c> on a <c>Kind=Unspecified</c>
-    /// value, so no <c>Z</c>.</summary>
-    private static string Stamp(DateTime naiveUtc) => DateTime.SpecifyKind(naiveUtc, DateTimeKind.Unspecified).ToString("o");
+    /// value, so it ends in <c>Z</c> (#11216).</summary>
+    private static string Stamp(DateTime naiveUtc) => DateTime.SpecifyKind(naiveUtc, DateTimeKind.Utc).ToString("o");
 
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, System.Threading.CancellationToken ct)
     {

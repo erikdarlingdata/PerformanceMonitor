@@ -59,7 +59,7 @@ public sealed class DarlingMcpConfigTools
             {
                 server = resolved.DisplayName,
                 /* #3541 A10: the connect-time capture this "current" configuration is as of. */
-                captured_at = snapshot.CapturedAt!.Value.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(snapshot.CapturedAt!.Value),
                 setting_count = snapshot.Count,
                 settings = snapshot.Rows.Select(r => new
                 {
@@ -154,7 +154,7 @@ public sealed class DarlingMcpConfigTools
                 return JsonSerializer.Serialize(new
                 {
                     server = resolved.DisplayName,
-                    captured_at = snapshot.CapturedAt!.Value.ToString("o"),
+                    captured_at = McpHelpers.FormatUtcInstant(snapshot.CapturedAt!.Value),
                     database_count = result.Count,
                     databases = result,
                     note = McpHelpers.DatabaseConfigFilterMissNote
@@ -164,7 +164,7 @@ public sealed class DarlingMcpConfigTools
             return JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
-                captured_at = snapshot.CapturedAt!.Value.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(snapshot.CapturedAt!.Value),
                 database_count = result.Count,
                 databases = result
             }, McpHelpers.JsonOptions);
@@ -206,7 +206,7 @@ public sealed class DarlingMcpConfigTools
             return JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
-                captured_at = snapshot.CapturedAt!.Value.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(snapshot.CapturedAt!.Value),
                 trace_flag_count = snapshot.Count,
                 trace_flags = snapshot.Rows.Select(r => new
                 {

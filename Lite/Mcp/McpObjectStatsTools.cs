@@ -130,14 +130,14 @@ public sealed class McpObjectStatsTools
                 database_name = McpDatabaseSelection.Describe(names),
                 history = new
                 {
-                    earliest_snapshot = span.EarliestSnapshotTime.ToString("o"),
-                    latest_snapshot = span.LatestSnapshotTime.ToString("o"),
+                    earliest_snapshot = McpHelpers.FormatUtcInstant(span.EarliestSnapshotTime),
+                    latest_snapshot = McpHelpers.FormatUtcInstant(span.LatestSnapshotTime),
                     history_days_available = span.DaysOfData,
                     /* The snapshot each nominal-window baseline was read from (the snapshot nearest its cutoff within a day either
                        side), null when none lies within a day of it. Two figures that agree were measured from two snapshots or from one, and
                        a reader can see which, and how far apart the two baselines sit. */
-                    baseline_7d_snapshot = span.Snapshot7dTime?.ToString("o"),
-                    baseline_30d_snapshot = span.Snapshot30dTime?.ToString("o"),
+                    baseline_7d_snapshot = McpHelpers.FormatUtcInstant(span.Snapshot7dTime),
+                    baseline_30d_snapshot = McpHelpers.FormatUtcInstant(span.Snapshot30dTime),
                     covers_7d = covers7d,
                     covers_30d = covers30d,
                     note = HistoryNote(span),
@@ -469,7 +469,7 @@ public sealed class McpObjectStatsTools
                    unstamped debt), taken on BOTH SKUs in one lane: the two get_object_locking bodies mirror
                    each other field-for-field, and #3876/#3877 fixed this half's anchor first. Every row
                    comes from ONE capture, so rows[0] is the stamp for all of them. */
-                captured_at = rows[0].CollectionTime.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(rows[0].CollectionTime),
                 objects_returned = rows.Count,
                 truncated,
                 /* #4198: no separate match-count query (unlike get_index_usage) -- BoundPage's over-fetch

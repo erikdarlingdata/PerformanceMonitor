@@ -567,7 +567,7 @@ public sealed class DarlingMcpTrendTools
 
             var result = rows.Select(r => new
             {
-                collection_time = r.CollectionTime.ToString("o"),
+                collection_time = McpHelpers.FormatUtcInstant(r.CollectionTime),
                 execution_count = r.DeltaExecutions,
                 cpu_ms = Math.Round(r.DeltaCpuUs / 1000.0, 2),
                 elapsed_ms = Math.Round(r.DeltaElapsedUs / 1000.0, 2),

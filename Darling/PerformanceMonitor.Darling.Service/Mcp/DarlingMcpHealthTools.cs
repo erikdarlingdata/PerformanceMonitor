@@ -90,13 +90,13 @@ public sealed class DarlingMcpHealthTools
                 /* #3541 A10: each latest figure carries ITS OWN clock. last_collection below is the newest
                    collection of ANY collector — a live collection log beside a dead CPU collector made a
                    day-old cpu_percent read as current, because the only stamp on the payload was fresh. */
-                cpu_captured_at = summary.CpuCapturedAt?.ToString("o"),
+                cpu_captured_at = McpHelpers.FormatUtcInstant(summary.CpuCapturedAt),
                 memory_mb = summary.MemoryMb,
-                memory_captured_at = summary.MemoryCapturedAt?.ToString("o"),
+                memory_captured_at = McpHelpers.FormatUtcInstant(summary.MemoryCapturedAt),
                 blocking_count = summary.BlockingCount,
                 deadlock_count = summary.DeadlockCount,
                 counts_window_hours = DarlingHealthReader.ServerSummaryCountsWindowHours,
-                last_collection = summary.LastCollectionTime?.ToString("o")
+                last_collection = McpHelpers.FormatUtcInstant(summary.LastCollectionTime)
             }, McpHelpers.JsonOptions);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

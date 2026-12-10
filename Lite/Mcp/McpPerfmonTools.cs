@@ -42,7 +42,7 @@ public sealed class McpPerfmonTools
             if (filtered.Count == 0)
             {
                 return TrendPayloads.PerfmonLatestMiss(
-                    counter_name, instance_name, rows[0].CollectionTime.ToString("o"),
+                    counter_name, instance_name, McpHelpers.FormatUtcInstant(rows[0].CollectionTime),
                     rows.Select(r => r.CounterName).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList(),
                     byCounter.Select(r => r.InstanceName).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList());
             }
@@ -57,7 +57,7 @@ public sealed class McpPerfmonTools
 
             /* #3541 A10: captured_at is taken from the unfiltered snapshot, so a filter that matches nothing still says when.
                #6180: the page is cut to the shared response target (see TrendPayloads.PerfmonLatestReply). */
-            return TrendPayloads.PerfmonLatestReply(resolved.DisplayName, rows[0].CollectionTime.ToString("o"), result);
+            return TrendPayloads.PerfmonLatestReply(resolved.DisplayName, McpHelpers.FormatUtcInstant(rows[0].CollectionTime), result);
         }
         catch (Exception ex)
         {

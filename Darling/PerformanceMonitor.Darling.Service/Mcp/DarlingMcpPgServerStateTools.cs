@@ -129,7 +129,7 @@ public sealed class DarlingMcpPgServerStateTools
                 server = resolved.DisplayName,
                 hours_back,
                 /* #7010: the snapshot's own stamp and age (the read answers the newest snapshot, not a window). */
-                captured_at = newest.CaptureTime.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(newest.CaptureTime),
                 age_seconds = LatestSnapshotStamp.AgeSeconds(newest.CaptureTime, windowEnd),
                 relation_count = listed.Count,
                 /* #9508: relations (the rows are the relations), skipped_over_cap (the pool was over the cap, so the scan was
@@ -871,7 +871,7 @@ public sealed class DarlingMcpPgServerStateTools
                        this call carries the same collection_time because the reader pins the newest one — so the
                        answer says when it was true. No age_seconds and no as_of: this read takes no window to
                        anchor against (the Stamped dialect, declared by [ReadsLatestSnapshot] on this tool). */
-                    captured_at = capturedAt.ToString("o"),
+                    captured_at = McpHelpers.FormatUtcInstant(capturedAt),
                     /* Three counts, each with its denominator in its name (#3653). settings_returned is the page.
                        non_default_count is the SNAPSHOT's: computed on the reader's statement above the LIMIT, so
                        it is the same figure at limit = 5 and at limit = 500 — the old `rows.Count(!IsDefault)`

@@ -631,11 +631,17 @@ public sealed class DarlingMcpHealthParserTools
             /* #7466: every broker event of the window is kept so the reply can count them by notification value before the
                gate drops the STABLE and GROW ones. */
             var all = new List<MemoryBrokerRecord>();
+            /* #11244: a STABLE or GROW event is counted and dropped by the gate, so it is not shredded (ShredBrokerForCounting): the counts and the
+               SHRINK rows are those of shredding every event, and the shred was most of what a week's read cost. */
+            var shredded = 0;
+            var collected = System.Diagnostics.Stopwatch.StartNew();
             var c = await CollectAsync(postgres, server_name, hours_back, limit, as_of,
                 SystemHealthParser.MemoryBrokerEvent,
-                xml => One(SystemHealthParser.ParseMemoryBroker(xml)),
+                xml => One(SystemHealthSignificance.ShredBrokerForCounting(xml, x => { shredded++; return SystemHealthParser.ParseMemoryBroker(x); })),
                 r => { all.Add(r); return SystemHealthSignificance.IsSignificant(r); }, cancellationToken);
             if (c.EarlyReturn != null) return c.EarlyReturn;
+            logger?.LogInformation("get_health_parser_memory_broker server={Server} hours_back={HoursBack} read_and_shred_ms={Ms} rows_read={RowsRead} shredded={Shredded} rows_returned={RowsReturned}",
+                c.ServerName, hours_back, collected.ElapsedMilliseconds, c.RawEventCount, shredded, c.Rows.Count);
             var notificationCounts = SystemHealthSignificance.CountBrokerNotifications(all);
             c = c with { NotificationCounts = notificationCounts };
             if (c.Rows.Count == 0)
@@ -1110,8 +1116,8 @@ public sealed class DarlingMcpHealthParserTools
     /// <summary>The payload as serialized, or without the three window-floor keys when the coverage probe failed.</summary>
     private static string Finish(McpWindowNotice notice, string json) => notice.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json;
 
-    /// <summary>The store's naive-UTC stamp in the same ISO shape the rows' <c>event_time</c> uses; null stays null.</summary>
-    private static string? Stamp(DateTime? stamp) => stamp?.ToString("o");
+    /// <summary>The store's naive-UTC collection stamp (last_captured_at, last_captured_of_type_at) as a UTC instant ending in Z (#11216); null stays null.</summary>
+    private static string? Stamp(DateTime? stamp) => McpHelpers.FormatUtcInstant(stamp);
 
     /// <summary>Wraps a single-record shred (0-or-1) as the 0..n sequence <see cref="CollectAsync"/> expects.</summary>
     private static IEnumerable<T> One<T>(T? record) where T : class =>
