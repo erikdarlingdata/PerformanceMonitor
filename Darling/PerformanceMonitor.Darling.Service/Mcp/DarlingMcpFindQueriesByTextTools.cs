@@ -265,8 +265,11 @@ ORDER BY m.database_name, m.query_id";
     /// <summary>#11214: the most pieces handed to the trigram index.</summary>
     internal const int IndexPiecesMax = 2;
 
-    /// <summary>The shortest piece handed to the index: three characters, one trigram.</summary>
-    private const int IndexPieceMinLength = 3;
+    /// <summary>#11214: the shortest piece handed to the index: six characters. A shorter piece carries one or two trigrams, and those are the
+    /// common ones (a short word such as <c>the</c> or <c>value</c>): the index then returns thousands of candidates and the recheck reads
+    /// every one, which costs more than the pattern's own trigrams did. A pattern with no run of six letters and digits keeps today's
+    /// statement.</summary>
+    private const int IndexPieceMinLength = 6;
 
     /// <summary>#11214: words that stand in nearly every statement, so a piece that is one of them narrows nothing. A piece this drops is
     /// never wrong to drop: the whole pattern is still tested on the rows the other pieces return.</summary>
@@ -279,8 +282,8 @@ ORDER BY m.database_name, m.query_id";
         "dbo", "sys", "count", "sum", "min", "max", "avg", "isnull", "coalesce", "cast", "convert",
     };
 
-    /// <summary>#11214: the pieces of <paramref name="pattern"/> to hand the trigram index: its runs of letters and digits that are three
-    /// characters or more and not a <see cref="CommonSqlWords"/> word, the longest <see cref="IndexPiecesMax"/> of them (the longer a
+    /// <summary>#11214: the pieces of <paramref name="pattern"/> to hand the trigram index: its runs of letters and digits that are six
+    /// characters or more (<see cref="IndexPieceMinLength"/>) and not a <see cref="CommonSqlWords"/> word, the longest <see cref="IndexPiecesMax"/> of them (the longer a
     /// piece, the more trigrams it carries and the rarer they are together), earlier first among equals, each once whatever its case. None
     /// (today's statement) when the pattern is under <see cref="IndexPiecesMinPatternLength"/> characters, when no piece survives, or when
     /// the one piece is the whole pattern, which would only add a second test of the same text. The letter and digit test is the one
