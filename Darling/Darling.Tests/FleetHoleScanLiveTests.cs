@@ -143,7 +143,7 @@ public sealed class FleetHoleScanLiveTests
             await RegisterServersAsync(connection, 24, ct);
             for (var s = 0; s < 24; s++)
             {
-                await PlantAsync(connection, h0, Enumerable.Range(0, 96).ToArray(), FirstServer - s, 60, ct);
+                await PlantAsync(connection, h0, Enumerable.Range(0, 96).ToArray(), FirstServer - s, 300, ct);
             }
 
             await RefreshAsync(connection, h0, H(96), ct);
@@ -179,7 +179,7 @@ public sealed class FleetHoleScanLiveTests
                     var root = plan.RootElement[0].GetProperty("Plan");
                     var nodes = Walk(root).Where(n => n.TryGetProperty("Relation Name", out var r) && r.GetString()!.StartsWith("_hyper_", StringComparison.Ordinal)
                         && n.TryGetProperty("Actual Loops", out var l) && l.GetInt32() > 0)
-                        .Select(n => (n.GetProperty("Alias").GetString()![0] + " " + n.GetProperty("Node Type").GetString() + " " + (n.TryGetProperty("Index Name", out var ix) ? ix.GetString() : "")))
+                        .Select(n => (n.GetProperty("Alias").GetString()![0] + " " + n.GetProperty("Node Type").GetString() + " " + (n.TryGetProperty("Index Name", out var ix) ? ix.GetString()!.Substring(ix.GetString()!.IndexOf("chunk_", StringComparison.Ordinal) + 6) : "")))
                         .GroupBy(x => x).Select(g => g.Key + " x" + g.Count());
                     report.Add($"{name} run{run}: hit={root.GetProperty("Shared Hit Blocks").GetInt64()} read={root.GetProperty("Shared Read Blocks").GetInt64()} exec={plan.RootElement[0].GetProperty("Execution Time").GetDouble()}ms nodes=[{string.Join("; ", nodes)}]");
                 }
