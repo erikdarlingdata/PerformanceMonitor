@@ -86,6 +86,46 @@ public sealed class DurationTrendWeekRouteLiveTests
         }
     }
 
+    /// <summary>
+    /// #11226: a rollback hole. The summary stops early (a store restored to an earlier point, or a summary write that rolled back) while raw collections
+    /// continue after its newest row. The summary does not cover the window then, so the rollup answers. A summary read here would drop every hour after its
+    /// newest row. The summary is tampered so a summary read cannot match the rollup by chance.
+    /// </summary>
+    [Fact]
+    public async Task TheWeekForm_ReadsTheRollup_WhenRawCollectionsRunPastTheSummarysNewestRow()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live #11226 rollback hole test (it mints its own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+
+        /* #1776 own-store: a scratch database, because the test creates continuous aggregates the shared fixture must never inherit. */
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct), "the dev fixture is expected to have TimescaleDB installed");
+        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var (start, lastHour) = await SeedStoreAsync(connection, ct);
+        var end = lastHour.AddMinutes(20);
+
+        /* The rollup's own answer: a server floor inside the window sends the read to it whatever the summary holds. */
+        await SetFloorAsync(connection, ct, lastHour.AddDays(-1));
+        var fromRollup = await ReadTrendAsync(postgres, end, null, ct);
+        await SetFloorAsync(connection, ct, start);
+        Assert.NotEqual("[]", fromRollup.Trend);
+
+        /* The hole: the summary ends three hours before the last whole hour, raw runs on to the window's end. */
+        await ExecAsync(connection, ct, $"DELETE FROM collect.query_stats_collection WHERE server_id = {ServerId} AND collection_time > TIMESTAMP '{Stamp(lastHour.AddHours(-3))}'");
+        await ExecAsync(connection, ct, $"UPDATE collect.query_stats_collection SET sum_elapsed = sum_elapsed * 100 WHERE server_id = {ServerId}");
+
+        var withHole = await ReadTrendAsync(postgres, end, null, ct);
+        Assert.Equal("hourly", withHole.Source);
+        Assert.Equal(fromRollup.Trend, withHole.Trend);
+    }
+
     /// <summary>Seeds eight days of raw rows, the per-collection summary and the hourly rollups through the last whole hour (the rollup is refreshed through it only, as in the field). Answers the first seeded instant and that hour.</summary>
     private static async Task<(DateTime Start, DateTime LastHour)> SeedStoreAsync(NpgsqlConnection connection, CancellationToken ct)
     {
