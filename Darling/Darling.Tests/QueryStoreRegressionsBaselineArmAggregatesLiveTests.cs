@@ -1,0 +1,134 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #11220: the regressions statement's recent and baseline arms sum per plan before their UNION, and the query text sample
+/// is read for the flagged keys after the aggregates instead of as <c>MAX(query_text)</c> inside them. The rows must stay the rows
+/// of the statement before that change, which <see cref="QueryStoreRegressionsOldStatement"/> holds as text. The store is
+/// <see cref="QueryStoreRegressionsRecentPartialDayLiveTests.SeedAsync"/>'s (daily totals, a partial recent day, several
+/// intervals per key) plus rows for what the change could get wrong: a key whose text differs row to row so that MAX picks one
+/// of them, NULL texts beside text, a key whose text lives only in <c>query_store_text</c>, one whose stored text differs from its
+/// inline text, and per-row products (average times execution count) above 2^63, which only a numeric product survives.
+/// Each of the four forms of the interval table read is compared on a 30 row page and on every row.
+/// </summary>
+/* #1776 own-store: deliberately NOT [Collection("live-postgres")]. The test reaches DARLING_TEST_PG only to CREATE and DROP its
+   own database through ScratchPostgres (inside SeedAsync) and works entirely inside it. */
+public sealed class QueryStoreRegressionsBaselineArmAggregatesLiveTests
+{
+    private const int ServerId = 9606;
+
+    private static string? BaseConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+
+    private const string SkipReason = "Set DARLING_TEST_PG to a Postgres connection string to run the #11220 live tests.";
+
+    /// <summary>The seed's four forms of the statement: the plan resolved with its recent days, the same plan without them, the
+    /// recent window all live on latest, and everything live on the wide table.</summary>
+    private static List<(string Name, QueryStoreRegressionBaseline.Plan Plan)> Forms(QueryStoreRegressionsRecentPartialDayLiveTests.Store s, QueryStoreRegressionBaseline.Plan resolved) =>
+    [
+        ("recent days from the daily totals", resolved),
+        ("latest with daily totals", resolved with { RecentDays = [] }),
+        ("latest, all live", QueryStoreRegressionBaseline.AllLive(s.Start) with { RegularFromLatest = true }),
+        ("wide, all live", QueryStoreRegressionBaseline.AllLive(s.Start)),
+    ];
+
+    private static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = 300 };
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>Text that differs row to row, text beside NULL, a stored text with no inline text, a stored text that differs from the
+    /// inline one, and products above 2^63.</summary>
+    private static async Task SeedExtrasAsync(QueryStoreRegressionsRecentPartialDayLiveTests.Store s, CancellationToken ct)
+    {
+        /* Queries 3 and 11 and the two partial day queries: a text per interval, so MAX picks the greatest of seven. Query 3 also has NULL rows among them. */
+        await ExecAsync(s.Connection, $@"
+UPDATE collect.query_store_interval_latest
+SET query_text = 'SELECT ' || query_id || ' variant ' || (runtime_stats_interval_id % 7)
+WHERE server_id = {ServerId} AND query_id IN (3, 11, 9001, 9004);
+UPDATE collect.query_store_interval_latest
+SET query_text = NULL
+WHERE server_id = {ServerId} AND query_id = 3 AND runtime_stats_interval_id % 3 = 0;", ct);
+
+        /* Query 2 has no inline text at all and one in the text table. Query 8 has an inline text and a different stored one. */
+        await ExecAsync(s.Connection, $@"
+INSERT INTO collect.query_store_text (server_id, database_name, query_id, query_sql_text, last_seen)
+VALUES ({ServerId}, 'qsPartial', 2, 'SELECT 2 /* stored only */', now()),
+       ({ServerId}, 'qsPartial', 8, 'SELECT 8 /* stored, not the inline one */', now());", ct);
+
+        /* Every row's average times its execution count passes 2^63 (9.2e18) on its own. Query 6 does it on its recent side only,
+           so its rise is a cost row that sums such products. Query 16 does it on both sides. */
+        await ExecAsync(s.Connection, $@"
+UPDATE collect.query_store_interval_latest
+SET avg_cpu_time_us = 9000000000000000000, avg_duration_us = 9000000000000000000
+WHERE server_id = {ServerId} AND (query_id = 16 OR (query_id = 6 AND last_execution_time >= TIMESTAMP '{s.Start:yyyy-MM-dd HH:mm:ss}'));", ct);
+
+        await s.RebuildAsync(ct);
+        await ExecAsync(s.Connection, "ANALYZE collect.query_store_interval_latest", ct);
+    }
+
+    /// <summary>The statement the read runs for <paramref name="plan"/>, bound the way the read binds it, from the old text or the product's.</summary>
+    private static (string Sql, Action<NpgsqlCommand> Bind) Statement(
+        QueryStoreRegressionsRecentPartialDayLiveTests.Store s, QueryStoreRegressionBaseline.Plan plan, bool old, int limit)
+    {
+        var raised = QueryStoreRegressionBaseline.WithMeasuredHighStart(plan, s.Margin);
+        var sql = old
+            ? QueryStoreRegressionBaseline.Bind(
+                QueryStoreRegressionsOldStatement.Statement(raised.BuiltDayCount > 0, raised.RegularFromLatest, QueryStoreRegressionBaseline.ReadsRecentDays(raised)),
+                "$6", "$7", "$8", "$9", "$5", "$10", "$11", "$12", "$13", "$14", "$15", "$16", "$17")
+            : DarlingQueryStoreRegressionReader.TableSqlFor(raised);
+        if (s.Margin < QueryStoreIntervalWide.PurgeEdgeMargin)
+        {
+            sql = QueryStoreIntervalWide.WithEdgeMargin(sql, QueryStoreIntervalWide.EdgeMarginSqlFor(s.Margin));
+        }
+
+        return (sql, command => DarlingQueryStoreRegressionReader.AddParameters(
+            command, ServerId, s.Start, s.Now, DatabaseFilter.All, limit, s.BaselineStart, raised));
+    }
+
+    [Theory]
+    [InlineData(30, 60)]
+    [InlineData(15 * 60, 60)]
+    public async Task EveryForm_ReturnsTheRowsOfTheStatementBeforeTheArmsSummedAndTheTextLeftTheAggregates(int minutesIntoDay0, int intervalMinutes)
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var s = await QueryStoreRegressionsRecentPartialDayLiveTests.SeedAsync(minutesIntoDay0, intervalMinutes, ct);
+        await SeedExtrasAsync(s, ct);
+        var resolved = await QueryStoreRegressionsRecentPartialDayLiveTests.ResolveAsync(s, ct);
+
+        foreach (var (name, plan) in Forms(s, resolved))
+        {
+            foreach (var limit in new[] { 30, 5000 })
+            {
+                var (oldSql, bindOld) = Statement(s, plan, old: true, limit);
+                var (newSql, bindNew) = Statement(s, plan, old: false, limit);
+                try
+                {
+                    var rows = await StoreQueryDifferential.AssertSameRowsAsync(s.Connection, oldSql, bindOld, newSql, bindNew, cancellationToken: ct);
+                    Assert.True(rows > 0, $"the {name} form returned no row at limit {limit}: the seed proves nothing");
+                }
+                catch (Exception e)
+                {
+                    throw new InvalidOperationException($"the {name} form at limit {limit}: {e.Message}", e);
+                }
+            }
+        }
+    }
+}
