@@ -286,9 +286,9 @@ public sealed class DurationTrendDatabaseFilterToolTests : IClassFixture<SharedD
 
     /* ───────────────────────── response budget (#11243) ───────────────────────── */
 
-    /// <summary>A collection every 30 minutes across the whole of a week: with the automatic 10-minute bucket that is one point
+    /// <summary>A collection every 10 minutes across the whole of a week: with the automatic 10-minute bucket that is one point
     /// per collection, a reply well past the 32,768-byte budget.</summary>
-    private const int BudgetCollections = 335;
+    private const int BudgetCollections = 1000;
 
     private static DateTime TimeOfPoint(JsonElement point) =>
         DateTime.Parse(point.GetProperty("time").GetString()!, System.Globalization.CultureInfo.InvariantCulture,
@@ -322,7 +322,7 @@ public sealed class DurationTrendDatabaseFilterToolTests : IClassFixture<SharedD
     {
         for (var i = 0; i < BudgetCollections; i++)
         {
-            await SeedQueryStatsAsync(Minute(10 + (i * 30)), "DbA", 60 + i);
+            await SeedQueryStatsAsync(Minute(10 + (i * 10)), "DbA", 60 + i);
         }
 
         var reply = await McpQueryTools.GetQueryDurationTrend(_service, _serverManager, ServerName, 168);
@@ -335,7 +335,7 @@ public sealed class DurationTrendDatabaseFilterToolTests : IClassFixture<SharedD
     {
         for (var i = 0; i < BudgetCollections; i++)
         {
-            await SeedProcedureStatsAsync(Minute(10 + (i * 30)), "DbA", 60 + i);
+            await SeedProcedureStatsAsync(Minute(10 + (i * 10)), "DbA", 60 + i);
         }
 
         var reply = await McpQueryTools.GetProcedureDurationTrend(_service, _serverManager, ServerName, 168);

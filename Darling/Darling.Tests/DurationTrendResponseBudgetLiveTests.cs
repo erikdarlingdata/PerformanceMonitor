@@ -34,8 +34,8 @@ public sealed class DurationTrendResponseBudgetLiveTests
     private const string Db = "AppDb";
     private const int WeekHours = 168;
 
-    /// <summary>One collection every 30 minutes across the week: with the automatic 10-minute bucket, one point per collection.</summary>
-    private const int Collections = 335;
+    /// <summary>One collection every 10 minutes across the week: with the automatic 10-minute bucket, one point per collection.</summary>
+    private const int Collections = 1000;
 
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
@@ -83,7 +83,7 @@ public sealed class DurationTrendResponseBudgetLiveTests
             var asOf = end.ToString("o");
             for (var i = 0; i < Collections; i++)
             {
-                await seed(connection, ct, end.AddMinutes(-30 * (i + 1)), i);
+                await seed(connection, ct, end.AddMinutes(-10 * (i + 1)), i);
             }
 
             /* The premise: the web mirror passes no response budget, and its week is one reply past it with every point. */
@@ -109,9 +109,9 @@ public sealed class DurationTrendResponseBudgetLiveTests
             Assert.Matches("bucket_minutes|hours_back", note);
 
             /* The newest point is present, the oldest returned point's time is in the note, and the points still run oldest first. */
-            Assert.Equal(end.AddMinutes(-30), TimeOf(trend[kept - 1]));
+            Assert.Equal(end.AddMinutes(-10), TimeOf(trend[kept - 1]));
             var oldestKept = TimeOf(trend[0]);
-            Assert.Equal(end.AddMinutes(-30 * kept), oldestKept);
+            Assert.Equal(end.AddMinutes(-10 * kept), oldestKept);
             Assert.Contains(oldestKept.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture), note, StringComparison.Ordinal);
 
             bodySucceeded = true;
@@ -133,7 +133,7 @@ INSERT INTO query_stats
      delta_execution_count, delta_elapsed_time, delta_worker_time, sample_interval_seconds)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
             CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(collectionTimeUtc), ServerId, ServerName,
-            Db, "0xBUDGET", 600L + i, 300_000L + (i * 7), 150_000L, 1800);
+            Db, "0xBUDGET", 600L + i, 300_000L + (i * 7), 150_000L, 600);
 
     private static async Task SeedProcedureAsync(NpgsqlConnection connection, CancellationToken ct, DateTime collectionTimeUtc, int i) =>
         await DarlingMcpTestData.ExecAsync(connection, ct, @"
@@ -142,7 +142,7 @@ INSERT INTO procedure_stats
      delta_execution_count, delta_elapsed_time, delta_worker_time, sample_interval_seconds)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
             CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(collectionTimeUtc), ServerId, ServerName,
-            Db, "dbo", "usp_Budget", 600L + i, 300_000L + (i * 7), 150_000L, 1800);
+            Db, "dbo", "usp_Budget", 600L + i, 300_000L + (i * 7), 150_000L, 600);
 
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
