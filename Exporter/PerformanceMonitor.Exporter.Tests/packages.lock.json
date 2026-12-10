@@ -374,7 +374,7 @@
           "DuckDB.NET.Bindings.Full": "[1.5.6.1, )",
           "DuckDB.NET.Data": "[1.5.6.1, )",
           "Npgsql": "[11.0.0, )",
-          "System.Security.Cryptography.ProtectedData": "[10.0.15, )"
+          "System.Security.Cryptography.ProtectedData": "[11.0.1, )"
         }
       },
       "performancemonitor.alerting": {
@@ -421,7 +421,7 @@
           "PerformanceMonitor.Notifications": "[3.15.0, )",
           "PerformanceMonitor.PlanAnalysis": "[3.15.0, )",
           "System.Security.Cryptography.Pkcs": "[10.0.15, )",
-          "System.Security.Cryptography.ProtectedData": "[10.0.15, )"
+          "System.Security.Cryptography.ProtectedData": "[11.0.1, )"
         }
       },
       "performancemonitor.notifications": {
@@ -437,7 +437,7 @@
           "Microsoft.Data.SqlClient": "[8.0.0, )",
           "PerformanceMonitor.Common": "[3.15.0, )",
           "System.Security.Cryptography.Pkcs": "[10.0.15, )",
-          "System.Security.Cryptography.ProtectedData": "[10.0.15, )"
+          "System.Security.Cryptography.ProtectedData": "[11.0.1, )"
         }
       },
       "AWSSDK.S3": {
@@ -562,9 +562,9 @@
       },
       "System.Security.Cryptography.ProtectedData": {
         "type": "CentralTransitive",
-        "requested": "[10.0.15, )",
-        "resolved": "10.0.15",
-        "contentHash": "AG49oTxB0R4YQJzeIIHRgqyaI3SOT8Q8vEfGUcju2WxOvsBkDJU4FKTQ8gYQAYCxmHOHqyJL0UDGcCf8nzRoiw=="
+        "requested": "[11.0.1, )",
+        "resolved": "11.0.1",
+        "contentHash": "+gV7Rrx2fQXRfCxeXqMTOaaWOpvRy6E/6iy2tnNiY3bjoptXHEZMP+PP/+xVdBi8uERH31u4nJk0lhKOh75yyA=="
       }
     }
   }

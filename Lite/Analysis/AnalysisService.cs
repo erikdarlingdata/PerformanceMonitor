@@ -208,6 +208,9 @@ public class AnalysisService
     /// budget (and at app shutdown). Optional so the on-demand callers — the Recommendations tab
     /// and the MCP tool, neither of which has a budget to enforce — keep the prior behavior. The
     /// argument order matches the Darling twin's AnalyzeAsync so the two stay transplantable.</param>
+    /// <param name="phases">#11246: the caller's own phase split. The pass marks its phases on it and sets
+    /// <see cref="AnalysisPhaseSplit.ReachedFindings"/> when it gets to its findings, so a caller reads its own pass and not whichever
+    /// pass on this shared service ended last. Null (every caller but <c>analyze_server</c>) times nothing a caller can read.</param>
     /// <param name="asOfUtc">#2506: moves the END of the window off "now" while
     /// <paramref name="hoursBack"/> stays its LENGTH, so an incident can be analyzed where it happened.
     /// Null — every caller but the anchored MCP tool — is the pre-#2506 behaviour exactly. Anchoring
@@ -221,7 +224,7 @@ public class AnalysisService
                         "do that, and the Darling twin keeps the same order so the two stay transplantable.")]
     public async Task<List<AnalysisFinding>> AnalyzeAsync(
         int serverId, string serverName, int hoursBack = 4, CancellationToken cancellationToken = default,
-        DateTime? asOfUtc = null)
+        DateTime? asOfUtc = null, AnalysisPhaseSplit? phases = null)
     {
         var timeRangeEnd = asOfUtc ?? UtcNow;
         var timeRangeStart = timeRangeEnd.AddHours(-hoursBack);
@@ -237,7 +240,7 @@ public class AnalysisService
             CancellationToken = cancellationToken
         };
 
-        return await AnalyzeAsync(context);
+        return await AnalyzeAsync(context, phases);
     }
 
     /// <summary>
@@ -267,7 +270,7 @@ public class AnalysisService
     /// <summary>
     /// Runs the full analysis pipeline with a specific context.
     /// </summary>
-    public async Task<List<AnalysisFinding>> AnalyzeAsync(AnalysisContext context)
+    public async Task<List<AnalysisFinding>> AnalyzeAsync(AnalysisContext context, AnalysisPhaseSplit? phases = null)
     {
         if (IsAnalyzing)
             return [];
@@ -285,6 +288,7 @@ public class AnalysisService
         LastFactCount = null;
         LastFactsScored = null;
         LastSecondaryReplicaNote = null;
+        phases ??= new AnalysisPhaseSplit();
 
         try
         {
@@ -347,8 +351,11 @@ public class AnalysisService
 
             context.CancellationToken.ThrowIfCancellationRequested();
 
+            phases.Mark("scope and gates");
+
             // 1. Collect facts from DuckDB
             var facts = await _collector.CollectFactsAsync(context);
+            phases.Mark("fact pass");
             LastWindowCoverage = context.Coverage;
             LastCollectionFailures = context.CollectionFailures;
             LastCollectionFamilyCount = context.CollectionFamilyCount;
@@ -469,6 +476,7 @@ public class AnalysisService
             // 1.5. Detect anomalies (compare analysis window against baseline)
             var anomalies = await _anomalyDetector.DetectAnomaliesAsync(context);
             facts.AddRange(anomalies);
+            phases.Mark("anomaly detector");
 
             // 2. Score facts (base severity + amplifiers)
             _scorer.ScoreAll(facts);
@@ -487,6 +495,7 @@ public class AnalysisService
             // set; Lite has only that engine.
             context.CancellationToken.ThrowIfCancellationRequested();
             await AttributeConfigChangesAsync(context, facts);
+            phases.Mark("scoring");
 
             // 3. Build stories via graph traversal
             var stories = _engine.BuildStories(facts);
@@ -512,6 +521,7 @@ public class AnalysisService
             // maintenance-family anomaly folded onto a fired RUNNING_JOBS' incident can name the job
             // in its frozen StoryText — the name is on the fact (#3693), not on any story.
             AnomalyIncidentReconciler.Reconcile(stories, facts);
+            phases.Mark("graph");
 
             // 3.8. Label the chains that keep a weekly schedule (#3653 item 3, ruling Q3: LABEL, not discount).
             // One store read of the prior three weeks — every chain that fired in this pass's hour×weekday
@@ -526,6 +536,7 @@ public class AnalysisService
             // not make labels nothing and costs the pass nothing (FindingStore.GetPriorOccurrencesAsync).
             var priorOccurrences = await _findingStore.GetPriorOccurrencesAsync(context, context.TimeRangeEnd);
             RecurrenceLabeler.Label(stories, facts, priorOccurrences);
+            phases.Mark("prior occurrences");
 
             context.CancellationToken.ThrowIfCancellationRequested();
 
@@ -533,11 +544,13 @@ public class AnalysisService
             //    Darling twin's D2/P2 reorder) — enrichment + action-build happen on the survivors
             //    first so the BUILT RemediationAction is persisted on each row.
             var findings = await _findingStore.FilterMutedFindingsAsync(stories, context);
+            phases.Mark("mute filter");
 
             context.CancellationToken.ThrowIfCancellationRequested();
 
             // 5. Enrich the survivors with drill-down data (ephemeral except through the built action).
             await _drillDown.EnrichFindingsAsync(findings, context);
+            phases.Mark("drill-down");
 
             // 6. Build + attach each finding's RemediationAction from the now drill-down-populated
             //    finding, then persist it as remediation_action_json. The builders REQUIRE
@@ -565,6 +578,8 @@ public class AnalysisService
                 await _findingStore.InsertFindingsAsync(findings, context);
             }
 
+            phases.Mark("remediation build and store");
+            phases.ReachedFindings = true;
             LastAnalysisTime = DateTime.UtcNow;
 
             // 8. Notify listeners. Gated with the insert for the same reason and not a weaker one:
@@ -707,6 +722,17 @@ public class AnalysisService
             AppLogger.Error("AnalysisService", $"Fact collection or anomaly detection failed for {serverName}: {ex.Message}");
             return ([], null, CollectionCaveatState.From(context));
         }
+    }
+
+    /// <summary>
+    /// #11246: one Information line when an on-demand <c>analyze_server</c> call took over <see cref="ReadLockWaitTally.SlowReadThreshold"/>, with
+    /// the time split between the pass's phases and the call's own (the remediation state read and the reply build).
+    /// </summary>
+    internal static void ReportAnalyzeServerPhases(string server, TimeSpan total, AnalysisPhaseSplit? pass, AnalysisPhaseSplit tail)
+    {
+        if (total <= ReadLockWaitTally.SlowReadThreshold) return;
+
+        AppLogger.Info("AnalysisService", AnalysisPhaseSplit.DescribeCall($"analyze_server for {server}", total, pass, tail));
     }
 
     /// <summary>

@@ -80,7 +80,8 @@ INSERT INTO servers (server_id, server_name, display_name, is_enabled, sql_major
 VALUES (@server_id, '{ServerName}', '{ServerName}', TRUE, 16, now(), now())
 ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
 
-        var now = LiveClock.Now();
+        /* #11272: the reads end at the product's own clock, so the seeds take one NowNotAfterReal() instant, never a test clock ahead of it. */
+        var now = LiveClock.NowNotAfterReal();
         var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator());
         var context = new CollectorContext { ServerId = ServerId, ServerName = "qsempty-host", CollectionTime = DateTime.SpecifyKind(now, DateTimeKind.Utc), Deltas = new CollectorDeltaCalculator() };
         var server = new ServerRuntime
