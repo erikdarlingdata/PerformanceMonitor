@@ -512,6 +512,42 @@ public sealed class WebTimeRangeTests
         Assert.Equal("3h 40m  11/02/2025 1:20 AM -04:00 - 11/02/2025 4:00 AM (UTC-04:00 to UTC-05:00)", t.GetProperty("typed").GetProperty("preview").GetString());
     }
 
+    /// <summary>#11227: clearing the Range start box turns Apply off with the reason in the announced preview and on the button's title, and
+    /// a valid start again takes the reason away and brings Apply back.</summary>
+    [Fact]
+    public void AClearedStartBox_SaysWhyApplyIsOff()
+    {
+        if (!TryRunNode("time-range-picker-harness.mjs", out var r, s_jsDir)) return;
+
+        AssertClearedBoxReason(r.GetProperty("clearedStart"), "Enter a start time.");
+    }
+
+    /// <summary>#11227: the same for a cleared Range end box.</summary>
+    [Fact]
+    public void AClearedEndBox_SaysWhyApplyIsOff()
+    {
+        if (!TryRunNode("time-range-picker-harness.mjs", out var r, s_jsDir)) return;
+
+        AssertClearedBoxReason(r.GetProperty("clearedEnd"), "Enter an end time.");
+    }
+
+    private static void AssertClearedBoxReason(JsonElement c, string reason)
+    {
+        Assert.Equal("status", c.GetProperty("role").GetString());
+        Assert.Equal(JsonValueKind.Null, c.GetProperty("opened").GetProperty("applyTitle").ValueKind);
+
+        var cleared = c.GetProperty("cleared");
+        Assert.Equal(reason, cleared.GetProperty("preview").GetString());
+        Assert.Equal("trp-preview trp-error", cleared.GetProperty("previewClass").GetString());
+        Assert.True(cleared.GetProperty("applyDisabled").GetBoolean());
+        Assert.Equal(reason, cleared.GetProperty("applyTitle").GetString());
+
+        var refilled = c.GetProperty("refilled");
+        Assert.Equal("trp-preview trp-ok", refilled.GetProperty("previewClass").GetString());
+        Assert.False(refilled.GetProperty("applyDisabled").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, refilled.GetProperty("applyTitle").ValueKind);
+    }
+
     /// <summary>On the server page a range under an hour is fetched as the whole hour that holds it (the reads take integer hours) with
     /// the range's end as <c>as_of</c>, then trimmed to the exact pair; the label says where the hour's totals begin.</summary>
     [Fact]

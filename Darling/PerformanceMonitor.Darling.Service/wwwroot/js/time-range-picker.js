@@ -194,6 +194,8 @@ export function timeRangePicker(opts = {}) {
   /* Shows what the text box means, or why it does not mean anything, before Apply. */
   function showPreview() {
     pending = null;
+    /* Only a cleared date box gives Apply a title (see pickChanged), so a read of the text starts without one (#11227). */
+    applyButton.removeAttribute("title");
     const text = textBox.value;
     if (text.trim() === "") {
       preview.textContent = "Type a range, or pick one on the left.";
@@ -257,6 +259,15 @@ export function timeRangePicker(opts = {}) {
       pickedStartMs = null;
       pickedEndMs = null;
       showPreview();
+      /* With no text of its own to read, a cleared box is why Apply is off: say so beside the boxes, in the preview that is announced, and
+         on the button's title, instead of leaving a dead button with the generic hint. Text typed or pasted over the boxes' own is still
+         read as typed and keeps its own preview and Apply (#11227). */
+      if (textBox.value.trim() === "") {
+        const reason = !fromBox.value && !toBox.value ? "Enter a start and an end time." : !fromBox.value ? "Enter a start time." : "Enter an end time.";
+        preview.textContent = reason;
+        preview.className = "trp-preview trp-error";
+        applyButton.setAttribute("title", reason);
+      }
       return;
     }
     /* A live range stays live when only the start moves: the end box still holding the value the popup filled in is "now", not a typed end,

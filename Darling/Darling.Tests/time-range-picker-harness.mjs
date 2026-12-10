@@ -49,6 +49,9 @@ class FakeEl {
   setAttribute(name, value) {
     this.attrs[name] = String(value);
   }
+  removeAttribute(name) {
+    delete this.attrs[name];
+  }
   getAttribute(name) {
     return name in this.attrs ? this.attrs[name] : null;
   }
@@ -315,7 +318,7 @@ const found = {};
 }
 
 const detailOf = (made) => text(byClass(made.p.node, "trp-detail")[0]);
-const previewState = (root) => ({ text: byClass(root, "trp-text")[0].value, preview: text(byClass(root, "trp-preview")[0]), previewClass: byClass(root, "trp-preview")[0].className, applyDisabled: byClass(root, "btn")[0].disabled });
+const previewState = (root) => ({ text: byClass(root, "trp-text")[0].value, preview: text(byClass(root, "trp-preview")[0]), previewClass: byClass(root, "trp-preview")[0].className, applyDisabled: byClass(root, "btn")[0].disabled, applyTitle: byClass(root, "btn")[0].getAttribute("title") });
 
 /* 16. #10688: seconds show only on a fixed range. At a now with seconds (07:01:30 in New York) a live range's bounds carry them, and
    the text still shows whole minutes. */
@@ -535,6 +538,23 @@ const previewState = (root) => ({ text: byClass(root, "trp-text")[0].value, prev
   fire(to, "change");
   const held = previewState(popup);
   found.typedOverKeptStart = { held, typed: typeInto(root, "2025-11-02 01:20 - 2025-11-02 04:00") };
+}
+
+/* 28. #11227: clearing a date box turns Apply off with the reason in the announced preview and on the button's title, and filling the box
+   again with a valid value takes the reason away and brings Apply back. One run per box. */
+for (const [key, index, reason] of [["clearedStart", 0, "Enter a start time."], ["clearedEnd", 1, "Enter an end time."]]) {
+  const { root, button } = make();
+  fire(button, "click");
+  const popup = byClass(root, "trp-popup")[0];
+  const box = byClass(popup, "trp-pick")[index];
+  const filled = box.value;
+  const opened = previewState(popup);
+  box.value = "";
+  fire(box, "change");
+  const cleared = previewState(popup);
+  box.value = filled;
+  fire(box, "change");
+  found[key] = { reason, opened, cleared, refilled: previewState(popup), role: byClass(popup, "trp-preview")[0].getAttribute("role") };
 }
 
 console.log(JSON.stringify(found));
