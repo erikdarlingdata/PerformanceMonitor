@@ -78,7 +78,8 @@ public sealed class DarlingMcpFleetTools
         "summed, banded through the same deadlock_warn_per_hour / deadlock_critical_per_hour tiers as SQL " +
         "Server's graph count; deadlock_source reads PostgresTarget for it, which means COUNTED " +
         "from that counter (deadlock_coverage.postgres_servers is a sub-count of servers_read, not a gap), " +
-        "and get_pg_deadlocks has the parsed deadlock reports themselves. A PostgreSQL card's blocking is " +
+        "and get_pg_deadlocks has the parsed deadlock reports themselves. total_deadlocks sums deadlock_count, so " +
+        "its PostgreSQL part comes from that engine counter, not from the get_pg_deadlocks log reader. A PostgreSQL card's blocking is " +
         "read from its pg_blocking captures: blocking_captures is how many ran in the window, blocking_count is how many of " +
         "those saw any blocking, and blocking_measured is false (blocking_severity Unknown, blocking_count left out of " +
         "the fleet total) when none ran. blocking_severity bands the share of the captures actually taken, scaled to " +
