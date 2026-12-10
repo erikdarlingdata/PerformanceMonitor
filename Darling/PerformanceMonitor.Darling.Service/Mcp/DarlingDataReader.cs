@@ -3395,7 +3395,7 @@ internal static partial class DarlingDataReader
     /// this read walked all of the server's rows. <c>first_execution_time</c> is a key column of that unique key, so
     /// <c>first_execution_time &gt;= $2 - </c><see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/> filters its
     /// entries before the heap, and it drops no row: every stored row has
-    /// <c>first_execution_time &gt; collection_time - (IntervalSpanMargin + MaxCatchup)</c>, and
+    /// <c>first_execution_time &gt; collection_time - (IntervalSpanMargin + MaxCatchup + MaxLookBack)</c>, and
     /// <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> is that bound plus an hour (the argument is in
     /// <see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/>'s summary). A static readonly rather than a const
     /// because the interval literal is derived from that TimeSpan; <c>$$"""</c> keeps <c>$1</c> literal.</para>

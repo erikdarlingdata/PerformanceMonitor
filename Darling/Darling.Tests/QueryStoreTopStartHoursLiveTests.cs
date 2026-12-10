@@ -340,12 +340,15 @@ VALUES
     }
 
     /// <summary>
-    /// #11203: on the narrowed path (the store's captures give the longest interval, so the route's margin is that span plus the slowest cadence plus
-    /// the catch-up cap), the interval-start arm's <c>collection_time</c> ceiling still covers the replica look-back. A row of an interval that started
-    /// just before the leading edge's end can be stamped one look-back past the margin's end, and the route keeps it as the split statement does.
+    /// #11207: on the narrowed path (the store's captures give the longest interval, so the route's margin is that span plus the catch-up cap, the
+    /// replica look-back and the slack), the margin carries the look-back, so the hourly route keeps a row the margin's old form dropped. With a
+    /// one-hour flush and a capturing secondary the look-back is 70 minutes, and an interval of 60 minutes that started just before the window's last
+    /// whole hour <c>e</c> is collected up to 190 minutes after its start, which is past <c>e</c> plus the old 180-minute margin and inside the new one.
+    /// The route's collection hours stopped at the old margin, so it lost the row, and the split statement (a 27-hour ceiling) kept it. A second row
+    /// starts in the trailing partial edge and is stamped one minute short of the same bound: the edge arm's ceiling is the margin alone and keeps it.
     /// </summary>
     [Fact]
-    public async Task TheEdgeArmsCollectionCeiling_OnTheNarrowedPath_KeepsARowStampedOneLookBackPastTheMargin()
+    public async Task TheNarrowedMargin_CarriesTheReplicaLookBack_SoTheHourlyRouteKeepsARowCollectedPastTheOldMargin()
     {
         await RunLiveAsync(async (connection, source, ct) =>
         {
@@ -355,35 +358,48 @@ VALUES
                span and the route narrows its margin to it. */
             await ExecAsync(connection, @"
 INSERT INTO collect.query_store_health (config_id, capture_time, server_id, server_name, database_name, interval_length_minutes)
-SELECT 11203 + row_number() OVER (), c, 1, 'srv1', d, 60
+SELECT 11207 + row_number() OVER (), c, 1, 'srv1', d, 60
 FROM (VALUES ('db0'), ('db1')) AS dbs(d)
 CROSS JOIN (VALUES (TIMESTAMP '2026-01-11 12:00:00'), (TIMESTAMP '2026-01-13 12:00:00')) AS caps(c)", ct);
 
             var (margin, span) = await QueryStoreIntervalWide.ResolveEdgeMarginAndLongestSpanAsync(connection, ServerId, start, end, 60, ct);
             Assert.Equal(TimeSpan.FromMinutes(60), span);
-            Assert.True(margin < QueryStoreIntervalWide.PurgeEdgeMargin, "the route's margin is narrowed");
+            Assert.Equal(span + PerformanceMonitor.Collectors.WatermarkPolicy.MaxCatchup + PerformanceMonitor.Collectors.QueryStoreReplicaRouting.MaxLookBack
+                + QueryStoreIntervalWide.MaxBelowFloorCadence, margin);
+            var oldMargin = span + PerformanceMonitor.Collectors.WatermarkPolicy.MaxCatchup + QueryStoreIntervalWide.MaxBelowFloorCadence;
+            Assert.True(margin > oldMargin, "the narrowed margin is wider than the one that left out the look-back");
 
-            /* The interval starts at 10:55, so the leading edge (10:17 to 11:00) holds it. Stamped five minutes past the narrowed margin from 11:00,
-               it is beyond the ceiling without the look-back term and well inside the longest reach. */
-            var collected = H(13, 11) + margin + TimeSpan.FromMinutes(5);
-            Assert.True(collected - H(13, 11) < margin + PerformanceMonitor.Collectors.QueryStoreReplicaRouting.MaxLookBack, "the row is inside the look-back");
+            /* The collector's bound on a row's collection_time is its interval's start plus the span, the catch-up cap and the look-back. */
+            var collectedWithin = span + PerformanceMonitor.Collectors.WatermarkPolicy.MaxCatchup + PerformanceMonitor.Collectors.QueryStoreReplicaRouting.MaxLookBack;
+
+            /* Row 1: the interval starts at 09:58 on the 14th, two minutes before e (10:00), and is stamped five minutes past e plus the old margin,
+               which the bound allows (13:05 against 13:08). Row 2: starts at 10:05 in the trailing partial edge, stamped a minute short of its bound. */
+            var e = H(14, 10);
+            var late = e + oldMargin + TimeSpan.FromMinutes(5);
+            var intervalStart = H(14, 9).AddMinutes(58);
+            Assert.True(late - intervalStart < collectedWithin, "row 1 is a row the collector can write");
+            var edgeStart = H(14, 10).AddMinutes(5);
+            var edgeCollected = edgeStart + collectedWithin - TimeSpan.FromMinutes(1);
             await ExecAsync(connection, $@"
 INSERT INTO collect.query_store_interval_wide
 (collection_time, server_id, database_name, query_id, plan_id, execution_type_desc, first_execution_time, last_execution_time,
  query_hash, execution_count, avg_duration_us, avg_cpu_time_us, avg_logical_io_reads, avg_logical_io_writes, avg_physical_io_reads,
  avg_rowcount, query_plan_hash, runtime_stats_interval_id, interval_start_time_utc)
 VALUES
-('{At(collected)}', 1, 'db0', 9921, 9921, 'Regular', TIMESTAMP '2026-01-13 10:56:00', TIMESTAMP '2026-01-13 11:40:00',
- 'h9921', 1000, 90000000, 5, 5, 5, 5, 5, 'edge', 9921, TIMESTAMP '2026-01-13 10:55:00')", ct);
+('{At(late)}', 1, 'db0', 9931, 9931, 'Regular', '{At(intervalStart.AddMinutes(1))}', '{At(intervalStart.AddMinutes(40))}',
+ 'h9931', 1000, 90000000, 5, 5, 5, 5, 5, 'edge', 9931, '{At(intervalStart)}'),
+('{At(edgeCollected)}', 1, 'db0', 9932, 9932, 'Regular', '{At(edgeStart.AddMinutes(1))}', '{At(edgeStart.AddMinutes(40))}',
+ 'h9932', 1000, 80000000, 5, 5, 5, 5, 5, 'edge', 9932, '{At(edgeStart)}')", ct);
 
             var answer = await ReadAsync(connection, source, start, end, null, null, null, ct);
             Assert.Equal(ReadScope.SourceHourlySummary, answer.Source);
-            Assert.Contains(answer.Split, r => r.StartsWith("db0|9921|", StringComparison.Ordinal));
+            Assert.Contains(answer.Split, r => r.StartsWith("db0|9931|", StringComparison.Ordinal));
+            Assert.Contains(answer.Split, r => r.StartsWith("db0|9932|", StringComparison.Ordinal));
             Assert.Equal(answer.Split, answer.Rows);
         });
     }
 
-    /// <summary>The top rows of the given hours as a build that does not know<c>start_hour</c> writes them: one row per (hour, key) with
+    /// <summary>The top rows of the given hours as a build that does not know <c>start_hour</c> writes them: one row per (hour, key) with
     /// <c>start_hour</c> NULL, <c>top_built_seq</c> level with <c>late_seq</c> and <c>top_start_built_seq</c> NULL, the state the rung leaves every
     /// hour in and the state an older build leaves an hour it rebuilds after a roll back.</summary>
     private const string OlderBuildSql = @"
