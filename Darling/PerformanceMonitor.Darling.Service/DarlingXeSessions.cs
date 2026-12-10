@@ -588,7 +588,6 @@ public static class DarlingXeSessions
 
             SqlConnection? connection = null;
             IAlwaysOnXeDatabase? database = null;
-            var opened = false;
             try
             {
                 if (runner.AlwaysOnXeDatabaseForTests is { } open)
@@ -607,8 +606,6 @@ public static class DarlingXeSessions
                     database = DarlingAlwaysOnXeSessions.WithReadOnlyIntent(
                         runner, server, databaseName, new DarlingAlwaysOnXeSessions.Database(connection));
                 }
-
-                opened = true;
 
                 /* #4961: the shared session when it is usable, this install's own when it is not, and back again. */
                 deadlockTally.Record(databaseName, await DarlingAlwaysOnXeSessions.EnsureAsync(
@@ -633,25 +630,7 @@ public static class DarlingXeSessions
                 logger?.LogWarning("[{Server}] [{Database}] Failed to open a connection for XE session ensure: {Message}",
                     server.Config.DisplayName, databaseName, ex.Message);
 
-                /* #11242: a connection that would not open says nothing about the sessions (a firewall that was down for a minute, a
-                   database that was paused), so the database records no fault and the outcome is transient: the runs read the sessions
-                   as they did before the ensure and the worker asks again in TransientRetryInterval, not at the hourly ensure. The
-                   databases that did open keep their results. Error 40615 is deliberately not in SqlErrorClassification's transient
-                   list, so the open's own failure is what marks this, whatever the error number. A failure after the open (a create
-                   refused, a probe that failed) is recorded below as before. */
-                if (!opened)
-                {
-                    if (outcome is not null)
-                    {
-                        outcome.DeadlockTransient = true;
-                        outcome.BlockedProcessTransient = true;
-                        outcome.AttentionTransient |= attentionEnabled;
-                    }
-
-                    continue;
-                }
-
-                /* #6893: a database that failed after it opened has neither session ensured. */
+                /* #6893: a database that could not be reached has neither session ensured. */
                 var unreached = new XeEnsureFailure($"The database could not be reached to create its XE sessions: {ex.Message}", IsPermission: false);
                 deadlockTally.Record(databaseName, unreached);
                 blockedTally.Record(databaseName, unreached);
