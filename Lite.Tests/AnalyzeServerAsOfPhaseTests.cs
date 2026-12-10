@@ -131,7 +131,7 @@ FROM range(0, {minutes}) AS mm(m) CROSS JOIN range(0, 3) AS cc(c)",
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join("\n", lines))));
     }
 
-    /// <summary>Prints the split for 168 h and 24 h, first call and repeat, to the file named by <c>PM_PHASE_OUT</c> when it is set.</summary>
+    /// <summary>Runs 168 h and 24 h, first call and repeat, and checks each pass names its phases and that a repeat answers as the first call did. The split goes out as a diagnostic message and, when <c>PM_PHASE_OUT</c> is set, to that file. No assertion reads a time.</summary>
     [Fact]
     public async Task OnDemandPass_RecordsItsPhases_AndTheWindowLengthDoesNotChangeWhatItFinds()
     {
@@ -159,6 +159,5 @@ FROM range(0, {minutes}) AS mm(m) CROSS JOIN range(0, 3) AS cc(c)",
         var path = Environment.GetEnvironmentVariable("PM_PHASE_OUT");
         if (!string.IsNullOrEmpty(path)) File.AppendAllText(path, report.ToString());
         TestContext.Current.SendDiagnosticMessage(report.ToString());
-        if (Environment.GetEnvironmentVariable("PM_PHASE_SCALE") == "busy") Assert.Fail(report.ToString()); // TEMP: carries the report out of the test host
     }
 }
