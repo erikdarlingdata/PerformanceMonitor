@@ -48,6 +48,7 @@ public sealed class QueryStoreRegressionsEmptyBaselineLiveTests
         public required ScratchPostgres Scratch { get; init; }
         public required NpgsqlConnection Connection { get; init; }
         public required NpgsqlDataSource Postgres { get; init; }
+        public DateTime Now { get; init; }
         public DateTime RawFloor { get; set; }
 
         public async ValueTask DisposeAsync()
@@ -73,14 +74,15 @@ public sealed class QueryStoreRegressionsEmptyBaselineLiveTests
         Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct), "TimescaleDB must be enabled on the test cluster");
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
-        var rig = new Rig { Scratch = scratch, Connection = connection, Postgres = postgres };
+        /* #11272: the reads below end at the product's own clock, so the seeds take the earlier of the test clock and the real clock, once (#10422). */
+        var now = LiveClock.NowNotAfterReal();
+        var rig = new Rig { Scratch = scratch, Connection = connection, Postgres = postgres, Now = now };
 
         await QueryStoreIntervalWideBelowFloorLiveTests.ExecAsync(connection, $@"
 INSERT INTO servers (server_id, server_name, display_name, is_enabled, sql_major_version, created_date, modified_date)
 VALUES (@server_id, '{ServerName}', '{ServerName}', TRUE, 16, now(), now())
 ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
 
-        var now = LiveClock.Now();
         var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator());
         var context = new CollectorContext { ServerId = ServerId, ServerName = "qsempty-host", CollectionTime = DateTime.SpecifyKind(now, DateTimeKind.Utc), Deltas = new CollectorDeltaCalculator() };
         var server = new ServerRuntime
@@ -228,7 +230,8 @@ VALUES (900000001, @server_id, 'qsempty', 'query_store', now() - INTERVAL '19 da
         var ct = TestContext.Current.CancellationToken;
         await using var rig = await StartAsync(ct);
 
-        var end = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified).AddSeconds(1);
+        /* #11272: the read ends at the instant the rows were seeded from, one second on, so its window is the seeded one at any test clock. */
+        var end = rig.Now.AddSeconds(1);
         var start = end.AddHours(-24);
         /* The table read's baseline start is the gate's clamp: raw's floor, which is inside the 7 days before this window. */
         var baselineStart = rig.RawFloor;

@@ -85,7 +85,8 @@ public sealed class QueryStoreRegressionsPerArmStartLiveTests
         Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct), "TimescaleDB must be enabled on the test cluster");
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
-        var now = LiveClock.Now();
+        /* #11272: the reads below end at the product's own clock, so the seeds take the earlier of the test clock and the real clock, once (#10422). */
+        var now = LiveClock.NowNotAfterReal();
         var rig = new Rig { Scratch = scratch, Connection = connection, Postgres = postgres, Now = now };
 
         await QueryStoreIntervalWideBelowFloorLiveTests.ExecAsync(connection, $@"
@@ -272,7 +273,8 @@ SELECT COALESCE(MAX(log_id), 0) + 1, @server_id, '{ServerName}', 'query_store_in
         var ct = TestContext.Current.CancellationToken;
         await using var rig = await StartAsync(ct);
 
-        var end = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        /* #11272: the read ends at the instant the rows were seeded from, so its window is the seeded window at any test clock. */
+        var end = rig.Now;
         var start = end.AddHours(-168);
         await using var viewer = new ViewerDataService(rig.Scratch.ConnectionString);
         var read = await viewer.GetQueryStoreRegressionsWithScopeAsync(ServerId, start, end, [Db], cancellationToken: ct);

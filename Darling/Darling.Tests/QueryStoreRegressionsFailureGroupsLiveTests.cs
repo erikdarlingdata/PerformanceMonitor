@@ -89,7 +89,7 @@ public sealed class QueryStoreRegressionsFailureGroupsLiveTests
         await runner.WriteBackfillBatchAsync(QueryStoreCollector.Instance, [row], server, first.AddMinutes(40), context, ct);
     }
 
-    internal static async Task<Rig> OpenAsync(Func<DarlingCollectorRunner, ServerRuntime, CollectorContext, DateTime, DateTime, Task> seed, CancellationToken ct)
+    internal static async Task<Rig> OpenAsync(Func<DarlingCollectorRunner, ServerRuntime, CollectorContext, DateTime, DateTime, Task> seed, CancellationToken ct, DateTime? now = null)
     {
         var baseCs = BaseConnectionString;
         var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
@@ -104,11 +104,13 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
 
         /* The window starts at 06:00 yesterday, ends now: at any hour the baseline [start - 7 days, start) is whole days apart
            from its two ends, and the recent window is 24 h or more. */
-        var today = LiveClock.Now().Date;
+        /* #11272: a class whose reads end at the product's own clock passes one NowNotAfterReal instant, so the date, the seeds and the end agree (#10422). */
+        var clock = now ?? LiveClock.Now();
+        var today = clock.Date;
         var start = today.AddDays(-1).AddHours(6);
         var baselineStart = start.AddDays(-DarlingQueryStoreRegressionReader.BaselineLookbackDays);
         var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator());
-        var context = new CollectorContext { ServerId = ServerId, ServerName = "qsfail-host", CollectionTime = DateTime.SpecifyKind(LiveClock.Now(), DateTimeKind.Utc), Deltas = new CollectorDeltaCalculator() };
+        var context = new CollectorContext { ServerId = ServerId, ServerName = "qsfail-host", CollectionTime = DateTime.SpecifyKind(clock, DateTimeKind.Utc), Deltas = new CollectorDeltaCalculator() };
         var server = new ServerRuntime
         {
             Config = new MonitoredServer { Name = "qsfail", Host = "qsfail-host" },
@@ -120,7 +122,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         };
         await seed(runner, server, context, today, start);
 
-        var end = LiveClock.Now();
+        var end = clock;
         end = end.AddTicks(-(end.Ticks % TimeSpan.TicksPerSecond)).AddSeconds(1);
         await QueryStoreIntervalWideBelowFloorLiveTests.SeedQueryStoreLogAsync(connection, ServerId, baselineStart.AddDays(-5), end, null, null, ct);
         await QueryStoreIntervalWideBelowFloorLiveTests.ForceFilledSinceAsync(connection, baselineStart.AddDays(-3), ct);
@@ -190,7 +192,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
     }
 
     private static Task<Rig> OpenFixtureAsync(CancellationToken ct) =>
-        OpenAsync((runner, server, context, today, start) => SeedFixtureAsync(runner, server, context, today, start, ct), ct);
+        OpenAsync((runner, server, context, today, start) => SeedFixtureAsync(runner, server, context, today, start, ct), ct, LiveClock.NowNotAfterReal());
 
     private static async Task<List<DarlingQueryStoreRegressionReader.RegressionRow>> ServedAsync(Rig rig, int limit, CancellationToken ct) =>
         (await DarlingQueryStoreRegressionReader.ReadQueryStoreRegressionsAsync(
@@ -242,7 +244,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the #6654 live tests.");
         var ct = TestContext.Current.CancellationToken;
         const string Gone = "qsGone";
-        var now = LiveClock.Now();
+        var now = LiveClock.NowNotAfterReal();
         await using var rig = await OpenAsync(async (runner, server, context, today, start) =>
         {
             long id = 9500;
@@ -290,7 +292,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
 
         foreach (var (age, names) in new[] { (TimeSpan.FromHours(3.5), new[] { Db, Gone }), (TimeSpan.FromHours(1), new[] { Db, Gone }), (TimeSpan.FromMinutes(5), new[] { Db }) })
         {
-            var at = DateTime.SpecifyKind(DateTime.UtcNow - age, DateTimeKind.Unspecified);
+            var at = now - age;
             var n = 1;
             foreach (var name in names)
             {
@@ -473,7 +475,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
                 await W("Regular", r2, q, 100, 1_000);
                 await W("Exception", r2, q, 50 + q, 10);
             }
-        }, ct);
+        }, ct, LiveClock.NowNotAfterReal());
 
         /* A cap of 9: failure-only rows take at most 9 / 3 = 3, the three cost rows keep their slots. */
         var rows = await ServedAsync(rig, 9, ct);
