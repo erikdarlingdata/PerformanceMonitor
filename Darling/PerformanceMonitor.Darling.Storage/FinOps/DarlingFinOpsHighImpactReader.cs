@@ -242,6 +242,52 @@ ORDER BY r.total_worker_time DESC, r.query_hash";
             dataSource, TimescaleSupport.QueryStatsIoHourlyView, serverId, route.HourlyStartUtc, route.HourlyEndUtc, fromRawFloor: true, cancellationToken);
     }
 
+    /// <summary>
+    /// #11213: the ceiling the hourly statement's grant pass reads <c>collect.query_stats_grant_hourly</c> up to, or null when the pass must read
+    /// raw for the whole span (<see cref="HighImpactQueriesSqlFor"/> answers). The ceiling is the smaller of the rollup's own materialized ceiling and
+    /// <paramref name="route"/>'s (the io hourly's), in whole hours: the rollup has its own refresh job, which can lag the io hourly's, and the raw pass
+    /// reads from this ceiling on. It is null until that ceiling reaches the hour that holds <paramref name="spanStartUtc"/>, which covers a store
+    /// that has not built the rollup yet (a new store, the first day after the upgrade) and a store without it (no TimescaleDB, or a
+    /// <c>query_stats</c> that is not a hypertable). A rollup is read for its watermark only where the view is a registered continuous aggregate,
+    /// so a store without it never reads the view.
+    ///
+    /// <para>The rollup needs no hole check like <see cref="RouteHasNoHoleAsync"/>. Its refresh policy re-materializes the whole last day every hour,
+    /// and the span is at most <see cref="GrantSpanHours"/> hours, so the hours the pass reads from it were each refreshed after they closed. An hour
+    /// the policy has not reached is above the ceiling, and the ceiling is where the raw pass starts.</para>
+    /// </summary>
+    public static async Task<DateTime?> ResolveGrantRollupCeilingAsync(
+        NpgsqlDataSource dataSource, HighImpactRoute route, DateTime spanStartUtc, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(dataSource);
+        ArgumentNullException.ThrowIfNull(route);
+
+        DateTime? watermark = null;
+        try
+        {
+            await using var probe = dataSource.CreateCommand(RollupMaterializationWatermark.WatermarkSql(GrantHourlyRollup.View));
+            probe.CommandTimeout = commandTimeoutSeconds;
+            watermark = await probe.ExecuteScalarAsync(cancellationToken) as DateTime?;
+        }
+        catch (Exception ex) when (ex is PostgresException or InvalidCastException)
+        {
+            /* A store whose catalog cannot be read, or an older TimescaleDB whose catalog differs: the statement without the rollup answers. */
+            _ = ex;
+        }
+
+        if (watermark is not DateTime materialized)
+        {
+            return null;
+        }
+
+        var ceiling = FloorHour(materialized);
+        if (route.HourlyEndUtc < ceiling)
+        {
+            ceiling = route.HourlyEndUtc;
+        }
+
+        return ceiling >= FloorHour(spanStartUtc) ? ceiling : null;
+    }
+
     private static DateTime FloorHour(DateTime instant) =>
         new(instant.Year, instant.Month, instant.Day, instant.Hour, 0, 0, instant.Kind);
 
@@ -275,9 +321,53 @@ ORDER BY r.total_worker_time DESC, r.query_hash";
     /// <para><b>What is the same.</b> A picked row that carries no grant reads NULL on both statements and ranks on memory as 0. The kept
     /// set is the union of the top $3 hashes on each of the six measures, taken here as six top-$3 sorts over one materialized set.</para>
     /// </summary>
-    public static string HighImpactQueriesSqlFor(HighImpactRoute route)
+    public static string HighImpactQueriesSqlFor(HighImpactRoute route) => BuildHourlySql(route, grantRollup: false);
+
+    /// <summary>
+    /// <see cref="HighImpactQueriesSqlFor"/> with the grant span's whole hours below the grant rollup's ceiling read from
+    /// <c>collect.query_stats_grant_hourly</c> (#11213, <see cref="GrantHourlyRollup"/>) instead of from raw rows. One more parameter, $7, the
+    /// ceiling the grant pass reads the rollup up to: whole hours, at or below $5, at or after the hour that holds $6. The raw pass reads from $7
+    /// on, so each hour of the span is read once, from the rollup below $7 and from raw at and above it. Rows are the same as
+    /// <see cref="HighImpactQueriesSqlFor"/>'s: an hour's rollup pick is the newest of its rows under the raw pick's own order, and collection time leads
+    /// it, so the pick reaches $6 exactly when one of the hour's rows does. The caller gates the statement on <see cref="ResolveGrantRollupCeilingAsync"/>.
+    /// </summary>
+    public static string HighImpactQueriesSqlForGrantRollup(HighImpactRoute route) => BuildHourlySql(route, grantRollup: true);
+
+    private static string BuildHourlySql(HighImpactRoute route, bool grantRollup)
     {
         ArgumentNullException.ThrowIfNull(route);
+
+        /* #11213: with the rollup, raw is read from the rollup's ceiling ($7, at or below $5) and the span's hours below it come from the rollup.
+           Without it, raw is read from the earlier of the sums' start and the span's start, as before. */
+        var recentFloor = grantRollup ? "$7" : "LEAST($5, $6)";
+        var spanHours = grantRollup
+            ? $@"
+span_hours AS
+(
+    -- #11213: the grant span's whole hours below the grant rollup's ceiling ($7), from the hour holding $6: each hour's pick, read from the
+    -- hourly rows. Collection time leads the pick, so an hour's pick is at or after $6 exactly when one of the hour's rows is, and it is then
+    -- the newest of them. The rollup holds the hours the refresh policy re-materializes each hour, and the gate has checked its ceiling.
+    SELECT g.query_hash, g.grant_pick AS newest
+    FROM collect.{GrantHourlyRollup.View} AS g
+    WHERE g.server_id = $1
+    AND   g.bucket >= date_trunc('hour', $6)
+    AND   g.bucket <  $7
+    AND   g.grant_pick[1] >= CAST(EXTRACT(EPOCH FROM $6) * 1000000 AS bigint)
+),"
+            : "";
+        var grants = grantRollup
+            ? @"SELECT u.query_hash, MAX(u.newest) AS newest
+    FROM
+    (
+        SELECT query_hash, newest FROM recent WHERE newest IS NOT NULL
+        UNION ALL
+        SELECT query_hash, newest FROM span_hours
+    ) AS u
+    GROUP BY u.query_hash"
+            : @"SELECT query_hash, MAX(newest) AS newest
+    FROM recent
+    WHERE newest IS NOT NULL
+    GROUP BY query_hash";
         return $@"
 WITH recent AS MATERIALIZED
 (
@@ -300,12 +390,12 @@ WITH recent AS MATERIALIZED
                COALESCE(max_grant_kb, -1)]) FILTER (WHERE collection_time >= $6) AS newest
     FROM collect.query_stats
     WHERE server_id = $1
-    AND   collection_time >= LEAST($5, $6)
+    AND   collection_time >= {recentFloor}
     AND   query_hash IS NOT NULL AND query_hash != ''
     AND   delta_execution_count > 0
     AND   {TimescaleSupport.IntervalHonestSourceFilter}
     GROUP BY query_hash, database_name
-),
+),{spanHours}
 parts AS
 (
     SELECT f.query_hash, f.database_name,
@@ -367,10 +457,7 @@ per_hash AS
 ),
 grants AS
 (
-    SELECT query_hash, MAX(newest) AS newest
-    FROM recent
-    WHERE newest IS NOT NULL
-    GROUP BY query_hash
+    {grants}
 ),
 ranked AS MATERIALIZED
 (
@@ -606,7 +693,10 @@ LEFT JOIN query_plan_dim AS pd ON pd.digest = COALESCE(ps.query_plan_digest, pf.
         NpgsqlDataSource dataSource, int serverId, DateTime cutoffUtc, int topN, int commandTimeoutSeconds, HighImpactRoute? route, DateTime nowUtc,
         CancellationToken cancellationToken)
     {
-        await using var command = dataSource.CreateCommand(route is null ? HighImpactQueriesSql : HighImpactQueriesSqlFor(route));
+        var spanStart = SpanStart(cutoffUtc, nowUtc);
+        var grantCeiling = route is null ? null : await ResolveGrantRollupCeilingAsync(dataSource, route, spanStart, commandTimeoutSeconds, cancellationToken);
+        await using var command = dataSource.CreateCommand(
+            route is null ? HighImpactQueriesSql : grantCeiling is null ? HighImpactQueriesSqlFor(route) : HighImpactQueriesSqlForGrantRollup(route));
         command.CommandTimeout = commandTimeoutSeconds;
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(cutoffUtc, DateTimeKind.Unspecified) });
@@ -618,7 +708,11 @@ LEFT JOIN query_plan_dim AS pd ON pd.digest = COALESCE(ps.query_plan_digest, pf.
         }
 
         /* The grant span start: $6 of the hourly statement, $4 of the raw one (#11262). */
-        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(SpanStart(cutoffUtc, nowUtc), DateTimeKind.Unspecified) });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(spanStart, DateTimeKind.Unspecified) });
+        if (grantCeiling is DateTime rollupCeiling)
+        {
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(rollupCeiling, DateTimeKind.Unspecified) });
+        }
 
         var rows = new List<HighImpactQuery>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);

@@ -1773,8 +1773,10 @@ SELECT
     (EXISTS (SELECT 1 FROM pg_class WHERE relkind = 'i' AND relname = 'ix_query_stats_io_hourly_hash_bucket_cov') OR to_regclass('collect.query_stats_io_hourly') IS NULL)
         AND (EXISTS (SELECT 1 FROM pg_class WHERE relkind = 'i' AND relname = 'ix_query_stats_io_daily_hash_bucket_cov') OR to_regclass('collect.query_stats_io_daily') IS NULL),
     /* V354 (#11213) adds the grant-only hourly rollup over query_stats, a continuous aggregate never dropped. Found by catalog, so the answer does not depend on the
-       connecting role's privileges. A store without the timescaledb extension never gets it, so it reads as done. */
-    (to_regclass('collect.query_stats_grant_hourly') IS NOT NULL OR NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'timescaledb'))";
+       connecting role's privileges. The rung builds it only where query_stats is a hypertable, so a store whose query_stats is a plain table (no TimescaleDB, or the
+       extension installed and the table never converted) reads as done. Plain-PostgreSQL-safe like V23's line: chunks inherit from their hypertable, so a table with no
+       child is not one, and the line never names timescaledb_information. */
+    (to_regclass('collect.query_stats_grant_hourly') IS NOT NULL OR NOT EXISTS (SELECT 1 FROM pg_inherits WHERE inhparent = to_regclass('collect.query_stats')))";
 
     /// <summary>The store schema version this viewer build requires — the highest migration it knows
     /// (<see cref="StorageVersion.SchemaVersion"/>). The connect-time gate blocks a store below this.</summary>
