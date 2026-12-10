@@ -998,7 +998,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
     }
 
     /// <summary>A seeded naive-UTC instant as the tools emit it: <c>ToString("o")</c> on a <c>Kind=Unspecified</c>
-    /// value, so no <c>Z</c>.</summary>
+    /// value, so it ends in <c>Z</c> (#11216).</summary>
     private static string Stamp(DateTime naiveUtc) => DateTime.SpecifyKind(naiveUtc, DateTimeKind.Utc).ToString("o");
 
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, System.Threading.CancellationToken ct)
