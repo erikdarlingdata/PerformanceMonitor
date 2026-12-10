@@ -51,6 +51,10 @@
          direct references in PlanAnalysis, Darling.Analysis and Darling.Service do the lifting. The self-contained Lite and
          Viewer builds never use this package: they ship the Windows Desktop runtime's own Pkcs, whose version global.json's
          SDK decides (runtime 10.0.13 or later, that is SDK 10.0.402 or later, carries the fix). -->
+    <!-- #11297: GHSA-jhxf-6qff-p2jg (CVE-2026-128145, high) covers Microsoft.Bcl.Cryptography 10.0.0 through 10.0.15 (fixed in 10.0.16), and Microsoft.Data.SqlClient 8.0.0 depends on 10.0.15.
+         Pinned the same way as Pkcs above: transitive pinning is off, so the direct reference in PlanAnalysis does the lifting.
+         Drop it once SqlClient's own dependency on Microsoft.Bcl.Cryptography is 10.0.16 or later. -->
+    <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
     <PackageVersion Include="System.Security.Cryptography.Pkcs" Version="10.0.15" />
     <PackageVersion Include="System.Security.Cryptography.ProtectedData" Version="10.0.15" />
     <PackageVersion Include="Velopack" Version="1.2.161" />
