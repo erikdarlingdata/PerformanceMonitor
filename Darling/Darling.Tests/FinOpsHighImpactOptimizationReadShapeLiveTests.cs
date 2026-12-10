@@ -136,7 +136,7 @@ LIMIT $3";
     /// <summary>The shipped read over the window that starts at <see cref="Cutoff"/>, over the route the product resolves for it, with the reader's clock at <paramref name="readerNow"/>.</summary>
     private static async Task<List<HighImpactQuery>> ReadHighImpactAsync(NpgsqlDataSource dataSource, DateTime readerNow, int topN, CancellationToken ct)
     {
-        var route = await DarlingFinOpsHighImpactReader.ResolveRouteAsync(dataSource, Cutoff, ct);
+        var route = await DarlingFinOpsHighImpactReader.ResolveRouteAsync(dataSource, ServerId, Cutoff, ct);
         return await DarlingFinOpsHighImpactReader.ReadWithRouteAsync(dataSource, ServerId, Cutoff, readerNow, route, 60, ct, topN);
     }
 
