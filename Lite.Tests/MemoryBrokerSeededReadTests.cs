@@ -68,7 +68,7 @@ public sealed class MemoryBrokerSeededReadTests : IClassFixture<SharedDuckDbFixt
             await cmd.ExecuteNonQueryAsync();
         }
 
-        var weekSeconds = 7 * 24 * 3600;
+        var weekSeconds = 7 * 24 * 3600 - 3600;
         await Insert(@"
 INSERT INTO system_health_events (system_health_event_id, collection_time, server_id, server_name, event_time, event_type, event_xml)
 SELECT i, now()::TIMESTAMP, $1, 'TestSrv',
@@ -211,24 +211,13 @@ VALUES ($1, now()::TIMESTAMP, $2, 'TestSrv', $6::TIMESTAMP - to_minutes($3), $4,
             sb.AppendLine($"run {run}: {sw.ElapsedMilliseconds} ms rows={rows.Count} raw={raw} counts={string.Join(",", counts.Select(kv => kv.Key + "=" + kv.Value))}");
         }
 
-        var xmls = new List<string>();
-        using (var readLock = _duckDb.AcquireReadLock())
-        using (var connection = _duckDb.CreateConnection())
+        for (var run = 0; run < 3; run++)
         {
-            await connection.OpenAsync();
-            using var cmd = connection.CreateCommand();
-            cmd.CommandText = "SELECT event_xml FROM system_health_events WHERE event_type = $1";
-            cmd.Parameters.Add(new DuckDBParameter { Value = SystemHealthParser.MemoryBrokerEvent });
-            using var reader = await cmd.ExecuteReaderAsync();
-            while (await reader.ReadAsync()) xmls.Add(reader.GetString(0));
+            var sw = Stopwatch.StartNew();
+            var reference = await ShredEveryEventAsync();
+            sb.AppendLine($"old logic (read plus shred every event) run {run}: {sw.ElapsedMilliseconds} ms rows={reference.Significant.Count} raw={reference.Raw}");
         }
-        var t = Stopwatch.StartNew();
-        var plain = 0;
-        foreach (var x in xmls) if (SystemHealthSignificance.ShredBrokerForCounting(x, _ => { plain++; return null; }) != null) { }
-        sb.AppendLine($"ShredBrokerForCounting loop: {t.ElapsedMilliseconds} ms of {xmls.Count}, fell to shred {plain}");
-        t.Restart();
-        foreach (var x in xmls) SystemHealthParser.ParseMemoryBroker(x);
-        sb.AppendLine($"ParseMemoryBroker loop: {t.ElapsedMilliseconds} ms");
+
         File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "mb_report_11244.txt"), sb.ToString());
         Assert.Fail("measured");
     }
