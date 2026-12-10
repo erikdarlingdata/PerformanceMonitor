@@ -103,7 +103,7 @@ public sealed class DurationTrendResponseBudgetLiveTests
             Assert.True(root.GetProperty("budget_truncated").GetBoolean());
 
             var note = root.GetProperty("budget_note").GetString()!;
-            Assert.Contains($"{Collections} points were read", note, StringComparison.Ordinal);
+            Assert.Contains($"{Collections:N0} points were read", note, StringComparison.Ordinal);
             Assert.Contains($"only {kept} fit", note, StringComparison.Ordinal);
             Assert.Contains("as_of", note, StringComparison.Ordinal);
             Assert.Matches("bucket_minutes|hours_back", note);
