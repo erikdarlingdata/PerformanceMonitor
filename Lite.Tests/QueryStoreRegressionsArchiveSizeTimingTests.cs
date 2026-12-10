@@ -180,7 +180,7 @@ FROM ({source}) s";
             var baselineStart = start.AddDays(-LocalDataService.BaselineLookbackDays);
             var sql = LocalDataService.RegressionsSql("", 4, "", "168", "168", "FALSE", "CAST($5 AS INTEGER)");
             sql = LocalDataService.SwapArchiveView(sql, "query_store_stats", "v_query_store_stats");
-            var profilePath = Path.Combine(_tempDir, "profile.json").Replace('\', '/');
+            var profilePath = Path.Combine(_tempDir, "profile.json").Replace('\\', '/');
             using var readLock = _duckDb!.AcquireReadLock();
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(TestContext.Current.CancellationToken);
