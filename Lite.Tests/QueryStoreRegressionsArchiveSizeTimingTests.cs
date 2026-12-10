@@ -74,7 +74,6 @@ public sealed class QueryStoreRegressionsArchiveSizeTimingTests : IDisposable
         await _duckDb.InitializeFromTemplateAsync();
         var now = DateTime.UtcNow;
         var firstDay = now.Date.AddDays(-(days - 1));
-        const int planPool = 15_000;
         var nowText = now.AddMinutes(-10).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
         for (var d = 0; d < days; d++)
         {
