@@ -76,6 +76,22 @@
                 <TextBlock x:Name="NoReportsText" Text="No agent has reported on this request."
                            Foreground="{DynamicResource ForegroundDimBrush}" Visibility="Collapsed" Margin="0,0,0,8"/>
                 <ItemsControl x:Name="ReportsList" Margin="0,0,0,8">
+                    <!-- #11229: a report is a record, so UI Automation reads its type, fields and braces. The container takes the
+                         report's heading line, the same words the card shows. -->
+                    <ItemsControl.ItemContainerStyle>
+                        <Style TargetType="ContentPresenter">
+                            <Setter Property="AutomationProperties.Name">
+                                <Setter.Value>
+                                    <MultiBinding StringFormat="{}Agent {0} reported {1} | verdict {2} | root cause found: {3}" Mode="OneTime">
+                                        <Binding Path="AgentId"/>
+                                        <Binding Path="Submitted"/>
+                                        <Binding Path="Verdict"/>
+                                        <Binding Path="RootCauseFound"/>
+                                    </MultiBinding>
+                                </Setter.Value>
+                            </Setter>
+                        </Style>
+                    </ItemsControl.ItemContainerStyle>
                     <ItemsControl.ItemTemplate>
                         <DataTemplate>
                             <Border BorderThickness="1" BorderBrush="{DynamicResource BorderBrush}" Padding="8" Margin="0,0,0,6">
