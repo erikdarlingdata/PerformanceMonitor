@@ -92,6 +92,28 @@ internal static class DarlingPlanRiskRead
         return PlanRiskEngine.ValidGrantCapPercent(stored) is { } percent ? (percent, reader.GetDateTime(1)) : null;
     }
 
+    /// <summary>#11212: the newest semaphore snapshot, then the default group's grant cap, the two reads the store line takes, on one pooled
+    /// connection at a time. <paramref name="yieldFirst"/> returns to the caller before the first command, so the plan read starts beside
+    /// it.</summary>
+    private static async Task<(List<ResourceSemaphoreRow> Semaphores, (double Percent, DateTime CollectionTime)? GrantCap)> ReadLineAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, int commandTimeoutSeconds,
+        Func<CancellationToken, Task>? beforeSemaphoresRead, bool yieldFirst, CancellationToken token)
+    {
+        if (yieldFirst)
+        {
+            await Task.Yield();
+        }
+
+        if (beforeSemaphoresRead is not null)
+        {
+            await beforeSemaphoresRead(token);
+        }
+
+        var semaphores = await DarlingResourceSemaphoreReader.GetLatestAsync(postgres, serverId, start, end, commandTimeoutSeconds, token);
+        var grantCap = await ReadDefaultGroupGrantCapAsync(postgres, serverId, start, end, commandTimeoutSeconds, token);
+        return (semaphores, grantCap);
+    }
+
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
     /// <summary>The engine's answer over [<paramref name="windowEnd"/> - <paramref name="lookbackDays"/>, <paramref name="windowEnd"/>]. Every
@@ -106,12 +128,14 @@ internal static class DarlingPlanRiskRead
     /// <param name="cpuSampleHours">The UTC hours holding a SQL Server CPU sample over the same [start, end), as the projection's CPU read
     /// (<see cref="DarlingHeadroomReader.CpuHoursSql"/>) found them (#11048). Given, the ranking takes them and does not read the raw CPU
     /// rows again. Null ranks over the hours the statement reads itself.</param>
+    /// <param name="beforeSemaphoresRead">Runs just before the semaphore read, with that read's token. Null in the product.</param>
     internal static async Task<PlanRiskResult> ComputeAsync(
         NpgsqlDataSource postgres, int serverId, DateTime windowEnd, int lookbackDays, int commandTimeoutSeconds,
         Func<NpgsqlDataSource, CancellationToken, ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)>>? rollupsOf,
         Func<CancellationToken, Task>? beforePlanParse, CancellationToken token,
         Func<CancellationToken, Task>? beforePlansRead = null, Func<CancellationToken, Task>? beforeSpillsRead = null,
-        TimeSpan? spillsReadDeadline = null, bool spillsBeforePlans = false, IReadOnlyCollection<DateTime>? cpuSampleHours = null)
+        TimeSpan? spillsReadDeadline = null, bool spillsBeforePlans = false, IReadOnlyCollection<DateTime>? cpuSampleHours = null,
+        Func<CancellationToken, Task>? beforeSemaphoresRead = null)
     {
         var end = DateTime.SpecifyKind(windowEnd, DateTimeKind.Utc);
         var start = end.AddDays(-lookbackDays);
@@ -150,6 +174,11 @@ internal static class DarlingPlanRiskRead
         PlanRiskPlansRead read;
         List<ResourceSemaphoreRow> semaphores;
         (double Percent, DateTime CollectionTime)? grantCap;
+        /* #11212: the semaphore and grant cap reads take no hash, so once the ranking has answered they read beside the plan read, one
+           after the other on a pooled connection of their own: at most three of this read's commands are open at once, with the spills
+           read. A caller with one pooled connection (spillsBeforePlans) reads them after the plans. */
+        using var lineCancel = CancellationTokenSource.CreateLinkedTokenSource(token);
+        Task<(List<ResourceSemaphoreRow> Semaphores, (double Percent, DateTime CollectionTime)? GrantCap)>? lineTask = null;
         try
         {
             /* #11075: a caller with one pooled connection for the whole read reads the spills first and the plans after, so the spills read
@@ -157,6 +186,10 @@ internal static class DarlingPlanRiskRead
             if (spillsBeforePlans)
             {
                 await ((Task)spillsTask).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            }
+            else
+            {
+                lineTask = ReadLineAsync(postgres, serverId, start, end, commandTimeoutSeconds, beforeSemaphoresRead, yieldFirst: true, lineCancel.Token);
             }
 
             if (beforePlansRead is not null)
@@ -168,15 +201,22 @@ internal static class DarlingPlanRiskRead
             read = await DarlingHeadroomReader.ReadPlanRiskPlansAsync(
                 postgres, serverId, top.Select(t => (t.QueryHash, t.DatabaseName)).ToList(), start, end,
                 QueryPlanXmlCaptureLimits.MaxCapturedPlanXmlBytes, commandTimeoutSeconds, token);
-            semaphores = await DarlingResourceSemaphoreReader.GetLatestAsync(postgres, serverId, start, end, commandTimeoutSeconds, token);
-            grantCap = await ReadDefaultGroupGrantCapAsync(postgres, serverId, start, end, commandTimeoutSeconds, token);
+            (semaphores, grantCap) = lineTask is null
+                ? await ReadLineAsync(postgres, serverId, start, end, commandTimeoutSeconds, beforeSemaphoresRead, yieldFirst: false, token)
+                : await lineTask;
         }
         catch
         {
-            /* The spills read is stopped and awaited, so no command of this read outlives it. An open the store has not answered is left
-               to its connection Timeout, which closes it (#11067). Its own outcome is not the one thrown. */
+            /* The spills read and the semaphore read are stopped and awaited, so no command of this read outlives it. An open the store has
+               not answered is left to its connection Timeout, which closes it (#11067). Their own outcomes are not the one thrown. */
             await spillsCancel.CancelAsync();
+            await lineCancel.CancelAsync();
             await ((Task)spillsTask).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            if (lineTask is not null)
+            {
+                await ((Task)lineTask).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            }
+
             throw;
         }
 

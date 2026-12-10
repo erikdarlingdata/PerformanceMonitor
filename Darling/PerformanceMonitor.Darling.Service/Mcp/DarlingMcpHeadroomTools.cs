@@ -200,7 +200,8 @@ public sealed class DarlingMcpHeadroomTools
             /* #11048: the limits facts and the sections need nothing from each other, so they read together, each on its own pooled
                connection, every section under its own deadline, armed when it starts. A section that throws cancels the others and the
                limits read, and every one is awaited before the call returns or throws. A store open a section stops waiting for
-               (StoreReadDeadline) is left to its connection Timeout. */
+               (StoreReadDeadline) is left to its connection Timeout. At most 8 store connections are open at once for one call: one each
+               for limits, ceilings, resize, storage and maintenance, and three in plan_risk (its spills, plan and semaphore reads). */
             var boxed = BoxedSqlServer(read);
             var tenantStorage = tenants?.Result?.Storage;
             using var together = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);

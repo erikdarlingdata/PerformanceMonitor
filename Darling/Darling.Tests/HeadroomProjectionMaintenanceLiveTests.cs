@@ -496,6 +496,71 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval 
         });
     }
 
+    [Fact]
+    public async Task ThePlanAndSemaphoreReads_ReadTogether_OnceTheRankingHasAnswered()
+    {
+        /* #11212: the plans read hook marks itself entered and waits for the semaphore read hook, which waits for it. Read one after the
+           other, the plans read waits until plan_risk's own deadline and the section answers failed. Read together, both enter and plan_risk
+           lists its queries. */
+        await WithStoreAsync(tagged: true, PeakAndQueryCpuAsync, async (postgres, ct) =>
+        {
+            var plansEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var semaphoresEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            DarlingMcpHeadroomPlanRisk.TestOnlyBeforePlansRead.Value = async t =>
+            {
+                plansEntered.TrySetResult();
+                await semaphoresEntered.Task.WaitAsync(t);
+            };
+            DarlingMcpHeadroomPlanRisk.TestOnlyBeforeSemaphoresRead.Value = async t =>
+            {
+                semaphoresEntered.TrySetResult();
+                await plansEntered.Task.WaitAsync(t);
+            };
+            string json;
+            try
+            {
+                json = await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, ServerName, lookback_days: 14, as_of: AsOfText, cancellationToken: ct);
+            }
+            finally
+            {
+                DarlingMcpHeadroomPlanRisk.TestOnlyBeforePlansRead.Value = null;
+                DarlingMcpHeadroomPlanRisk.TestOnlyBeforeSemaphoresRead.Value = null;
+            }
+
+            var root = Parse(json);
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            Assert.True(plansEntered.Task.IsCompleted);
+            Assert.True(semaphoresEntered.Task.IsCompleted);
+            var planRisk = root.GetProperty("plan_risk");
+            Assert.NotEqual("failed", planRisk.GetProperty("state").GetString());
+            Assert.True(planRisk.GetProperty("queries_checked").GetInt32() > 0, planRisk.ToString());
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheSemaphoreAndGrantCapReads_WaitForTheRanking_AndRunOnlyWhenItListsAQuery(bool queryCpu)
+    {
+        /* #11212: the semaphore and grant cap reads start once the ranking has answered. With no query CPU it lists nothing, so neither
+           runs. With query CPU each runs once. Counted through the statement capture every MCP read runs under. */
+        await WithStoreAsync(tagged: true, queryCpu ? PeakAndQueryCpuAsync : null, async (postgres, ct) =>
+        {
+            ReadStatementCapture.Register();
+            using var opened = ReadScope.Open(null);
+            var scope = opened.Scope;
+            scope.CaptureStatements = true;
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, ServerName, lookback_days: 14, as_of: AsOfText, cancellationToken: ct));
+
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            Assert.NotEqual("failed", root.GetProperty("plan_risk").GetProperty("state").GetString());
+            var statements = scope.Snapshot();
+            var expected = queryCpu ? 1 : 0;
+            Assert.Equal(expected, statements.Count(s => s.Hash == StatementLabel.Hash(DarlingResourceSemaphoreReader.LatestSql)));
+            Assert.Equal(expected, statements.Count(s => s.Hash == StatementLabel.Hash(DarlingPlanRiskRead.DefaultGroupGrantCapSql)));
+        });
+    }
+
     /// <summary>A Wednesday 14:00 CPU peak over the class store's CPU and hourly query CPU for two hashes over the 14-day lookback, so the
     /// ceilings section lists query consumers and plan_risk ranks queries.</summary>
     private static async Task PeakAndQueryCpuAsync(NpgsqlConnection c, CancellationToken ct)

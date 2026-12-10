@@ -59,6 +59,9 @@ internal static class DarlingMcpHeadroomPlanRisk
     /// <summary>Test seam (#11039): runs at the start of the spills read with its own token, so a test can hold it.</summary>
     internal static readonly AsyncLocal<Func<CancellationToken, Task>?> TestOnlyBeforeSpillsRead = new();
 
+    /// <summary>Test seam (#11212): runs just before the semaphore read with that read's token, so a test can hold it.</summary>
+    internal static readonly AsyncLocal<Func<CancellationToken, Task>?> TestOnlyBeforeSemaphoresRead = new();
+
     /// <summary>Test seam (#11039): the spills read's own deadline. Null takes <see cref="DarlingPlanRiskRead.SpillsReadSeconds"/>.</summary>
     internal static readonly AsyncLocal<TimeSpan?> TestOnlySpillsReadDeadline = new();
 
@@ -91,6 +94,7 @@ internal static class DarlingMcpHeadroomPlanRisk
         var beforePlansRead = TestOnlyBeforePlansRead.Value;
         var beforeSpillsRead = TestOnlyBeforeSpillsRead.Value;
         var spillsReadDeadline = TestOnlySpillsReadDeadline.Value;
+        var beforeSemaphoresRead = TestOnlyBeforeSemaphoresRead.Value;
         try
         {
             /* #11067: the section stops waiting at its deadline, even on an open the store has not answered. */
@@ -108,7 +112,8 @@ internal static class DarlingMcpHeadroomPlanRisk
                 /* #10977: the read is shared with the Viewer's PerfCast tab (DarlingPlanRiskRead), so both answer the same queries. */
                 var result = await DarlingPlanRiskRead.ComputeAsync(
                     postgres, serverId, windowEnd, lookbackDays, commandTimeoutSeconds, rollupsOf,
-                    beforePlanParse, t, beforePlansRead, beforeSpillsRead, spillsReadDeadline, cpuSampleHours: cpuSampleHours);
+                    beforePlanParse, t, beforePlansRead, beforeSpillsRead, spillsReadDeadline, cpuSampleHours: cpuSampleHours,
+                    beforeSemaphoresRead: beforeSemaphoresRead);
                 return new PlanRiskSection(Fitted(result, SectionBytes), result);
             }, token);
         }
