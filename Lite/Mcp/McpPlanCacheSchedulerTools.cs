@@ -56,7 +56,7 @@ public sealed class McpPlanCacheSchedulerTools
             return await McpQueryTools.WithDataWindowNoticeAsync(JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
-                captured_at = capturedAt.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(capturedAt),
                 age_seconds = McpLatestSnapshotStamp.AgeSeconds(capturedAt, windowEnd),
                 summary = new
                 {
@@ -141,7 +141,7 @@ public sealed class McpPlanCacheSchedulerTools
             return await McpQueryTools.WithDataWindowNoticeAsync(JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
-                captured_at = item.CollectionTime.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(item.CollectionTime),
                 age_seconds = McpLatestSnapshotStamp.AgeSeconds(item.CollectionTime, windowEnd),
                 schedulers = item.SchedulerCount,
                 cpu_count = item.CpuCount,

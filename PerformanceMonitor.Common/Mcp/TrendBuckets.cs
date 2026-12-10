@@ -404,6 +404,17 @@ internal static class TrendBuckets
             : $"The oldest points were left off and the first point returned is at {stamp}. Narrow hours_back, or {before}.";
     }
 
+    /// <summary>
+    /// <see cref="BudgetCutRemedy"/> for a trend that has no <c>bucket_minutes</c> (#11223, get_query_store_duration_trend: one point per Query Store
+    /// interval, or per hour on the rollup, whatever the window): the first point the reply starts at, then the two ways to the points left off, an
+    /// earlier <c>as_of</c> or a shorter <c>hours_back</c>. It never offers a wider bucket, which the read does not take.
+    /// </summary>
+    public static string BudgetCutRemedyWithoutBucket(DateTime firstKept)
+    {
+        var stamp = firstKept.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+        return $"The oldest points were left off and the first point returned is at {stamp}. Set as_of to {stamp} to read the points before it, or narrow hours_back.";
+    }
+
     /// <summary>The width as a word for the payload's <c>bucket</c> key: <c>1 minute</c>, <c>10 minutes</c>,
     /// <c>1 hour</c>, <c>6 hours</c>, <c>1 day</c>. The hourly tier's existing spelling (<c>1 hour</c>) is the same
     /// word, so an hourly answer reads as it always did.</summary>

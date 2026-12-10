@@ -487,15 +487,25 @@ public sealed class DarlingMcpHealthParserTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_health_parser_memory_conditions"), Description("Gets memory-condition snapshots from system_health over an event_time window ending at as_of, newest first. Gated: only snapshots whose last notification is RESOURCE_MEMPHYSICAL_LOW. An empty answer with status empty is a real result: nothing in this window passed the gate, and events_in_window counts what was captured and filtered out. status unavailable with source_observed false is no evidence either way. <<GUIDE>> Gets memory condition snapshots from system_health (RESOURCE_MEMPHYSICAL_LOW): low-memory notifications, out-of-memory exceptions, and the memory-manager report (available physical/virtual/paging memory, working set, VM reserved/committed, pages, and the physical/virtual memory-low flags). " + McpHelpers.UtcStampsDescription + McpToolGuideTopics.SystemHealthEmptyWindows)]
-    public static async Task<string> GetMemoryConditions(
+    [McpServerTool(Name = "get_health_parser_memory_conditions"), Description("Gets memory-condition snapshots from system_health over an event_time window ending at as_of, newest first. Gated: only snapshots whose last notification is RESOURCE_MEMPHYSICAL_LOW. An empty answer with status empty is a real result: nothing in this window passed the gate, and events_in_window counts what was captured and filtered out. status unavailable with source_observed false is no evidence either way. <<GUIDE>> Gets memory condition snapshots from system_health (RESOURCE_MEMPHYSICAL_LOW): low-memory notifications, out-of-memory exceptions, and the memory-manager report (available physical/virtual/paging memory, working set, VM reserved/committed, pages, and the physical/virtual memory-low flags). The reply is held to the 32,768-byte response budget: when the events do not fit, the newest whole events are kept and budget_truncated is true with a budget_note saying how many of how many fit, the limit that fits, and the as_of that reads the events before the oldest one shown; event_count still counts every event in the window and shown is the number of events in the reply. " + McpHelpers.UtcStampsDescription + McpToolGuideTopics.SystemHealthEmptyWindows)]
+    public static Task<string> GetMemoryConditions(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
         [Description("Hours of history to retrieve. Default 24.")] int hours_back = 24,
         [Description("Maximum number of entries. Default 50.")] int limit = 50,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         ILogger? logger = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        GetMemoryConditions(postgres, server_name, hours_back, limit, as_of, McpResponseBudget.DefaultBytes, logger, cancellationToken);
+
+    /// <summary>
+    /// #11243: get_health_parser_memory_conditions under an explicit <paramref name="responseByteBudget"/>. The MCP tool passes
+    /// <see cref="McpResponseBudget.DefaultBytes"/> and keeps the newest whole events that fit it, still newest first. A null budget keeps every
+    /// event, as the web viewer's <c>/api/read</c> mirror reads it.
+    /// </summary>
+    internal static async Task<string> GetMemoryConditions(
+        NpgsqlDataSource postgres, string? server_name, int hours_back, int limit, string? as_of,
+        int? responseByteBudget, ILogger? logger, CancellationToken cancellationToken)
     {
         try
         {
@@ -510,7 +520,7 @@ public sealed class DarlingMcpHealthParserTools
 
             var notice = await NoticeAsync(postgres, c, hours_back, EarliestOf(c.Rows.Select(r => r.EventTime)), emptyAnswer: false, logger, cancellationToken);
 
-            return Finish(notice, JsonSerializer.Serialize(new
+            var json = JsonSerializer.Serialize(new
             {
                 server = c.DisplayName,
                 hours_back,
@@ -556,7 +566,21 @@ public sealed class DarlingMcpHealthParserTools
                     last_oom_factor = r.LastOomFactor,
                     last_os_error = r.LastOsError
                 })
-            }, McpHelpers.JsonOptions));
+            }, McpHelpers.JsonOptions);
+            var reply = Finish(notice, json);
+
+            /* #11243: a week of low-memory snapshots, each a full memory-manager report, ran past the 32,768-byte response budget with no word of
+               it. The MCP tool keeps the newest whole events that fit, still newest first, and says so (budget_truncated, budget_note with how
+               many of how many fit, and the as_of that reaches the events left off). event_count stays the count of every event in the window and
+               shown becomes the number of events the reply holds. c.Rows[kept - 1] is the oldest event kept, since the events are newest first.
+               The web mirror passes no budget and keeps every event it was asked for. Lite's twin does the same. */
+            return responseByteBudget is int byteBudget
+                ? McpResponseBudget.CapArrayInReply(
+                    reply, "events", "newest first", "events",
+                    kept => McpEventListBudget.CutRemedy(kept, "oldest", c.Rows[kept - 1].EventTime),
+                    "budget_truncated", "budget_note", byteBudget,
+                    onKept: (payload, kept) => payload["shown"] = kept)
+                : reply;
         }
         catch (Exception ex) when (ex is not OperationCanceledException) { return McpHelpers.FormatError("get_health_parser_memory_conditions", ex); }
     }
@@ -631,11 +655,17 @@ public sealed class DarlingMcpHealthParserTools
             /* #7466: every broker event of the window is kept so the reply can count them by notification value before the
                gate drops the STABLE and GROW ones. */
             var all = new List<MemoryBrokerRecord>();
+            /* #11244: a STABLE or GROW event is counted and dropped by the gate, so it is not shredded (ShredBrokerForCounting): the counts and the
+               SHRINK rows are those of shredding every event, and the shred was most of what a week's read cost. */
+            var shredded = 0;
+            var collected = System.Diagnostics.Stopwatch.StartNew();
             var c = await CollectAsync(postgres, server_name, hours_back, limit, as_of,
                 SystemHealthParser.MemoryBrokerEvent,
-                xml => One(SystemHealthParser.ParseMemoryBroker(xml)),
+                xml => One(SystemHealthSignificance.ShredBrokerForCounting(xml, x => { shredded++; return SystemHealthParser.ParseMemoryBroker(x); })),
                 r => { all.Add(r); return SystemHealthSignificance.IsSignificant(r); }, cancellationToken);
             if (c.EarlyReturn != null) return c.EarlyReturn;
+            logger?.LogInformation("get_health_parser_memory_broker server={Server} hours_back={HoursBack} read_and_shred_ms={Ms} rows_read={RowsRead} shredded={Shredded} rows_returned={RowsReturned}",
+                c.ServerName, hours_back, collected.ElapsedMilliseconds, c.RawEventCount, shredded, c.Rows.Count);
             var notificationCounts = SystemHealthSignificance.CountBrokerNotifications(all);
             c = c with { NotificationCounts = notificationCounts };
             if (c.Rows.Count == 0)
@@ -1110,8 +1140,8 @@ public sealed class DarlingMcpHealthParserTools
     /// <summary>The payload as serialized, or without the three window-floor keys when the coverage probe failed.</summary>
     private static string Finish(McpWindowNotice notice, string json) => notice.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json;
 
-    /// <summary>The store's naive-UTC stamp in the same ISO shape the rows' <c>event_time</c> uses; null stays null.</summary>
-    private static string? Stamp(DateTime? stamp) => stamp?.ToString("o");
+    /// <summary>The store's naive-UTC collection stamp (last_captured_at, last_captured_of_type_at) as a UTC instant ending in Z (#11216); null stays null.</summary>
+    private static string? Stamp(DateTime? stamp) => McpHelpers.FormatUtcInstant(stamp);
 
     /// <summary>Wraps a single-record shred (0-or-1) as the 0..n sequence <see cref="CollectAsync"/> expects.</summary>
     private static IEnumerable<T> One<T>(T? record) where T : class =>

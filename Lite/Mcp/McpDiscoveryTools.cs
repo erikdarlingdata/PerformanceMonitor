@@ -60,7 +60,7 @@ public sealed class McpDiscoveryTools
                         display_name = string.IsNullOrWhiteSpace(server.DisplayName) ? null : server.DisplayName,
                         database_name = m.MatchedName,
                         is_monitored = server.IsEnabled,
-                        newest_snapshot_at = m.NewestSnapshotUtc.ToString("o"),
+                        newest_snapshot_at = McpHelpers.FormatUtcInstant(m.NewestSnapshotUtc),
                         snapshot_current = now - m.NewestSnapshotUtc <= TimeSpan.FromHours(6),
                     };
                 }),

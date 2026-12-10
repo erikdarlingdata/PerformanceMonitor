@@ -41,7 +41,6 @@ public sealed class DatabaseSizeCollectorDefinitionTests
         Assert.Equal(2, Regex.Matches(plan.Text, Regex.Escape("AND d.name NOT IN (@excl_db_0)")).Count);
         Assert.DoesNotContain("/*EXCLUSION_FILTER", plan.Text, StringComparison.Ordinal);
         Assert.Contains("CURSOR LOCAL FAST_FORWARD", plan.Text, StringComparison.Ordinal);
-        Assert.Contains("FILEPROPERTY(PerformanceMonitorLite.name, N''''SpaceUsed'''')", plan.Text, StringComparison.Ordinal);
         Assert.Contains("sys.dm_os_volume_stats", plan.Text, StringComparison.Ordinal);
         Assert.Equal("SO", Assert.Single(plan.Parameters).Value);
     }

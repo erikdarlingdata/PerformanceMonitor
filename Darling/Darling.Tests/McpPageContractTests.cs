@@ -1393,7 +1393,7 @@ public sealed class McpPageContractLivePostgresTests
             Assert.All(whole.GetProperty("settings").EnumerateArray(), s => Assert.False(s.GetProperty("is_default").GetBoolean()));
             Assert.DoesNotContain("application_name", whole.GetRawText(), StringComparison.Ordinal);
             Assert.DoesNotContain("old_setting_", whole.GetRawText(), StringComparison.Ordinal);
-            Assert.Equal(newest.ToString("o"), whole.GetProperty("captured_at").GetString());
+            Assert.Equal(DateTime.SpecifyKind(newest, DateTimeKind.Utc).ToString("o"), whole.GetProperty("captured_at").GetString());
 
             /* Every setting: population 6, and the snapshot count does not move. */
             var allCut = JsonDocument.Parse(await DarlingMcpPgServerStateTools.GetPgServerConfig(postgres, ServerName, 5, include_defaults: true)).RootElement;
@@ -1604,6 +1604,24 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8)", CollectionIdGenerator.Next(), now, ServerId, 
             /* #7410: the count is also a field, read from the parsed JSON (never raw text) at hints.dismissed_excluded_count, which the web page reads. */
             using (var dismissedDoc = System.Text.Json.JsonDocument.Parse(allDismissed))
                 Assert.Equal(5L, dismissedDoc.RootElement.GetProperty("hints").GetProperty("dismissed_excluded_count").GetInt64());
+
+            /* #11215: a scoped web read has no window notice, and its empty page still carries the count at hints.dismissed_excluded_count (the web page
+               reads it there). An empty window with nothing dismissed carries it as 0, scoped or not. */
+            var scopedDismissed = await DarlingServerResolver.ReadWebScopeAsync(new[] { ServerId }, Array.Empty<int>(),
+                () => DarlingMcpAlertTools.GetAlertHistory(postgres, ServerName, 24, 50));
+            using (var scopedDoc = System.Text.Json.JsonDocument.Parse(scopedDismissed))
+                Assert.Equal(5L, scopedDoc.RootElement.GetProperty("hints").GetProperty("dismissed_excluded_count").GetInt64());
+            await DarlingMcpTestData.ExecAsync(connection, ct, $"DELETE FROM config_alert_log WHERE server_id = {ServerId}");
+            foreach (var quiet in new[]
+            {
+                await DarlingMcpAlertTools.GetAlertHistory(postgres, ServerName, 24, 50),
+                await DarlingServerResolver.ReadWebScopeAsync(new[] { ServerId }, Array.Empty<int>(), () => DarlingMcpAlertTools.GetAlertHistory(postgres, ServerName, 24, 50)),
+            })
+            {
+                using var quietDoc = System.Text.Json.JsonDocument.Parse(quiet);
+                Assert.Equal("empty", quietDoc.RootElement.GetProperty("status").GetString());
+                Assert.Equal(0L, quietDoc.RootElement.GetProperty("hints").GetProperty("dismissed_excluded_count").GetInt64());
+            }
 
             bodySucceeded = true;
         }

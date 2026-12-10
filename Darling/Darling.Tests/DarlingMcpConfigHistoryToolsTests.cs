@@ -611,7 +611,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)",
             using (var tfDoc = System.Text.Json.JsonDocument.Parse(tfChanges))
             {
                 var tfChange = tfDoc.RootElement.GetProperty("changes").EnumerateArray().Single(c => c.GetProperty("trace_flag").GetInt32() == 1117);
-                Assert.Equal(older.ToString("o"), tfChange.GetProperty("previous_capture_time").GetString());
+                Assert.Equal(DateTime.SpecifyKind(older, DateTimeKind.Utc).ToString("o"), tfChange.GetProperty("previous_capture_time").GetString());
             }
 
             var scoped = await DarlingMcpConfigHistoryTools.GetDatabaseScopedConfig(postgres, ServerName);

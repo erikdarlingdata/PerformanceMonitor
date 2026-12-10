@@ -569,6 +569,13 @@ public sealed partial class ViewerDataService
     private static string HourlyTrendSqlFor(RollupCoverage coverage, string hourlyView, string hourlySql, DateTime startUtc, bool coverIdleHours)
     {
         var hourlyFromClause = coverage.StitchedRelationSql(coverage.IoServedHourlyFor(hourlyView, startUtc), "f", startUtc, RollupCoverage.StitchTier.Hourly);
+        /* #11226: the plan-cache trend sums its whole hours from the per-collection summary where it covers them, as the MCP reader does, so the
+           Past week form does not walk the rollup's row per query per hour. The summary arm is always the builder's statement, never the pinned constant. */
+        if (string.Equals(hourlyView, TimescaleSupport.QueryStatsHourlyView, StringComparison.Ordinal))
+        {
+            return DurationTrendRouting.BuildHourlyTrendSql(hourlyFromClause, withDatabaseFilter: true, coverIdleHours, fromSummary: true);
+        }
+
         return string.Equals(hourlyFromClause, $"collect.{hourlyView} AS f", StringComparison.Ordinal)
             ? hourlySql
             : DurationTrendRouting.BuildHourlyTrendSql(hourlyFromClause, withDatabaseFilter: true, coverIdleHours);

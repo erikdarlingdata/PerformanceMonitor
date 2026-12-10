@@ -329,7 +329,8 @@ public static partial class DarlingWebEndpoints
             ["target"] = target,
             ["target_text"] = ProposalDisplay.TargetLine(row.Tool, target),
             ["binding"] = MaskedJson(row.BindingJson, masker),
-            ["agent_reason"] = row.Reason is null ? null : masker.FreeText(row.Reason),
+            /* #11269: the reason is prose, masked as prose so a possessive does not become a quoted string. */
+            ["agent_reason"] = row.Reason is null ? null : masker.FreeProse(row.Reason),
             ["proposed_at_utc"] = Utc(row.ProposedAt),
             ["expires_at_utc"] = Utc(row.ExpiresAt),
             ["first_press_by"] = row.FirstPressBy,

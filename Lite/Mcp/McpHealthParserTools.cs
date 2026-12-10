@@ -302,7 +302,7 @@ public sealed class McpHealthParserTools
         catch (Exception ex) { return McpHelpers.FormatError("get_health_parser_scheduler_issues", ex); }
     }
 
-    [McpServerTool(Name = "get_health_parser_memory_conditions"), Description("Gets memory-condition snapshots from system_health over an event_time window ending at as_of, newest first. Gated: only snapshots whose last notification is RESOURCE_MEMPHYSICAL_LOW. An empty answer with status empty is a real result: nothing in this window passed the gate, and events_in_window counts what was captured and filtered out. status unavailable with source_observed false is no evidence either way. <<GUIDE>> Gets memory condition snapshots from system_health (RESOURCE_MEMPHYSICAL_LOW): low-memory notifications, out-of-memory exceptions, and the memory-manager report (available physical/virtual/paging memory, working set, VM reserved/committed, pages, and the physical/virtual memory-low flags). " + McpHelpers.UtcStampsDescription + McpToolGuideTopics.SystemHealthEmptyWindows)]
+    [McpServerTool(Name = "get_health_parser_memory_conditions"), Description("Gets memory-condition snapshots from system_health over an event_time window ending at as_of, newest first. Gated: only snapshots whose last notification is RESOURCE_MEMPHYSICAL_LOW. An empty answer with status empty is a real result: nothing in this window passed the gate, and events_in_window counts what was captured and filtered out. status unavailable with source_observed false is no evidence either way. <<GUIDE>> Gets memory condition snapshots from system_health (RESOURCE_MEMPHYSICAL_LOW): low-memory notifications, out-of-memory exceptions, and the memory-manager report (available physical/virtual/paging memory, working set, VM reserved/committed, pages, and the physical/virtual memory-low flags). The reply is held to the 32,768-byte response budget: when the events do not fit, the newest whole events are kept and budget_truncated is true with a budget_note saying how many of how many fit, the limit that fits, and the as_of that reads the events before the oldest one shown; event_count still counts every event in the window and shown is the number of events in the reply. " + McpHelpers.UtcStampsDescription + McpToolGuideTopics.SystemHealthEmptyWindows)]
     public static async Task<string> GetMemoryConditions(
         LocalDataService dataService,
         ServerManager serverManager,
@@ -327,7 +327,7 @@ public sealed class McpHealthParserTools
 
             var notice = await WindowNoticeAsync(dataService, resolved.ServerId, hours_back, windowEnd);
 
-            return JsonSerializer.Serialize(new
+            var reply = JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
                 hours_back,
@@ -376,6 +376,17 @@ public sealed class McpHealthParserTools
                     last_os_error = r.LastOsError
                 })
             }, McpHelpers.JsonOptions);
+
+            /* #11243: a week of low-memory snapshots, each a full memory-manager report, ran past the 32,768-byte response budget with no word of
+               it. The events stay newest first and the oldest are left off, whole events only, and the reply says so (budget_truncated, budget_note
+               with how many of how many fit, and the as_of that reaches the events left off).
+               event_count stays the count of every event in the window and shown becomes the number of events the reply holds. rows[kept - 1]
+               is the oldest event kept, since the events are newest first. Darling's twin does the same. */
+            return McpResponseBudget.CapArrayInReply(
+                reply, "events", "newest first", "events",
+                kept => McpEventListBudget.CutRemedy(kept, "oldest", rows[kept - 1].EventTime),
+                "budget_truncated", "budget_note", McpResponseBudget.DefaultBytes,
+                onKept: (payload, kept) => payload["shown"] = kept);
         }
         catch (Exception ex) { return McpHelpers.FormatError("get_health_parser_memory_conditions", ex); }
     }
@@ -822,6 +833,6 @@ public sealed class McpHealthParserTools
         return JsonSerializer.Serialize(answer, McpHelpers.JsonOptions);
     }
 
-    /// <summary>The store's naive-UTC stamp in the same ISO shape the rows' <c>event_time</c> uses; null stays null.</summary>
-    private static string? Stamp(DateTime? stamp) => stamp?.ToString("o");
+    /// <summary>The store's naive-UTC collection stamp (last_captured_at, last_captured_of_type_at) as a UTC instant ending in Z (#11216); null stays null.</summary>
+    private static string? Stamp(DateTime? stamp) => McpHelpers.FormatUtcInstant(stamp);
 }

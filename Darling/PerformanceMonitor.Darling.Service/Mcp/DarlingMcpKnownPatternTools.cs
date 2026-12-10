@@ -106,7 +106,8 @@ public sealed class DarlingMcpKnownPatternTools
             time_of_day = e.TimeOfDay?.ToString("HH:mm", CultureInfo.InvariantCulture),
             time_zone = e.TimeOfDay is null ? null : e.TimeZone ?? "UTC",
             window_minutes = e.TimeOfDay is null ? (int?)null : e.WindowMinutes,
-            note = masker.FreeText(e.Note),
+            /* #11269: the note is prose, masked as prose so a possessive does not become a quoted string. */
+            note = masker.FreeProse(e.Note),
             created_by = e.CreatedBy,
             created_at_utc = e.CreatedAtUtc.ToString("o", CultureInfo.InvariantCulture),
             updated_by = e.UpdatedBy,
@@ -154,7 +155,8 @@ public sealed class DarlingMcpKnownPatternTools
         var matched = KnownPatternMatcher.Match(entries, serverId, metricName, alertTimeUtc);
         var kept = matched
             .Take(MaxPerAlertRow)
-            .Select(e => (object)new { id = e.Id, note = masker.FreeText(e.Note), created_by = e.CreatedBy })
+            /* #11269: prose masker, as the list read above. */
+            .Select(e => (object)new { id = e.Id, note = masker.FreeProse(e.Note), created_by = e.CreatedBy })
             .ToArray();
         return (kept, matched.Count > MaxPerAlertRow);
     }

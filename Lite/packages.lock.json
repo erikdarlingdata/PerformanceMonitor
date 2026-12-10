@@ -789,7 +789,8 @@
         "type": "Project",
         "dependencies": {
           "Microsoft.Data.SqlClient": "[8.0.0, )",
-          "PerformanceMonitor.Common": "[3.15.0, )"
+          "PerformanceMonitor.Common": "[3.15.0, )",
+          "System.Security.Cryptography.ProtectedData": "[11.0.1, )"
         }
       },
       "performancemonitor.ui": {
@@ -855,6 +856,12 @@
         "dependencies": {
           "ModelContextProtocol": "[2.4.1]"
         }
+      },
+      "System.Security.Cryptography.ProtectedData": {
+        "type": "CentralTransitive",
+        "requested": "[11.0.1, )",
+        "resolved": "11.0.1",
+        "contentHash": "+gV7Rrx2fQXRfCxeXqMTOaaWOpvRy6E/6iy2tnNiY3bjoptXHEZMP+PP/+xVdBi8uERH31u4nJk0lhKOh75yyA=="
       }
     },
     "net10.0-windows7.0/win-x64": {

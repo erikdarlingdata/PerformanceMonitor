@@ -116,7 +116,9 @@ public sealed class HeadroomPlanRiskRankLiveTests
     /// orders names by the column's collation differs from the ordinal pick. The rollup holds the raw rows inside [RollupFrom, RollupTo),
     /// summed per hour, hash and database, as the io hourly holds them.
     /// </summary>
-    private static async Task SeedAsync(NpgsqlConnection c, CancellationToken ct)
+    private static Task SeedAsync(NpgsqlConnection c, CancellationToken ct) => SeedRowsAsync(c, ct, Rows);
+
+    private static async Task SeedRowsAsync(NpgsqlConnection c, CancellationToken ct, (DateTime At, string? Database, string Hash, long CpuMs)[] rows)
     {
         string? linguistic = await LinguisticCollationAsync(c, ct);
         string collate = linguistic is null ? "" : $" COLLATE \"{linguistic.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
@@ -142,9 +144,9 @@ END $$");
             await DarlingMcpTestData.ExecAsync(c, ct, "ALTER TABLE collect.query_stats ALTER COLUMN database_name TYPE text" + collate);
         }
 
-        for (int i = 0; i < Rows.Length; i++)
+        for (int i = 0; i < rows.Length; i++)
         {
-            var (at, database, hash, cpuMs) = Rows[i];
+            var (at, database, hash, cpuMs) = rows[i];
             await DarlingMcpTestData.ExecAsync(c, ct,
                 @"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, statement_start_offset, statement_end_offset, delta_worker_time, delta_elapsed_time, delta_execution_count, delta_spills, sample_interval_seconds, max_grant_kb)
 VALUES ($3, $4, $1, $2, $5, $6, $6 || '_SQL', 0, 400, $7, $7, 10, 0, 3600, 1024)",
@@ -274,7 +276,7 @@ FROM (
 ORDER BY r.cpu_ms DESC, r.consumer_key
 LIMIT $5";
 
-    private static NpgsqlCommand Command(NpgsqlDataSource postgres, string sql, bool stitched, bool days = false)
+    private static NpgsqlCommand Command(NpgsqlDataSource postgres, string sql, bool stitched, bool days = false, int limit = Limit)
     {
         var hours = Enumerable.Range(0, (int)(End - Start).TotalHours).Select(h => Start.AddHours(h)).ToArray();
         var command = postgres.CreateCommand(sql);
@@ -283,7 +285,7 @@ LIMIT $5";
         command.Parameters.AddWithValue(Start);
         command.Parameters.AddWithValue(End);
         command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Timestamp, hours);
-        command.Parameters.AddWithValue(Limit);
+        command.Parameters.AddWithValue(limit);
         if (stitched)
         {
             command.Parameters.AddWithValue(RollupFrom);
@@ -299,9 +301,9 @@ LIMIT $5";
         return command;
     }
 
-    private static async Task<List<string>> RowsAsync(NpgsqlDataSource postgres, string sql, bool stitched, CancellationToken ct, bool days = false)
+    private static async Task<List<string>> RowsAsync(NpgsqlDataSource postgres, string sql, bool stitched, CancellationToken ct, bool days = false, int limit = Limit)
     {
-        await using var command = Command(postgres, sql, stitched, days);
+        await using var command = Command(postgres, sql, stitched, days, limit);
         await using var reader = await command.ExecuteReaderAsync(ct);
         var rows = new List<string>();
         while (await reader.ReadAsync(ct))
@@ -342,6 +344,58 @@ LIMIT $5";
             var days = await RowsAsync(postgres, BuiltDays(), true, ct, days: true);
             Assert.Equal(Expected, stitched);
             Assert.Equal(stitched, days);
+        });
+    }
+
+    /// <summary>
+    /// #11206: four hashes with CPU in all three arms (the raw rows below the rollup, the rollup and the raw rows above it) the days form
+    /// ranks in one step. Three tie at 600 ms with their CPU split differently across the arms, one holds 590. The limit of 2 cuts inside
+    /// the tie, so the kept hashes, their databases and their order are the one-pass rank's only when each hash's three sums add up.
+    /// </summary>
+    [Fact]
+    public async Task TheDaysForm_RanksAHashWithCpuInAllThreeArms_AsTheOnePassRankDoes()
+    {
+        (DateTime, string?, string, long)[] rows =
+        [
+            (Low, "Sales", "0xA01", 100), (Mid, "Ops", "0xA01", 200), (High, "Sales", "0xA01", 300),
+            (Low, "Sales", "0xA02", 250), (Mid, "Sales", "0xA02", 250), (High, "Ops", "0xA02", 100),
+            (Low, "Ops", "0xA03", 150), (Mid, "Ops", "0xA03", 150), (High, "Sales", "0xA03", 300),
+            (Low, "Ops", "0xA04", 200), (Mid, "Ops", "0xA04", 200), (High, "Ops", "0xA04", 190),
+        ];
+
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync((c, ct) => SeedRowsAsync(c, ct, rows), async (postgres, ct) =>
+        {
+            var oracle = await RowsAsync(postgres, OracleSql(true), true, ct, limit: 2);
+            var days = await RowsAsync(postgres, BuiltDays(), true, ct, days: true, limit: 2);
+            string[] expected = ["0xA01|600|Sales|1|False", "0xA02|600|Sales|1|False"];
+            Assert.Equal(expected, oracle);
+            Assert.Equal(oracle, days);
+        });
+    }
+
+    /// <summary>
+    /// #11206: the days form's one-step rank keeps a hash with CPU only in the raw arms (0xB01 in both, 0xB02 above the rollup) and one
+    /// with CPU only in the rollup (0xB03), as the one-pass rank does. The three outrank 0xB04, which holds CPU in both sides, so a join
+    /// that keeps only the hashes both sides hold returns 0xB04 alone.
+    /// </summary>
+    [Fact]
+    public async Task TheDaysForm_KeepsAHashWithCpuOnlyInTheRawArms_AsTheOnePassRankDoes()
+    {
+        (DateTime, string?, string, long)[] rows =
+        [
+            (Low, "Sales", "0xB01", 400), (High, "Ops", "0xB01", 300),
+            (High, "Ops", "0xB02", 680),
+            (Mid, "Ops", "0xB03", 650),
+            (Low, "Ops", "0xB04", 100), (Mid, "Ops", "0xB04", 500),
+        ];
+
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync((c, ct) => SeedRowsAsync(c, ct, rows), async (postgres, ct) =>
+        {
+            var oracle = await RowsAsync(postgres, OracleSql(true), true, ct, limit: 3);
+            var days = await RowsAsync(postgres, BuiltDays(), true, ct, days: true, limit: 3);
+            string[] expected = ["0xB01|700|Sales|1|False", "0xB02|680|Ops|0|False", "0xB03|650|Ops|0|False"];
+            Assert.Equal(expected, oracle);
+            Assert.Equal(oracle, days);
         });
     }
 

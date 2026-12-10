@@ -521,12 +521,20 @@ public static class ComparisonBanding
                     members.Count(m => m.Status == StatusBetter),
                     members.Count(m => m.Status == StatusStable),
                     coverageCaveat,
-                    members.Count(m => m.Status == StatusNotCompared));
+                    members.Count(m => m.Status == StatusNotCompared),
+                    worst.Status == StatusStable && members.All(IsZeroSeverity));
             })
             .OrderBy(f => StatusRank(f.Status))
             .ThenByDescending(f => rows.First(r => r.Key == f.WorstKey).RelativeMove ?? 0)
             .ThenBy(f => f.Family, StringComparer.Ordinal)
             .ToList();
+
+        /* #11221: a key seen on one side only with severity 0 on that side is a presence fact with nothing to say. Presence rows
+           carry RelativeMove 1.0, so they led the stable group and filled the answer's budget ahead of real stable rows. They
+           move to the end (OrderBy is stable, so every other row keeps its place). Done after the family rollup, so a family's
+           worst_key and the family order are what they were. A not-compared reply stays in key order. */
+        if (!notCompared)
+            rows = rows.OrderBy(r => IsNegligiblePresenceRow(r) ? 1 : 0).ToList();
 
         var presentInBoth = allKeys.Count(k => IsPlanCacheIdentityKey(k) && baselineByKey.ContainsKey(k) && comparisonByKey.ContainsKey(k));
 
@@ -538,6 +546,13 @@ public static class ComparisonBanding
             notCompared,
             churnSuppressed);
     }
+
+    /// <summary>#11221: neither side's severity registers (a side that is absent counts as 0).</summary>
+    internal static bool IsZeroSeverity(ComparisonRow r) =>
+        r.Status == StatusStable && (r.BaselineSeverity ?? 0) == 0 && (r.ComparisonSeverity ?? 0) == 0;
+
+    /// <summary>#11221: a stable key present in one window only, with severity 0. These rank after every other fact row.</summary>
+    internal static bool IsNegligiblePresenceRow(ComparisonRow r) => r.Presence != PresenceBoth && IsZeroSeverity(r);
 
     /// <summary>
     /// Whether the compared facts came from a PostgreSQL target: any fact carrying a <see cref="PgTargetSources.Prefix"/>
@@ -858,7 +873,8 @@ public sealed record ComparisonFamily(
     int Better,
     int Stable,
     bool CoverageCaveat,
-    int NotCompared = 0)
+    int NotCompared = 0,
+    bool ZeroSeverity = false)
 {
     public object ToPayload() => new
     {
@@ -921,6 +937,51 @@ public sealed record ComparisonResult(
     public int FamiliesWorse => Families.Count(f => f.Status == ComparisonBanding.StatusWorse);
     public int FamiliesBetter => Families.Count(f => f.Status == ComparisonBanding.StatusBetter);
     public int FamiliesStable => Families.Count(f => f.Status == ComparisonBanding.StatusStable);
+
+    /// <summary>The name of the one entry that holds the folded families (#11221).</summary>
+    public const string StableNegligibleFamily = "stable_negligible";
+
+    /// <summary>
+    /// The families list the tools return (#11221). A stable family whose every key has severity 0 in every window it appears in (a key absent from one window counts as 0) says
+    /// nothing a count does not, and a busy server has about a hundred of them (one idle wait each), which took most of the
+    /// 32 KB answer and pushed the fact rows off it. They fold into one <c>stable_negligible</c> entry: how many families
+    /// and every key name, with no per-family counts. Every other family is listed as <see cref="ComparisonFamily.ToPayload"/>
+    /// has always built it, so a comparison with none to fold returns exactly the old list. <see cref="Families"/> and the
+    /// summary counts keep every family.
+    /// </summary>
+    public IReadOnlyList<object> FamiliesPayload()
+    {
+        var folded = Families.Where(f => f.ZeroSeverity).ToList();
+        var listed = Families.Where(f => !f.ZeroSeverity).Select(f => f.ToPayload()).ToList();
+        if (folded.Count == 0)
+            return listed;
+
+        listed.Add(new
+        {
+            family = StableNegligibleFamily,
+            status = ComparisonBanding.StatusStable,
+            count = folded.Count,
+            keys = folded.SelectMany(f => f.Members).ToList(),
+            note = "Stable families whose every key has severity 0 in every window it appears in (a key absent from one window counts as 0). summary.families_stable counts them.",
+            coverage_caveat = CoverageCaveat
+        });
+        return listed;
+    }
+
+    /// <summary>
+    /// <see cref="LeftOffNote"/> for a cut answer that kept <paramref name="returned"/> rows (#11221). The zero-severity
+    /// presence-only rows are the tail, so the left-off rows are folded into a count of them rather than named one by one.
+    /// </summary>
+    public string LeftOffNoteFor(int returned)
+    {
+        if (NotCompared)
+            return LeftOffNote;
+
+        var negligibleLeftOff = Rows.Skip(returned).Count(ComparisonBanding.IsNegligiblePresenceRow);
+        return negligibleLeftOff == 0
+            ? LeftOffNote
+            : $"{LeftOffNote}, and a key present in one window only with severity 0 ranks after the other stable rows: {negligibleLeftOff} of the rows left off are such keys";
+    }
 
     /// <summary>True when the union of both windows' keys (churn included) was empty — nothing to compare.
     /// Churn that a not-compared reply withheld (#7458) still counts: those facts were collected.</summary>

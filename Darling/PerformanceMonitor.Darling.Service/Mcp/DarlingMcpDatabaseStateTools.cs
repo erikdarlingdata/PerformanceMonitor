@@ -105,7 +105,7 @@ public sealed class DarlingMcpDatabaseStateTools
                 server_id = resolved.ServerId,
                 /* #6545: the instant of the snapshot current_state and status were read from (the census's one stamp spelling). Every
                    row comes from the same snapshot, so the first row's stamp is the snapshot's. */
-                captured_at = DateTime.SpecifyKind(rows[0].CapturedAt, DateTimeKind.Utc).ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(rows[0].CapturedAt),
                 allowed_states = AllowedStates(),
                 truncated = rows.Count > MaxRows,
                 databases = rows.Take(MaxRows).Select(r => new

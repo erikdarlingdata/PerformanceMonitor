@@ -49,7 +49,7 @@ public sealed class McpToolSearchTests
     {
         var served = new[]
         {
-            Tool("get_waiting_tasks", "Tasks waiting now."),
+            Tool("get_waiting_tasks", "Tasks waiting now. Includes wait and stats columns."),
             Tool("get_memory_stats", "Memory stats. Includes a wait column."),
             Tool("get_wait_stats", "Wait totals."),
             Tool("get_cpu_stats", "CPU stats."),
@@ -59,8 +59,10 @@ public sealed class McpToolSearchTests
 
         using var answer = Answer(served, "wait stats", "names");
 
-        /* get_wait_stats has both words in its name. get_memory_stats has one in its name and both in its head. The two cpu tools and
-           get_waiting_tasks each have one word in the name and one in the head, so the name decides. list_servers has neither. */
+        /* get_wait_stats has both words in its name. get_memory_stats has one in its name and both in its head. The two cpu tools have
+           one word in the name, a whole part of it, and one in the head, so the name decides between them. get_waiting_tasks has one
+           word in the name, only inside waiting, and both in its head, so by head count alone it would come before the cpu tools and tie
+           get_memory_stats. The whole-part rule is what puts it after all of them (#11237). list_servers has neither. */
         Assert.Equal(new[] { "get_wait_stats", "get_memory_stats", "get_cpu_stats", "get_cpu_stats_b", "get_waiting_tasks" }, NamesOf(answer));
         Assert.Equal(5, answer.RootElement.GetProperty("matched").GetInt32());
     }
@@ -169,6 +171,57 @@ public sealed class McpToolSearchTests
         using var unknownDetail = Answer(served, "wait", "everything");
         Assert.Equal("summaries", unknownDetail.RootElement.GetProperty("detail").GetString());
         Assert.NotEmpty(Notes(unknownDetail));
+    }
+
+    /// <summary>#11237: punctuation on either end of a query word is not part of it, so a question passed as typed answers the same tools
+    /// in the same order as its bare words. An underscore stays, so a tool name still matches whole.</summary>
+    [Theory]
+    [InlineData("PerfCast?", "perfcast")]
+    [InlineData("perfcast.", "perfcast")]
+    [InlineData("(perfcast)", "perfcast")]
+    [InlineData("(blocking)", "blocking")]
+    [InlineData("blocking?", "blocking")]
+    [InlineData("\"get_wait_stats\",", "get_wait_stats")]
+    [InlineData("what is (blocking)?", "what is blocking")]
+    public void AQueryWordWithPunctuationOnIt_AnswersTheSameToolsInTheSameOrderAsTheBareWord(string punctuated, string bare)
+    {
+        var (tools, _, _) = McpToolsListBudgetTests.BuildServedTools();
+
+        using var plain = JsonDocument.Parse(McpToolSearch.Render(tools, bare, "names", McpToolSearch.MaxLimit, null, DarlingMcpToolSearchTools.FeatureNames));
+        using var typed = JsonDocument.Parse(McpToolSearch.Render(tools, punctuated, "names", McpToolSearch.MaxLimit, null, DarlingMcpToolSearchTools.FeatureNames));
+
+        Assert.NotEmpty(NamesOf(plain));
+        Assert.Equal(NamesOf(plain), NamesOf(typed));
+        Assert.Equal(plain.RootElement.GetProperty("matched").GetInt32(), typed.RootElement.GetProperty("matched").GetInt32());
+    }
+
+    /// <summary>#11237: a query with no letter, digit or underscore in it has no words, so it is answered exactly as an empty query.</summary>
+    [Theory]
+    [InlineData("?")]
+    [InlineData("(), ;")]
+    [InlineData("?! ... --")]
+    public void AQueryOfOnlyPunctuation_IsAnsweredAsAnEmptyQuery(string query)
+    {
+        var served = new[] { Tool("get_wait_stats", "Wait totals.") };
+
+        using var answer = Answer(served, query);
+
+        Assert.Equal("error", answer.RootElement.GetProperty("status").GetString());
+        Assert.Equal(McpToolSearch.Render(served, string.Empty, null, null), McpToolSearch.Render(served, query, null, null));
+    }
+
+    /// <summary>#11237: a feature word that is also part of the tool's own name counts once, not as a feature hit and again as a name
+    /// hit. a_zeta_alpha answers to zeta and holds zeta and alpha in its name, so for "zeta alpha beta" it has two hits. The tool with
+    /// alpha and beta as whole parts of its name also has two, and its two whole parts put it first.</summary>
+    [Fact]
+    public void AFeatureWordThatIsAlsoPartOfTheToolsName_CountsOnce()
+    {
+        var features = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal) { ["a_zeta_alpha"] = new[] { "zeta" } };
+        var served = new[] { Tool("a_zeta_alpha", "A tool."), Tool("b_alpha_beta_gamma", "A tool.") };
+
+        using var answer = JsonDocument.Parse(McpToolSearch.Render(served, "zeta alpha beta", "names", null, null, features));
+
+        Assert.Equal(new[] { "b_alpha_beta_gamma", "a_zeta_alpha" }, NamesOf(answer));
     }
 
     /// <summary>#9584: stateless HTTP gives the service no session to push <c>tools/list_changed</c> on, so a client that connected
@@ -371,6 +424,146 @@ public sealed class McpToolSearchTests
         {
             Assert.DoesNotContain("call_tool", note, StringComparison.Ordinal);
         }
+    }
+
+    /// <summary>#11219: the feature's release name lists the read that makes the projection first, ahead of the tools with perfcast in
+    /// their names, with the write switches off and with them on (where the PerfCast write tools are served too).</summary>
+    [Fact]
+    public async Task APerfCastQuery_ListsTheProjectionReadFirst_WithWritesOffAndOn()
+    {
+        using var readsOnly = await DarlingMcpWritePolicyTests.BuildServer(new McpConfig(), "");
+        var found = await FoundAsync(readsOnly, null, "perfcast");
+        Assert.Equal("get_headroom_projection", found.FirstOrDefault());
+
+        using var withWrites = await DarlingMcpWritePolicyTests.BuildServer(new McpConfig { AllowWrites = true }, DarlingMcpWritePolicyTests.Token);
+        var foundWithWrites = await FoundAsync(withWrites, DarlingMcpWritePolicyTests.Token, "PerfCast");
+        Assert.Contains("save_perfcast_projection", foundWithWrites);
+        Assert.Equal("get_headroom_projection", foundWithWrites.FirstOrDefault());
+    }
+
+    /// <summary>#11219: every served PerfCast read answers to the feature name: the projection, the saved projections, the maintenance job
+    /// tags it projects and the change watches that list its applied changes.</summary>
+    [Fact]
+    public async Task APerfCastQuery_ListsEveryServedPerfCastRead()
+    {
+        using var server = await DarlingMcpWritePolicyTests.BuildServer(new McpConfig(), "");
+
+        var found = await FoundAsync(server, null, "perfcast");
+
+        foreach (var read in new[] { "get_headroom_projection", "get_saved_perfcast_projections", "get_maintenance_jobs", "get_change_watches" })
+        {
+            Assert.Contains(read, found);
+        }
+    }
+
+    /// <summary>#11219: a query that names a PerfCast read lists that read first. perfcast counts as one word in get_headroom_projection's
+    /// name, and get_saved_perfcast_projections has all four words in its own.</summary>
+    [Fact]
+    public async Task AQueryNamingAPerfCastRead_ListsThatReadFirst()
+    {
+        using var server = await DarlingMcpWritePolicyTests.BuildServer(new McpConfig(), "");
+
+        var found = await FoundAsync(server, null, "get saved perfcast projections");
+
+        Assert.Equal("get_saved_perfcast_projections", found.FirstOrDefault());
+        Assert.Contains("get_headroom_projection", found);
+    }
+
+    /// <summary>#11237: the feature tier decides when the sums and the whole name parts tie. "perfcast projection" gives
+    /// get_headroom_projection one feature hit and one name hit, and a_perfcast_projection two name hits, one of them on the feature
+    /// name, which counts for no whole part. The sums tie at 2 and each has one whole part, so only the feature tier puts
+    /// get_headroom_projection first, ahead of a name that sorts before it. Without the feature names the other tool is first.</summary>
+    [Fact]
+    public void WhenTheSumAndTheWholeNamePartsTie_TheToolTheFeatureNameCountsForComesFirst()
+    {
+        var served = new[] { Tool("a_perfcast_projection", "Projects."), Tool("get_headroom_projection", "Projects.") };
+
+        using var named = JsonDocument.Parse(McpToolSearch.Render(served, "perfcast projection", "names", null, null, DarlingMcpToolSearchTools.FeatureNames));
+        using var plain = Answer(served, "perfcast projection", "names");
+
+        Assert.Equal(new[] { "get_headroom_projection", "a_perfcast_projection" }, NamesOf(named));
+        Assert.Equal(new[] { "a_perfcast_projection", "get_headroom_projection" }, NamesOf(plain));
+    }
+
+    /// <summary>#11237: with writes on, "perfcast projection" lists get_headroom_projection ahead of save_perfcast_projection, the order
+    /// docs/mcp-server.md gives as its example: the feature name is not a whole name part on either tool, projection is one on both, and
+    /// the feature tier then names the read.</summary>
+    [Fact]
+    public async Task WithWritesOn_PerfCastProjection_ListsTheProjectionReadAheadOfTheSaveWrite()
+    {
+        using var server = await DarlingMcpWritePolicyTests.BuildServer(new McpConfig { AllowWrites = true }, DarlingMcpWritePolicyTests.Token);
+
+        var found = await FoundAsync(server, DarlingMcpWritePolicyTests.Token, "perfcast projection");
+
+        Assert.Equal("get_headroom_projection", found.FirstOrDefault());
+        Assert.True(Array.IndexOf(found, "get_headroom_projection") < Array.IndexOf(found, "save_perfcast_projection"));
+    }
+
+    /// <summary>#11237: "perfcast maintenance" names the maintenance read. maintenance is a whole part of get_maintenance_jobs, so that
+    /// read comes before get_headroom_projection, whose only hit is the feature name, though the sums tie at 1.</summary>
+    [Fact]
+    public async Task APerfCastQueryWithAWordThatIsAWholeNamePart_ListsTheToolWithThatNamePartFirst()
+    {
+        using var server = await DarlingMcpWritePolicyTests.BuildServer(new McpConfig(), "");
+
+        var found = await FoundAsync(server, null, "perfcast maintenance");
+
+        Assert.Equal("get_maintenance_jobs", found.FirstOrDefault());
+        Assert.Contains("get_headroom_projection", found);
+    }
+
+    /// <summary>#11237: set_maintenance_job and remove_maintenance_job name PerfCast in their descriptions, so with writes on they answer
+    /// to the feature name, and are absent with the write switches off.</summary>
+    [Fact]
+    public async Task APerfCastQuery_ListsTheMaintenanceJobWrites_OnlyWithWritesOn()
+    {
+        using var withWrites = await DarlingMcpWritePolicyTests.BuildServer(new McpConfig { AllowWrites = true }, DarlingMcpWritePolicyTests.Token);
+        var foundWithWrites = await FoundAsync(withWrites, DarlingMcpWritePolicyTests.Token, "perfcast");
+        Assert.Contains("set_maintenance_job", foundWithWrites);
+        Assert.Contains("remove_maintenance_job", foundWithWrites);
+
+        using var readsOnly = await DarlingMcpWritePolicyTests.BuildServer(new McpConfig(), "");
+        var foundReadsOnly = await FoundAsync(readsOnly, null, "perfcast");
+        Assert.DoesNotContain("set_maintenance_job", foundReadsOnly);
+        Assert.DoesNotContain("remove_maintenance_job", foundReadsOnly);
+    }
+
+    /// <summary>#11219: with writes on, a query that names a PerfCast write lists that write first, ahead of get_headroom_projection and
+    /// of the PerfCast tools whose names hold the same words inside longer ones (save inside saved, projection inside projections).</summary>
+    [Theory]
+    [InlineData("save perfcast projection", "save_perfcast_projection")]
+    [InlineData("record perfcast applied change", "record_perfcast_applied_change")]
+    [InlineData("remove perfcast applied change", "remove_perfcast_applied_change")]
+    public async Task WithWritesOn_AQueryNamingAPerfCastWrite_ListsThatWriteFirst(string query, string write)
+    {
+        using var server = await DarlingMcpWritePolicyTests.BuildServer(new McpConfig { AllowWrites = true }, DarlingMcpWritePolicyTests.Token);
+
+        var found = await FoundAsync(server, DarlingMcpWritePolicyTests.Token, query);
+
+        Assert.Equal(write, found.FirstOrDefault());
+        Assert.Contains("get_headroom_projection", found);
+    }
+
+    /// <summary>#11219: the feature names move no answer for a query without a feature word. headroom still lists the projection read
+    /// first. perf, a part of the feature name, ranks nothing by it, and projection, whose answer holds get_headroom_projection, lists the
+    /// same tools in the same order over every registered tool with and without the feature names.</summary>
+    [Fact]
+    public async Task OtherQueries_AnswerAsWithoutTheFeatureNames()
+    {
+        using var server = await DarlingMcpWritePolicyTests.BuildServer(new McpConfig(), "");
+        Assert.Equal("get_headroom_projection", (await FoundAsync(server, null, "headroom")).FirstOrDefault());
+
+        var (tools, _, _) = McpToolsListBudgetTests.BuildServedTools();
+        foreach (var query in new[] { "perf", "projection" })
+        {
+            using var plain = Answer(tools, query, "names", McpToolSearch.MaxLimit);
+            using var named = JsonDocument.Parse(McpToolSearch.Render(tools, query, "names", McpToolSearch.MaxLimit, null, DarlingMcpToolSearchTools.FeatureNames));
+            Assert.NotEmpty(NamesOf(plain));
+            Assert.Equal(NamesOf(plain), NamesOf(named));
+        }
+
+        using var projection = Answer(tools, "projection", "names", McpToolSearch.MaxLimit);
+        Assert.Contains("get_headroom_projection", NamesOf(projection));
     }
 
     [Fact]
