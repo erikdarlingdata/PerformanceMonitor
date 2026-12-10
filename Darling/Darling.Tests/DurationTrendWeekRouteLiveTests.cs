@@ -24,6 +24,7 @@ namespace PerformanceMonitor.Darling.Tests;
 /// <summary>
 /// #11226: the plan-cache duration trend's Past week form reads its whole hours from the per-collection summary.
 /// </summary>
+/* #1776 own-store: every test here mints a scratch database, never the shared one. */
 public sealed class DurationTrendWeekRouteLiveTests
 {
     private const int ServerId = -112261;
