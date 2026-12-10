@@ -302,7 +302,7 @@ public sealed class McpHealthParserTools
         catch (Exception ex) { return McpHelpers.FormatError("get_health_parser_scheduler_issues", ex); }
     }
 
-    [McpServerTool(Name = "get_health_parser_memory_conditions"), Description("Gets memory-condition snapshots from system_health over an event_time window ending at as_of, newest first. Gated: only snapshots whose last notification is RESOURCE_MEMPHYSICAL_LOW. An empty answer with status empty is a real result: nothing in this window passed the gate, and events_in_window counts what was captured and filtered out. status unavailable with source_observed false is no evidence either way. <<GUIDE>> Gets memory condition snapshots from system_health (RESOURCE_MEMPHYSICAL_LOW): low-memory notifications, out-of-memory exceptions, and the memory-manager report (available physical/virtual/paging memory, working set, VM reserved/committed, pages, and the physical/virtual memory-low flags). " + McpHelpers.UtcStampsDescription + McpToolGuideTopics.SystemHealthEmptyWindows)]
+    [McpServerTool(Name = "get_health_parser_memory_conditions"), Description("Gets memory-condition snapshots from system_health over an event_time window ending at as_of, newest first. Gated: only snapshots whose last notification is RESOURCE_MEMPHYSICAL_LOW. An empty answer with status empty is a real result: nothing in this window passed the gate, and events_in_window counts what was captured and filtered out. status unavailable with source_observed false is no evidence either way. <<GUIDE>> Gets memory condition snapshots from system_health (RESOURCE_MEMPHYSICAL_LOW): low-memory notifications, out-of-memory exceptions, and the memory-manager report (available physical/virtual/paging memory, working set, VM reserved/committed, pages, and the physical/virtual memory-low flags). The reply is held to the 32,768-byte response budget: when the events do not fit, the newest whole events are kept and budget_truncated is true with a budget_note saying how many of how many fit and to narrow hours_back or limit; event_count and shown still count the events read, not the events kept. " + McpHelpers.UtcStampsDescription + McpToolGuideTopics.SystemHealthEmptyWindows)]
     public static async Task<string> GetMemoryConditions(
         LocalDataService dataService,
         ServerManager serverManager,
@@ -327,7 +327,7 @@ public sealed class McpHealthParserTools
 
             var notice = await WindowNoticeAsync(dataService, resolved.ServerId, hours_back, windowEnd);
 
-            return JsonSerializer.Serialize(new
+            var reply = JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
                 hours_back,
@@ -376,9 +376,24 @@ public sealed class McpHealthParserTools
                     last_os_error = r.LastOsError
                 })
             }, McpHelpers.JsonOptions);
+
+            /* #11243: a week of low-memory snapshots, each a full memory-manager report, ran past the 32,768-byte response budget with no word of
+               it. The events stay newest first and the oldest are left off, whole events only, and the reply says so (budget_truncated, budget_note
+               with how many of how many fit). event_count and shown count the events read, not the events kept. Darling's twin does the same. */
+            return McpResponseBudget.CapArrayInReply(
+                reply, "events", "newest first", "events", MemoryConditionsBudgetRemedy,
+                "budget_truncated", "budget_note", McpResponseBudget.DefaultBytes);
         }
         catch (Exception ex) { return McpHelpers.FormatError("get_health_parser_memory_conditions", ex); }
     }
+
+    /// <summary>
+    /// #11243: the remedy sentence of <c>get_health_parser_memory_conditions</c> when the response budget cut the events, so the oldest are the ones
+    /// left off. Darling's twin carries the same words.
+    /// </summary>
+    private static string MemoryConditionsBudgetRemedy(int kept) =>
+        string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"The oldest events were left off, and event_count still counts every event in the window. Narrow hours_back, or ask for limit {kept} or fewer, to get the newest events in one reply.");
 
     [McpServerTool(Name = "get_health_parser_cpu_tasks"), Description("Gets CPU task results from system_health (QUERY_PROCESSING component) over an event_time window ending at as_of, newest first. Gated: WARNING-state results with at least 10 pending tasks only. An empty answer with status empty is a real result: nothing in this window passed the gate, and events_in_window counts what was captured and filtered out. status unavailable with source_observed false is no evidence either way. <<GUIDE>> Gets CPU task events from system_health (QUERY_PROCESSING component): worker thread counts (max/created/idle), tasks completed within the interval, pending tasks and oldest pending task wait time, plus deadlock/blocking flags. " + McpHelpers.UtcStampsDescription + McpToolGuideTopics.SystemHealthEmptyWindows)]
     public static async Task<string> GetCPUTasks(

@@ -146,6 +146,35 @@ VALUES ($1,$2,$3,$4,$5,$6,$7)",
             AssertTruncatedAt(root, floor, end.AddHours(-168));
         });
 
+    /// <summary>
+    /// #11243: a week of low-memory snapshots, each a full memory-manager report, ran past the 32,768-byte response budget with no word of it. The
+    /// MCP tool keeps the newest whole events, newest first, and says so. event_count and shown still count the events read. Lite's twin is in
+    /// <c>McpWindowNoticeSystemHealthToolTests</c>.
+    /// </summary>
+    [Fact]
+    public async Task MemoryConditions_WeekOfEvents_IsHeldToTheResponseBudget_11243_AgainstDevPostgres() =>
+        await RunHealthAsync("budget", async (c, ds, end) =>
+        {
+            await SeedHealthServerAsync(c, "budget", end.AddDays(-30), end.AddDays(-8), end);
+            const int seeded = 150;
+            for (var i = 0; i < seeded; i++)
+                await SeedHealthEventAsync(c, "budget", HealthTool.MemoryConditions, end.AddMinutes(-30 * (i + 1)));
+
+            var text = await CallHealthAsync(HealthTool.MemoryConditions, ds, "budget", 168, end, limit: 200);
+            var root = WindowFloorLiveHarness.Parse(text);
+
+            Assert.True(System.Text.Encoding.UTF8.GetByteCount(text) <= 32_768);
+            Assert.True(root.GetProperty("budget_truncated").GetBoolean());
+            Assert.Equal(seeded, root.GetProperty("event_count").GetInt32());
+            var events = root.GetProperty("events");
+            Assert.InRange(events.GetArrayLength(), 1, seeded - 1);
+            var first = DateTime.Parse(events[0].GetProperty("event_time").GetString()!, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal);
+            Assert.InRange((first - end.AddMinutes(-30)).TotalSeconds, -1, 1);
+            var note = root.GetProperty("budget_note").GetString()!;
+            Assert.Contains("hours_back", note, StringComparison.Ordinal);
+            Assert.Contains("limit", note, StringComparison.Ordinal);
+        });
+
     /* #7466: the broker tool shows what the SHRINK gate filtered out. The counts come from the tool's own JSON on its real path,
        on the data reply and on the empty reply, and events_in_window is the raw number of stored broker events (a row that fails
        to shred still counts) on both. */

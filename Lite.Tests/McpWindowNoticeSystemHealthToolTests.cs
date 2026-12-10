@@ -1015,6 +1015,36 @@ VALUES ($1, $2, $3, $4, $5, $6, $7)",
         Assert.Equal(1, counts.GetProperty("STABLE").GetInt32());
     }
 
+    /// <summary>
+    /// #11243: a week of low-memory snapshots, each a full memory-manager report, ran past the 32,768-byte response budget with no word of it. The
+    /// newest whole events are kept, newest first, and the reply says so. event_count and shown still count the events read. Darling's twin is in
+    /// <c>DarlingMcpHealthParserToolsTests</c>.
+    /// </summary>
+    [Fact]
+    public async Task MemoryConditions_WeekOfEvents_IsHeldToTheResponseBudget_11243()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        await SeedLogRunsAsync(WindowStart, Anchor, everyMinutes: 30);
+        const int seeded = 150;
+        for (var i = 0; i < seeded; i++)
+        {
+            await SeedEventAsync(Tool.MemoryConditions, Anchor.AddMinutes(-30 * (i + 1)));
+        }
+
+        var text = await CallAsync(Tool.MemoryConditions, HoursBack, limit: 200);
+        var root = Root(text);
+
+        Assert.True(System.Text.Encoding.UTF8.GetByteCount(text) <= 32_768);
+        Assert.True(root.GetProperty("budget_truncated").GetBoolean());
+        Assert.Equal(seeded, root.GetProperty("event_count").GetInt32());
+        var events = root.GetProperty("events");
+        Assert.InRange(events.GetArrayLength(), 1, seeded - 1);
+        Assert.Equal(Anchor.AddMinutes(-30), ParseUtc(events[0].GetProperty("event_time").GetString()!));
+        var note = root.GetProperty("budget_note").GetString()!;
+        Assert.Contains("hours_back", note, StringComparison.Ordinal);
+        Assert.Contains("limit", note, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task MemoryBroker_EmptyReply_CarriesNotificationCounts_AndTheSameRawEventCount_7466()
     {
