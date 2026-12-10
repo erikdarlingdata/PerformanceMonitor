@@ -148,7 +148,8 @@ VALUES ($1,$2,$3,$4,$5,$6,$7)",
 
     /// <summary>
     /// #11243: a week of low-memory snapshots, each a full memory-manager report, ran past the 32,768-byte response budget with no word of it. The
-    /// MCP tool keeps the newest whole events, newest first, and says so. event_count and shown still count the events read. Lite's twin is in
+    /// MCP tool keeps the newest whole events, newest first, and says so. event_count still counts every event in the window, shown counts the
+    /// events the reply holds, and the note gives the as_of that reaches the events left off. Lite's twin is in
     /// <c>McpWindowNoticeSystemHealthToolTests</c>.
     /// </summary>
     [Fact]
@@ -170,9 +171,13 @@ VALUES ($1,$2,$3,$4,$5,$6,$7)",
             Assert.InRange(events.GetArrayLength(), 1, seeded - 1);
             var first = DateTime.Parse(events[0].GetProperty("event_time").GetString()!, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal);
             Assert.InRange((first - end.AddMinutes(-30)).TotalSeconds, -1, 1);
+            Assert.Equal(events.GetArrayLength(), root.GetProperty("shown").GetInt32());
             var note = root.GetProperty("budget_note").GetString()!;
             Assert.Contains("hours_back", note, StringComparison.Ordinal);
             Assert.Contains("limit", note, StringComparison.Ordinal);
+            var oldestKept = DateTime.Parse(events[events.GetArrayLength() - 1].GetProperty("event_time").GetString()!, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal);
+            Assert.Contains("as_of", note, StringComparison.Ordinal);
+            Assert.Contains(oldestKept.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture), note, StringComparison.Ordinal);
         });
 
     /* #7466: the broker tool shows what the SHRINK gate filtered out. The counts come from the tool's own JSON on its real path,

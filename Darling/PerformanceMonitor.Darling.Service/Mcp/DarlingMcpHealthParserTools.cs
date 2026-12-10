@@ -487,7 +487,7 @@ public sealed class DarlingMcpHealthParserTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_health_parser_memory_conditions"), Description("Gets memory-condition snapshots from system_health over an event_time window ending at as_of, newest first. Gated: only snapshots whose last notification is RESOURCE_MEMPHYSICAL_LOW. An empty answer with status empty is a real result: nothing in this window passed the gate, and events_in_window counts what was captured and filtered out. status unavailable with source_observed false is no evidence either way. <<GUIDE>> Gets memory condition snapshots from system_health (RESOURCE_MEMPHYSICAL_LOW): low-memory notifications, out-of-memory exceptions, and the memory-manager report (available physical/virtual/paging memory, working set, VM reserved/committed, pages, and the physical/virtual memory-low flags). The reply is held to the 32,768-byte response budget: when the events do not fit, the newest whole events are kept and budget_truncated is true with a budget_note saying how many of how many fit and to narrow hours_back or limit; event_count and shown still count the events read, not the events kept. " + McpHelpers.UtcStampsDescription + McpToolGuideTopics.SystemHealthEmptyWindows)]
+    [McpServerTool(Name = "get_health_parser_memory_conditions"), Description("Gets memory-condition snapshots from system_health over an event_time window ending at as_of, newest first. Gated: only snapshots whose last notification is RESOURCE_MEMPHYSICAL_LOW. An empty answer with status empty is a real result: nothing in this window passed the gate, and events_in_window counts what was captured and filtered out. status unavailable with source_observed false is no evidence either way. <<GUIDE>> Gets memory condition snapshots from system_health (RESOURCE_MEMPHYSICAL_LOW): low-memory notifications, out-of-memory exceptions, and the memory-manager report (available physical/virtual/paging memory, working set, VM reserved/committed, pages, and the physical/virtual memory-low flags). The reply is held to the 32,768-byte response budget: when the events do not fit, the newest whole events are kept and budget_truncated is true with a budget_note saying how many of how many fit, the limit that fits, and the as_of that reads the events before the oldest one shown; event_count still counts every event in the window and shown is the number of events in the reply. " + McpHelpers.UtcStampsDescription + McpToolGuideTopics.SystemHealthEmptyWindows)]
     public static Task<string> GetMemoryConditions(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -571,24 +571,19 @@ public sealed class DarlingMcpHealthParserTools
 
             /* #11243: a week of low-memory snapshots, each a full memory-manager report, ran past the 32,768-byte response budget with no word of
                it. The MCP tool keeps the newest whole events that fit, still newest first, and says so (budget_truncated, budget_note with how
-               many of how many fit). event_count and shown count the events read, not the events kept. The web mirror passes no budget and keeps
-               every event it was asked for. Lite's twin does the same. */
+               many of how many fit, and the as_of that reaches the events left off). event_count stays the count of every event in the window and
+               shown becomes the number of events the reply holds. c.Rows[kept - 1] is the oldest event kept, since the events are newest first.
+               The web mirror passes no budget and keeps every event it was asked for. Lite's twin does the same. */
             return responseByteBudget is int byteBudget
                 ? McpResponseBudget.CapArrayInReply(
-                    reply, "events", "newest first", "events", MemoryConditionsBudgetRemedy,
-                    "budget_truncated", "budget_note", byteBudget)
+                    reply, "events", "newest first", "events",
+                    kept => McpEventListBudget.CutRemedy(kept, "oldest", c.Rows[kept - 1].EventTime),
+                    "budget_truncated", "budget_note", byteBudget,
+                    onKept: (payload, kept) => payload["shown"] = kept)
                 : reply;
         }
         catch (Exception ex) when (ex is not OperationCanceledException) { return McpHelpers.FormatError("get_health_parser_memory_conditions", ex); }
     }
-
-    /// <summary>
-    /// #11243: the remedy sentence of <c>get_health_parser_memory_conditions</c> when the response budget cut the events, so the oldest are the ones
-    /// left off. Lite's twin carries the same words.
-    /// </summary>
-    private static string MemoryConditionsBudgetRemedy(int kept) =>
-        string.Create(System.Globalization.CultureInfo.InvariantCulture,
-            $"The oldest events were left off, and event_count still counts every event in the window. Narrow hours_back, or ask for limit {kept} or fewer, to get the newest events in one reply.");
 
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_health_parser_cpu_tasks"), Description("Gets CPU task results from system_health (QUERY_PROCESSING component) over an event_time window ending at as_of, newest first. Gated: WARNING-state results with at least 10 pending tasks only. An empty answer with status empty is a real result: nothing in this window passed the gate, and events_in_window counts what was captured and filtered out. status unavailable with source_observed false is no evidence either way. <<GUIDE>> Gets CPU task events from system_health (QUERY_PROCESSING component): worker thread counts (max/created/idle), tasks completed within the interval, pending tasks and oldest pending task wait time, plus deadlock/blocking flags. " + McpHelpers.UtcStampsDescription + McpToolGuideTopics.SystemHealthEmptyWindows)]

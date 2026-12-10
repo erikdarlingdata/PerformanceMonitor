@@ -1020,7 +1020,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7)",
 
     /// <summary>
     /// #11243: a week of low-memory snapshots, each a full memory-manager report, ran past the 32,768-byte response budget with no word of it. The
-    /// newest whole events are kept, newest first, and the reply says so. event_count and shown still count the events read. Darling's twin is in
+    /// newest whole events are kept, newest first, and the reply says so. event_count still counts every event in the window, shown counts the
+    /// events the reply holds, and the note gives the as_of that reaches the events left off. Darling's twin is in
     /// <c>DarlingMcpHealthParserToolsTests</c>.
     /// </summary>
     [Fact]
@@ -1043,9 +1044,13 @@ VALUES ($1, $2, $3, $4, $5, $6, $7)",
         var events = root.GetProperty("events");
         Assert.InRange(events.GetArrayLength(), 1, seeded - 1);
         Assert.Equal(Anchor.AddMinutes(-30), ParseUtc(events[0].GetProperty("event_time").GetString()!));
+        Assert.Equal(events.GetArrayLength(), root.GetProperty("shown").GetInt32());
         var note = root.GetProperty("budget_note").GetString()!;
         Assert.Contains("hours_back", note, StringComparison.Ordinal);
         Assert.Contains("limit", note, StringComparison.Ordinal);
+        var oldestKept = ParseUtc(events[events.GetArrayLength() - 1].GetProperty("event_time").GetString()!);
+        Assert.Contains("as_of", note, StringComparison.Ordinal);
+        Assert.Contains(oldestKept.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture), note, StringComparison.Ordinal);
     }
 
     [Fact]
