@@ -218,6 +218,25 @@ VALUES ($1, now()::TIMESTAMP, $2, 'TestSrv', $6::TIMESTAMP - to_minutes($3), $4,
             sb.AppendLine($"old logic (read plus shred every event) run {run}: {sw.ElapsedMilliseconds} ms rows={reference.Significant.Count} raw={reference.Raw}");
         }
 
+        for (var run = 0; run < 3; run++)
+        {
+            using var readLock = _duckDb.AcquireReadLock();
+            using var connection = _duckDb.CreateConnection();
+            await connection.OpenAsync();
+            var where = "server_id = $1 AND event_time > $2 AND event_time <= $3 AND event_type = $4 AND event_xml IS NOT NULL";
+            var sw = Stopwatch.StartNew();
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = "SELECT event_xml FROM " + StoredEventCopies.SystemHealthEvents(where) + " AS ev ORDER BY event_time DESC";
+            cmd.Parameters.Add(new DuckDBParameter { Value = ServerId });
+            cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.UtcNow.AddHours(-168) });
+            cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.UtcNow });
+            cmd.Parameters.Add(new DuckDBParameter { Value = SystemHealthParser.MemoryBrokerEvent });
+            var n = 0;
+            using var reader = await cmd.ExecuteReaderAsync();
+            while (await reader.ReadAsync()) { reader.GetString(0); n++; }
+            sb.AppendLine($"statement only run {run}: {sw.ElapsedMilliseconds} ms rows={n}");
+        }
+
         File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "mb_report_11244.txt"), sb.ToString());
         Assert.Fail("measured");
     }
