@@ -31,6 +31,7 @@ The brief fills in `<LANE>`, `<ISSUES>`, `<DEADLINE>`, `<RIG_PORT>`, `<RIG_DIR>`
 ## Worktree and branch
 
 - To create your worktree: `git -C <repo> fetch origin`, then `git -C <repo> worktree add -b fix/<issue>-<slug> <worktrees>/<name> origin/dev`. One branch per issue.
+- A fix found during the release gates is the exception: the brief names `release/<version>`. Create your worktree from `origin/release/<version>`, and open the PR with base `release/<version>`, not `dev`. Merge `origin/release/<version>` where these orders say `origin/dev`.
 - An issue that several lanes build shares one issue branch, `fix/<issue>-<slug>`, which the coordinator creates and names in each brief. Create your worktree from `origin/<issue branch>` on a branch of your own (`fix/<issue>-<slug>-<part>`). When done: fetch, `git merge origin/<issue branch>`, rerun your targeted tests, and `git push origin HEAD:<issue branch>`. If rejected, fetch, merge and push again. Never force-push.
 - Before the last gate run, `git merge origin/dev`. Never rebase. Resolve by keeping both sides.
 - At the end, remove your worktree and local branch.

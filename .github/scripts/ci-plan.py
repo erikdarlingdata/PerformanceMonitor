@@ -48,7 +48,7 @@ Rules, in order:
      admin merges it, after the train covered it).
   4. A draft runs (#7717): agent pull requests open as drafts and need their first build and test run on CI, not on the
      laptop. The draft flag gates nothing and narrows nothing (#10387, rule 7): a draft plans as a ready pull request does.
-  5. Areas: base other than dev, a push, a build input or CI file no area knows (rule 11), an empty list, or a list the API may have cut: all.
+  5. Areas: base other than dev or a `release/**` branch (#11283), a push, a build input or CI file no area knows (rule 11), an empty list, or a list the API may have cut: all.
      Only documentation: docs-only. Otherwise Darling files give the Darling suite, Lite files the Lite suite, and
      each side keeps its cross-reading classes of the other.
   6. Areas classes (#6734): every changed file is documentation or a .cs file under Darling/Darling.Tests or Lite.Tests
@@ -417,8 +417,8 @@ def classify(rules, event: str, base: str, files: "list[str]", catalog: "dict | 
     # that is not a pull request (the hourly workflow_dispatch run, a push without the map) runs every area.
     if event != "pull_request" and not (event == "push" and selection is not None):
         return {**everything, "reason": f"a {event} runs every area."}
-    if base != "dev":
-        return {**everything, "reason": f"the base branch is '{base}', not dev, so every area runs."}
+    if not _CS.dev_line(base):
+        return {**everything, "reason": f"the base branch is '{base}', not dev or a release branch, so every area runs."}
     if not files:
         return {**everything, "reason": "no changed files were listed, so every area runs."}
     if len(files) >= FILES_API_CAP:
