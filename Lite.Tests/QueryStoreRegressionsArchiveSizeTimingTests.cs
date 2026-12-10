@@ -89,7 +89,7 @@ public sealed class QueryStoreRegressionsArchiveSizeTimingTests : IDisposable
     (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc,
      first_execution_time, last_execution_time, interval_end_time_utc, runtime_stats_interval_id, query_text, query_hash,
      execution_count, avg_cpu_time_us, avg_duration_us, avg_logical_io_reads, query_plan_hash, is_forced_plan, force_failure_count)
-SELECT {d} * 1000000000 + c * 100000 + r, ts, {serverId}, '{ServerName}', 'Db' || (p % 5), (p // 5) // 3 + 1, p // 5 + 1,
+SELECT CAST({d} AS BIGINT) * 1000000000 + c * 100000 + r, ts, {serverId}, '{ServerName}', 'Db' || (p % 5), (p // 5) // 3 + 1, p // 5 + 1,
        CASE WHEN r % 211 = 0 THEN 'Exception' WHEN r % 97 = 0 THEN 'Aborted' ELSE 'Regular' END,
        date_trunc('hour', ts), ts - to_minutes((r * 13 + c) % 14), date_trunc('hour', ts) + INTERVAL 1 HOUR,
        CAST(epoch(date_trunc('hour', ts)) // 3600 AS BIGINT),
