@@ -68,11 +68,46 @@ public sealed class AnalyzeServerArchivedPhaseTests : IDisposable
             await seeder.SeedEverythingOnFireServerAsync();
         await AnalyzeServerAsOfPhaseTests.SeedHistoryAsync(_duckDb, ServerId, ServerName, DateTime.UtcNow.AddMinutes(-10), 32, 0);
 
+        await SeedQueryStoreHistoryAsync();
+
         Assert.True(await new ArchiveService(_duckDb, _archiveDir).ArchiveAllAndResetAsync(), "the reset did not run");
         Assert.Equal(0, await HotRowsAsync("wait_stats"));
 
         await AnalyzeServerAsOfPhaseTests.SeedHistoryAsync(_duckDb, ServerId, ServerName, DateTime.UtcNow, 10.0 / 1440, 100_000_000);
         Assert.True(await HotRowsAsync("wait_stats") > 0, "the fresh rows were not written");
+    }
+
+    /// <summary>Query Store history, one collection every 15 minutes for the 32 days: the table the remediation state read scans for
+    /// its 14-day lookback.</summary>
+    private async Task SeedQueryStoreHistoryAsync()
+    {
+        var t0 = DateTime.UtcNow.AddDays(-32).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+        var collections = 32 * 24 * 4;
+        var plansPerCollection = AnalyzeServerAsOfPhaseTests.CurrentScale().QueryRows * 3;
+        using var readLock = _duckDb.AcquireReadLock();
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync(TestContext.Current.CancellationToken);
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = $@"INSERT INTO query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id,
+    execution_type_desc, first_execution_time, last_execution_time, query_text, query_hash, execution_count, avg_cpu_time_us, avg_duration_us,
+    query_plan_hash, is_forced_plan, force_failure_count)
+SELECT -1800000000 - (c * 1000 + q), TIMESTAMP '{t0}' + to_minutes(c * 15), {ServerId}, '{ServerName}', 'Db' || (q % 5), q / 3, q, 'Regular',
+       TIMESTAMP '{t0}', TIMESTAMP '{t0}' + to_minutes(c * 15), 'SELECT * FROM dbo.Orders WHERE CustomerId = @id AND Region = ' || q, '0xQH' || q,
+       100, 1000 + ((c * 7 + q) % 500), 2000 + ((c * 3 + q) % 700), '0xPLAN' || q, false, 0
+FROM range(0, {collections}) AS cc(c) CROSS JOIN range(0, {plansPerCollection}) AS qq(q)";
+        await cmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+    }
+
+    /// <summary>The remediation state read the tool runs after the pass, for six targets, as the tool builds it from findings.</summary>
+    private async Task<(TimeSpan Elapsed, int States)> ReadRemediationStateAsync()
+    {
+        var targets = Enumerable.Range(1, 6).Select(i => new ForcePlanTarget($"Db{i % 5}", i, i * 3)).ToArray();
+        var finding = new AnalysisFinding { RootFactKey = "PLAN_REGRESSION", Remediation = new RemediationAction("PLAN_REGRESSION", "force", targets) };
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        var (states, reason) = await AnalysisService.ReadForcePlanTargetStatesAsync(_duckDb, ServerId, [finding], TestContext.Current.CancellationToken);
+        var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(started);
+        Assert.True(states is not null, reason);
+        return (elapsed, states.Count);
     }
 
     private async Task<long> HotRowsAsync(string table)
@@ -112,6 +147,12 @@ public sealed class AnalyzeServerArchivedPhaseTests : IDisposable
                 report.AppendLine(string.Create(CultureInfo.InvariantCulture,
                     $"archived {hoursBack} h {(asOf is null ? "now" : "as_of")} {call}: total {(long)total.TotalMilliseconds} ms, findings {findings.Count}, {split.Describe()}"));
             }
+        }
+
+        foreach (var call in new[] { "first", "repeat" })
+        {
+            var (elapsed, states) = await ReadRemediationStateAsync();
+            report.AppendLine(string.Create(CultureInfo.InvariantCulture, $"archived remediation state read {call}: {(long)elapsed.TotalMilliseconds} ms, states {states}"));
         }
 
         var path = Environment.GetEnvironmentVariable("PM_PHASE_OUT");
