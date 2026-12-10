@@ -7,6 +7,8 @@
  */
 
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Data.SqlClient;
@@ -29,19 +31,25 @@ namespace Darling.Tests;
 [Trait("LiveSql", "leg")]
 public sealed class DatabaseSizePlanReuseLiveSqlTests
 {
-    /* The per-database statement's own cached batches. The collector's outer batch also holds this text (inside a
-       string), so a batch that creates the temp table is left out, and so is this probe. The read is the same before and
-       after the fix, which is what lets it fail on the old text. */
+    /* The per-database statement's own cached batches, one row per database the plan was compiled for (the dbid plan
+       attribute). The collector's outer batch also holds this text (inside a string), so a batch that creates the temp
+       table is left out, and so is this probe. The read is the same before and after the fix, which is what lets it fail
+       on the old text. Grouping by database keeps the compare to databases both reads saw: a server-wide count moves
+       whenever another live collection on the same server creates or drops a database between the two reads. */
     private const string PlanCacheRead = @"
 SELECT
+    dbid = CONVERT(int, pa.value),
     plans = COUNT(DISTINCT qs.plan_handle),
     max_executions = ISNULL(MAX(qs.execution_count), 0)
 FROM sys.dm_exec_query_stats AS qs
 CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) AS st
-WHERE st.text LIKE N'%FROM sys.database_files AS PerformanceMonitorLite%'
+CROSS APPLY sys.dm_exec_plan_attributes(qs.plan_handle) AS pa
+WHERE pa.attribute = N'dbid'
+AND   st.text LIKE N'%FROM sys.database_files AS PerformanceMonitorLite%'
 AND   st.text LIKE N'%FILEPROPERTY%'
 AND   st.text NOT LIKE N'%CREATE TABLE%'
-AND   st.text NOT LIKE N'%dm_exec_query_stats%';";
+AND   st.text NOT LIKE N'%dm_exec_query_stats%'
+GROUP BY CONVERT(int, pa.value);";
 
     private static SqlConnectionStringBuilder? Connection()
     {
@@ -70,14 +78,19 @@ AND   st.text NOT LIKE N'%dm_exec_query_stats%';";
         await command.ExecuteNonQueryAsync(ct);
     }
 
-    private static async Task<(int Plans, long MaxExecutions)> ReadPlanCacheAsync(string connectionString, CancellationToken ct)
+    private static async Task<Dictionary<int, (int Plans, long MaxExecutions)>> ReadPlanCacheAsync(string connectionString, CancellationToken ct)
     {
         await using var connection = new SqlConnection(connectionString);
         await connection.OpenAsync(ct);
         await using var command = new SqlCommand(PlanCacheRead, connection);
         await using var reader = await command.ExecuteReaderAsync(ct);
-        Assert.True(await reader.ReadAsync(ct));
-        return (reader.GetInt32(0), reader.GetInt64(1));
+        var byDatabase = new Dictionary<int, (int Plans, long MaxExecutions)>();
+        while (await reader.ReadAsync(ct))
+        {
+            byDatabase[reader.GetInt32(0)] = (reader.GetInt32(1), reader.GetInt64(2));
+        }
+
+        return byDatabase;
     }
 
     [Fact]
@@ -109,10 +122,22 @@ AND   st.text NOT LIKE N'%dm_exec_query_stats%';";
         await RunCollectorAsync(second, collectorText, ct);
         var afterSecond = await ReadPlanCacheAsync(builder.ConnectionString, ct);
 
-        Assert.True(afterFirst.Plans > 0, "The first collection left no per-database plan in the cache, so the read proves nothing.");
+        /* Only databases both reads saw: another collection on the same server can create or drop a database between
+           the two reads, and that moves a server-wide count without any plan reuse changing. */
+        var shared = afterFirst.Keys.Intersect(afterSecond.Keys).ToList();
+        Assert.True(shared.Count > 0, "No database had a per-database plan after both collections, so the read proves nothing.");
 
-        /* A plan keyed by the session id is compiled again by every new connection: one more plan per database. */
-        Assert.Equal(afterFirst.Plans, afterSecond.Plans);
-        Assert.True(afterSecond.MaxExecutions >= 2, "No per-database plan was reused by the second session.");
+        /* A plan keyed by the session id is compiled again by every new connection: one more plan per database, so the
+           old text fails this for each database in the set (#11294). */
+        foreach (var dbid in shared)
+        {
+            Assert.True(
+                afterSecond[dbid].Plans <= afterFirst[dbid].Plans,
+                $"Database {dbid} had {afterFirst[dbid].Plans} plans after the first session and {afterSecond[dbid].Plans} after the second.");
+        }
+
+        Assert.True(
+            shared.Any(dbid => afterSecond[dbid].MaxExecutions >= 2),
+            "No per-database plan was reused by the second session.");
     }
 }
