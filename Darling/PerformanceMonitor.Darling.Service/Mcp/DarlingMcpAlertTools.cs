@@ -177,13 +177,20 @@ public sealed partial class DarlingMcpAlertTools
                 /* An empty default page over a window that DOES hold dismissed rows is not "no alerts": it is
                    "every alert here was acknowledged", and the one-sentence quiet-window answer would send
                    the caller off widening a window whose contents they were never shown. */
-                var emptyPage = DarlingMcpWindowNotice.FinishEmpty(dismissedExcludedCount > 0
+                /* #11215: hints.dismissed_excluded_count is on every empty page, whether the window notice is available or not (a scoped web token
+                   never has one) and on both arms, as it is on a non-empty page. It is the field the web page (#7410) and a caller read to tell "no
+                   alerts" (0) from "every alert here was dismissed" (above 0), so a failed or skipped notice may drop the three notice keys but never
+                   the count. FinishEmpty is not used here: it removes the whole hints object when the notice is unavailable, which removed the count.
+                   With include_dismissed = true the count is not probed and reads 0, as on a non-empty page. */
+                object emptyHints = notice.IsUnavailable
+                    ? new { dismissed_excluded_count = dismissedExcludedCount }
+                    : new { effective_start = notice.EffectiveStart, window_truncated = notice.WindowTruncated, truncation_note = notice.TruncationNote, dismissed_excluded_count = dismissedExcludedCount };
+                var emptyPage = dismissedExcludedCount > 0
                     ? McpHelpers.Status(
                         "empty",
                         $"No undismissed alerts found in the specified time range{filterSentence}, but {dismissedExcludedCount} dismissed {(dismissedExcludedCount == 1 ? "alert was" : "alerts were")} excluded by the default filter. Re-run with include_dismissed = true to see them: a dismissed alert still fired.",
-                        /* #7410: the count as a field, so the web page can say it in its own words instead of showing this sentence. */
-                        notice.IsUnavailable ? null : new { effective_start = notice.EffectiveStart, window_truncated = notice.WindowTruncated, truncation_note = notice.TruncationNote, dismissed_excluded_count = dismissedExcludedCount })
-                    : McpHelpers.Status("empty", $"No alerts found in the specified time range{filterSentence}.", notice.AsHints()), notice);
+                        emptyHints)
+                    : McpHelpers.Status("empty", $"No alerts found in the specified time range{filterSentence}.", emptyHints);
                 /* #7167: a server-scoped read of an offline server is missing data, not a clean history. The fleet-wide read has no one server to judge. */
                 return serverId is { } scopedServer
                     ? await DarlingServerOfflineNote.EmptyAsync(postgres, scopedServer, scope, windowEnd, emptyPage, cancellationToken, since)

@@ -1605,6 +1605,24 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8)", CollectionIdGenerator.Next(), now, ServerId, 
             using (var dismissedDoc = System.Text.Json.JsonDocument.Parse(allDismissed))
                 Assert.Equal(5L, dismissedDoc.RootElement.GetProperty("hints").GetProperty("dismissed_excluded_count").GetInt64());
 
+            /* #11215: a scoped web read has no window notice, and its empty page still carries the count at hints.dismissed_excluded_count (the web page
+               reads it there). An empty window with nothing dismissed carries it as 0, scoped or not. */
+            var scopedDismissed = await DarlingServerResolver.ReadWebScopeAsync(new[] { ServerId }, Array.Empty<int>(),
+                () => DarlingMcpAlertTools.GetAlertHistory(postgres, ServerName, 24, 50));
+            using (var scopedDoc = System.Text.Json.JsonDocument.Parse(scopedDismissed))
+                Assert.Equal(5L, scopedDoc.RootElement.GetProperty("hints").GetProperty("dismissed_excluded_count").GetInt64());
+            await DarlingMcpTestData.ExecAsync(connection, ct, $"DELETE FROM config_alert_log WHERE server_id = {ServerId}");
+            foreach (var quiet in new[]
+            {
+                await DarlingMcpAlertTools.GetAlertHistory(postgres, ServerName, 24, 50),
+                await DarlingServerResolver.ReadWebScopeAsync(new[] { ServerId }, Array.Empty<int>(), () => DarlingMcpAlertTools.GetAlertHistory(postgres, ServerName, 24, 50)),
+            })
+            {
+                using var quietDoc = System.Text.Json.JsonDocument.Parse(quiet);
+                Assert.Equal("empty", quietDoc.RootElement.GetProperty("status").GetString());
+                Assert.Equal(0L, quietDoc.RootElement.GetProperty("hints").GetProperty("dismissed_excluded_count").GetInt64());
+            }
+
             bodySucceeded = true;
         }
         finally
