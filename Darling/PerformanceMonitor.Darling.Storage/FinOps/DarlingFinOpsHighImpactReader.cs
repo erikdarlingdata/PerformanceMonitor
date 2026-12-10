@@ -94,7 +94,7 @@ WITH per_database AS
            MAX(ARRAY[
                CAST(EXTRACT(EPOCH FROM collection_time) * 1000000 AS bigint),
                COALESCE(CAST(EXTRACT(EPOCH FROM creation_time) * 1000000 AS bigint), -9223372036854775807),
-               COALESCE(delta_worker_time, -9223372036854775807),
+               COALESCE(delta_worker_time, 9223372036854775807),
                COALESCE(max_grant_kb, -1)]) FILTER (WHERE collection_time >= $4) AS newest
     FROM collect.query_stats
     WHERE server_id = $1
