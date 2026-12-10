@@ -65,7 +65,7 @@ internal static class QueryStoreTopStartHours
     /// The collection hours a window needs, <c>[S - 1 h, min(CeilHour(E + reach), FloorHour(now) + 1 h))</c>, and whether the range reaches the
     /// current hour (then the last wide run has no upper bound). An interval is collected after it starts, with an hour of clock slack
     /// (<see cref="QueryStoreIntervalWide.CollectionFloorSlackSql"/>), and is last written within the reach of its start
-    /// (<see cref="QueryStoreIntervalWide.EdgeMarginFor"/>: its length, the slowest cadence and the catch-up cap). Null when the window holds no whole
+    /// (<see cref="QueryStoreIntervalWide.EdgeMarginFor"/>: its length, the catch-up cap, the replica look-back and the slack, #11207). Null when the window holds no whole
     /// hour (<c>S &gt;= E</c>).
     /// </summary>
     internal static (DateTime S, DateTime E, DateTime Start, DateTime End, bool Open)? Needed(DateTime readStart, DateTime end, DateTime now, TimeSpan reach)
@@ -215,11 +215,6 @@ internal static class QueryStoreTopStartHours
         return builder.ToString();
     }
 
-    /// <summary>The replica look-back (<see cref="QueryStoreReplicaRouting.MaxLookBack"/>) as an interval literal in whole seconds, the term the edge
-    /// arm's <c>collection_time</c> ceiling adds after <see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/> (#11203). Seconds, never minutes:
-    /// <see cref="QueryStoreIntervalWide.WithEdgeMargin"/> rewrites the text of the minutes literal, and this one can never match it.</summary>
-    private static readonly string CollectionLookBackSql = $"interval '{(long)Math.Ceiling(QueryStoreReplicaRouting.MaxLookBack.TotalSeconds)} seconds'";
-
     /// <summary>
     /// The split statement's two arms over one partial edge, <c>[from, to)</c>: rows with an interval start placed by it, rows without one by
     /// <c>collection_time</c>. The arm with a start also bounds <c>first_execution_time</c> above by <c>from + longest span + the hour slack</c>
@@ -228,12 +223,11 @@ internal static class QueryStoreTopStartHours
     /// <para>The arm with a start also bounds <c>collection_time</c> (#11203): an interval is collected after it starts, at the earliest within
     /// <see cref="QueryStoreIntervalWide.CollectionFloorSlackSql"/> of its start, and at the latest within the reach of its start, which is the reach
     /// <see cref="Needed"/> rests on. The bound keeps the planner off an index-order read of <c>(server_id, first_execution_time)</c> over the whole
-    /// range, and lets it AND the <c>collection_time</c> index with that one. The ceiling covers what
-    /// <see cref="QueryStoreCollectionCeiling.Span"/> covers: one interval, the catch-up cap and the replica look-back
-    /// (<see cref="CollectionLookBackSql"/>). Its first two terms are <see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/>, so the caller's
-    /// <see cref="QueryStoreIntervalWide.WithEdgeMargin"/> narrows them to the route's margin as it does the other arms, and the look-back is added
-    /// after it, because a row is stamped up to that much later than the margin's bound on <c>collection_time - first_execution_time</c> reaches
-    /// (#11203). The clock-ahead case turns this route off before the statement is built.</para>
+    /// range, and lets it AND the <c>collection_time</c> index with that one. The ceiling is
+    /// <see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/> past the edge's end, so the caller's
+    /// <see cref="QueryStoreIntervalWide.WithEdgeMargin"/> narrows it to the route's margin as it does the other arms. The margin carries one
+    /// interval, the catch-up cap and the replica look-back (#11207), the terms of <see cref="QueryStoreCollectionCeiling.Span"/>, so no term is
+    /// added after it. The clock-ahead case turns this route off before the statement is built.</para>
     /// </summary>
     private static string EdgeArms(string from, string to, string startFloor, TimeSpan longestSpan)
     {
@@ -245,7 +239,7 @@ internal static class QueryStoreTopStartHours
             + $"            AND   first_execution_time >= {startFloor} - {QueryStoreIntervalWide.IntervalStartSlackSql}\n"
             + $"            AND   first_execution_time <= {to} + {upper}\n"
             + $"            AND   collection_time >= {from} - {QueryStoreIntervalWide.CollectionFloorSlackSql}\n"
-            + $"            AND   collection_time < {to} + {QueryStoreIntervalWide.PurgeEdgeMarginSql} + {CollectionLookBackSql}\n"
+            + $"            AND   collection_time < {to} + {QueryStoreIntervalWide.PurgeEdgeMarginSql}\n"
             + SplitFloors + Trailing
             + "            UNION ALL\n"
             + RawColumns

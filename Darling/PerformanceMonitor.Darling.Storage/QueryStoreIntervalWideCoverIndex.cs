@@ -38,22 +38,25 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <c>first_execution_time</c> and is never assigned, so a row never leaves its day leaf. The conflict updates a stored interval row
 /// when a later collection of that same Query Store interval arrives (<c>(collection_time, execution_count)</c> newer), and the
 /// collector re-reads an interval only while its <c>end_time</c> is past its cutoff, which <see cref="WatermarkPolicy.ClampCatchup"/>
-/// holds within <see cref="WatermarkPolicy.MaxCatchup"/> of the collection. <c>first_execution_time</c> lies inside the interval, so
+/// holds within <see cref="WatermarkPolicy.MaxCatchup"/> of the collection, and which a replica look-back moves back by at most
+/// <see cref="PerformanceMonitor.Collectors.QueryStoreReplicaRouting.MaxLookBack"/> more (#11207). <c>first_execution_time</c> lies inside the interval, so
 /// a row of a leaf ending at U belongs to an interval that ends by U plus the interval length, and the last collection that can
-/// update it comes before U + interval length + <see cref="WatermarkPolicy.MaxCatchup"/>, whatever the cadence.</para>
+/// update it comes before U + interval length + <see cref="WatermarkPolicy.MaxCatchup"/> + <see cref="PerformanceMonitor.Collectors.QueryStoreReplicaRouting.MaxLookBack"/>,
+/// whatever the cadence.</para>
 ///
 /// <para><b>When a leaf closes.</b> A leaf is closed once the clock is <see cref="EarlyCloseReach"/> past its upper bound
 /// (<see cref="IsClosed(QueryStoreIntervalPartitions.PartitionInfo, DateTime, TimeSpan)"/>): the longest interval the store's
-/// databases report, plus <see cref="WatermarkPolicy.MaxCatchup"/>, plus <see cref="QueryStoreIntervalWide.MaxBelowFloorCadence"/> of
-/// slack, the terms and constants of <see cref="QueryStoreIntervalWide.EdgeMarginFor"/>, which bounds the same rows for the reads. The
+/// databases report, plus <see cref="WatermarkPolicy.MaxCatchup"/>, plus <see cref="PerformanceMonitor.Collectors.QueryStoreReplicaRouting.MaxLookBack"/>, plus
+/// <see cref="QueryStoreIntervalWide.MaxBelowFloorCadence"/> of slack, the terms and constants of
+/// <see cref="QueryStoreIntervalWide.EdgeMarginFor"/>, which bounds the same rows for the reads. The
 /// slack stays because the comparison sets the store's clock against a leaf bound placed by the monitored server's clock, and an
 /// update that does land on a covered leaf is not HOT (measured about 7.8 times slower, with an entry in every index). At 60-minute
-/// intervals the reach is three hours, so yesterday's leaf closes at 03:00 and today's leaf is always plain. The longest
+/// intervals the reach is four hours ten minutes, so yesterday's leaf closes at 04:10 and today's leaf is always plain. The longest
 /// interval is read once a pass (<see cref="ResolveLongestIntervalAsync"/>): the largest positive <c>interval_length_minutes</c>
 /// any database reported in <c>query_store_health</c> over the two days below the oldest leaf the early reach can close, so a
 /// length lowered in that time still counts. Where it is unknown the interval term is a day
-/// (<see cref="QueryStoreIntervalWide.IntervalSpanMargin"/>), and the reach is <see cref="UpsertReach"/>, 26 hours: a leaf then
-/// closes between 26 and 50 hours after its day began. The length is unknown when the read fails, and on the trust tests of
+/// (<see cref="QueryStoreIntervalWide.IntervalSpanMargin"/>), and the reach is <see cref="UpsertReach"/>, 27 hours 10 minutes: a leaf then
+/// closes between 27 and 51 hours after its day began. The length is unknown when the read fails, and on the trust tests of
 /// <see cref="QueryStoreIntervalWide.ResolveEdgeMarginAsync"/>, which bounds the same rows for the reads: no positive length, a
 /// database with wide rows and no capture, captures that do not reach back a day, and a database that reports no length (here
 /// its latest capture, and only when its Query Store is not OFF). That read is one statement per server; this one answers for
@@ -82,7 +85,7 @@ public static class QueryStoreIntervalWideCoverIndex
 {
     /// <summary>
     /// How far past a leaf's upper bound the clock must be before the collector's upsert can no longer update a row in it, whatever
-    /// the interval length (#8549): <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/>, 26 hours. It is
+    /// the interval length (#8549): <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/>, 27 hours 10 minutes. It is
     /// <see cref="EarlyCloseReach"/> when the longest interval is unknown, and the longest reach that can answer.
     /// </summary>
     public static readonly TimeSpan UpsertReach = QueryStoreIntervalWide.PurgeEdgeMargin;
@@ -91,7 +94,8 @@ public static class QueryStoreIntervalWideCoverIndex
     /// How far past a leaf's upper bound the clock must be before the upsert can no longer update a row in it, for a store whose
     /// longest Query Store interval is <paramref name="longestInterval"/> (#10111):
     /// <see cref="QueryStoreIntervalWide.EdgeMarginFor"/>, the interval plus <see cref="WatermarkPolicy.MaxCatchup"/> plus
-    /// <see cref="QueryStoreIntervalWide.MaxBelowFloorCadence"/> of clock slack (see the class remarks). Null, zero or negative
+    /// <see cref="PerformanceMonitor.Collectors.QueryStoreReplicaRouting.MaxLookBack"/> plus <see cref="QueryStoreIntervalWide.MaxBelowFloorCadence"/> of clock slack
+    /// (see the class remarks). Null, zero or negative
     /// (unknown), or a day or more, takes a day (<see cref="QueryStoreIntervalWide.IntervalSpanMargin"/>), which gives
     /// <see cref="UpsertReach"/>.
     /// </summary>
