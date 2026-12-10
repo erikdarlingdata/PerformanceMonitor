@@ -26,7 +26,7 @@ namespace PerformanceMonitorLite.Tests;
 /// the unpaged 24-hour read answered with more than half a million characters. The tool now returns the newest <c>limit</c>
 /// events (default 200), oldest first, with a summary of the whole window: the total, the count per notification, and the
 /// samples with either indicator at 2 or more. The desktop chart still reads every row through
-/// <see cref="LocalDataService.GetMemoryPressureEventsAsync"/>. 205 samples, one a minute, g = 1 the newest; even g is a LOW
+/// <see cref="LocalDataService.GetMemoryPressureEventsAsync"/>. 105 samples, one a minute, g = 1 the newest; even g is a LOW
 /// notification, odd g is STEADY, every fifth has the process indicator at 3 and every seventh the system indicator at 2.
 /// </summary>
 [Trait("Cost", "Slow")]
@@ -34,7 +34,10 @@ public sealed class McpMemoryPressureEventsPagingTests : IDisposable
 {
     private const string ServerName = "MemoryPressurePagingServer";
     private const string AsOf = "2026-09-10T12:00:00Z";
-    private const int Samples = 205;
+    private const int Samples = 105;
+    /* #11243: the page these tests read. The tool's default of 200 of these rows is wider than the 32,768-byte response budget, which
+       cuts it (McpEventListResponseBudgetTests), so the paging is read at a page that fits. */
+    private const int PageLimit = 100;
     private static readonly DateTime Anchor = new(2026, 9, 10, 12, 0, 0, DateTimeKind.Utc);
 
     private readonly string _tempDir;
@@ -86,7 +89,7 @@ FROM generate_series(1, " + Samples + ") AS s(g)",
     private Task<string> CallAsync(int? limit = null) =>
         limit is { } l
             ? McpMemoryTools.GetMemoryPressureEvents(new LocalDataService(_duckDb), _serverManager, ServerName, 24, l, AsOf)
-            : McpMemoryTools.GetMemoryPressureEvents(new LocalDataService(_duckDb), _serverManager, ServerName, 24, as_of: AsOf);
+            : McpMemoryTools.GetMemoryPressureEvents(new LocalDataService(_duckDb), _serverManager, ServerName, 24, PageLimit, AsOf);
 
     private static DateTime ParseUtc(string text) =>
         DateTime.Parse(text, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal);
@@ -98,15 +101,15 @@ FROM generate_series(1, " + Samples + ") AS s(g)",
 
         var root = JsonDocument.Parse(await CallAsync()).RootElement;
         var events = root.GetProperty("events").EnumerateArray().ToList();
-        Assert.Equal(200, events.Count);
-        Assert.Equal(200, root.GetProperty("limit").GetInt32());
+        Assert.Equal(PageLimit, events.Count);
+        Assert.Equal(PageLimit, root.GetProperty("limit").GetInt32());
         Assert.True(root.GetProperty("truncated").GetBoolean());
-        Assert.Equal(200, root.GetProperty("events_returned").GetInt32());
-        Assert.Contains("newest 200 of 205", root.GetProperty("limit_note").GetString(), StringComparison.Ordinal);
+        Assert.Equal(PageLimit, root.GetProperty("events_returned").GetInt32());
+        Assert.Contains("newest 100 of 105", root.GetProperty("limit_note").GetString(), StringComparison.Ordinal);
 
         var times = events.Select(e => ParseUtc(e.GetProperty("sample_time").GetString()!)).ToList();
         Assert.Equal(times.OrderBy(t => t).ToList(), times);
-        Assert.Equal(Anchor.AddMinutes(-200), times[0]);
+        Assert.Equal(Anchor.AddMinutes(-PageLimit), times[0]);
         Assert.Equal(Anchor.AddMinutes(-1), times[^1]);
         Assert.Equal(McpHelpers.FormatEffectiveStart(times[0]), root.GetProperty("oldest_returned_at").GetString());
         Assert.Equal(McpHelpers.FormatEffectiveStart(times[^1]), root.GetProperty("newest_returned_at").GetString());
@@ -129,8 +132,8 @@ FROM generate_series(1, " + Samples + ") AS s(g)",
 
     /// <summary>
     /// #9337: several samples can share one second (one per memory node), and the window total counts events, one per notification
-    /// and second. A page of raw rows set against that total once printed "newest 200 of 80" and a negative left-out figure. 240
-    /// rows over 80 seconds, three a second: the page of 200 rows covers 67 events, so shown never passes the total.
+/// and second. A page of raw rows set against that total once printed "newest 200 of 80" and a negative left-out figure. 120
+/// rows over 40 seconds, three a second: the page of 100 rows covers 34 events, so shown never passes the total.
     /// </summary>
     [Fact]
     public async Task RowsSharingASecond_AreCountedAsEvents_ShownNeverPassesTheTotal_AndNothingIsNegative()
@@ -139,18 +142,18 @@ FROM generate_series(1, " + Samples + ") AS s(g)",
         await _seed.ExecuteAsync(@"
 INSERT INTO memory_pressure_events (collection_id, collection_time, server_id, server_name, sample_time, memory_notification, memory_indicators_process, memory_indicators_system, memory_node_id)
 SELECT $1 + g, $2, $3, $4, $2 - ((g // 3) * INTERVAL 1 SECOND) - INTERVAL 1 SECOND, 'RESOURCE_MEMPHYSICAL_LOW', 0, 1, g % 3
-FROM generate_series(0, 239) AS s(g)",
+FROM generate_series(0, 119) AS s(g)",
             1L, Naive(Anchor), _serverId, ServerName);
         _seed.Flush();
 
         var root = JsonDocument.Parse(await CallAsync()).RootElement;
 
-        Assert.Equal(200, root.GetProperty("rows_returned").GetInt32());
-        Assert.Equal(200, root.GetProperty("events").GetArrayLength());
+        Assert.Equal(PageLimit, root.GetProperty("rows_returned").GetInt32());
+        Assert.Equal(PageLimit, root.GetProperty("events").GetArrayLength());
         var total = root.GetProperty("summary").GetProperty("total_events").GetInt64();
         var shown = root.GetProperty("events_returned").GetInt64();
-        Assert.Equal(80, total);
-        Assert.Equal(67, shown);
+        Assert.Equal(40, total);
+        Assert.Equal(34, shown);
         Assert.True(root.GetProperty("truncated").GetBoolean());
         Assert.DoesNotContain("-", root.GetProperty("limit_note").GetString(), StringComparison.Ordinal);
     }
