@@ -51,7 +51,7 @@ internal static class InvestigationFieldMasking
     /// words, masked by nothing else) included, is masked by the field table.
     /// </summary>
     internal static readonly IReadOnlySet<string> SelfMaskedAnswerParts =
-        new HashSet<string>(StringComparer.Ordinal) { "brief", "reports", "journal", "person_requests" };
+        new HashSet<string>(StringComparer.Ordinal) { "brief", "reports", "journal" };
 
     /// <summary>
     /// Masks <paramref name="node"/>'s structured fields by key, then sets each of <paramref name="freeText"/>, masked as
