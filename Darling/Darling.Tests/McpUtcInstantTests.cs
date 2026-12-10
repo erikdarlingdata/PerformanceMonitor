@@ -9,6 +9,7 @@ using System.Globalization;
 using System.Text.Json;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
 namespace Darling.Tests;
@@ -79,5 +80,48 @@ public sealed class McpUtcInstantTests
         AssertUtcInstant(json.GetProperty("window_end"), expected);
         AssertUtcInstant(json.GetProperty("window_start"), expected.AddHours(-1));
         AssertUtcInstant(json.GetProperty("cards")[0].GetProperty("last_collection"), expected);
+    }
+
+    [Fact]
+    public void GetChangeWatches_EveryInstant_IsAUtcInstantEndingInZ_WhenTheWatchTimesAreUnspecified()
+    {
+        var change = new ChangeWatchChange("k1", "config", StoredUnspecified.AddMinutes(-5), "max degree of parallelism 4 to 8");
+        var watch = new ChangeWatchRow(
+            Guid.NewGuid(), 1, "target-a", StoredUnspecified.AddMinutes(-5), StoredUnspecified, StoredUnspecified.AddHours(6),
+            "closed", "improved", null, StoredUnspecified.AddHours(6), null, new[] { change });
+
+        var json = JsonSerializer.SerializeToElement(DarlingMcpChangeWatchTools.WatchEntry(watch), McpHelpers.JsonOptions);
+        var expected = new DateTime(2026, 9, 5, 12, 30, 15, 250, DateTimeKind.Utc);
+
+        AssertUtcInstant(json.GetProperty("first_change_at"), expected.AddMinutes(-5));
+        AssertUtcInstant(json.GetProperty("last_change_at"), expected);
+        AssertUtcInstant(json.GetProperty("window_ends_at"), expected.AddHours(6));
+        AssertUtcInstant(json.GetProperty("closed_at"), expected.AddHours(6));
+        AssertUtcInstant(json.GetProperty("changes")[0].GetProperty("change_time"), expected.AddMinutes(-5));
+    }
+
+    [Fact]
+    public void GetChangeWatches_ClosedAt_IsNull_WhenTheWatchIsOpen()
+    {
+        var watch = new ChangeWatchRow(
+            Guid.NewGuid(), 1, "target-a", StoredUnspecified, StoredUnspecified, StoredUnspecified.AddHours(6),
+            "open", null, null, null, null, Array.Empty<ChangeWatchChange>());
+
+        var json = JsonSerializer.SerializeToElement(DarlingMcpChangeWatchTools.WatchEntry(watch), McpHelpers.JsonOptions);
+
+        Assert.Equal(JsonValueKind.Null, json.GetProperty("closed_at").ValueKind);
+    }
+
+    [Fact]
+    public void SuggestedRecord_ChangeTimeAndAppliedAt_AreUtcInstantsEndingInZ_WhenTheChangeTimeIsUnspecified()
+    {
+        var change = new ChangeWatchChange("k2", "plan_force", StoredUnspecified, "plan 7 forced for query 3 in db1", "db1", 3, 7);
+        var entry = DarlingMcpAppliedChangesSection.SuggestionEntry(new PerfCastPlanForceCandidate(change, Guid.NewGuid(), "0xABCD"), "target-a");
+
+        var json = JsonSerializer.SerializeToElement(entry, McpHelpers.JsonOptions);
+        var expected = new DateTime(2026, 9, 5, 12, 30, 15, 250, DateTimeKind.Utc);
+
+        AssertUtcInstant(json.GetProperty("change_time"), expected);
+        AssertUtcInstant(json.GetProperty("record_args").GetProperty("applied_at"), expected);
     }
 }
