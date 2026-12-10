@@ -63,14 +63,14 @@ public sealed class QueryStatsCollectionCoveringIndexLiveTests
     {
         await WithRewoundStoreAsync(async (c, end, ct) =>
         {
-            Assert.Equal("t|t|3|3|server_id,collection_time,database_name", await IndexShapeAsync(c, ct));
+            Assert.Equal("true|true|3|3|server_id,collection_time,database_name", await IndexShapeAsync(c, ct));
 
             var before = await ReadAllAsync(c, end, ct);
             Assert.All(before, r => Assert.NotEqual(string.Empty, r));
 
             Assert.Equal(1, await PgMigrations.MigrateAsync(c, ct));
 
-            Assert.Equal("t|t|3|7|server_id,collection_time,database_name,n,sum_elapsed,sum_exec,max_interval", await IndexShapeAsync(c, ct));
+            Assert.Equal("true|true|3|7|server_id,collection_time,database_name,n,sum_elapsed,sum_exec,max_interval", await IndexShapeAsync(c, ct));
             Assert.Equal("ix_query_stats_collection_time,ux_query_stats_collection", await ScalarAsync<string>(c,
                 "SELECT string_agg(indexname, ',' ORDER BY indexname) FROM pg_indexes WHERE schemaname = 'collect' AND tablename = 'query_stats_collection'", ct));
 
@@ -162,7 +162,7 @@ public sealed class QueryStatsCollectionCoveringIndexLiveTests
             }
 
             await swapTransaction.CommitAsync(ct);
-            Assert.Equal("t|t|3|7|server_id,collection_time,database_name,n,sum_elapsed,sum_exec,max_interval", await IndexShapeAsync(c, ct));
+            Assert.Equal("true|true|3|7|server_id,collection_time,database_name,n,sum_elapsed,sum_exec,max_interval", await IndexShapeAsync(c, ct));
 
             /* After the rung: the new collection inserts, and a changed one updates through the same conflict arm. */
             Assert.Equal(1, await UpsertAsync(c, server, t2, ct));
