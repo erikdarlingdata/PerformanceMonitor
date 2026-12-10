@@ -107,7 +107,7 @@ public sealed class McpConfigHistoryTools
                 change_count = rows.Count,
                 changes = rows.Select(r => new
                 {
-                    change_time = r.ChangeTime.ToString("o"),
+                    change_time = McpHelpers.FormatUtcInstant(r.ChangeTime),
                     configuration_name = r.ConfigurationName,
                     old_value_configured = r.OldValueConfigured,
                     new_value_configured = r.NewValueConfigured,
@@ -180,7 +180,7 @@ public sealed class McpConfigHistoryTools
                 change_count = rows.Count,
                 changes = rows.Select(r => new
                 {
-                    change_time = r.ChangeTime.ToString("o"),
+                    change_time = McpHelpers.FormatUtcInstant(r.ChangeTime),
                     database_name = r.DatabaseName,
                     setting_name = r.SettingName,
                     old_value = r.OldValue,
@@ -191,7 +191,7 @@ public sealed class McpConfigHistoryTools
                 status_change_count = statusRows.Count,
                 status_changes = statusRows.Select(r => new
                 {
-                    change_time = r.ChangeTime.ToString("o"),
+                    change_time = McpHelpers.FormatUtcInstant(r.ChangeTime),
                     database_name = r.DatabaseName,
                     setting_name = r.SettingName,
                     old_value = r.OldValue,
@@ -258,7 +258,7 @@ public sealed class McpConfigHistoryTools
                 change_count = rows.Count,
                 changes = rows.Select(r => new
                 {
-                    change_time = r.ChangeTime.ToString("o"),
+                    change_time = McpHelpers.FormatUtcInstant(r.ChangeTime),
                     /* #11187: change_time is the first capture that showed the new state; the change happened after this earlier capture. */
                     previous_capture_time = McpHelpers.FormatUtcInstant(r.PreviousCaptureTime),
                     trace_flag = r.TraceFlag,
