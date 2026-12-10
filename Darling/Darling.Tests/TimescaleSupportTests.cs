@@ -168,7 +168,8 @@ public sealed class TimescaleSupportTests
         Assert.Equal(TimescaleSupport.CollectionLogSegmentBy, TimescaleSupport.CompressionSegmentByFor(TimescaleSupport.CollectionLogTable));
         /* #5574: perfmon_stats alone among the collector tables also segments by counter. */
         Assert.Equal("server_id, counter_name", TimescaleSupport.PerfmonStatsSegmentBy);
-        Assert.All(CollectorCatalog.All.Where(schema => schema.TargetTable != TimescaleSupport.PerfmonStatsTable && schema.TargetTable != TimescaleSupport.AttentionEventsTable), schema => Assert.Equal("server_id", TimescaleSupport.CompressionSegmentByFor(schema.TargetTable)));
+        Assert.Equal(TimescaleSupport.FileIoStatsSegmentBy, TimescaleSupport.CompressionSegmentByFor(TimescaleSupport.FileIoStatsTable));
+        Assert.All(CollectorCatalog.All.Where(schema => schema.TargetTable != TimescaleSupport.PerfmonStatsTable && schema.TargetTable != TimescaleSupport.AttentionEventsTable && schema.TargetTable != TimescaleSupport.FileIoStatsTable), schema => Assert.Equal("server_id", TimescaleSupport.CompressionSegmentByFor(schema.TargetTable)));
         Assert.Equal(TimescaleSupport.PerfmonStatsSegmentBy, TimescaleSupport.CompressionSegmentByFor(TimescaleSupport.PerfmonStatsTable));
 
         /* Callers spell tables both ways ("collect.x" and bare "x"). A schema-qualified collection_log must get the
