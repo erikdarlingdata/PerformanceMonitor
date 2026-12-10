@@ -422,6 +422,80 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 hour', interval 
         });
     }
 
+    [Fact]
+    public async Task ThePlanRiskRank_AnswersWhileTheLimitsFactsReadIsHeld()
+    {
+        /* #11212: the limits facts hook marks itself entered and waits for plan_risk's plans read hook, which runs only once the ranking
+           has answered, and that hook waits for the limits hook. Read with the sections, both enter and limits answers. Read before the
+           sections, the ranking never starts while the limits hook holds, so the hook gives up at the test's bound and limits answers
+           failed. */
+        await WithStoreAsync(tagged: true, PeakAndQueryCpuAsync, async (postgres, ct) =>
+        {
+            var limitsEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var rankAnswered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            DarlingMcpHeadroomLimits.TestOnlyBeforeFactsRead.Value = async t =>
+            {
+                limitsEntered.TrySetResult();
+                await rankAnswered.Task.WaitAsync(TimeSpan.FromSeconds(20), t);
+            };
+            DarlingMcpHeadroomPlanRisk.TestOnlyBeforePlansRead.Value = async t =>
+            {
+                rankAnswered.TrySetResult();
+                await limitsEntered.Task.WaitAsync(t);
+            };
+            string json;
+            try
+            {
+                json = await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, ServerName, lookback_days: 14, as_of: AsOfText, cancellationToken: ct);
+            }
+            finally
+            {
+                DarlingMcpHeadroomLimits.TestOnlyBeforeFactsRead.Value = null;
+                DarlingMcpHeadroomPlanRisk.TestOnlyBeforePlansRead.Value = null;
+            }
+
+            var root = Parse(json);
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            Assert.True(limitsEntered.Task.IsCompleted);
+            Assert.True(rankAnswered.Task.IsCompleted);
+            Assert.NotEqual("failed", root.GetProperty("limits_status").GetString());
+            var planRisk = root.GetProperty("plan_risk");
+            Assert.NotEqual("failed", planRisk.GetProperty("state").GetString());
+            Assert.True(planRisk.GetProperty("queries_checked").GetInt32() > 0, planRisk.ToString());
+        });
+    }
+
+    [Fact]
+    public async Task ALimitsFactsReadThatThrows_AnswersLimitsFailed_AndTheSectionsBesideItAnswer()
+    {
+        /* #11212: the limits facts read beside the sections. One that fails answers limits failed with its note, as before, and does not
+           cancel the sections reading with it: plan_risk still ranks and lists its queries. */
+        await WithStoreAsync(tagged: true, PeakAndQueryCpuAsync, async (postgres, ct) =>
+        {
+            DarlingMcpHeadroomLimits.TestOnlyBeforeFactsRead.Value = _ => throw new TimeoutException("held past its deadline");
+            string json;
+            try
+            {
+                json = await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, ServerName, lookback_days: 14, as_of: AsOfText, cancellationToken: ct);
+            }
+            finally
+            {
+                DarlingMcpHeadroomLimits.TestOnlyBeforeFactsRead.Value = null;
+            }
+
+            var root = Parse(json);
+            Assert.False(root.TryGetProperty("status", out _), root.ToString());
+            Assert.Equal("failed", root.GetProperty("limits_status").GetString());
+            Assert.Equal(JsonValueKind.Null, root.GetProperty("limits").ValueKind);
+            Assert.Equal(string.Create(CultureInfo.InvariantCulture, $"The SQL Server and edition limits are not stated: the store read timed out after {McpCommandDeadlines.ReadSeconds} s. The CPU section is unaffected."),
+                root.GetProperty("limits_note").GetString());
+            var planRisk = root.GetProperty("plan_risk");
+            Assert.NotEqual("failed", planRisk.GetProperty("state").GetString());
+            Assert.True(planRisk.GetProperty("queries_checked").GetInt32() > 0, planRisk.ToString());
+            Assert.Equal("ok", root.GetProperty("maintenance_status").GetString());
+        });
+    }
+
     /// <summary>A Wednesday 14:00 CPU peak over the class store's CPU and hourly query CPU for two hashes over the 14-day lookback, so the
     /// ceilings section lists query consumers and plan_risk ranks queries.</summary>
     private static async Task PeakAndQueryCpuAsync(NpgsqlConnection c, CancellationToken ct)
