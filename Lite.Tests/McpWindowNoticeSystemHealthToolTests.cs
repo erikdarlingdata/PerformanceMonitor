@@ -151,10 +151,13 @@ public sealed class McpWindowNoticeSystemHealthToolTests : IDisposable
     private static string LoadFixture(string name) =>
         File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "SystemHealth", name));
 
-    private Task SeedEventAsync(Tool tool, DateTime eventTime, DateTime? collectedAt = null)
+    private Task SeedEventAsync(Tool tool, DateTime eventTime, DateTime? collectedAt = null, bool stampXml = false)
     {
         var (eventType, fixture, replace) = SourceOf(tool);
         var xml = LoadFixture(fixture);
+        /* #11243: a read that serves the event's own timestamp from the XML (the row's event_time is the window column only) needs the XML to carry the seeded time. */
+        if (stampXml)
+            xml = System.Text.RegularExpressions.Regex.Replace(xml, "timestamp=\"[^\"]*\"", $"timestamp=\"{eventTime:yyyy-MM-dd'T'HH:mm:ss.fff}Z\"");
         if (replace is not null)
         {
             xml = tool == Tool.MemoryBroker
@@ -1013,6 +1016,36 @@ VALUES ($1, $2, $3, $4, $5, $6, $7)",
         Assert.Equal(2, counts.GetProperty("GROW").GetInt32());
         Assert.Equal(1, counts.GetProperty("SHRINK").GetInt32());
         Assert.Equal(1, counts.GetProperty("STABLE").GetInt32());
+    }
+
+    /// <summary>
+    /// #11243: a week of low-memory snapshots, each a full memory-manager report, ran past the 32,768-byte response budget with no word of it. The
+    /// newest whole events are kept, newest first, and the reply says so. event_count and shown still count the events read. Darling's twin is in
+    /// <c>DarlingMcpHealthParserToolsTests</c>.
+    /// </summary>
+    [Fact]
+    public async Task MemoryConditions_WeekOfEvents_IsHeldToTheResponseBudget_11243()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        await SeedLogRunsAsync(WindowStart, Anchor, everyMinutes: 30);
+        const int seeded = 150;
+        for (var i = 0; i < seeded; i++)
+        {
+            await SeedEventAsync(Tool.MemoryConditions, Anchor.AddMinutes(-30 * (i + 1)), stampXml: true);
+        }
+
+        var text = await CallAsync(Tool.MemoryConditions, HoursBack, limit: 200);
+        var root = Root(text);
+
+        Assert.True(System.Text.Encoding.UTF8.GetByteCount(text) <= 32_768);
+        Assert.True(root.GetProperty("budget_truncated").GetBoolean());
+        Assert.Equal(seeded, root.GetProperty("event_count").GetInt32());
+        var events = root.GetProperty("events");
+        Assert.InRange(events.GetArrayLength(), 1, seeded - 1);
+        Assert.Equal(Anchor.AddMinutes(-30), ParseUtc(events[0].GetProperty("event_time").GetString()!));
+        var note = root.GetProperty("budget_note").GetString()!;
+        Assert.Contains("hours_back", note, StringComparison.Ordinal);
+        Assert.Contains("limit", note, StringComparison.Ordinal);
     }
 
     [Fact]
