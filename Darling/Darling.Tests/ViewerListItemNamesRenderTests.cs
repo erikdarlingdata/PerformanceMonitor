@@ -95,15 +95,35 @@ public sealed class ViewerListItemNamesRenderTests
         }
     }
 
-    private static T WithTimeMode<T>(Func<T> body)
+    /// <summary>
+    /// Runs <paramref name="body"/> with the Viewer's dark theme and the shared styles merged into the application, as App does, since the
+    /// dialog, the FinOps tab and the shell look their styles up by key. The shell's constructor seeds the process-wide time display mode, which is put back.
+    /// </summary>
+    private static T WithTheme<T>(Func<T> body)
     {
         var mode = ViewerTimeHelper.CurrentDisplayMode;
+        var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        var added = new List<ResourceDictionary>
+        {
+            new() { Source = new Uri("pack://application:,,,/PerformanceMonitor.Darling.Viewer;component/Themes/DarkTheme.xaml") },
+            new() { Source = ThemeManager.SharedStylesUri },
+        };
+        foreach (var dictionary in added)
+        {
+            app.Resources.MergedDictionaries.Add(dictionary);
+        }
+
         try
         {
             return body();
         }
         finally
         {
+            foreach (var dictionary in added)
+            {
+                app.Resources.MergedDictionaries.Remove(dictionary);
+            }
+
             ViewerTimeHelper.CurrentDisplayMode = mode;
         }
     }
@@ -187,7 +207,7 @@ public sealed class ViewerListItemNamesRenderTests
     [Fact]
     public void ExcludedDatabasesDialog_RowsReadAsTheDatabaseNameTheCheckboxShows()
     {
-        var names = StaTestThread.Run(() =>
+        var names = StaTestThread.Run(() => WithTheme(() =>
         {
             var dialog = new ExcludedDatabasesDialog(
                 new ViewerDataService("Host=127.0.0.1;Port=1;Database=darling;Username=darling"), new MonitoredServerRow(), "test");
@@ -195,7 +215,7 @@ public sealed class ViewerListItemNamesRenderTests
             list.ItemsSource = ExcludedDatabasesDialog.BuildDatabaseItems(new[] { "Prod_Reporting", "Sales" }, new[] { "Sales" });
             LayOut((FrameworkElement)dialog.Content);
             return NamesOf(list);
-        });
+        }));
 
         AssertReads(new[] { "Prod_Reporting", "Sales" }, names);
     }
@@ -203,7 +223,7 @@ public sealed class ViewerListItemNamesRenderTests
     [Fact]
     public void FinOpsTab_DatabaseSizeBarsReadAsTheDatabaseAndItsSizeLabel()
     {
-        var (names, expected) = StaTestThread.Run(() =>
+        var (names, expected) = StaTestThread.Run(() => WithTheme(() =>
         {
             var tab = new FinOpsTab();
             var list = (ItemsControl)tab.FindName("FinOpsDbSizeChart")!;
@@ -216,7 +236,7 @@ public sealed class ViewerListItemNamesRenderTests
             Reveal(list);
             LayOut(tab);
             return (NamesOf(list), rows.Select(r => r.DatabaseName + ", " + r.SizeLabel).ToList());
-        });
+        }));
 
         AssertReads(expected, names);
     }
@@ -224,7 +244,7 @@ public sealed class ViewerListItemNamesRenderTests
     [Fact]
     public void MainWindow_TagPillsReadAsTheirNames_AndRecommendationSectionsAndCardsAsTheirHeadings()
     {
-        var (pills, sections, cards, expectedSections, expectedCards) = StaTestThread.Run(() => WithTimeMode(() =>
+        var (pills, sections, cards, expectedSections, expectedCards) = StaTestThread.Run(() => WithTheme(() =>
         {
             var shell = new MainWindow();
 
