@@ -1297,6 +1297,18 @@ public class ScheduleManager
         return CollectorDeltaCalculator.DeltaFrequencyError(collectorName, frequencyMinutes);
     }
 
+    /// <summary>
+    /// #11263: why a Look back can't be honored, or null when it can. The editor's column is named Look back (days)
+    /// and deletes nothing, so the refusal names Look back. A Look back under a day
+    /// is refused. The editor shows this message before saving.
+    /// </summary>
+    internal static string? LookBackError(string collectorName, int lookBackDays)
+    {
+        return lookBackDays < 1
+            ? $"'{collectorName}': Look back (days) must be at least 1."
+            : null;
+    }
+
     /// <summary>The note the editor shows beside the run time: Lite collects only while it is open (#4938).</summary>
     internal const string RunAtLiteClosedNote =
         "Lite collects only while it is open. If Lite is closed at this time, that day's run is skipped.";

@@ -523,8 +523,9 @@ def _walk_classes(root: str):
             yield suite, relfile, name, set(traits)
 
 
-def scan_classes(root: str = ROOT) -> dict[str, dict[str, set[str]]]:
-    """{suite: {simple class name: {"Key=Value", ...}}} read from the test sources."""
+def scan_classes(root: str = ROOT, reads: bool = True) -> dict[str, dict[str, set[str]]]:
+    """{suite: {simple class name: {"Key=Value", ...}}} read from the test sources. reads=False leaves out the Reads=Lite and
+    Reads=Darling traits (#11284): finding them blanks the strings and comments of every source file, which is most of the cost."""
     out: dict[str, dict[str, set[str]]] = {suite: {} for suite in SUITE_DIRS}
     for suite, _file, name, traits in _walk_classes(root):
         out[suite].setdefault(name, set()).update(traits)
@@ -544,7 +545,8 @@ def scan_classes(root: str = ROOT) -> dict[str, dict[str, set[str]]]:
             if c not in holds:
                 t.add(NO_TESTS_TRAIT)
     # #5961: Reads=Lite / Reads=Darling are derived from the source, not read off a [Trait] attribute.
-    with_reads_traits(out, root)
+    if reads:
+        with_reads_traits(out, root)
     return out
 
 
@@ -3523,7 +3525,8 @@ def pinned_classes(root: str, files: "list[str]", limit: int = PINNED_CLASS_LIMI
             continue
     if not live:
         return [], [f"{len(changed)} Darling.Tests file(s) changed, none of them a live class (no DARLING_TEST_PG or LiveClock)"]
-    discovered = scan_classes(root)["darling"]
+    # #11284: only NO_TESTS_TRAIT is read below, so skip the Reads=Lite scan, which is most of the cost of a class scan.
+    discovered = scan_classes(root, reads=False)["darling"]
     listed = listed_checker(root)
     names = sorted({name for suite, rel, name, _t in _walk_classes(root)
                     if suite == "darling" and rel in live and NO_TESTS_TRAIT not in discovered.get(name, set())
