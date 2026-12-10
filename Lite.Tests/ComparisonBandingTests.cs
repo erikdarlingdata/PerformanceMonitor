@@ -899,7 +899,7 @@ public sealed class ComparisonBandingTests
         Assert.False(folded.TryGetProperty("worse", out _));
         Assert.Equal(
             new[] { "io_pressure", "parallelism", "NEW_ISSUE_WAIT", "SEV_STABLE_WAIT", "SEV_PRESENCE_WAIT" }.OrderBy(n => n, StringComparer.Ordinal),
-            families.Where(f => f != folded).Select(f => f.GetProperty("family").GetString()!).OrderBy(n => n, StringComparer.Ordinal));
+            families.Select(f => f.GetProperty("family").GetString()!).Where(n => n != "stable_negligible").OrderBy(n => n, StringComparer.Ordinal));
 
         Assert.Equal(102, result.FamiliesStable); // 100 folded + the two stable ones with a severity
         Assert.Equal(102, JsonSerializer.SerializeToElement(result.SummaryPayload()).GetProperty("families_stable").GetInt32());
