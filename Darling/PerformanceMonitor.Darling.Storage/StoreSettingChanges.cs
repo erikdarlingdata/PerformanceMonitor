@@ -74,14 +74,6 @@ public sealed record StoreSettingChange(
 /// or from any other source (default, configuration file, command line and the rest) is a change, as is any move of the value or of <c>pending_restart</c>.
 /// The read hides stored rows of that flip kind as well, so no migration rewrites history.</para>
 ///
-/// <para><b>A pending_restart move needs a reload (#11217).</b> <c>pg_settings.pending_restart</c> is the flag in the backend that answers too, so one
-/// that processed a reload reads <c>true</c> and a connection the pool opened later can read <c>false</c>, with the value and the configuration
-/// unchanged. A move of <c>pending_restart</c> alone writes a row only when <c>pg_conf_load_time()</c> is later than the setting's newest change row,
-/// or than the time it was first tracked when it has none: the server reloaded since the setting was last written down. That row is the one for the
-/// reload, and a later flip at the same load time is after the row, so it writes none and leaves the state as it is. A move of the value, or of the
-/// source to or from one the backend does not decide, still writes its row with every field that moved, <c>pending_restart</c> included. The read
-/// hides stored rows of the pending_restart kind that no reload separates from the setting's row before.</para>
-///
 /// <para><b>Baseline.</b> The first capture on a store, and the first after the rung, finds the state empty: it stores every setting and writes no
 /// change row. <see cref="StoreSettingCapture.IsBaseline"/> says so.</para>
 ///
@@ -164,23 +156,6 @@ CREATE INDEX IF NOT EXISTS ix_store_setting_changes_seen
     /// <summary>The same test over a stored change row, for the read.</summary>
     private const string StoredFlipSql = "coalesce(old_source IN " + ConnectionVaryingSourcesSql + " AND new_source IN " + ConnectionVaryingSourcesSql + ", false)";
 
-    /// <summary>
-    /// SQL that is true when the reading's <c>pending_restart</c> (<c>c</c>) differs from the state's (<c>{alias}</c>) and the server has loaded its configuration
-    /// since the setting was last written down: after the setting's newest change row, or after it was first tracked when it has none. A
-    /// <c>pending_restart</c> move with the same configuration load time is not a change, since the flag is per backend and the service reads on a pooled
-    /// connection (#11217). A NULL load time is not later than anything, so it is no reload. The newest-row lookup runs only for a setting whose flag differs.
-    /// </summary>
-    private static string PendingMovedSql(string alias) =>
-        "(" + alias + ".pending_restart IS DISTINCT FROM c.pending_restart"
-        + " AND timezone('UTC', pg_catalog.pg_conf_load_time()) > coalesce((SELECT max(h.seen_at) FROM collect.store_setting_changes AS h WHERE h.setting_name = c.name), "
-        + alias + ".tracked_since))";
-
-    /// <summary>The test for the change row, over the state's row <c>s</c>.</summary>
-    private static readonly string StatePendingMovedSql = PendingMovedSql("s");
-
-    /// <summary>The test for the refresh of the state, over the old row <c>o</c>.</summary>
-    private static readonly string RefreshPendingMovedSql = PendingMovedSql("o");
-
     /// <summary>The server's own settings, one row each. A role that cannot read a value gets NULL for it.</summary>
     public const string ReadSettingsSql = @"
 SELECT name, setting, unit, source, sourcefile, sourceline, pending_restart
@@ -191,7 +166,7 @@ FROM pg_catalog.pg_settings";
     /// readings as parallel arrays (name, setting, unit, source, sourcefile, sourceline, pending_restart). Returns the change rows written, the state rows
     /// stored or refreshed, the state rows dropped, and the state's size before the pass.
     /// </summary>
-    public static readonly string CaptureSql = @"
+    public const string CaptureSql = @"
 WITH cur AS MATERIALIZED
 (
     SELECT n AS name, s AS setting, u AS unit, o AS source, f AS sourcefile, l AS sourceline, p AS pending_restart
@@ -207,8 +182,7 @@ changed AS
            s.pending_restart, c.pending_restart
     FROM cur AS c
     JOIN collect.store_setting_state AS s ON s.setting_name = c.name
-    WHERE s.setting IS DISTINCT FROM c.setting
-       OR " + StatePendingMovedSql + @"
+    WHERE (s.setting, s.pending_restart) IS DISTINCT FROM (c.setting, c.pending_restart)
        OR (s.source IS DISTINCT FROM c.source AND NOT " + StateFlipSql + @")
     RETURNING 1
 ),
@@ -220,9 +194,8 @@ stored AS
     FROM cur AS c
     LEFT JOIN collect.store_setting_state AS o ON o.setting_name = c.name
     WHERE o.setting_name IS NULL
-       OR (o.setting, o.unit, o.sourcefile, o.sourceline)
-          IS DISTINCT FROM (c.setting, c.unit, c.sourcefile, c.sourceline)
-       OR " + RefreshPendingMovedSql + @"
+       OR (o.setting, o.unit, o.sourcefile, o.sourceline, o.pending_restart)
+          IS DISTINCT FROM (c.setting, c.unit, c.sourcefile, c.sourceline, c.pending_restart)
        OR (o.source IS DISTINCT FROM c.source AND NOT " + RefreshFlipSql + @")
     ON CONFLICT (setting_name) DO UPDATE
     SET setting = EXCLUDED.setting,
@@ -264,33 +237,18 @@ FROM collect.store_setting_state";
     /// <summary>
     /// The changes since a time, newest first, for one setting or all of them. <c>$1</c> the window start (naive UTC), <c>$2</c> the setting's name or
     /// NULL, <c>$3</c> the fetch size (the page's limit plus one). The name filter is in the WHERE, ahead of the LIMIT, and matches the whole name in
-    /// any case. Two kinds of stored row are left out in the same WHERE, so older rows of that kind never crowd the real changes out of a page. A row whose
-    /// value and <c>pending_restart</c> did not move and whose source only flipped between two <see cref="ConnectionVaryingSourcesSql"/> (#10087). And a
-    /// row whose value did not move, whose source did not move or only flipped, and whose <c>pending_restart</c> did, when the server had not loaded its
-    /// configuration since the setting's row before it (#11217): that is the per backend flag reading differently, and the recorder no longer writes it.
-    /// A first row of a setting, and one with no load time, is kept. The row before is found with <c>lag</c> over every stored row of the setting,
-    /// not only the window's, so a row at the window's edge is judged against the row that really precedes it.
+    /// any case. A stored row whose value and <c>pending_restart</c> did not move and whose source only flipped between two
+    /// <see cref="ConnectionVaryingSourcesSql"/> is left out in the same WHERE, so older rows of that kind never crowd the real changes out of a page.
     /// </summary>
     public const string ListSql = @"
-WITH h AS
-(
-    SELECT change_id, seen_at, conf_load_time, setting_name, unit, old_value, new_value, old_source, new_source,
-           old_sourcefile, new_sourcefile, old_sourceline, new_sourceline, old_pending_restart, new_pending_restart,
-           lag(seen_at) OVER (PARTITION BY setting_name ORDER BY change_id) AS previous_seen_at
-    FROM collect.store_setting_changes
-    WHERE ($2::text IS NULL OR lower(setting_name) = lower($2::text))
-)
 SELECT change_id, seen_at, conf_load_time, setting_name, unit, old_value, new_value, old_source, new_source,
        old_sourcefile, new_sourcefile, old_sourceline, new_sourceline, old_pending_restart, new_pending_restart
-FROM h
+FROM collect.store_setting_changes
 WHERE seen_at >= $1
+  AND ($2::text IS NULL OR lower(setting_name) = lower($2::text))
   AND NOT (old_value IS NOT DISTINCT FROM new_value
            AND old_pending_restart IS NOT DISTINCT FROM new_pending_restart
            AND " + StoredFlipSql + @")
-  AND NOT (old_value IS NOT DISTINCT FROM new_value
-           AND old_pending_restart IS DISTINCT FROM new_pending_restart
-           AND (old_source IS NOT DISTINCT FROM new_source OR " + StoredFlipSql + @")
-           AND NOT coalesce(conf_load_time > previous_seen_at, true))
 ORDER BY seen_at DESC, change_id DESC
 LIMIT $3";
 
