@@ -140,6 +140,27 @@ WHERE server_id = {ServerId};", ct);
                     throw new InvalidOperationException($"the {name} form at limit {limit}: {e.Message}", e);
                 }
             }
+
+            /* The seed reaches what the change could get wrong: the sample of the product's own statement is the text table's where it
+               has one, else the greatest inline text of the key's recent rows, and a key whose products pass 2^63 is in the answer. */
+            var (sql, bind) = Statement(s, plan, old: false, 5000);
+            await using var command = new NpgsqlCommand(sql, s.Connection) { CommandTimeout = 300 };
+            bind(command);
+            var texts = new Dictionary<long, string?>();
+            await using (var reader = await command.ExecuteReaderAsync(ct))
+            {
+                var queryId = reader.GetOrdinal("query_id");
+                var sample = reader.GetOrdinal("query_text_sample");
+                while (await reader.ReadAsync(ct))
+                {
+                    texts[reader.GetInt64(queryId)] = reader.IsDBNull(sample) ? null : reader.GetString(sample);
+                }
+            }
+
+            Assert.True(texts.ContainsKey(6), $"the {name} form has no row for the query whose per-row products pass 2^63");
+            Assert.Equal("SELECT 2 /* stored only */", texts[2]);
+            Assert.Equal("SELECT 8 /* stored, not the inline one */", texts[8]);
+            Assert.StartsWith("SELECT 3 variant ", texts[3], StringComparison.Ordinal);
         }
     }
 }
