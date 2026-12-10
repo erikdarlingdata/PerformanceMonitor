@@ -437,19 +437,11 @@ WITH hours AS (
     /// with the most of its CPU, ties to the name that sorts first ordinal, a null name last (#11115), and other_databases counts the NAMED
     /// databases with CPU above 0 other than that one, from the same rows (#11116: a row with no database name is not a database anyone can
     /// name, so it is left out of the count), and unnamed_cpu says rows with no database name held CPU above 0 for the hash, which the
-    /// sentence words apart from a database (#11150).
+    /// sentence words apart from a database (#11150). The hash pass is <paramref name="ranked"/> when the caller has its own text for it
+    /// (the days form's, #11206), else the arms' per-hash rows grouped and cut in <see cref="PlanRiskRankHashPass"/>.
     /// </summary>
-    private static string PlanRiskRankSql(Func<bool, string> arms, string hoursCte = PlanRiskRankHours) => hoursCte + $@"
-per_hash AS ({arms(false)}
-),
-ranked AS (
-    SELECT p.consumer_key
-    FROM per_hash AS p
-    GROUP BY p.consumer_key
-    HAVING sum(p.cpu_ms) > 0
-    ORDER BY sum(p.cpu_ms) DESC, p.consumer_key
-    LIMIT $5
-),
+    private static string PlanRiskRankSql(Func<bool, string> arms, string hoursCte = PlanRiskRankHours, string? ranked = null) =>
+        hoursCte + (ranked ?? PlanRiskRankHashPass(arms)) + $@"
 per AS ({arms(true)}
 ),
 by_database AS (
@@ -476,6 +468,22 @@ FROM (
 ) AS r
 ORDER BY r.cpu_ms DESC, r.consumer_key
 LIMIT $5";
+
+    /// <summary>
+    /// The hash pass of <see cref="PlanRiskRankSql"/>: each arm's per-hash rows (per_hash), then the $5 hashes with the most CPU in all, ties
+    /// to the smaller hash (ranked).
+    /// </summary>
+    private static string PlanRiskRankHashPass(Func<bool, string> arms) => $@"
+per_hash AS ({arms(false)}
+),
+ranked AS (
+    SELECT p.consumer_key
+    FROM per_hash AS p
+    GROUP BY p.consumer_key
+    HAVING sum(p.cpu_ms) > 0
+    ORDER BY sum(p.cpu_ms) DESC, p.consumer_key
+    LIMIT $5
+),";
 
     /// <summary>
     /// The raw query_stats rows in one time range (<paramref name="time"/>) whose collection_time hour is one of the ranking's hours, CPU
@@ -562,8 +570,9 @@ days AS (
     /// the days of [$8, $9) whose 24 hours all hold a CPU sample come from the io daily, one row a day, and every other hour of [$6, $7) from
     /// the io hourly. The io hourly reads [$6, $8), [$9, $7) and each day of [$8, $9) that is not full as range scans, so the full days'
     /// buckets are never decompressed. A day's io daily sums are its 24 io hourly buckets' sums, so the arm sums both sources' worker_time_sum
-    /// before it converts to ms once, and its rows are the stitched form's, ties included. The database pass takes the kept hashes as a
-    /// condition on every scan. $8 is at or below $9, else the two io hourly ranges overlap.
+    /// before it converts to ms once, and its rows are the stitched form's, ties included. The hash pass ranks in one step: the rollup arm's
+    /// per-hash CPU joins the raw arms' per-hash total and the join is cut once (<see cref="PlanRiskRankDaysRanked"/>). The database pass
+    /// takes the kept hashes as a condition on every scan. $8 is at or below $9, else the two io hourly ranges overlap.
     /// </summary>
     internal static readonly string PlanRiskRankStitchedDaysSql = PlanRiskRankStitchedDaysSqlOver(PlanRiskRankHours);
 
@@ -616,13 +625,17 @@ days AS (
         AND   d.worker_time_sum IS NOT NULL
         AND   d.query_hash IS NOT NULL";
 
-    private static string PlanRiskRankStitchedDaysSqlOver(string hoursCte) => PlanRiskRankSql(byDatabase => $@"
-{PlanRiskRankRawArm("s.collection_time >= $2 AND s.collection_time < $6", byDatabase)}
-    UNION ALL
+    private static string PlanRiskRankDaysLowRaw(bool byDatabase) => PlanRiskRankRawArm("s.collection_time >= $2 AND s.collection_time < $6", byDatabase);
+
+    private static string PlanRiskRankDaysHighRaw(bool byDatabase) => PlanRiskRankRawArm("s.collection_time >= $7 AND s.collection_time <= $3", byDatabase);
+
+    /* The rollup arm, per hash or per hash and database. worker_time_sum is a sum of bigint deltas, so the bigint sum is exact and cheaper
+       than the numeric or double one (#11206). */
+    private static string PlanRiskRankDaysRollupArm(bool byDatabase) => $@"
     SELECT
         r.query_hash AS consumer_key,{(byDatabase ? @"
         r.database_name," : "")}
-        sum(r.worker_time_sum)::double precision / 1000.0 AS cpu_ms
+        sum(r.worker_time_sum::bigint)::double precision / 1000.0 AS cpu_ms
     FROM
     ({PlanRiskRankDailyScan(byDatabase)}
         UNION ALL{PlanRiskRankDayRollupScan("f.bucket >= $6 AND f.bucket < $8", byDatabase)}
@@ -640,9 +653,36 @@ days AS (
         WHERE NOT y.whole
     ) AS r{(byDatabase ? @"
     GROUP BY r.query_hash, r.database_name" : @"
-    GROUP BY r.query_hash")}
+    GROUP BY r.query_hash")}";
+
+    /* #11206: the days form's hash pass in one ranked step. The rollup arm's per-hash CPU and the raw arms' per-hash total join on the hash
+       (a hash with CPU in one side only still ranks) and the join's rows are cut once, on the two sides' sum, ties to the smaller hash. The
+       raw form has no rollup side to join, so it keeps PlanRiskRankHashPass. */
+    private static string PlanRiskRankDaysRanked() => $@"
+ranked AS (
+    SELECT coalesce(r.consumer_key, a.consumer_key) AS consumer_key
+    FROM ({PlanRiskRankDaysRollupArm(false)}
+    ) AS r
+    FULL JOIN (
+        SELECT p.consumer_key, sum(p.cpu_ms) AS cpu_ms
+        FROM ({PlanRiskRankDaysLowRaw(false)}
+            UNION ALL
+{PlanRiskRankDaysHighRaw(false)}
+        ) AS p
+        GROUP BY p.consumer_key
+    ) AS a ON a.consumer_key = r.consumer_key
+    WHERE coalesce(r.cpu_ms, 0) + coalesce(a.cpu_ms, 0) > 0
+    ORDER BY coalesce(r.cpu_ms, 0) + coalesce(a.cpu_ms, 0) DESC, coalesce(r.consumer_key, a.consumer_key)
+    LIMIT $5
+),";
+
+    /* Both days forms, the one over the hours CTE and the one over the caller's hours, come from here. The arms are the database pass's:
+       the hash pass is PlanRiskRankDaysRanked. */
+    private static string PlanRiskRankStitchedDaysSqlOver(string hoursCte) => PlanRiskRankSql(byDatabase => $@"
+{PlanRiskRankDaysLowRaw(byDatabase)}
+    UNION ALL{PlanRiskRankDaysRollupArm(byDatabase)}
     UNION ALL
-{PlanRiskRankRawArm("s.collection_time >= $7 AND s.collection_time <= $3", byDatabase)}", hoursCte + PlanRiskRankDays);
+{PlanRiskRankDaysHighRaw(byDatabase)}", hoursCte + PlanRiskRankDays, PlanRiskRankDaysRanked());
 
     /// <summary>
     /// #11206: the full-day range [From, To) the rank reads from the io daily for its rollup's whole hours [<paramref name="rollupFrom"/>,
