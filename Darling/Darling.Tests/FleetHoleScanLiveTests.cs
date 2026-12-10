@@ -143,7 +143,7 @@ public sealed class FleetHoleScanLiveTests
             await RegisterServersAsync(connection, 24, ct);
             for (var s = 0; s < 24; s++)
             {
-                await PlantAsync(connection, h0, Enumerable.Range(0, 96).ToArray(), FirstServer - s, 100, ct);
+                await PlantAsync(connection, h0, Enumerable.Range(0, 96).ToArray(), FirstServer - s, 300, ct);
             }
 
             await RefreshAsync(connection, h0, H(96), ct);
@@ -185,8 +185,6 @@ public sealed class FleetHoleScanLiveTests
                 }
             }
 
-            var oldSrc = await ExecutedSourceScansAsync(connection, TimescaleSupport.MaterializationHoleScanSql(target, materialization.Value), h0, H(95), target.BucketWidth, ct);
-            report.Add("old-sql source scans ran: " + oldSrc.Count + " sample " + (oldSrc.Count > 0 ? oldSrc[0] : ""));
             Assert.Fail("MEASURE " + string.Join(" || ", report));
         });
     }
