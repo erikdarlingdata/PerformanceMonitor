@@ -354,14 +354,14 @@ public static class DarlingPgCpuUtilizationReader
         long MemorySamples);
 
     /// <summary>date_bin buckets on <c>sample_time</c>, windowed on <c>collection_time</c> - the same split
-    /// <see cref="HistorySql"/> takes (see its own doc comment) - and NOT clamped to the window's start, on the
-    /// same terms as the SQL Server CPU trend's own bucketed query
-    /// (<c>DarlingDataReader.CpuUtilizationBucketedSql</c>): a collection can carry a sample from before the
-    /// window, and clamping would move it off the minute it actually landed on. $1 server_id, $2/$3 window
+    /// <see cref="HistorySql"/> takes (see its own doc comment) - with the first bucket clamped to the window's start
+    /// (#11218), the rule every other bucketed trend read uses and the SQL Server CPU trend's own bucketed query
+    /// (<c>DarlingDataReader.CpuUtilizationBucketedSql</c>) now shares: a window that opens inside a bucket stamps that bucket at the
+    /// window's start, and a collection's sample from before the window joins it. $1 server_id, $2/$3 window
     /// (naive UTC), $4 bucket width in minutes.</summary>
     internal static readonly string HistoryBucketedSql = $"""
         SELECT
-            date_bin(CAST($4 AS integer) * INTERVAL '1 minute', sample_time, {TrendBucketSql.OriginSql}) AS bucket_start,
+            GREATEST(date_bin(CAST($4 AS integer) * INTERVAL '1 minute', sample_time, {TrendBucketSql.OriginSql}), $2) AS bucket_start,
             AVG(cpu_percent) AS cpu_percent,
             MAX(cpu_percent) AS peak_cpu_percent,
             AVG(acu_utilization_percent) AS acu_utilization_percent,

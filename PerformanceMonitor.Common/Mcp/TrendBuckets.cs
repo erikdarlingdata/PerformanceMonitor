@@ -453,11 +453,11 @@ internal static class TrendBuckets
     /// <summary>
     /// <see cref="AggregateNote"/>'s twin for a read of LEVELS — memory, tempdb space, CPU percentages, a gauge
     /// counter (#3960) — where summing would be meaningless: each level is averaged over the bucket's samples and the
-    /// highest single sample kept as the peak. <paramref name="firstAtWindowStart"/> is false for CPU, whose points
-    /// sit on each sample's own instant and a collection can report a sample from before the window's start.
+    /// highest single sample kept as the peak. CPU says the same first-bucket sentence as the rest (#11218): its
+    /// first point is stamped at the window's start too.
     /// </summary>
-    public static string LevelNote(int bucketMinutes, bool requested, int budgetPoints, bool firstAtWindowStart = true) =>
-        $"Each point averages the samples in one {Adjective(bucketMinutes)} bucket and is stamped at the bucket's start{(firstAtWindowStart ? " (a point in the window's first bucket at the window's start)" : string.Empty)}. "
+    public static string LevelNote(int bucketMinutes, bool requested, int budgetPoints) =>
+        $"Each point averages the samples in one {Adjective(bucketMinutes)} bucket and is stamped at the bucket's start (a point in the window's first bucket at the window's start). "
         + "A level is averaged, never summed, and peak_* is the highest single sample inside the bucket, so a spike survives the rollup. "
         + Sizing(requested, budgetPoints);
 
