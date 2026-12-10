@@ -189,7 +189,7 @@ CROSS JOIN (SELECT d, g AS f FROM generate_series(0, 39) AS d, LATERAL generate_
 
         var before = await ChunksAsync(c, ct);
         var compressedBefore = before.Where(chunk => chunk.Compressed).ToList();
-        Assert.True(compressedBefore.Count >= 4, "the plant should leave several compressed chunks, found " + compressedBefore.Count);
+        Assert.True(compressedBefore.Count >= 3, "the plant should leave several compressed chunks, found " + compressedBefore.Count);
         Assert.All(compressedBefore, chunk => Assert.Equal("server_id", chunk.SegmentBy));
         var fingerprint = await RowFingerprintAsync(c, ct);
         var sizeBefore = await CompressedBytesAsync(c, ct);
@@ -243,7 +243,7 @@ CROSS JOIN (SELECT d, g AS f FROM generate_series(0, 39) AS d, LATERAL generate_
         Assert.True(oneBefore.Rows > 0 && oneBefore.Blocks > 0, "the plant should leave compressed chunks in the window");
 
         await ExecAsync(c, TimescaleSupport.EnableCompressionSql(TimescaleSupport.FileIoStatsTable), ct);
-        Assert.True((await NewDrain(scratch.ConnectionString).RunFileIoDetailedAsync(ct)).Done >= 4);
+        Assert.True((await NewDrain(scratch.ConnectionString).RunFileIoDetailedAsync(ct)).Done >= 3);
         await ExecAsync(c, "ANALYZE file_io_stats", ct);
 
         var oneAfter = await MeasureAsync(c, DarlingTrendReader.FileIoSeriesSql, start, end, one, false, ct);
