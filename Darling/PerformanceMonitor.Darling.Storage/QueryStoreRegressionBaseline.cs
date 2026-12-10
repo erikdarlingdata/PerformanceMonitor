@@ -888,7 +888,6 @@ public static class QueryStoreRegressionBaseline
             FROM latest
             WHERE rn = 1
             AND   execution_type_desc = 'Regular'
-            AND   last_execution_time >= $2
             GROUP BY database_name, query_id, plan_id
         ),
         nonregular_rows AS (
