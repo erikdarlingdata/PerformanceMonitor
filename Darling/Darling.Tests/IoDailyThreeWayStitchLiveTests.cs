@@ -307,8 +307,8 @@ public sealed class IoDailyThreeWayStitchLiveTests
 
     /* One row per day from firstDaysAgo to lastDaysAgo days before today, hourOffset hours past midnight, into the view's materialization. The INSERT
        names every column: the grouping columns by name, every number 1, every hash and handle one value, anything else NULL. */
-    internal static async Task SeedAsync(NpgsqlConnection connection, string view, DateTime today, int firstDaysAgo, int lastDaysAgo, int hourOffset, CancellationToken ct,
-        int serverId = ServerId, string? hash = null, int rowsPerDay = 1)
+    private static async Task SeedAsync(NpgsqlConnection connection, string view, DateTime today, int firstDaysAgo, int lastDaysAgo, int hourOffset, CancellationToken ct,
+        int serverId = ServerId, string? hash = null)
     {
         var materialization = await TimescaleSupport.ResolveMaterializationAsync(connection, view, ct);
         Assert.NotNull(materialization);
@@ -330,7 +330,6 @@ public sealed class IoDailyThreeWayStitchLiveTests
                 {
                     "server_id" => serverId.ToString(CultureInfo.InvariantCulture),
                     "query_hash" when hash is not null => hash,
-                    "query_hash" when rowsPerDay > 1 => "decode(lpad(to_hex(h), 8, '0'), 'hex')",
                     "server_name" => "'" + ServerName + "'",
                     "database_name" => "'db'",
                     "bucket" => "$1::timestamp - make_interval(days => g) + make_interval(hours => $2)",
@@ -344,10 +343,10 @@ public sealed class IoDailyThreeWayStitchLiveTests
 
         Assert.Contains("\"bucket\"", columns);
         await using var seed = new NpgsqlCommand(
-            $"INSERT INTO {relation} ({string.Join(", ", columns)}) SELECT {string.Join(", ", values)} FROM generate_series({firstDaysAgo}, {lastDaysAgo}) AS g CROSS JOIN generate_series(1, {rowsPerDay}) AS h", connection);
+            $"INSERT INTO {relation} ({string.Join(", ", columns)}) SELECT {string.Join(", ", values)} FROM generate_series({firstDaysAgo}, {lastDaysAgo}) AS g", connection);
         seed.Parameters.AddWithValue(today);
         seed.Parameters.AddWithValue(hourOffset);
-        Assert.Equal((lastDaysAgo - firstDaysAgo + 1) * rowsPerDay, await seed.ExecuteNonQueryAsync(ct));
+        Assert.Equal(lastDaysAgo - firstDaysAgo + 1, await seed.ExecuteNonQueryAsync(ct));
     }
 
     private static string Literal(DateTime at) => string.Create(CultureInfo.InvariantCulture, $"TIMESTAMP '{at:yyyy-MM-dd HH:mm:ss}'");

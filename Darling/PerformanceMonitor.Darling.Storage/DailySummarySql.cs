@@ -1062,19 +1062,16 @@ public static class DailySummarySql
                 FROM {successorCeilingFrom}
                 """;
 
-        /* #11247: at daily width over the daily relations the successor arm counts one day at a time: a day spine, and per day the DISTINCT
+        /* #11247: with the io daily above the interval daily the successor arm counts one day at a time: a day spine, and per day the DISTINCT
            query_hash of that one midnight bucket, counted in place. No (day, query_hash) pair crosses a worker and no second aggregate runs.
-           The hourly tiers and the held daily keep the pair form (their buckets are not at midnight, or the pairs are the held daily's). */
-        var successorArm = successorDaily is null && successorWidth == 86400
-            ? ioDailyRelation is null
-                ? $"""
-                    ({DailyCountLeg(successor, $"GREATEST($2::timestamp, {boundary})", "$3::timestamp", $"s.bucket >= {boundary}")})
-                    """
-                : $"""
-                    ({DailyCountLeg(successor, $"GREATEST($2::timestamp, {boundary})", $"LEAST($3::timestamp, {ioBoundaryLiteral})", $"s.bucket >= {boundary} AND s.bucket < {ioBoundaryLiteral}")}
-                     UNION ALL
-                     {DailyCountLeg(ioDailyRelation, $"GREATEST($2::timestamp, {ioBoundaryLiteral}, {boundary})", "$3::timestamp", $"s.bucket >= {ioBoundaryLiteral}")})
-                    """
+           The hourly tiers and the held daily keep the pair form (their buckets are not at midnight, or the pairs are the held daily's), and so
+           does the one-relation daily, which has not been timed against it. */
+        var successorArm = successorDaily is null && successorWidth == 86400 && ioDailyRelation is not null
+            ? $"""
+                ({DailyCountLeg(successor, $"GREATEST($2::timestamp, {boundary})", $"LEAST($3::timestamp, {ioBoundaryLiteral})", $"s.bucket >= {boundary} AND s.bucket < {ioBoundaryLiteral}")}
+                 UNION ALL
+                 {DailyCountLeg(ioDailyRelation, $"GREATEST($2::timestamp, {ioBoundaryLiteral}, {boundary})", "$3::timestamp", $"s.bucket >= {ioBoundaryLiteral}")})
+                """
             : $"""
                 SELECT x.d, COUNT(x.query_hash) AS c
                 FROM (
