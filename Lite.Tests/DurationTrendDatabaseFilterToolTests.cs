@@ -325,7 +325,7 @@ public sealed class DurationTrendDatabaseFilterToolTests : IClassFixture<SharedD
             await SeedQueryStatsAsync(Minute(10 + (i * 10)), "DbA", 60 + i);
         }
 
-        var reply = await McpQueryTools.GetQueryDurationTrend(_service, _serverManager, ServerName, 168);
+        var reply = await McpQueryTools.GetQueryDurationTrend(_service, _serverManager, ServerName, 168, bucket_minutes: 10);
 
         AssertHeldToTheBudgetKeepingTheNewest(reply, Minute(10));
     }
@@ -338,7 +338,7 @@ public sealed class DurationTrendDatabaseFilterToolTests : IClassFixture<SharedD
             await SeedProcedureStatsAsync(Minute(10 + (i * 10)), "DbA", 60 + i);
         }
 
-        var reply = await McpQueryTools.GetProcedureDurationTrend(_service, _serverManager, ServerName, 168);
+        var reply = await McpQueryTools.GetProcedureDurationTrend(_service, _serverManager, ServerName, 168, bucket_minutes: 10);
 
         AssertHeldToTheBudgetKeepingTheNewest(reply, Minute(10));
     }

@@ -43,17 +43,17 @@ public sealed class DurationTrendResponseBudgetLiveTests
     public Task QueryDurationTrend_AWeekOfPoints_IsHeldToTheBudget_KeepingTheNewest() =>
         RunAsync(
             SeedQueryAsync,
-            (postgres, asOf, ct) => DarlingMcpTrendTools.GetQueryDurationTrend(postgres, ServerName, WeekHours, asOf, cancellationToken: ct),
+            (postgres, asOf, ct) => DarlingMcpTrendTools.GetQueryDurationTrend(postgres, ServerName, WeekHours, asOf, bucket_minutes: 10, cancellationToken: ct),
             (postgres, asOf, ct) => DarlingMcpTrendTools.GetQueryDurationTrend(
-                postgres, ServerName, WeekHours, asOf, null, DatabaseFilter.All, TrendBudget.Mcp(TrendBuckets.DurationMaxPoints), ct));
+                postgres, ServerName, WeekHours, asOf, 10, DatabaseFilter.All, TrendBudget.Mcp(TrendBuckets.DurationMaxPoints), ct));
 
     [Fact]
     public Task ProcedureDurationTrend_AWeekOfPoints_IsHeldToTheBudget_KeepingTheNewest() =>
         RunAsync(
             SeedProcedureAsync,
-            (postgres, asOf, ct) => DarlingMcpTrendTools.GetProcedureDurationTrend(postgres, ServerName, WeekHours, asOf, cancellationToken: ct),
+            (postgres, asOf, ct) => DarlingMcpTrendTools.GetProcedureDurationTrend(postgres, ServerName, WeekHours, asOf, bucket_minutes: 10, cancellationToken: ct),
             (postgres, asOf, ct) => DarlingMcpTrendTools.GetProcedureDurationTrend(
-                postgres, ServerName, WeekHours, asOf, null, DatabaseFilter.All, TrendBudget.Mcp(TrendBuckets.DurationMaxPoints), ct));
+                postgres, ServerName, WeekHours, asOf, 10, DatabaseFilter.All, TrendBudget.Mcp(TrendBuckets.DurationMaxPoints), ct));
 
     private static async Task RunAsync(
         Func<NpgsqlConnection, CancellationToken, DateTime, int, Task> seed,
