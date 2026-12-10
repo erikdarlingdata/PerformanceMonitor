@@ -255,8 +255,8 @@ public sealed class QueryStoreIntervalWideGateTests
         Assert.False(QueryStoreIntervalWide.CadenceAllowsBelowFloor(5, null));
 
     [Fact]
-    public void PurgeEdgeMargin_IsOneDayTwoHours() =>
-        Assert.Equal(TimeSpan.FromHours(26), QueryStoreIntervalWide.PurgeEdgeMargin);
+    public void PurgeEdgeMargin_IsOneDayThreeHoursTenMinutes() =>
+        Assert.Equal(TimeSpan.FromHours(27) + TimeSpan.FromMinutes(10), QueryStoreIntervalWide.PurgeEdgeMargin);
 
     [Fact]
     public void ExactBelowFloorStart_NoFloorOrFloorAtOrBelowWindowStart_IsNull()

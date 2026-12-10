@@ -648,10 +648,12 @@ SELECT EXISTS
     public static readonly TimeSpan MaxBelowFloorCadence = TimeSpan.FromMinutes(60);
 
     /// <summary>How far past <c>first_execution_time</c> a deleted interval's last snapshot can still land in raw:
-    /// one interval length, plus the slowest allowed collection cadence, plus the collector's catch-up cap. The
+    /// one interval length, plus the collector's catch-up cap, plus its replica look-back
+    /// (<see cref="QueryStoreReplicaRouting.MaxLookBack"/>, #11207), plus <see cref="MaxBelowFloorCadence"/> of slack. The
     /// per-server reads of the table also use it as their <c>first_execution_time</c> floor
     /// (<see cref="PurgeEdgeMarginSql"/>, #4605).</summary>
-    public static readonly TimeSpan PurgeEdgeMargin = IntervalSpanMargin + MaxBelowFloorCadence + WatermarkPolicy.MaxCatchup;
+    public static readonly TimeSpan PurgeEdgeMargin =
+        IntervalSpanMargin + WatermarkPolicy.MaxCatchup + QueryStoreReplicaRouting.MaxLookBack + MaxBelowFloorCadence;
 
     /// <summary>
     /// <see cref="PurgeEdgeMargin"/> as a Postgres interval literal (rounded UP to whole minutes, so the SQL form
@@ -665,16 +667,23 @@ SELECT EXISTS
     /// before the heap and, where the wide btree exists, is the lower end of the range that btree scans (the upper end is
     /// <see cref="FirstExecUpperSlackSql"/>, #5523). The Custom Views route, for all
     /// servers or some, does not carry the floor (see <c>ComposeCompiler.BuildFactRelation</c>).
-    /// <para><b>Why no row is lost.</b> The collector keeps only intervals with <c>end_time &gt; @cutoff_time</c>,
-    /// and the cutoff is never more than <see cref="WatermarkPolicy.MaxCatchup"/> before the row's
-    /// <c>collection_time</c> (<c>WatermarkPolicy.ClampCatchup</c>: <c>C - MaxCatchup</c> with no watermark).
+    /// <para><b>Why no row is lost (#11207).</b> The collector keeps only intervals with <c>end_time &gt; @cutoff_time</c>.
+    /// Its cutoff is <c>max(W, C - MaxCatchup)</c> (<c>WatermarkPolicy.ClampCatchup</c>; <c>C - MaxCatchup</c> with no
+    /// watermark), or <c>W - L</c> when the read looks back at a replica and the clamp did not fire
+    /// (<c>QueryStoreReplicaRouting.ComputeCutoff</c>), where <c>W</c> is the stored watermark and <c>L</c> is at most
+    /// <see cref="QueryStoreReplicaRouting.MaxLookBack"/>. A clamp that did not fire means <c>W &gt;= C - MaxCatchup</c>, so
+    /// the cutoff is never more than <c>MaxCatchup + L</c> before the row's <c>collection_time</c> <c>C</c>.
     /// Backfill slices span at most <c>QueryStoreBackfillState.MaxSliceSpan</c> (no more than
-    /// <see cref="WatermarkPolicy.MaxCatchup"/>) and stamp the slice ceiling as <c>collection_time</c>. An interval
-    /// spans at most <see cref="IntervalSpanMargin"/>, and <c>first_execution_time</c> lies inside it. So every row
-    /// has <c>first_execution_time &gt; collection_time - (IntervalSpanMargin + MaxCatchup)</c>, and this margin is
-    /// that bound plus <see cref="MaxBelowFloorCadence"/> of slack. The upsert copies each row's
-    /// <c>collection_time</c> from its raw snapshot (never <c>now()</c>), so the two stored values the collector
-    /// compared are the two the read compares: clock skew adds nothing.</para>
+    /// <see cref="WatermarkPolicy.MaxCatchup"/>), look back by nothing, and stamp the slice ceiling as <c>collection_time</c>.
+    /// An interval spans at most <see cref="IntervalSpanMargin"/>, and <c>first_execution_time</c> lies inside it. So every
+    /// row has <c>first_execution_time &gt; collection_time - (IntervalSpanMargin + MaxCatchup + MaxLookBack)</c>, the
+    /// bound <see cref="QueryStoreCollectionCeiling"/> places on <c>collection_time</c> too, and this margin is that bound
+    /// plus <see cref="MaxBelowFloorCadence"/> of slack. The gap between two collections is not a term of the bound: the
+    /// cutoff is measured from the row's own <c>collection_time</c>, so a slow cadence cannot lengthen it. The slack stays
+    /// because the covering-index close rule (<see cref="QueryStoreIntervalWideCoverIndex"/>) relies on it for an upsert that
+    /// lands after its row's <c>collection_time</c>. The upsert copies each row's <c>collection_time</c> from its raw
+    /// snapshot (never <c>now()</c>), so the two stored values the collector compared are the two the read compares: clock
+    /// skew adds nothing.</para>
     /// </summary>
     public static readonly string PurgeEdgeMarginSql =
         $"interval '{(long)Math.Ceiling(PurgeEdgeMargin.TotalMinutes)} minutes'";
@@ -682,14 +691,15 @@ SELECT EXISTS
     /// <summary>
     /// <see cref="PurgeEdgeMargin"/> with the interval term (<see cref="IntervalSpanMargin"/>, one day, the longest
     /// interval Query Store allows) replaced by the longest interval the server has actually had (#5882):
-    /// <c>longestSpan + <see cref="MaxBelowFloorCadence"/> + <see cref="WatermarkPolicy.MaxCatchup"/></c>, the same
-    /// argument <see cref="PurgeEdgeMarginSql"/>'s summary makes with a shorter span. At a 60-minute interval that is
-    /// three hours instead of 26, so the read of a 24-hour window no longer takes yesterday's whole partition. Never
-    /// longer than <see cref="PurgeEdgeMargin"/>, so a span above a day (not a Query Store setting) cannot widen the read.
+    /// <c>longestSpan + <see cref="WatermarkPolicy.MaxCatchup"/> + <see cref="QueryStoreReplicaRouting.MaxLookBack"/> +
+    /// <see cref="MaxBelowFloorCadence"/></c>, the same argument <see cref="PurgeEdgeMarginSql"/>'s summary makes with a
+    /// shorter span (#11207). At a 60-minute interval that is four hours ten minutes instead of 27 hours ten minutes, so the
+    /// read of a 24-hour window no longer takes yesterday's whole partition. Never longer than
+    /// <see cref="PurgeEdgeMargin"/>, so a span above a day (not a Query Store setting) cannot widen the read.
     /// </summary>
     public static TimeSpan EdgeMarginFor(TimeSpan longestSpan)
     {
-        var margin = longestSpan + MaxBelowFloorCadence + WatermarkPolicy.MaxCatchup;
+        var margin = longestSpan + WatermarkPolicy.MaxCatchup + QueryStoreReplicaRouting.MaxLookBack + MaxBelowFloorCadence;
         return margin > PurgeEdgeMargin ? PurgeEdgeMargin : margin;
     }
 

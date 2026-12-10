@@ -667,7 +667,7 @@ FROM generate_series({FirstOwn}, {FirstOwn + count - 1}) AS q;", ct);
             await InsertRowAsync(connection, midnight.AddMinutes(30), 9202, ct, firstExecution: midnight.AddHours(-2));     // trailing edge, begun before midnight
 
             var margin = QueryStoreIntervalWide.EdgeMarginFor(TimeSpan.FromMinutes(60));
-            Assert.Equal(TimeSpan.FromHours(3), margin);
+            Assert.Equal(TimeSpan.FromMinutes(250), margin); /* 60 + 60 + 70 + 60: interval, catch-up, replica look-back, slack (#11207) */
             Assert.NotEqual(QueryStoreIntervalWide.PurgeEdgeMargin, margin);
             var wideDaily = DarlingDataReader.QueryStoreTopDailyTableSql;
             var narrowDaily = QueryStoreIntervalWide.WithEdgeMargin(wideDaily, QueryStoreIntervalWide.EdgeMarginSqlFor(margin));
