@@ -301,8 +301,63 @@ public static class DurationTrendRouting
             ? "\n            WHERE EXISTS (SELECT 1 FROM hourly WHERE matched_rows > 0)"
             : "";
 
+        /* #11226: the Past week form read the rollup at (database, query, statement) grain, a row per distinct query per hour, 168 times over, where the
+           per-collection summary (QueryStatsCollectionSummary) holds one row per database per collection. For the hours the summary covers, the hours are
+           summed from it: the same two sums the rollup holds (the rollup's WHERE leaves out the rows whose interval is 0, which carry 0 deltas, so a summary
+           row of only such rows, max_interval 0, is left out here too and a collection of mixed rows adds the same sums), one hour per bucket exactly as
+           the rollup stamps it. Only WHOLE hours are read from it (the hour starts at or after $2 and has ended by $3), so the newest partial hour is never
+           a low-reading bucket, which is also what the rollup does while that hour is not yet materialized. The covering test is the raw trend's
+           (RawCollectionsCte), taken at the first whole hour: the summary's oldest row and the server's floor are at or before it, and no raw collection
+           lies after the summary's newest row. A window the summary does not cover, or a server with no summary row, reads the rollup as before. */
+        var coverCte = fromSummary ? $"""
+            WITH summary_cover AS
+            (
+                SELECT COALESCE(s.oldest <= first_hour.at, false)
+                       AND COALESCE((SELECT f.valid_from FROM {QueryStatsCollectionSummary.FloorTable} AS f WHERE f.server_id = $1) <= first_hour.at, true)
+                       AND NOT EXISTS
+                           (
+                               SELECT 1
+                               FROM query_stats AS q
+                               WHERE q.server_id = $1
+                               AND   q.collection_time > s.newest
+                               AND   q.collection_time < $3
+                           ) AS covered
+                FROM
+                (
+                    SELECT MIN(collection_time) AS oldest, MAX(collection_time) AS newest
+                    FROM {QueryStatsCollectionSummary.Table}
+                    WHERE server_id = $1
+                ) AS s
+                CROSS JOIN (SELECT date_trunc('hour', $2::timestamp - INTERVAL '1 microsecond') + INTERVAL '1 hour' AS at) AS first_hour
+            ),
+            """ : "WITH";
+        var hourlySource = fromSummary ? $"""
+                (
+                    SELECT date_trunc('hour', collection_time) AS bucket, database_name, sum_elapsed AS elapsed_time_sum, sum_exec AS execution_count_sum, n AS row_count
+                    FROM {QueryStatsCollectionSummary.Table}
+                    WHERE server_id = $1
+                    AND   collection_time >= $2
+                    AND   date_trunc('hour', collection_time) >= $2
+                    AND   date_trunc('hour', collection_time) + INTERVAL '1 hour' <= $3
+                    AND   max_interval IS DISTINCT FROM 0
+                    AND   (SELECT covered FROM summary_cover)
+                    UNION ALL
+                    SELECT bucket, database_name, elapsed_time_sum, execution_count_sum, 1
+                    FROM {hourlyView}
+                    WHERE server_id = $1
+                    AND   bucket >= $2
+                    AND   bucket < $3
+                    AND   NOT (SELECT covered FROM summary_cover)
+                ) AS src
+            """ : $"""
+                {hourlyView}
+                WHERE server_id = $1
+                AND   bucket >= $2
+                AND   bucket < $3
+            """;
+
         return $"""
-            WITH hourly AS
+            {coverCte} hourly AS
             (
                 SELECT
                     bucket,
@@ -889,9 +944,15 @@ stored AS
     /// (a SUCCESS run of the collector, no raw row) count as zero work, so a quiet hour is in the bucket's seconds as it is on a
     /// store that kept the idle rows; off, the text is unchanged.
     /// </summary>
-    public static string BuildBucketedHourlyTrendSql(string hourlyView, bool withDatabaseFilter = false, bool coverIdleHours = false, bool withProcedureFilter = false)
+    public static string BuildBucketedHourlyTrendSql(string hourlyView, bool withDatabaseFilter = false, bool coverIdleHours = false, bool withProcedureFilter = false, bool fromSummary = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(hourlyView);
+        /* #11226: the summary arm is the plan-cache query trend's (query_stats), database-filtered, and no procedure read takes it. */
+        if (fromSummary && (!withDatabaseFilter || coverIdleHours || withProcedureFilter))
+        {
+            throw new ArgumentException("The summary arm is the database-filtered query_stats read.", nameof(fromSummary));
+        }
+
         /* #6303: one procedure of the procedure rollups (they group by schema_name, object_name): $5 the name, the width $6. */
         if (withProcedureFilter && (!withDatabaseFilter || !coverIdleHours))
         {
@@ -904,10 +965,11 @@ stored AS
         var match = withProcedureFilter
             ? $"($4::text[] IS NULL OR database_name = ANY($4)) AND {ProcedureFullNameMatchSql}"
             : "$4::text[] IS NULL OR database_name = ANY($4)";
+        var matchedRows = fromSummary ? $"COALESCE(SUM(row_count) FILTER (WHERE {match}), 0)::bigint" : $"COUNT(*) FILTER (WHERE {match})";
         var sums = withDatabaseFilter
             ? $"COALESCE(SUM(elapsed_time_sum) FILTER (WHERE {match}), 0) / 1000.0 AS elapsed_ms,\n"
               + $"                    COALESCE(SUM(execution_count_sum) FILTER (WHERE {match}), 0) AS executions,\n"
-              + $"                    COUNT(*) FILTER (WHERE {match}) AS matched_rows"
+              + $"                    {matchedRows} AS matched_rows"
             : "SUM(elapsed_time_sum) / 1000.0 AS elapsed_ms,\n"
               + "                    SUM(execution_count_sum) AS executions";
         var windowHasRows = withDatabaseFilter
@@ -936,16 +998,68 @@ stored AS
             : "";
         var source = coverIdleHours ? "filled" : "hourly";
 
+        /* #11226: the Past week form read the rollup at (database, query, statement) grain, a row per distinct query per hour, 168 times over, where the
+           per-collection summary (QueryStatsCollectionSummary) holds one row per database per collection. For the hours the summary covers, the hours are
+           summed from it: the same two sums the rollup holds (the rollup's WHERE leaves out the rows whose interval is 0, which carry 0 deltas, so a summary
+           row of only such rows, max_interval 0, is left out here too and a collection of mixed rows adds the same sums), one hour per bucket exactly as
+           the rollup stamps it. Only WHOLE hours are read from it (the hour starts at or after $2 and has ended by $3), so the newest partial hour is never
+           a low-reading bucket, which is also what the rollup does while that hour is not yet materialized. The covering test is the raw trend's
+           (RawCollectionsCte), taken at the first whole hour: the summary's oldest row and the server's floor are at or before it, and no raw collection
+           lies after the summary's newest row. A window the summary does not cover, or a server with no summary row, reads the rollup as before. */
+        var coverCte = fromSummary ? $"""
+            WITH summary_cover AS
+            (
+                SELECT COALESCE(s.oldest <= first_hour.at, false)
+                       AND COALESCE((SELECT f.valid_from FROM {QueryStatsCollectionSummary.FloorTable} AS f WHERE f.server_id = $1) <= first_hour.at, true)
+                       AND NOT EXISTS
+                           (
+                               SELECT 1
+                               FROM query_stats AS q
+                               WHERE q.server_id = $1
+                               AND   q.collection_time > s.newest
+                               AND   q.collection_time < $3
+                           ) AS covered
+                FROM
+                (
+                    SELECT MIN(collection_time) AS oldest, MAX(collection_time) AS newest
+                    FROM {QueryStatsCollectionSummary.Table}
+                    WHERE server_id = $1
+                ) AS s
+                CROSS JOIN (SELECT date_trunc('hour', $2::timestamp - INTERVAL '1 microsecond') + INTERVAL '1 hour' AS at) AS first_hour
+            ),
+            """ : "WITH";
+        var hourlySource = fromSummary ? $"""
+                (
+                    SELECT date_trunc('hour', collection_time) AS bucket, database_name, sum_elapsed AS elapsed_time_sum, sum_exec AS execution_count_sum, n AS row_count
+                    FROM {QueryStatsCollectionSummary.Table}
+                    WHERE server_id = $1
+                    AND   collection_time >= $2
+                    AND   date_trunc('hour', collection_time) >= $2
+                    AND   date_trunc('hour', collection_time) + INTERVAL '1 hour' <= $3
+                    AND   max_interval IS DISTINCT FROM 0
+                    AND   (SELECT covered FROM summary_cover)
+                    UNION ALL
+                    SELECT bucket, database_name, elapsed_time_sum, execution_count_sum, 1
+                    FROM {hourlyView}
+                    WHERE server_id = $1
+                    AND   bucket >= $2
+                    AND   bucket < $3
+                    AND   NOT (SELECT covered FROM summary_cover)
+                ) AS src
+            """ : $"""
+                {hourlyView}
+                WHERE server_id = $1
+                AND   bucket >= $2
+                AND   bucket < $3
+            """;
+
         return $"""
-            WITH hourly AS
+            {coverCte} hourly AS
             (
                 SELECT
                     bucket,
                     {sums}
-                FROM {hourlyView}
-                WHERE server_id = $1
-                AND   bucket >= $2
-                AND   bucket < $3
+                FROM {hourlySource}
                 GROUP BY bucket
             ){filled}
             SELECT

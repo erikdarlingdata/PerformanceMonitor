@@ -1479,15 +1479,16 @@ public static class DarlingRetention
             }
             /* collect.query_stats_collection (#9147, V286): the per-collection summary of query_stats that the duration trend reads for a window
                its oldest row covers. NOT in CollectorCatalog.All (the collector runner's COPY transaction writes it), so the loop above skips it.
-               It ages with the raw collector it summarises, at the same resolved days as query_stats (EffectivePurgeRetentionDays, so a
-               per-collector override moves both), in the same pass as the raw purge above, so the read never shows a collection raw has dropped:
-               raw holds a chunk past that cutoff when a purge gate holds it, which only leaves raw with MORE than the summary, and a window the
-               summary no longer covers reads raw. A plain table with a plain time-sliced DELETE on both store kinds; about one row per database per
+               #11226: it ages at the resolved days of query_stats (EffectivePurgeRetentionDays), but never under
+               QueryStatsCollectionSummary.MinimumRetentionDays: the Past week form of the trend sums its hours from it, and raw holds four. It
+               therefore outlives the raw rows of the days between (the read takes a summary only where it covers the window, so that is only
+               more history), in the same pass as the raw purge above. Raw holds a chunk past the cutoff when a purge gate holds it, which only leaves
+               raw with MORE than the summary, and a window the summary no longer covers reads raw. A plain table with a plain time-sliced DELETE on both store kinds; about one row per database per
                collection, so a slice is a small fraction of a raw slice. Failure-isolated like every sibling. */
             var queryStatsSummaryDeleted = await PurgeOneAsync(
                 postgres, QueryStatsCollectionSummary.Table,
                 TimeSlicedDeleteSql(QueryStatsCollectionSummary.Table, "collection_time"),
-                utcNow.AddDays(-queryStatsSummaryDays), logger, cancellationToken,
+                utcNow.AddDays(-Math.Max(queryStatsSummaryDays, QueryStatsCollectionSummary.MinimumRetentionDays)), logger, cancellationToken,
                 pacer: walPacer);
             if (queryStatsSummaryDeleted is not null)
             {

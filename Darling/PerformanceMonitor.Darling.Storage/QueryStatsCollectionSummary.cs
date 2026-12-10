@@ -63,6 +63,14 @@ public static class QueryStatsCollectionSummary
     /// <summary>The store schema version of the rung that creates the table (V286). A store below it has no table.</summary>
     public const int RungVersion = 286;
 
+    /// <summary>
+    /// The fewest days the retention sweep keeps summary rows (#11226): a week of whole hours and the hour before it. The Past week form of the
+    /// plan-cache duration trend sums its hours from the summary, and on a TimescaleDB store raw keeps four days, so a summary that aged with
+    /// raw would cover only the newest four of the seven days. About one row per database per collection, so the extra days are small. A store
+    /// whose query_stats retention is longer keeps the summary that long (the sweep takes the larger).
+    /// </summary>
+    public const int MinimumRetentionDays = 8;
+
     /// <summary>The summary table.</summary>
     public const string Table = "collect.query_stats_collection";
 
