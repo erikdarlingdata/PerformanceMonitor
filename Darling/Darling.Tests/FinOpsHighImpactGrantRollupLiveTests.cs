@@ -270,6 +270,38 @@ ORDER BY k.total_worker_time DESC, k.query_hash";
             await AssertSameAsOracleAsync(scratch, connection, At(12, 5, 35), expectedCeiling: IoCeiling, ct);
         });
 
+    /// <summary>
+    /// The grant rollup refreshed from a window that starts inside the hour that holds the span start (12th 05:35), so the refresh skips that hour's
+    /// bucket and the rollup's ceiling is still past it. The hash with the largest grant has its only span row in that hour. The first partial hour is
+    /// read from raw, so the hash keeps its memory rank and the rows are the oracle's, where a read of that bucket from the rollup drops the hash off
+    /// the page (#11213).
+    /// </summary>
+    [Fact]
+    public Task WithTheSpanStartHourMissingFromTheRollup_TheLargestGrantKeepsItsRank() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            await SeedAsync(connection, ct);
+            await PlantAsync(connection, ct, At(12, 5, 45), "0xHEADBIG", "Db1", 1, 1, 5_000_000, At(1, 0, 0));
+            await RefreshAsync(connection, IoView, RollupFrom, IoCeiling, ct);
+            await RefreshAsync(connection, GrantView, At(12, 5, 35), IoCeiling, ct);
+
+            await using (var count = new NpgsqlCommand($"SELECT count(*) FROM collect.{GrantView} WHERE server_id = $1 AND bucket = $2", connection))
+            {
+                count.Parameters.AddWithValue(ServerId);
+                count.Parameters.AddWithValue(At(12, 5, 0));
+                Assert.Equal(0L, Convert.ToInt64(await count.ExecuteScalarAsync(ct)));
+            }
+
+            await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var cutoff = At(12, 5, 35);
+            var route = DarlingFinOpsHighImpactReader.ResolveRoute(RollupAvailability.All, Coverage(), cutoff);
+            Assert.NotNull(route);
+            var kept = Rows(await DarlingFinOpsHighImpactReader.ReadRoutedCandidatesAsync(source, ServerId, cutoff, 1, 60, route, Now, ct));
+            Assert.Equal(5_000_000m / 1024m, Assert.Single(kept, r => r.Hash == "0xHEADBIG").PeakMemoryMb);
+
+            await AssertSameAsOracleAsync(scratch, connection, cutoff, expectedCeiling: IoCeiling, ct);
+        });
+
     private static async Task AssertSameAsOracleAsync(
         ScratchPostgres scratch, NpgsqlConnection connection, DateTime cutoff, DateTime? expectedCeiling, CancellationToken ct)
     {

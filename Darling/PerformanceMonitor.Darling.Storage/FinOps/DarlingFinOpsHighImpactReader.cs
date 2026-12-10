@@ -325,11 +325,13 @@ ORDER BY r.total_worker_time DESC, r.query_hash";
 
     /// <summary>
     /// <see cref="HighImpactQueriesSqlFor"/> with the grant span's whole hours below the grant rollup's ceiling read from
-    /// <c>collect.query_stats_grant_hourly</c> (#11213, <see cref="GrantHourlyRollup"/>) instead of from raw rows. One more parameter, $7, the
+    /// <c>collect.query_stats_grant_hourly</c> (#11213, <see cref="GrantHourlyRollup"/>) instead of from raw rows, except the hour that holds $6.
+    /// That first partial hour is read from raw rows, because a refresh skips a bucket its window covers only in part. One more parameter, $7, the
     /// ceiling the grant pass reads the rollup up to: whole hours, at or below $5, at or after the hour that holds $6. The raw pass reads from $7
-    /// on, so each hour of the span is read once, from the rollup below $7 and from raw at and above it. Rows are the same as
-    /// <see cref="HighImpactQueriesSqlFor"/>'s: an hour's rollup pick is the newest of its rows under the raw pick's own order, and collection time leads
-    /// it, so the pick reaches $6 exactly when one of the hour's rows does. The caller gates the statement on <see cref="ResolveGrantRollupCeilingAsync"/>.
+    /// on, so each hour of the span is read once, the first hour and the hours from $7 on from raw and the hours between from the rollup. Rows are
+    /// the same as <see cref="HighImpactQueriesSqlFor"/>'s: an hour's rollup pick is the newest of its rows under the raw pick's own order, and
+    /// collection time leads it, so the pick reaches $6 exactly when one of the hour's rows does. The caller gates the statement on
+    /// <see cref="ResolveGrantRollupCeilingAsync"/>.
     /// </summary>
     public static string HighImpactQueriesSqlForGrantRollup(HighImpactRoute route) => BuildHourlySql(route, grantRollup: true);
 
@@ -344,15 +346,37 @@ ORDER BY r.total_worker_time DESC, r.query_hash";
             ? $@"
 span_hours AS
 (
-    -- #11213: the grant span's whole hours below the grant rollup's ceiling ($7), from the hour holding $6: each hour's pick, read from the
-    -- hourly rows. Collection time leads the pick, so an hour's pick is at or after $6 exactly when one of the hour's rows is, and it is then
-    -- the newest of them. The rollup holds the hours the refresh policy re-materializes each hour, and the gate has checked its ceiling.
+    -- #11213: the grant span's whole hours below the grant rollup's ceiling ($7), from the hour after the one holding $6: each hour's pick,
+    -- read from the hourly rows. Collection time leads the pick, so an hour's pick is at or after $6 exactly when one of the hour's rows is,
+    -- and it is then the newest of them. The hour that holds $6 is read from raw in span_head, because a refresh skips a bucket its window
+    -- covers only in part, so that bucket can be missing from the rollup while the rollup's ceiling is past it. The rollup holds the hours the
+    -- refresh policy re-materializes each hour, and the gate has checked its ceiling.
     SELECT g.query_hash, g.grant_pick AS newest
     FROM collect.{GrantHourlyRollup.View} AS g
     WHERE g.server_id = $1
-    AND   g.bucket >= date_trunc('hour', $6)
+    AND   g.bucket >= date_trunc('hour', $6) + INTERVAL '1 hour'
     AND   g.bucket <  $7
     AND   g.grant_pick[1] >= CAST(EXTRACT(EPOCH FROM $6) * 1000000 AS bigint)
+),
+span_head AS
+(
+    -- #11213: the span's first partial hour, from $6 to the end of the hour that holds it (or $7 when that comes first, so no row is read
+    -- twice), from raw rows with the same row rule and the same pick as recent. It feeds the grant only, never the sums. The range is empty
+    -- when $7 is the hour that holds $6, and recent then reads the whole span.
+    SELECT query_hash,
+           MAX(ARRAY[
+               CAST(EXTRACT(EPOCH FROM collection_time) * 1000000 AS bigint),
+               COALESCE(CAST(EXTRACT(EPOCH FROM creation_time) * 1000000 AS bigint), -9223372036854775807),
+               COALESCE(delta_worker_time, -9223372036854775807),
+               COALESCE(max_grant_kb, -1)]) AS newest
+    FROM collect.query_stats
+    WHERE server_id = $1
+    AND   collection_time >= $6
+    AND   collection_time <  LEAST(date_trunc('hour', $6) + INTERVAL '1 hour', $7)
+    AND   query_hash IS NOT NULL AND query_hash != ''
+    AND   delta_execution_count > 0
+    AND   {TimescaleSupport.IntervalHonestSourceFilter}
+    GROUP BY query_hash
 ),"
             : "";
         var grants = grantRollup
@@ -362,6 +386,8 @@ span_hours AS
         SELECT query_hash, newest FROM recent WHERE newest IS NOT NULL
         UNION ALL
         SELECT query_hash, newest FROM span_hours
+        UNION ALL
+        SELECT query_hash, newest FROM span_head
     ) AS u
     GROUP BY u.query_hash"
             : @"SELECT query_hash, MAX(newest) AS newest
