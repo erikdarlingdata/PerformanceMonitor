@@ -57,7 +57,7 @@ public sealed class McpDataDetailMasker
     private readonly Dictionary<string, string> _hostsTaken = new(StringComparer.Ordinal);
     private readonly PseudonymKey? _key;
 
-    private IReadOnlySet<string>? _selfMaskedKeys;
+    private HashSet<string>? _selfMaskedKeys;
 
     private McpDataDetailMasker(McpDataDetail mode, PseudonymKey? key)
     {
