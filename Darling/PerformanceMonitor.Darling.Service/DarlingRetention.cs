@@ -1479,6 +1479,7 @@ public static class DarlingRetention
             }
             /* collect.query_stats_collection (#9147, V286): the per-collection summary of query_stats that the duration trend reads for a window
                its oldest row covers. NOT in CollectorCatalog.All (the collector runner's COPY transaction writes it), so the loop above skips it.
+               #11226: the Past week form of the trend reads this table, which ages at the query_stats days (30 by default), so it needs no floor.
                It ages with the raw collector it summarises, at the same resolved days as query_stats (EffectivePurgeRetentionDays, so a
                per-collector override moves both), in the same pass as the raw purge above, so the read never shows a collection raw has dropped:
                raw holds a chunk past that cutoff when a purge gate holds it, which only leaves raw with MORE than the summary, and a window the

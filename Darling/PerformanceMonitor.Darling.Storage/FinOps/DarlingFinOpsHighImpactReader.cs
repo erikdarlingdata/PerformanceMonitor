@@ -212,27 +212,34 @@ ORDER BY r.total_worker_time DESC, r.query_hash";
 
     /// <summary>
     /// <see cref="ResolveRoute"/> over the store's cached rollup probe, then the hole check: null (the raw statement answers) when the rollup
-    /// lacks an hour of <c>[HourlyStartUtc, HourlyEndUtc)</c> that the raw rows still hold (<see cref="RouteHasNoHoleAsync"/>).
+    /// lacks an hour of <c>[HourlyStartUtc, HourlyEndUtc)</c> that the raw rows of <paramref name="serverId"/> still hold
+    /// (<see cref="RouteHasNoHoleAsync"/>).
     /// </summary>
-    public static async Task<HighImpactRoute?> ResolveRouteAsync(NpgsqlDataSource dataSource, DateTime cutoffUtc, CancellationToken cancellationToken)
+    public static async Task<HighImpactRoute?> ResolveRouteAsync(NpgsqlDataSource dataSource, int serverId, DateTime cutoffUtc, CancellationToken cancellationToken)
     {
         var (rollups, coverage) = await ComposeStoreAvailability.GetRollupsAsync(dataSource, cancellationToken);
         var route = ResolveRoute(rollups, coverage, cutoffUtc);
-        return route is not null && await RouteHasNoHoleAsync(dataSource, route, cancellationToken) ? route : null;
+        return route is not null && await RouteHasNoHoleAsync(dataSource, serverId, route, cancellationToken) ? route : null;
     }
 
     /// <summary>
-    /// True when every whole hour of <paramref name="route"/>'s rollup range that the raw rows hold has a bucket in the rollup: the repair
-    /// pass's own hole scan, one range probe per hour (<see cref="TimescaleSupport.RollupHoleFreeAsync"/>). A measured ceiling says the
+    /// True when every whole hour of <paramref name="route"/>'s rollup range that the raw rows of server <paramref name="serverId"/> hold has a
+    /// bucket of that server in the rollup: the repair pass's hole scan bound to the one server the read ranks, one range probe per hour
+    /// (<see cref="TimescaleSupport.RollupServerHoleFreeAsync"/>). A measured ceiling says the
     /// rollup was refreshed up to an hour, not that every hour below it was built, so a refresh outage inside raw retention leaves hours the
     /// rollup lacks and the raw rows still answer exactly. Only the hours at or after the oldest raw row are probed: older hours have no raw
     /// rows to fall back to, so the rollup answers them as it holds them.
+    ///
+    /// <para>#11213: the store-wide scan (<see cref="TimescaleSupport.RollupHoleFreeAsync"/>) read every server's index pages of each hour
+    /// of a 168 hour window to rank one server, so a cold first call on a busy store took several times the 5 second bar. This read ranks
+    /// one server, so the scan is bound to it, the way #10563 bound top procedures. Another server's missing bucket no longer sends this
+    /// server to raw, and a bucket the rollup lost for this server alone still does.</para>
     /// </summary>
-    public static Task<bool> RouteHasNoHoleAsync(NpgsqlDataSource dataSource, HighImpactRoute route, CancellationToken cancellationToken)
+    public static Task<bool> RouteHasNoHoleAsync(NpgsqlDataSource dataSource, int serverId, HighImpactRoute route, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(route);
-        return TimescaleSupport.RollupHoleFreeAsync(
-            dataSource, TimescaleSupport.QueryStatsIoHourlyView, route.HourlyStartUtc, route.HourlyEndUtc, fromRawFloor: true, cancellationToken);
+        return TimescaleSupport.RollupServerHoleFreeAsync(
+            dataSource, TimescaleSupport.QueryStatsIoHourlyView, serverId, route.HourlyStartUtc, route.HourlyEndUtc, fromRawFloor: true, cancellationToken);
     }
 
     private static DateTime FloorHour(DateTime instant) =>
@@ -540,7 +547,7 @@ LEFT JOIN query_plan_dim AS pd ON pd.digest = COALESCE(ps.query_plan_digest, pf.
     {
         var now = DateTime.UtcNow;
         var cutoff = now.AddHours(-hoursBack);
-        var route = await ResolveRouteAsync(dataSource, cutoff, cancellationToken);
+        var route = await ResolveRouteAsync(dataSource, serverId, cutoff, cancellationToken);
         return (await ReadWithRouteAsync(dataSource, serverId, cutoff, now, route, commandTimeoutSeconds, cancellationToken, topN), route);
     }
 
