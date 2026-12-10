@@ -9905,6 +9905,9 @@ AND   j.hypertable_name = '{relation}'";
                aggregate itself. 13 months, so a lookback holds a year and the same weeks of the year before. */
             (Relation: CpuHourlyRollup.SqlServerView, DropAfter: CpuHourlyRollupRetentionInterval, TimeColumn: "bucket", Coverage: new[] { CpuHourlyRollup.SqlServerView }),
             (Relation: CpuHourlyRollup.PostgresView, DropAfter: CpuHourlyRollupRetentionInterval, TimeColumn: "bucket", Coverage: new[] { CpuHourlyRollup.PostgresView }),
+
+            /* #11213: the grant-only hourly rollup is a LEAF: the high-impact read's memory rank is its only consumer, so Coverage names the aggregate itself. 3 days, two past the one day its refresh policy re-materializes. */
+            (Relation: GrantHourlyRollup.View, DropAfter: GrantHourlyRollup.RetentionInterval, TimeColumn: "bucket", Coverage: new[] { GrantHourlyRollup.View }),
         })
         /* The seven baseline-tier policies (#1757; nine until #2007). Coverage is the tier ITSELF: see the leaf rule in the
            summary above -- their consumer is the baseline computation, whose capture requirement is the
@@ -15917,6 +15920,8 @@ WITH NO DATA";
            compression or tail minute. The interval hourlies' children are frozen with their parents (FrozenRollupAggregates). */
         (IoHourlySampleCounts.CreateQueryStatsSql, IoHourlySampleCounts.QueryStatsView, IoHourlySampleCounts.AddQueryStatsRefreshPolicySql),
         (IoHourlySampleCounts.CreateProcedureStatsSql, IoHourlySampleCounts.ProcedureStatsView, IoHourlySampleCounts.AddProcedureStatsRefreshPolicySql),
+        /* #11213: the grant-only hourly rollup under the high-impact read's memory rank, raw-sourced. Off the grid with the io hourly's window, and not compressed: it holds three days. */
+        (GrantHourlyRollup.CreateSql, GrantHourlyRollup.View, GrantHourlyRollup.AddRefreshPolicySql),
     };
 
     /// <summary>
