@@ -26,5 +26,5 @@ public static class IoHashBucketCoveringIndexes
     public const int Version = 353;
 
     /// <summary>The rung's text.</summary>
-    public static readonly string MigrationSql = "SELECT 1;";
+    public static readonly string MigrationSql = TimescaleSupport.CreateQueryStatsIoHashBucketCoveringIndexesSql;
 }
