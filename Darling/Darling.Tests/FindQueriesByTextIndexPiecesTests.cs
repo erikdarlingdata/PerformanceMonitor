@@ -27,7 +27,7 @@ public sealed class FindQueriesByTextIndexPiecesTests
         Assert.Equal(48, pattern.Length);
 
         Assert.Empty(DarlingMcpFindQueriesByTextTools.IndexPieces(pattern));
-        var (sql, pieces) = DarlingMcpFindQueriesByTextTools.QueryStoreStatementFor(pattern);
+        var (sql, pieces) = DarlingMcpFindQueriesByTextTools.QueryStoreStatementFor(pattern, indexReady: true);
         Assert.Empty(pieces);
         Assert.Equal(DarlingMcpFindQueriesByTextTools.QueryStoreSql, sql);
     }
@@ -48,5 +48,23 @@ public sealed class FindQueriesByTextIndexPiecesTests
     {
         Assert.Equal(["abcdef"], DarlingMcpFindQueriesByTextTools.IndexPieces("select * from t where x = 'abcdef' -- note"));
         Assert.Empty(DarlingMcpFindQueriesByTextTools.IndexPieces("select * from t where x = 'abcde' -- note"));
+    }
+
+    /// <summary>A long pattern with pieces, on a store whose Query Store text index is not Ready (the default): the statement is the zero-piece
+    /// one and binds no piece. A piece narrows nothing without the index, but its ILIKE lowers the planner's row estimate and moves it from walking
+    /// the key to the cap onto reading the whole scope and sorting it. Ready, the same pattern gets its pieces.</summary>
+    [Fact]
+    public void ALongPatternWithPieces_GetsThemOnlyWhileTheIndexIsReady()
+    {
+        const string pattern = "SELECT * FROM dbo.OrderLineTotals WHERE CustomerRegion = 'North'";
+        Assert.NotEmpty(DarlingMcpFindQueriesByTextTools.IndexPieces(pattern));
+
+        var (offSql, offPieces) = DarlingMcpFindQueriesByTextTools.QueryStoreStatementFor(pattern, indexReady: false);
+        Assert.Equal(DarlingMcpFindQueriesByTextTools.QueryStoreSql, offSql);
+        Assert.Empty(offPieces);
+
+        var (onSql, onPieces) = DarlingMcpFindQueriesByTextTools.QueryStoreStatementFor(pattern, indexReady: true);
+        Assert.NotEqual(DarlingMcpFindQueriesByTextTools.QueryStoreSql, onSql);
+        Assert.Equal(DarlingMcpFindQueriesByTextTools.IndexPieces(pattern), onPieces);
     }
 }

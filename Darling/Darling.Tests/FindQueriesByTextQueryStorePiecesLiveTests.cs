@@ -133,7 +133,7 @@ VALUES (1, 'db_1', 900001, 'SELECT 1 FROM dbo.Notes WHERE note = ''half_done%'' 
 
     private static async Task<List<(string Database, long QueryId)>> StatementKeysAsync(NpgsqlConnection connection, string pattern, int limit, CancellationToken ct)
     {
-        var (sql, pieces) = DarlingMcpFindQueriesByTextTools.QueryStoreStatementFor(pattern);
+        var (sql, pieces) = DarlingMcpFindQueriesByTextTools.QueryStoreStatementFor(pattern, indexReady: true);
         await using var command = Command(connection, "", sql, pattern, pieces, limit);
         return await KeysAsync(command, ct);
     }
@@ -213,7 +213,7 @@ VALUES (1, 'db_1', 900001, 'SELECT 1 FROM dbo.Notes WHERE note = ''half_done%'' 
         await using var _d = data;
         await using var _a = admin;
 
-        var (sql, pieces) = DarlingMcpFindQueriesByTextTools.QueryStoreStatementFor(LongNoMatch);
+        var (sql, pieces) = DarlingMcpFindQueriesByTextTools.QueryStoreStatementFor(LongNoMatch, indexReady: true);
         Assert.Equal(["Customer3000", "Orders4999"], pieces);
 
         var before = await ExplainAsync(admin, DarlingMcpFindQueriesByTextTools.BuildQueryStoreSql(0), LongNoMatch, [], 20, ct);
@@ -265,7 +265,7 @@ VALUES (1, 'db_1', 900001, 'SELECT 1 FROM dbo.Notes WHERE note = ''half_done%'' 
     {
         foreach (var pattern in new[] { KeywordsOnly, ShortCommon, "SELECT * FROM dbo.t WHERE a = 1", string.Empty })
         {
-            var (sql, pieces) = DarlingMcpFindQueriesByTextTools.QueryStoreStatementFor(pattern);
+            var (sql, pieces) = DarlingMcpFindQueriesByTextTools.QueryStoreStatementFor(pattern, indexReady: true);
             Assert.Empty(pieces);
             Assert.Equal(DarlingMcpFindQueriesByTextTools.QueryStoreSql, sql);
         }

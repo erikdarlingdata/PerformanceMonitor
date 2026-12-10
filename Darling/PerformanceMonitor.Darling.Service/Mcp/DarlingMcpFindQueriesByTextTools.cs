@@ -251,11 +251,44 @@ ORDER BY m.database_name, m.query_id";
 
     private static readonly string[] QueryStoreSqlByPieces = [QueryStoreSql, BuildQueryStoreSql(1), BuildQueryStoreSql(2)];
 
-    /// <summary>#11214: the Query Store statement for <paramref name="pattern"/> and the pieces it binds as $5 and $6.</summary>
-    internal static (string Sql, string[] Pieces) QueryStoreStatementFor(string pattern)
+    /// <summary>#11214: the Query Store statement for <paramref name="pattern"/> and the pieces it binds as $5 and $6. Pieces are handed out only
+    /// when <paramref name="indexReady"/> (the Query Store text trigram index is <c>Ready</c>): with no index a piece narrows nothing, but its
+    /// <c>ILIKE</c> lowers the planner's row estimate, and that estimate decides between walking the key in <c>ORDER BY</c> order to the cap and
+    /// reading the whole scope and sorting it. Not Ready is <see cref="QueryStoreSql"/> and no pieces, the statement a store without the index has
+    /// always run.</summary>
+    internal static (string Sql, string[] Pieces) QueryStoreStatementFor(string pattern, bool indexReady)
     {
+        if (!indexReady)
+        {
+            return (QueryStoreSql, []);
+        }
+
         var pieces = IndexPieces(pattern);
         return (QueryStoreSqlByPieces[pieces.Length], pieces);
+    }
+
+    /// <summary>#11214: whether the Query Store text trigram index is <c>Ready</c> (exists and is valid), so the statement may hand it pieces. Asked
+    /// only when the option is on and the pattern has a piece: with the option off, the default, or no piece, the answer is false without a read of
+    /// the store, so the statement is the one a store without the index has always run. A state read that fails is false too.</summary>
+    private static async Task<bool> QueryStoreIndexReadyAsync(
+        NpgsqlDataSource postgres, string pattern, QueryTextTrigramIndexTracker tracker, CancellationToken cancellationToken)
+    {
+        var option = tracker.Read();
+        if (!option.Configured || !option.Enabled || IndexPieces(pattern).Length == 0)
+        {
+            return false;
+        }
+
+        try
+        {
+            await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+            var health = await QueryStoreTextTrigramIndex.ReadHealthAsync(connection, tracker, cancellationToken);
+            return health.Status == TrigramIndexStatus.Ready;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return false;
+        }
     }
 
     /// <summary>#11214: a pattern shorter than this keeps <see cref="QueryStoreSql"/> as it is: a short pattern carries few trigrams, so reading
@@ -1006,7 +1039,8 @@ ORDER BY kind, last_collected DESC, query_hash, database_name";
             try
             {
                 /* #11214: a long pattern hands the trigram index its selective pieces only (IndexPieces) and tests the whole pattern on what they return. */
-                var (queryStoreSql, pieces) = QueryStoreStatementFor(text);
+                var queryStoreIndexReady = await QueryStoreIndexReadyAsync(postgres, text, queryStoreTextTracker ?? QueryStoreTextTrigramIndex.SharedTracker, cancellationToken);
+                var (queryStoreSql, pieces) = QueryStoreStatementFor(text, queryStoreIndexReady);
                 queryStore = await RunSourceAsync(
                     postgres, queryStoreSql, queryStoreBudget, limit,
                     p =>
@@ -1018,7 +1052,7 @@ ORDER BY kind, last_collected DESC, query_hash, database_name";
                         }
                     },
                     QueryStoreHorizon,
-                    QueryStoreStoppedAdvice(database, text, (queryStoreTextTracker ?? QueryStoreTextTrigramIndex.SharedTracker).Read()),
+                    QueryStoreStoppedAdvice(database, queryStoreIndexReady ? text : "", (queryStoreTextTracker ?? QueryStoreTextTrigramIndex.SharedTracker).Read()),
                     r => (Database: r.GetString(0), QueryId: r.GetInt64(1), Hash: r.IsDBNull(2) ? null : r.GetString(2), LastSeen: r.GetDateTime(3),
                         Stored: r.IsDBNull(4) ? null : r.GetString(4)),
                     raw =>
