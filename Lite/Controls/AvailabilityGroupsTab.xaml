@@ -60,6 +60,21 @@
                     <VirtualizingStackPanel/>
                 </ItemsPanelTemplate>
             </ItemsControl.ItemsPanel>
+            <!-- #11229: an AG card has no accessible name of its own, so UI Automation reads the item's type name. The container
+                 takes the card's header line: the AG's name, its health word and its primary. -->
+            <ItemsControl.ItemContainerStyle>
+                <Style TargetType="ContentPresenter">
+                    <Setter Property="AutomationProperties.Name">
+                        <Setter.Value>
+                            <MultiBinding StringFormat="{}{0}, {1}, {2}">
+                                <Binding Path="AgNameDisplay"/>
+                                <Binding Path="SeverityLabel"/>
+                                <Binding Path="PrimaryDisplay"/>
+                            </MultiBinding>
+                        </Setter.Value>
+                    </Setter>
+                </Style>
+            </ItemsControl.ItemContainerStyle>
                 <ItemsControl.ItemTemplate>
                     <DataTemplate>
                         <Border Margin="0,0,0,12" Padding="12" CornerRadius="4"
@@ -93,6 +108,22 @@
                                             <WrapPanel Orientation="Horizontal"/>
                                         </ItemsPanelTemplate>
                                     </ItemsControl.ItemsPanel>
+                                    <!-- #11229: a replica chip reads as its type name without this; the container takes the chip's text. -->
+                                    <ItemsControl.ItemContainerStyle>
+                                        <Style TargetType="ContentPresenter">
+                                            <Setter Property="AutomationProperties.Name">
+                                                <Setter.Value>
+                                                    <MultiBinding StringFormat="{}{0} {1} {2}, {3}, {4}">
+                                                        <Binding Path="RoleDisplay"/>
+                                                        <Binding Path="LocalDisplay"/>
+                                                        <Binding Path="NameDisplay"/>
+                                                        <Binding Path="StateDisplay"/>
+                                                        <Binding Path="ModeDisplay"/>
+                                                    </MultiBinding>
+                                                </Setter.Value>
+                                            </Setter>
+                                        </Style>
+                                    </ItemsControl.ItemContainerStyle>
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate>
                                             <Border Margin="0,0,8,8" Padding="8,5" MinWidth="190" CornerRadius="3"

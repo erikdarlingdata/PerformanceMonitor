@@ -291,7 +291,7 @@ public partial class CollectorScheduleEditorWindow : Window
     // ──────────────────────────────────────────────────────────────────
 
     /// <summary>Refuses a schedule the pipeline can't honor before it is saved (mirrors the Darling
-    /// viewer's editor): negative frequency, retention under a day, or a delta-family cadence past the
+    /// viewer's editor): negative frequency, a Look back under a day, or a delta-family cadence past the
     /// gap-policy cap (#3532) — the message names the policy so the refusal isn't mysterious.</summary>
     private bool ValidateSchedule(out string error)
     {
@@ -303,9 +303,9 @@ public partial class CollectorScheduleEditorWindow : Window
                 return false;
             }
 
-            if (item.RetentionDays < 1)
+            if (ScheduleManager.LookBackError(item.Name, item.RetentionDays) is string lookBackError)
             {
-                error = $"'{item.Name}': retention (days) must be at least 1.";
+                error = lookBackError;
                 return false;
             }
 
