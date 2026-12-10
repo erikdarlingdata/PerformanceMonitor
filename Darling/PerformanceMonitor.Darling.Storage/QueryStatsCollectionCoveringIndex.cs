@@ -45,5 +45,32 @@ public static class QueryStatsCollectionCoveringIndex
     public const string BuildName = "ux_query_stats_collection_cov";
 
     /// <summary>The rung: the lock timeout, then the guarded build, drop and rename. The one place the definition is written.</summary>
-    public static readonly string MigrationSql = "SELECT 1;";
+    public static readonly string MigrationSql =
+        "SET LOCAL lock_timeout = '" + (PgMigrations.MigrationCommandTimeoutSeconds - 20) + @"s';
+DO $$
+BEGIN
+    IF to_regclass('collect.query_stats_collection') IS NULL
+       OR EXISTS
+          (
+              SELECT 1
+              FROM pg_index AS i
+              WHERE i.indexrelid = to_regclass('collect.ux_query_stats_collection')
+              AND   i.indnatts > i.indnkeyatts
+          )
+    THEN
+        RETURN;
+    END IF;
+
+    DROP INDEX IF EXISTS collect.ux_query_stats_collection_cov;
+
+    CREATE UNIQUE INDEX ux_query_stats_collection_cov
+        ON collect.query_stats_collection (server_id, collection_time, database_name)
+        INCLUDE (n, sum_elapsed, sum_exec, max_interval)
+        NULLS NOT DISTINCT;
+
+    DROP INDEX IF EXISTS collect.ux_query_stats_collection;
+
+    ALTER INDEX collect.ux_query_stats_collection_cov RENAME TO ux_query_stats_collection;
+END
+$$;";
 }
