@@ -15,9 +15,9 @@ The Full Dashboard and the CLI installer are frozen in a zip file. Nothing in th
 In numbers:
 
 - 24 projects (4 app, 10 library, 5 test, 5 tool).
-- 336 Darling MCP tools and 133 Lite MCP tools.
-- 350 store migrations. The newest is version 351.
-- 5264 test classes in 5 test projects.
+- 337 Darling MCP tools and 133 Lite MCP tools.
+- 351 store migrations. The newest is version 352.
+- 5274 test classes in 5 test projects.
 - 25 CI workflows.
 
 To build, run these from the repository root:
@@ -229,13 +229,13 @@ Start here:
 
 ## Store migrations
 
-Darling's PostgreSQL store has 350 migrations. The newest is version 351. The list is in [`Darling/PerformanceMonitor.Darling.Storage/PgMigrations.cs`](../Darling/PerformanceMonitor.Darling.Storage/PgMigrations.cs). Version numbers are not gapless, so the count is lower than the newest version.
+Darling's PostgreSQL store has 351 migrations. The newest is version 352. The list is in [`Darling/PerformanceMonitor.Darling.Storage/PgMigrations.cs`](../Darling/PerformanceMonitor.Darling.Storage/PgMigrations.cs). Version numbers are not gapless, so the count is lower than the newest version.
 
 ## MCP tools
 
 A tool is a method that carries the `McpServerTool` attribute. Each row names the tool and the file that declares it.
 
-### Darling MCP tools (336)
+### Darling MCP tools (337)
 
 | Tool | Declared in |
 |---|---|
@@ -515,6 +515,7 @@ A tool is a method that carries the `McpServerTool` attribute. Each row names th
 | `remove_alert_source` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertSourceTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertSourceTools.cs) |
 | `remove_identity_capacity_exclusion` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpIdentityCapacityExclusionTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpIdentityCapacityExclusionTools.cs) |
 | `remove_maintenance_job` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPerfCastMaintenanceTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPerfCastMaintenanceTools.cs) |
+| `remove_perfcast_applied_change` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPerfCastAppliedTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPerfCastAppliedTools.cs) |
 | `remove_perfcast_problem_mark` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPerfCastSavedTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPerfCastSavedTools.cs) |
 | `remove_server` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpServerAdminTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpServerAdminTools.cs) |
 | `remove_webhook_signing_key` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertTools.SigningKeys.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertTools.SigningKeys.cs) |
@@ -721,10 +722,10 @@ A test class is a file whose name ends in `Tests.cs`.
 | Test project | Test classes |
 |---|---|
 | [`Darling/Darling.Tests.Standin/Darling.Tests.Standin.csproj`](../Darling/Darling.Tests.Standin/Darling.Tests.Standin.csproj) | 0 |
-| [`Darling/Darling.Tests/Darling.Tests.csproj`](../Darling/Darling.Tests/Darling.Tests.csproj) | 3894 |
+| [`Darling/Darling.Tests/Darling.Tests.csproj`](../Darling/Darling.Tests/Darling.Tests.csproj) | 3902 |
 | [`Exporter/PerformanceMonitor.Exporter.TestChild/PerformanceMonitor.Exporter.TestChild.csproj`](../Exporter/PerformanceMonitor.Exporter.TestChild/PerformanceMonitor.Exporter.TestChild.csproj) | 0 |
 | [`Exporter/PerformanceMonitor.Exporter.Tests/PerformanceMonitor.Exporter.Tests.csproj`](../Exporter/PerformanceMonitor.Exporter.Tests/PerformanceMonitor.Exporter.Tests.csproj) | 83 |
-| [`Lite.Tests/Lite.Tests.csproj`](../Lite.Tests/Lite.Tests.csproj) | 1287 |
+| [`Lite.Tests/Lite.Tests.csproj`](../Lite.Tests/Lite.Tests.csproj) | 1289 |
 
 ## CI
 
@@ -758,4 +759,4 @@ A test class is a file whose name ends in `Tests.cs`.
 
 ---
 
-Generated from commit `18ae2f41d`. To refresh it, run `python tools/codemap/codemap.py`.
+Generated from commit `a7a3132c5`. To refresh it, run `python tools/codemap/codemap.py`.
