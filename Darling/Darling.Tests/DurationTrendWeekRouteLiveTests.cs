@@ -8,6 +8,7 @@
 
 using System;
 using System.Globalization;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -15,6 +16,7 @@ using Darling.Tests;
 using Npgsql;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
 namespace PerformanceMonitor.Darling.Tests;
@@ -55,6 +57,37 @@ public sealed class DurationTrendWeekRouteLiveTests
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
 
+        var (start, lastHour) = await SeedStoreAsync(connection, ct);
+
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        foreach (var end in new[] { lastHour, lastHour.AddMinutes(5), lastHour.AddMinutes(20) })
+        {
+            foreach (var database in new string?[] { null, "db1" })
+            {
+                var fromSummary = await ReadTrendAsync(postgres, end, database, ct);
+                Assert.Equal("hourly", fromSummary.Source);
+
+                /* Tamper proof: the answer is the summary's, because a changed summary row changes it. */
+                await ExecAsync(connection, ct, $"UPDATE collect.query_stats_collection SET sum_elapsed = sum_elapsed * 100 WHERE server_id = {ServerId}");
+                var tampered = await ReadTrendAsync(postgres, end, database, ct);
+                Assert.NotEqual(fromSummary.Trend, tampered.Trend);
+
+                /* A server floor inside the window: the summary does not cover it, so the rollup answers and the tampered summary is not read. */
+                await SetFloorAsync(connection, ct, lastHour.AddDays(-1));
+                var fromRollup = await ReadTrendAsync(postgres, end, database, ct);
+                await SetFloorAsync(connection, ct, start);
+                await ExecAsync(connection, ct, $"UPDATE collect.query_stats_collection SET sum_elapsed = sum_elapsed / 100 WHERE server_id = {ServerId}");
+
+                Assert.NotEqual("[]", fromRollup.Trend);
+                Assert.Equal(fromRollup.Trend, fromSummary.Trend);
+            }
+        }
+    }
+
+    /// <summary>Seeds eight days of raw rows, the per-collection summary and the hourly rollups through the last whole hour (the rollup is refreshed through it only, as in the field). Answers the first seeded instant and that hour.</summary>
+    private static async Task<(DateTime Start, DateTime LastHour)> SeedStoreAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
         /* The newest whole hour the rollup holds is lastHour. The data runs 25 minutes past it, a partial hour the rollup does not hold. */
         var realNow = LiveClock.NowNotAfterReal();
         var lastHour = new DateTime(realNow.Year, realNow.Month, realNow.Day, realNow.Hour, 0, 0, DateTimeKind.Unspecified).AddHours(-2);
@@ -91,31 +124,65 @@ public sealed class DurationTrendWeekRouteLiveTests
             }
         }
 
-        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        return (start, lastHour);
+    }
+
+    /// <summary>
+    /// #11226 parity: the Viewer's plan-cache Query Duration chart (the hourly tier, one point per hour) sums its whole hours from the same summary where it
+    /// covers them, and answers what the rollup answers for a window that ends on the hour, just after it and mid-hour, for one database or all. A tampered
+    /// summary changes the answer (it is the summary's), and a server floor inside the window sends the read back to the rollup.
+    /// </summary>
+    [Fact]
+    public async Task TheViewersWeekForm_SumsItsWholeHoursFromTheSummary_AndAnswersWhatTheRollupAnswers()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live #11226 viewer week route test (it mints its own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+
+        /* #1776 own-store: a scratch database, because the test creates continuous aggregates the shared fixture must never inherit. */
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct), "the dev fixture is expected to have TimescaleDB installed");
+        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+        var (start, lastHour) = await SeedStoreAsync(connection, ct);
+        var now = LiveClock.NowNotAfterReal();
 
         foreach (var end in new[] { lastHour, lastHour.AddMinutes(5), lastHour.AddMinutes(20) })
         {
-            foreach (var database in new string?[] { null, "db1" })
+            foreach (var database in new string[]?[] { null, new[] { "db1" } })
             {
-                var fromSummary = await ReadTrendAsync(postgres, end, database, ct);
-                Assert.Equal("hourly", fromSummary.Source);
+                var fromSummary = await ReadViewerTrendAsync(scratch.ConnectionString, end, database, now, ct);
+                Assert.Equal(RetentionTier.Hourly, fromSummary.Tier);
 
                 /* Tamper proof: the answer is the summary's, because a changed summary row changes it. */
                 await ExecAsync(connection, ct, $"UPDATE collect.query_stats_collection SET sum_elapsed = sum_elapsed * 100 WHERE server_id = {ServerId}");
-                var tampered = await ReadTrendAsync(postgres, end, database, ct);
-                Assert.NotEqual(fromSummary.Trend, tampered.Trend);
+                var tampered = await ReadViewerTrendAsync(scratch.ConnectionString, end, database, now, ct);
+                Assert.NotEqual(Project(fromSummary), Project(tampered));
 
                 /* A server floor inside the window: the summary does not cover it, so the rollup answers and the tampered summary is not read. */
                 await SetFloorAsync(connection, ct, lastHour.AddDays(-1));
-                var fromRollup = await ReadTrendAsync(postgres, end, database, ct);
+                var fromRollup = await ReadViewerTrendAsync(scratch.ConnectionString, end, database, now, ct);
                 await SetFloorAsync(connection, ct, start);
                 await ExecAsync(connection, ct, $"UPDATE collect.query_stats_collection SET sum_elapsed = sum_elapsed / 100 WHERE server_id = {ServerId}");
 
-                Assert.NotEqual("[]", fromRollup.Trend);
-                Assert.Equal(fromRollup.Trend, fromSummary.Trend);
+                Assert.NotEmpty(fromRollup.Points);
+                Assert.Equal(Project(fromRollup), Project(fromSummary));
             }
         }
     }
+
+    /// <summary>The week form from a fresh viewer (its rollup probe is cached per instance).</summary>
+    private static async Task<QueryTrendSeries> ReadViewerTrendAsync(string connectionString, DateTime end, string[]? databases, DateTime now, CancellationToken ct)
+    {
+        await using var viewer = new ViewerDataService(connectionString);
+        return await viewer.GetQueryDurationTrendAsync(ServerId, end.AddHours(-168), end, databases, nowUtc: now, cancellationToken: ct);
+    }
+
+    private static string Project(QueryTrendSeries series) =>
+        string.Join(";", series.Points.Select(p => string.Create(CultureInfo.InvariantCulture, $"{p.CollectionTime:O}|{p.Value:R}|{p.ExecutionCount}")));
 
     private static Task SetFloorAsync(NpgsqlConnection connection, CancellationToken ct, DateTime validFrom) =>
         ExecAsync(connection, ct,

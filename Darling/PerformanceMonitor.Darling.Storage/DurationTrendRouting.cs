@@ -227,9 +227,42 @@ public static class DurationTrendRouting
     /// $1 server_id, $2/$3 window (naive UTC; $3 is EXCLUSIVE — a bucket is stamped at its START, so the hour
     /// that begins at $3 lies after the window and is not read).</para>
     /// </summary>
-    public static string BuildHourlyTrendSql(string hourlyView, bool withDatabaseFilter, bool coverIdleHours = false)
+    public static string BuildHourlyTrendSql(string hourlyView, bool withDatabaseFilter, bool coverIdleHours = false, bool fromSummary = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(hourlyView);
+        /* #11226: the summary arm is the plan-cache query trend's (query_stats), database-filtered, and no procedure read takes it. */
+        if (fromSummary && (!withDatabaseFilter || coverIdleHours))
+        {
+            throw new ArgumentException("The summary arm is the database-filtered query_stats read.", nameof(fromSummary));
+        }
+
+        if (fromSummary)
+        {
+            /* #11226: the viewer's hourly read (one point per hour) sums its whole hours from the per-collection summary where it covers them, as the
+               bucketed read does (BuildBucketedHourlyTrendSql): the same source, so the Past week form reads about one row per database per collection
+               instead of the rollup's row per query per hour. matched_rows counts the rollup rows the summary row stands for (row_count), so the
+               window-level "the chosen databases had a row" test answers what the rollup's COUNT(*) answers. */
+            const string summaryMatch = "$4::text[] IS NULL OR database_name = ANY($4)";
+            return $"""
+                {SummaryCoverCteSql()} hourly AS
+                (
+                    SELECT
+                        bucket,
+                        COALESCE(SUM(elapsed_time_sum) FILTER (WHERE {summaryMatch}), 0) AS elapsed_time_sum,
+                        COALESCE(SUM(execution_count_sum) FILTER (WHERE {summaryMatch}), 0) AS execution_count_sum,
+                        COALESCE(SUM(row_count) FILTER (WHERE {summaryMatch}), 0)::bigint AS matched_rows
+                    FROM {SummaryHourlySourceSql(hourlyView)}
+                    GROUP BY bucket
+                )
+                SELECT
+                    bucket AS collection_time,
+                    elapsed_time_sum / 1000.0 / {HourlyBucketSecondsSql} AS elapsed_ms_per_second,
+                    CAST(execution_count_sum AS DOUBLE PRECISION) / {HourlyBucketSecondsSql} AS executions_per_second
+                FROM hourly
+                WHERE EXISTS (SELECT 1 FROM hourly WHERE matched_rows > 0)
+                ORDER BY bucket
+                """;
+        }
 
         if (coverIdleHours)
         {
@@ -278,6 +311,67 @@ public static class DurationTrendRouting
             AND   bucket < $3
             GROUP BY bucket
             ORDER BY bucket
+            """;
+    }
+
+    /* ---- the plan-cache trend's per-collection summary arm (#11226), shared by the bucketed read and the viewer's unbucketed read (#11226 parity) ---- */
+
+    /// <summary>The <c>summary_cover</c> CTE (with its trailing comma) of the summary arm: whether the per-collection summary covers the window from its first whole hour.</summary>
+    private static string SummaryCoverCteSql()
+    {
+        /* #11226: the Past week form read the rollup at (database, query, statement) grain, a row per distinct query per hour, 168 times over, where the
+           per-collection summary (QueryStatsCollectionSummary) holds one row per database per collection. For the hours the summary covers, the hours are
+           summed from it: the same two sums the rollup holds (the rollup's WHERE leaves out the rows whose interval is 0, which carry 0 deltas, so a summary
+           row of only such rows, max_interval 0, is left out here too and a collection of mixed rows adds the same sums), one hour per bucket exactly as
+           the rollup stamps it. Only WHOLE hours are read from it (the hour starts at or after $2 and has ended by $3), so the newest partial hour is never
+           a low-reading bucket, which is also what the rollup does while that hour is not yet materialized. The covering test is the raw trend's
+           (RawCollectionsCte), taken at the first whole hour: the summary's oldest row and the server's floor are at or before it, and no raw collection
+           lies after the summary's newest row. A window the summary does not cover, or a server with no summary row, reads the rollup as before. */
+        return $"""
+            WITH summary_cover AS
+            (
+                SELECT COALESCE(s.oldest <= first_hour.at, false)
+                       AND COALESCE((SELECT f.valid_from FROM {QueryStatsCollectionSummary.FloorTable} AS f WHERE f.server_id = $1) <= first_hour.at, true)
+                       AND NOT EXISTS
+                           (
+                               SELECT 1
+                               FROM query_stats AS q
+                               WHERE q.server_id = $1
+                               AND   q.collection_time > s.newest
+                               AND   q.collection_time < $3
+                           ) AS covered
+                FROM
+                (
+                    SELECT MIN(collection_time) AS oldest, MAX(collection_time) AS newest
+                    FROM {QueryStatsCollectionSummary.Table}
+                    WHERE server_id = $1
+                ) AS s
+                CROSS JOIN (SELECT date_trunc('hour', $2::timestamp - INTERVAL '1 microsecond') + INTERVAL '1 hour' AS at) AS first_hour
+            ),
+            """;
+    }
+
+    /// <summary>The <c>src</c> derived table of the summary arm: whole hours from the summary where it covers the window, the rollup <paramref name="hourlyView"/> otherwise. Columns bucket, database_name, elapsed_time_sum, execution_count_sum, row_count.</summary>
+    private static string SummaryHourlySourceSql(string hourlyView)
+    {
+        return $"""
+                (
+                    SELECT date_trunc('hour', collection_time) AS bucket, database_name, sum_elapsed AS elapsed_time_sum, sum_exec AS execution_count_sum, n AS row_count
+                    FROM {QueryStatsCollectionSummary.Table}
+                    WHERE server_id = $1
+                    AND   collection_time >= $2
+                    AND   date_trunc('hour', collection_time) >= $2
+                    AND   date_trunc('hour', collection_time) + INTERVAL '1 hour' <= $3
+                    AND   max_interval IS DISTINCT FROM 0
+                    AND   (SELECT covered FROM summary_cover)
+                    UNION ALL
+                    SELECT bucket, database_name, elapsed_time_sum, execution_count_sum, 1
+                    FROM {hourlyView}
+                    WHERE server_id = $1
+                    AND   bucket >= $2
+                    AND   bucket < $3
+                    AND   NOT (SELECT covered FROM summary_cover)
+                ) AS src
             """;
     }
 
@@ -972,55 +1066,8 @@ stored AS
                 """;
         }
 
-        /* #11226: the Past week form read the rollup at (database, query, statement) grain, a row per distinct query per hour, 168 times over, where the
-           per-collection summary (QueryStatsCollectionSummary) holds one row per database per collection. For the hours the summary covers, the hours are
-           summed from it: the same two sums the rollup holds (the rollup's WHERE leaves out the rows whose interval is 0, which carry 0 deltas, so a summary
-           row of only such rows, max_interval 0, is left out here too and a collection of mixed rows adds the same sums), one hour per bucket exactly as
-           the rollup stamps it. Only WHOLE hours are read from it (the hour starts at or after $2 and has ended by $3), so the newest partial hour is never
-           a low-reading bucket, which is also what the rollup does while that hour is not yet materialized. The covering test is the raw trend's
-           (RawCollectionsCte), taken at the first whole hour: the summary's oldest row and the server's floor are at or before it, and no raw collection
-           lies after the summary's newest row. A window the summary does not cover, or a server with no summary row, reads the rollup as before. */
-        var coverCte = $"""
-            WITH summary_cover AS
-            (
-                SELECT COALESCE(s.oldest <= first_hour.at, false)
-                       AND COALESCE((SELECT f.valid_from FROM {QueryStatsCollectionSummary.FloorTable} AS f WHERE f.server_id = $1) <= first_hour.at, true)
-                       AND NOT EXISTS
-                           (
-                               SELECT 1
-                               FROM query_stats AS q
-                               WHERE q.server_id = $1
-                               AND   q.collection_time > s.newest
-                               AND   q.collection_time < $3
-                           ) AS covered
-                FROM
-                (
-                    SELECT MIN(collection_time) AS oldest, MAX(collection_time) AS newest
-                    FROM {QueryStatsCollectionSummary.Table}
-                    WHERE server_id = $1
-                ) AS s
-                CROSS JOIN (SELECT date_trunc('hour', $2::timestamp - INTERVAL '1 microsecond') + INTERVAL '1 hour' AS at) AS first_hour
-            ),
-            """;
-        var hourlySource = $"""
-                (
-                    SELECT date_trunc('hour', collection_time) AS bucket, database_name, sum_elapsed AS elapsed_time_sum, sum_exec AS execution_count_sum, n AS row_count
-                    FROM {QueryStatsCollectionSummary.Table}
-                    WHERE server_id = $1
-                    AND   collection_time >= $2
-                    AND   date_trunc('hour', collection_time) >= $2
-                    AND   date_trunc('hour', collection_time) + INTERVAL '1 hour' <= $3
-                    AND   max_interval IS DISTINCT FROM 0
-                    AND   (SELECT covered FROM summary_cover)
-                    UNION ALL
-                    SELECT bucket, database_name, elapsed_time_sum, execution_count_sum, 1
-                    FROM {hourlyView}
-                    WHERE server_id = $1
-                    AND   bucket >= $2
-                    AND   bucket < $3
-                    AND   NOT (SELECT covered FROM summary_cover)
-                ) AS src
-            """;
+        var coverCte = SummaryCoverCteSql();
+        var hourlySource = SummaryHourlySourceSql(hourlyView);
 
         return $"""
             {coverCte} hourly AS
