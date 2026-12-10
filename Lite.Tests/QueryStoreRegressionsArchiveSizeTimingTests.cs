@@ -150,7 +150,8 @@ FROM ({source}) s";
 
         const int hoursBack = 168;
 
-        /* The tool at 168 hours, first call and repeat. */
+        /* The tool at 168 hours, first call and repeat. This host has no monitored instance, so its live plan fetch waits out the 3 s
+           budget: a second pair of calls replaces the fetch with one that answers at once, which leaves the store's own time. */
         foreach (var call in new[] { "first", "repeat" })
         {
             var started = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -159,15 +160,27 @@ FROM ({source}) s";
             report.AppendLine(string.Create(CultureInfo.InvariantCulture, $"tool {call}: {(long)elapsed.TotalMilliseconds} ms, {json.Length} chars, regression_count {Between(json, "\"regression_count\":", ",")}"));
         }
 
+        LiveQueryStorePlanFetch instant = (_, _, _) => Task.FromResult(new LiveQueryStorePlans(
+            new Dictionary<(string DatabaseName, long PlanId), string>(), new Dictionary<string, string>()));
+        foreach (var call in new[] { "first", "repeat" })
+        {
+            var started = System.Diagnostics.Stopwatch.GetTimestamp();
+            var json = await McpQueryTools.GetQueryStoreRegressionsAsync(service, serverManager, ServerName, hoursBack, null, 30, false, null,
+                McpDataDetail.Full, instant, TimeSpan.FromSeconds(3));
+            var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(started);
+            report.AppendLine(string.Create(CultureInfo.InvariantCulture, $"tool without the live fetch {call}: {(long)elapsed.TotalMilliseconds} ms, regression_count {Between(json, "\"regression_count\":", ",")}"));
+        }
+
         /* The phases of that call, each apart. */
         foreach (var call in new[] { "first", "repeat" })
         {
             var phases = new ReadPhaseSplit();
             var windowEnd = DateTime.UtcNow;
             var baselineStart = windowEnd.AddHours(-hoursBack).AddDays(-LocalDataService.BaselineLookbackDays);
+            var dropped = await phases.TimeAsync("dropped databases", () => service.GetDroppedDatabasesAsync(serverId, asOfUtc: null, windowStartUtc: baselineStart));
             var floor = await phases.TimeAsync("window floor", () => service.GetQueryWindowFloorAsync(QueryWindowRelation.QueryStoreStats, serverId, baselineStart, windowEnd));
             var (rows, _, _) = await phases.TimeAsync("regressions read", () => service.GetQueryStoreRegressionsWithCoverageAsync(
-                serverId, hoursBack, 31, null, asOfUtc: windowEnd, excludedDatabases: null, dataStartUtc: McpQueryTools.EffectiveWindowStart(floor, baselineStart)));
+                serverId, hoursBack, 31, null, asOfUtc: windowEnd, excludedDatabases: dropped?.ToList(), dataStartUtc: McpQueryTools.EffectiveWindowStart(floor, baselineStart)));
             var shown = rows.Take(30).Select(r => (r.DatabaseName, r.QueryId)).Distinct().ToList();
             await phases.TimeAsync("recent plans", () => service.GetQueryStoreRecentPlansAsync(serverId, shown, hoursBack, windowEnd));
             report.AppendLine($"phases {call}: rows {rows.Count}, {phases.Describe(phases.Total)}");
