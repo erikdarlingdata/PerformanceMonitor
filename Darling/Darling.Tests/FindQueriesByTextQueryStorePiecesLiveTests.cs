@@ -124,8 +124,7 @@ VALUES (1, 'db_1', 900001, 'SELECT 1 FROM dbo.Notes WHERE note = ''half_done%'' 
         return command;
     }
 
-    /// <summary>The keys the statement as it stood before #11214 (the one-piece-free form, which the product still sends for a pattern with
-    /// no piece) returns: the oracle.</summary>
+    /// <summary>The keys the statement as it stood before #11214 returns (one past the cap, as the product binds it): the oracle.</summary>
     private static async Task<List<(string Database, long QueryId)>> OracleKeysAsync(NpgsqlConnection connection, string pattern, int limit, CancellationToken ct)
     {
         await using var command = Command(connection, "", DarlingMcpFindQueriesByTextTools.BuildQueryStoreSql(0), pattern, [], limit);
@@ -219,12 +218,12 @@ VALUES (1, 'db_1', 900001, 'SELECT 1 FROM dbo.Notes WHERE note = ''half_done%'' 
                 for (var i = 0; i < 2; i++)
                 {
                     var plan = await ExplainAsync(admin, s2, pattern, p2, 2, ct);
-                    lines.Add($"MEASURE len={pattern.Length} pieces={pieces.Length} {label} run{i}: buffers={Buffers(plan)} read={plan.GetProperty("Shared Read Blocks").GetInt64()} removedRecheck={Sum(plan, "Rows Removed by Index Recheck")} removedFilter={Sum(plan, "Rows Removed by Filter")} heapBlocks={Sum(plan, "Exact Heap Blocks")}");
+                    lines.Add($"M{pattern.Length}/{pieces.Length} {label}{i}: buf={Buffers(plan)} rd={plan.GetProperty("Shared Read Blocks").GetInt64()} rchk={Sum(plan, "Rows Removed by Index Recheck")} flt={Sum(plan, "Rows Removed by Filter")} heap={Sum(plan, "Exact Heap Blocks")}");
                 }
             }
         }
 
-        Assert.Fail(string.Join(" ## ", lines));
+        Assert.Fail(Environment.NewLine + string.Join(Environment.NewLine, lines));
     }
 
     /// <summary>The trigram index is handed the pieces of a long pattern and not the pattern: its condition names them, and the pattern's
@@ -271,7 +270,7 @@ VALUES (1, 'db_1', 900001, 'SELECT 1 FROM dbo.Notes WHERE note = ''half_done%'' 
         {
             var oracle = await OracleKeysAsync(admin, pattern, 20, ct);
             Assert.Equal(oracle, await StatementKeysAsync(admin, pattern, 20, ct));
-            Assert.Equal(oracle, await ToolKeysAsync(data, tracker, pattern, 20, ct));
+            Assert.Equal(oracle.Take(20).ToList(), await ToolKeysAsync(data, tracker, pattern, 20, ct));
             answers[pattern] = oracle;
         }
 
@@ -280,7 +279,7 @@ VALUES (1, 'db_1', 900001, 'SELECT 1 FROM dbo.Notes WHERE note = ''half_done%'' 
         Assert.Equal([("db_3", 123L)], answers[LongMatch]);
         Assert.Empty(answers[RarePieceOnly]);
         Assert.Empty(answers[KeywordsOnly]);
-        Assert.Equal(20, answers[ShortCommon].Count);
+        Assert.Equal(21, answers[ShortCommon].Count);
         Assert.Equal([("db_1", 900001L)], answers[Metacharacters]);
         Assert.Empty(answers["zzqx 100% sure_thing -- not here"]);
     }
