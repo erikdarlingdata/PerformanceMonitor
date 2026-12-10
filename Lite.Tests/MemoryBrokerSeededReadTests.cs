@@ -72,21 +72,21 @@ public sealed class MemoryBrokerSeededReadTests : IClassFixture<SharedDuckDbFixt
         await Insert(@"
 INSERT INTO system_health_events (system_health_event_id, collection_time, server_id, server_name, event_time, event_type, event_xml)
 SELECT i, now()::TIMESTAMP, $1, 'TestSrv',
-       (now()::TIMESTAMP - to_seconds(((i * $5) // $4)::BIGINT)),
+       ($7::TIMESTAMP - to_seconds(((i * $5) // $4)::BIGINT)),
        $2,
        replace(replace($3, '<value>1</value>', '<value>' || i::VARCHAR || '</value>'), '>STABLE<',
                CASE WHEN i % $6 = 0 THEN '>SHRINK<' WHEN i % 3 = 0 THEN '>GROW<' ELSE '>STABLE<' END)
 FROM range(1, $4 + 1) AS t(i)",
-            ServerId, SystemHealthParser.MemoryBrokerEvent, broker, brokerEvents, weekSeconds, shrinkEvery);
+            ServerId, SystemHealthParser.MemoryBrokerEvent, broker, brokerEvents, weekSeconds, shrinkEvery, DateTime.UtcNow);
 
         await Insert(@"
 INSERT INTO system_health_events (system_health_event_id, collection_time, server_id, server_name, event_time, event_type, event_xml)
 SELECT 10000000 + i, now()::TIMESTAMP, $1, 'TestSrv',
-       (now()::TIMESTAMP - to_seconds(((i * $5) // $4)::BIGINT)),
+       ($7::TIMESTAMP - to_seconds(((i * $5) // $4)::BIGINT)),
        CASE WHEN i % 2 = 0 THEN $2 ELSE $3 END,
        CASE WHEN i % 2 = 0 THEN $6 ELSE $7 END || '<!-- ' || i::VARCHAR || ' -->'
 FROM range(1, $4 + 1) AS t(i)",
-            ServerId, SystemHealthParser.WaitInfoEvent, SystemHealthParser.ErrorReportedEvent, otherEvents, weekSeconds, waitInfo, error);
+            ServerId, SystemHealthParser.WaitInfoEvent, SystemHealthParser.ErrorReportedEvent, otherEvents, weekSeconds, waitInfo, error, DateTime.UtcNow);
     }
 
     /// <summary>What the read answered before #11244: shred every event, count them all, keep the SHRINK ones.</summary>
@@ -177,12 +177,13 @@ FROM range(1, $4 + 1) AS t(i)",
                 using var cmd = connection.CreateCommand();
                 cmd.CommandText = @"
 INSERT INTO system_health_events (system_health_event_id, collection_time, server_id, server_name, event_time, event_type, event_xml)
-VALUES ($1, now()::TIMESTAMP, $2, 'TestSrv', now()::TIMESTAMP - to_minutes($3), $4, $5)";
+VALUES ($1, now()::TIMESTAMP, $2, 'TestSrv', $6::TIMESTAMP - to_minutes($3), $4, $5)";
                 cmd.Parameters.Add(new DuckDBParameter { Value = (long)i + 1 });
                 cmd.Parameters.Add(new DuckDBParameter { Value = ServerId });
                 cmd.Parameters.Add(new DuckDBParameter { Value = (long)i + 1 });
                 cmd.Parameters.Add(new DuckDBParameter { Value = SystemHealthParser.MemoryBrokerEvent });
                 cmd.Parameters.Add(new DuckDBParameter { Value = odd[i] });
+                cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.UtcNow });
                 await cmd.ExecuteNonQueryAsync();
             }
         }
@@ -210,6 +211,24 @@ VALUES ($1, now()::TIMESTAMP, $2, 'TestSrv', now()::TIMESTAMP - to_minutes($3), 
             sb.AppendLine($"run {run}: {sw.ElapsedMilliseconds} ms rows={rows.Count} raw={raw} counts={string.Join(",", counts.Select(kv => kv.Key + "=" + kv.Value))}");
         }
 
+        var xmls = new List<string>();
+        using (var readLock = _duckDb.AcquireReadLock())
+        using (var connection = _duckDb.CreateConnection())
+        {
+            await connection.OpenAsync();
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = "SELECT event_xml FROM system_health_events WHERE event_type = $1";
+            cmd.Parameters.Add(new DuckDBParameter { Value = SystemHealthParser.MemoryBrokerEvent });
+            using var reader = await cmd.ExecuteReaderAsync();
+            while (await reader.ReadAsync()) xmls.Add(reader.GetString(0));
+        }
+        var t = Stopwatch.StartNew();
+        var plain = 0;
+        foreach (var x in xmls) if (SystemHealthSignificance.ShredBrokerForCounting(x, _ => { plain++; return null; }) != null) { }
+        sb.AppendLine($"ShredBrokerForCounting loop: {t.ElapsedMilliseconds} ms of {xmls.Count}, fell to shred {plain}");
+        t.Restart();
+        foreach (var x in xmls) SystemHealthParser.ParseMemoryBroker(x);
+        sb.AppendLine($"ParseMemoryBroker loop: {t.ElapsedMilliseconds} ms");
         File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "mb_report_11244.txt"), sb.ToString());
         Assert.Fail("measured");
     }
