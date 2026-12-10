@@ -220,7 +220,7 @@ public sealed class DarlingMcpHeadroomTools
                section's own deadline, with the engine kind read above. #11048: its ranking takes the hours the CPU read found holding a
                CPU sample over the same window, so the call scans the raw CPU rows once. */
             var planRiskTask = TogetherAsync(together, sources, "plan_risk", () => DarlingMcpHeadroomPlanRisk.ReadSectionAsync(postgres, resolved.ServerId, resolved.DisplayName, "get_headroom_projection", windowEnd, lookback_days,
-                DarlingMcpHeadroomPlanRisk.ReadSeconds, logger, sectionsToken, engineKind, read.CpuHours.Select(h => h.HourUtc).ToList()));
+                DarlingMcpHeadroomPlanRisk.ReadSeconds, logger, sectionsToken, engineKind, read.CpuHours.Select(h => h.HourUtc).ToList(), lineBesidePlans: true));
             /* #10525: the storage section, read after the CPU projection so a storage failure never costs the CPU answer. */
             var storageTask = TogetherAsync(together, sources, "storage", () => StorageProjectAsync(postgres, resolved.ServerId, DarlingMcpHeadroomTenants.StorageDatabaseName(database_name, tenantStorage), windowEnd, lookahead_days, boxed, cpuAnswered: true, logger, sectionsToken,
                 DarlingMcpHeadroomTenants.Addition(tenantStorage), DarlingMcpHeadroomTenants.UpperAddition(tenantStorage),

@@ -129,13 +129,16 @@ internal static class DarlingPlanRiskRead
     /// (<see cref="DarlingHeadroomReader.CpuHoursSql"/>) found them (#11048). Given, the ranking takes them and does not read the raw CPU
     /// rows again. Null ranks over the hours the statement reads itself.</param>
     /// <param name="beforeSemaphoresRead">Runs just before the semaphore read, with that read's token. Null in the product.</param>
+    /// <param name="lineBesidePlans">True reads the semaphores and the grant cap beside the plan read on a connection of their own, for a
+    /// caller that budgets three connections for the read (#11212). Ignored with <paramref name="spillsBeforePlans"/>. False reads them
+    /// after the plans.</param>
     internal static async Task<PlanRiskResult> ComputeAsync(
         NpgsqlDataSource postgres, int serverId, DateTime windowEnd, int lookbackDays, int commandTimeoutSeconds,
         Func<NpgsqlDataSource, CancellationToken, ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)>>? rollupsOf,
         Func<CancellationToken, Task>? beforePlanParse, CancellationToken token,
         Func<CancellationToken, Task>? beforePlansRead = null, Func<CancellationToken, Task>? beforeSpillsRead = null,
         TimeSpan? spillsReadDeadline = null, bool spillsBeforePlans = false, IReadOnlyCollection<DateTime>? cpuSampleHours = null,
-        Func<CancellationToken, Task>? beforeSemaphoresRead = null)
+        Func<CancellationToken, Task>? beforeSemaphoresRead = null, bool lineBesidePlans = false)
     {
         var end = DateTime.SpecifyKind(windowEnd, DateTimeKind.Utc);
         var start = end.AddDays(-lookbackDays);
@@ -174,9 +177,9 @@ internal static class DarlingPlanRiskRead
         PlanRiskPlansRead read;
         List<ResourceSemaphoreRow> semaphores;
         (double Percent, DateTime CollectionTime)? grantCap;
-        /* #11212: the semaphore and grant cap reads take no hash, so once the ranking has answered they read beside the plan read, one
-           after the other on a pooled connection of their own: at most three of this read's commands are open at once, with the spills
-           read. A caller with one pooled connection (spillsBeforePlans) reads them after the plans. */
+        /* #11212: the semaphore and grant cap reads take no hash, so for a caller that asks (lineBesidePlans) they read beside the plan
+           read once the ranking has answered, one after the other on a pooled connection of their own: at most three of this read's
+           commands are open at once, with the spills read. Any other caller reads them after the plans, on the connections it budgets. */
         using var lineCancel = CancellationTokenSource.CreateLinkedTokenSource(token);
         Task<(List<ResourceSemaphoreRow> Semaphores, (double Percent, DateTime CollectionTime)? GrantCap)>? lineTask = null;
         try
@@ -187,7 +190,7 @@ internal static class DarlingPlanRiskRead
             {
                 await ((Task)spillsTask).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             }
-            else
+            else if (lineBesidePlans)
             {
                 lineTask = ReadLineAsync(postgres, serverId, start, end, commandTimeoutSeconds, beforeSemaphoresRead, yieldFirst: true, lineCancel.Token);
             }

@@ -81,10 +81,13 @@ internal static class DarlingMcpHeadroomPlanRisk
     /// engine kind the limits read found, null reads it here. <paramref name="toolName"/> is the calling tool, which a failure's warning
     /// line names. <paramref name="cpuSampleHours"/> are the hours the projection's CPU read found holding a SQL Server CPU sample over the
     /// same window (#11048), so the ranking does not read the raw CPU rows again. Null ranks over the hours it reads itself.
+    /// <paramref name="lineBesidePlans"/> reads the semaphores and the grant cap beside the plan read (#11212), for a caller that budgets
+    /// three connections for the section.
     /// </summary>
     internal static async Task<PlanRiskSection> ReadSectionAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, string toolName, DateTime windowEnd, int lookbackDays, int commandTimeoutSeconds,
-        ILogger? logger, CancellationToken cancellationToken, EngineKindRead? knownEngineKind = null, IReadOnlyCollection<DateTime>? cpuSampleHours = null)
+        ILogger? logger, CancellationToken cancellationToken, EngineKindRead? knownEngineKind = null, IReadOnlyCollection<DateTime>? cpuSampleHours = null,
+        bool lineBesidePlans = false)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(commandTimeoutSeconds));
@@ -113,7 +116,7 @@ internal static class DarlingMcpHeadroomPlanRisk
                 var result = await DarlingPlanRiskRead.ComputeAsync(
                     postgres, serverId, windowEnd, lookbackDays, commandTimeoutSeconds, rollupsOf,
                     beforePlanParse, t, beforePlansRead, beforeSpillsRead, spillsReadDeadline, cpuSampleHours: cpuSampleHours,
-                    beforeSemaphoresRead: beforeSemaphoresRead);
+                    beforeSemaphoresRead: beforeSemaphoresRead, lineBesidePlans: lineBesidePlans);
                 return new PlanRiskSection(Fitted(result, SectionBytes), result);
             }, token);
         }
