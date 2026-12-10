@@ -146,7 +146,7 @@ public sealed class DarlingMcpMemoryGrantTools
                 window_end = McpHelpers.FormatUtcInstant(now),
                 /* Every grants[] row shares this stamp by construction (the read is WHERE collection_time =
                    MAX(...) in the window); it is published once, as the snapshot's own clock. */
-                captured_at = rows[0].CollectionTime.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(rows[0].CollectionTime),
                 age_seconds = LatestSnapshotStamp.AgeSeconds(rows[0].CollectionTime, now),
                 grants,
                 window = window.Select(WindowShape),
@@ -280,7 +280,7 @@ public sealed class DarlingMcpMemoryGrantTools
                 truncation_note = notice.TruncationNote,
                 window_start = McpHelpers.FormatUtcInstant(windowStart),
                 window_end = McpHelpers.FormatUtcInstant(now),
-                captured_at = rows[0].CollectionTime.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(rows[0].CollectionTime),
                 age_seconds = LatestSnapshotStamp.AgeSeconds(rows[0].CollectionTime, now),
                 grants,
                 window = window.Select(WindowShape),

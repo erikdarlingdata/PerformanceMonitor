@@ -117,7 +117,7 @@ public sealed class McpConfigHistoryTools
                     is_dynamic = r.DynamicDisplay,
                     is_advanced = r.AdvancedDisplay,
                     /* #7662: change_time is the first capture that held the new value; the change happened after this one. */
-                    previous_capture_time = r.PreviousCaptureTime?.ToString("o"),
+                    previous_capture_time = McpHelpers.FormatUtcInstant(r.PreviousCaptureTime),
                     change_description = r.ChangeDescription
                 })
             }, McpHelpers.JsonOptions);
@@ -185,7 +185,7 @@ public sealed class McpConfigHistoryTools
                     setting_name = r.SettingName,
                     old_value = r.OldValue,
                     new_value = r.NewValue,
-                    previous_capture_time = r.PreviousCaptureTime?.ToString("o"),
+                    previous_capture_time = McpHelpers.FormatUtcInstant(r.PreviousCaptureTime),
                     change_description = r.ChangeDescription
                 }),
                 status_change_count = statusRows.Count,
@@ -196,7 +196,7 @@ public sealed class McpConfigHistoryTools
                     setting_name = r.SettingName,
                     old_value = r.OldValue,
                     new_value = r.NewValue,
-                    previous_capture_time = r.PreviousCaptureTime?.ToString("o")
+                    previous_capture_time = McpHelpers.FormatUtcInstant(r.PreviousCaptureTime)
                 })
             }, McpHelpers.JsonOptions);
         }
@@ -260,7 +260,7 @@ public sealed class McpConfigHistoryTools
                 {
                     change_time = r.ChangeTime.ToString("o"),
                     /* #11187: change_time is the first capture that showed the new state; the change happened after this earlier capture. */
-                    previous_capture_time = r.PreviousCaptureTime?.ToString("o"),
+                    previous_capture_time = McpHelpers.FormatUtcInstant(r.PreviousCaptureTime),
                     trace_flag = r.TraceFlag,
                     previous_status = r.PreviousStatusDisplay,
                     new_status = r.NewStatusDisplay,

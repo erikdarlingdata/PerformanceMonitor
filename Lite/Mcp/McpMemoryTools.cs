@@ -64,7 +64,7 @@ public sealed class McpMemoryTools
         {
             server = serverName,
             /* #3541 A10: the one stamp every latest-snapshot read publishes, under the one name. */
-            captured_at = stats.CollectionTime.ToString("o"),
+            captured_at = McpHelpers.FormatUtcInstant(stats.CollectionTime),
             total_physical_memory_mb = stats.TotalPhysicalMemoryMb,
             available_physical_memory_mb = stats.AvailablePhysicalMemoryMb,
             memory_utilization_pct = Math.Round(stats.MemoryUtilizationPercent, 1),
@@ -202,7 +202,7 @@ public sealed class McpMemoryTools
             {
                 server = resolved.DisplayName,
                 /* Every row shares this stamp by construction (the read is every clerk at MAX(collection_time)). */
-                captured_at = rows[0].CollectionTime.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(rows[0].CollectionTime),
                 clerks = result
             }, McpHelpers.JsonOptions);
         }
@@ -338,7 +338,7 @@ public sealed class McpMemoryTools
 
             var result = rows.Select(r => new
             {
-                collection_time = r.CollectionTime.ToString("o"),
+                collection_time = McpHelpers.FormatUtcInstant(r.CollectionTime),
                 resource_semaphore_id = r.ResourceSemaphoreId,
                 pool_id = r.PoolId,
                 target_memory_mb = Math.Round(r.TargetMemoryMb, 2),
@@ -370,9 +370,9 @@ public sealed class McpMemoryTools
             {
                 server = resolved.DisplayName,
                 hours_back,
-                window_start = windowEnd.AddHours(-hours_back).ToString("o"),
-                window_end = windowEnd.ToString("o"),
-                captured_at = rows[0].CollectionTime.ToString("o"),
+                window_start = McpHelpers.FormatUtcInstant(windowEnd.AddHours(-hours_back)),
+                window_end = McpHelpers.FormatUtcInstant(windowEnd),
+                captured_at = McpHelpers.FormatUtcInstant(rows[0].CollectionTime),
                 age_seconds = McpLatestSnapshotStamp.AgeSeconds(rows[0].CollectionTime, windowEnd),
                 grants = result,
                 window = window.Select(WindowShape),
@@ -423,7 +423,7 @@ public sealed class McpMemoryTools
 
             var result = latest.Select(r => new
             {
-                collection_time = r.CollectionTime.ToString("o"),
+                collection_time = McpHelpers.FormatUtcInstant(r.CollectionTime),
                 pool_id = r.PoolId,
                 available_memory_mb = Math.Round(r.AvailableMemoryMb, 2),
                 granted_memory_mb = Math.Round(r.GrantedMemoryMb, 2),
@@ -438,9 +438,9 @@ public sealed class McpMemoryTools
             {
                 server = resolved.DisplayName,
                 hours_back,
-                window_start = windowEnd.AddHours(-hours_back).ToString("o"),
-                window_end = windowEnd.ToString("o"),
-                captured_at = latestTime.ToString("o"),
+                window_start = McpHelpers.FormatUtcInstant(windowEnd.AddHours(-hours_back)),
+                window_end = McpHelpers.FormatUtcInstant(windowEnd),
+                captured_at = McpHelpers.FormatUtcInstant(latestTime),
                 age_seconds = McpLatestSnapshotStamp.AgeSeconds(latestTime, windowEnd),
                 grants = result,
                 window = window.Select(WindowShape),
@@ -471,8 +471,8 @@ public sealed class McpMemoryTools
         resource_semaphore_id = w.ResourceSemaphoreId,
         pool_id = w.PoolId,
         snapshots_in_window = w.SnapshotsInWindow,
-        first_snapshot_at = w.FirstSnapshotAt.ToString("o"),
-        last_snapshot_at = w.LastSnapshotAt.ToString("o"),
+        first_snapshot_at = McpHelpers.FormatUtcInstant(w.FirstSnapshotAt),
+        last_snapshot_at = McpHelpers.FormatUtcInstant(w.LastSnapshotAt),
         peak_waiter_count = w.PeakWaiterCount,
         peak_waiters_at = w.PeakWaiterCount > 0 ? w.PeakWaitersAt.ToString("o") : null,
         peak_granted_memory_mb = Math.Round(w.PeakGrantedMemoryMb, 2),

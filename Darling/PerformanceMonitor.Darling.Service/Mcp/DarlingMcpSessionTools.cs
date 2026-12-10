@@ -73,7 +73,7 @@ public sealed class DarlingMcpSessionTools
                    SESSION_STATS "Collected" tile), which is what held all four out of the roster; the tile
                    moves with it in the same PR, so it is a cut-over and not an alias - see
                    DarlingMcpDataTools.GetServerProperties. */
-                captured_at = rows[0].CollectionTime.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(rows[0].CollectionTime),
                 summary = new
                 {
                     total_connections = totalConnections,

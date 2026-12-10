@@ -1284,8 +1284,8 @@ public sealed class McpQueryTools
                 metric = LocalDataService.HeatmapMetricName(parsedMetric),
                 metric_unit = LocalDataService.HeatmapMetricUnit(parsedMetric),
                 database_name,
-                window_start = windowEnd.AddHours(-hours_back).ToString("o"),
-                window_end = windowEnd.ToString("o"),
+                window_start = McpHelpers.FormatUtcInstant(windowEnd.AddHours(-hours_back)),
+                window_end = McpHelpers.FormatUtcInstant(windowEnd),
                 bucket_minutes,
                 /* The same bin width the desktop viewer hardcodes, so the two surfaces cannot disagree
                    about the same server over the same window. */
@@ -2646,7 +2646,7 @@ public sealed class McpQueryTools
                 var r = p.Figures;
                 return new
                 {
-                    collection_time = p.BucketStart.ToString("o"),
+                    collection_time = McpHelpers.FormatUtcInstant(p.BucketStart),
                     execution_count = r.DeltaExecutions,
                     cpu_ms = Math.Round(r.DeltaCpuMs, 2),
                     elapsed_ms = Math.Round(r.DeltaElapsedMs, 2),

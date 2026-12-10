@@ -115,7 +115,7 @@ public sealed class McpPlanCorrectionTools
 
             var recommendations = page.Select(r => new
             {
-                collection_time = r.CollectionTime.ToString("o"),
+                collection_time = McpHelpers.FormatUtcInstant(r.CollectionTime),
                 database_name = r.DatabaseName,
                 query_id = r.QueryId,
                 regressed_plan_id = r.RegressedPlanId,

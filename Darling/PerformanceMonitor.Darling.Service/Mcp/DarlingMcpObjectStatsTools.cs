@@ -645,7 +645,7 @@ public sealed class DarlingMcpObjectStatsTools
                    #3879 lane rostered the read as unstamped debt instead, and the ruling was to stamp it so
                    the shrink-only roster shrinks. A daily-collected read most needs this: without it an
                    agent reads a 23-hour-old contention picture as "now". */
-                captured_at = rows[0].CollectionTime.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(rows[0].CollectionTime),
                 objects_returned = rows.Count,
                 truncated,
                 /* #4198: no separate match-count query (unlike get_index_usage) -- BoundPage's over-fetch
@@ -838,7 +838,7 @@ public sealed class DarlingMcpObjectStatsTools
                 database_name = databaseEcho,
                 /* #3653: captured_at, the #3637 census's one spelling for a latest read's stamp - see
                    DarlingMcpDataTools.GetServerProperties for why it is a cut-over and not an alias. */
-                captured_at = rows[0].CollectionTime.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(rows[0].CollectionTime),
                 file_count = rows.Count,
                 note,
                 databases
@@ -851,7 +851,7 @@ public sealed class DarlingMcpObjectStatsTools
             database_name = databaseEcho,
             /* #3653: captured_at, the #3637 census's one spelling for a latest read's stamp - see
                DarlingMcpDataTools.GetServerProperties for why it is a cut-over and not an alias. */
-            captured_at = rows[0].CollectionTime.ToString("o"),
+            captured_at = McpHelpers.FormatUtcInstant(rows[0].CollectionTime),
             file_count = rows.Count,
             databases
         }, McpHelpers.JsonOptions);

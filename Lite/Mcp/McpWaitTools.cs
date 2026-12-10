@@ -306,7 +306,7 @@ public sealed class McpWaitTools
                 blocking_session_ids = r.BlockingSessionIds,
                 database_name = r.DatabaseName,
                 resource_description = r.ResourceDescription,
-                collection_time = r.CollectionTime.ToString("o")
+                collection_time = McpHelpers.FormatUtcInstant(r.CollectionTime)
             });
 
             return JsonSerializer.Serialize(new
