@@ -119,7 +119,7 @@ ORDER BY s.server_name";
                     display_name = r.DisplayName,
                     database_name = r.Matched,
                     is_monitored = r.Enabled,
-                    newest_snapshot_at = r.Newest.ToString("o"),
+                    newest_snapshot_at = McpHelpers.FormatUtcInstant(r.Newest),
                     snapshot_current = now - r.Newest <= CurrentHorizon,
                 }),
             }, McpHelpers.JsonOptions);

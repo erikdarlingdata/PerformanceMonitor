@@ -737,6 +737,20 @@ internal static class McpHelpers
         DateTime.SpecifyKind(effectiveStart, DateTimeKind.Utc).ToString("o", CultureInfo.InvariantCulture);
 
     /// <summary>
+    /// #11216: a stored collection instant (captured_at, last_collection, generated_at, window_start and the like) as UTC
+    /// with the trailing Z. A <c>DateTime</c> read back from the store has <c>Kind=Unspecified</c>, and a plain "o" writes
+    /// no zone for it, so the reply carried an instant that looked like local time beside <c>sqlserver_start_time</c>,
+    /// which ends in Z. Only the kind is set (Unspecified becomes Utc, Utc stays): the instant is never shifted. A caller
+    /// passes only a value whose frame is UTC. A value on a monitored server's own clock does not go through here.
+    /// </summary>
+    public static string FormatUtcInstant(DateTime utcInstant) =>
+        DateTime.SpecifyKind(utcInstant, DateTimeKind.Utc).ToString("o", CultureInfo.InvariantCulture);
+
+    /// <summary><see cref="FormatUtcInstant(DateTime)"/> for an instant that may be absent: null stays null.</summary>
+    public static string? FormatUtcInstant(DateTime? utcInstant) =>
+        utcInstant is DateTime instant ? FormatUtcInstant(instant) : null;
+
+    /// <summary>
     /// #5015: <see cref="FormatEffectiveStart(DateTime)"/> for an instant that may be absent (the oldest or newest of a page
     /// of events whose time column is nullable, which is null for a page that holds none). Every
     /// <c>oldest_returned_*</c> and <c>newest_returned_*</c> bound goes through the one formatter, so each prints UTC with

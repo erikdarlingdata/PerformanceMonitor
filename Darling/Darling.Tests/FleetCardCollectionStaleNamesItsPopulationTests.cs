@@ -195,7 +195,7 @@ public sealed class FleetCardCollectionStaleNamesItsPopulationTests
         var json = JsonSerializer.Serialize(card, DarlingFleetReader.JsonOptions);
 
         JsonAssert.Contains("\"collection_stale\": true", json);
-        JsonAssert.Contains("\"last_collection\": \"2026-09-06T11:50:00\"", json);
+        JsonAssert.Contains("\"last_collection\": \"2026-09-06T11:50:00.0000000Z\"", json);
         JsonAssert.Contains("\"status\": \"Warning\"", json);
 
         /* The error axis is still published, and still separately — the flag was renamed, not merged into

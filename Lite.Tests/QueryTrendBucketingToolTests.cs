@@ -101,7 +101,7 @@ public sealed class QueryTrendBucketingToolTests : IClassFixture<SharedDuckDbFix
         });
 
         /* The first point sits at the window's start, and effective_start is the first collection the store held. */
-        Assert.Equal(DateTime.SpecifyKind(asOf.AddHours(-24), DateTimeKind.Unspecified).ToString("o"), points[0].GetProperty("collection_time").GetString());
+        Assert.Equal(DateTime.SpecifyKind(asOf.AddHours(-24), DateTimeKind.Utc).ToString("o"), points[0].GetProperty("collection_time").GetString());
         Assert.Equal(DateTime.SpecifyKind(first, DateTimeKind.Unspecified).ToString("o"), root.GetProperty("effective_start").GetString());
         Assert.Contains("bucket", root.GetProperty("aggregate_note").GetString()!, StringComparison.Ordinal);
     }
@@ -198,8 +198,8 @@ public sealed class QueryTrendBucketingToolTests : IClassFixture<SharedDuckDbFix
         Assert.Equal(points.Count, cutRoot.GetProperty("data_points").GetInt32());
 
         /* The newest point of the window (its last hour) is in the reply, and the window's oldest (its start) is the one left off. */
-        var oldestStamp = DateTime.SpecifyKind(asOf.AddHours(-168), DateTimeKind.Unspecified).ToString("o");
-        Assert.Equal(DateTime.SpecifyKind(asOf.AddHours(-1), DateTimeKind.Unspecified).ToString("o"), points[^1].GetProperty("collection_time").GetString());
+        var oldestStamp = DateTime.SpecifyKind(asOf.AddHours(-168), DateTimeKind.Utc).ToString("o");
+        Assert.Equal(DateTime.SpecifyKind(asOf.AddHours(-1), DateTimeKind.Utc).ToString("o"), points[^1].GetProperty("collection_time").GetString());
         Assert.NotEqual(oldestStamp, points[0].GetProperty("collection_time").GetString());
 
         var note = cutRoot.GetProperty("budget_note").GetString()!;

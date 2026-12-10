@@ -411,7 +411,7 @@ VALUES ($1,$2,$3,$4,$5,$6)", CollectionIdGenerator.Next(), new DateTime(2026, 7,
             var conditions = JsonDocument.Parse(await DarlingMcpHealthParserTools.GetMemoryConditions(postgres, ServerName)).RootElement;
             Assert.Equal("empty", conditions.GetProperty("status").GetString());
             Assert.True(conditions.GetProperty("source_observed").GetBoolean());
-            Assert.Equal(t.ToString("o"), conditions.GetProperty("last_captured_at").GetString());
+            Assert.Equal(DateTime.SpecifyKind(t, DateTimeKind.Utc).ToString("o"), conditions.GetProperty("last_captured_at").GetString());
             Assert.True(conditions.GetProperty("events_in_window").GetInt32() > 0);
             /* #4966: the plant is minutes old against a 24-hour window, so the window is cut and the healthy-answer claim gives way. */
             Assert.StartsWith($"{conditions.GetProperty("events_in_window").GetInt32()} ", conditions.GetProperty("message").GetString()!, StringComparison.Ordinal);
@@ -428,7 +428,7 @@ VALUES ($1,$2,$3,$4,$5,$6)", CollectionIdGenerator.Next(), new DateTime(2026, 7,
             var schedulerJson = await DarlingMcpHealthParserTools.GetSchedulerIssues(postgres, ServerName);
             var scheduler = JsonDocument.Parse(schedulerJson).RootElement;
             Assert.True(scheduler.GetProperty("source_observed").GetBoolean());
-            Assert.Equal(t.ToString("o"), scheduler.GetProperty("last_captured_at").GetString());
+            Assert.Equal(DateTime.SpecifyKind(t, DateTimeKind.Utc).ToString("o"), scheduler.GetProperty("last_captured_at").GetString());
 
             /* #4452: the utilization fields the planted high-CPU sample carries — SQL CPU pinned at 94,
                other-process CPU 4, idle 2, memory 100 — come back on the tool's own output text. This is

@@ -99,7 +99,7 @@ public sealed class FileIoDatabaseFilterLiveTests
             /* The tool overload: the page holds only the chosen databases and names them. */
             var page = JsonDocument.Parse(await DarlingMcpDataTools.GetFileIoStats(postgres, ServerName, DatabaseFilter.Of([DbA, DbB]), ct)).RootElement;
             Assert.Equal("the chosen databases", page.GetProperty("database_name").GetString());
-            Assert.Equal(all.CapturedAt!.Value.ToString("o"), page.GetProperty("captured_at").GetString());
+            Assert.Equal(DateTime.SpecifyKind(all.CapturedAt!.Value, DateTimeKind.Utc).ToString("o"), page.GetProperty("captured_at").GetString());
             Assert.All(page.GetProperty("files").EnumerateArray(), f => Assert.Equal(DbA, f.GetProperty("database_name").GetString()));
             var one = JsonDocument.Parse(await DarlingMcpDataTools.GetFileIoStats(postgres, ServerName, DatabaseFilter.One(DbC), ct)).RootElement;
             Assert.Equal(DbC, one.GetProperty("database_name").GetString());

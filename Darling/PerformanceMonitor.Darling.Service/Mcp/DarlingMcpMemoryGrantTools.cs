@@ -106,7 +106,7 @@ public sealed class DarlingMcpMemoryGrantTools
 
             var grants = rows.Select(r => new
             {
-                collection_time = r.CollectionTime.ToString("o"),
+                collection_time = McpHelpers.FormatUtcInstant(r.CollectionTime),
                 resource_semaphore_id = r.ResourceSemaphoreId,
                 pool_id = r.PoolId,
                 target_memory_mb = r.TargetMemoryMb,
@@ -142,11 +142,11 @@ public sealed class DarlingMcpMemoryGrantTools
                 effective_start = notice.EffectiveStart,
                 window_truncated = notice.WindowTruncated,
                 truncation_note = notice.TruncationNote,
-                window_start = windowStart.ToString("o"),
-                window_end = now.ToString("o"),
+                window_start = McpHelpers.FormatUtcInstant(windowStart),
+                window_end = McpHelpers.FormatUtcInstant(now),
                 /* Every grants[] row shares this stamp by construction (the read is WHERE collection_time =
                    MAX(...) in the window); it is published once, as the snapshot's own clock. */
-                captured_at = rows[0].CollectionTime.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(rows[0].CollectionTime),
                 age_seconds = LatestSnapshotStamp.AgeSeconds(rows[0].CollectionTime, now),
                 grants,
                 window = window.Select(WindowShape),
@@ -223,13 +223,13 @@ public sealed class DarlingMcpMemoryGrantTools
                     effective_start = notice.EffectiveStart,
                     window_truncated = notice.WindowTruncated,
                     truncation_note = notice.TruncationNote,
-                    window_start = windowStart.ToString("o"),
-                    window_end = now.ToString("o"),
+                    window_start = McpHelpers.FormatUtcInstant(windowStart),
+                    window_end = McpHelpers.FormatUtcInstant(now),
                     bucket_minutes = bucketMinutes,
                     aggregate_note = ChartNote,
                     entries = points.Select(p => new
                     {
-                        collection_time = p.CollectionTime.ToString("o"),
+                        collection_time = McpHelpers.FormatUtcInstant(p.CollectionTime),
                         pool_id = p.PoolId,
                         available_memory_mb = Math.Round(p.AvailableMemoryMb, 2),
                         granted_memory_mb = Math.Round(p.GrantedMemoryMb, 2),
@@ -259,7 +259,7 @@ public sealed class DarlingMcpMemoryGrantTools
 
             var grants = rows.Select(r => new
             {
-                collection_time = r.CollectionTime.ToString("o"),
+                collection_time = McpHelpers.FormatUtcInstant(r.CollectionTime),
                 pool_id = r.PoolId,
                 available_memory_mb = Math.Round(r.AvailableMemoryMb, 2),
                 granted_memory_mb = Math.Round(r.GrantedMemoryMb, 2),
@@ -278,9 +278,9 @@ public sealed class DarlingMcpMemoryGrantTools
                 effective_start = notice.EffectiveStart,
                 window_truncated = notice.WindowTruncated,
                 truncation_note = notice.TruncationNote,
-                window_start = windowStart.ToString("o"),
-                window_end = now.ToString("o"),
-                captured_at = rows[0].CollectionTime.ToString("o"),
+                window_start = McpHelpers.FormatUtcInstant(windowStart),
+                window_end = McpHelpers.FormatUtcInstant(now),
+                captured_at = McpHelpers.FormatUtcInstant(rows[0].CollectionTime),
                 age_seconds = LatestSnapshotStamp.AgeSeconds(rows[0].CollectionTime, now),
                 grants,
                 window = window.Select(WindowShape),
@@ -316,12 +316,12 @@ public sealed class DarlingMcpMemoryGrantTools
         resource_semaphore_id = w.ResourceSemaphoreId,
         pool_id = w.PoolId,
         snapshots_in_window = w.SnapshotsInWindow,
-        first_snapshot_at = w.FirstSnapshotAt.ToString("o"),
-        last_snapshot_at = w.LastSnapshotAt.ToString("o"),
+        first_snapshot_at = McpHelpers.FormatUtcInstant(w.FirstSnapshotAt),
+        last_snapshot_at = McpHelpers.FormatUtcInstant(w.LastSnapshotAt),
         peak_waiter_count = w.PeakWaiterCount,
-        peak_waiters_at = w.PeakWaiterCount > 0 ? w.PeakWaitersAt.ToString("o") : null,
+        peak_waiters_at = w.PeakWaiterCount > 0 ? McpHelpers.FormatUtcInstant(w.PeakWaitersAt) : null,
         peak_granted_memory_mb = Math.Round(w.PeakGrantedMemoryMb, 2),
-        peak_granted_at = w.PeakGrantedMemoryMb > 0 ? w.PeakGrantedAt.ToString("o") : null,
+        peak_granted_at = w.PeakGrantedMemoryMb > 0 ? McpHelpers.FormatUtcInstant(w.PeakGrantedAt) : null,
         min_available_memory_mb = Math.Round(w.MinAvailableMemoryMb, 2),
         timeout_errors_in_window = w.TimeoutErrorsInWindow,
         forced_grants_in_window = w.ForcedGrantsInWindow
