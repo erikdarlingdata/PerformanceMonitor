@@ -10,21 +10,29 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
-using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
-using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
 namespace Darling.Tests;
 
-/// <summary>DIAGNOSTIC (#11222), replaced by the real tests once the plan is known.</summary>
+/// <summary>
+/// #11222: get_file_io_trend's one-database read of a compressed window read every batch of the server, because file_io_stats compressed
+/// by <c>server_id</c> alone and the database filter ran after decompression. The store now compresses by server and database
+/// (<see cref="TimescaleSupport.FileIoStatsSegmentBy"/>), and the re-group drain rewrites chunks compressed the old way. Each test builds an
+/// old-grouping store (the statements every build before #11222 ran), compresses its older chunks, and reads the plan's own rows.
+/// </summary>
+// #1776 own-store: this class mints its own scratch database through ScratchPostgres and never touches another test's rows.
 public sealed class FileIoTrendOneDatabaseLiveTests
 {
+    private const int ServerId = -911_222;
+    private const string OneDatabase = "Db05";
+    private const string WantedChunkSegmentBy = "server_id,database_name";
+
     private static string? BaseConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
     private static DateTime Naive(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Unspecified);
@@ -41,10 +49,55 @@ public sealed class FileIoTrendOneDatabaseLiveTests
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
-    private static NpgsqlCommand Build(NpgsqlConnection c, string prefix, string sql, int serverId, DateTime start, DateTime end, DatabaseFilter filter, bool trend)
+    private static async Task<T> ScalarAsync<T>(NpgsqlConnection c, string sql, CancellationToken ct)
     {
-        var cmd = new NpgsqlCommand(prefix + sql, c);
-        DarlingMcpReadParameters.AddWindow(cmd, serverId, start, end);
+        await using var cmd = new NpgsqlCommand(sql, c);
+        return (T)(await cmd.ExecuteScalarAsync(ct))!;
+    }
+
+    /// <summary>A store as every build before #11222 left it: file_io_stats a hypertable compressed by <c>server_id</c> alone, four days of
+    /// samples for 40 databases of 2 to 10 files each, the chunks older than a day compressed.</summary>
+    private static async Task<(ScratchPostgres Scratch, NpgsqlConnection Connection, DateTime Start, DateTime End)> BuildOldStoreAsync(CancellationToken ct)
+    {
+        var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
+        var c = new NpgsqlConnection(scratch.ConnectionString);
+        await c.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(c, ct);
+        Assert.SkipUnless(scratch.TimescaleEnabled, "TimescaleDB is not enabled on this cluster.");
+        Assert.SkipUnless(
+            await ScalarAsync<bool>(c, "SELECT to_regclass('timescaledb_information.chunk_compression_settings') IS NOT NULL", ct),
+            "this TimescaleDB has no timescaledb_information.chunk_compression_settings (before 2.14.1).");
+        await ExecAsync(c, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await TimescaleSupport.ConvertToHypertablesAsync(c, null, ct);
+        await ExecAsync(c, "ALTER TABLE file_io_stats SET (timescaledb.compress, timescaledb.compress_segmentby = 'server_id')", ct);
+
+        var end = LiveClock.AnchoredEnd();
+        await ExecAsync(c, @"
+INSERT INTO file_io_stats (collection_id, collection_time, server_id, server_name, database_name, file_name, file_type,
+    delta_reads, delta_writes, delta_stall_read_ms, delta_stall_write_ms, sample_interval_seconds)
+SELECT 911_222_000_000_000 + s.k * 1000 + f.d * 10 + f.f, $2::timestamp - interval '1 minute' - s.k * interval '5 minutes', $1, 'scale',
+       'Db' || lpad(f.d::text, 2, '0'), 'File' || f.f, CASE WHEN f.f = 0 THEN 'LOG' ELSE 'ROWS' END,
+       (s.k * 7 + f.d + f.f) % 50 + 1, (s.k * 3 + f.f) % 20, ((s.k * 11 + f.d) % 90) + 1, (s.k + f.f) % 15, 300
+FROM generate_series(0, 1151) AS s (k)
+CROSS JOIN (SELECT d, g AS f FROM generate_series(0, 39) AS d, LATERAL generate_series(0, 1 + d % 9) AS g) AS f", ct, ServerId, end);
+        await ExecAsync(c, "SELECT compress_chunk(ch, if_not_compressed => true) FROM show_chunks('file_io_stats', older_than => $1::timestamp) AS ch", ct, end.AddDays(-1));
+        await ExecAsync(c, "ANALYZE file_io_stats", ct);
+        return (scratch, c, end.AddDays(-4), end);
+    }
+
+    private static PerfmonRegroupDrain NewDrain(string connectionString) =>
+        new(async token =>
+            {
+                var connection = new NpgsqlConnection(connectionString);
+                await connection.OpenAsync(token);
+                return connection;
+            },
+            null, 30, TimeSpan.Zero, (_, _) => Task.CompletedTask);
+
+    private static NpgsqlCommand Explain(NpgsqlConnection c, string sql, DateTime start, DateTime end, DatabaseFilter filter, bool trend)
+    {
+        var cmd = new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, c);
+        DarlingMcpReadParameters.AddWindow(cmd, ServerId, start, end);
         cmd.Parameters.Add(filter.Parameter());
         if (trend)
         {
@@ -55,129 +108,195 @@ public sealed class FileIoTrendOneDatabaseLiveTests
         return cmd;
     }
 
-    private static void Walk(JsonElement node, ref long removed, ref long filterRows)
+    /// <summary>What a plan read of the compressed chunks: the buffers of the nodes that decompress them (heap and TOAST pages of the
+    /// compressed relation) and the rows they decompressed, those kept plus those a filter removed.</summary>
+    private readonly record struct CompressedRead(long Blocks, long Rows);
+
+    private static void Walk(JsonElement node, ref long blocks, ref long rows)
     {
-        if (node.TryGetProperty("Rows Removed by Filter", out var r))
+        if (node.TryGetProperty("Node Type", out var type) && type.GetString() == "Custom Scan"
+            && node.TryGetProperty("Custom Plan Provider", out var provider)
+            && provider.GetString() is "ColumnarScan" or "DecompressChunk")
         {
-            removed += r.GetInt64();
+            blocks += (node.TryGetProperty("Shared Hit Blocks", out var hit) ? hit.GetInt64() : 0)
+                + (node.TryGetProperty("Shared Read Blocks", out var read) ? read.GetInt64() : 0);
+            var loops = node.TryGetProperty("Actual Loops", out var l) ? l.GetInt64() : 1;
+            rows += (long)Math.Round(node.GetProperty("Actual Rows").GetDouble() * loops)
+                + (node.TryGetProperty("Rows Removed by Filter", out var removed) ? removed.GetInt64() : 0);
         }
 
         if (node.TryGetProperty("Plans", out var children))
         {
             foreach (var child in children.EnumerateArray())
             {
-                Walk(child, ref removed, ref filterRows);
+                Walk(child, ref blocks, ref rows);
             }
         }
     }
 
-    [Fact]
-    public async Task Diagnostic()
+    private static async Task<CompressedRead> MeasureAsync(NpgsqlConnection c, string sql, DateTime start, DateTime end, DatabaseFilter filter, bool trend, CancellationToken ct)
     {
-        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG.");
-        var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
-        await using var c = new NpgsqlConnection(scratch.ConnectionString);
-        await c.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(c, ct);
-        Assert.SkipUnless(scratch.TimescaleEnabled, "TimescaleDB is not enabled.");
-        await ExecAsync(c, "SELECT _timescaledb_functions.stop_background_workers()", ct);
-        await TimescaleSupport.ConvertToHypertablesAsync(c, null, ct);
-        await ExecAsync(c, TimescaleSupport.EnableCompressionSql(FileIoStatsCollector.Instance), ct);
+        await using var cmd = Explain(c, sql, start, end, filter, trend);
+        using var doc = JsonDocument.Parse((string)(await cmd.ExecuteScalarAsync(ct))!);
+        long blocks = 0, rows = 0;
+        Walk(doc.RootElement[0].GetProperty("Plan"), ref blocks, ref rows);
+        return new CompressedRead(blocks, rows);
+    }
 
-        const int serverId = -911_222;
-        var end = LiveClock.AnchoredEnd();
-        var start = end.AddHours(-168);
-        await ExecAsync(c, @"
-INSERT INTO file_io_stats (collection_id, collection_time, server_id, server_name, database_name, file_name, file_type,
-    delta_reads, delta_writes, delta_stall_read_ms, delta_stall_write_ms, sample_interval_seconds)
-SELECT 911_222_000_000_000 + s.k * 1000 + f.d * 10 + f.f, $2::timestamp - interval '1 minute' - s.k * interval '5 minutes', $1, 'scale',
-       'Db' || lpad(f.d::text, 2, '0'), 'File' || f.f, CASE WHEN f.f = 0 THEN 'LOG' ELSE 'ROWS' END,
-       (s.k * 7 + f.d + f.f) % 50 + 1, (s.k * 3 + f.f) % 20, ((s.k * 11 + f.d) % 90) + 1, (s.k + f.f) % 15, 300
-FROM generate_series(0, 2303) AS s (k)
-CROSS JOIN (SELECT d, g AS f FROM generate_series(0, 39) AS d, LATERAL generate_series(0, 1 + d % 9) AS g) AS f", ct, serverId, end);
-        await ExecAsync(c, "SELECT compress_chunk(ch, if_not_compressed => true) FROM show_chunks('file_io_stats', older_than => $1::timestamp) AS ch", ct, end.AddDays(-1));
+    private static async Task<(long Before, long After)> CompressedBytesAsync(NpgsqlConnection c, CancellationToken ct)
+    {
+        await using var cmd = new NpgsqlCommand("SELECT coalesce(sum(before_compression_total_bytes), 0)::bigint, coalesce(sum(after_compression_total_bytes), 0)::bigint FROM chunk_compression_stats('file_io_stats')", c);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        await reader.ReadAsync(ct);
+        return (reader.GetInt64(0), reader.GetInt64(1));
+    }
+
+    private static async Task<List<(string Chunk, bool Compressed, string SegmentBy)>> ChunksAsync(NpgsqlConnection c, CancellationToken ct)
+    {
+        await using var cmd = new NpgsqlCommand(
+            @"SELECT format('%I.%I', ch.chunk_schema, ch.chunk_name), ch.is_compressed, coalesce(s.segmentby, '')
+              FROM timescaledb_information.chunks AS ch
+              LEFT JOIN timescaledb_information.chunk_compression_settings AS s ON s.chunk = to_regclass(format('%I.%I', ch.chunk_schema, ch.chunk_name))
+              WHERE ch.hypertable_schema = 'collect' AND ch.hypertable_name = 'file_io_stats'
+              ORDER BY ch.range_start DESC", c);
+        var chunks = new List<(string, bool, string)>();
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            chunks.Add((reader.GetString(0), reader.GetBoolean(1), reader.GetString(2)));
+        }
+
+        return chunks;
+    }
+
+    private static async Task<string> RowFingerprintAsync(NpgsqlConnection c, CancellationToken ct) =>
+        await ScalarAsync<string>(c,
+            "SELECT count(*) || ':' || sum(delta_reads + delta_writes + delta_stall_read_ms + delta_stall_write_ms) || ':' || count(DISTINCT database_name) FROM file_io_stats", ct);
+
+    /// <summary>
+    /// The store converges: once the hypertable carries the new grouping the drain rewrites every compressed chunk compressed by server alone
+    /// (rows unchanged), the hypertable's setting reads back as <c>server_id, database_name</c>, a second run does nothing, and the
+    /// compressed size stays within a fifth of what it was.
+    /// </summary>
+    [Fact]
+    public async Task AStoreCompressedByServerAlone_ConvergesToServerAndDatabase_KeepsEveryRow_AndASecondRunIsANoOp()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string.");
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, c, _, _) = await BuildOldStoreAsync(ct);
+        await using var scratchLease = scratch;
+        await using var connectionLease = c;
+
+        var before = await ChunksAsync(c, ct);
+        var compressedBefore = before.Where(chunk => chunk.Compressed).ToList();
+        Assert.True(compressedBefore.Count >= 4, "the plant should leave several compressed chunks, found " + compressedBefore.Count);
+        Assert.All(compressedBefore, chunk => Assert.Equal("server_id", chunk.SegmentBy));
+        var fingerprint = await RowFingerprintAsync(c, ct);
+        var sizeBefore = await CompressedBytesAsync(c, ct);
+
+        /* The same statement the service's hourly pass issues for this table. */
+        await ExecAsync(c, TimescaleSupport.EnableCompressionSql(TimescaleSupport.FileIoStatsTable), ct);
+        Assert.Equal("server_id, database_name", await ScalarAsync<string>(c,
+            @"SELECT string_agg(attname, ', ' ORDER BY segmentby_column_index) FROM timescaledb_information.compression_settings
+              WHERE hypertable_schema = 'collect' AND hypertable_name = 'file_io_stats' AND segmentby_column_index IS NOT NULL", ct));
+
+        var first = await NewDrain(scratch.ConnectionString).RunFileIoDetailedAsync(ct);
+        Assert.Equal(compressedBefore.Count, first.Done);
+        var after = await ChunksAsync(c, ct);
+        Assert.All(after.Where(chunk => chunk.Compressed), chunk => Assert.Equal(WantedChunkSegmentBy, chunk.SegmentBy));
+        Assert.Equal(compressedBefore.Count, after.Count(chunk => chunk.Compressed));
+        Assert.Equal(fingerprint, await RowFingerprintAsync(c, ct));
+
+        var second = await NewDrain(scratch.ConnectionString).RunFileIoDetailedAsync(ct);
+        Assert.Equal(0, second.Done);
+        Assert.Equal(PerfmonRegroupRunEnd.NothingLeft, second.End);
+
+        var sizeAfter = await CompressedBytesAsync(c, ct);
+        Assert.True(sizeAfter.After <= sizeBefore.After * 1.2,
+            $"the compressed size grew from {sizeBefore.After} to {sizeAfter.After} bytes, more than a fifth");
+    }
+
+    /// <summary>
+    /// The one-database read of a compressed window decompresses only that database's rows once the chunks are re-grouped: the plan's rows
+    /// (and the blocks of the nodes that decompress) fall to a fraction, the all-databases read does not read more, and the series and the
+    /// points both reads return are identical to the ones from before.
+    /// </summary>
+    [Fact]
+    public async Task AOneDatabaseRead_DecompressesOnlyThatDatabasesRows_AfterTheReGroup_WithTheSameSeriesAndPoints()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string.");
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, c, start, end) = await BuildOldStoreAsync(ct);
+        await using var scratchLease = scratch;
+        await using var connectionLease = c;
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var one = DatabaseFilter.One(OneDatabase);
+
+        var oneSeriesBefore = await DarlingTrendReader.GetFileIoSeriesAsync(postgres, ServerId, start, end, one, ct);
+        var onePointsBefore = await DarlingTrendReader.GetFileIoTrendAsync(postgres, ServerId, start, end, one, 5, 1440, ct);
+        var allSeriesBefore = await DarlingTrendReader.GetFileIoSeriesAsync(postgres, ServerId, start, end, DatabaseFilter.All, ct);
+        var allPointsBefore = await DarlingTrendReader.GetFileIoTrendAsync(postgres, ServerId, start, end, DatabaseFilter.All, 5, 1440, ct);
+        Assert.NotEmpty(oneSeriesBefore);
+        Assert.NotEmpty(onePointsBefore);
+        var oneBefore = await MeasureAsync(c, DarlingTrendReader.FileIoSeriesSql, start, end, one, false, ct);
+        var allBefore = await MeasureAsync(c, DarlingTrendReader.FileIoSeriesSql, start, end, DatabaseFilter.All, false, ct);
+        Assert.True(oneBefore.Rows > 0 && oneBefore.Blocks > 0, "the plant should leave compressed chunks in the window");
+
+        await ExecAsync(c, TimescaleSupport.EnableCompressionSql(TimescaleSupport.FileIoStatsTable), ct);
+        Assert.True((await NewDrain(scratch.ConnectionString).RunFileIoDetailedAsync(ct)).Done >= 4);
         await ExecAsync(c, "ANALYZE file_io_stats", ct);
 
-        var sb = new StringBuilder();
-        await using (var cmd = new NpgsqlCommand("SELECT (SELECT count(*) FROM file_io_stats), (SELECT extversion FROM pg_extension WHERE extname = 'timescaledb')", c))
-        await using (var rd = await cmd.ExecuteReaderAsync(ct))
-        {
-            await rd.ReadAsync(ct);
-            sb.AppendLine("rows=" + rd.GetValue(0) + " tsdb=" + rd.GetValue(1));
-        }
+        var oneAfter = await MeasureAsync(c, DarlingTrendReader.FileIoSeriesSql, start, end, one, false, ct);
+        var allAfter = await MeasureAsync(c, DarlingTrendReader.FileIoSeriesSql, start, end, DatabaseFilter.All, false, ct);
+        var oneTrendAfter = await MeasureAsync(c, DarlingTrendReader.FileIoTrendSql, start, end, one, true, ct);
+        Assert.True(oneAfter.Rows * 3 <= oneBefore.Rows,
+            $"the one-database read decompressed {oneAfter.Rows} rows after the re-group, from {oneBefore.Rows}");
+        Assert.True(oneAfter.Blocks * 3 <= oneBefore.Blocks,
+            $"the one-database read read {oneAfter.Blocks} blocks of compressed chunks after the re-group, from {oneBefore.Blocks}");
+        Assert.True(oneTrendAfter.Rows * 3 <= oneBefore.Rows,
+            $"the one-database trend decompressed {oneTrendAfter.Rows} rows after the re-group, from {oneBefore.Rows}");
+        Assert.True(allAfter.Rows <= allBefore.Rows, $"the all-databases read decompressed {allAfter.Rows} rows, from {allBefore.Rows}");
+        Assert.True(allAfter.Blocks <= allBefore.Blocks * 1.2,
+            $"the all-databases read read {allAfter.Blocks} blocks of compressed chunks after the re-group, from {allBefore.Blocks}");
 
-        await using (var cmd = new NpgsqlCommand("SELECT chunk_name, is_compressed FROM timescaledb_information.chunks WHERE hypertable_name='file_io_stats' ORDER BY 1", c))
-        await using (var rd = await cmd.ExecuteReaderAsync(ct))
-        {
-            var n = 0; var comp = 0;
-            while (await rd.ReadAsync(ct)) { n++; if (rd.GetBoolean(1)) comp++; }
-            sb.AppendLine("chunks=" + n + " compressed=" + comp);
-        }
+        Assert.Equal(oneSeriesBefore, await DarlingTrendReader.GetFileIoSeriesAsync(postgres, ServerId, start, end, one, ct));
+        Assert.Equal(onePointsBefore, await DarlingTrendReader.GetFileIoTrendAsync(postgres, ServerId, start, end, one, 5, 1440, ct));
+        Assert.Equal(allSeriesBefore, await DarlingTrendReader.GetFileIoSeriesAsync(postgres, ServerId, start, end, DatabaseFilter.All, ct));
+        Assert.Equal(allPointsBefore, await DarlingTrendReader.GetFileIoTrendAsync(postgres, ServerId, start, end, DatabaseFilter.All, 5, 1440, ct));
+    }
 
-        await using (var cmd = new NpgsqlCommand("SELECT indexdef FROM pg_indexes WHERE tablename='file_io_stats'", c))
-        await using (var rd = await cmd.ExecuteReaderAsync(ct))
+    /// <summary>TEMPORARY (#11222): the numbers for the PR body.</summary>
+    [Fact]
+    public async Task Numbers()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string.");
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, c, start, end) = await BuildOldStoreAsync(ct);
+        await using var scratchLease = scratch;
+        await using var connectionLease = c;
+        var one = DatabaseFilter.One(OneDatabase);
+        var lines = new List<string>();
+        async Task Report(string label)
         {
-            while (await rd.ReadAsync(ct)) { sb.AppendLine("idx: " + rd.GetString(0)); }
-        }
-
-        await using (var cmd = new NpgsqlCommand("SELECT * FROM timescaledb_information.hypertable_compression_settings WHERE hypertable::text LIKE '%file_io_stats'", c))
-        await using (var rd = await cmd.ExecuteReaderAsync(ct))
-        {
-            while (await rd.ReadAsync(ct)) { sb.AppendLine("cs: " + string.Join("|", Enumerable.Range(0, rd.FieldCount).Select(i => rd.GetValue(i)?.ToString()))); }
-        }
-
-        var one = DatabaseFilter.One("Db05");
-        var shapes = new (string Name, string Sql, DatabaseFilter F, bool Trend)[]
-        {
-            ("series-one", DarlingTrendReader.FileIoSeriesSql, one, false),
-            ("series-all", DarlingTrendReader.FileIoSeriesSql, DatabaseFilter.All, false),
-            ("trend-one", DarlingTrendReader.FileIoTrendSql, one, true),
-            ("trend-all", DarlingTrendReader.FileIoTrendSql, DatabaseFilter.All, true),
-        };
-        for (var phase = 0; phase < 2; phase++)
-        {
-        if (phase == 1)
-        {
-            await ExecAsync(c, "SELECT decompress_chunk(ch, if_compressed => true) FROM show_chunks('file_io_stats') AS ch", ct);
-            await ExecAsync(c, "ALTER TABLE file_io_stats SET (timescaledb.compress, timescaledb.compress_segmentby = 'server_id, database_name')", ct);
-            await ExecAsync(c, "SELECT compress_chunk(ch, if_not_compressed => true) FROM show_chunks('file_io_stats', older_than => $1::timestamp) AS ch", ct, end.AddDays(-1));
-            await ExecAsync(c, "ANALYZE file_io_stats", ct);
-            sb.AppendLine("PHASE 2: segmentby server_id, database_name");
-        }
-
-        await using (var szCmd = new NpgsqlCommand("SELECT sum(before_compression_total_bytes), sum(after_compression_total_bytes) FROM chunk_compression_stats('file_io_stats')", c))
-        await using (var sz = await szCmd.ExecuteReaderAsync(ct))
-        {
-            await sz.ReadAsync(ct);
-            sb.AppendLine("compressedBytes before=" + sz.GetValue(0) + " after=" + sz.GetValue(1));
-        }
-
-        foreach (var s in shapes)
-        {
-            await using var j = Build(c, "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ", s.Sql, serverId, start, end, s.F, s.Trend);
-            var json = (string)(await j.ExecuteScalarAsync(ct))!;
-            using var doc = JsonDocument.Parse(json);
-            var plan = doc.RootElement[0].GetProperty("Plan");
-            long removed = 0, fr = 0;
-            Walk(plan, ref removed, ref fr);
-            sb.AppendLine(s.Name + ": dataPages=" + ExplainBuffers.DataPages(plan) + " removedByFilter=" + removed
-                + " exec=" + doc.RootElement[0].GetProperty("Execution Time").GetDouble().ToString("0", CultureInfo.InvariantCulture));
-            if (s.Name == "series-one" && phase == 1)
+            foreach (var (name, sql, filter, trend) in new (string, string, DatabaseFilter, bool)[]
             {
-                await using var t = Build(c, "EXPLAIN (ANALYZE, BUFFERS) ", s.Sql, serverId, start, end, s.F, s.Trend);
-                await using var rd = await t.ExecuteReaderAsync(ct);
-                var lines = new List<string>();
-                while (await rd.ReadAsync(ct)) { lines.Add(rd.GetString(0)); }
-                var keep = lines.Where(l => l.Contains("Scan", StringComparison.Ordinal) || l.Contains("Filter", StringComparison.Ordinal)
-                    || l.Contains("Batches", StringComparison.Ordinal) || l.Contains("Cond", StringComparison.Ordinal) || l.Contains("Bloom", StringComparison.OrdinalIgnoreCase)
-                    || l.Contains("Chunks", StringComparison.Ordinal)).Take(14);
-                foreach (var l in keep) { sb.AppendLine("  " + (l.Length > 170 ? l[..170] : l)); }
+                ("series-one", DarlingTrendReader.FileIoSeriesSql, one, false), ("series-all", DarlingTrendReader.FileIoSeriesSql, DatabaseFilter.All, false),
+                ("trend-one", DarlingTrendReader.FileIoTrendSql, one, true), ("trend-all", DarlingTrendReader.FileIoTrendSql, DatabaseFilter.All, true),
+            })
+            {
+                var m = await MeasureAsync(c, sql, start, end, filter, trend, ct);
+                lines.Add(label + " " + name + " blocks=" + m.Blocks.ToString(CultureInfo.InvariantCulture) + " rows=" + m.Rows.ToString(CultureInfo.InvariantCulture));
             }
+
+            var size = await CompressedBytesAsync(c, ct);
+            lines.Add(label + " compressedBytes before=" + size.Before + " after=" + size.After);
         }
 
-        }
-
-        Assert.Fail("DIAG\n" + sb.ToString().Replace("\n", "\n[FAIL] ", StringComparison.Ordinal));
+        await Report("OLD");
+        await ExecAsync(c, TimescaleSupport.EnableCompressionSql(TimescaleSupport.FileIoStatsTable), ct);
+        await NewDrain(scratch.ConnectionString).RunFileIoDetailedAsync(ct);
+        await ExecAsync(c, "ANALYZE file_io_stats", ct);
+        await Report("NEW");
+        Assert.Fail("NUMBERS\n" + string.Join("\n[FAIL] ", lines));
     }
 }
