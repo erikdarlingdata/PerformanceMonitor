@@ -943,6 +943,35 @@ stored AS
             : "";
         var source = coverIdleHours ? "filled" : "hourly";
 
+        /* #11226: every read but the plan-cache trend's summary arm keeps its text exactly. */
+        if (!fromSummary)
+        {
+            return $"""
+                WITH hourly AS
+                (
+                    SELECT
+                        bucket,
+                        {sums}
+                    FROM {hourlyView}
+                    WHERE server_id = $1
+                    AND   bucket >= $2
+                    AND   bucket < $3
+                    GROUP BY bucket
+                ){filled}
+                SELECT
+                    GREATEST(date_bin(CAST({widthParam} AS integer) * INTERVAL '1 minute', bucket, {TrendBucketSql.OriginSql}), $2) AS bucket_start,
+                    SUM(elapsed_ms) / (COUNT(*) * {HourlyBucketSecondsSql}) AS elapsed_ms_per_second,
+                    CAST(SUM(executions) AS DOUBLE PRECISION) / (COUNT(*) * {HourlyBucketSecondsSql}) AS executions_per_second,
+                    MAX(elapsed_ms / {HourlyBucketSecondsSql}) AS peak_elapsed_ms_per_second,
+                    MIN(bucket) AS first_collection_time,
+                    0 AS unrated_collections,
+                    SUM(executions) AS execution_count
+                FROM {source}{windowHasRows}
+                GROUP BY 1
+                ORDER BY 1
+                """;
+        }
+
         /* #11226: the Past week form read the rollup at (database, query, statement) grain, a row per distinct query per hour, 168 times over, where the
            per-collection summary (QueryStatsCollectionSummary) holds one row per database per collection. For the hours the summary covers, the hours are
            summed from it: the same two sums the rollup holds (the rollup's WHERE leaves out the rows whose interval is 0, which carry 0 deltas, so a summary
@@ -951,7 +980,7 @@ stored AS
            a low-reading bucket, which is also what the rollup does while that hour is not yet materialized. The covering test is the raw trend's
            (RawCollectionsCte), taken at the first whole hour: the summary's oldest row and the server's floor are at or before it, and no raw collection
            lies after the summary's newest row. A window the summary does not cover, or a server with no summary row, reads the rollup as before. */
-        var coverCte = fromSummary ? $"""
+        var coverCte = $"""
             WITH summary_cover AS
             (
                 SELECT COALESCE(s.oldest <= first_hour.at, false)
@@ -972,8 +1001,8 @@ stored AS
                 ) AS s
                 CROSS JOIN (SELECT date_trunc('hour', $2::timestamp - INTERVAL '1 microsecond') + INTERVAL '1 hour' AS at) AS first_hour
             ),
-            """ : "WITH";
-        var hourlySource = fromSummary ? $"""
+            """;
+        var hourlySource = $"""
                 (
                     SELECT date_trunc('hour', collection_time) AS bucket, database_name, sum_elapsed AS elapsed_time_sum, sum_exec AS execution_count_sum, n AS row_count
                     FROM {QueryStatsCollectionSummary.Table}
@@ -991,11 +1020,6 @@ stored AS
                     AND   bucket < $3
                     AND   NOT (SELECT covered FROM summary_cover)
                 ) AS src
-            """ : $"""
-                {hourlyView}
-                WHERE server_id = $1
-                AND   bucket >= $2
-                AND   bucket < $3
             """;
 
         return $"""
