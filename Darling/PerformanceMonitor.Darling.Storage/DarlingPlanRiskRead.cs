@@ -94,7 +94,9 @@ internal static class DarlingPlanRiskRead
 
     /// <summary>#11212: the newest semaphore snapshot, then the default group's grant cap, the two reads the store line takes, on one pooled
     /// connection at a time. <paramref name="yieldFirst"/> returns to the caller before the first command, so the plan read starts beside
-    /// it.</summary>
+    /// it. #11235: the two reads stop being waited for when <paramref name="token"/> is cancelled, even on an open the store has not
+    /// answered (<see cref="StoreReadDeadline"/>), as the spills read's are, so a stalled open on the line's connection never holds the
+    /// read past its deadline. The hook is outside the wait, so a held hook is still awaited.</summary>
     private static async Task<(List<ResourceSemaphoreRow> Semaphores, (double Percent, DateTime CollectionTime)? GrantCap)> ReadLineAsync(
         NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, int commandTimeoutSeconds,
         Func<CancellationToken, Task>? beforeSemaphoresRead, bool yieldFirst, CancellationToken token)
@@ -109,9 +111,12 @@ internal static class DarlingPlanRiskRead
             await beforeSemaphoresRead(token);
         }
 
-        var semaphores = await DarlingResourceSemaphoreReader.GetLatestAsync(postgres, serverId, start, end, commandTimeoutSeconds, token);
-        var grantCap = await ReadDefaultGroupGrantCapAsync(postgres, serverId, start, end, commandTimeoutSeconds, token);
-        return (semaphores, grantCap);
+        return await StoreReadDeadline.WithinAsync(async t =>
+        {
+            var semaphores = await DarlingResourceSemaphoreReader.GetLatestAsync(postgres, serverId, start, end, commandTimeoutSeconds, t);
+            var grantCap = await ReadDefaultGroupGrantCapAsync(postgres, serverId, start, end, commandTimeoutSeconds, t);
+            return (semaphores, grantCap);
+        }, token);
     }
 
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
@@ -181,7 +186,10 @@ internal static class DarlingPlanRiskRead
            read once the ranking has answered, one after the other on a pooled connection of their own: at most three of this read's
            commands are open at once, with the spills read. Any other caller reads them after the plans, on the connections it budgets. */
         using var lineCancel = CancellationTokenSource.CreateLinkedTokenSource(token);
+        /* #11235: the plan read runs under a token of its own, so a line read that fails while it runs can stop it. */
+        using var plansCancel = CancellationTokenSource.CreateLinkedTokenSource(token);
         Task<(List<ResourceSemaphoreRow> Semaphores, (double Percent, DateTime CollectionTime)? GrantCap)>? lineTask = null;
+        Task<PlanRiskPlansRead>? plansTask = null;
         try
         {
             /* #11075: a caller with one pooled connection for the whole read reads the spills first and the plans after, so the spills read
@@ -195,25 +203,36 @@ internal static class DarlingPlanRiskRead
                 lineTask = ReadLineAsync(postgres, serverId, start, end, commandTimeoutSeconds, beforeSemaphoresRead, yieldFirst: true, lineCancel.Token);
             }
 
-            if (beforePlansRead is not null)
+            plansTask = ReadPlansAsync(plansCancel.Token);
+            if (lineTask is not null)
             {
-                await beforePlansRead(token);
+                /* #11235: a line read that fails while the plan read runs is taken when it lands: the plan read is cancelled and the line's
+                   failure is thrown then, not after the plan read has run on. A line read that succeeds changes nothing. */
+                await Task.WhenAny(plansTask, lineTask);
+                if (lineTask.IsCompleted && !lineTask.IsCompletedSuccessfully)
+                {
+                    await plansCancel.CancelAsync();
+                    await lineTask;
+                }
             }
 
-            /* #11115: each hash's plan is read in its ranked database, so the plan judged and the row's database stay put between calls. */
-            read = await DarlingHeadroomReader.ReadPlanRiskPlansAsync(
-                postgres, serverId, top.Select(t => (t.QueryHash, t.DatabaseName)).ToList(), start, end,
-                QueryPlanXmlCaptureLimits.MaxCapturedPlanXmlBytes, commandTimeoutSeconds, token);
+            read = await plansTask;
             (semaphores, grantCap) = lineTask is null
                 ? await ReadLineAsync(postgres, serverId, start, end, commandTimeoutSeconds, beforeSemaphoresRead, yieldFirst: false, token)
                 : await lineTask;
         }
         catch
         {
-            /* The spills read and the semaphore read are stopped and awaited, so no command of this read outlives it. An open the store has
-               not answered is left to its connection Timeout, which closes it (#11067). Their own outcomes are not the one thrown. */
+            /* The plan read, the spills read and the semaphore read are stopped and awaited, so no command of this read outlives it. An open
+               the store has not answered is left to its connection Timeout, which closes it (#11067). Their own outcomes are not the one thrown. */
+            await plansCancel.CancelAsync();
             await spillsCancel.CancelAsync();
             await lineCancel.CancelAsync();
+            if (plansTask is not null)
+            {
+                await ((Task)plansTask).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            }
+
             await ((Task)spillsTask).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             if (lineTask is not null)
             {
@@ -221,6 +240,20 @@ internal static class DarlingPlanRiskRead
             }
 
             throw;
+        }
+
+        /* The plan read: its hook, then each hash's plan. #11115: each hash's plan is read in its ranked database, so the plan judged and the
+           row's database stay put between calls. */
+        async Task<PlanRiskPlansRead> ReadPlansAsync(CancellationToken plansToken)
+        {
+            if (beforePlansRead is not null)
+            {
+                await beforePlansRead(plansToken);
+            }
+
+            return await DarlingHeadroomReader.ReadPlanRiskPlansAsync(
+                postgres, serverId, top.Select(t => (t.QueryHash, t.DatabaseName)).ToList(), start, end,
+                QueryPlanXmlCaptureLimits.MaxCapturedPlanXmlBytes, commandTimeoutSeconds, plansToken);
         }
 
         var (spillsRead, spillFloor, spills) = await spillsTask;
