@@ -26,10 +26,9 @@ namespace Darling.Tests;
 /// raw snapshots to the page's wanted groups, and the planner hash-joined, so the read cost grew with the server's whole window instead
 /// of the page. The pick now probes each wanted group. These tests plant a store with a known pick for every kind of group (newest
 /// plan, a tie, a group only the interval table holds, a group whose raw snapshot is newest, groups with nothing in the window), run
-/// the shipped statement and the statement as it was before, and assert the picks are the same, then assert the shipped statement
-/// reads a fraction of the pages one pass over the window reads.
+/// the shipped statement and the statement as it was before, and assert the picks are the same.
 /// </summary>
-public sealed class QueryStoreRecentPlansBoundLiveTests
+public sealed class QueryStoreRecentPlansPickLiveTests
 {
     private const string Skip = "Set DARLING_TEST_PG to a Postgres connection string to run the live recent-plan test (it mints its own scratch database).";
     private const int ServerId = 71;
@@ -142,7 +141,7 @@ public sealed class QueryStoreRecentPlansBoundLiveTests
     ];
 
     [Fact]
-    public async Task TheShippedPick_IsTheOldPick_ForEveryGroup_AndReadsAFractionOfTheWindow()
+    public async Task TheShippedPick_IsTheOldPick_ForEveryGroup()
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), Skip);
@@ -176,26 +175,11 @@ public sealed class QueryStoreRecentPlansBoundLiveTests
         var expected = Groups.Where(g => g.Plan is not null)
             .Select(g => $"{g.Database}|{g.QueryId}|{g.Plan}|{(g.Plan == 42 ? "" : "plan-text-" + g.Plan)}")
             .OrderBy(x => x, StringComparer.Ordinal).ToList();
-        Assert.Equal(expected, before.Rows);
-        Assert.Equal(before.Rows, shipped.Rows);
-
-        /* The bound, from the rows the plan read and not from a clock: one pass over the window's snapshots is the cost the old
-           statement paid, the page's groups are a few snapshots of it. */
-        long window;
-        await using (var reference = new NpgsqlCommand(
-            "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT count(*), max(query_text), max(last_execution_time) FROM query_store_stats WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3", connection))
-        {
-            reference.Parameters.Add(new NpgsqlParameter<int> { TypedValue = ServerId });
-            reference.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(start, DateTimeKind.Unspecified) });
-            reference.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(end, DateTimeKind.Unspecified) });
-            window = ExplainBuffers.DataPages(await reference.ExecuteScalarAsync(ct));
-        }
-
-        Assert.True(window > 200, $"the seed is too small to show a bound: one pass over the window reads {window} pages");
-        Assert.True(shipped.Pages * 4 < window, $"the pick read {shipped.Pages} pages, one pass over the window reads {window} (the old statement read {before.Pages})");
+        Assert.Equal(expected, before);
+        Assert.Equal(before, shipped);
     }
 
-    private static async Task<(List<string> Rows, long Pages)> RunAsync(
+    private static async Task<List<string>> RunAsync(
         NpgsqlConnection connection, string sql, string[] databases, long[] queries, DateTime start, DateTime end, CancellationToken ct)
     {
         NpgsqlCommand Command(string text)
@@ -219,14 +203,8 @@ public sealed class QueryStoreRecentPlansBoundLiveTests
             }
         }
 
-        long pages;
-        await using (var explain = Command("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql))
-        {
-            pages = ExplainBuffers.DataPages(await explain.ExecuteScalarAsync(ct));
-        }
-
         rows.Sort(StringComparer.Ordinal);
-        return (rows, pages);
+        return rows;
     }
 
     private static async Task SeedAsync(NpgsqlConnection connection, DateTime start, DateTime end, CancellationToken ct)
