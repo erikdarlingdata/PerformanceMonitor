@@ -104,7 +104,7 @@ public sealed class DarlingMcpTrendTools
         DurationTrendRouting.TierClock(string.IsNullOrWhiteSpace(asOf), windowEndUtc, wallClock);
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_memory_trend"), Description("Gets memory usage over time in time buckets: total server, target, buffer pool and plan cache memory, with granted memory from the memory-grant series joined per bucket. total_granted_mb is null where that series has no snapshot (granted_note says why); use get_memory_grants for grant detail." + McpHelpers.UtcStampsDescription + BaselineDiscontinuities.DescriptionSentence)]
+    [McpServerTool(Name = "get_memory_trend"), Description("Gets memory usage over time in time buckets: total server, target, buffer pool and plan cache memory, with granted memory from the memory-grant series joined per bucket. total_granted_mb is null where that series has no snapshot (granted_note says why); use get_memory_grants for grant detail. A reply over the 32,768-byte response budget keeps the newest whole points: budget_truncated is true with a budget_note saying how many of how many points fit and the time of the first point returned (set as_of to that time to read the points before it, narrow hours_back, or pass a wider bucket_minutes when the note offers one)." + McpHelpers.UtcStampsDescription + BaselineDiscontinuities.DescriptionSentence)]
     public static Task<string> GetMemoryTrend(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -112,14 +112,23 @@ public sealed class DarlingMcpTrendTools
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         [Description(TrendBuckets.BucketMinutesDescription)] int? bucket_minutes = null,
         CancellationToken cancellationToken = default) =>
-        GetMemoryTrend(postgres, server_name, hours_back, as_of, bucket_minutes, TrendBudget.Mcp(TrendBuckets.MemoryMaxPoints), cancellationToken);
+        GetMemoryTrend(
+            postgres, server_name, hours_back, as_of, bucket_minutes, TrendBudget.Mcp(TrendBuckets.MemoryMaxPoints), McpResponseBudget.DefaultBytes, cancellationToken);
 
     /// <summary>get_memory_trend under an explicit <paramref name="budget"/> (#3960): the MCP tool passes its own, the
     /// web viewer's <c>/api/read</c> mirror <see cref="TrendBudget.Chart"/>. The memory samples and the memory-grant
-    /// snapshots are bucketed at the same width and joined on the bucket (<see cref="TrendPayloads.MemoryTrend"/>).</summary>
+    /// snapshots are bucketed at the same width and joined on the bucket (<see cref="TrendPayloads.MemoryTrend"/>).
+    /// #11243: this form keeps every point, as the web viewer's mirror reads it.</summary>
+    internal static Task<string> GetMemoryTrend(
+        NpgsqlDataSource postgres, string? server_name, int hours_back, string? as_of, int? bucket_minutes, TrendBudget budget,
+        CancellationToken cancellationToken = default) =>
+        GetMemoryTrend(postgres, server_name, hours_back, as_of, bucket_minutes, budget, null, cancellationToken);
+
+    /// <summary>#11243: The form above under an explicit <paramref name="responseByteBudget"/>. The MCP tool passes
+    /// <see cref="McpResponseBudget.DefaultBytes"/> and keeps the newest points that fit it.</summary>
     internal static async Task<string> GetMemoryTrend(
         NpgsqlDataSource postgres, string? server_name, int hours_back, string? as_of, int? bucket_minutes, TrendBudget budget,
-        CancellationToken cancellationToken = default)
+        int? responseByteBudget, CancellationToken cancellationToken)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
@@ -184,11 +193,23 @@ public sealed class DarlingMcpTrendTools
 
             /* #7010: the window-floor notice, appended to the shared payload (Lite builds it too). */
             var notice = await TrendNoticeAsync(postgres, "memory_stats", resolved.ServerName, now.AddHours(-hours_back), now, emptyAnswer: false, cancellationToken);
-            return DarlingMcpWindowNotice.Attach(
+            var trendReply = DarlingMcpWindowNotice.Attach(
                 TrendPayloads.MemoryTrend(
                     resolved.DisplayName, hours_back, points, grants, bucketMinutes, bucket_minutes is not null,
                     budget.AutoPoints, BaselineDiscontinuities.ToPayload(discontinuities)),
                 notice);
+
+            /* #11243: a week of memory points ran past the 32,768-byte response budget with no word of it. The MCP tool keeps the newest whole
+               points that fit and says so (budget_truncated, budget_note with how many of how many fit, the first point returned, the bucket
+               width that fits the window and the as_of that reads the points before it), as get_query_trend does. The bucket is not widened here:
+               the note offers a wider bucket_minutes and the caller passes it. The web mirror passes no budget and keeps every point its chart
+               draws. Lite's twin. */
+            return responseByteBudget is int byteBudget
+                ? McpResponseBudget.CapArrayInReply(
+                    trendReply, "trend", "newest points kept, oldest first", "points",
+                    kept => TrendBuckets.BudgetCutRemedy(hours_back, kept, 1, points[points.Count - kept].BucketStart),
+                    "budget_truncated", "budget_note", byteBudget, keepNewest: true)
+                : trendReply;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -635,7 +656,7 @@ public sealed class DarlingMcpTrendTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_query_duration_trend"), Description("Gets elapsed_ms_per_second and executions_per_second across ALL queries, points ending at as_of. Not CPU. One query_hash: get_query_trend. A collection whose interval was unknowable is excluded, not counted as 0: unrated_collections counts it, and a point left with nothing else carries null rates (unrated_points), never zero. No points: unavailable means query_stats was never collected here; empty means it was (the message says quiet window or rollup coverage gap). window_truncated is the store's retention floor, not a page cut: effective_start says where the answer begins. <<GUIDE>> Gets a time-series of average query duration over time. hours_back reaches 2160 (90 days), served from the hourly rollup past the raw tier's four days. Useful for spotting overall performance degradation or improvement trends across all queries. Points are time buckets (bucket, aggregate_note); rates are over each collection's STORED sample interval, and a collection whose interval was unknowable - a restart or counter reset, or the window's first collection when none was stored - is left out rather than counted as 0 (unrated_collections counts them; a point with nothing else carries null rates, unrated_points). The hourly rollup route divides by the bucket width and has no unrated point." + McpHelpers.UtcStampsDescription + McpHelpers.WindowTruncatedDescription + BaselineDiscontinuities.DescriptionSentence)]
+    [McpServerTool(Name = "get_query_duration_trend"), Description("Gets elapsed_ms_per_second and executions_per_second across ALL queries, points ending at as_of. Not CPU. One query_hash: get_query_trend. A collection whose interval was unknowable is excluded, not counted as 0: unrated_collections counts it, and a point left with nothing else carries null rates (unrated_points), never zero. No points: unavailable means query_stats was never collected here; empty means it was (the message says quiet window or rollup coverage gap). window_truncated is the store's retention floor, not a page cut: effective_start says where the answer begins. <<GUIDE>> Gets a time-series of average query duration over time. hours_back reaches 2160 (90 days), served from the hourly rollup past the raw tier's four days. Useful for spotting overall performance degradation or improvement trends across all queries. Points are time buckets (bucket, aggregate_note); rates are over each collection's STORED sample interval, and a collection whose interval was unknowable - a restart or counter reset, or the window's first collection when none was stored - is left out rather than counted as 0 (unrated_collections counts them; a point with nothing else carries null rates, unrated_points). The hourly rollup route divides by the bucket width and has no unrated point. The reply is held to the 32,768-byte response budget: when the points do not fit, the NEWEST whole points are kept, oldest first, and budget_truncated is true with a budget_note saying how many of how many points fit, the time of the first point returned, and the bucket_minutes that fits the window or a shorter hours_back or an earlier as_of; the bucket is never widened on its own." + McpHelpers.UtcStampsDescription + McpHelpers.WindowTruncatedDescription + BaselineDiscontinuities.DescriptionSentence)]
     public static Task<string> GetQueryDurationTrend(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -644,7 +665,7 @@ public sealed class DarlingMcpTrendTools
         [Description(TrendBuckets.BucketMinutesDescription)] int? bucket_minutes = null,
         [Description("Limit to one database. Omit for all databases.")] string? database_name = null,
         CancellationToken cancellationToken = default) =>
-        GetQueryDurationTrend(postgres, server_name, hours_back, as_of, bucket_minutes, DatabaseFilter.One(database_name), TrendBudget.Mcp(TrendBuckets.DurationMaxPoints), cancellationToken);
+        GetQueryDurationTrend(postgres, server_name, hours_back, as_of, bucket_minutes, DatabaseFilter.One(database_name), TrendBudget.Mcp(TrendBuckets.DurationMaxPoints), McpResponseBudget.DefaultBytes, cancellationToken);
 
     /// <summary>get_query_duration_trend under an explicit <paramref name="budget"/> (#3897): the MCP tool passes
     /// its own, the web viewer's <c>/api/read</c> mirror <see cref="TrendBudget.Chart"/>.</summary>
@@ -659,9 +680,18 @@ public sealed class DarlingMcpTrendTools
     /// route reads (raw <c>query_stats</c> and the hourly rollup). Every consumer that said something about "the
     /// server" on an empty answer now says which databases it looked at.
     /// </summary>
+    internal static Task<string> GetQueryDurationTrend(
+        NpgsqlDataSource postgres, string? server_name, int hours_back, string? as_of, int? bucket_minutes, DatabaseFilter databases,
+        TrendBudget budget, CancellationToken cancellationToken = default) =>
+        GetQueryDurationTrend(postgres, server_name, hours_back, as_of, bucket_minutes, databases, budget, null, cancellationToken);
+
+    /// <summary>
+    /// #11243: The form above under an explicit <paramref name="responseByteBudget"/>. The MCP tool passes <see cref="McpResponseBudget.DefaultBytes"/>
+    /// and keeps the newest points that fit it. The web viewer's <c>/api/read</c> mirror passes null and keeps every point its chart draws.
+    /// </summary>
     internal static async Task<string> GetQueryDurationTrend(
         NpgsqlDataSource postgres, string? server_name, int hours_back, string? as_of, int? bucket_minutes, DatabaseFilter databases,
-        TrendBudget budget, CancellationToken cancellationToken = default)
+        TrendBudget budget, int? responseByteBudget, CancellationToken cancellationToken)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
@@ -732,9 +762,11 @@ public sealed class DarlingMcpTrendTools
 
             /* The two siblings below serialize through the SAME helper, so the three Performance-Trends
                reads cannot advertise three different field sets for one shape. */
-            return SerializeTrend(resolved.DisplayName, hours_back, result.Points,
+            var trendReply = SerializeTrend(resolved.DisplayName, hours_back, result.Points,
                 DescribeRoute(result, now, new BucketChoice(bucketMinutes, bucket_minutes is not null, budget.AutoPoints)),
                 await DarlingTrendReader.GetBaselineDiscontinuitiesAsync(postgres, resolved.ServerId, startUtc, now, cancellationToken), databases);
+
+            return CapDurationTrend(trendReply, result.Points, hours_back, route.Tier == RetentionTier.Hourly ? 60 : 1, responseByteBudget);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -743,7 +775,7 @@ public sealed class DarlingMcpTrendTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_procedure_duration_trend"), Description("Gets a time-series of stored-procedure elapsed_ms_per_second and executions_per_second, summed across every procedure and charged to the whole call rather than smeared across its statements the way query_stats attributes work. Points end at as_of. unrated_points, unrated_collections, the empty/unavailable split and window_truncated (a retention floor, not a page cut) all follow get_query_duration_trend exactly. <<GUIDE>> Gets a time-series of stored-procedure elapsed time per second and executions per second over time, summed across every procedure. hours_back reaches 2160 (90 days), served from the hourly rollup past the raw tier's four days. The sibling of get_query_duration_trend, and NOT a duplicate of it: query_stats attributes a procedure's work to the individual statements inside it, so a procedure that got slower is smeared across however many statements it runs. This charges the whole call to the procedure. Read the two together to tell an ad-hoc SQL regression from a procedure regression. Points, rates and unrated collections (unrated_points, unrated_collections) follow get_query_duration_trend exactly." + McpHelpers.UtcStampsDescription + McpHelpers.WindowTruncatedDescription + BaselineDiscontinuities.DescriptionSentence)]
+    [McpServerTool(Name = "get_procedure_duration_trend"), Description("Gets a time-series of stored-procedure elapsed_ms_per_second and executions_per_second, summed across every procedure and charged to the whole call rather than smeared across its statements the way query_stats attributes work. Points end at as_of. unrated_points, unrated_collections, the empty/unavailable split and window_truncated (a retention floor, not a page cut) all follow get_query_duration_trend exactly. <<GUIDE>> Gets a time-series of stored-procedure elapsed time per second and executions per second over time, summed across every procedure. hours_back reaches 2160 (90 days), served from the hourly rollup past the raw tier's four days. The sibling of get_query_duration_trend, and NOT a duplicate of it: query_stats attributes a procedure's work to the individual statements inside it, so a procedure that got slower is smeared across however many statements it runs. This charges the whole call to the procedure. Read the two together to tell an ad-hoc SQL regression from a procedure regression. Points, rates and unrated collections (unrated_points, unrated_collections) follow get_query_duration_trend exactly. The reply is held to the 32,768-byte response budget: when the points do not fit, the NEWEST whole points are kept, oldest first, and budget_truncated is true with a budget_note saying how many of how many points fit, the time of the first point returned, and the bucket_minutes that fits the window or a shorter hours_back or an earlier as_of; the bucket is never widened on its own." + McpHelpers.UtcStampsDescription + McpHelpers.WindowTruncatedDescription + BaselineDiscontinuities.DescriptionSentence)]
     public static Task<string> GetProcedureDurationTrend(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -753,7 +785,7 @@ public sealed class DarlingMcpTrendTools
         [Description("One procedure, by the full_name get_top_procedures_by_cpu returns (e.g. dbo.usp_ProcessOrder). Case-sensitive. Needs database_name. Adds avg_cpu_ms per point. Omit for all procedures.")] string? procedure_name = null,
         [Description("Limit to one database. Omit for all databases.")] string? database_name = null,
         CancellationToken cancellationToken = default) =>
-        GetProcedureDurationTrend(postgres, server_name, hours_back, as_of, bucket_minutes, DatabaseFilter.One(database_name), TrendBudget.Mcp(TrendBuckets.DurationMaxPoints), procedure_name, cancellationToken);
+        GetProcedureDurationTrend(postgres, server_name, hours_back, as_of, bucket_minutes, DatabaseFilter.One(database_name), TrendBudget.Mcp(TrendBuckets.DurationMaxPoints), procedure_name, McpResponseBudget.DefaultBytes, cancellationToken);
 
     /// <summary>get_procedure_duration_trend under an explicit <paramref name="budget"/> (#3897) — the query
     /// trend's twin, over the procedure pair.</summary>
@@ -774,9 +806,18 @@ public sealed class DarlingMcpTrendTools
     /// payload is unchanged; with a name the payload also echoes <c>procedure_name</c> beside <c>database_name</c>. A name without exactly
     /// one database is refused: two databases can each hold a procedure of that name, and the series would sum them.
     /// </summary>
+    internal static Task<string> GetProcedureDurationTrend(
+        NpgsqlDataSource postgres, string? server_name, int hours_back, string? as_of, int? bucket_minutes, DatabaseFilter databases,
+        TrendBudget budget, string? procedureName, CancellationToken cancellationToken = default) =>
+        GetProcedureDurationTrend(postgres, server_name, hours_back, as_of, bucket_minutes, databases, budget, procedureName, null, cancellationToken);
+
+    /// <summary>
+    /// #11243: The form above under an explicit <paramref name="responseByteBudget"/>. The MCP tool passes <see cref="McpResponseBudget.DefaultBytes"/>
+    /// and keeps the newest points that fit it. The web viewer's <c>/api/read</c> mirror passes null and keeps every point its chart draws.
+    /// </summary>
     internal static async Task<string> GetProcedureDurationTrend(
         NpgsqlDataSource postgres, string? server_name, int hours_back, string? as_of, int? bucket_minutes, DatabaseFilter databases,
-        TrendBudget budget, string? procedureName, CancellationToken cancellationToken = default)
+        TrendBudget budget, string? procedureName, int? responseByteBudget, CancellationToken cancellationToken)
     {
         procedureName = string.IsNullOrWhiteSpace(procedureName) ? null : procedureName;
         if (procedureName is not null && databases.Names.Count != 1)
@@ -840,21 +881,38 @@ public sealed class DarlingMcpTrendTools
             var serialized = SerializeTrend(resolved.DisplayName, hours_back, result.Points,
                 DescribeRoute(result, now, new BucketChoice(bucketMinutes, bucket_minutes is not null, budget.AutoPoints)),
                 await DarlingTrendReader.GetBaselineDiscontinuitiesAsync(postgres, resolved.ServerId, startUtc, now, cancellationToken), databases);
+            var floorMinutes = route.Tier == RetentionTier.Hourly ? 60 : 1;
             if (procedureName is null)
             {
-                return serialized;
+                return CapDurationTrend(serialized, result.Points, hours_back, floorMinutes, responseByteBudget);
             }
 
             /* #6303: one procedure also carries avg_cpu_ms per point (the Viewer's procedure history draws it); the all-procedures
-               payload is unchanged. */
-            return WithProcedureEcho(WithAvgCpu(serialized, await DarlingTrendReader.GetProcedureAvgCpuAsync(
-                postgres, resolved.ServerId, startUtc, now, route, bucketMinutes, databases, procedureName, cancellationToken)), procedureName);
+               payload is unchanged. The budget cut comes last (#11243), so avg_cpu_ms and the procedure_name echo count against it. */
+            return CapDurationTrend(WithProcedureEcho(WithAvgCpu(serialized, await DarlingTrendReader.GetProcedureAvgCpuAsync(
+                postgres, resolved.ServerId, startUtc, now, route, bucketMinutes, databases, procedureName, cancellationToken)), procedureName),
+                result.Points, hours_back, floorMinutes, responseByteBudget);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return McpHelpers.FormatError("get_procedure_duration_trend", ex);
         }
     }
+
+    /// <summary>
+    /// #11243: holds a duration trend's answer to <paramref name="responseByteBudget"/> (the MCP tool passes 32,768, the web mirror null and keeps
+    /// every point its chart draws). A week of one-minute points ran past it with no word of it. The NEWEST whole points that fit are kept, oldest
+    /// first, and the reply says so (budget_truncated, budget_note with the first point returned, the bucket width that fits the window and the
+    /// as_of that reads the points before it), as get_query_trend does. The bucket is never widened here.
+    /// </summary>
+    private static string CapDurationTrend(
+        string reply, List<DarlingTrendReader.QueryDurationTrendPoint> points, int hoursBack, int floorMinutes, int? responseByteBudget) =>
+        responseByteBudget is int byteBudget
+            ? McpResponseBudget.CapArrayInReply(
+                reply, "trend", "newest points kept, oldest first", "points",
+                kept => TrendBuckets.BudgetCutRemedy(hoursBack, kept, floorMinutes, points[points.Count - kept].CollectionTime),
+                "budget_truncated", "budget_note", byteBudget, keepNewest: true)
+            : reply;
 
     /// <summary>#6303: adds <c>avg_cpu_ms</c> (the bucket's worker time over its executions) to each point of a one-procedure trend, by the
     /// point's <c>time</c>, rounded to two places. A point whose bucket executed nothing carries null, never 0.</summary>
