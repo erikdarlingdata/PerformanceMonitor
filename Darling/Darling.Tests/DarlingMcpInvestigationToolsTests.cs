@@ -383,6 +383,44 @@ public sealed class DarlingMcpInvestigationToolsTests
         }
     }
 
+    /* #11269: text written in sentences reads back whole at maskLiterals (an apostrophe inside a word is not a quote), a quoted
+       value and a number in it are still replaced, and a finding's story, which quotes collected text, stays on the SQL masker. */
+    [Fact]
+    public void ReportsAnswer_MaskLiterals_KeepsAPossessiveInProse_AndStillMasksAQuotedValueAndANumber()
+    {
+        const string Prose = "the session's lock on the orders table blocked 'abc' for 42 seconds";
+        const string Masked = "the session's lock on the orders table blocked '?' for ? seconds";
+        var stored = StoredRead();
+        var report = stored.Reports[0] with
+        {
+            RootCause = Prose,
+            Summary = Prose,
+            Corrections = [new InvestigationReportCorrection(DateTime.UtcNow, Prose)],
+        };
+        var brief = new JsonObject
+        {
+            ["brief_format"] = 1,
+            ["data_detail"] = "full",
+            ["findings"] = new JsonArray(new JsonObject { ["category"] = "blocking", ["story"] = "the lock /* zq-secret */ held" }),
+            ["earlier_reports"] = new JsonArray(new JsonObject { ["verdict"] = "real", ["root_cause"] = Prose, ["summary"] = Prose }),
+        }.ToJsonString();
+        var journal = stored.Journal.Select(j => j with { Reason = Prose }).ToList();
+        var feedback = new[] { new InvestigationFeedbackRow(report.RequestId, "wrong", null, Prose, Prose, "zq_author", DateTime.UtcNow) };
+
+        var root = JsonNode.Parse(InvestigationToolCore.ReportsAnswer(
+            stored with { Reports = [report], Journal = journal, Brief = brief, Feedback = feedback }, 24, McpDataDetail.MaskLiterals))!;
+
+        var served = root["reports"]![0]!;
+        Assert.Equal(Masked, (string?)served["root_cause"]);
+        Assert.Equal(Masked, (string?)served["summary"]);
+        Assert.Equal(Masked, (string?)served["corrections"]![0]!["text"]);
+        Assert.Equal(Masked, (string?)served["feedback"]![0]!["missed_step"]);
+        Assert.Equal(Masked, (string?)served["feedback"]![0]!["comment"]);
+        Assert.Equal(Masked, (string?)root["journal"]![0]!["reason"]);
+        Assert.Equal(Masked, (string?)root["brief"]!["earlier_reports"]![0]!["root_cause"]);
+        Assert.DoesNotContain("zq-secret", (string?)root["brief"]!["findings"]![0]!["story"], StringComparison.Ordinal);
+    }
+
     [Fact]
     public void ReportsAnswer_MetadataOnly_WithholdsEveryEvidenceListByBasis()
     {

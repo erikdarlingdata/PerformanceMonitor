@@ -178,6 +178,18 @@ public sealed class McpDataDetailMaskerTests
             McpDataDetailMasker.MaskProse("The session's blocker doesn't release 'alice' after 10 minutes, said O'Brien"));
     }
 
+    /* #11269: FreeProse is FreeText with the prose rule at maskLiterals, and the same everywhere else. */
+    [Fact]
+    public void FreeProse_MasksAsProseAtMaskLiterals_AndAsFreeTextInTheOtherModes()
+    {
+        const string Text = "the session's lock on the orders table, 'abc' held for 42 seconds";
+        Assert.Equal("the session's lock on the orders table, '?' held for ? seconds",
+            McpDataDetailMasker.ForAnswer(McpDataDetail.MaskLiterals).FreeProse(Text));
+        Assert.Equal(Text, McpDataDetailMasker.ForAnswer(McpDataDetail.Full).FreeProse(Text));
+        Assert.Equal(McpDataDetailMasker.WithheldText, McpDataDetailMasker.ForAnswer(McpDataDetail.MetadataOnly).FreeProse(Text));
+        Assert.Null(McpDataDetailMasker.ForAnswer(McpDataDetail.MaskLiterals).FreeProse(null));
+    }
+
     [Fact]
     public void MaskProse_StillMasksAPrefixedOrDoubledQuoteLiteral()
     {

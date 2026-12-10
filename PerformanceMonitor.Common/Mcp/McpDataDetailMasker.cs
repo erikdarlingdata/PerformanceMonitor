@@ -202,6 +202,16 @@ public sealed class McpDataDetailMasker
     public string? FreeText(string? text) =>
         _mode == McpDataDetail.Full || text is null ? text : Value(null, text, freeText: false);
 
+    /// <summary>
+    /// #11269: <see cref="FreeText"/> for text written in sentences (a report's root cause, a note, a reason), where an
+    /// apostrophe inside a word (<c>session's</c>) is not the start of a quoted string. The same in every mode (withheld
+    /// under <c>metadataOnly</c>, XML by its shape, an own placeholder kept) except that <c>maskLiterals</c> masks with
+    /// <see cref="MaskProse"/>, so a quoted value and a number are still replaced. Text that is SQL, JSON or collected
+    /// text stays on <see cref="FreeText"/>.
+    /// </summary>
+    public string? FreeProse(string? text) =>
+        _mode == McpDataDetail.Full || text is null ? text : Value(null, text, freeText: false, prose: true);
+
     /// <summary>Error text of this answer: statement text.</summary>
     public string ErrorText(string message) =>
         _mode == McpDataDetail.Full || string.IsNullOrEmpty(message) ? message : Masked(McpDataDetailClass.Statement, message);
@@ -209,7 +219,7 @@ public sealed class McpDataDetailMasker
     /// <summary>The value judge: XML by shape, everything else by its key's class. A null key is a whole answer that
     /// is not JSON, which is error text. A comma-joined list of logins or hosts (<c>Excluded Logins</c>,
     /// <see cref="McpDataDetailKeys.IsCommaList"/>) is masked name by name.</summary>
-    private string? Value(string? key, string? value, bool freeText)
+    private string? Value(string? key, string? value, bool freeText, bool prose = false)
     {
         if (string.IsNullOrEmpty(value)) return value;
         if (StartsWithAngle(value)) return Xml(key, value);
@@ -222,15 +232,15 @@ public sealed class McpDataDetailMasker
         {
             return string.Join(", ", value
                 .Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
-                .Select(name => Masked(cls, name)));
+                .Select(name => Masked(cls, name, prose)));
         }
 
-        return Masked(cls, value);
+        return Masked(cls, value, prose);
     }
 
-    private string Masked(McpDataDetailClass cls, string value) => IsOwnPlaceholder(value) ? value : cls switch
+    private string Masked(McpDataDetailClass cls, string value, bool prose = false) => IsOwnPlaceholder(value) ? value : cls switch
     {
-        McpDataDetailClass.Statement => _mode == McpDataDetail.MetadataOnly ? WithheldText : MaskLiterals(value),
+        McpDataDetailClass.Statement => _mode == McpDataDetail.MetadataOnly ? WithheldText : prose ? MaskProse(value) : MaskLiterals(value),
         McpDataDetailClass.ParameterValue => _mode == McpDataDetail.MetadataOnly ? WithheldText : ReplacedValue,
         McpDataDetailClass.Login => _mode == McpDataDetail.MetadataOnly ? Pseudonym(Login, value) : value,
         McpDataDetailClass.Host => _mode == McpDataDetail.MetadataOnly ? Pseudonym(Host, value) : value,

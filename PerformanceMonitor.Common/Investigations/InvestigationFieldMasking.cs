@@ -26,6 +26,18 @@ internal static class InvestigationFieldMasking
     };
 
     /// <summary>
+    /// #11269: the free-text keys a person or an agent wrote in sentences (a report's root cause and summary, a correction's,
+    /// a note's, a profile's and a change's <c>text</c>, a feedback's missed step and comment, a journal row's reason, a
+    /// known pattern's note). They are masked with <see cref="McpDataDetailMasker.FreeProse"/>, so an apostrophe in
+    /// <c>session's</c> does not turn the rest of the sentence into <c>'?'</c>. Every other key passed to <see cref="Mask"/>
+    /// stays on <see cref="McpDataDetailMasker.FreeText"/>: a finding's <c>story</c> (engine prose that quotes collected
+    /// text), a link's <c>url</c> and <c>key</c>, an evidence item's <c>key_numbers</c>, and an image's or a journal row's
+    /// <c>error</c>, name, description, definition and <c>*_pattern</c> (a regular expression or SQL).
+    /// </summary>
+    internal static readonly IReadOnlySet<string> ProseKeys =
+        new HashSet<string>(StringComparer.Ordinal) { "root_cause", "summary", "text", "missed_step", "comment", "reason", "note" };
+
+    /// <summary>
     /// Masks <paramref name="node"/>'s structured fields by key, then sets each of <paramref name="freeText"/>, masked as
     /// free text, in place of its <c>null</c> placeholder. A node the masker cannot read becomes
     /// <c>{"withheld": Refusal}</c>. Under <c>full</c> the node comes back as built.
@@ -48,7 +60,7 @@ internal static class InvestigationFieldMasking
         if (!result.ContainsKey("withheld"))
         {
             foreach (var (key, text) in freeText)
-                result[key] = masker.FreeText(text);
+                result[key] = ProseKeys.Contains(key) ? masker.FreeProse(text) : masker.FreeText(text);
         }
 
         return result;
@@ -226,8 +238,8 @@ internal static class InvestigationFieldMasking
         return result;
     }
 
-    /// <summary>A before or after image: its free-text keys through <see cref="McpDataDetailMasker.FreeText"/> (an object's
-    /// text as its JSON), the rest by key. A non-object image is masked whole as free text.</summary>
+    /// <summary>A before or after image: its free-text keys through <see cref="Mask"/> (an object's
+    /// text as its JSON; a mute's <c>reason</c> is prose, #11269), the rest by key. A non-object image is masked whole as free text.</summary>
     private static JsonNode? Image(JsonNode? image, McpDataDetailMasker masker)
     {
         if (image is not JsonObject obj)
