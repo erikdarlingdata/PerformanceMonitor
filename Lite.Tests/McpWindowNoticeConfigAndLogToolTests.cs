@@ -311,7 +311,8 @@ public sealed class McpWindowNoticeConfigAndLogToolTests : IDisposable
         var change = Assert.Single(Root(await CallAsync(Tool.TraceFlags)).GetProperty("changes").EnumerateArray());
 
         Assert.Equal(3226, change.GetProperty("trace_flag").GetInt32());
-        Assert.Equal(Naive(baseline).ToString("o"), change.GetProperty("previous_capture_time").GetString());
+        /* #11216: the earlier capture's instant ends in Z. change_time keeps the store's form. */
+        Assert.Equal(DateTime.SpecifyKind(baseline, DateTimeKind.Utc).ToString("o"), change.GetProperty("previous_capture_time").GetString());
         Assert.Equal(Naive(at).ToString("o"), change.GetProperty("change_time").GetString());
     }
 
