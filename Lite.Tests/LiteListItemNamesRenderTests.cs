@@ -273,9 +273,9 @@ public sealed class LiteListItemNamesRenderTests
         var (sections, fields) = StaTestThread.Run(() => DialogWalkTestHost.WithTheme(() =>
         {
             AccessibleNames.Register();
-            /* The window's styles (SelectableValueText) live in the shared dictionary the app merges beside the theme. */
+            /* The window's field style (SelectableValueText) is declared in App.xaml, which a test has no copy of: a plain TextBox style stands in for it. */
             var app = Application.Current!;
-            var shared = new ResourceDictionary { Source = new Uri("pack://application:,,,/PerformanceMonitor.Ui;component/Themes/SharedStyles.xaml") };
+            var shared = new ResourceDictionary { ["SelectableValueText"] = new Style(typeof(TextBox)) };
             app.Resources.MergedDictionaries.Add(shared);
             var row = new AlertHistoryRow { AlertTime = DateTime.UtcNow.AddHours(-1), ServerId = 1, ServerName = "example-sql-01", StoredServerName = "example-sql-01", MetricName = "CPU" };
             var window = new AlertDetailWindow(row);
