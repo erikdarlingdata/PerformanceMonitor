@@ -404,6 +404,18 @@ def ready_picks(rules, files: "list[str]", base: str, catalog: dict, selection: 
         return None, f"the map selection failed ({type(exc).__name__}: {str(exc)[:80]})"
 
 
+def _settled_reason(event: str, base: str, selection: "dict | None") -> str:
+    """Why every area runs whatever the files are (the first two rules of classify), or "" when the files decide. plan() asks it
+    first so a run that settles needs no class scan to answer (#11284)."""
+    # #7819: a dev push with the nightly map goes through the rules below as a ready pull request does (rule 10). Any other event
+    # that is not a pull request (the hourly workflow_dispatch run, a push without the map) runs every area.
+    if event != "pull_request" and not (event == "push" and selection is not None):
+        return f"a {event} runs every area."
+    if base != "dev":
+        return f"the base branch is '{base}', not dev, so every area runs."
+    return ""
+
+
 def classify(rules, event: str, base: str, files: "list[str]", catalog: "dict | None" = None,
              selection: "dict | None" = None,
              readers_of: "Callable[[list[str]], dict[str, list[str]]] | None" = None, decide_only: bool = False) -> dict:
@@ -413,12 +425,9 @@ def classify(rules, event: str, base: str, files: "list[str]", catalog: "dict | 
     selection: the nightly map and what the pick reads (#7728, see ready_picks); None leaves that rule off.
     readers_of: answers {suite: class names} for the quiet files of a change (#9441); None scans the test sources."""
     everything = {"areas": "all", "darling_scope": "full", "lite_scope": "full"}
-    # #7819: a dev push with the nightly map goes through the rules below as a ready pull request does (rule 10). Any other event
-    # that is not a pull request (the hourly workflow_dispatch run, a push without the map) runs every area.
-    if event != "pull_request" and not (event == "push" and selection is not None):
-        return {**everything, "reason": f"a {event} runs every area."}
-    if base != "dev":
-        return {**everything, "reason": f"the base branch is '{base}', not dev, so every area runs."}
+    settled = _settled_reason(event, base, selection)
+    if settled:
+        return {**everything, "reason": settled}
     if not files:
         return {**everything, "reason": "no changed files were listed, so every area runs."}
     if len(files) >= FILES_API_CAP:
@@ -591,10 +600,12 @@ def load_weights(path: str) -> "dict[str, float]":
     return {re.split(r"[.+]", name)[-1]: float(v) for name, v in table.items() if isinstance(v, (int, float))}
 
 
-def load_catalog(root: str = ROOT) -> dict:
-    """The test classes of the tree with their traits, and the weight tables."""
-    classes = _CS.scan_classes(root)
-    return {"classes": classes, "files": _file_table(root, classes), "darling_weights": load_weights(DARLING_WEIGHTS),
+def load_catalog(root: str = ROOT, reads: bool = True) -> dict:
+    """The test classes of the tree with their traits, and the weight tables. reads=False (#11284) is the catalog of a plan that
+    runs every class: the class names and their no-tests marks and the weights are all `estimate` reads of it then, so it skips the
+    Reads=Lite and Reads=Darling scan and the file table, which are most of the cost and which only a narrowed plan reads."""
+    classes = _CS.scan_classes(root, reads=reads)
+    return {"classes": classes, "files": _file_table(root, classes) if reads else {}, "darling_weights": load_weights(DARLING_WEIGHTS),
             "lite_weights": load_weights(LITE_WEIGHTS), "listed": _CS.listed_checker(root)}
 
 
@@ -706,7 +717,10 @@ def plan(event: str, base: str, head_ref: str, labels: "list[str]", files: "list
         return out
 
     picks_from_map = selection is not None and event in ("pull_request", "push") and not _all_docs(rules, files)
-    if not decide_only:
+    # #11284: a base other than dev (a release pull request into main) and a run that is not a pull request settle "every area" from
+    # the event and the base alone, so nothing narrows and the class scan waits for the estimate below.
+    settled = bool(_settled_reason(event, base, selection))
+    if not decide_only and not settled:
         catalog = catalog if catalog is not None else (load_catalog() if picks_from_map or _may_narrow(files) else None)
     c = classify(rules, event, base, files, catalog, selection, readers_of, decide_only)
     out.update(darling_classes=",".join(c.get("darling_classes", [])), lite_classes=",".join(c.get("lite_classes", [])))
@@ -744,7 +758,10 @@ def plan(event: str, base: str, head_ref: str, labels: "list[str]", files: "list
             out.update(darling_classes="", lite_classes="", test_minutes="0", legs="0", legs_json="[]")
             out["why"] += " A dev push plans no test legs: the pull request ran them, and the hourly full suite catches the rest (#10785)."
             return out
-        catalog = catalog if catalog is not None else load_catalog()
+        # A plan that runs every class of both suites reads only the class names, so it skips the Reads scan (#11284). A self-test leg
+        # picks classes by the traits, so it keeps the whole catalog.
+        every_class = c["darling_scope"] == "full" and c["lite_scope"] == "full" and not c.get("self_test")
+        catalog = catalog if catalog is not None else load_catalog(reads=not every_class)
         picks = {"darling": c.get("darling_classes", []), "lite": c.get("lite_classes", [])}
         d_min, l_min = estimate(catalog, c["darling_scope"], c["lite_scope"], picks)
         total = d_min + l_min

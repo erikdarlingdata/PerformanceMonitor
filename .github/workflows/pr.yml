@@ -86,7 +86,8 @@ jobs:
     name: CI plan
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # #11284: on a pull request into main (about 3000 changed files) ci-plan.py runs 8 to 10 minutes, and 10 minutes cancelled the release pull request's plan twice.
+    timeout-minutes: 20
     outputs:
       run: ${{ steps.plan.outputs.run }}
       outcome: ${{ steps.plan.outputs.outcome }}
