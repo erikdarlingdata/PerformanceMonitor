@@ -63,8 +63,17 @@ public static class McpToolSearch
     /// query, an unknown <paramref name="detail"/> and an out-of-range <paramref name="limit"/> are answered in the result.
     /// Every answer with results or with no match ends its notes with <see cref="ReconnectNote"/>, followed by
     /// <paramref name="skuNote"/> when the SKU has a way round a stale client tool list. The empty-query error names no tool and carries no note.
+    /// <paramref name="featureNames"/> maps a tool name to the feature names it answers to (#11219): a query word equal to one of them
+    /// ranks that tool ahead of every name and description match, so a feature's main tool comes first for the feature's own name. A query
+    /// with no such word ranks exactly as without the map.
     /// </summary>
-    public static string Render(IEnumerable<McpServerTool>? served, string? query, string? detail, int? limit, string? skuNote = null)
+    public static string Render(
+        IEnumerable<McpServerTool>? served,
+        string? query,
+        string? detail,
+        int? limit,
+        string? skuNote = null,
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? featureNames = null)
     {
         var words = Words(query);
         if (words.Count == 0)
@@ -110,9 +119,10 @@ public static class McpToolSearch
         var hasGuideTool = tools.Any(t => string.Equals(t.ProtocolTool.Name, McpToolGuide.ToolName, StringComparison.Ordinal));
 
         var ranked = tools
-            .Select(t => Candidate.Of(t, words))
-            .Where(c => c.NameHits + c.HeadHits > 0)
-            .OrderByDescending(c => c.NameHits)
+            .Select(t => Candidate.Of(t, words, featureNames))
+            .Where(c => c.FeatureHits + c.NameHits + c.HeadHits > 0)
+            .OrderByDescending(c => c.FeatureHits)
+            .ThenByDescending(c => c.NameHits)
             .ThenByDescending(c => c.HeadHits)
             .ThenBy(c => c.Name, StringComparer.Ordinal)
             .ToList();
@@ -254,9 +264,9 @@ public static class McpToolSearch
     }
 
     /// <summary>One served tool with its search scores.</summary>
-    private sealed record Candidate(McpServerTool Tool, string Name, string Head, bool HasGuide, int NameHits, int HeadHits)
+    private sealed record Candidate(McpServerTool Tool, string Name, string Head, bool HasGuide, int FeatureHits, int NameHits, int HeadHits)
     {
-        public static Candidate Of(McpServerTool tool, IReadOnlyList<string> words)
+        public static Candidate Of(McpServerTool tool, IReadOnlyList<string> words, IReadOnlyDictionary<string, IReadOnlyList<string>>? featureNames)
         {
             var name = tool.ProtocolTool.Name;
             var description = tool.ProtocolTool.Description ?? string.Empty;
@@ -265,11 +275,15 @@ public static class McpToolSearch
             var hasGuide = description.EndsWith(McpToolGuide.GuidePointer, StringComparison.Ordinal);
             var head = hasGuide ? description[..^McpToolGuide.GuidePointer.Length] : description;
 
+            /* A feature name counts only as a whole query word, so a part of it ("perf") ranks nothing first. */
+            var features = featureNames is not null && featureNames.TryGetValue(name, out var listed) ? listed : Array.Empty<string>();
+
             return new Candidate(
                 tool,
                 name,
                 head,
                 hasGuide,
+                words.Count(w => features.Contains(w, StringComparer.OrdinalIgnoreCase)),
                 words.Count(w => name.Contains(w, StringComparison.OrdinalIgnoreCase)),
                 words.Count(w => head.Contains(w, StringComparison.OrdinalIgnoreCase)));
         }

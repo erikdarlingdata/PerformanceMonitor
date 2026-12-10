@@ -373,6 +373,56 @@ public sealed class McpToolSearchTests
         }
     }
 
+    /// <summary>#11219: the feature's release name lists the read that makes the projection first, ahead of the tools with perfcast in
+    /// their names, with the write switches off and with them on (where the PerfCast write tools are served too).</summary>
+    [Fact]
+    public async Task APerfCastQuery_ListsTheProjectionReadFirst_WithWritesOffAndOn()
+    {
+        using var readsOnly = await DarlingMcpWritePolicyTests.BuildServer(new McpConfig(), "");
+        var found = await FoundAsync(readsOnly, null, "perfcast");
+        Assert.Equal("get_headroom_projection", found.FirstOrDefault());
+
+        using var withWrites = await DarlingMcpWritePolicyTests.BuildServer(new McpConfig { AllowWrites = true }, DarlingMcpWritePolicyTests.Token);
+        var foundWithWrites = await FoundAsync(withWrites, DarlingMcpWritePolicyTests.Token, "PerfCast");
+        Assert.Contains("save_perfcast_projection", foundWithWrites);
+        Assert.Equal("get_headroom_projection", foundWithWrites.FirstOrDefault());
+    }
+
+    /// <summary>#11219: every served PerfCast read answers to the feature name: the projection, the saved projections, the maintenance job
+    /// tags it projects and the change watches that list its applied changes.</summary>
+    [Fact]
+    public async Task APerfCastQuery_ListsEveryServedPerfCastRead()
+    {
+        using var server = await DarlingMcpWritePolicyTests.BuildServer(new McpConfig(), "");
+
+        var found = await FoundAsync(server, null, "perfcast");
+
+        foreach (var read in new[] { "get_headroom_projection", "get_saved_perfcast_projections", "get_maintenance_jobs", "get_change_watches" })
+        {
+            Assert.Contains(read, found);
+        }
+    }
+
+    /// <summary>#11219: the feature names move no other answer. headroom still lists the projection read first, and an unrelated query
+    /// lists the same tools in the same order with and without the feature names, none of them a tool whose head names PerfCast now.</summary>
+    [Fact]
+    public async Task OtherQueries_AnswerAsWithoutTheFeatureNames()
+    {
+        using var server = await DarlingMcpWritePolicyTests.BuildServer(new McpConfig(), "");
+        Assert.Equal("get_headroom_projection", (await FoundAsync(server, null, "headroom")).FirstOrDefault());
+
+        var blocking = await FoundAsync(server, null, "blocking");
+        Assert.Equal("get_blocking", blocking.FirstOrDefault());
+        Assert.DoesNotContain("get_headroom_projection", blocking);
+        Assert.DoesNotContain("get_change_watches", blocking);
+
+        var (tools, _, _) = McpToolsListBudgetTests.BuildServedTools();
+        using var plain = Answer(tools, "blocking", "names", McpToolSearch.MaxLimit);
+        using var named = JsonDocument.Parse(McpToolSearch.Render(tools, "blocking", "names", McpToolSearch.MaxLimit, null, DarlingMcpToolSearchTools.FeatureNames));
+        Assert.NotEmpty(NamesOf(plain));
+        Assert.Equal(NamesOf(plain), NamesOf(named));
+    }
+
     [Fact]
     public async Task TheTool_IsServedWithTheReadOnlyHint()
     {

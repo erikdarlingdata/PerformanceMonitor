@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Linq;
 using ModelContextProtocol.Server;
@@ -46,8 +47,17 @@ public sealed class DarlingMcpToolSearchTools
            goes only where a client can use it without connecting somewhere else. */
         var served = server.ServerOptions.ToolCollection;
         var servesCallTool = served?.Any(t => string.Equals(t.ProtocolTool.Name, DarlingLeanToolProfile.CallToolName, StringComparison.Ordinal)) == true;
-        return McpToolSearch.Render(served, query, detail, limit, servesCallTool ? LeanReconnectSentence : null);
+        return McpToolSearch.Render(served, query, detail, limit, servesCallTool ? LeanReconnectSentence : null, FeatureNames);
     }
+
+    /// <summary>The feature names a Darling tool answers to in <c>find_tools</c> ahead of every name and description match (#11219):
+    /// <c>perfcast</c>, the feature's release name, lists <c>get_headroom_projection</c>, the read that makes the projection, first, ahead
+    /// of the tools with perfcast in their names. Lite serves no PerfCast tool and passes no map.</summary>
+    internal static readonly IReadOnlyDictionary<string, IReadOnlyList<string>> FeatureNames =
+        new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
+        {
+            ["get_headroom_projection"] = new[] { "perfcast" },
+        };
 
     /// <summary>Darling's addition to the shared reconnect note (#9584), sent on <c>/lean</c>, the one path that serves <c>call_tool</c>:
     /// it runs a read tool the client's own list lacks by its name, so a stale list needs no reconnect there for a read. <c>call_tool</c>
