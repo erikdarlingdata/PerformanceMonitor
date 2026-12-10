@@ -131,64 +131,6 @@ public sealed class FleetHoleScanLiveTests
         });
     }
 
-    [Fact]
-    public async Task TEMP_Measure()
-    {
-        await WithStoreAsync(async (scratch, connection, ct) =>
-        {
-            var target = TimescaleSupport.MaterializationHoleTargets.Single(t => t.View == IoView);
-            var materialization = await TimescaleSupport.ResolveMaterializationAsync(connection, IoView, ct);
-            var h0 = LiveClock.Now().Date.AddDays(-3);
-            DateTime H(int n) => h0.AddHours(n);
-            await RegisterServersAsync(connection, 24, ct);
-            for (var s = 0; s < 24; s++)
-            {
-                await PlantAsync(connection, h0, Enumerable.Range(0, 96).ToArray(), FirstServer - s, 300, ct);
-            }
-
-            await RefreshAsync(connection, h0, H(96), ct);
-            Assert.NotNull(materialization);
-            await DeleteRollupAsync(connection, materialization.Value, new[] { H(9), H(70) }, null, ct);
-            await using (var c = new NpgsqlCommand($"SELECT count(compress_chunk(c, true)) FROM show_chunks('\"{materialization.Value.Schema}\".\"{materialization.Value.Name}\"'::regclass) AS c", connection))
-            {
-                await c.ExecuteScalarAsync(ct);
-            }
-
-            await using (var a = new NpgsqlCommand($"ANALYZE \"{materialization.Value.Schema}\".\"{materialization.Value.Name}\"; ANALYZE collect.query_stats;", connection))
-            {
-                await a.ExecuteNonQueryAsync(ct);
-            }
-
-            var report = new List<string>();
-            foreach (var (name, sql, server) in new[]
-            {
-                ("old-store-wide", TimescaleSupport.MaterializationHoleScanSql(target, materialization.Value), false),
-                ("new-store-wide", TimescaleSupport.FleetMaterializationHoleScanSql(target, materialization.Value), false),
-                ("server-bound", TimescaleSupport.ServerMaterializationHoleScanSql(target, materialization.Value), true),
-            })
-            {
-                for (var run = 0; run < 2; run++)
-                {
-                    await using var explain = new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, connection);
-                    explain.Parameters.AddWithValue(h0);
-                    explain.Parameters.AddWithValue(H(95));
-                    explain.Parameters.AddWithValue(target.BucketWidth);
-                    if (server) explain.Parameters.Add(new NpgsqlParameter<int> { TypedValue = FirstServer });
-                    var json = (string)(await explain.ExecuteScalarAsync(ct))!;
-                    using var plan = JsonDocument.Parse(json);
-                    var root = plan.RootElement[0].GetProperty("Plan");
-                    var nodes = Walk(root).Where(n => n.TryGetProperty("Relation Name", out var r) && r.GetString()!.StartsWith("_hyper_", StringComparison.Ordinal)
-                        && n.TryGetProperty("Actual Loops", out var l) && l.GetInt32() > 0)
-                        .Select(n => (n.GetProperty("Alias").GetString()![0] + " " + n.GetProperty("Node Type").GetString() + " " + (n.TryGetProperty("Index Name", out var ix) ? ix.GetString()!.Substring(ix.GetString()!.IndexOf("chunk_", StringComparison.Ordinal) + 6) : "")))
-                        .GroupBy(x => x).Select(g => g.Key + " x" + g.Count());
-                    report.Add($"{name} run{run}: hit={root.GetProperty("Shared Hit Blocks").GetInt64()} read={root.GetProperty("Shared Read Blocks").GetInt64()} exec={plan.RootElement[0].GetProperty("Execution Time").GetDouble()}ms nodes=[{string.Join("; ", nodes)}]");
-                }
-            }
-
-            Assert.Fail("MEASURE " + string.Join(" || ", report));
-        });
-    }
-
     /* ───────────────────────────── helpers ───────────────────────────── */
 
     private static async Task RegisterServersAsync(NpgsqlConnection connection, int count, CancellationToken ct)
