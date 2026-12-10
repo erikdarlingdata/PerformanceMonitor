@@ -216,8 +216,11 @@ ORDER BY n.query_hash, n.collection_time DESC, n.database_name";
     /// later) and from the raw query_stats rows below and above the rollup's hours, [$3, $5) and [$6, $4), every raw row counted, a zero
     /// sample interval included. Plans live only in raw rows, so a bucket below the oldest raw row holds no plan to find and is not read. Each
     /// pair then reads one hour of raw rows: its newest row in [newest, newest + 1 hour) inside [$3, $4) whose plan resolves, newest first
-    /// (w1). A pair whose newest hour holds no resolving plan reads the whole window the same way (w2, which runs only for a pair w1 did
-    /// not answer), so it still finds the next-older resolving row. The five output columns and their order are
+    /// (w1). The pairs whose newest hour holds no resolving plan are read together in two passes (w2, which runs only for the pairs w1 did
+    /// not answer), grouped by hash, database, digest and whether the row holds its own text as the raw read groups them: the first pass
+    /// reads the 6 hours below their oldest newest hour, up to the window's end, and the second reads the rest of the window, down to $3,
+    /// for the pairs the first pass left unanswered, so a pair still finds its next-older resolving row and the server's raw batches are
+    /// read once for all of them, not once for each. The five output columns and their order are
     /// <see cref="CeilingsNewestPlansSql"/>'s. The interval and io hourlies leave zero-interval (restart baseline) rows out, so two cases
     /// answer differently from the raw read: a database whose only rows for a hash in the rollup's hours are zero-interval rows has no
     /// pair, so no plan, and a pair whose newest resolving plan is on a zero-interval row in a rollup hour later than its newest hour with
@@ -258,11 +261,12 @@ pairs AS
     SELECT seen.query_hash, seen.database_name, max(seen.newest) AS newest
     FROM seen
     GROUP BY seen.query_hash, seen.database_name
-)
-SELECT p.query_hash, p.database_name, coalesce(w1.collection_time, w2.collection_time) AS collection_time,
-       COALESCE(w1.query_plan_xml, w2.query_plan_xml, d.query_plan_xml) AS query_plan_xml, d.query_plan_gz
-FROM pairs AS p
-LEFT JOIN LATERAL
+),
+a AS MATERIALIZED
+(
+    SELECT p.query_hash, p.database_name, p.newest, w1.collection_time, w1.query_plan_xml, w1.query_plan_digest
+    FROM pairs AS p
+    LEFT JOIN LATERAL
 (
     SELECT s.collection_time, s.query_plan_xml, s.query_plan_digest
     FROM collect.query_stats AS s
@@ -277,25 +281,90 @@ LEFT JOIN LATERAL
     ORDER BY s.collection_time DESC
     LIMIT 1
 ) AS w1 ON true
-LEFT JOIN LATERAL
+),
+missed AS MATERIALIZED
 (
-    SELECT s.collection_time, s.query_plan_xml, s.query_plan_digest
+    SELECT a.query_hash, a.database_name, a.newest
+    FROM a
+    WHERE a.collection_time IS NULL
+),
+lo AS MATERIALIZED
+(
+    SELECT greatest($3, min(m.newest) - interval '6 hours') AS lo
+    FROM missed AS m
+),
+w2ag AS
+(
+    SELECT DISTINCT ON (s.query_hash, s.database_name, s.query_plan_digest, s.query_plan_xml IS NOT NULL)
+        s.query_hash, s.database_name, s.collection_time, s.query_plan_xml, s.query_plan_digest
     FROM collect.query_stats AS s
-    WHERE w1.collection_time IS NULL
-    AND   s.server_id = $1
-    AND   s.query_hash = p.query_hash
-    AND   s.database_name = p.database_name
+    JOIN missed AS m
+      ON  m.query_hash = s.query_hash
+      AND m.database_name = s.database_name
+    WHERE s.server_id = $1
+    AND   s.query_hash = ANY (ARRAY(SELECT DISTINCT m2.query_hash FROM missed AS m2))
     AND   s.collection_time >= $3
     AND   s.collection_time < $4
-    AND   {NewestPlanResolves}
-    ORDER BY s.collection_time DESC
-    LIMIT 1
-) AS w2 ON true
+    AND   s.collection_time >= (SELECT l.lo FROM lo AS l)
+    AND   (s.query_plan_xml IS NOT NULL OR s.query_plan_digest IS NOT NULL)
+    ORDER BY s.query_hash, s.database_name, s.query_plan_digest, s.query_plan_xml IS NOT NULL, s.collection_time DESC
+),
+w2a AS
+(
+    SELECT DISTINCT ON (c.query_hash, c.database_name)
+        c.query_hash, c.database_name, c.collection_time, c.query_plan_xml, c.query_plan_digest
+    FROM w2ag AS c
+    WHERE (c.query_plan_xml IS NOT NULL
+           OR EXISTS (SELECT 1 FROM collect.query_plan_dim AS pd WHERE pd.digest = c.query_plan_digest AND (pd.query_plan_xml IS NOT NULL OR pd.query_plan_gz IS NOT NULL)))
+    ORDER BY c.query_hash, c.database_name, c.collection_time DESC
+),
+missed2 AS MATERIALIZED
+(
+    SELECT m.query_hash, m.database_name
+    FROM missed AS m
+    WHERE NOT EXISTS (SELECT 1 FROM w2a AS x WHERE x.query_hash = m.query_hash AND x.database_name = m.database_name)
+),
+w2bg AS
+(
+    SELECT DISTINCT ON (s.query_hash, s.database_name, s.query_plan_digest, s.query_plan_xml IS NOT NULL)
+        s.query_hash, s.database_name, s.collection_time, s.query_plan_xml, s.query_plan_digest
+    FROM collect.query_stats AS s
+    JOIN missed2 AS m
+      ON  m.query_hash = s.query_hash
+      AND m.database_name = s.database_name
+    WHERE s.server_id = $1
+    AND   s.query_hash = ANY (ARRAY(SELECT DISTINCT m2.query_hash FROM missed2 AS m2))
+    AND   s.collection_time >= $3
+    AND   s.collection_time < (SELECT l.lo FROM lo AS l)
+    AND   (s.query_plan_xml IS NOT NULL OR s.query_plan_digest IS NOT NULL)
+    ORDER BY s.query_hash, s.database_name, s.query_plan_digest, s.query_plan_xml IS NOT NULL, s.collection_time DESC
+),
+w2b AS
+(
+    SELECT DISTINCT ON (c.query_hash, c.database_name)
+        c.query_hash, c.database_name, c.collection_time, c.query_plan_xml, c.query_plan_digest
+    FROM w2bg AS c
+    WHERE (c.query_plan_xml IS NOT NULL
+           OR EXISTS (SELECT 1 FROM collect.query_plan_dim AS pd WHERE pd.digest = c.query_plan_digest AND (pd.query_plan_xml IS NOT NULL OR pd.query_plan_gz IS NOT NULL)))
+    ORDER BY c.query_hash, c.database_name, c.collection_time DESC
+),
+w2 AS
+(
+    SELECT * FROM w2a
+    UNION ALL
+    SELECT * FROM w2b
+)
+SELECT a.query_hash, a.database_name, coalesce(a.collection_time, w2.collection_time) AS collection_time,
+       COALESCE(a.query_plan_xml, w2.query_plan_xml, d.query_plan_xml) AS query_plan_xml, d.query_plan_gz
+FROM a
+LEFT JOIN w2
+  ON  w2.query_hash = a.query_hash
+  AND w2.database_name = a.database_name
 LEFT JOIN collect.query_plan_dim AS d
-  ON  coalesce(w1.query_plan_xml, w2.query_plan_xml) IS NULL
-  AND d.digest = coalesce(w1.query_plan_digest, w2.query_plan_digest)
-WHERE coalesce(w1.collection_time, w2.collection_time) IS NOT NULL
-ORDER BY p.query_hash, 3 DESC, p.database_name";
+  ON  coalesce(a.query_plan_xml, w2.query_plan_xml) IS NULL
+  AND d.digest = coalesce(a.query_plan_digest, w2.query_plan_digest)
+WHERE coalesce(a.collection_time, w2.collection_time) IS NOT NULL
+ORDER BY a.query_hash, 3 DESC, a.database_name";
 
     /// <summary>One hash's newest resolving stored plan in one database (#11191): the row's time and its plan text, gz resolved.</summary>
     internal readonly record struct CeilingsNewestPlan(string Hash, string Database, DateTime SeenUtc, string Xml);
