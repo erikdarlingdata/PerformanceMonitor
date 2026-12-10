@@ -303,6 +303,26 @@ public sealed class ViewerListItemNamesRenderTests
         AssertReads(expected, names);
     }
 
+    [Fact]
+    public void MetricBarCards_RowsReadAsTheirLabelAndValueText()
+    {
+        var names = StaTestThread.Run(() =>
+        {
+            var cards = new MetricBarCards
+            {
+                Items = new[]
+                {
+                    new MetricBarItem { Label = "Sales", Value = 30, Maximum = 100, ValueText = "30%" },
+                    new MetricBarItem { Label = "Archive", Value = 10, Maximum = 100, ValueText = "10%" },
+                },
+            };
+            LayOut(cards, 500, 200);
+            return NamesOf((ItemsControl)cards.Content);
+        });
+
+        AssertReads(new[] { "Sales, 30%", "Archive, 10%" }, names);
+    }
+
     private static ViewerFindingRow FindingRow(double severity, string title, string incidentId)
     {
         var finding = new AnalysisFinding
