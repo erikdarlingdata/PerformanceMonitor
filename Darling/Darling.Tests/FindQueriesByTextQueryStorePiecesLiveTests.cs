@@ -201,31 +201,6 @@ VALUES (1, 'db_1', 900001, 'SELECT 1 FROM dbo.Notes WHERE note = ''half_done%'' 
     private static double Sum(JsonElement plan, string property) =>
         Nodes(plan).Sum(n => n.TryGetProperty(property, out var v) ? v.GetDouble() : 0);
 
-    [Fact]
-    public async Task TEMP_Measure()
-    {
-        var ct = TestContext.Current.CancellationToken;
-        var (scratch, data, admin, _) = await OpenAsync(ct);
-        await using var _s = scratch;
-        await using var _d = data;
-        await using var _a = admin;
-        var lines = new List<string>();
-        foreach (var pattern in new[] { LongNoMatch, LongMatch, ShortCommon, "Orders4999 AS t JOIN", RarePieceOnly })
-        {
-            var (sql, pieces) = DarlingMcpFindQueriesByTextTools.QueryStoreStatementFor(pattern);
-            foreach (var (label, s2, p2) in new[] { ("old", DarlingMcpFindQueriesByTextTools.BuildQueryStoreSql(0), Array.Empty<string>()), ("new", sql, pieces) })
-            {
-                for (var i = 0; i < 2; i++)
-                {
-                    var plan = await ExplainAsync(admin, s2, pattern, p2, 2, ct);
-                    lines.Add($"M{pattern.Length}/{pieces.Length} {label}{i}: buf={Buffers(plan)} rd={plan.GetProperty("Shared Read Blocks").GetInt64()} rchk={Sum(plan, "Rows Removed by Index Recheck")} flt={Sum(plan, "Rows Removed by Filter")} heap={Sum(plan, "Exact Heap Blocks")}");
-                }
-            }
-        }
-
-        Assert.Fail(Environment.NewLine + string.Join(Environment.NewLine, lines));
-    }
-
     /// <summary>The trigram index is handed the pieces of a long pattern and not the pattern: its condition names them, and the pattern's
     /// common words are tested on the rows they return. A long pattern that matches nothing reads a fraction of the buffers it read when the
     /// index was handed every trigram of it.</summary>
