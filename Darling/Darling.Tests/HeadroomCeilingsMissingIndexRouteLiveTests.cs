@@ -25,8 +25,8 @@ namespace Darling.Tests;
 /// <summary>
 /// #11191: the missing_index plan read on a TimescaleDB store whose query_stats is a hypertable of one-day chunks, the older ones
 /// compressed, with its io hourly refreshed over them. Where the measured coverage gives an hourly plan, the read finds each (hash,
-/// database) pair and its newest hour in that relation and the raw rows at its edges, and reads one hour of raw rows per pair, falling
-/// back to the whole window for a pair whose newest hour holds no resolving plan. It answers the rows the raw read
+/// database) pair and its newest hour in that relation and the raw rows at its edges, and reads one hour of raw rows per pair, then reads
+/// the pairs whose newest hour holds no resolving plan together in two passes over the window. It answers the rows the raw read
 /// (<see cref="DarlingHeadroomReader.CeilingsNewestPlansSql"/>) answers, except in the two cases its doc comment states, and a coverage
 /// with no hourly plan, one that is not measured included, runs the raw read itself.
 /// </summary>
@@ -73,6 +73,13 @@ public sealed class HeadroomCeilingsMissingIndexRouteLiveTests
         ["n_counted"] = HeadroomCeilingsLinksLiveTests.Plan(("n_counted", 23)),
         ["n_baseline"] = HeadroomCeilingsLinksLiveTests.Plan(("n_baseline", 24)),
         ["g_late"] = HeadroomCeilingsLinksLiveTests.Plan(("g_late", 25)),
+        ["k_app"] = HeadroomCeilingsLinksLiveTests.Plan(("k_app", 26)),
+        ["k_deep"] = HeadroomCeilingsLinksLiveTests.Plan(("k_deep", 27)),
+        ["k_deeper"] = HeadroomCeilingsLinksLiveTests.Plan(("k_deeper", 28)),
+        ["m_edge"] = HeadroomCeilingsLinksLiveTests.Plan(("m_edge", 29)),
+        ["m_below"] = HeadroomCeilingsLinksLiveTests.Plan(("m_below", 30)),
+        ["q_app"] = HeadroomCeilingsLinksLiveTests.Plan(("q_app", 31)),
+        ["q_unstored"] = HeadroomCeilingsLinksLiveTests.Plan(("q_unstored", 32)),
     };
 
     /// <summary>The hashes the same-rows cases list: 0x07 stores no plan and 0x08's rows are older than the raw floor.</summary>
@@ -114,7 +121,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $6 || '_SQL', 1000, 1000, 1, $7, $8, $9)", c);
     /// inside-an-hour start cuts, 0xD4 whose newest hour's rows name a digest whose dimension row holds neither text nor gz, over an older
     /// inline plan, 0xE5 resolving through a gz dimension row, 0xF6 in two databases, 0x07 with no plan, and 0x08 whose raw rows are gone,
     /// so only the rollup holds its hour. 0x0D's only rows in Zero are zero-interval rows, and 0x0E's newest plan is on a zero-interval row
-    /// in a rollup hour after its newest counted hour.
+    /// in a rollup hour after its newest counted hour. 0x31 to 0x33 give the pairs whose newest hour holds no plan a plan, none, or one far
+    /// below that hour, and 0x41 and 0x42 name a digest with no dimension row.
     /// </summary>
     private static async Task SeedAsync(NpgsqlConnection c, CancellationToken ct)
     {
@@ -141,6 +149,32 @@ VALUES ($1, $2, $3, $4, $5, $6, $6 || '_SQL', 1000, 1000, 1, $7, $8, $9)", c);
         await RowAsync(c, ct, At(26, 12, 30), "Sales", "0x0D", 60, "z_sales");
         await RowAsync(c, ct, At(26, 14, 30), "Sales", "0x0E", 60, "n_counted");
         await RowAsync(c, ct, At(27, 14, 30), "Sales", "0x0E", 0, "n_baseline");
+
+        /* 0x31: three databases, no plan in any row. */
+        await RowAsync(c, ct, At(27, 15, 30), "Sales", "0x31", 60);
+        await RowAsync(c, ct, At(26, 9, 10), "Sales", "0x31", 60);
+        await RowAsync(c, ct, At(27, 16, 30), "App", "0x31", 60);
+        await RowAsync(c, ct, At(25, 3, 10), "App", "0x31", 60);
+        await RowAsync(c, ct, At(28, 3, 30), "Tenant01", "0x31", 60);
+
+        /* 0x32: Sales' newest hour (11-27 12:00) holds no plan and its plans are 6 h 10 min and more below that hour, App's newest hour holds one. */
+        await RowAsync(c, ct, At(27, 12, 30), "Sales", "0x32", 60);
+        await RowAsync(c, ct, At(27, 5, 50), "Sales", "0x32", 60, "k_deep");
+        await RowAsync(c, ct, At(26, 20, 0), "Sales", "0x32", 60, "k_deeper");
+        await RowAsync(c, ct, At(27, 12, 20), "App", "0x32", 60, "k_app");
+
+        /* 0x33: Sales' newest hour (11-27 14:00) holds no plan, one plan is on the hour 6 hours below the oldest newest hour of the unanswered
+           pairs (11-27 06:00), and an older one a minute below it. */
+        await RowAsync(c, ct, At(27, 14, 30), "Sales", "0x33", 60);
+        await RowAsync(c, ct, At(27, 6, 0), "Sales", "0x33", 60, "m_edge");
+        await RowAsync(c, ct, At(27, 5, 59), "Sales", "0x33", 60, "m_below");
+
+        /* 0x41: Sales' only digest has no dimension row, App holds a plan. 0x42: its only digest has no dimension row. */
+        var unstored = PayloadDimensions.Digest(Plans["q_unstored"]);
+        await RowAsync(c, ct, At(27, 10, 30), "Sales", "0x41", 60, digest: unstored);
+        await RowAsync(c, ct, At(27, 11, 30), "Sales", "0x41", 60, digest: unstored);
+        await RowAsync(c, ct, At(27, 11, 20), "App", "0x41", 60, "q_app");
+        await RowAsync(c, ct, At(27, 9, 30), "Sales", "0x42", 60, digest: unstored);
     }
 
     private static async Task WithStoreAsync(Func<NpgsqlDataSource, NpgsqlConnection, CancellationToken, Task> body)
@@ -349,6 +383,63 @@ VALUES ($1, $2, $3, $4, $5, $6, $6 || '_SQL', 1000, 1000, 1, $7, $8, $9)", c);
             var read = await DarlingHeadroomReader.ReadCeilingsMissingIndexLinksAsync(
                 postgres, BoxId, StartBelowTheRawFloor, End, SameRowHashes, 30, Measured(RollupFloor, RollupCeiling, null), ct);
             Assert.Equal(2, read.WithoutPlan);
+        });
+    }
+
+    /// <summary>
+    /// The pairs whose newest hour holds no resolving plan are read together and answer the raw read's rows (#11191). 0x31 has three
+    /// databases and no plan in any row, so none of its pairs has a row. 0x32's Sales pair holds its plans more than 6 hours below its
+    /// newest hour, below the first pass's floor (6 hours below the oldest newest hour of the unanswered pairs, 11-27 06:00), so the second
+    /// pass answers it with the newest of them, while its App pair is answered inside its newest hour. 0x33 holds a plan on the first pass's
+    /// floor and an older one a minute below it, and its answer is the one on the floor.
+    /// </summary>
+    [Fact]
+    public async Task UnansweredPairsOfOneHashWithNoPlan_AndAPairWhosePlanIsBelowTheFirstPass_AnswerTheRawReadsRows()
+    {
+        await WithStoreAsync(async (postgres, _, ct) =>
+        {
+            string[] hashes = ["0x31", "0x32", "0x33"];
+            foreach (var start in new[] { StartInsideAnHour, StartBelowTheRawFloor })
+            {
+                var (routed, raw, relation) = await BothAsync(postgres, start, hashes, Measured(RollupFloor, RollupCeiling, OldestRaw), ct);
+                Assert.NotNull(relation);
+                Assert.Equal(new[] { "0x32 App 11-27 12:20 k_app", "0x32 Sales 11-27 05:50 k_deep", "0x33 Sales 11-27 06:00 m_edge" }, raw);
+                Assert.Equal(raw, routed);
+
+                var read = await DarlingHeadroomReader.ReadCeilingsMissingIndexLinksAsync(
+                    postgres, BoxId, start, End, hashes, 30, Measured(RollupFloor, RollupCeiling, OldestRaw), ct);
+                Assert.Equal(1, read.WithoutPlan);
+                Assert.Empty(read.Links["0x31"]);
+                Assert.Equal(new[] { "App", "Sales" }, read.Links["0x32"].Select(l => l.DatabaseName).OrderBy(x => x, StringComparer.Ordinal));
+                Assert.Contains("k_deep", read.Links["0x32"].Single(l => l.DatabaseName == "Sales").Index!.Table, StringComparison.Ordinal);
+                Assert.Contains("m_edge", Assert.Single(read.Links["0x33"]).Index!.Table, StringComparison.Ordinal);
+            }
+        });
+    }
+
+    /// <summary>
+    /// A pair whose only digest has no dimension row has no plan to find (#11191): 0x41's Sales rows name such a digest, and its App row holds
+    /// a plan, so only App answers. 0x42's only digest has no dimension row, so it has no row and no link.
+    /// </summary>
+    [Fact]
+    public async Task APairWhoseOnlyDigestHasNoDimensionRow_HasNoRow_AndItsSiblingDatabaseKeepsItsPlan()
+    {
+        await WithStoreAsync(async (postgres, _, ct) =>
+        {
+            string[] hashes = ["0x41", "0x42"];
+            foreach (var start in new[] { StartInsideAnHour, StartBelowTheRawFloor })
+            {
+                var (routed, raw, relation) = await BothAsync(postgres, start, hashes, Measured(RollupFloor, RollupCeiling, OldestRaw), ct);
+                Assert.NotNull(relation);
+                Assert.Equal(new[] { "0x41 App 11-27 11:20 q_app" }, raw);
+                Assert.Equal(raw, routed);
+
+                var read = await DarlingHeadroomReader.ReadCeilingsMissingIndexLinksAsync(
+                    postgres, BoxId, start, End, hashes, 30, Measured(RollupFloor, RollupCeiling, OldestRaw), ct);
+                Assert.Equal(1, read.WithoutPlan);
+                Assert.Equal("App", Assert.Single(read.Links["0x41"]).DatabaseName);
+                Assert.Empty(read.Links["0x42"]);
+            }
         });
     }
 }
