@@ -428,8 +428,7 @@ ORDER BY c.bucket";
     public static string FleetMaterializationHoleScanSql(MaterializationHoleTarget target, (string Schema, string Name) materialization)
     {
         var filter = MaterializationHoleSourceFilterFor(target.CreateSql);
-        var sourceFilter = filter.Length == 0 ? string.Empty : $"
-        AND   {filter}";
+        var sourceFilter = filter.Length == 0 ? string.Empty : $"\n        AND   {filter}";
 
         return $@"
 SELECT c.bucket
