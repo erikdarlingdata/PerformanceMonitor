@@ -4,9 +4,9 @@
     "net10.0-windows7.0": {
       "Microsoft.AspNetCore.TestHost": {
         "type": "Direct",
-        "requested": "[10.0.15, )",
-        "resolved": "10.0.15",
-        "contentHash": "mQWzQqmw2DX3Ofm9S46WkFVRFmKyy6bMwsToAoDdQcK1paSQ6LT8BY3O4VXm1dRTSEIn/4x5A+Q4tzD9jgwJ9Q=="
+        "requested": "[10.0.16, )",
+        "resolved": "10.0.16",
+        "contentHash": "G4ero9erG3WYmyjMrf/wQmon4igVyDNupJSPuT7CRUnSGHo1GV2lHOtmrxEuVyZgWgwQCT6mf193EzkGnxrfvA=="
       },
       "Microsoft.CodeAnalysis.BannedApiAnalyzers": {
         "type": "Direct",
@@ -25,8 +25,8 @@
       },
       "AWSSDK.Core": {
         "type": "Transitive",
-        "resolved": "4.1.1.3",
-        "contentHash": "3RoXkLV9Fa9We4ZgafbWoBGhYGEeB9XJUWN7Nr0jTgQoJMhI6aIdv1QPZJ849/kl+udW/yiuRjSiA5VrU+S7bw==",
+        "resolved": "4.1.3",
+        "contentHash": "c5x9VvkpLmEFmJlySQslWzPujYqpxqZfGlogl2B7kzqwD3BAbE+62eymYDK1wPvXSWll02FmAAlz6nj07DJvsg==",
         "dependencies": {
           "AWSSDK.Extensions.Numerics": "[4.1.0, 5.0.0)",
           "System.IO.Hashing": "11.0.0"
@@ -34,10 +34,10 @@
       },
       "AWSSDK.Extensions.CborProtocol": {
         "type": "Transitive",
-        "resolved": "4.1.0.3",
-        "contentHash": "iejZKAan1sSq6uzxfJGMxbVPRKgS7SewI3b0SRGd4zi2gcnXBalzWl1QBaB3MR1hVRZx6poKVLSVEuGLeMDvlA==",
+        "resolved": "4.1.0.5",
+        "contentHash": "tqYiaHKXgVgxBYATphdb/g3ji2qpn3qljYPxKKXlcicR+JQXzQ5d58T4OKYYKWRtYJJ8pHDTWvq1Mz821JPAwg==",
         "dependencies": {
-          "AWSSDK.Core": "4.1.1.3",
+          "AWSSDK.Core": "4.1.3",
           "System.Formats.Cbor": "11.0.0"
         }
       },
@@ -818,9 +818,9 @@
       "performancemonitor.darling.service": {
         "type": "Project",
         "dependencies": {
-          "AWSSDK.PI": "[4.1.0.3, )",
-          "AWSSDK.RDS": "[4.1.3, )",
-          "AWSSDK.SecurityToken": "[4.1.2, )",
+          "AWSSDK.PI": "[4.1.0.5, )",
+          "AWSSDK.RDS": "[4.1.3.2, )",
+          "AWSSDK.SecurityToken": "[4.1.3.2, )",
           "BlackwellSystems.Gcf": "[1.1.0, )",
           "Microsoft.Data.SqlClient": "[8.0.0, )",
           "Microsoft.Data.SqlClient.Extensions.Azure": "[8.0.0, )",
@@ -897,30 +897,30 @@
       },
       "AWSSDK.PI": {
         "type": "CentralTransitive",
-        "requested": "[4.1.0.3, )",
-        "resolved": "4.1.0.3",
-        "contentHash": "ZvkOJKVIqEo4+e7YNJWuyF2l0GHuDK5OjagLNWrXuLGXcQ51rLs1l0iATS9adSvzQXlIOBfMIv0QLpKUwFXJig==",
+        "requested": "[4.1.0.5, )",
+        "resolved": "4.1.0.5",
+        "contentHash": "tCHIWg7VJA5qKOrLymPPl/wnbm415OBFbtiLbqwxSPuotGLCiuu4t9egkhHV62U7Lky6/saz+PMMh9rpKCiSgQ==",
         "dependencies": {
-          "AWSSDK.Core": "[4.1.1.3, 5.0.0)",
-          "AWSSDK.Extensions.CborProtocol": "[4.1.0.3, 5.0.0)"
+          "AWSSDK.Core": "[4.1.3, 5.0.0)",
+          "AWSSDK.Extensions.CborProtocol": "[4.1.0.5, 5.0.0)"
         }
       },
       "AWSSDK.RDS": {
         "type": "CentralTransitive",
-        "requested": "[4.1.3, )",
-        "resolved": "4.1.3",
-        "contentHash": "hFd/h4cqmV7KhKAXLRdjzT9VqcFnMCrvikkD+1gyJuumu702qiWIIVHynPeebZbNQ/42SUCXPeUR3B5eChZSkQ==",
+        "requested": "[4.1.3.2, )",
+        "resolved": "4.1.3.2",
+        "contentHash": "JOOMkPfEYE9Ba54vAastnrIXoIeSuak9lxn+I+L6PkQ4y82khzkTgiOJDf1njtnp5xRv5ZTmdjSnFAv5PgfZSQ==",
         "dependencies": {
-          "AWSSDK.Core": "[4.1.1.3, 5.0.0)"
+          "AWSSDK.Core": "[4.1.3, 5.0.0)"
         }
       },
       "AWSSDK.SecurityToken": {
         "type": "CentralTransitive",
-        "requested": "[4.1.2, )",
-        "resolved": "4.1.2",
-        "contentHash": "H+NoKFuYYGm4pTjSb2VSN4nGpKAOgLrwxIroIeYLTxOYdmGHEA2jHkDyI8RR0Tq+DgIsLq4nj+yQXUsNrb4JPw==",
+        "requested": "[4.1.3.2, )",
+        "resolved": "4.1.3.2",
+        "contentHash": "j+Tu+3iNJrXbEmsT7f7i5caos67552Z6XNMsjWeFjHhZwkED/lvazyUm++ni9arNEf90si0Q4LSvj2vw+ETogg==",
         "dependencies": {
-          "AWSSDK.Core": "[4.1.1.3, 5.0.0)"
+          "AWSSDK.Core": "[4.1.3, 5.0.0)"
         }
       },
       "BlackwellSystems.Gcf": {
