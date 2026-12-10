@@ -7,9 +7,9 @@
  */
 
 using System;
+using Darling.Tests;
 using System.Diagnostics;
 using System.Text.RegularExpressions;
-using System.Threading;
 using PerformanceMonitor.Analysis;
 using Xunit;
 
@@ -86,7 +86,7 @@ public sealed class AnalysisPhaseSplitTests
         var pass = new AnalysisPhaseSplit();
         var tail = new AnalysisPhaseSplit();
 
-        Thread.Sleep(300);
+        TestWait.Elapse(TimeSpan.FromMilliseconds(300));
         pass.Mark("fact pass");
         pass.ReachedFindings = true;
         var passTime = Stopwatch.GetElapsedTime(callStarted);
@@ -108,7 +108,7 @@ public sealed class AnalysisPhaseSplitTests
     public void DescribeCall_TotalBelowTheMarksByMoreThanAMillisecond_OtherIsZeroNotNegative()
     {
         var tail = new AnalysisPhaseSplit();
-        Thread.Sleep(30);
+        TestWait.Elapse(TimeSpan.FromMilliseconds(30));
         tail.Mark("remediation state read");
 
         var line = AnalysisPhaseSplit.DescribeCall("analyze_server", TimeSpan.Zero, null, tail);
