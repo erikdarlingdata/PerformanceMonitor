@@ -58,6 +58,7 @@ public sealed class McpDataDetailMasker
     private readonly PseudonymKey? _key;
 
     private HashSet<string>? _selfMaskedKeys;
+    private HashSet<string>? _selfMaskedRoots;
 
     private McpDataDetailMasker(McpDataDetail mode, PseudonymKey? key)
     {
@@ -67,14 +68,17 @@ public sealed class McpDataDetailMasker
 
     /// <summary>
     /// #11269: this answer's masker, told that the tool that built the answer already masked the values under
-    /// <paramref name="keys"/> by its own rule, so <see cref="Json(string, bool)"/> and <see cref="Answer(string)"/> keep them. The
-    /// host filter masks every answer by key, and <c>text</c> is a statement key, so a correction's or a note's <c>text</c>, which
-    /// <see cref="FreeProse"/> already masked as a sentence, would be masked a second time as SQL and <c>session's</c> would
-    /// turn into <c>session'?'</c> again. Every other key of the answer is still judged by the table.
+    /// <paramref name="keys"/> by its own rule, inside the top-level properties named in <paramref name="underTopLevelKeys"/>
+    /// (a stored brief, the reports, the journal). <see cref="Answer(string)"/> keeps those keys inside those subtrees only.
+    /// The host filter masks every answer by key and <c>text</c> is a statement key, so a correction's or a note's <c>text</c>,
+    /// which <see cref="FreeProse"/> already masked as a sentence, would be masked a second time as SQL and <c>session's</c> would
+    /// turn into <c>session'?'</c> again. Every other value of the answer, a <c>text</c> the tool did not mask (a person's
+    /// words in <c>person_requests</c>) included, is judged by the table.
     /// </summary>
-    public McpDataDetailMasker KeepingSelfMasked(IEnumerable<string> keys)
+    public McpDataDetailMasker KeepingSelfMasked(IEnumerable<string> keys, IEnumerable<string> underTopLevelKeys)
     {
         _selfMaskedKeys = keys.Select(McpDataDetailKeys.Normalize).ToHashSet(StringComparer.Ordinal);
+        _selfMaskedRoots = underTopLevelKeys.ToHashSet(StringComparer.Ordinal);
         return this;
     }
 
@@ -137,6 +141,7 @@ public sealed class McpDataDetailMasker
     public string Answer(string output)
     {
         if (_mode == McpDataDetail.Full || string.IsNullOrEmpty(output)) return output;
+        if (_selfMaskedKeys is not null) return AnswerKeepingSelfMasked(output);
         if (!TryEnvelope(output, out JsonObject? root, out string? message)) return Json(output);
 
         // Keep the key in its place while the rest is masked: a JSON null passes the walker untouched.
@@ -151,6 +156,64 @@ public sealed class McpDataDetailMasker
         JsonObject masked = JsonNode.Parse(maskedRest)!.AsObject();
         masked["message"] = maskedMessage;
         return masked.ToJsonString(McpHelpers.JsonOptions);
+    }
+
+    /// <summary>
+    /// #11269: <see cref="Answer(string)"/> for a masker told <see cref="KeepingSelfMasked"/>. The subtrees the tool masked itself
+    /// are lifted out (a JSON null keeps each key in its place), the rest of the answer is masked by the table with no key kept,
+    /// and each subtree is masked with its self-masked keys kept and put back. Both passes share this masker's pseudonyms. An
+    /// answer that is not a JSON object, or has none of the subtrees, is masked by the table throughout.
+    /// </summary>
+    private string AnswerKeepingSelfMasked(string output)
+    {
+        HashSet<string> keys = _selfMaskedKeys!;
+        HashSet<string> roots = _selfMaskedRoots ?? new HashSet<string>(StringComparer.Ordinal);
+        _selfMaskedKeys = null;
+        _selfMaskedRoots = null;
+        try
+        {
+            JsonObject? obj = null;
+            try
+            {
+                obj = JsonNode.Parse(output) as JsonObject;
+            }
+            catch (JsonException)
+            {
+                // Not JSON: Answer refuses or judges it whole, with nothing kept.
+            }
+
+            var held = new List<(string Name, string Json)>();
+            if (obj is not null)
+            {
+                foreach (string name in roots)
+                {
+                    if (obj[name] is not { } node) continue;
+                    held.Add((name, node.ToJsonString(McpHelpers.JsonOptions)));
+                    obj[name] = null;
+                }
+            }
+
+            if (obj is null || held.Count == 0) return Answer(output);
+
+            string rest = Answer(obj.ToJsonString(McpHelpers.JsonOptions));
+            if (string.Equals(rest, Refusal, StringComparison.Ordinal)) return Refusal;
+            if (JsonNode.Parse(rest) is not JsonObject maskedRoot) return Refusal;
+
+            _selfMaskedKeys = keys;
+            foreach (var (name, json) in held)
+            {
+                string maskedSubtree = Json(json);
+                if (string.Equals(maskedSubtree, Refusal, StringComparison.Ordinal)) return Refusal;
+                maskedRoot[name] = JsonNode.Parse(maskedSubtree);
+            }
+
+            return maskedRoot.ToJsonString(McpHelpers.JsonOptions);
+        }
+        finally
+        {
+            _selfMaskedKeys = keys;
+            _selfMaskedRoots = roots;
+        }
     }
 
     /// <summary>

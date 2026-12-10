@@ -64,9 +64,11 @@ public static class McpDataDetailFilter
     /// <summary>
     /// <paramref name="result"/> masked at <paramref name="mode"/> as the answer of the tool named <paramref name="toolName"/>
     /// (#11269). A tool in <see cref="InvestigationFieldMasking.MaskedAnswerTools"/> has already masked the prose it wrote
-    /// (<see cref="InvestigationFieldMasking.ProseKeys"/>) as a sentence, so the filter keeps those keys instead of masking
-    /// them again as SQL: <c>text</c> is a statement key, and a correction's <c>the session's lock</c> would come back as
-    /// <c>the session'?'</c>. Every other key of that answer, and every key of any other tool's answer, is masked by the table.
+    /// (<see cref="InvestigationFieldMasking.ProseKeys"/>) as a sentence inside the parts named in
+    /// <see cref="InvestigationFieldMasking.SelfMaskedAnswerParts"/> (<c>brief</c>, <c>reports</c>, <c>journal</c>), so the filter keeps
+    /// those keys inside those parts instead of masking them again as SQL: <c>text</c> is a statement key, and a correction's
+    /// <c>the session's lock</c> would come back as <c>the session'?'</c>. Everything else is masked by the table, a claim answer's
+    /// <c>person_requests[].text</c> (a person's own words, which no tool masks) included, and so is every key of any other tool's answer.
     /// </summary>
     public static CallToolResult Mask(CallToolResult result, McpDataDetail mode, PseudonymKey? key, string? toolName)
     {
@@ -78,7 +80,7 @@ public static class McpDataDetailFilter
             // pseudonyms, so one login reads the same throughout the answer.
             McpDataDetailMasker masker = McpDataDetailMasker.ForAnswer(mode, key);
             if (toolName is not null && InvestigationFieldMasking.MaskedAnswerTools.Contains(toolName))
-                masker.KeepingSelfMasked(InvestigationFieldMasking.ProseKeys);
+                masker.KeepingSelfMasked(InvestigationFieldMasking.ProseKeys, InvestigationFieldMasking.SelfMaskedAnswerParts);
             bool changed = false;
             List<ContentBlock>? content = null;
             if (result.Content is { Count: > 0 } blocks)
