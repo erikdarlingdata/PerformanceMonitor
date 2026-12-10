@@ -543,40 +543,34 @@ LIMIT $5";
     /// <summary>The io daily the day arm reads (alias d), in <see cref="PlanRiskRankStitchedDaysSql"/>.</summary>
     internal const string PlanRiskDailyPlaceholder = "$DAILY$";
 
-    /* #11206: the full days of [$8, $9), the midnights the route found inside the rollup's whole hours and inside the io daily's coverage,
-       whose 24 hours all hold a CPU sample, and the hours of [$8, $9) in any other day. A day with an hour outside `hours` is read from the
-       io hourly, so the hour lacking a sample is not counted. */
+    /* #11206: each day of [$8, $9), the midnights the route found inside the rollup's whole hours and inside the io daily's coverage, that
+       holds a CPU hour, and whether all 24 of its hours hold one. A day with an hour outside `hours` is read from the io hourly, so the hour
+       lacking a sample is not counted. */
     private const string PlanRiskRankDays = @"
 days AS (
-    SELECT date_trunc('day', h.hour_utc) AS day_utc
+    SELECT
+        date_trunc('day', h.hour_utc) AS day_utc,
+        count(*) = 24 AS whole
     FROM hours AS h
     WHERE h.hour_utc >= $8
     AND   h.hour_utc < $9
     GROUP BY date_trunc('day', h.hour_utc)
-    HAVING count(*) = 24
-),
-gap_hours AS (
-    SELECT h.hour_utc
-    FROM hours AS h
-    WHERE h.hour_utc >= $8
-    AND   h.hour_utc < $9
-    AND   date_trunc('day', h.hour_utc) NOT IN (SELECT y.day_utc FROM days AS y)
 ),";
 
     /// <summary>
     /// #11206: <see cref="PlanRiskRankStitchedSql"/> with the rollup's full days read from the io daily (<see cref="PlanRiskDailyPlaceholder"/>):
     /// the days of [$8, $9) whose 24 hours all hold a CPU sample come from the io daily, one row a day, and every other hour of [$6, $7) from
-    /// the io hourly. The io hourly reads [$6, $8) and [$9, $7) by range, so the full days' buckets are never decompressed, and the hours of
-    /// [$8, $9) in a day that is not full only when there is one. A day's io daily sums are its 24 io hourly buckets' sums, so the arm sums
-    /// both sources' worker_time_sum before it converts to ms once, and its rows are the stitched form's, ties included. The database pass
-    /// takes the kept hashes as a condition on every scan.
+    /// the io hourly. The io hourly reads [$6, $8), [$9, $7) and each day of [$8, $9) that is not full as range scans, so the full days'
+    /// buckets are never decompressed. A day's io daily sums are its 24 io hourly buckets' sums, so the arm sums both sources' worker_time_sum
+    /// before it converts to ms once, and its rows are the stitched form's, ties included. The database pass takes the kept hashes as a
+    /// condition on every scan. $8 is at or below $9, else the two io hourly ranges overlap.
     /// </summary>
     internal static readonly string PlanRiskRankStitchedDaysSql = PlanRiskRankStitchedDaysSqlOver(PlanRiskRankHours);
 
     /// <summary><see cref="PlanRiskRankStitchedDaysSql"/> over the caller's hours in $4 (#11048).</summary>
     internal static readonly string PlanRiskRankStitchedDaysGivenHoursSql = PlanRiskRankStitchedDaysSqlOver(PlanRiskRankGivenHours);
 
-    private static string PlanRiskRankDayRollupScan(string time, string hourFilter, bool byDatabase) => $@"
+    private static string PlanRiskRankDayRollupScan(string time, bool byDatabase) => $@"
         SELECT
             f.query_hash,{(byDatabase ? @"
             f.database_name," : "")}
@@ -584,10 +578,43 @@ gap_hours AS (
         FROM {CeilingsRollupPlaceholder}
         WHERE f.server_id = $1
         AND   {time}
-        AND   {hourFilter}
+        AND   f.bucket IN (SELECT h.hour_utc FROM hours AS h)
         AND   f.worker_time_sum IS NOT NULL
         AND   f.query_hash IS NOT NULL{(byDatabase ? $@"
         AND   f.query_hash = {PlanRiskRankKept}" : "")}";
+
+    /* The hash pass reads the whole days in one range scan. The database pass probes them once per kept hash, as the io daily is compressed
+       by query_hash. */
+    private static string PlanRiskRankDailyScan(bool byDatabase) => byDatabase ? $@"
+        SELECT
+            k.consumer_key AS query_hash,
+            q.database_name,
+            q.worker_time_sum
+        FROM ranked AS k
+        CROSS JOIN LATERAL
+        (
+            SELECT
+                d.database_name,
+                d.worker_time_sum
+            FROM {PlanRiskDailyPlaceholder}
+            WHERE d.server_id = $1
+            AND   d.query_hash = k.consumer_key
+            AND   d.bucket >= $8
+            AND   d.bucket < $9
+            AND   d.bucket IN (SELECT y.day_utc FROM days AS y WHERE y.whole)
+            AND   d.worker_time_sum IS NOT NULL
+            OFFSET 0
+        ) AS q" : $@"
+        SELECT
+            d.query_hash,
+            d.worker_time_sum
+        FROM {PlanRiskDailyPlaceholder}
+        WHERE d.server_id = $1
+        AND   d.bucket >= $8
+        AND   d.bucket < $9
+        AND   d.bucket IN (SELECT y.day_utc FROM days AS y WHERE y.whole)
+        AND   d.worker_time_sum IS NOT NULL
+        AND   d.query_hash IS NOT NULL";
 
     private static string PlanRiskRankStitchedDaysSqlOver(string hoursCte) => PlanRiskRankSql(byDatabase => $@"
 {PlanRiskRankRawArm("s.collection_time >= $2 AND s.collection_time < $6", byDatabase)}
@@ -597,22 +624,20 @@ gap_hours AS (
         r.database_name," : "")}
         sum(r.worker_time_sum)::double precision / 1000.0 AS cpu_ms
     FROM
-    ({PlanRiskRankDayRollupScan("f.bucket >= $6 AND f.bucket < $8", "f.bucket IN (SELECT h.hour_utc FROM hours AS h)", byDatabase)}
-        UNION ALL{PlanRiskRankDayRollupScan("f.bucket >= $9 AND f.bucket < $7", "f.bucket IN (SELECT h.hour_utc FROM hours AS h)", byDatabase)}
-        UNION ALL{PlanRiskRankDayRollupScan("f.bucket >= $8 AND f.bucket < $9", "f.bucket IN (SELECT g.hour_utc FROM gap_hours AS g) AND EXISTS (SELECT 1 FROM gap_hours)", byDatabase)}
+    ({PlanRiskRankDailyScan(byDatabase)}
+        UNION ALL{PlanRiskRankDayRollupScan("f.bucket >= $6 AND f.bucket < $8", byDatabase)}
+        UNION ALL{PlanRiskRankDayRollupScan("f.bucket >= $9 AND f.bucket < $7", byDatabase)}
         UNION ALL
         SELECT
-            d.query_hash,{(byDatabase ? @"
-            d.database_name," : "")}
-            d.worker_time_sum
-        FROM {PlanRiskDailyPlaceholder}
-        WHERE d.server_id = $1
-        AND   d.bucket >= $8
-        AND   d.bucket < $9
-        AND   d.bucket IN (SELECT y.day_utc FROM days AS y)
-        AND   d.worker_time_sum IS NOT NULL
-        AND   d.query_hash IS NOT NULL{(byDatabase ? $@"
-        AND   d.query_hash = {PlanRiskRankKept}" : "")}
+            p.query_hash,{(byDatabase ? @"
+            p.database_name," : "")}
+            p.worker_time_sum
+        FROM days AS y
+        CROSS JOIN LATERAL
+        ({PlanRiskRankDayRollupScan("f.bucket >= y.day_utc AND f.bucket < y.day_utc + interval '1 day'", byDatabase)}
+            OFFSET 0
+        ) AS p
+        WHERE NOT y.whole
     ) AS r{(byDatabase ? @"
     GROUP BY r.query_hash, r.database_name" : @"
     GROUP BY r.query_hash")}

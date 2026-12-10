@@ -348,7 +348,8 @@ LIMIT $5";
     /// <summary>
     /// The database pass reads only the kept hashes: each arm's scan in it takes the kept hashes as a condition on query_hash, and the
     /// hash pass's scans take none, so the plan holds as many scans with the condition as without. The days form (#11206) scans the raw
-    /// rows twice, the rollup three times (below and above the days, and the hours of a day that is not full) and the daily once.
+    /// rows twice, the rollup three times (below and above the days, and the hours of a day that is not full) and the daily once, which the
+    /// database pass probes per kept hash.
     /// </summary>
     [Theory]
     [InlineData("raw", 1)]
@@ -377,7 +378,8 @@ LIMIT $5";
         string relation = node.TryGetProperty("Relation Name", out var r) ? r.GetString() ?? "" : "";
         if (relation is "query_stats" or "rank_test_hourly" or "rank_test_daily")
         {
-            scans.Add((relation, Conditions(node).Any(t => t.Contains("query_hash = ANY (", StringComparison.Ordinal))));
+            scans.Add((relation, Conditions(node).Any(t =>
+                t.Contains("query_hash = ANY (", StringComparison.Ordinal) || t.Contains("query_hash = k.consumer_key", StringComparison.Ordinal))));
             return;
         }
 

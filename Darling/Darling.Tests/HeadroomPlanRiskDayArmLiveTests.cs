@@ -192,25 +192,27 @@ VALUES (90, $3, $1, $2, 'Sales', '0xC01', '0xC01_SQL', 0, 400, 400000000, 1000, 
         hash, cpuMs.ToString("R", CultureInfo.InvariantCulture), database ?? "", others.ToString(CultureInfo.InvariantCulture), unnamed.ToString(CultureInfo.InvariantCulture));
 
     /// <summary>The rank as the reader routes it over <see cref="Coverage"/>.</summary>
-    private static async Task<List<string>> RankAsync(NpgsqlDataSource postgres, RollupCoverage coverage, CancellationToken ct) =>
+    private static async Task<List<string>> RankAsync(
+        NpgsqlDataSource postgres, RollupCoverage coverage, CancellationToken ct, DateTime? start = null, DateTime? end = null) =>
         (await DarlingHeadroomReader.ReadPlanRiskCandidatesOverCpuHoursAsync(
-            postgres, ServerId, Start, End, Hours, Limit, 120, (_, _) => ValueTask.FromResult(coverage), ct))
+            postgres, ServerId, start ?? Start, end ?? End, Hours, Limit, 120, (_, _) => ValueTask.FromResult(coverage), ct))
         .Select(r => Row(r.QueryHash, r.CpuMs, r.DatabaseName, r.OtherDatabases, r.UnnamedCpu))
         .ToList();
 
     /// <summary>The oracle: the stitched rank over the io hourly alone for the rollup's whole hours.</summary>
-    private static async Task<List<string>> HourlyRankAsync(NpgsqlDataSource postgres, CancellationToken ct)
+    private static async Task<List<string>> HourlyRankAsync(
+        NpgsqlDataSource postgres, CancellationToken ct, DateTime? start = null, DateTime? end = null, DateTime? rollupFrom = null, DateTime? rollupTo = null)
     {
         await using var command = postgres.CreateCommand(
             DarlingHeadroomReader.PlanRiskRankStitchedGivenHoursSql.Replace("$ROLLUP$", IoHourly, StringComparison.Ordinal));
         command.CommandTimeout = 120;
         command.Parameters.AddWithValue(ServerId);
-        command.Parameters.AddWithValue(Start);
-        command.Parameters.AddWithValue(End);
+        command.Parameters.AddWithValue(start ?? Start);
+        command.Parameters.AddWithValue(end ?? End);
         command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Timestamp, Hours);
         command.Parameters.AddWithValue(Limit);
-        command.Parameters.AddWithValue(RollupFrom);
-        command.Parameters.AddWithValue(RollupTo);
+        command.Parameters.AddWithValue(rollupFrom ?? RollupFrom);
+        command.Parameters.AddWithValue(rollupTo ?? RollupTo);
         await using var reader = await command.ExecuteReaderAsync(ct);
         var rows = new List<string>();
         while (await reader.ReadAsync(ct))
@@ -285,6 +287,25 @@ VALUES (90, $3, $1, $2, 'Sales', '0xC01', '0xC01_SQL', 0, 400, 400000000, 1000, 
                 Assert.Contains("0xE02|700000|Sales|0|False", hourly);
                 Assert.DoesNotContain(hourly, r => r.StartsWith("0xE01|", StringComparison.Ordinal));
             });
+    }
+
+    /// <summary>
+    /// A window whose whole hours, [11-21 03:00, 11-21 21:00), hold no midnight has no day range, so its first midnight (11-22) is never sent
+    /// above its last (11-21), where the io hourly's ranges below and above the days would overlap and count hours twice. Its rows are the io
+    /// hourly rank's.
+    /// </summary>
+    [Fact]
+    public async Task AWindowHoldingNoWholeDay_CountsEachHourOnce()
+    {
+        await WithStoreAsync(null, async (postgres, ct) =>
+        {
+            var start = new DateTime(2026, 11, 21, 2, 30, 0, DateTimeKind.Unspecified);
+            var end = new DateTime(2026, 11, 21, 21, 30, 0, DateTimeKind.Unspecified);
+            var oracle = await HourlyRankAsync(postgres, ct, start, end,
+                new DateTime(2026, 11, 21, 3, 0, 0, DateTimeKind.Unspecified), new DateTime(2026, 11, 21, 21, 0, 0, DateTimeKind.Unspecified));
+            Assert.NotEmpty(oracle);
+            Assert.Equal(oracle, await RankAsync(postgres, Coverage(DailyFloor, DailyCeiling), ct, start, end));
+        });
     }
 
     /// <summary>
