@@ -31,6 +31,7 @@ public sealed class HeadroomPlanRiskRankLiveTests
     private static int BoxId => HeadroomCeilingsReadLiveTests.BoxId;
     private const string BoxServer = HeadroomCeilingsReadLiveTests.BoxServer;
     private const string Rollup = "collect.rank_test_hourly";
+    private const string Daily = "collect.rank_test_daily";
     private const int Limit = 10;
 
     private static readonly DateTime Start = new(2026, 11, 9, 0, 0, 0, DateTimeKind.Unspecified);
@@ -159,8 +160,16 @@ FROM collect.query_stats AS s
 WHERE s.server_id = $1 AND s.collection_time >= $2 AND s.collection_time < $3
 GROUP BY 1, 2, 3, 4",
             BoxId, RollupFrom, RollupTo);
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            $"CREATE TABLE {Daily} (server_id integer NOT NULL, bucket timestamp NOT NULL, query_hash text, database_name text{collate}, worker_time_sum numeric)");
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            $@"INSERT INTO {Daily} (server_id, bucket, query_hash, database_name, worker_time_sum)
+SELECT f.server_id, date_trunc('day', f.bucket), f.query_hash, f.database_name, sum(f.worker_time_sum)
+FROM {Rollup} AS f
+GROUP BY 1, 2, 3, 4");
         await DarlingMcpTestData.ExecAsync(c, ct, "ANALYZE collect.query_stats");
         await DarlingMcpTestData.ExecAsync(c, ct, $"ANALYZE {Rollup}");
+        await DarlingMcpTestData.ExecAsync(c, ct, $"ANALYZE {Daily}");
     }
 
     private static async Task<string?> LinguisticCollationAsync(NpgsqlConnection c, CancellationToken ct)
@@ -192,6 +201,11 @@ GROUP BY 1, 2, 3, 4",
     private static string Built(bool stitched) => stitched
         ? DarlingHeadroomReader.PlanRiskRankStitchedGivenHoursSql.Replace("$ROLLUP$", Rollup + " AS f", StringComparison.Ordinal)
         : DarlingHeadroomReader.PlanRiskRankRawGivenHoursSql;
+
+    /// <summary>#11206: the stitched form with the full days of [RollupFrom, RollupTo) read from <see cref="Daily"/>.</summary>
+    private static string BuiltDays() => DarlingHeadroomReader.PlanRiskRankStitchedDaysGivenHoursSql
+        .Replace("$ROLLUP$", Rollup + " AS f", StringComparison.Ordinal)
+        .Replace(DarlingHeadroomReader.PlanRiskDailyPlaceholder, Daily + " AS d", StringComparison.Ordinal);
 
     private static string OracleRawArm(string time) => $@"
     SELECT
@@ -260,7 +274,7 @@ FROM (
 ORDER BY r.cpu_ms DESC, r.consumer_key
 LIMIT $5";
 
-    private static NpgsqlCommand Command(NpgsqlDataSource postgres, string sql, bool stitched)
+    private static NpgsqlCommand Command(NpgsqlDataSource postgres, string sql, bool stitched, bool days = false)
     {
         var hours = Enumerable.Range(0, (int)(End - Start).TotalHours).Select(h => Start.AddHours(h)).ToArray();
         var command = postgres.CreateCommand(sql);
@@ -276,12 +290,18 @@ LIMIT $5";
             command.Parameters.AddWithValue(RollupTo);
         }
 
+        if (days)
+        {
+            command.Parameters.AddWithValue(RollupFrom);
+            command.Parameters.AddWithValue(RollupTo);
+        }
+
         return command;
     }
 
-    private static async Task<List<string>> RowsAsync(NpgsqlDataSource postgres, string sql, bool stitched, CancellationToken ct)
+    private static async Task<List<string>> RowsAsync(NpgsqlDataSource postgres, string sql, bool stitched, CancellationToken ct, bool days = false)
     {
-        await using var command = Command(postgres, sql, stitched);
+        await using var command = Command(postgres, sql, stitched, days);
         await using var reader = await command.ExecuteReaderAsync(ct);
         var rows = new List<string>();
         while (await reader.ReadAsync(ct))
@@ -311,18 +331,36 @@ LIMIT $5";
         });
     }
 
-    /// <summary>
-    /// The database pass reads only the kept hashes: each arm's scan in it takes the kept hashes as a condition on query_hash, and the
-    /// hash pass's scans take none, so the plan holds as many scans with the condition as without.
-    /// </summary>
-    [Theory]
-    [InlineData(false, 1)]
-    [InlineData(true, 3)]
-    public async Task TheDatabasePass_FiltersEachArmToTheKeptHashes(bool stitched, int arms)
+    /// <summary>#11206: the stitched form with every whole day of the rollup read from the daily gives the stitched form's rows, ties
+    /// included.</summary>
+    [Fact]
+    public async Task TheDaysForm_KeepsTheStitchedFormsRows_TiesIncluded()
     {
         await HeadroomCeilingsReadLiveTests.WithStoreAsync(SeedAsync, async (postgres, ct) =>
         {
-            await using var command = Command(postgres, "EXPLAIN (FORMAT JSON) " + Built(stitched), stitched);
+            var stitched = await RowsAsync(postgres, Built(true), true, ct);
+            var days = await RowsAsync(postgres, BuiltDays(), true, ct, days: true);
+            Assert.Equal(Expected, stitched);
+            Assert.Equal(stitched, days);
+        });
+    }
+
+    /// <summary>
+    /// The database pass reads only the kept hashes: each arm's scan in it takes the kept hashes as a condition on query_hash, and the
+    /// hash pass's scans take none, so the plan holds as many scans with the condition as without. The days form (#11206) scans the raw
+    /// rows twice, the rollup three times (below and above the days, and the hours of a day that is not full) and the daily once.
+    /// </summary>
+    [Theory]
+    [InlineData("raw", 1)]
+    [InlineData("stitched", 3)]
+    [InlineData("days", 6)]
+    public async Task TheDatabasePass_FiltersEachArmToTheKeptHashes(string form, int arms)
+    {
+        await HeadroomCeilingsReadLiveTests.WithStoreAsync(SeedAsync, async (postgres, ct) =>
+        {
+            bool stitched = form != "raw";
+            bool days = form == "days";
+            await using var command = Command(postgres, "EXPLAIN (FORMAT JSON) " + (days ? BuiltDays() : Built(stitched)), stitched, days);
             var json = (string)(await command.ExecuteScalarAsync(ct))!;
             var plan = JsonDocument.Parse(json).RootElement[0].GetProperty("Plan");
             var scans = new List<(string Relation, bool Kept)>();
@@ -337,7 +375,7 @@ LIMIT $5";
     private static void Scans(JsonElement node, List<(string Relation, bool Kept)> scans)
     {
         string relation = node.TryGetProperty("Relation Name", out var r) ? r.GetString() ?? "" : "";
-        if (relation is "query_stats" or "rank_test_hourly")
+        if (relation is "query_stats" or "rank_test_hourly" or "rank_test_daily")
         {
             scans.Add((relation, Conditions(node).Any(t => t.Contains("query_hash = ANY (", StringComparison.Ordinal))));
             return;
