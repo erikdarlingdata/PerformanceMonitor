@@ -13,8 +13,8 @@ using static PerformanceMonitor.Darling.Storage.QueryStoreRegressionBaseline;
 namespace Darling.Tests;
 
 /// <summary>
-/// #11220: the interval-table forms of the regressions statement as they were on dev at origin/dev bd9eac233 (the commit before
-/// the baseline's arms summed before their UNION and the text sample left the aggregates), copied from
+/// #11220: the forms of the regressions statement (the interval table's and the raw fallback's) as they were on dev at origin/dev bd9eac233 (the commit before
+/// the baseline's arms summed before their UNION), copied from
 /// <c>git show bd9eac233:Darling/PerformanceMonitor.Darling.Storage/QueryStoreRegressionBaseline.cs</c> (the arms, the
 /// aggregates and the suffix, with their doc comments dropped). The behaviour test runs this text and the product's side by side
 /// and expects the same rows. Delete it after the next release.
@@ -537,6 +537,70 @@ internal static class QueryStoreRegressionsOldStatement
 
     private static readonly string s_oldRecentDaysSuffixSql =
         Suffix($"GREATEST(f.query_text_sample, {RecentDaysTextProbe("f")})", $"GREATEST(r.query_text_sample, {RecentDaysTextProbe("r")})");
+
+    /// <summary>The raw fallback's arms, over <c>query_store_stats</c>, as dev had them (the dedupe CTE, the two Regular arms and the
+    /// Aborted and Exception rows).</summary>
+    private const string RawArmsSql = """
+        WITH latest AS (
+            /* LOAD-BEARING (correctness, not just perf) - #1841. The rows are CUMULATIVE per-interval snapshots and the
+               collector re-fetches the OPEN interval every cycle, so the SAME interval is stored repeatedly with a growing
+               execution_count. Keep the LATEST snapshot per interval, once, over the whole span, so an interval that crosses
+               the window start is the latest snapshot's alone. Every outcome is deduped here (#5506); the Regular cost arms
+               below keep Regular only, because the daily totals hold no other kind, and the Aborted and Exception rows
+               are their own arm (nonregular_rows). */
+            SELECT
+                database_name,
+                query_id,
+                plan_id,
+                execution_type_desc,
+                query_text,
+                execution_count,
+                avg_duration_us,
+                avg_cpu_time_us,
+                last_execution_time,
+                ROW_NUMBER() OVER
+                (
+                    PARTITION BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
+                    ORDER BY collection_time DESC, execution_count DESC
+                ) AS rn
+            FROM query_store_stats
+            WHERE server_id = $1
+            AND   collection_time >= @@B
+            AND   collection_time <= $3
+            AND   ($4::text[] IS NULL OR database_name = ANY($4))
+        ),
+        deduped_baseline AS (
+            SELECT database_name, query_id, plan_id, execution_count, avg_duration_us, avg_cpu_time_us, 1 AS rn
+            FROM latest
+            WHERE rn = 1
+            AND   execution_type_desc = 'Regular'
+            AND   last_execution_time >= @@B
+            AND   last_execution_time < $2
+            AND   NOT (CAST(last_execution_time AS date) = ANY(@@DAYS))
+        ),
+        deduped_recent AS (
+            SELECT database_name, query_id, plan_id, query_text, execution_count, avg_duration_us, avg_cpu_time_us, last_execution_time, 1 AS rn
+            FROM latest
+            WHERE rn = 1
+            AND   execution_type_desc = 'Regular'
+            AND   last_execution_time >= $2
+        ),
+        nonregular_rows AS (
+            /* #5506: the Aborted and Exception rows, the same dedupe, both sides in one set. is_recent splits them at the
+               window start by the interval's last_execution_time, the line the Regular arms use. */
+            SELECT database_name, query_id, execution_type_desc, execution_count, avg_duration_us, avg_cpu_time_us, last_execution_time,
+                   (last_execution_time >= $2) AS is_recent
+            FROM latest
+            WHERE rn = 1
+            AND   execution_type_desc <> 'Regular'
+            AND   last_execution_time >= @@BF
+        ),
+        """;
+
+    /// <summary>The old <c>Statement(wide: false, ...)</c> before <see cref="QueryStoreRegressionBaseline.Bind"/>.</summary>
+    public static string RawStatement(bool useDailyTotals) =>
+        RawArmsSql + "\n" + "        baseline_parts AS (\n" + (useDailyTotals ? DailyPartSql : "") + LivePartSql + "        ),\n"
+        + AggregatesTailSql + "\n" + s_oldSuffixSql;
 
     /// <summary>The old <c>Statement(wide: true, ...)</c> before <see cref="QueryStoreRegressionBaseline.Bind"/>.</summary>
     public static string Statement(bool useDailyTotals, bool regularFromLatest, bool recentFromDaily)

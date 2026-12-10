@@ -18,14 +18,15 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #11220: the regressions statement's recent and baseline arms sum per plan before their UNION, and the query text sample
-/// is read for the flagged keys after the aggregates instead of as <c>MAX(query_text)</c> inside them. The rows must stay the rows
+/// #11220: the regressions statement's recent and baseline arms sum per plan before their UNION. The rows must stay the rows
 /// of the statement before that change, which <see cref="QueryStoreRegressionsOldStatement"/> holds as text. The store is
 /// <see cref="QueryStoreRegressionsRecentPartialDayLiveTests.SeedAsync"/>'s (daily totals, a partial recent day, several
 /// intervals per key) plus rows for what the change could get wrong: a key whose text differs row to row so that MAX picks one
 /// of them, NULL texts beside text, a key whose text lives only in <c>query_store_text</c>, one whose stored text differs from its
 /// inline text, and per-row products (average times execution count) above 2^63, which only a numeric product survives.
-/// Each of the four forms of the interval table read is compared on a 30 row page and on every row.
+/// Each of the four forms of the interval table read is compared on a 30 row page and on every row. The raw fallback, which reads
+/// <c>query_store_stats</c> and no interval table, is compared the same way over the same rows copied there (plus older snapshots of
+/// some intervals, which its dedupe must drop), with and without the daily totals.
 /// </summary>
 /* #1776 own-store: deliberately NOT [Collection("live-postgres")]. The test reaches DARLING_TEST_PG only to CREATE and DROP its
    own database through ScratchPostgres (inside SeedAsync) and works entirely inside it. */
@@ -116,7 +117,7 @@ WHERE server_id = {ServerId};", ct);
     [Theory]
     [InlineData(30, 60)]
     [InlineData(15 * 60, 60)]
-    public async Task EveryForm_ReturnsTheRowsOfTheStatementBeforeTheArmsSummedAndTheTextLeftTheAggregates(int minutesIntoDay0, int intervalMinutes)
+    public async Task EveryForm_ReturnsTheRowsOfTheStatementBeforeTheArmsSummed(int minutesIntoDay0, int intervalMinutes)
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
         var ct = TestContext.Current.CancellationToken;
@@ -144,6 +145,101 @@ WHERE server_id = {ServerId};", ct);
             /* The seed reaches what the change could get wrong: the sample of the product's own statement is the text table's where it
                has one, else the greatest inline text of the key's recent rows, and a key whose products pass 2^63 is in the answer. */
             var (sql, bind) = Statement(s, plan, old: false, 5000);
+            await using var command = new NpgsqlCommand(sql, s.Connection) { CommandTimeout = 300 };
+            bind(command);
+            var texts = new Dictionary<long, string?>();
+            await using (var reader = await command.ExecuteReaderAsync(ct))
+            {
+                var queryId = reader.GetOrdinal("query_id");
+                var sample = reader.GetOrdinal("query_text_sample");
+                while (await reader.ReadAsync(ct))
+                {
+                    texts[reader.GetInt64(queryId)] = reader.IsDBNull(sample) ? null : reader.GetString(sample);
+                }
+            }
+
+            Assert.True(texts.ContainsKey(6), $"the {name} form has no row for the query whose per-row products pass 2^63");
+            Assert.Equal("SELECT 2 /* stored only */", texts[2]);
+            Assert.Equal("SELECT 8 /* stored, not the inline one */", texts[8]);
+            Assert.StartsWith("SELECT 3 variant ", texts[3], StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>The seed's rows again in <c>query_store_stats</c>, which the raw fallback reads: every interval's snapshot, and for
+    /// queries 3 and 11 an older snapshot of each interval with fewer executions and a text that sorts last, which the dedupe must
+    /// drop (a dedupe that kept it would change both the counts and the text).</summary>
+    private static async Task SeedRawAsync(QueryStoreRegressionsRecentPartialDayLiveTests.Store s, CancellationToken ct)
+    {
+        const string columns = @"
+(collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc, first_execution_time,
+ last_execution_time, query_text, query_hash, execution_count, avg_duration_us, avg_cpu_time_us, replica_role, runtime_stats_interval_id)";
+        await ExecAsync(s.Connection, $@"
+INSERT INTO collect.query_store_stats {columns}
+SELECT row_number() OVER (ORDER BY l.query_id, l.plan_id, l.runtime_stats_interval_id), l.collection_time, l.server_id, 'qspartial',
+       l.database_name, l.query_id, l.plan_id, 'Regular', l.first_execution_time, l.last_execution_time, l.query_text, l.query_hash,
+       l.execution_count, l.avg_duration_us, l.avg_cpu_time_us, l.replica_role, l.runtime_stats_interval_id
+FROM collect.query_store_interval_latest AS l
+WHERE l.server_id = {ServerId};
+
+INSERT INTO collect.query_store_stats {columns}
+SELECT 100000000 + row_number() OVER (ORDER BY l.query_id, l.plan_id, l.runtime_stats_interval_id), l.collection_time - interval '10 minutes', l.server_id,
+       'qspartial', l.database_name, l.query_id, l.plan_id, 'Regular', l.first_execution_time, l.last_execution_time,
+       'ZZZ stale snapshot', l.query_hash, 1, l.avg_duration_us / 2, l.avg_cpu_time_us / 2, l.replica_role, l.runtime_stats_interval_id
+FROM collect.query_store_interval_latest AS l
+WHERE l.server_id = {ServerId} AND l.query_id IN (3, 11);", ct);
+        await ExecAsync(s.Connection, "ANALYZE collect.query_store_stats", ct);
+    }
+
+    /// <summary>The raw fallback's statement for <paramref name="plan"/>, from the old text or the product's.</summary>
+    private static (string Sql, Action<NpgsqlCommand> Bind) RawStatement(
+        QueryStoreRegressionsRecentPartialDayLiveTests.Store s, QueryStoreRegressionBaseline.Plan plan, bool old, int limit)
+    {
+        var daily = plan.BuiltDayCount > 0;
+        var sql = old
+            ? QueryStoreRegressionBaseline.Bind(
+                QueryStoreRegressionsOldStatement.RawStatement(daily),
+                "$6", "$7", "$8", "$9", "$5", "$10", "$11", "$12", "$13", "$14", "$15", "$16", "$17")
+            : DarlingQueryStoreRegressionReader.BuildSql(wide: false, useDailyTotals: daily);
+        return (sql, command => DarlingQueryStoreRegressionReader.AddParameters(
+            command, ServerId, s.Start, s.Now, DatabaseFilter.All, limit, s.BaselineStart, plan));
+    }
+
+    [Theory]
+    [InlineData(30, 60)]
+    [InlineData(15 * 60, 60)]
+    public async Task RawFallback_ReturnsTheRowsOfTheStatementBeforeTheArmsSummed(int minutesIntoDay0, int intervalMinutes)
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var s = await QueryStoreRegressionsRecentPartialDayLiveTests.SeedAsync(minutesIntoDay0, intervalMinutes, ct);
+        await SeedExtrasAsync(s, ct);
+        await SeedRawAsync(s, ct);
+        var resolved = await QueryStoreRegressionsRecentPartialDayLiveTests.ResolveAsync(s, ct);
+
+        /* The raw statement names neither the recent days nor the interval tables: its plan has no recent days. */
+        var forms = new List<(string Name, QueryStoreRegressionBaseline.Plan Plan)>
+        {
+            ("raw with daily totals", resolved with { RecentDays = [] }),
+            ("raw, all live", QueryStoreRegressionBaseline.AllLive(s.Start)),
+        };
+        foreach (var (name, plan) in forms)
+        {
+            foreach (var limit in new[] { 30, 5000 })
+            {
+                var (oldSql, bindOld) = RawStatement(s, plan, old: true, limit);
+                var (newSql, bindNew) = RawStatement(s, plan, old: false, limit);
+                try
+                {
+                    var rows = await StoreQueryDifferential.AssertSameRowsAsync(s.Connection, oldSql, bindOld, newSql, bindNew, cancellationToken: ct);
+                    Assert.True(rows > 0, $"the {name} form returned no row at limit {limit}: the seed proves nothing");
+                }
+                catch (Exception e)
+                {
+                    throw new InvalidOperationException($"the {name} form at limit {limit}: {e.Message}", e);
+                }
+            }
+
+            var (sql, bind) = RawStatement(s, plan, old: false, 5000);
             await using var command = new NpgsqlCommand(sql, s.Connection) { CommandTimeout = 300 };
             bind(command);
             var texts = new Dictionary<long, string?>();
