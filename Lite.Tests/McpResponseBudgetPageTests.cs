@@ -146,6 +146,30 @@ public sealed class McpResponseBudgetPageTests
         Assert.Equal(JsonValueKind.Null, events[1].GetProperty("statement_shown_in").ValueKind);
     }
 
+    /// <summary>
+    /// #11243: the cut writes its own keys, which are new to the payload and would land after <c>discontinuities</c>, the key every trend payload
+    /// on both SKUs ends on. A cut and an uncut reply both keep it last. The literal in Common is pinned to
+    /// <see cref="BaselineDiscontinuities.PayloadKey"/>, which Common cannot name.
+    /// </summary>
+    [Fact]
+    public void CapArray_KeepsTheDiscontinuitiesBlockLast_CutOrNot()
+    {
+        foreach (var rows in new[] { 200, 2 })
+        {
+            var payload = Payload(rows, 900);
+            payload[BaselineDiscontinuities.PayloadKey] = new JsonArray();
+
+            var json = McpResponseBudget.CapArray(payload, "queries", "oldest first", "points", null, McpResponseBudget.DefaultBytes,
+                "budget_truncated", "budget_note", null, keepNewest: true);
+
+            using var doc = JsonDocument.Parse(json);
+            var names = doc.RootElement.EnumerateObject().Select(p => p.Name).ToList();
+            Assert.Equal(rows > 100, doc.RootElement.GetProperty("budget_truncated").GetBoolean());
+            Assert.Equal(BaselineDiscontinuities.PayloadKey, names[^1]);
+            Assert.Contains("budget_note", names.Take(names.Count - 1));
+        }
+    }
+
     private static int CountOccurrences(string haystack, string needle)
     {
         var count = 0;
