@@ -19,6 +19,7 @@ namespace PerformanceMonitorLite.Tests;
 /// #11246: the one line an <c>analyze_server</c> call logs says where its time went. These facts read the line's text only. The
 /// marks run back to back so their times are near zero, and no assert reads a measured time.
 /// </summary>
+[Collection("timing")]
 public sealed class AnalysisPhaseSplitTests
 {
     private static AnalysisPhaseSplit Pass(bool reachedFindings)
