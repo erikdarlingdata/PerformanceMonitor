@@ -77,7 +77,7 @@ public static class McpDataDetailFilter
             // One masker for the whole answer (#5632): every block and the structured content share one set of
             // pseudonyms, so one login reads the same throughout the answer.
             McpDataDetailMasker masker = McpDataDetailMasker.ForAnswer(mode, key);
-            if (false && toolName is not null && InvestigationFieldMasking.MaskedAnswerTools.Contains(toolName))
+            if (toolName is not null && InvestigationFieldMasking.MaskedAnswerTools.Contains(toolName))
                 masker.KeepingSelfMasked(InvestigationFieldMasking.ProseKeys);
             bool changed = false;
             List<ContentBlock>? content = null;
