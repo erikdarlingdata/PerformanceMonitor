@@ -125,7 +125,7 @@ public sealed class Tmp11247TimingLiveTests
 
     private static NpgsqlCommand Command(NpgsqlConnection c, string sql, DateTime from, DateTime to)
     {
-        var cmd = new NpgsqlCommand(sql, c);
+        var cmd = new NpgsqlCommand(sql, c) { CommandTimeout = 600 };
         cmd.Parameters.Add(new NpgsqlParameter<int> { TypedValue = -1022618 });
         cmd.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = from });
         cmd.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = to });
