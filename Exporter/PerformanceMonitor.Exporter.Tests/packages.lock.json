@@ -374,7 +374,7 @@
           "DuckDB.NET.Bindings.Full": "[1.5.6.1, )",
           "DuckDB.NET.Data": "[1.5.6.1, )",
           "Npgsql": "[11.0.0, )",
-          "System.Security.Cryptography.ProtectedData": "[10.0.15, )"
+          "System.Security.Cryptography.ProtectedData": "[10.0.16, )"
         }
       },
       "performancemonitor.alerting": {
@@ -420,8 +420,8 @@
           "PerformanceMonitor.Common": "[3.15.0, )",
           "PerformanceMonitor.Notifications": "[3.15.0, )",
           "PerformanceMonitor.PlanAnalysis": "[3.15.0, )",
-          "System.Security.Cryptography.Pkcs": "[10.0.15, )",
-          "System.Security.Cryptography.ProtectedData": "[10.0.15, )"
+          "System.Security.Cryptography.Pkcs": "[10.0.16, )",
+          "System.Security.Cryptography.ProtectedData": "[10.0.16, )"
         }
       },
       "performancemonitor.notifications": {
@@ -436,8 +436,8 @@
         "dependencies": {
           "Microsoft.Data.SqlClient": "[8.0.0, )",
           "PerformanceMonitor.Common": "[3.15.0, )",
-          "System.Security.Cryptography.Pkcs": "[10.0.15, )",
-          "System.Security.Cryptography.ProtectedData": "[10.0.15, )"
+          "System.Security.Cryptography.Pkcs": "[10.0.16, )",
+          "System.Security.Cryptography.ProtectedData": "[10.0.16, )"
         }
       },
       "AWSSDK.S3": {
@@ -556,15 +556,15 @@
       },
       "System.Security.Cryptography.Pkcs": {
         "type": "CentralTransitive",
-        "requested": "[10.0.15, )",
-        "resolved": "10.0.15",
-        "contentHash": "4jEv/lXDuQkh60lPU3hlwASErXdv1ZMKmsxVuBfZWiVKT5Q2QGo58kTa6rN519+PU+m4Hsj1m3yT8fN+Xw0XZw=="
+        "requested": "[10.0.16, )",
+        "resolved": "10.0.16",
+        "contentHash": "gRnExUQuTqqhqKjmluyrH+oALicoAA+2wXWgT4zEIwOdLkNdcZwnUh4nEjyNh1HjhFEQLDwA2fCibQaNbMPKag=="
       },
       "System.Security.Cryptography.ProtectedData": {
         "type": "CentralTransitive",
-        "requested": "[10.0.15, )",
-        "resolved": "10.0.15",
-        "contentHash": "AG49oTxB0R4YQJzeIIHRgqyaI3SOT8Q8vEfGUcju2WxOvsBkDJU4FKTQ8gYQAYCxmHOHqyJL0UDGcCf8nzRoiw=="
+        "requested": "[10.0.16, )",
+        "resolved": "10.0.16",
+        "contentHash": "OQ//5KAkMYVd4qboo5sUKfYZW+BDprAgx7wzLNBkNXB1+hmh8u0GIglDwakZ2rEDUHpczbIipqlIfNscAPV2tw=="
       }
     }
   }
