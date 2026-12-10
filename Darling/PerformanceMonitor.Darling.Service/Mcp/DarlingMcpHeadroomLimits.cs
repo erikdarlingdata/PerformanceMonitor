@@ -82,26 +82,67 @@ internal static class DarlingMcpHeadroomLimits
         NpgsqlDataSource postgres, int serverId, string serverName, DateTime windowEnd, int lookbackDays,
         CpuProjectionRequest cpuRequest, CpuProjection projection, string? databaseName, ILogger? logger, CancellationToken cancellationToken)
     {
-        EngineKindRead? engineKind = null;
+        var kind = await ReadKindAsync(postgres, serverId, cancellationToken);
+        return await ReadFactsAsync(kind, postgres, serverId, serverName, windowEnd, lookbackDays, cpuRequest, projection, databaseName, logger, cancellationToken);
+    }
+
+    /// <summary>The first step of <see cref="ReadAsync"/>: the engine kind, or the failure that stopped its read. Only the caller's own
+    /// cancellation propagates.</summary>
+    internal readonly record struct KindStep(EngineKindRead? Kind, Exception? Failure);
+
+    /// <summary>#11212: the engine kind read on its own, so the sections that take the kind (ceilings, resize, plan_risk) start as soon as
+    /// it is in, beside <see cref="ReadFactsAsync"/>, not after the whole limits inventory.</summary>
+    internal static async Task<KindStep> ReadKindAsync(NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken)
+    {
         try
         {
-            engineKind = new EngineKindRead(await DarlingSqlLimitsReader.ReadEngineKindAsync(postgres, serverId, McpCommandDeadlines.ReadSeconds, cancellationToken));
+            return new KindStep(new EngineKindRead(await DarlingSqlLimitsReader.ReadEngineKindAsync(postgres, serverId, McpCommandDeadlines.ReadSeconds, cancellationToken)), null);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            return new KindStep(null, ex);
+        }
+    }
+
+    /// <summary>Test seam (#11212): runs at the start of the limits facts read, after the engine kind, with the token the read takes, so a
+    /// test can hold it. Unset in production.</summary>
+    internal static readonly AsyncLocal<Func<CancellationToken, Task>?> TestOnlyBeforeFactsRead = new();
+
+    /// <summary>The second step of <see cref="ReadAsync"/>: the facts for the engine kind <paramref name="kind"/> holds, built into the
+    /// section. A kind read that failed answers <see cref="StatusFailed"/> as a facts read that fails does.</summary>
+    internal static async Task<HeadroomLimitsSection> ReadFactsAsync(
+        KindStep kind, NpgsqlDataSource postgres, int serverId, string serverName, DateTime windowEnd, int lookbackDays,
+        CpuProjectionRequest cpuRequest, CpuProjection projection, string? databaseName, ILogger? logger, CancellationToken cancellationToken)
+    {
+        if (kind.Failure is { } kindFailure)
+            return Failed(kindFailure, null, serverId, logger);
+        var engineKind = kind.Kind;
+        var beforeFactsRead = TestOnlyBeforeFactsRead.Value;
+        try
+        {
+            if (beforeFactsRead is not null)
+                await beforeFactsRead(cancellationToken);
             var facts = await DarlingSqlLimitsReader.ReadForEngineKindAsync(
-                postgres, serverId, serverName, engineKind.Value.Kind, windowEnd, lookbackDays * 24, McpCommandDeadlines.ReadSeconds, logger, cancellationToken);
+                postgres, serverId, serverName, engineKind!.Value.Kind, windowEnd, lookbackDays * 24, McpCommandDeadlines.ReadSeconds, logger, cancellationToken);
             return Build(facts, cpuRequest, projection, databaseName) with { EngineKind = engineKind };
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            logger?.LogWarning(ex, "get_headroom_projection: the limits read for server {ServerId} failed; the answer goes without its limits section.", serverId);
-            var timedOut = ex is TimeoutException || ex.InnerException is TimeoutException;
-            // A read that failed after the engine kind still hands the kind on, so the ceilings section does not read it again.
-            return new HeadroomLimitsSection(StatusFailed, null, timedOut
-                ? string.Create(Inv, $"The SQL Server and edition limits are not stated: the store read timed out after {McpCommandDeadlines.ReadSeconds} s. The CPU section is unaffected.")
-                : $"The SQL Server and edition limits are not stated: the store read failed ({ex.GetType().Name}). The CPU section is unaffected.")
-            {
-                EngineKind = engineKind,
-            };
+            return Failed(ex, engineKind, serverId, logger);
         }
+    }
+
+    private static HeadroomLimitsSection Failed(Exception ex, EngineKindRead? engineKind, int serverId, ILogger? logger)
+    {
+        logger?.LogWarning(ex, "get_headroom_projection: the limits read for server {ServerId} failed; the answer goes without its limits section.", serverId);
+        var timedOut = ex is TimeoutException || ex.InnerException is TimeoutException;
+        // A read that failed after the engine kind still hands the kind on, so the ceilings section does not read it again.
+        return new HeadroomLimitsSection(StatusFailed, null, timedOut
+            ? string.Create(Inv, $"The SQL Server and edition limits are not stated: the store read timed out after {McpCommandDeadlines.ReadSeconds} s. The CPU section is unaffected.")
+            : $"The SQL Server and edition limits are not stated: the store read failed ({ex.GetType().Name}). The CPU section is unaffected.")
+        {
+            EngineKind = engineKind,
+        };
     }
 
     /// <summary>The section from the facts read, pure apart from the CPU re-projection at today's queries when growth was applied.</summary>
