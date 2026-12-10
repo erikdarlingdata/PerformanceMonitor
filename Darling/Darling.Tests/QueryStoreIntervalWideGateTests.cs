@@ -184,7 +184,7 @@ public sealed class QueryStoreIntervalWideGateTests
         Assert.True(QueryStoreIntervalWide.IsYoungFloor(end, end - QueryStoreIntervalWide.YoungFloorSpan));
         Assert.False(QueryStoreIntervalWide.IsYoungFloor(end, end + QueryStoreIntervalWide.YoungFloorSpan + TimeSpan.FromMinutes(1)));
         Assert.False(QueryStoreIntervalWide.IsYoungFloor(end, end - QueryStoreIntervalWide.YoungFloorSpan - TimeSpan.FromMinutes(1)));
-        Assert.Equal(TimeSpan.FromHours(50), QueryStoreIntervalWide.YoungFloorSpan);
+        Assert.Equal(TimeSpan.FromHours(51) + TimeSpan.FromMinutes(10), QueryStoreIntervalWide.YoungFloorSpan);
     }
 
     [Fact]

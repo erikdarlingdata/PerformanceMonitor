@@ -22,7 +22,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #5882: the per-server first_execution_time floor of the 24-hour Query Store top read. The floor reaches
-/// <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> (26 hours) before the window because an interval may span a day;
+/// <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> (27 hours 10 minutes) before the window because an interval may span a day;
 /// <see cref="QueryStoreIntervalWide.ResolveEdgeMarginAsync"/> shrinks it to the server's own longest interval. Pins that
 /// the narrower floor returns exactly the rows, in the order, the 26-hour floor returns on a server of 60-minute intervals
 /// and on a server of 2-hour intervals one of which straddles the window start; that the floor falls back to 26 hours
@@ -127,7 +127,7 @@ public sealed class QueryStoreTopEdgeMarginLiveTests
     /// <c>GetQueryStoreTopQueriesWithReachAsync</c>) resolves the margin with <c>literalEndUtc ?? DateTime.UtcNow</c>. For an
     /// open-ended preset and for a custom range, the narrowed read returns the rows, in the order, the 26-hour floor returns
     /// (the same store once its health rows are gone), and it really ran the narrowed statement: a row the 26-hour floor admits
-    /// and the 4-hour floor drops is missing from the narrowed read.
+    /// and the narrowed floor drops is missing from the narrowed read.
     /// </summary>
     [Fact]
     public async Task TheViewerGrid_WithANarrowedMargin_ReturnsTheWideFloorsRows_ForAnOpenEndedPresetAndACustomRange()
@@ -150,7 +150,7 @@ public sealed class QueryStoreTopEdgeMarginLiveTests
                    ({TwoHour}, TIMESTAMP '2026-01-01 00:00:00', TIMESTAMP '2026-01-01 00:00:00')
             """, ct);
 
-        Assert.Equal(TimeSpan.FromHours(4), await QueryStoreIntervalWide.ResolveEdgeMarginAsync(connection, TwoHour, WindowStart, WindowEnd, 60, ct));
+        Assert.Equal(TimeSpan.FromMinutes(310), await QueryStoreIntervalWide.ResolveEdgeMarginAsync(connection, TwoHour, WindowStart, WindowEnd, 60, ct));
 
         await using var viewer = new ViewerDataService(scratch.ConnectionString);
         async Task<List<string>> GridAsync(DateTime? literalEnd)
