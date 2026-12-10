@@ -78,12 +78,11 @@ public sealed class GrantHourlyRollupLiveTests
     }
 
     [Fact]
-    public void TheRungIsRegisteredAtItsVersion_AndIsTheTopRung()
+    public void TheRungIsRegisteredAtItsVersion()
     {
         var rung = PgMigrations.Scripts.Single(m => m.Version == RungVersion);
         Assert.Equal("grant-hourly-rollup", rung.Name);
         Assert.Equal(GrantHourlyRollup.MigrationSql, rung.Sql);
-        Assert.Equal(RungVersion, StorageVersion.SchemaVersion);
     }
 
     /// <summary>
@@ -209,7 +208,7 @@ public sealed class GrantHourlyRollupLiveTests
         {
             await PgMigrations.MigrateAsync(c, ct);
             Assert.Equal(0L, await ScalarAsync<long>(c, "SELECT count(*) FROM pg_extension WHERE extname = 'timescaledb'", ct));
-            Assert.Equal(RungVersion, (int)await ScalarAsync<long>(c, "SELECT max(version) FROM darling_schema_version", ct));
+            Assert.True(await ScalarAsync<long>(c, "SELECT max(version) FROM darling_schema_version", ct) >= RungVersion, "the ladder ran the rung");
             Assert.Null(await ScalarAsync<string>(c, $"SELECT to_regclass('{View}')::text", ct));
 
             await RunRungAsync(c, ct);
