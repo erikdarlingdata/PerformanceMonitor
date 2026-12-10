@@ -158,6 +158,6 @@ CROSS JOIN (SELECT d, g AS f FROM generate_series(0, 39) AS d, LATERAL generate_
             }
         }
 
-        Assert.Fail("DIAG\n" + sb);
+        Assert.Fail("DIAG\n" + sb.ToString().Replace("\n", "\n[FAIL] ", StringComparison.Ordinal));
     }
 }
