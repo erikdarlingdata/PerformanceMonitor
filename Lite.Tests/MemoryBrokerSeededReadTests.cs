@@ -82,7 +82,7 @@ FROM range(1, $4 + 1) AS t(i)",
         await Insert(@"
 INSERT INTO system_health_events (system_health_event_id, collection_time, server_id, server_name, event_time, event_type, event_xml)
 SELECT 10000000 + i, now()::TIMESTAMP, $1, 'TestSrv',
-       ($7::TIMESTAMP - to_seconds(((i * $5) // $4)::BIGINT)),
+       ($8::TIMESTAMP - to_seconds(((i * $5) // $4)::BIGINT)),
        CASE WHEN i % 2 = 0 THEN $2 ELSE $3 END,
        CASE WHEN i % 2 = 0 THEN $6 ELSE $7 END || '<!-- ' || i::VARCHAR || ' -->'
 FROM range(1, $4 + 1) AS t(i)",
