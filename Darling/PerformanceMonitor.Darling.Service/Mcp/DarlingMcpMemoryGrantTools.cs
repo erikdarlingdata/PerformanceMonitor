@@ -328,7 +328,7 @@ public sealed class DarlingMcpMemoryGrantTools
     };
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_memory_pressure_events"), Description("Gets memory pressure events (memory_notification: RESOURCE_MEMPHYSICAL_LOW/_HIGH, RESOURCE_MEMVIRTUAL_LOW, RESOURCE_MEM_STEADY) from RING_BUFFER_RESOURCE_MONITOR, over a sample_time window ending at as_of (default 24h), oldest first. Newest 200 (limit); summary counts the window; read truncated. memory_indicators_process/_system: 0-1 normal, 2 medium (Resource Monitor trims caches, cuts grants), 3+ severe (aggressive eviction); process is this instance, system is the whole box. Empty: none in the window. not_collected: Azure SQL DB (no ring buffer) or a non-SQL Server target.\n<<GUIDE>> Gets memory pressure notifications from the RING_BUFFER_RESOURCE_MONITOR ring buffer (same source as sp_pressuredetector). Returns RESOURCE_MEMPHYSICAL_LOW, RESOURCE_MEMVIRTUAL_LOW, RESOURCE_MEMPHYSICAL_HIGH, and RESOURCE_MEM_STEADY notifications with indicator values.\n\nIndicator scale (applies to both memory_indicators_process and memory_indicators_system):\n  0-1 = normal, no pressure\n  2   = medium pressure (SQL Server's Resource Monitor starts trimming caches and reducing grants)\n  3+  = severe pressure (aggressive buffer pool / plan cache eviction)\n\nmemory_indicators_process = SQL Server process itself is under memory pressure (workload-induced).\nmemory_indicators_system  = Windows is signaling low memory system-wide (could be other tenants on the box).\n\nNot available on Azure SQL DB (ring buffer not exposed). Process pressure: check get_memory_grants and get_memory_clerks. System pressure with process normal: check get_server_properties (likely another process on the box, not SQL Server)." + McpHelpers.UtcStampsDescription)]
+    [McpServerTool(Name = "get_memory_pressure_events"), Description("Gets memory pressure events (memory_notification: RESOURCE_MEMPHYSICAL_LOW/_HIGH, RESOURCE_MEMVIRTUAL_LOW, RESOURCE_MEM_STEADY) from RING_BUFFER_RESOURCE_MONITOR, over a sample_time window ending at as_of (default 24h), oldest first. Newest 200 (limit); summary counts the window; read truncated. memory_indicators_process/_system: 0-1 normal, 2 medium (Resource Monitor trims caches, cuts grants), 3+ severe (aggressive eviction); process is this instance, system is the whole box. Empty: none in the window. not_collected: Azure SQL DB (no ring buffer) or a non-SQL Server target.\n<<GUIDE>> A reply past the 32 KB budget drops the oldest events and says so (budget_truncated, budget_note). Gets memory pressure notifications from the RING_BUFFER_RESOURCE_MONITOR ring buffer (same source as sp_pressuredetector). Returns RESOURCE_MEMPHYSICAL_LOW, RESOURCE_MEMVIRTUAL_LOW, RESOURCE_MEMPHYSICAL_HIGH, and RESOURCE_MEM_STEADY notifications with indicator values.\n\nIndicator scale (applies to both memory_indicators_process and memory_indicators_system):\n  0-1 = normal, no pressure\n  2   = medium pressure (SQL Server's Resource Monitor starts trimming caches and reducing grants)\n  3+  = severe pressure (aggressive buffer pool / plan cache eviction)\n\nmemory_indicators_process = SQL Server process itself is under memory pressure (workload-induced).\nmemory_indicators_system  = Windows is signaling low memory system-wide (could be other tenants on the box).\n\nNot available on Azure SQL DB (ring buffer not exposed). Process pressure: check get_memory_grants and get_memory_clerks. System pressure with process normal: check get_server_properties (likely another process on the box, not SQL Server)." + McpHelpers.UtcStampsDescription)]
     public static Task<string> GetMemoryPressureEvents(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -341,7 +341,7 @@ public sealed class DarlingMcpMemoryGrantTools
         var limitError = McpHelpers.ValidateTop(limit);
         return limitError != null
             ? Task.FromResult(limitError)
-            : GetMemoryPressureEventsCore(postgres, server_name, hours_back, limit, as_of, logger, cancellationToken);
+            : GetMemoryPressureEventsCore(postgres, server_name, hours_back, limit, as_of, logger, McpResponseBudget.DefaultBytes, cancellationToken);
     }
 
     /// <summary>The default page of get_memory_pressure_events (#7516): a server under pressure writes thousands of samples a day.</summary>
@@ -353,10 +353,12 @@ public sealed class DarlingMcpMemoryGrantTools
     /// </summary>
     internal static Task<string> GetMemoryPressureEventsUncapped(
         NpgsqlDataSource postgres, string? server_name, int hours_back, string? as_of, ILogger? logger, CancellationToken cancellationToken) =>
-        GetMemoryPressureEventsCore(postgres, server_name, hours_back, null, as_of, logger, cancellationToken);
+        GetMemoryPressureEventsCore(postgres, server_name, hours_back, null, as_of, logger, responseByteBudget: null, cancellationToken);
 
+    /* #11243: responseByteBudget is the MCP tool's reply budget. The web mirror passes null and keeps every event its chart counts. */
     private static async Task<string> GetMemoryPressureEventsCore(
-        NpgsqlDataSource postgres, string? server_name, int hours_back, int? limit, string? as_of, ILogger? logger, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, string? server_name, int hours_back, int? limit, string? as_of, ILogger? logger, int? responseByteBudget,
+        CancellationToken cancellationToken)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
@@ -403,6 +405,9 @@ public sealed class DarlingMcpMemoryGrantTools
                     postgres, resolved.ServerId, resolved.DisplayName, now,
                     McpHelpers.Status("empty", "No memory pressure events found in the requested time range.", notice.AsHints()), cancellationToken, windowStart);
 
+            string? rowCapNote = page.Truncated
+                ? $"Showing the newest {page.ShownEvents} of {page.TotalEvents} events in the window (limit {limit}); the older {Math.Max(0, page.TotalEvents - page.ShownEvents)} are left out. Raise limit (max {McpHelpers.MaxTop}) or narrow the window with hours_back and as_of to see them. summary counts the whole window."
+                : null;
             var payload = new
             {
                 server = resolved.DisplayName,
@@ -421,9 +426,7 @@ public sealed class DarlingMcpMemoryGrantTools
                 order = "oldest_first",
                 oldest_returned_at = McpHelpers.FormatEffectiveStart(rows[0].SampleTime),
                 newest_returned_at = McpHelpers.FormatEffectiveStart(rows[^1].SampleTime),
-                limit_note = page.Truncated
-                    ? $"Showing the newest {page.ShownEvents} of {page.TotalEvents} events in the window (limit {limit}); the older {Math.Max(0, page.TotalEvents - page.ShownEvents)} are left out. Raise limit (max {McpHelpers.MaxTop}) or narrow the window with hours_back and as_of to see them. summary counts the whole window."
-                    : null,
+                limit_note = rowCapNote,
                 summary = new
                 {
                     total_events = page.TotalEvents,
@@ -445,7 +448,31 @@ public sealed class DarlingMcpMemoryGrantTools
                 })
             };
             var json = JsonSerializer.Serialize(payload, McpHelpers.JsonOptions);
-            return notice.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json;
+            var reply = notice.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json;
+
+            /* #11243: the page is capped by rows (limit), not by bytes, so the default 200 rows of a busy week still ran past the 32,768-byte
+               response budget with no word of it. The MCP tool keeps the newest events that fit, whole events only, still oldest first (the
+               page is the newest limit rows, so it is the oldest that go), and says so (budget_truncated, budget_note) beside the limit_note,
+               which keeps describing the row cap until the budget cut the page, then names the events kept and drops "Raise limit". The counts that describe the array are rewritten for the rows kept. Lite's twin does the
+               same. The web mirror passes no budget. */
+            return responseByteBudget is int byteBudget
+                ? McpResponseBudget.CapArrayInReply(
+                    reply, "events", "newest events kept, oldest first", "events",
+                    kept => McpEventListBudget.CutRemedy(kept, "oldest", rows[rows.Count - kept].SampleTime),
+                    "budget_truncated", "budget_note", byteBudget,
+                    onKept: (payload, kept) =>
+                    {
+                        var keptRows = rows.Skip(rows.Count - kept).ToList();
+                        var shownEvents = DarlingMemoryGrantReader.CountEvents(keptRows);
+                        payload["events_returned"] = shownEvents;
+                        /* The row cap's "Raise limit" sentence is wrong once the budget cut the page: a larger limit cannot return more. Every
+                           measured size sets the note, so the uncut size gets the row cap's own back. */
+                        payload["limit_note"] = page.Truncated && kept < rows.Count ? McpEventListBudget.BudgetCutLimitNote(shownEvents, page.TotalEvents) : rowCapNote;
+                        payload["rows_returned"] = kept;
+                        payload["oldest_returned_at"] = McpHelpers.FormatEffectiveStart(keptRows[0].SampleTime);
+                    },
+                    keepNewest: true)
+                : reply;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
