@@ -122,6 +122,7 @@ public sealed class ViewerListItemNamesRenderTests
                 ThresholdValue = 1,
                 AlertSent = true,
                 NotificationType = "Email",
+                Muted = false,
                 ContextJson = AlertContextSerializer.Serialize(new AlertContext
                 {
                     Details = new List<AlertDetailItem>
