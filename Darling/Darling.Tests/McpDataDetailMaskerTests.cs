@@ -219,7 +219,7 @@ public sealed class McpDataDetailMaskerTests
         Assert.Equal("the blocker -- '?' held it", McpDataDetailMasker.MaskProse("the blocker -- 'alice' held it"));
     }
 
-    /* #11269: a /* */ comment can carry a name and a number, and prose is served through FreeProse, so it is blanked as in SQL text. */
+    // #11269: a slash-star comment can carry a name and a number, and prose is served through FreeProse, so it is blanked as in SQL text.
     [Fact]
     public void FreeProse_MaskLiterals_BlanksASlashStarComment()
     {
