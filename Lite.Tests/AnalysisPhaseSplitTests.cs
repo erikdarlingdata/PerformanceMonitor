@@ -16,8 +16,8 @@ using Xunit;
 namespace PerformanceMonitorLite.Tests;
 
 /// <summary>
-/// #11246: the one line an <c>analyze_server</c> call logs says where its time went. These facts read the line's text only. The
-/// marks run back to back so their times are near zero, and no assert reads a measured time.
+/// #11246: the one line an <c>analyze_server</c> call logs says where its time went. The first three facts read the line's text only, with marks run back to back. The restart fact holds the pass for
+/// 300 ms of the test's own clock and reads how much of it the tail's phase carries. It runs in the timing collection for that.
 /// </summary>
 [Collection("timing")]
 public sealed class AnalysisPhaseSplitTests
