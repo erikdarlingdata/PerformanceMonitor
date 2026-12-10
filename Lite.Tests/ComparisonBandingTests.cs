@@ -898,12 +898,12 @@ public sealed class ComparisonBandingTests
         Assert.False(folded.TryGetProperty("members", out _)); // no per-family counts
         Assert.False(folded.TryGetProperty("worse", out _));
         Assert.Equal(
-            new[] { "io_pressure", "parallelism", "NEW_ISSUE_WAIT", "SEV_STABLE_WAIT", "SEV_PRESENCE_WAIT" }.OrderBy(n => n, StringComparer.Ordinal),
+            new[] { "io_pressure", "BETTER_WAIT", "NEW_ISSUE_WAIT", "SEV_STABLE_WAIT", "SEV_PRESENCE_WAIT" }.OrderBy(n => n, StringComparer.Ordinal),
             families.Select(f => f.GetProperty("family").GetString()!).Where(n => n != "stable_negligible").OrderBy(n => n, StringComparer.Ordinal));
 
         Assert.Equal(102, result.FamiliesStable); // 100 folded + the two stable ones with a severity
         Assert.Equal(102, JsonSerializer.SerializeToElement(result.SummaryPayload()).GetProperty("families_stable").GetInt32());
-        Assert.Equal(107, result.Families.Count);
+        Assert.Equal(105, result.Families.Count);
     }
 
     /// <summary>
@@ -951,14 +951,14 @@ public sealed class ComparisonBandingTests
 
     /// <summary>
     /// 100 idle-wait keys with severity 0 (60 in both windows, 40 in the baseline only), and five that carry a severity:
-    /// a worse and a better scored wait, a key new in the comparison, a stable key with a severity, and a stable key with a
+    /// a worse scored wait, a key resolved from the baseline, a key new in the comparison, a stable key with a severity, and a stable key with a
     /// severity in the baseline only.
     /// </summary>
     private static (List<Fact>, List<Fact>) NegligibleScenario()
     {
         var (baseline, comparison) = Scored(
-            [Wait("PAGEIOLATCH_SH", 0.10), Wait("CXPACKET", 0.30)],
-            [Wait("PAGEIOLATCH_SH", 0.30), Wait("CXPACKET", 0.10)]);
+            [Wait("PAGEIOLATCH_SH", 0.10)],
+            [Wait("PAGEIOLATCH_SH", 0.30)]);
 
         for (var i = 0; i < 100; i++)
         {
@@ -968,6 +968,7 @@ public sealed class ComparisonBandingTests
                 comparison.Add(new Fact { Source = "waits", Key = idle.Key, Value = 0 });
         }
 
+        baseline.Add(new Fact { Source = "waits", Key = "BETTER_WAIT", Value = 0.4, BaseSeverity = 0.9, Severity = 0.9 });
         comparison.Add(new Fact { Source = "waits", Key = "NEW_ISSUE_WAIT", Value = 0.4, BaseSeverity = 0.9, Severity = 0.9 });
         baseline.Add(new Fact { Source = "waits", Key = "SEV_STABLE_WAIT", Value = 0.2, BaseSeverity = 0.3, Severity = 0.3 });
         comparison.Add(new Fact { Source = "waits", Key = "SEV_STABLE_WAIT", Value = 0.2, BaseSeverity = 0.3, Severity = 0.3 });
