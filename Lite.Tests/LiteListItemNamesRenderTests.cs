@@ -273,26 +273,31 @@ public sealed class LiteListItemNamesRenderTests
         var (sections, fields) = StaTestThread.Run(() => DialogWalkTestHost.WithTheme(() =>
         {
             AccessibleNames.Register();
+            /* The window's styles (SelectableValueText) live in the shared dictionary the app merges beside the theme. */
+            var app = Application.Current!;
+            var shared = new ResourceDictionary { Source = new Uri("pack://application:,,,/PerformanceMonitor.Ui;component/Themes/SharedStyles.xaml") };
+            app.Resources.MergedDictionaries.Add(shared);
             var row = new AlertHistoryRow { AlertTime = DateTime.UtcNow.AddHours(-1), ServerId = 1, ServerName = "example-sql-01", StoredServerName = "example-sql-01", MetricName = "CPU" };
             var window = new AlertDetailWindow(row);
-            var advice = new AlertDetailWindow.DetailItemView { Heading = "What to do", Body = "Look at the busiest query first." };
-            var drill = new AlertDetailWindow.DetailItemView { Heading = "Drill-down" };
-            drill.Fields.Add(new AlertDetailWindow.FieldView { Label = "Blocked sessions", Value = "4" });
-            drill.Fields.Add(new AlertDetailWindow.FieldView { Label = "Longest wait", Value = "38 s" });
-            var list = (ItemsControl)window.FindName("DetailItems");
-            list.ItemsSource = new[] { advice, drill };
-            ((UIElement)window.FindName("DetailItemsScroll")).Visibility = Visibility.Visible;
-            ((UIElement)window.FindName("DetailPanel")).Visibility = Visibility.Visible;
-            window.Width = 1000;
-            window.Height = 900;
-            DialogWalkTestHost.Show(window);
             try
             {
+                var advice = new AlertDetailWindow.DetailItemView { Heading = "What to do", Body = "Look at the busiest query first." };
+                var drill = new AlertDetailWindow.DetailItemView { Heading = "Drill-down" };
+                drill.Fields.Add(new AlertDetailWindow.FieldView { Label = "Blocked sessions", Value = "4" });
+                drill.Fields.Add(new AlertDetailWindow.FieldView { Label = "Longest wait", Value = "38 s" });
+                var list = (ItemsControl)window.FindName("DetailItems");
+                list.ItemsSource = new[] { advice, drill };
+                ((UIElement)window.FindName("DetailItemsScroll")).Visibility = Visibility.Visible;
+                ((UIElement)window.FindName("DetailPanel")).Visibility = Visibility.Visible;
+                window.Width = 1000;
+                window.Height = 900;
+                DialogWalkTestHost.Show(window);
                 return (ItemNames(list), ItemNames(ListsOf<AlertDetailWindow.FieldView>(window)));
             }
             finally
             {
                 window.Close();
+                app.Resources.MergedDictionaries.Remove(shared);
             }
         }));
 
