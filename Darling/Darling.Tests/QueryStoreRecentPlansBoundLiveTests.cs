@@ -249,7 +249,6 @@ public sealed class QueryStoreRecentPlansBoundLiveTests
               VALUES (@a, 'recent-plans-a', 'recent-plans-a', TRUE, 16, @t, @t), (@b, 'recent-plans-b', 'recent-plans-b', TRUE, 16, @t, @t)",
             ("a", ServerId), ("b", OtherServerId), ("t", U(end)));
 
-        long id = 700_000_000;
         var raw = new List<(int Server, string Db, long Q, long? P, DateTime Collected, DateTime Last)>();
         void Row(string db, long q, long? p, DateTime collected, DateTime last, int server = ServerId) => raw.Add((server, db, q, p, collected, last));
 
