@@ -62,7 +62,7 @@ public sealed class FinOpsHighImpactBoundedReadLiveTests
     /// <summary>The shipped read over the window that starts at <see cref="Cutoff"/>, over the route the product resolves for it, with the reader's clock at <see cref="ReaderNow"/>.</summary>
     private static async Task<List<HighImpactQuery>> ReadHighImpactAsync(NpgsqlDataSource dataSource, int topN, CancellationToken ct)
     {
-        var route = await DarlingFinOpsHighImpactReader.ResolveRouteAsync(dataSource, Cutoff, ct);
+        var route = await DarlingFinOpsHighImpactReader.ResolveRouteAsync(dataSource, ServerId, Cutoff, ct);
         return await DarlingFinOpsHighImpactReader.ReadWithRouteAsync(dataSource, ServerId, Cutoff, ReaderNow, route, 60, ct, topN);
     }
 
