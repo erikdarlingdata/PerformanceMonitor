@@ -1783,7 +1783,7 @@ HAVING bool_or(two_plans)";
                 _duckDb, context, plan,
                 (connection, databases, source) => ReadRankedPlanRegressionCandidatesAsync(connection, context, plan, PlanRegressionCostSql, databases, scan, source),
                 AfterPlanRegressionDatabaseReadForTests, null, PlanRegressionHoldTargetForTests, scan,
-                [new QueryStoreReducedSource.Window(scan.ScanStart, scan.ScanEnd)], firstBatchInListHold: true,
+                [new QueryStoreReducedSource.Window(scan.ScanStart, scan.ScanEnd)], firstBatchInListHold: false,
                 listPriceableCpu: PlanRegressionPriceableCpuMicroseconds);
             time.KeepHitsSincePreviousStatement = keep.Store(key, ranked);
         }
