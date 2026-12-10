@@ -4282,6 +4282,9 @@ END $$;";
         /* V353 (#11206): the covering index (server_id, query_hash, bucket DESC) INCLUDE (database_name, worker_time_sum) on the io hourly's and io daily's
            materializations, for the plan_risk rank. V284's block and lock timeout. Additive: an older build reads nothing through it, so no rollback line. */
         new Migration(IoHashBucketCoveringIndexes.Version, "io-hash-bucket-covering-indexes", IoHashBucketCoveringIndexes.MigrationSql),
+        /* V354 (#11213): collect.query_stats_grant_hourly, a grant-only hourly continuous aggregate over query_stats (the newest row's grant pick per server, hash and hour), created
+           WITH NO DATA where query_stats is a hypertable and nothing elsewhere. The ensure sweep adds its refresh policy and retention. An older build never reads it, so no rollback line. */
+        new Migration(GrantHourlyRollup.Version, "grant-hourly-rollup", GrantHourlyRollup.MigrationSql),
     };
 
     /// <summary>

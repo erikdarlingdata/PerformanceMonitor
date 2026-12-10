@@ -181,7 +181,9 @@ public sealed class JobCountWithinWorkerSizingTests
            grants them their slots, and drops five of their jobs for each io pair: the interval hourly's refresh and compression, the child's refresh, and
            the interval daily's refresh and compression. The hourly and the child keep their retention. Each io pair then leaves five more slots unused. */
         var frozenSlack = 5 * TimescaleSupport.IoSupersededHourlyRollups.Length;
-        var allowedSlack = 38 + sampleCountChildren + ioDailySlack + frozenSlack;
+        /* The grant hourly (#11213) carries two jobs, its refresh and its retention (not compressed), so the model's three leave one granted slot unused. */
+        var grantHourlySlack = 1;
+        var allowedSlack = 38 + sampleCountChildren + ioDailySlack + frozenSlack + grantHourlySlack;
         Assert.True(ceiling - (jobs + 1) <= allowedSlack,
             $"The worker ceiling {ceiling} is more than {allowedSlack} slots above the {jobs} jobs (+1 scheduler) a migrated store holds; "
             + "lower the per-aggregate or headroom constants so the ceiling stays a measured bound.");

@@ -689,6 +689,10 @@ public static partial class TimescaleSupport
     /// beside every other horizon the sweep applies.</summary>
     public const string CpuHourlyRollupRetentionInterval = CpuHourlyRollup.RetentionInterval;
 
+    /// <summary>How long the grant-only hourly rollup (<see cref="GrantHourlyRollup.View"/>) keeps its buckets (#11213): <see cref="GrantHourlyRollup.RetentionInterval"/>, named here so the retention summary line reads it
+    /// beside every other horizon the sweep applies.</summary>
+    public const string GrantHourlyRollupRetentionInterval = GrantHourlyRollup.RetentionInterval;
+
     /// <summary>The oldest run per server per UTC day of collection (#8549): <c>min(run_datetime)</c> of <c>job_history</c> by
     /// <c>time_bucket('1 day', collection_time)</c>. Read by the Job History time range picker's "Data starts" note for every day it
     /// holds, so the note no longer sorts every compressed chunk to find each server's first run. A continuous aggregate (materialized
@@ -9922,6 +9926,9 @@ AND   j.hypertable_name = '{relation}'";
                aggregate itself. 13 months, so a lookback holds a year and the same weeks of the year before. */
             (Relation: CpuHourlyRollup.SqlServerView, DropAfter: CpuHourlyRollupRetentionInterval, TimeColumn: "bucket", Coverage: new[] { CpuHourlyRollup.SqlServerView }),
             (Relation: CpuHourlyRollup.PostgresView, DropAfter: CpuHourlyRollupRetentionInterval, TimeColumn: "bucket", Coverage: new[] { CpuHourlyRollup.PostgresView }),
+
+            /* #11213: the grant-only hourly rollup is a LEAF: the high-impact read's memory rank is its only consumer, so Coverage names the aggregate itself. 3 days, two past the one day its refresh policy re-materializes. */
+            (Relation: GrantHourlyRollup.View, DropAfter: GrantHourlyRollupRetentionInterval, TimeColumn: "bucket", Coverage: new[] { GrantHourlyRollup.View }),
         })
         /* The seven baseline-tier policies (#1757; nine until #2007). Coverage is the tier ITSELF: see the leaf rule in the
            summary above -- their consumer is the baseline computation, whose capture requirement is the
@@ -10923,9 +10930,9 @@ AND   j.hypertable_name = '{relation}'";
            pass's one Information line. */
         logger?.Log(
             pass == RetentionSweepPass.Startup ? LogLevel.Information : LogLevel.Debug,
-            "TimescaleDB: {Applied}/{Total} retention policies in place, {Armed} armed this pass, {Held} held paused pending backfill, {Unchanged} already in the state coverage asks for, {Indeterminate} left as-is (coverage unreadable), {Converged} moved onto a new horizon (raw {Raw}, hourly history CAGGs {Hourly}, baseline CAGGs {Baseline}, internal interval-dedup tiers {Interval} hourly and {IntervalDaily} daily, collection-health rollup {CollectionHealth}, hourly wait totals {WaitHourly}, hourly CPU rollups {CpuHourly}; the daily history CAGGs carry no policy and are kept indefinitely)",
+            "TimescaleDB: {Applied}/{Total} retention policies in place, {Armed} armed this pass, {Held} held paused pending backfill, {Unchanged} already in the state coverage asks for, {Indeterminate} left as-is (coverage unreadable), {Converged} moved onto a new horizon (raw {Raw}, hourly history CAGGs {Hourly}, baseline CAGGs {Baseline}, internal interval-dedup tiers {Interval} hourly and {IntervalDaily} daily, collection-health rollup {CollectionHealth}, hourly wait totals {WaitHourly}, hourly CPU rollups {CpuHourly}, grant-only hourly rollup {GrantHourly}; the daily history CAGGs carry no policy and are kept indefinitely)",
             applied, RetentionPolicies.Count, armed, held, unchanged, indeterminate, converged,
-            RawRetentionInterval, HourlyRetentionInterval, BaselineRetentionInterval, IntervalRetentionInterval, IntervalDailyRetentionInterval, CollectionHealthRetentionInterval, WaitStatsHourlyRetentionInterval, CpuHourlyRollupRetentionInterval);
+            RawRetentionInterval, HourlyRetentionInterval, BaselineRetentionInterval, IntervalRetentionInterval, IntervalDailyRetentionInterval, CollectionHealthRetentionInterval, WaitStatsHourlyRetentionInterval, CpuHourlyRollupRetentionInterval, GrantHourlyRollupRetentionInterval);
 
         /* #3812, in the #3756 discipline: ONE Information line per evaluation, UNCONDITIONAL — written on the
            all-unchanged pass exactly as on the pass that armed something, because a check whose negative outcome
@@ -15934,6 +15941,8 @@ WITH NO DATA";
            compression or tail minute. The interval hourlies' children are frozen with their parents (FrozenRollupAggregates). */
         (IoHourlySampleCounts.CreateQueryStatsSql, IoHourlySampleCounts.QueryStatsView, IoHourlySampleCounts.AddQueryStatsRefreshPolicySql),
         (IoHourlySampleCounts.CreateProcedureStatsSql, IoHourlySampleCounts.ProcedureStatsView, IoHourlySampleCounts.AddProcedureStatsRefreshPolicySql),
+        /* #11213: the grant-only hourly rollup under the high-impact read's memory rank, raw-sourced. Off the grid with the io hourly's window, and not compressed: it holds three days. */
+        (GrantHourlyRollup.CreateSql, GrantHourlyRollup.View, GrantHourlyRollup.AddRefreshPolicySql),
     };
 
     /// <summary>
