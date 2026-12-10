@@ -47,10 +47,10 @@ public sealed class DarlingMcpChangeWatchTools
 
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_change_watches"), Description(
-        "Lists a server's change watches, open and closed, newest first: a recorded change (a configuration, trace flag, plan or " +
-        "extension change) opens a 60 minute watch, and at its end Darling compares wait time per second, average CPU and query " +
-        "duration with the hour before and the same hour a week earlier. Each watch carries its changes, its measures and its result " +
-        "(flat, request_opened, moved_no_request, moved_agent_change, moved_auto_plan_correction, no_data), or its failed state. One watch: pass watch_id. From a request_id: state=request_opened, then match it. applied_changes lists the server's recorded PerfCast applied changes, except on a watch_id call. Stored read. <<GUIDE>> " +
+        "Lists a server's change watches, open and closed, newest first: a recorded change (configuration, trace flag, plan or " +
+        "extension) opens a 60 minute watch, and at its end Darling compares wait time per second, average CPU and query " +
+        "duration with the hour before and the same hour a week earlier. Each watch has its changes, measures and result " +
+        "(flat, request_opened, moved_no_request, moved_agent_change, moved_auto_plan_correction, no_data), or its failed state. One watch: pass watch_id. From a request_id: state=request_opened, then match it. Stored read, with PerfCast applied changes. <<GUIDE>> " +
         "Reads the change watch windows (config.change_watches) for SQL Server and PostgreSQL targets. A SQL Server change is a server, database or " +
         "database-scoped setting, a trace flag, a forced or unforced Query Store plan, a Query Store hint set, changed or cleared (kind query_store_hint, SQL Server 2022 and later), an instance restart (kind restart, dated at the start time and naming the resize when memory or cores moved with it, and a server, database, database-scoped setting or trace flag first captured after a restart is dated at the restart and says so), or an instance resize with no restart (kind resize, dated at the capture that first shows it); a PostgreSQL change is a server setting, a per-database " +
         "or per-role setting, or an extension install, drop or version change. Every change Darling records opens a watch of 60 " +

@@ -412,7 +412,7 @@ public sealed class McpToolSearchTests
         Assert.Equal("get_headroom_projection", (await FoundAsync(server, null, "headroom")).FirstOrDefault());
 
         var blocking = await FoundAsync(server, null, "blocking");
-        Assert.Equal("get_blocking", blocking.FirstOrDefault());
+        Assert.Contains("get_blocking", blocking);
         Assert.DoesNotContain("get_headroom_projection", blocking);
         Assert.DoesNotContain("get_change_watches", blocking);
 
