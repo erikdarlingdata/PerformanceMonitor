@@ -662,6 +662,99 @@ public sealed class AlwaysOnXeSessionsTests : IAsyncDisposable
         Assert.Null(DarlingWorker.CaptureEnsureFaultFor("blocked_process_report", rig.State));
     }
 
+    /* ── #11242: a database the ensure could not OPEN says nothing about its sessions ── */
+
+    private static readonly Exception FirewallRefusal = LongQueryTraceReadOnlyIntentTests.SqlExceptionFactory.Create(
+        40615, 20, "Cannot open the server requested by the login. Client with this IP address is not allowed to access the server.");
+
+    [Fact]
+    public async Task Azure_EveryDatabaseRefusingTheOpen_RecordsNoFault_AndAsksAgainInFiveMinutes_NotTheHour()
+    {
+        var rig = BuildRig();
+        rig.Runner.XeEnsureOverrideForTests = null;
+        rig.Runner.AlwaysOnXeDatabaseForTests = (_, _, _) => throw FirewallRefusal;
+        var now = DateTime.UtcNow;
+
+        await DarlingWorker.EnsureAlwaysOnXeSessionsAsync(rig.State, rig.Runner, now, NullLogger.Instance, CancellationToken.None);
+
+        Assert.Null(DarlingWorker.CaptureEnsureFaultFor("deadlocks", rig.State));
+        Assert.Null(DarlingWorker.CaptureEnsureFaultFor("blocked_process_report", rig.State));
+        Assert.True(rig.State.CaptureEnsure.IsTransientFor("deadlocks"));
+        Assert.True(rig.State.CaptureEnsure.IsTransientFor("blocked_process_report"));
+        Assert.True(rig.State.CaptureEnsure.IsTransientFor("attention"));
+        Assert.False(AlwaysOnXeSessions.EnsureIsDue(rig.State.XeSessionsEnsuredAtUtc, now.AddMinutes(4)));
+        Assert.True(AlwaysOnXeSessions.EnsureIsDue(rig.State.XeSessionsEnsuredAtUtc, now.Add(DarlingXeSessions.TransientRetryInterval)));
+    }
+
+    [Fact]
+    public async Task Azure_AnOpenRefusal_KeepsTheFaultAnEarlierEnsureFound_AndAnOpenThatWorksAgainReplacesIt()
+    {
+        var rig = BuildRig();
+        rig.Runner.XeEnsureOverrideForTests = null;
+        rig.Alpha.CreateFailure = new InvalidOperationException("The create was refused.");
+        rig.Beta.CreateFailure = rig.Alpha.CreateFailure;
+        var now = DateTime.UtcNow;
+        await DarlingWorker.EnsureAlwaysOnXeSessionsAsync(rig.State, rig.Runner, now, NullLogger.Instance, CancellationToken.None);
+        Assert.NotNull(DarlingWorker.CaptureEnsureFaultFor("deadlocks", rig.State));
+
+        var reachable = rig.Runner.AlwaysOnXeDatabaseForTests!;
+        rig.Runner.AlwaysOnXeDatabaseForTests = (_, _, _) => throw FirewallRefusal;
+        await DarlingWorker.EnsureAlwaysOnXeSessionsAsync(rig.State, rig.Runner, now.AddHours(2), NullLogger.Instance, CancellationToken.None);
+        Assert.Contains("The create was refused.", DarlingWorker.CaptureEnsureFaultFor("deadlocks", rig.State)!.Message, StringComparison.Ordinal);
+
+        rig.Runner.AlwaysOnXeDatabaseForTests = reachable;
+        rig.Alpha.CreateFailure = null;
+        rig.Beta.CreateFailure = null;
+        await DarlingWorker.EnsureAlwaysOnXeSessionsAsync(rig.State, rig.Runner, now.AddHours(2).AddMinutes(5), NullLogger.Instance, CancellationToken.None);
+        Assert.Null(DarlingWorker.CaptureEnsureFaultFor("deadlocks", rig.State));
+        Assert.False(rig.State.CaptureEnsure.IsTransientFor("deadlocks"));
+    }
+
+    [Fact]
+    public async Task Azure_ACreateRefusedAfterTheOpen_StillRecordsSessionMissing_AndIsNotTransient()
+    {
+        var rig = BuildRig();
+        rig.Runner.XeEnsureOverrideForTests = null;
+        rig.Alpha.CreateFailure = new InvalidOperationException("The create was refused.");
+        rig.Beta.CreateFailure = rig.Alpha.CreateFailure;
+        var now = DateTime.UtcNow;
+
+        await DarlingWorker.EnsureAlwaysOnXeSessionsAsync(rig.State, rig.Runner, now, NullLogger.Instance, CancellationToken.None);
+
+        var deadlock = DarlingWorker.CaptureEnsureFaultFor("deadlocks", rig.State);
+        Assert.NotNull(deadlock);
+        Assert.False(deadlock!.IsPermission);
+        Assert.NotNull(DarlingWorker.CaptureEnsureFaultFor("blocked_process_report", rig.State));
+        Assert.False(rig.State.CaptureEnsure.IsTransientFor("deadlocks"));
+        Assert.True(AlwaysOnXeSessions.EnsureIsDue(rig.State.XeSessionsEnsuredAtUtc, now.AddMinutes(60)));
+        Assert.False(AlwaysOnXeSessions.EnsureIsDue(rig.State.XeSessionsEnsuredAtUtc, now.AddMinutes(59)));
+    }
+
+    [Fact]
+    public async Task Azure_OneDatabaseRefusingTheOpen_LeavesTheReachedDatabasesResultsStanding()
+    {
+        var rig = BuildRig();
+        rig.Runner.XeEnsureOverrideForTests = null;
+        rig.Runner.AzureDatabaseListOverrideForTests = (_, _) => Task.FromResult(new List<string> { "master", "alpha", "beta", "gamma" });
+        rig.Runner.AlwaysOnXeDatabaseForTests = (_, database, _) =>
+            string.Equals(database, "gamma", StringComparison.OrdinalIgnoreCase)
+                ? throw FirewallRefusal
+                : Task.FromResult<IAlwaysOnXeDatabase>(string.Equals(database, "alpha", StringComparison.OrdinalIgnoreCase) ? rig.Alpha : rig.Beta);
+        rig.Beta.CreateFailure = new InvalidOperationException("The create was refused.");
+        var outcome = new DarlingXeSessions.CaptureEnsureOutcome();
+
+        await DarlingXeSessions.EnsureAllAsync(rig.Runtime, rig.Runner, NullLogger.Instance, CancellationToken.None, outcome: outcome);
+
+        /* alpha was ensured, beta's refusal is a partial note on the reached databases, and the unreached gamma is in neither. */
+        Assert.True(rig.Alpha.Started[AlwaysOnXeSessions.SharedNameFor(AlwaysOnXeSessionKind.Deadlock)]);
+        Assert.NotNull(outcome.DeadlockPartialNote);
+        Assert.Contains("beta", outcome.DeadlockPartialNote, StringComparison.Ordinal);
+        Assert.DoesNotContain("gamma", outcome.DeadlockPartialNote, StringComparison.Ordinal);
+        Assert.Null(outcome.Deadlock);
+        Assert.True(outcome.DeadlockTransient);
+        Assert.True(outcome.BlockedProcessTransient);
+    }
+
     [Fact]
     public void CaptureFaultFor_ClassifiesByThePermissionNumbers()
     {

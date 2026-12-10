@@ -450,7 +450,7 @@ public sealed class AlwaysOnXeReadOnlyIntentTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task SomeDatabasesReadOnly_AreNotCountedAsMissingInAPartialNote_AndOnlyAGenuineFailureIs()
+    public async Task SomeDatabasesReadOnly_AreNotCountedAsMissingInAPartialNote_AndNeitherIsADatabaseThatWouldNotOpen()
     {
         var rig = BuildRig(readOnlyIntent: false);
         rig.Runner.AzureDatabaseListOverrideForTests = (_, _) => Task.FromResult(new List<string> { "master", "alpha", "beta" });
@@ -463,7 +463,8 @@ public sealed class AlwaysOnXeReadOnlyIntentTests : IAsyncDisposable
         Assert.Null(outcome.DeadlockPartialNote);
         Assert.Null(outcome.BlockedProcessPartialNote);
 
-        /* beta unreachable on top of that: it is the only database a note names. */
+        /* #11242: beta unreachable on top of that. A database that would not open says nothing about its sessions, so it is in no note
+           and no fault, and the outcome is transient so the worker asks again in five minutes. */
         var inner = rig.Runner.AlwaysOnXeConnectionForTests!;
         rig.Runner.AlwaysOnXeConnectionForTests = (server, database, connectionString, token) =>
             string.Equals(database, "beta", StringComparison.OrdinalIgnoreCase)
@@ -471,10 +472,9 @@ public sealed class AlwaysOnXeReadOnlyIntentTests : IAsyncDisposable
                 : inner(server, database, connectionString, token);
         var withFailure = await rig.EnsureWithOutcomeAsync();
         Assert.Null(withFailure.Deadlock);
-        Assert.NotNull(withFailure.DeadlockPartialNote);
-        Assert.Contains("1 of 2", withFailure.DeadlockPartialNote, StringComparison.Ordinal);
-        Assert.Contains("beta", withFailure.DeadlockPartialNote, StringComparison.Ordinal);
-        Assert.DoesNotContain("alpha", withFailure.DeadlockPartialNote, StringComparison.Ordinal);
+        Assert.Null(withFailure.DeadlockPartialNote);
+        Assert.True(withFailure.DeadlockTransient);
+        Assert.True(withFailure.BlockedProcessTransient);
     }
 
     private static SqlException ReadOnlyRefusal() =>
