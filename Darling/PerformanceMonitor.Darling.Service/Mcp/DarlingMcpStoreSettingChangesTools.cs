@@ -65,6 +65,7 @@ public sealed class DarlingMcpStoreSettingChangesTools
         + "<<GUIDE>> The service reads pg_settings once a minute on the store host and compares it with the last capture. A row means the value, the source or "
         + "pending_restart of a setting differed from that capture, and its changed list names which of value, source and pending_restart moved. A row with the same old and new value is a source or pending_restart change. "
         + "A move of the source between session and override with the value and pending_restart unchanged is not a change, since those two sources vary by connection, so it writes no row and stored rows of that kind are not listed. "
+        + "A move of pending_restart alone is a row only when the server reloaded its configuration since the setting's last row (conf_load_time is later), because the flag is read per connection, so one reload gives one row and stored rows without a reload between them are not listed. "
         + "The first capture on a store, including the first after the upgrade that adds this record, stores a baseline and writes no row. A later upgrade keeps the last capture, so changes made around it are still rows. "
         + "A move of the source file or line alone writes no row. Values that can hold a credential are masked. seen_at is when the capture saw the change, up to a minute "
         + "after the reload, and conf_load_time is when the server last loaded its configuration (pg_conf_load_time). A value is in the setting's own unit (the unit field), "
