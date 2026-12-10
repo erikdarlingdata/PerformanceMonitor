@@ -1400,6 +1400,32 @@ ORDER BY c.bucket";
         return await HoleFreeThroughAsync(connection, target, ("collect", view), from, to, Array.Empty<(DateTime Start, DateTime End)>(), cancellationToken);
     }
 
+    /// <summary>
+    /// #11213: <see cref="RollupHoleFreeAsync"/> bound to server <paramref name="serverId"/> (<see cref="ServerHoleFreeThroughAsync"/>), the
+    /// check a read that ranks one server's rows makes. The store-wide scan probes the raw source for every server's rows of each hour, which
+    /// is the fleet's index pages for the whole range, for a read of one server (the cost #10563 removed from top procedures). A bucket the
+    /// rollup lacks for another server does not decide whether the rollup can serve this one, and a bucket it lost for this server alone is
+    /// still a hole. <paramref name="fromRawFloor"/> keeps its meaning: the floor is the oldest raw row of the whole table, which is at or
+    /// before this server's own, so a bucket between the two has no row of this server for the probe to find and is not a hole.
+    /// </summary>
+    public static async Task<bool> RollupServerHoleFreeAsync(
+        NpgsqlDataSource dataSource, string view, int serverId, DateTime from, DateTime to, bool fromRawFloor, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(dataSource);
+        var target = RollupCoverageProbeTargets.Single(t => string.Equals(t.View, view, StringComparison.Ordinal));
+        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        if (fromRawFloor)
+        {
+            var rawFloor = await RawFloorHorizonAsync(connection, target, DateTime.UtcNow, cancellationToken);
+            if (rawFloor > from)
+            {
+                from = rawFloor;
+            }
+        }
+
+        return await ServerHoleFreeThroughAsync(connection, target, ("collect", view), serverId, from, to, cancellationToken);
+    }
+
     /// <summary>The hole buckets of one aggregate over <c>[from, to]</c> inclusive, oldest first.</summary>
     private static async Task<List<DateTime>> ScanHolesAsync(
         NpgsqlConnection connection, MaterializationHoleTarget target, (string Schema, string Name) materialization,
