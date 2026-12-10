@@ -8,7 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
@@ -263,40 +262,5 @@ CROSS JOIN (SELECT d, g AS f FROM generate_series(0, 39) AS d, LATERAL generate_
         Assert.Equal(onePointsBefore, await DarlingTrendReader.GetFileIoTrendAsync(postgres, ServerId, start, end, one, 5, 1440, ct));
         Assert.Equal(allSeriesBefore, await DarlingTrendReader.GetFileIoSeriesAsync(postgres, ServerId, start, end, DatabaseFilter.All, ct));
         Assert.Equal(allPointsBefore, await DarlingTrendReader.GetFileIoTrendAsync(postgres, ServerId, start, end, DatabaseFilter.All, 5, 1440, ct));
-    }
-
-    /// <summary>TEMPORARY (#11222): the numbers for the PR body.</summary>
-    [Fact]
-    public async Task Numbers()
-    {
-        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string.");
-        var ct = TestContext.Current.CancellationToken;
-        var (scratch, c, start, end) = await BuildOldStoreAsync(ct);
-        await using var scratchLease = scratch;
-        await using var connectionLease = c;
-        var one = DatabaseFilter.One(OneDatabase);
-        var lines = new List<string>();
-        async Task Report(string label)
-        {
-            foreach (var (name, sql, filter, trend) in new (string, string, DatabaseFilter, bool)[]
-            {
-                ("series-one", DarlingTrendReader.FileIoSeriesSql, one, false), ("series-all", DarlingTrendReader.FileIoSeriesSql, DatabaseFilter.All, false),
-                ("trend-one", DarlingTrendReader.FileIoTrendSql, one, true), ("trend-all", DarlingTrendReader.FileIoTrendSql, DatabaseFilter.All, true),
-            })
-            {
-                var m = await MeasureAsync(c, sql, start, end, filter, trend, ct);
-                lines.Add(label + " " + name + " blocks=" + m.Blocks.ToString(CultureInfo.InvariantCulture) + " rows=" + m.Rows.ToString(CultureInfo.InvariantCulture));
-            }
-
-            var size = await CompressedBytesAsync(c, ct);
-            lines.Add(label + " compressedBytes before=" + size.Before + " after=" + size.After);
-        }
-
-        await Report("OLD");
-        await ExecAsync(c, TimescaleSupport.EnableCompressionSql(TimescaleSupport.FileIoStatsTable), ct);
-        await NewDrain(scratch.ConnectionString).RunFileIoDetailedAsync(ct);
-        await ExecAsync(c, "ANALYZE file_io_stats", ct);
-        await Report("NEW");
-        Assert.Fail("NUMBERS\n" + string.Join("\n[FAIL] ", lines));
     }
 }

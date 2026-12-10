@@ -142,9 +142,10 @@ public sealed class TimescaleSupportTests
 
         foreach (var schema in CollectorCatalog.All)
         {
-            /* #5574: perfmon_stats segments by counter as well; #9216: attention_events by event kind; every other collector table keeps server_id alone. */
+            /* #5574: perfmon_stats segments by counter as well; #9216: attention_events by event kind; #11222: file_io_stats by database; every other collector table keeps server_id alone. */
             var wantedSegmentBy = schema.TargetTable == TimescaleSupport.PerfmonStatsTable ? "server_id, counter_name"
-                : schema.TargetTable == TimescaleSupport.AttentionEventsTable ? "server_id, event_kind" : "server_id";
+                : schema.TargetTable == TimescaleSupport.AttentionEventsTable ? "server_id, event_kind"
+                : schema.TargetTable == TimescaleSupport.FileIoStatsTable ? "server_id, database_name" : "server_id";
             Assert.Contains($"timescaledb.compress_segmentby = '{wantedSegmentBy}'",
                 TimescaleSupport.EnableCompressionSql(schema), StringComparison.Ordinal);
             Assert.Contains("if_not_exists => true",
