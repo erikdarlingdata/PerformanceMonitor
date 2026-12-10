@@ -126,9 +126,21 @@ CREATE TABLE #tempdb_filegroups
 DECLARE
     @probe_failures TABLE (name sysname, error_text nvarchar(4000));
 
+/* #11294: the per-database statement is a pure SELECT that names no temp table, and the INSERT into #file_space sits in THIS batch
+   (INSERT ... EXECUTE, the shape the Query Store probe uses). A dynamic statement that names a temp table its caller created is
+   cached with the session id in its cache key, so no later session reuses it and every collection on a new connection compiled and
+   cached a fresh single-use plan per database. This text is constant, so each database's plan is cached once and every session
+   reuses it. */
 DECLARE
     @db_name sysname,
-    @sql nvarchar(max);
+    @exec_sp nvarchar(400),
+    @sql nvarchar(max) = N'
+SELECT /* PerformanceMonitorLite */
+    DB_ID(),
+    PerformanceMonitorLite.file_id,
+    CONVERT(decimal(19,2), FILEPROPERTY(PerformanceMonitorLite.name, N''SpaceUsed'') * 8.0 / 1024.0),
+    CONVERT(decimal(19,2), PerformanceMonitorLite.size * 8.0 / 1024.0)
+FROM sys.database_files AS PerformanceMonitorLite;';
 
 DECLARE db_cursor CURSOR LOCAL FAST_FORWARD FOR
     SELECT
@@ -146,16 +158,10 @@ FETCH NEXT FROM db_cursor INTO @db_name;
 WHILE @@FETCH_STATUS = 0
 BEGIN" + NoDatabaseAccessNote.LoopGuardDbCursor + @"
     BEGIN TRY
-        SET @sql = N'EXECUTE ' + QUOTENAME(@db_name) + N'.sys.sp_executesql N''
-INSERT #file_space (database_id, file_id, used_size_mb, current_size_mb)
-SELECT /* PerformanceMonitorLite */
-    DB_ID(),
-    PerformanceMonitorLite.file_id,
-    CONVERT(decimal(19,2), FILEPROPERTY(PerformanceMonitorLite.name, N''''SpaceUsed'''') * 8.0 / 1024.0),
-    CONVERT(decimal(19,2), PerformanceMonitorLite.size * 8.0 / 1024.0)
-FROM sys.database_files AS PerformanceMonitorLite;'';';
+        SET @exec_sp = QUOTENAME(@db_name) + N'.sys.sp_executesql';
 
-        EXECUTE sys.sp_executesql @sql;
+        INSERT #file_space (database_id, file_id, used_size_mb, current_size_mb)
+        EXECUTE @exec_sp @sql;
     END TRY
     BEGIN CATCH
         /* The failure modes this catches are ordinary and per-database (mid-restore, a database that
@@ -175,8 +181,9 @@ DEALLOCATE db_cursor;
 IF COL_LENGTH(N'sys.filegroups', N'is_autogrow_all_files') IS NOT NULL
 BEGIN
     BEGIN TRY
+        /* #11294: INSERT ... EXECUTE of a pure SELECT, for the same plan-reuse reason as the per-database read above. */
+        INSERT #tempdb_filegroups (data_space_id, is_autogrow_all_files)
         EXECUTE tempdb.sys.sp_executesql N'
-INSERT #tempdb_filegroups (data_space_id, is_autogrow_all_files)
 SELECT /* PerformanceMonitorLite */
     fg.data_space_id,
     fg.is_autogrow_all_files

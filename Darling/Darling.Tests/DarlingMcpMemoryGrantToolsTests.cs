@@ -453,69 +453,74 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
        process indicator at 3 and every seventh has the system indicator at 2, so those are the samples at 2 or more (the chart's bar). */
     private const int PagedSamples = 205;
 
-    private static Task SeedPagedEventsAsync(NpgsqlConnection c, string window, DateTime end) =>
+    /* #11243: the paging test reads 105 samples at a page of 100, which fit the response budget. The web read keeps the 205 and no budget. */
+    private const int PageSamples = 105;
+    private const int PageLimit = 100;
+
+    private static Task SeedPagedEventsAsync(NpgsqlConnection c, string window, DateTime end, int samples = PagedSamples) =>
         DarlingMcpTestData.ExecAsync(c, TestContext.Current.CancellationToken,
             @"INSERT INTO memory_pressure_events (collection_id, collection_time, server_id, server_name, sample_time, memory_notification, memory_indicators_process, memory_indicators_system)
 SELECT $1::bigint + g, $2::timestamp, $3::int, $4::text, $5::timestamp - (g * interval '1 minute'),
        CASE WHEN g % 2 = 0 THEN 'RESOURCE_MEMPHYSICAL_LOW' ELSE 'RESOURCE_MEM_STEADY' END,
        CASE WHEN g % 5 = 0 THEN 3 ELSE 0 END,
        CASE WHEN g % 7 = 0 THEN 2 ELSE 1 END
-FROM generate_series(1, " + PagedSamples + ") g",
+FROM generate_series(1, " + samples + ") g",
             CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(end), ServerIdHelper.GetDeterministicHashCode(WindowName(window)), WindowName(window),
             DarlingMcpTestData.Naive(end));
 
-    private static int PagedMediumOrWorse(Func<int, bool> include) =>
-        Enumerable.Range(1, PagedSamples).Count(g => include(g) && (g % 5 == 0 || g % 7 == 0));
+    private static int PagedMediumOrWorse(Func<int, bool> include, int samples = PagedSamples) =>
+        Enumerable.Range(1, samples).Count(g => include(g) && (g % 5 == 0 || g % 7 == 0));
 
     [Fact]
     public async Task AWindowOverTheLimit_ReturnsTheNewestRows_TheTrueTotal_AndTheTrueCounts_AgainstDevPostgres() =>
         await RunWindowAsync("paged", async (c, ds, end) =>
         {
             await SeedWindowAsync(c, "paged", end.AddDays(-2), end.AddDays(-2), 30, end);
-            await SeedPagedEventsAsync(c, "paged", end);
+            await SeedPagedEventsAsync(c, "paged", end, PageSamples);
             var asOf = WebDataStartNote.FormatWindowEnd(end);
 
-            /* The default read: the newest 200, oldest first, and the summary names the 5 left out. */
-            var root = WindowFloorLiveHarness.Parse(await DarlingMcpMemoryGrantTools.GetMemoryPressureEvents(ds, WindowName("paged"), 24, as_of: asOf));
+            /* A page of the newest 100, oldest first, and the summary names the 5 left out. The tool's default of 200 of these rows is wider than
+               the 32,768-byte response budget (#11243, DarlingEventListResponseBudgetLiveTests), so the paging is read at a page that fits. */
+            var root = WindowFloorLiveHarness.Parse(await DarlingMcpMemoryGrantTools.GetMemoryPressureEvents(ds, WindowName("paged"), 24, PageLimit, asOf));
             var events = root.GetProperty("events").EnumerateArray().ToList();
-            Assert.Equal(DarlingMcpMemoryGrantTools.DefaultPressureEventsLimit, events.Count);
-            Assert.Equal(200, root.GetProperty("limit").GetInt32());
+            Assert.Equal(PageLimit, events.Count);
+            Assert.Equal(PageLimit, root.GetProperty("limit").GetInt32());
             Assert.True(root.GetProperty("truncated").GetBoolean());
-            Assert.Equal(200, root.GetProperty("events_returned").GetInt32());
-            Assert.Contains("newest 200 of 205", root.GetProperty("limit_note").GetString(), StringComparison.Ordinal);
+            Assert.Equal(PageLimit, root.GetProperty("events_returned").GetInt32());
+            Assert.Contains("newest 100 of 105", root.GetProperty("limit_note").GetString(), StringComparison.Ordinal);
             var times = events.Select(e => DateTime.Parse(e.GetProperty("sample_time").GetString()!, null, System.Globalization.DateTimeStyles.RoundtripKind)).ToList();
             Assert.Equal(times.OrderBy(t => t).ToList(), times);
-            Assert.Equal(end.AddMinutes(-200), times[0]);
+            Assert.Equal(end.AddMinutes(-PageLimit), times[0]);
             Assert.Equal(end.AddMinutes(-1), times[^1]);
             Assert.Equal(McpHelpers.FormatEffectiveStart(times[0]), root.GetProperty("oldest_returned_at").GetString());
             Assert.Equal(McpHelpers.FormatEffectiveStart(times[^1]), root.GetProperty("newest_returned_at").GetString());
 
             var summary = root.GetProperty("summary");
-            Assert.Equal(PagedSamples, summary.GetProperty("total_events").GetInt64());
-            Assert.Equal(PagedMediumOrWorse(_ => true), summary.GetProperty("medium_or_worse_events").GetInt64());
+            Assert.Equal(PageSamples, summary.GetProperty("total_events").GetInt64());
+            Assert.Equal(PagedMediumOrWorse(_ => true, PageSamples), summary.GetProperty("medium_or_worse_events").GetInt64());
             var byNotification = summary.GetProperty("by_notification").EnumerateArray().ToDictionary(n => n.GetProperty("memory_notification").GetString()!);
-            Assert.Equal(Enumerable.Range(1, PagedSamples).Count(g => g % 2 == 0), byNotification["RESOURCE_MEMPHYSICAL_LOW"].GetProperty("events").GetInt64());
-            Assert.Equal(Enumerable.Range(1, PagedSamples).Count(g => g % 2 != 0), byNotification["RESOURCE_MEM_STEADY"].GetProperty("events").GetInt64());
-            Assert.Equal(PagedMediumOrWorse(g => g % 2 == 0), byNotification["RESOURCE_MEMPHYSICAL_LOW"].GetProperty("medium_or_worse_events").GetInt64());
-            Assert.Equal(PagedMediumOrWorse(g => g % 2 != 0), byNotification["RESOURCE_MEM_STEADY"].GetProperty("medium_or_worse_events").GetInt64());
+            Assert.Equal(Enumerable.Range(1, PageSamples).Count(g => g % 2 == 0), byNotification["RESOURCE_MEMPHYSICAL_LOW"].GetProperty("events").GetInt64());
+            Assert.Equal(Enumerable.Range(1, PageSamples).Count(g => g % 2 != 0), byNotification["RESOURCE_MEM_STEADY"].GetProperty("events").GetInt64());
+            Assert.Equal(PagedMediumOrWorse(g => g % 2 == 0, PageSamples), byNotification["RESOURCE_MEMPHYSICAL_LOW"].GetProperty("medium_or_worse_events").GetInt64());
+            Assert.Equal(PagedMediumOrWorse(g => g % 2 != 0, PageSamples), byNotification["RESOURCE_MEM_STEADY"].GetProperty("medium_or_worse_events").GetInt64());
 
             /* A smaller limit cuts the page and nothing else. */
             var small = WindowFloorLiveHarness.Parse(await DarlingMcpMemoryGrantTools.GetMemoryPressureEvents(ds, WindowName("paged"), 24, 3, asOf));
             Assert.Equal(3, small.GetProperty("events").GetArrayLength());
             Assert.True(small.GetProperty("truncated").GetBoolean());
-            Assert.Equal(PagedSamples, small.GetProperty("summary").GetProperty("total_events").GetInt64());
+            Assert.Equal(PageSamples, small.GetProperty("summary").GetProperty("total_events").GetInt64());
             Assert.StartsWith(end.AddMinutes(-1).ToString("yyyy-MM-ddTHH:mm:ss"), small.GetProperty("events")[2].GetProperty("sample_time").GetString(), StringComparison.Ordinal);
 
             /* A window under the limit is unchanged apart from the summary: every row, not truncated, no note. */
             var all = WindowFloorLiveHarness.Parse(await DarlingMcpMemoryGrantTools.GetMemoryPressureEvents(ds, WindowName("paged"), 24, 1000, asOf));
-            Assert.Equal(PagedSamples, all.GetProperty("events").GetArrayLength());
+            Assert.Equal(PageSamples, all.GetProperty("events").GetArrayLength());
             Assert.False(all.GetProperty("truncated").GetBoolean());
             Assert.Equal(JsonValueKind.Null, all.GetProperty("limit_note").ValueKind);
-            Assert.Equal(PagedSamples, all.GetProperty("summary").GetProperty("total_events").GetInt64());
+            Assert.Equal(PageSamples, all.GetProperty("summary").GetProperty("total_events").GetInt64());
 
             /* A limit equal to the row count still answers every row: the boundary is not truncated. */
-            var exact = WindowFloorLiveHarness.Parse(await DarlingMcpMemoryGrantTools.GetMemoryPressureEvents(ds, WindowName("paged"), 24, PagedSamples, asOf));
-            Assert.Equal(PagedSamples, exact.GetProperty("events").GetArrayLength());
+            var exact = WindowFloorLiveHarness.Parse(await DarlingMcpMemoryGrantTools.GetMemoryPressureEvents(ds, WindowName("paged"), 24, PageSamples, asOf));
+            Assert.Equal(PageSamples, exact.GetProperty("events").GetArrayLength());
             Assert.False(exact.GetProperty("truncated").GetBoolean());
             Assert.Equal(JsonValueKind.Null, exact.GetProperty("limit_note").ValueKind);
 

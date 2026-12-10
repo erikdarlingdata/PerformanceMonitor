@@ -225,11 +225,29 @@ public static class McpResponseBudget
             payload[truncatedKey] = cut;
             var remedy = cut ? remedyForKept?.Invoke(n) : null;
             payload[noteKey] = !cut ? null : remedy is null ? PageCutNote(inScope, n, order, noun) : PageCutNote(inScope, n, order, noun, remedy);
+            KeepDiscontinuitiesLast(payload);
             return payload.ToJsonString(McpHelpers.JsonOptions);
         }
 
         var fit = RowsThatFit(inScope, n => System.Text.Encoding.UTF8.GetByteCount(Measure(n)), budgetBytes);
         return Measure(fit);
+    }
+
+    /// <summary>
+    /// <c>discontinuities</c> (BaselineDiscontinuities.PayloadKey, which Common cannot name): every trend payload on both SKUs ends on it. The cut's
+    /// own keys are new to the payload and would land after it, so <see cref="KeepDiscontinuitiesLast"/> puts it back at the end (#11243). Other
+    /// payloads, get_analysis_facts' <c>collection_caveats</c> among them, keep the cut's keys last as they always have.
+    /// </summary>
+    private const string DiscontinuitiesKey = "discontinuities";
+
+    private static void KeepDiscontinuitiesLast(System.Text.Json.Nodes.JsonObject payload)
+    {
+        if (payload.ContainsKey(DiscontinuitiesKey))
+        {
+            var value = payload[DiscontinuitiesKey];
+            payload.Remove(DiscontinuitiesKey);
+            payload[DiscontinuitiesKey] = value;
+        }
     }
 
     /// <summary>
