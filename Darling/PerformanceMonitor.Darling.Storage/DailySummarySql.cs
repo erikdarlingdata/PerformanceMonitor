@@ -1347,22 +1347,27 @@ public static class DailySummarySql
     /// has the same rows in both places. A window of any other shape reads those days from raw, so the result does not depend on the
     /// rollup's day boundary matching the window's.</para>
     ///
+    /// <para><b>One read of the daily rows (#11247).</b> The days the rollup holds were found by a second grouped read of
+    /// <c>wait_stats_daily</c> (<c>wait_covered</c>) beside the read that returns those rows. A year of a busy server's wait types is
+    /// that read twice. The rows are now read once, into a materialized <c>wait_daily</c>, and the covered days are its distinct days.
+    /// The covered days, the rows and every other branch are the same as before.</para>
+    ///
     /// <para>The day list is <c>generate_series</c> over the window, <c>OFFSET 0</c> so the planner keeps it as one list, and the
     /// last instant of the window is <c>$3</c> less a microsecond, the finest step a <c>timestamp</c> holds, so a window ending a hair
     /// past midnight still reads that day. The raw lateral term groups by the stored spelling as the raw statement does, so the
     /// <c>rtrim</c> merge in <c>wait_per_type</c> is unchanged and the rows of both branches have the same shape.</para>
     /// </summary>
-    private const string WaitPerSpellingFromRollup = """
-        WITH wait_covered AS (
-            SELECT bucket AS d
-            FROM collect.wait_stats_daily
-            WHERE server_id = $1 AND bucket >= $2 AND bucket + INTERVAL '1 day' <= $3
-            GROUP BY bucket
-        ),
-        wait_per_spelling AS (
+    internal const string WaitPerSpellingFromRollup = """
+        WITH wait_daily AS MATERIALIZED (
             SELECT bucket AS d, wait_type, delta_wait_time_ms AS ms
             FROM collect.wait_stats_daily
             WHERE server_id = $1 AND bucket >= $2 AND bucket + INTERVAL '1 day' <= $3
+        ),
+        wait_covered AS (
+            SELECT d FROM wait_daily GROUP BY d
+        ),
+        wait_per_spelling AS (
+            SELECT d, wait_type, ms FROM wait_daily
             UNION ALL
             SELECT x.d, r.wait_type, r.ms
             FROM (
@@ -1395,12 +1400,14 @@ public static class DailySummarySql
     /// An hour is bucketed by <c>time_bucket('1 hour')</c> on the naive-UTC column, the same instant <c>date_trunc('hour')</c> gives, so an
     /// hour the window covers whole has the same rows in both places.
     /// </summary>
-    private const string WaitPerSpellingFromRollupWithHourly = """
-        WITH wait_covered AS (
-            SELECT bucket AS d
+    internal const string WaitPerSpellingFromRollupWithHourly = """
+        WITH wait_daily AS MATERIALIZED (
+            SELECT bucket AS d, wait_type, delta_wait_time_ms AS ms
             FROM collect.wait_stats_daily
             WHERE server_id = $1 AND bucket >= $2 AND bucket + INTERVAL '1 day' <= $3
-            GROUP BY bucket
+        ),
+        wait_covered AS (
+            SELECT d FROM wait_daily GROUP BY d
         ),
         wait_open_days AS (
             SELECT g.d
@@ -1431,9 +1438,7 @@ public static class DailySummarySql
             AND   NOT EXISTS (SELECT 1 FROM wait_hour_held AS k WHERE k.hr = s.hr)
         ),
         wait_per_spelling AS (
-            SELECT bucket AS d, wait_type, delta_wait_time_ms AS ms
-            FROM collect.wait_stats_daily
-            WHERE server_id = $1 AND bucket >= $2 AND bucket + INTERVAL '1 day' <= $3
+            SELECT d, wait_type, ms FROM wait_daily
             UNION ALL
             SELECT date_trunc('day', hr) AS d, wait_type, ms
             FROM wait_hourly
