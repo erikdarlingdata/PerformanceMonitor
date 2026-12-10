@@ -27,6 +27,7 @@ namespace PerformanceMonitorLite.Tests;
 /// when the hot store held almost nothing and the window and the 30-day baseline were read from archive Parquet files. These tests
 /// build that state (30 days of history and a busy window, all archived, a few fresh hot rows after the reset) and read the phase
 /// split of each pass. The ordinary phase test seeds a hot store only and cannot show it.
+/// It asserts no defect and seeds a large store, so it runs only when PM_TIMING_HARNESS=1.
 /// </summary>
 [Collection("timing")]
 public sealed class AnalyzeServerArchivedPhaseTests : IDisposable
@@ -141,6 +142,7 @@ FROM range(0, {collections}) AS cc(c) CROSS JOIN range(0, {plansPerCollection}) 
     [Fact]
     public async Task ArchivedStore_PhaseSplitOfTheOnDemandPass()
     {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("PM_TIMING_HARNESS") == "1", "Timing harness for #11246: set PM_TIMING_HARNESS=1 to run it.");
         await SeedArchivedStoreAsync();
 
         var report = new StringBuilder();

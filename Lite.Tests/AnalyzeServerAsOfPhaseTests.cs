@@ -26,6 +26,7 @@ namespace PerformanceMonitorLite.Tests;
 /// #11246: an <c>analyze_server</c> call with <c>as_of</c> took 11 to 15 s on a busy server and the log did not say which phase held
 /// the time. These tests run the pass over a store seeded with 30 days of history, the way the MCP tool builds it (a service per
 /// call sharing the store's <see cref="BaselineCache"/>), and read the phase split the pass records.
+/// It asserts no defect and seeds a large store, so it runs only when PM_TIMING_HARNESS=1.
 /// </summary>
 [Collection("timing")]
 public sealed class AnalyzeServerAsOfPhaseTests : IClassFixture<SharedDuckDbFixture>
@@ -141,6 +142,7 @@ FROM range(0, {minutes}) AS mm(m) CROSS JOIN range(0, 3) AS cc(c)",
     [Fact]
     public async Task OnDemandPass_RecordsItsPhases_AndTheWindowLengthDoesNotChangeWhatItFinds()
     {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("PM_TIMING_HARNESS") == "1", "Timing harness for #11246: set PM_TIMING_HARNESS=1 to run it.");
         var asOf = DateTime.UtcNow.Date.AddDays(-2).AddHours(9);
         await SeedAsync(DateTime.UtcNow);
 

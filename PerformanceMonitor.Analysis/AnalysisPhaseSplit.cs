@@ -70,7 +70,7 @@ public sealed class AnalysisPhaseSplit
         /* A pass that stopped early shows no phases, so its time is not accounted for and falls into "other". */
         var accounted = (pass is { ReachedFindings: true } ? pass.Total : TimeSpan.Zero) + tail.Total;
         var other = total > accounted ? total - accounted : TimeSpan.Zero;
-        var parts = new List<string> { pass is { ReachedFindings: true } ? pass.Describe() : "pass stopped before its findings" };
+        var parts = new List<string> { pass is { ReachedFindings: true } ? pass.Describe() : "pass did not run or stopped before its findings" };
         if (tail.Phases.Count > 0)
             parts.Add(tail.Describe());
         parts.Add(string.Create(CultureInfo.InvariantCulture, $"other {(long)other.TotalMilliseconds} ms"));
