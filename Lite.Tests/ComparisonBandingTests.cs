@@ -875,6 +875,106 @@ public sealed class ComparisonBandingTests
         Assert.Equal(ComparisonBanding.StatusStable, calm.Status);
     }
 
+    /* ── #11221: zero-severity stable families fold, and zero-severity presence-only rows rank last ── */
+
+    /// <summary>
+    /// A busy server lists a hundred stable families of one idle wait each, severity 0 in both windows. Those, plus five that
+    /// say something (one worse, one better, one new, two stable with a non-zero severity), must list the five and ONE folded
+    /// entry that counts the hundred and names their keys, while the summary still counts all of them.
+    /// </summary>
+    [Fact]
+    public void ZeroSeverityStableFamilies_FoldIntoOneEntry_AndTheSummaryStillCountsThem()
+    {
+        var (baseline, comparison) = NegligibleScenario();
+
+        var result = ComparisonBanding.Compare(baseline, comparison, NoDispersion, coverageCaveat: false);
+        var families = JsonSerializer.SerializeToElement(result.FamiliesPayload()).EnumerateArray().ToList();
+
+        var folded = Assert.Single(families, f => f.GetProperty("family").GetString() == "stable_negligible");
+        Assert.Equal(6, families.Count);
+        Assert.Equal(100, folded.GetProperty("count").GetInt32());
+        Assert.Equal(100, folded.GetProperty("keys").GetArrayLength());
+        Assert.Equal(ComparisonBanding.StatusStable, folded.GetProperty("status").GetString());
+        Assert.False(folded.TryGetProperty("members", out _)); // no per-family counts
+        Assert.False(folded.TryGetProperty("worse", out _));
+        Assert.Equal(
+            new[] { "io_pressure", "parallelism", "NEW_ISSUE_WAIT", "SEV_STABLE_WAIT", "SEV_PRESENCE_WAIT" }.OrderBy(n => n, StringComparer.Ordinal),
+            families.Where(f => f != folded).Select(f => f.GetProperty("family").GetString()!).OrderBy(n => n, StringComparer.Ordinal));
+
+        Assert.Equal(102, result.FamiliesStable); // 100 folded + the two stable ones with a severity
+        Assert.Equal(102, JsonSerializer.SerializeToElement(result.SummaryPayload()).GetProperty("families_stable").GetInt32());
+        Assert.Equal(107, result.Families.Count);
+    }
+
+    /// <summary>
+    /// Rows a cut answer keeps are the head of the list. Every row with a severity on either side, a key seen in one window
+    /// only included, comes before any zero-severity presence-only row, and the size note counts what the cut took of those.
+    /// </summary>
+    [Fact]
+    public void EveryRowWithASeverity_IsReturnedBeforeAnyZeroSeverityPresenceOnlyRow()
+    {
+        var (baseline, comparison) = NegligibleScenario();
+
+        var result = ComparisonBanding.Compare(baseline, comparison, NoDispersion, coverageCaveat: false);
+
+        var firstNegligible = result.Rows.ToList().FindIndex(r => r.Presence != ComparisonBanding.PresenceBoth
+            && (r.BaselineSeverity ?? 0) == 0 && (r.ComparisonSeverity ?? 0) == 0);
+        Assert.True(firstNegligible >= 0);
+        Assert.All(result.Rows.Take(firstNegligible), r => Assert.True((r.BaselineSeverity ?? 0) > 0 || (r.ComparisonSeverity ?? 0) > 0
+            || r.Presence == ComparisonBanding.PresenceBoth));
+        Assert.All(result.Rows.Skip(firstNegligible), r => Assert.True(r.Presence != ComparisonBanding.PresenceBoth
+            && (r.BaselineSeverity ?? 0) == 0 && (r.ComparisonSeverity ?? 0) == 0));
+        Assert.Contains(result.Rows.Take(firstNegligible), r => r.Key == "SEV_PRESENCE_WAIT"); // a severity, one window only: before the tail
+        Assert.Equal(40, result.Rows.Count - firstNegligible);
+
+        /* A cut that keeps the head and drops 25 of the tail says so as a count. */
+        var note = result.LeftOffNoteFor(result.Rows.Count - 25);
+        Assert.Contains("25 of the rows left off", note, StringComparison.Ordinal);
+        Assert.Equal(result.LeftOffNote, result.LeftOffNoteFor(result.Rows.Count)); // nothing cut, nothing to add
+    }
+
+    /// <summary>A comparison with no zero-severity family lists the families it always has, with no folded entry.</summary>
+    [Fact]
+    public void WithNoZeroSeverityFamily_TheFamiliesListIsTheOneItAlwaysWas()
+    {
+        var (baseline, comparison) = Scored(
+            [Wait("PAGEIOLATCH_SH", 0.10), Wait("CXPACKET", 0.30), Wait("PAGEIOLATCH_EX", 0.05)],
+            [Wait("PAGEIOLATCH_SH", 0.30), Wait("CXPACKET", 0.10), Wait("PAGEIOLATCH_EX", 0.20)]);
+
+        var result = ComparisonBanding.Compare(baseline, comparison, NoDispersion, coverageCaveat: false);
+
+        Assert.Equal(
+            JsonSerializer.Serialize(result.Families.Select(f => f.ToPayload())),
+            JsonSerializer.Serialize(result.FamiliesPayload()));
+        Assert.DoesNotContain(result.Families, f => f.Family == "stable_negligible");
+    }
+
+    /// <summary>
+    /// 100 idle-wait keys with severity 0 (60 in both windows, 40 in the baseline only), and five that carry a severity:
+    /// a worse and a better scored wait, a key new in the comparison, a stable key with a severity, and a stable key with a
+    /// severity in the baseline only.
+    /// </summary>
+    private static (List<Fact>, List<Fact>) NegligibleScenario()
+    {
+        var (baseline, comparison) = Scored(
+            [Wait("PAGEIOLATCH_SH", 0.10), Wait("CXPACKET", 0.30)],
+            [Wait("PAGEIOLATCH_SH", 0.30), Wait("CXPACKET", 0.10)]);
+
+        for (var i = 0; i < 100; i++)
+        {
+            var idle = new Fact { Source = "waits", Key = $"PREEMPTIVE_OS_IDLE_{i:D3}", Value = 0 };
+            baseline.Add(idle);
+            if (i < 60)
+                comparison.Add(new Fact { Source = "waits", Key = idle.Key, Value = 0 });
+        }
+
+        comparison.Add(new Fact { Source = "waits", Key = "NEW_ISSUE_WAIT", Value = 0.4, BaseSeverity = 0.9, Severity = 0.9 });
+        baseline.Add(new Fact { Source = "waits", Key = "SEV_STABLE_WAIT", Value = 0.2, BaseSeverity = 0.3, Severity = 0.3 });
+        comparison.Add(new Fact { Source = "waits", Key = "SEV_STABLE_WAIT", Value = 0.2, BaseSeverity = 0.3, Severity = 0.3 });
+        baseline.Add(new Fact { Source = "waits", Key = "SEV_PRESENCE_WAIT", Value = 0.01, BaseSeverity = 0, Severity = 0.1 });
+        return (baseline, comparison);
+    }
+
     /* ── helpers ── */
 
     private static Fact Wait(string type, double fraction) => new()
