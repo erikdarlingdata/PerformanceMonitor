@@ -151,10 +151,13 @@ public sealed class McpWindowNoticeSystemHealthToolTests : IDisposable
     private static string LoadFixture(string name) =>
         File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "SystemHealth", name));
 
-    private Task SeedEventAsync(Tool tool, DateTime eventTime, DateTime? collectedAt = null)
+    private Task SeedEventAsync(Tool tool, DateTime eventTime, DateTime? collectedAt = null, bool stampXml = false)
     {
         var (eventType, fixture, replace) = SourceOf(tool);
         var xml = LoadFixture(fixture);
+        /* #11243: a read that serves the event's own timestamp from the XML (the row's event_time is the window column only) needs the XML to carry the seeded time. */
+        if (stampXml)
+            xml = System.Text.RegularExpressions.Regex.Replace(xml, "timestamp=\"[^\"]*\"", $"timestamp=\"{eventTime:yyyy-MM-dd'T'HH:mm:ss.fff}Z\"");
         if (replace is not null)
         {
             xml = tool == Tool.MemoryBroker
@@ -1028,7 +1031,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7)",
         const int seeded = 150;
         for (var i = 0; i < seeded; i++)
         {
-            await SeedEventAsync(Tool.MemoryConditions, Anchor.AddMinutes(-30 * (i + 1)));
+            await SeedEventAsync(Tool.MemoryConditions, Anchor.AddMinutes(-30 * (i + 1)), stampXml: true);
         }
 
         var text = await CallAsync(Tool.MemoryConditions, HoursBack, limit: 200);
