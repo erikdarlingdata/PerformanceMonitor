@@ -878,7 +878,7 @@ public sealed class ComparisonBandingTests
     /* ── #11221: zero-severity stable families fold, and zero-severity presence-only rows rank last ── */
 
     /// <summary>
-    /// A busy server lists a hundred stable families of one idle wait each, severity 0 in both windows. Those, plus five that
+    /// A busy server lists a hundred stable families of one idle wait each, severity 0 in every window each appears in. Those, plus five that
     /// say something (one worse, one better, one new, two stable with a non-zero severity), must list the five and ONE folded
     /// entry that counts the hundred and names their keys, while the summary still counts all of them.
     /// </summary>
@@ -904,6 +904,26 @@ public sealed class ComparisonBandingTests
         Assert.Equal(102, result.FamiliesStable); // 100 folded + the two stable ones with a severity
         Assert.Equal(102, JsonSerializer.SerializeToElement(result.SummaryPayload()).GetProperty("families_stable").GetInt32());
         Assert.Equal(105, result.Families.Count);
+    }
+
+    /// <summary>
+    /// Every other families entry carries <c>coverage_caveat</c> (#3538 A3), so the folded one does too. With a partly collected
+    /// comparison window the fold calls keys stable, and a reader walking the families for the flag must find it here.
+    /// </summary>
+    [Fact]
+    public void TheFoldedEntry_CarriesTheCoverageCaveat()
+    {
+        var (baseline, comparison) = NegligibleScenario();
+
+        var caveated = ComparisonBanding.Compare(baseline, comparison, NoDispersion, coverageCaveat: true);
+        var clear = ComparisonBanding.Compare(baseline, comparison, NoDispersion, coverageCaveat: false);
+
+        var foldedCaveated = Assert.Single(JsonSerializer.SerializeToElement(caveated.FamiliesPayload()).EnumerateArray(),
+            f => f.GetProperty("family").GetString() == "stable_negligible");
+        var foldedClear = Assert.Single(JsonSerializer.SerializeToElement(clear.FamiliesPayload()).EnumerateArray(),
+            f => f.GetProperty("family").GetString() == "stable_negligible");
+        Assert.True(foldedCaveated.GetProperty("coverage_caveat").GetBoolean());
+        Assert.False(foldedClear.GetProperty("coverage_caveat").GetBoolean());
     }
 
     /// <summary>

@@ -942,7 +942,7 @@ public sealed record ComparisonResult(
     public const string StableNegligibleFamily = "stable_negligible";
 
     /// <summary>
-    /// The families list the tools return (#11221). A stable family whose every key has severity 0 in both windows says
+    /// The families list the tools return (#11221). A stable family whose every key has severity 0 in every window it appears in (a key absent from one window counts as 0) says
     /// nothing a count does not, and a busy server has about a hundred of them (one idle wait each), which took most of the
     /// 32 KB answer and pushed the fact rows off it. They fold into one <c>stable_negligible</c> entry: how many families
     /// and every key name, with no per-family counts. Every other family is listed as <see cref="ComparisonFamily.ToPayload"/>
@@ -962,7 +962,8 @@ public sealed record ComparisonResult(
             status = ComparisonBanding.StatusStable,
             count = folded.Count,
             keys = folded.SelectMany(f => f.Members).ToList(),
-            note = "Stable families whose every key has severity 0 in both windows. summary.families_stable counts them."
+            note = "Stable families whose every key has severity 0 in every window it appears in (a key absent from one window counts as 0). summary.families_stable counts them.",
+            coverage_caveat = CoverageCaveat
         });
         return listed;
     }
