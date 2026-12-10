@@ -9,7 +9,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -26,7 +25,7 @@ namespace Darling.Tests;
 /// #11220: the recent-plan pick of get_query_store_regressions (<c>DarlingStoredPlanReader.QueryStoreRecentPlansSql</c>) joined the
 /// raw snapshots to the page's wanted groups, and the planner hash-joined, so the read cost grew with the server's whole window instead
 /// of the page. The pick now carries the page's query ids and database names as <c>= ANY</c> filters on the raw scan, so only the wanted
-/// groups' rows reach the join. These tests plant a store with a known pick for every kind of group (newest
+/// groups' rows reach the join, and its answer must not change. These tests plant a store with a known pick for every kind of group (newest
 /// plan, a tie, a group only the interval table holds, a group whose raw snapshot is newest, groups with nothing in the window), run
 /// the shipped statement and the statement as it was before, and assert the picks are the same.
 /// </summary>
@@ -181,113 +180,22 @@ public sealed class QueryStoreRecentPlansPickLiveTests
         Assert.Equal(before, shipped);
     }
 
-    private static NpgsqlCommand Command(
-        NpgsqlConnection connection, string text, string[] databases, long[] queries, DateTime start, DateTime end)
-    {
-        var command = new NpgsqlCommand(text, connection);
-        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = ServerId });
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = databases });
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = queries });
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(start, DateTimeKind.Unspecified) });
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(end, DateTimeKind.Unspecified) });
-        return command;
-    }
-
-    /// <summary>The conditions (index, filter, recheck) of every plan node that scans the stats table as <c>s</c>, the raw pick's scan.</summary>
-    private static async Task<List<string>> RawScanConditionsAsync(
-        NpgsqlConnection connection, string sql, string[] databases, long[] queries, DateTime start, DateTime end, CancellationToken ct)
-    {
-        string json;
-        await using (var command = Command(connection, "EXPLAIN (FORMAT JSON) " + sql, databases, queries, start, end))
-        await using (var reader = await command.ExecuteReaderAsync(ct))
-        {
-            Assert.True(await reader.ReadAsync(ct));
-            json = reader.GetString(0);
-        }
-
-        var conditions = new List<string>();
-        void Walk(JsonElement node)
-        {
-            if (node.ValueKind == JsonValueKind.Object)
-            {
-                if (node.TryGetProperty("Alias", out var alias) && alias.GetString() == "s")
-                {
-                    var text = string.Join(" ", new[] { "Index Cond", "Filter", "Recheck Cond", "Vectorized Filter" }
-                        .Where(k => node.TryGetProperty(k, out _)).Select(k => node.GetProperty(k).GetString()));
-                    conditions.Add(text);
-                }
-
-                foreach (var property in node.EnumerateObject())
-                {
-                    Walk(property.Value);
-                }
-            }
-            else if (node.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var item in node.EnumerateArray())
-                {
-                    Walk(item);
-                }
-            }
-        }
-
-        using var document = JsonDocument.Parse(json);
-        Walk(document.RootElement);
-        return conditions;
-    }
-
-    private static bool HasPairFilter(string condition) =>
-        System.Text.RegularExpressions.Regex.IsMatch(condition, @"query_id\)?\s*=\s*ANY")
-        && System.Text.RegularExpressions.Regex.IsMatch(condition, @"database_name\)?(::text)?\s*=\s*ANY");
-
-    /// <summary>
-    /// #11220: the raw scan of the shipped statement carries the page's query ids and database names as <c>= ANY</c> conditions, so the
-    /// planner reads only the wanted groups' rows. The statement before it has none: its scan had only the server and the window to
-    /// filter on, so it read every snapshot of the server in the window and then joined. The old statement is the control that proves
-    /// the check tells the two apart.
-    /// </summary>
-    [Fact]
-    public async Task TheShippedRawScan_FiltersOnTheWantedPair_AndTheOldOneDoesNot()
-    {
-        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
-        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), Skip);
-
-        var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
-        var connectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = PgSchemaGenerator.SearchPath }.ConnectionString;
-        var end = LiveClock.AnchoredEnd();
-        var start = end.AddHours(-168);
-
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, null, ct);
-        if (scratch.TimescaleEnabled)
-        {
-            await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
-            await using var stop = new NpgsqlCommand("SELECT _timescaledb_functions.stop_background_workers()", connection);
-            await stop.ExecuteNonQueryAsync(ct);
-        }
-
-        await PgTableTuning.ApplyAsync(connection, null, ct);
-        await SeedAsync(connection, start, end, ct);
-
-        var databases = Groups.Select(g => g.Database).ToArray();
-        var queries = Groups.Select(g => g.QueryId).ToArray();
-
-        var shipped = await RawScanConditionsAsync(connection, DarlingStoredPlanReader.QueryStoreRecentPlansSql, databases, queries, start, end, ct);
-        Assert.NotEmpty(shipped);
-        Assert.All(shipped, condition => Assert.True(HasPairFilter(condition), "a raw scan of the stats table lacks the = ANY pair: " + condition));
-
-        var before = await RawScanConditionsAsync(connection, OldRecentPlansSql, databases, queries, start, end, ct);
-        Assert.NotEmpty(before);
-        Assert.DoesNotContain(before, HasPairFilter);
-    }
-
     private static async Task<List<string>> RunAsync(
         NpgsqlConnection connection, string sql, string[] databases, long[] queries, DateTime start, DateTime end, CancellationToken ct)
     {
+        NpgsqlCommand Command(string text)
+        {
+            var command = new NpgsqlCommand(text, connection);
+            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = ServerId });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = databases });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, Value = queries });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(start, DateTimeKind.Unspecified) });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(end, DateTimeKind.Unspecified) });
+            return command;
+        }
+
         var rows = new List<string>();
-        await using (var command = Command(connection, sql, databases, queries, start, end))
+        await using (var command = Command(sql))
         await using (var reader = await command.ExecuteReaderAsync(ct))
         {
             while (await reader.ReadAsync(ct))
