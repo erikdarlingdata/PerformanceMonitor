@@ -202,6 +202,7 @@ Full entries: [docs/changelog/3.15.md](docs/changelog/3.15.md)
 - **The exporter replaces a file that a reader has open on Windows** ([#10185])
 - **Plan regression reads pick the newest row's `query_plan_hash` for a plan_id** ([#10200])
 - **On Azure SQL Database, a missing `VIEW DEFINITION` grant is a named precondition** ([#10202])
+- **On Azure SQL Database, a short outage no longer leaves deadlock and blocked-process capture reported as missing for up to an hour** ([#11242])
 - **A long Darling daily read keeps the days after the legacy daily's freeze** ([#10239])
 - **Darling stops warning about identity capacity for a database after it goes offline** ([#10247])
 - **Change Watch no longer opens requests for changes the engine made itself, and it holds a request until the change window's tail passes** ([#10246])
@@ -9252,3 +9253,4 @@ Full entries: [docs/changelog/3.0.md](docs/changelog/3.0.md)
 [#11203]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/11203
 [#11206]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/11206
 [#11207]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/11207
+[#11242]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/11242
