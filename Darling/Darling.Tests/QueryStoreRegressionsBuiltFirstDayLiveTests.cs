@@ -27,12 +27,14 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #6750 part 3: the cost baseline's first day comes from the daily totals. Latest drops whole days at 15 days, so on a full store
-/// its floor is the start of the day before the baseline's first day, and the floor plus the 26-hour purge-edge margin is 02:00 of
-/// the first day. Before the change the cost baseline started there: the first day's 00:00 to 02:00 rows were never compared, and
-/// the rest of the day was read live. Now, when that day is a whole valid build at the head of the run, the cost baseline starts at
+/// its floor is the start of the day before the baseline's first day, and the floor plus the purge-edge margin
+/// (<see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/>) falls inside the first day. Before the change the cost baseline started there: the
+/// first day's rows before that instant were never compared, and the rest of the day was read live. Now, when that day is a whole valid build at the head of the run, the cost baseline starts at
 /// its midnight and the day comes from <c>plan_regression_daily</c>. The answer must equal an all-live read over the same span
 /// taken while latest still held the day before. Seeded through the real write path, with the daily days built. Every instant
-/// is anchored to the seeded rows, so the class passes at any hour.
+/// is anchored to the seeded rows, so the class passes at any hour. The seed's clock is <see cref="LiveClock.NowNotAfterReal()"/>: the
+/// store stamps <c>applied_through</c> from the seeded batches and the read's end is the real clock, so a test clock ahead of the real
+/// one would put the end before <c>applied_through</c> and send every read to raw (#11207).
 /// </summary>
 /* #1776 own-store: deliberately NOT [Collection("live-postgres")]. Each test creates and drops its own database through
    ScratchPostgres. It shares the gap-cache collection with the other regressions table tests, because the gate's cadence check
@@ -63,6 +65,10 @@ public sealed class QueryStoreRegressionsBuiltFirstDayLiveTests
         public DateTime WindowStart => End.AddHours(-168);
         public DateTime BaselineStart => End.AddHours(-336);
 
+        /// <summary>Latest's floor plus the margin once the days below the one before the first day are gone: the exact cost start
+        /// when the first day does not come from the daily totals (#11207: derived, so it moves with the margin).</summary>
+        public DateTime FloorStart => FirstDay.AddDays(-1) + QueryStoreIntervalWide.PurgeEdgeMargin;
+
         /// <summary>The baseline's first day: the requested start's midnight.</summary>
         public DateTime FirstDay => BaselineStart.Date;
 
@@ -76,9 +82,9 @@ public sealed class QueryStoreRegressionsBuiltFirstDayLiveTests
 
     /// <summary>
     /// 17 days of <see cref="FillerQuery"/> at 1 ms CPU, one interval every 6 hours. <see cref="EarlyQuery"/> ran in the baseline
-    /// only between 00:00 and 02:00 of its first day, at 1 ms, and in the recent window at 5 ms: its regression shows only with those
-    /// two hours. One interval begins at exactly the midnight of the day before the first day, so once latest's older rows are
-    /// gone its floor plus 26 hours is 02:00 of the first day. Raw keeps less than the recent window and the wide table about two
+    /// only in the first 100 minutes of its first day, at 1 ms, and in the recent window at 5 ms: its regression shows only with those
+    /// rows, which sit before latest's floor plus the margin. One interval begins at exactly the midnight of the day before the first day, so once latest's older rows are
+    /// gone its floor plus the margin is inside the first day. Raw keeps less than the recent window and the wide table about two
     /// days before it, the large production store's shape, so the cost arms read latest below raw's floor.
     /// </summary>
     private static async Task<Rig> StartAsync(CancellationToken ct)
@@ -93,7 +99,7 @@ public sealed class QueryStoreRegressionsBuiltFirstDayLiveTests
         Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct), "TimescaleDB must be enabled on the test cluster");
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
-        var now = LiveClock.Now();
+        var now = LiveClock.NowNotAfterReal();
         if (now.TimeOfDay > TimeSpan.FromHours(23.95))
         {
             /* The seed takes seconds, and the reads' end must fall on the same UTC day as the seed's clock. */
@@ -189,7 +195,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
     }
 
     /// <summary>Latest's retention: the whole days below the one before the first day are gone, as a 15-day day-partition drop
-    /// leaves them. Latest's floor is then the midnight before the first day, and its floor plus 26 hours is 02:00 of the first day.</summary>
+    /// leaves them. Latest's floor is then the midnight before the first day, and its floor plus the margin is inside the first day.</summary>
     private static async Task DropLatestOldestDaysAsync(Rig rig, CancellationToken ct)
     {
         await QueryStoreIntervalWideBelowFloorLiveTests.ExecAsync(rig.Connection,
@@ -197,7 +203,6 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         var floor = (DateTime)(await QueryStoreIntervalWideBelowFloorLiveTests.ScalarAsync(rig.Connection,
             QueryStoreIntervalLatest.PlainTableFloorSql.Replace("$1", "@server_id", StringComparison.Ordinal), ct))!;
         Assert.Equal(rig.FirstDay.AddDays(-1), floor);
-        Assert.Equal(rig.FirstDay.AddHours(3).AddMinutes(10), floor + QueryStoreIntervalWide.PurgeEdgeMargin);
     }
 
     private static Task BumpLateSeqAsync(Rig rig, DateTime day, CancellationToken ct) =>
@@ -245,8 +250,8 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         DateTime.Parse(payload.GetProperty(key).GetString()!, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal);
 
     /// <summary>The core case: the first day is a whole valid build, so the cost baseline starts at its midnight, the query whose
-    /// baseline is only the 00:00 to 02:00 rows is compared and flagged, and the answer equals the all-live read over the same span
-    /// taken before latest dropped the day before. Before the change the cost start was 02:00 and that query had no baseline.</summary>
+    /// baseline is only the rows before latest's floor plus the margin is compared and flagged, and the answer equals the all-live read over the same span
+    /// taken before latest dropped the day before. Before the change the cost start was the floor plus the margin and that query had no baseline.</summary>
     [Fact]
     public async Task AValidFirstDay_StartsTheCostBaselineAtItsMidnight_AndEqualsTheAllLiveRead()
     {
@@ -278,7 +283,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
     }
 
     /// <summary>The first day is stale (a late row bumped its <c>late_seq</c>): its totals may undercount, so the cost baseline keeps
-    /// today's start, latest's floor plus 26 hours, and the answer still equals the all-live read from there.</summary>
+    /// today's start, latest's floor plus the margin, and the answer still equals the all-live read from there.</summary>
     [Fact]
     public async Task AStaleFirstDay_KeepsTheFloorStart_AndStaysExact()
     {
@@ -286,17 +291,17 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         await using var rig = await StartAsync(ct);
         await BumpLateSeqAsync(rig, rig.FirstDay, ct);
         var (_, _, failureStart) = await ProductAsync(rig, ct);
-        var expected = await AllLiveAsync(rig, rig.FirstDay.AddHours(3).AddMinutes(10), failureStart, ct);
+        var expected = await AllLiveAsync(rig, rig.FloorStart, failureStart, ct);
 
         await DropLatestOldestDaysAsync(rig, ct);
         var (rows, costStart, _) = await ProductAsync(rig, ct);
-        Assert.Equal(rig.FirstDay.AddHours(3).AddMinutes(10), costStart);
+        Assert.Equal(rig.FloorStart, costStart);
         Assert.DoesNotContain(rows, r => r.QueryId == EarlyQuery && r.BaselineExecCount > 0);
         AssertSameAnswer(expected, rows);
     }
 
     /// <summary>A gap in the run: the day after the first is stale, so the first day is not at the head of the run the read takes,
-    /// and the cost baseline keeps latest's floor plus 26 hours.</summary>
+    /// and the cost baseline keeps latest's floor plus the margin.</summary>
     [Fact]
     public async Task AGapAfterTheFirstDay_KeepsTheFloorStart_AndStaysExact()
     {
@@ -304,11 +309,11 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         await using var rig = await StartAsync(ct);
         await BumpLateSeqAsync(rig, rig.FirstDay.AddDays(1), ct);
         var (_, _, failureStart) = await ProductAsync(rig, ct);
-        var expected = await AllLiveAsync(rig, rig.FirstDay.AddHours(3).AddMinutes(10), failureStart, ct);
+        var expected = await AllLiveAsync(rig, rig.FloorStart, failureStart, ct);
 
         await DropLatestOldestDaysAsync(rig, ct);
         var (rows, costStart, _) = await ProductAsync(rig, ct);
-        Assert.Equal(rig.FirstDay.AddHours(3).AddMinutes(10), costStart);
+        Assert.Equal(rig.FloorStart, costStart);
         AssertSameAnswer(expected, rows);
     }
 

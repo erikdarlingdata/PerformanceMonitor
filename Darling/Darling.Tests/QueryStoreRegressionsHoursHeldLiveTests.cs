@@ -290,7 +290,9 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct), "TimescaleDB must be enabled on the test cluster");
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
-        var now = LiveClock.Now();
+        /* The MCP read ends at the real clock, so the seed never sits after it: a test clock ahead of the real one would put the rows in
+           the read's future and send it to raw (#11207, #10422). */
+        var now = LiveClock.NowNotAfterReal();
         var rig = new Rig { Scratch = scratch, Connection = connection, Postgres = postgres, End = now.AddSeconds(1), Start = now.AddSeconds(1).AddHours(-24) };
 
         foreach (var (id, name) in new[] { (ServerId, ServerName), (OtherServerId, OtherServerName) })
