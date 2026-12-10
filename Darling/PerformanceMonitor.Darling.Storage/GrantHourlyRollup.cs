@@ -58,7 +58,7 @@ WITH (timescaledb.continuous, timescaledb.materialized_only = true) AS
 SELECT server_id, query_hash, time_bucket('1 hour', collection_time) AS bucket,
     MAX(ARRAY[
                CAST(EXTRACT(EPOCH FROM collection_time) * 1000000 AS bigint),
-               COALESCE(CAST(EXTRACT(EPOCH FROM creation_time) * 1000000 AS bigint), -9223372036854775807),
+               CAST(EXTRACT(EPOCH FROM creation_time) * 1000000 AS bigint),
                COALESCE(delta_worker_time, -9223372036854775807),
                COALESCE(max_grant_kb, -1)]) AS grant_pick
 FROM collect.{SourceTable}
