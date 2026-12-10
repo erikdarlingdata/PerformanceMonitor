@@ -52,6 +52,8 @@ public sealed class McpAnalysisTools
         {
             var findings = await analysisService.AnalyzeAsync(
                 resolved.ServerId, resolved.ServerName, hours_back, cancellationToken: cancellationToken, asOfUtc: anchor, phases: pass);
+            /* #11246: the tail is timed from the pass's return, so the pass is counted once, in the pass's own phases. */
+            tail.Restart();
 
             if (analysisService.InsufficientDataMessage != null)
             {

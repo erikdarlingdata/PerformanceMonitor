@@ -22,10 +22,17 @@ namespace PerformanceMonitor.Analysis;
 public sealed class AnalysisPhaseSplit
 {
     private readonly List<(string Name, TimeSpan Elapsed)> _phases = [];
-    private readonly long _started = Stopwatch.GetTimestamp();
+    private long _started = Stopwatch.GetTimestamp();
     private long _last;
 
     public AnalysisPhaseSplit() => _last = _started;
+
+    /// <summary>
+    /// Starts the clock again from now, so the next phase is timed from here. An <c>analyze_server</c> call makes its second split before the
+    /// pass runs, so the <c>finally</c> that logs the call has one on every way out, and calls this when the pass returns. Without it the
+    /// first phase after the pass holds the pass too, and <see cref="DescribeCall"/> counts that time twice (#11246).
+    /// </summary>
+    public void Restart() => _last = _started = Stopwatch.GetTimestamp();
 
     /// <summary>Closes the phase that ran since the previous mark and names it. A name marked twice adds up.</summary>
     public void Mark(string phase)
@@ -62,7 +69,7 @@ public sealed class AnalysisPhaseSplit
 
     /// <summary>
     /// The one Information line for an on-demand <c>analyze_server</c> call: the call's total, the pass's phases, the call's own
-    /// phases after the pass (the remediation state read and the reply build) and "other", the part of the total no phase holds. The
+    /// phases after the pass (the remediation state read and the reply build, timed from the pass's return) and "other", the part of the total no phase holds. The
     /// pass has no phases to show when it stopped before its findings (no history, an empty window), and the line says so rather than omit it.
     /// </summary>
     public static string DescribeCall(string call, TimeSpan total, AnalysisPhaseSplit? pass, AnalysisPhaseSplit tail)
