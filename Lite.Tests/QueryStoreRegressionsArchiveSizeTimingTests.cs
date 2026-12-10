@@ -191,6 +191,9 @@ WHERE ts <= TIMESTAMP '{nowText}'";
         var path = Environment.GetEnvironmentVariable("PM_TIMING_OUT");
         if (!string.IsNullOrEmpty(path)) File.AppendAllText(path, report.ToString());
         TestContext.Current.SendDiagnosticMessage(report.ToString());
+
+        /* The build machine's runner shows only a failing test's message, so a run that needs the report read back sets this. */
+        if (Environment.GetEnvironmentVariable("PM_TIMING_REPORT_AS_FAILURE") == "1") Assert.Fail(report.ToString());
     }
 
     private static string Between(string text, string after, string before)
