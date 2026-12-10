@@ -9,7 +9,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Reflection;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -34,7 +33,7 @@ namespace Darling.Tests;
 /// (<see cref="DarlingFinOpsHighImpactReader.SpanStart"/>), and the facts here expect each hash's busiest row of the whole window. The
 /// seed sits at <see cref="LiveClock.AnchoredEnd"/>, so a reader that follows the real clock loses the seeded rows from its span one
 /// after another from 22:00 UTC on and picks a different row than the busiest. The facts read at <see cref="ReaderNow"/>, a fixed
-/// instant after the seed, which puts every seeded row in the span at any hour.</para>
+/// instant after the seed, which puts every seeded row in the span at any hour. The statement fact reads the raw statement at the same instant (#11322).</para>
 /// </summary>
 public sealed class FinOpsHighImpactBoundedReadLiveTests
 {
@@ -223,9 +222,9 @@ public sealed class FinOpsHighImpactBoundedReadLiveTests
 
     /// <summary>
     /// The statement ships the scorer at most six times its keep count, however many hashes the window holds, and what
-    /// it ships scores to the same result as every hash would. The candidate read is a public static method on the
-    /// reader, <c>ReadCandidatesAsync(NpgsqlDataSource, int serverId, DateTime cutoffUtc, int topN, int commandTimeoutSeconds, CancellationToken)</c>,
-    /// reached by name so the fact states what is missing when it is.
+    /// it ships scores to the same result as every hash would. The candidate read is the raw statement (a null route) at
+    /// <see cref="ReaderNow"/> (#11322): the statement ranks memory on the rows of the newest 24 hours before the reader's clock
+    /// (#11262), so a read at the real clock puts the seed outside that span from 22:00 UTC on and ranks every hash's memory as 0.
     /// </summary>
     [Fact]
     public async Task Statement_ShipsAtMostSixTimesTopN_AndTheyScoreTheSame()
@@ -235,13 +234,9 @@ public sealed class FinOpsHighImpactBoundedReadLiveTests
         var ct = TestContext.Current.CancellationToken;
         await using var scratch = await SeedAsync(cs!, ct);
 
-        var method = typeof(DarlingFinOpsHighImpactReader).GetMethod("ReadCandidatesAsync", BindingFlags.Public | BindingFlags.Static);
-        Assert.True(method is not null,
-            "DarlingFinOpsHighImpactReader.ReadCandidatesAsync is missing: the aggregate statement has no per-measure cap, so every query_hash in the window is shipped to the scorer.");
-
         await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
         var cutoff = Cutoff;
-        var candidates = await (Task<List<HighImpactQuery>>)method!.Invoke(null, [dataSource, ServerId, cutoff, TopN, 60, ct])!;
+        var candidates = await DarlingFinOpsHighImpactReader.ReadRoutedCandidatesAsync(dataSource, ServerId, cutoff, TopN, 60, route: null, ReaderNow, ct);
 
         Assert.True(candidates.Count <= 6 * TopN, $"{candidates.Count} candidates shipped for topN {TopN}; at most {6 * TopN} can be kept");
         Assert.True(candidates.Count < HashCount, $"{candidates.Count} candidates shipped from a window of {HashCount + 2} hashes");
