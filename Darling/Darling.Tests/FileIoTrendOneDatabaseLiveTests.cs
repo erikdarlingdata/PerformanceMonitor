@@ -135,6 +135,17 @@ CROSS JOIN (SELECT d, g AS f FROM generate_series(0, 39) AS d, LATERAL generate_
             ("trend-one", DarlingTrendReader.FileIoTrendSql, one, true),
             ("trend-all", DarlingTrendReader.FileIoTrendSql, DatabaseFilter.All, true),
         };
+        for (var phase = 0; phase < 2; phase++)
+        {
+        if (phase == 1)
+        {
+            await ExecAsync(c, "SELECT decompress_chunk(ch, if_compressed => true) FROM show_chunks('file_io_stats') AS ch", ct);
+            await ExecAsync(c, "ALTER TABLE file_io_stats SET (timescaledb.compress, timescaledb.compress_segmentby = 'server_id, database_name')", ct);
+            await ExecAsync(c, "SELECT compress_chunk(ch, if_not_compressed => true) FROM show_chunks('file_io_stats', older_than => $1::timestamp) AS ch", ct, end.AddDays(-1));
+            await ExecAsync(c, "ANALYZE file_io_stats", ct);
+            sb.AppendLine("PHASE 2: segmentby server_id, database_name");
+        }
+
         foreach (var s in shapes)
         {
             await using var j = Build(c, "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ", s.Sql, serverId, start, end, s.F, s.Trend);
@@ -145,7 +156,7 @@ CROSS JOIN (SELECT d, g AS f FROM generate_series(0, 39) AS d, LATERAL generate_
             Walk(plan, ref removed, ref fr);
             sb.AppendLine(s.Name + ": dataPages=" + ExplainBuffers.DataPages(plan) + " removedByFilter=" + removed
                 + " exec=" + doc.RootElement[0].GetProperty("Execution Time").GetDouble().ToString("0", CultureInfo.InvariantCulture));
-            if (s.Name == "series-one")
+            if (s.Name == "series-one" && phase == 1)
             {
                 await using var t = Build(c, "EXPLAIN (ANALYZE, BUFFERS) ", s.Sql, serverId, start, end, s.F, s.Trend);
                 await using var rd = await t.ExecuteReaderAsync(ct);
@@ -153,9 +164,11 @@ CROSS JOIN (SELECT d, g AS f FROM generate_series(0, 39) AS d, LATERAL generate_
                 while (await rd.ReadAsync(ct)) { lines.Add(rd.GetString(0)); }
                 var keep = lines.Where(l => l.Contains("Scan", StringComparison.Ordinal) || l.Contains("Filter", StringComparison.Ordinal)
                     || l.Contains("Batches", StringComparison.Ordinal) || l.Contains("Cond", StringComparison.Ordinal) || l.Contains("Bloom", StringComparison.OrdinalIgnoreCase)
-                    || l.Contains("Chunks", StringComparison.Ordinal)).Take(36);
+                    || l.Contains("Chunks", StringComparison.Ordinal)).Take(14);
                 foreach (var l in keep) { sb.AppendLine("  " + (l.Length > 170 ? l[..170] : l)); }
             }
+        }
+
         }
 
         Assert.Fail("DIAG\n" + sb.ToString().Replace("\n", "\n[FAIL] ", StringComparison.Ordinal));
