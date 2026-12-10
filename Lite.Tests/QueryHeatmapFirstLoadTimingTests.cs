@@ -23,7 +23,7 @@ namespace PerformanceMonitorLite.Tests;
 /// #11264: lab timing of the server tab's Query Heatmap first load on a seeded store at two sizes. It prints labelled test data and asserts no
 /// time. The tab calls <c>GetQueryHeatmapAsync</c> (the columns-start probe, then one aggregate over the window) and then the "Showing since"
 /// banner probe, <c>GetQueryWindowFloorAsync</c>. It does not call the newest-bins read of #9965 (<c>GetQueryHeatmapCellsAsync</c>, the MCP read),
-/// which is printed beside it so the two are told apart. Both tests are explicit (they run only under <c>-explicit only</c>): they seed a few
+/// which is printed beside it so the two are told apart. Both tests run only when <c>PM_TIMING_HARNESS</c> is <c>1</c>: they seed a few
 /// hundred thousand rows to be measured, and print through the test output.
 /// </summary>
 [Collection("timing")]
@@ -101,11 +101,12 @@ CROSS JOIN generate_series(0, $5::BIGINT - 1) AS h(k)";
     private static string Describe(List<double> times) =>
         $"first {times[0]:F0} ms, then min {times.Skip(1).Min():F0} / median {times.Skip(1).OrderBy(t => t).ElementAt((times.Count - 1) / 2):F0} ms";
 
-    [Theory(Explicit = true)]
+    [Theory]
     [InlineData(250)]
     [InlineData(1000)]
     public async Task TabFirstLoadReads_AtTwoSizes_PrintTheirTimes(int hashesPerStep)
     {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("PM_TIMING_HARNESS") == "1", "Timing harness for #11264: set PM_TIMING_HARNESS=1 to run it.");
         var from = End.AddHours(-24);
         await SeedAsync(from, End, hashesPerStep);
         _seed.Flush();
@@ -136,11 +137,12 @@ CROSS JOIN generate_series(0, $5::BIGINT - 1) AS h(k)";
     /// #11264: the post-collection CHECKPOINT holds the write lock (<c>RemoteCollectorService.RunPostCollectionCheckpointAsync</c>). Prints how long it
     /// holds it on this store after a cycle's worth of new rows, and how long a Running Jobs first load that starts inside the hold takes.
     /// </summary>
-    [Theory(Explicit = true)]
+    [Theory]
     [InlineData(250)]
     [InlineData(1000)]
     public async Task PostCollectionCheckpoint_HoldTime_AndTheRunningJobsLoadBehindIt(int hashesPerStep)
     {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("PM_TIMING_HARNESS") == "1", "Timing harness for #11264: set PM_TIMING_HARNESS=1 to run it.");
         var from = End.AddHours(-24);
         await SeedAsync(from, End, hashesPerStep);
         _seed.Flush();
