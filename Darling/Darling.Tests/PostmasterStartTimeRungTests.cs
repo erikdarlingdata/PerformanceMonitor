@@ -180,6 +180,10 @@ public sealed class PostmasterStartTimeLivePostgresTests
         await PgMigrations.MigrateAsync(connection, ct);
         await DeleteRowsAsync(connection, ct);
 
+        /* #11307: the climb below replays every migration from the rewind up, and one that builds a continuous aggregate once its source is a
+           hypertable (V354) builds it on this shared store. Snapshot first so the cleanup removes what the replay added. */
+        var aggregatesBefore = await LiveStoreCleanup.ContinuousAggregatesAsync(connection, ct);
+
         var bodySucceeded = false;
         /* Far outside the sweep's 400-day retention and any real run, so the cleanup's equality delete finds exactly
            this run's row. */
@@ -291,6 +295,7 @@ public sealed class PostmasterStartTimeLivePostgresTests
         {
             await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
             {
+                await LiveStoreCleanup.DropContinuousAggregatesAddedSinceAsync(cleanup, aggregatesBefore, cleanupCt);
                 await DeleteRowsAsync(cleanup, cleanupCt);
                 using var metrics = new NpgsqlCommand("DELETE FROM collect.store_metrics WHERE metric_time = $1", cleanup);
                 metrics.Parameters.AddWithValue(metricTime);

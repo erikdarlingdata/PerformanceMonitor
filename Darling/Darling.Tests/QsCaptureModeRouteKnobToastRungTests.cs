@@ -397,6 +397,10 @@ public sealed class QsCaptureModeRouteKnobToastLivePostgresTests
         await PgMigrations.MigrateAsync(connection, ct);
         await DeleteRowsAsync(connection, ct);
 
+        /* #11307: the climb below replays every migration from V137, and one that builds a continuous aggregate once its source is a
+           hypertable (V354) builds it on this shared store. Snapshot first so the cleanup removes what the replay added. */
+        var aggregatesBefore = await LiveStoreCleanup.ContinuousAggregatesAsync(connection, ct);
+
         var bodySucceeded = false;
         var seededSettingsRow = false;
         /* Naive, as the sweep stamps it (the cross-store contract), and far outside the sweep's 400-day retention
@@ -559,6 +563,7 @@ public sealed class QsCaptureModeRouteKnobToastLivePostgresTests
         {
             await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
             {
+                await LiveStoreCleanup.DropContinuousAggregatesAddedSinceAsync(cleanup, aggregatesBefore, cleanupCt);
                 await DeleteRowsAsync(cleanup, cleanupCt);
                 if (seededSettingsRow)
                 {
