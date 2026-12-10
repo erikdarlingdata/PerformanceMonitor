@@ -802,7 +802,8 @@
           "PerformanceMonitor.Common": "[3.15.0, )",
           "PerformanceMonitor.Darling.Storage": "[3.15.0, )",
           "PerformanceMonitor.Notifications": "[3.15.0, )",
-          "PerformanceMonitor.PlanAnalysis": "[3.15.0, )"
+          "PerformanceMonitor.PlanAnalysis": "[3.15.0, )",
+          "System.Security.Cryptography.ProtectedData": "[11.0.1, )"
         }
       },
       "performancemonitor.darling.remediation": {
@@ -812,7 +813,8 @@
           "Microsoft.Extensions.Logging.Abstractions": "[11.0.0, )",
           "Npgsql": "[11.0.0, )",
           "PerformanceMonitor.Common": "[3.15.0, )",
-          "PerformanceMonitor.Darling.Storage": "[3.15.0, )"
+          "PerformanceMonitor.Darling.Storage": "[3.15.0, )",
+          "System.Security.Cryptography.ProtectedData": "[11.0.1, )"
         }
       },
       "performancemonitor.darling.service": {
@@ -838,7 +840,8 @@
           "PerformanceMonitor.Notifications": "[3.15.0, )",
           "PerformanceMonitor.PlanAnalysis": "[3.15.0, )",
           "System.Formats.Cbor": "[11.0.0, )",
-          "System.IO.FileSystem.AccessControl": "[5.0.0, )"
+          "System.IO.FileSystem.AccessControl": "[5.0.0, )",
+          "System.Security.Cryptography.ProtectedData": "[11.0.1, )"
         }
       },
       "performancemonitor.darling.storage": {
@@ -852,7 +855,8 @@
           "PerformanceMonitor.Collectors": "[3.15.0, )",
           "PerformanceMonitor.Common": "[3.15.0, )",
           "PerformanceMonitor.Notifications": "[3.15.0, )",
-          "PerformanceMonitor.PlanAnalysis": "[3.15.0, )"
+          "PerformanceMonitor.PlanAnalysis": "[3.15.0, )",
+          "System.Security.Cryptography.ProtectedData": "[11.0.1, )"
         }
       },
       "performancemonitor.darling.viewer": {
@@ -884,7 +888,8 @@
         "type": "Project",
         "dependencies": {
           "Microsoft.Data.SqlClient": "[8.0.0, )",
-          "PerformanceMonitor.Common": "[3.15.0, )"
+          "PerformanceMonitor.Common": "[3.15.0, )",
+          "System.Security.Cryptography.ProtectedData": "[11.0.1, )"
         }
       },
       "performancemonitor.ui": {
@@ -1143,6 +1148,12 @@
         "requested": "[5.0.0, )",
         "resolved": "5.0.0",
         "contentHash": "SxHB3nuNrpptVk+vZ/F+7OHEpoHUIKKMl02bUmYHQr1r+glbZQxs7pRtsf4ENO29TVm2TH3AEeep2fJcy92oYw=="
+      },
+      "System.Security.Cryptography.ProtectedData": {
+        "type": "CentralTransitive",
+        "requested": "[11.0.1, )",
+        "resolved": "11.0.1",
+        "contentHash": "+gV7Rrx2fQXRfCxeXqMTOaaWOpvRy6E/6iy2tnNiY3bjoptXHEZMP+PP/+xVdBi8uERH31u4nJk0lhKOh75yyA=="
       },
       "Velopack": {
         "type": "CentralTransitive",
