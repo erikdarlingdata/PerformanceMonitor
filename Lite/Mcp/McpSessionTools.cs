@@ -113,7 +113,7 @@ public sealed class McpSessionTools
 
             var result = shown.Select(r => new
             {
-                collection_time = r.CollectionTime.ToString("o"),
+                collection_time = McpHelpers.FormatUtcInstant(r.CollectionTime),
                 session_id = r.SessionId,
                 database_name = r.DatabaseName,
                 status = r.Status,
@@ -289,7 +289,7 @@ public sealed class McpSessionTools
                 server = resolved.DisplayName,
                 /* #3653: captured_at, the #3637 census's one spelling for a latest read's stamp - see
                    McpServerInfoTools.GetServerProperties for why it is a cut-over and not an alias. */
-                captured_at = rows[0].CollectionTime.ToString("o"),
+                captured_at = McpHelpers.FormatUtcInstant(rows[0].CollectionTime),
                 summary = new
                 {
                     total_connections = totalConnections,

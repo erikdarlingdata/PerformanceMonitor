@@ -347,7 +347,7 @@ public sealed class CollectionLogToolTests : IClassFixture<SharedDuckDbFixture>,
     /// #4966, #5015: where the page's rows stop (<c>oldest_returned_collection_time</c>) and where they start
     /// (<c>newest_returned_collection_time</c>) describe the window the page covers, so both print as UTC with the
     /// trailing Z like <c>effective_start</c> does, on the one-server form and the fleet form alike. The rows' own
-    /// times keep the store's naive form. The instants are the same ones the fields always named: only the zone
+    /// times end in Z too since #11216. The instants are the same ones the fields always named: only the zone
     /// marker is new.
     /// </summary>
     [Fact]
@@ -372,8 +372,8 @@ public sealed class CollectionLogToolTests : IClassFixture<SharedDuckDbFixture>,
             Assert.EndsWith("Z", newestText, StringComparison.Ordinal);
             Assert.True(Math.Abs((DateTime.Parse(newestText, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal) - newest).TotalSeconds) < 2,
                 $"newest_returned_collection_time {newestText} should name the newest run, {newest:o}");
-            /* A row's own time keeps the store's naive form: only the page's bounds name the window. */
-            Assert.False(root.GetProperty("runs")[0].GetProperty("collection_time").GetString()!.EndsWith('Z'));
+            /* #11216: a row's own collection time is a UTC instant too, so it ends in Z like the page's bounds. */
+            Assert.EndsWith("Z", root.GetProperty("runs")[0].GetProperty("collection_time").GetString(), StringComparison.Ordinal);
         }
     }
 

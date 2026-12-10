@@ -74,7 +74,7 @@ public sealed class DatabaseStateReadingsLiveTests
         var root = JsonDocument.Parse(await DarlingMcpConfigHistoryTools.GetDatabaseConfigChanges(ds, name, hoursBack, WebDataStartNote.FormatWindowEnd(end))).RootElement;
         var all = root.GetProperty("changes").EnumerateArray().Concat(root.GetProperty("status_changes").EnumerateArray()).ToList();
         return all.Where(c => c.GetProperty("setting_name").GetString() == "state_desc")
-            .ToDictionary(c => c.GetProperty("database_name").GetString()!, c => DateTime.Parse(c.GetProperty("change_time").GetString()!));
+            .ToDictionary(c => c.GetProperty("database_name").GetString()!, c => DateTime.Parse(c.GetProperty("change_time").GetString()!, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind));
     }
 
     [Fact]
