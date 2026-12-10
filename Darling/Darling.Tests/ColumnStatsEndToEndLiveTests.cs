@@ -483,7 +483,7 @@ WHERE o.type IN ('U', 'V') AND o.is_ms_shipped = 0 AND s.has_filter = 0 AND ISNU
 
             await using var connection = new SqlConnection(r.Db);
             await connection.OpenAsync(r.Ct);
-            await using var command = new SqlCommand(ColumnStatsQueries.BuildCandidatesSql(2), connection);
+            await using var command = new SqlCommand(ColumnStatsQueries.BuildCandidatesSql(2, ServerHasTimeZone(connection)), connection);
             await using var reader = await command.ExecuteReaderAsync(r.Ct);
             var capped = new List<(int ObjectId, int StatsId, long Rows)>();
             while (await reader.ReadAsync(r.Ct))
@@ -510,7 +510,7 @@ WHERE o.type IN ('U', 'V') AND o.is_ms_shipped = 0 AND s.has_filter = 0 AND ISNU
             /* Largest tables first across every candidate, not only within the two: no candidate left out has more rows than the
                smallest one kept. The full list with its row counts comes from the same read under a cap it does not reach. */
             await reader.CloseAsync();
-            await using var full = new SqlCommand(ColumnStatsQueries.BuildCandidatesSql(ColumnStatsModel.MaxStatisticsPerDatabase), connection);
+            await using var full = new SqlCommand(ColumnStatsQueries.BuildCandidatesSql(ColumnStatsModel.MaxStatisticsPerDatabase, ServerHasTimeZone(connection)), connection);
             await using var fullReader = await full.ExecuteReaderAsync(r.Ct);
             var everyCandidate = new List<(int ObjectId, int StatsId, long Rows)>();
             while (await fullReader.ReadAsync(r.Ct))
@@ -525,6 +525,9 @@ WHERE o.type IN ('U', 'V') AND o.is_ms_shipped = 0 AND s.has_filter = 0 AND ISNU
                 c => Assert.True(c.Rows <= smallestKept, $"Statistic {c.ObjectId}/{c.StatsId} ({c.Rows} rows) was left out while one of {smallestKept} rows was kept."));
         });
     }
+
+    /* The batch carries CURRENT_TIMEZONE_ID() only where the build has it: SQL Server 2022 (major 16) and later (#11300). */
+    private static bool ServerHasTimeZone(SqlConnection connection) => Version.Parse(connection.ServerVersion).Major >= 16;
 
     [Fact]
     public async Task CandidateRead_UnderTheCap_ListsNoIds()
