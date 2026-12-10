@@ -53,7 +53,7 @@ public sealed class LiteListItemNamesRenderTests
 
     private static void Collect(AutomationPeer peer, List<AutomationPeer> into)
     {
-        if (peer.GetType() == typeof(ItemAutomationPeer))
+        if (peer is ItemAutomationPeer and not DataGridItemAutomationPeer)
         {
             into.Add(peer);
             return;
