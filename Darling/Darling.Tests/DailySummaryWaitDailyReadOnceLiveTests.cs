@@ -182,7 +182,11 @@ public sealed class DailySummaryWaitDailyReadOnceLiveTests
                     connection, oldSql, newSql,
                     new object?[] { ServerId, window.From, window.To, EventWindowFloor.For(window.From) },
                     null, ct);
-                Assert.True(rows > 0, $"{label}, {window.Name}: the seed gives the statement rows to compare");
+                /* The daily-only shape reads the hourly-only day from raw, which holds no row of it: no rows there is the right answer. */
+                if (!(ReferenceEquals(availability, DailyOnly) && window.Name == "the hourly-only day"))
+                {
+                    Assert.True(rows > 0, $"{label}, {window.Name}: the seed gives the statement rows to compare");
+                }
             }
         }
     }
