@@ -273,6 +273,8 @@ jobs:
           # file, a pure rename or mode change, or a diff too large to include), because for those
           # the lists cannot prove anything. jq's error() makes gh exit non-zero, so lookup reports it.
           own_diff() {
+            # The single-quoted text is a jq program: $f is a jq variable, not a shell one.
+            # shellcheck disable=SC2016
             lookup "repos/$R/compare/$BASE_REF...$1?per_page=1" --jq '
               (.files // []) as $f
               | if ($f | length) == 0 or ($f | length) >= 300 or ($f | any(has("patch") | not))
