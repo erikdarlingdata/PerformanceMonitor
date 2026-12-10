@@ -1384,7 +1384,10 @@ HAVING bool_or(two_plans)";
     /// <para>
     /// With <paramref name="listPriceableCpu"/> (#11174, the one-window cost read) the list names only the databases that hold a query the
     /// statement can return a row for (<see cref="ReadPlanRegressionDatabasesAsync"/>), so a database with none takes no hold, a list of
-    /// one database reads that database alone, and a list of none runs no statement.
+    /// one database reads that database alone, and a list of none runs no statement. With <paramref name="firstBatchInListHold"/> the
+    /// first batch runs in the hold that lists them, priced as above, so a read that fits one hold builds one source and a read that
+    /// does not still saves the hold the list used to take alone. The statement keeps its database predicate even when the first batch
+    /// is every listed database, because the databases the list left out are not read.
     /// </para>
     /// </summary>
     internal static async Task<(List<T> Rows, PlanRegressionStatementTime Time)> ReadPlanRegressionByDatabaseAsync<T>(
@@ -1755,7 +1758,8 @@ HAVING bool_or(two_plans)";
     /// same rows in the same order as one statement over every database gives, ties included. Only the databases that hold a query with two
     /// plans whose rows reach the statement's CPU floor are read (#11174, <see cref="PlanRegressionPriceableCpuMicroseconds"/>): no other
     /// database can return a row, so a server with none runs the list and no statement. The rows the statement returned beyond the cap
-    /// are counted in <see cref="PlanRegressionStatementTime.LeftOut"/>. A read for a server, scan window and secondary-database scope that
+    /// are counted in <see cref="PlanRegressionStatementTime.LeftOut"/>, a count that depends on how the databases were batched, because
+    /// each statement keeps its own 100 rows (#11174: the first batch shares the list's hold). A read for a server, scan window and secondary-database scope that
     /// was made under <see cref="PlanRegressionCostKeep.KeepFor"/> ago is answered from the rows it returned, without the statement
     /// (#9888): the periodic pass, a user's read and a repeated compare share one scan. The keep belongs to the store, so every collector
     /// on it shares it (#9957). The kept rows are the statement's whole result, so the cap is applied to them on every read.

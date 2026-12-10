@@ -380,7 +380,9 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', {Lit(database)}, {q
     public async Task AWriterThatAsksBetweenTwoDatabases_TakesTheLock()
     {
         await SeedAsync();
-        var collector = new DuckDbFactCollector(_duckDb);
+        /* #11174: the first batch runs in the hold that lists the databases, so a read that fits one hold has no gap. A one-tick target
+           leaves no room for the second database, which splits the read as a slow store's does. */
+        var collector = new DuckDbFactCollector(_duckDb) { PlanRegressionHoldTargetForTests = TimeSpan.FromTicks(1) };
         var writes = 0;
         collector.AfterPlanRegressionDatabaseReadForTests = () =>
         {
@@ -395,6 +397,31 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', {Lit(database)}, {q
         await collector.CollectPlanRegressionFactsAsync(Context(), new List<Fact>());
 
         Assert.Equal(1, writes);
+    }
+
+    /// <summary>
+    /// #11174: the cost read lists the databases that can return a row and, when they fit one hold, reads them in that same hold: one
+    /// source is built for the whole read and the lock is never let go between two databases. The store holds two databases with
+    /// regressions. The read built the source three times (the list, then each database in turn) before.
+    /// </summary>
+    [Fact]
+    public async Task TheCostRead_ReadsTheDatabasesItListsInTheListsHold_WhenTheyFitOneHold()
+    {
+        await SeedAsync();
+        var collector = new DuckDbFactCollector(_duckDb);
+        var gaps = 0;
+        collector.AfterPlanRegressionDatabaseReadForTests = () => gaps++;
+        var tally = QueryStoreReducedSource.TallyForTests();
+        var context = Context();
+        var plan = await _duckDb.PlanArchiveReadAsync("query_store_stats", "last_execution_time", context.TimeRangeStart.AddDays(-14), TestContext.Current.CancellationToken);
+
+        var (rows, _) = await collector.ReadPlanRegressionCostAsync(context, plan);
+
+        var databases = rows.Select(r => r.DatabaseName).Distinct().ToList();
+        Assert.Contains("Db1", databases);
+        Assert.Contains("Db2", databases);
+        Assert.Equal(1, tally.Builds);
+        Assert.Equal(0, gaps);
     }
 
     /// <summary>
