@@ -58,7 +58,19 @@ public static class DarlingFinOpsHighImpactReader
     /// scores in C# via <see cref="HighImpactScorer"/>. The aggregate carries NO text or plan: those are looked up for
     /// the kept rows only (<see cref="HighImpactSampleLookupSql"/>), because a correlated lookup per hash ran for every
     /// hash in the window before the scorer kept the top few dozen (#6803). $1 server_id, $2 cutoff, $3 the scorer's
-    /// per-measure keep count.
+    /// per-measure keep count, $4 where the grant pass starts (the later of the cutoff and <see cref="GrantSpanHours"/> hours before now).
+    ///
+    /// <para><b>The grant (#11262).</b> The memory rank reads each hash's newest row in the same pass that sums the window, from the raw rows
+    /// of the window's newest <see cref="GrantSpanHours"/> hours, the pass the hourly route runs (<see cref="HighImpactQueriesSqlFor"/>). A
+    /// probe of the hash's own rows for every hash of the window ran one ordered chunk walk per hash, and the planner counts a few dozen
+    /// hashes where a busy server holds tens of thousands. For a window of <see cref="GrantSpanHours"/> hours or less the span is the whole window, so every
+    /// hash has its newest row there and the rank is the one the per-hash probe gave. For a longer window a hash with no row in the span
+    /// ranks on memory as 0, as it does on the hourly route, and only a KEPT hash with no row in the span probes its own last hour for the
+    /// grant it shows. A kept hash whose last hour holds no grant row ends with a NULL grant. Among rows equal on collection time, plan creation
+    /// time and CPU delta the grant is the largest one, where the per-hash probe took whichever the sort returned first.</para>
+    ///
+    /// <para>The statement returns nine columns and not the hourly statement's tenth, the hash's last hour: the sample lookup keeps reading a hash
+    /// with no text or plan in the grant span from the whole window, as it did before.</para>
     /// </summary>
     public const string HighImpactQueriesSql = $@"
 WITH per_database AS
@@ -66,12 +78,24 @@ WITH per_database AS
     -- #8084: the base table, not v_query_stats. This aggregate reads no text or plan column, so the view's payload
     -- joins have nothing to resolve for it. One group per (hash, database): its CPU subtotal picks the hash's
     -- database (#7695).
+    -- #7166: max_grant_kb is a per-plan high-water mark since that plan was cached, so MAX across a hash's plans is
+    -- the largest grant any plan ever had (the max_dop trap, #3648). The reading is the hash's newest row's, the same
+    -- choice max_dop makes: the array sorts the way the pick orders its rows (collection time, plan creation time, CPU delta)
+    -- with the grant last. A missing creation time or CPU delta sorts below every real one, which is NULLS LAST: DuckDB and
+    -- Postgres default DESC null placement differently. A missing grant is -1, below every real grant, and reads as NULL below.
+    -- #11262: that pick is part of this one grouped pass, in place of a probe per hash.
     SELECT query_hash, database_name,
            SUM(delta_execution_count) AS executions,
            SUM(delta_worker_time) AS worker_time,
            SUM(delta_elapsed_time) AS elapsed_time,
            SUM(delta_logical_reads) AS logical_reads,
-           SUM(delta_logical_writes) AS logical_writes
+           SUM(delta_logical_writes) AS logical_writes,
+           date_trunc('hour', MAX(collection_time)) AS seen_hour,
+           MAX(ARRAY[
+               CAST(EXTRACT(EPOCH FROM collection_time) * 1000000 AS bigint),
+               COALESCE(CAST(EXTRACT(EPOCH FROM creation_time) * 1000000 AS bigint), -9223372036854775807),
+               COALESCE(delta_worker_time, -9223372036854775807),
+               COALESCE(max_grant_kb, -1)]) FILTER (WHERE collection_time >= $4) AS newest
     FROM collect.query_stats
     WHERE server_id = $1
     AND   collection_time >= $2
@@ -93,7 +117,9 @@ per_hash AS
         SUM(elapsed_time) AS total_elapsed_time,
         SUM(logical_reads) AS total_reads,
         SUM(logical_writes) AS total_writes,
-        COUNT(DISTINCT database_name) AS database_count
+        COUNT(DISTINCT database_name) AS database_count,
+        MAX(seen_hour) AS last_hour,
+        MAX(newest) AS newest
     FROM per_database
     GROUP BY query_hash
     HAVING SUM(executions) > 0
@@ -102,46 +128,48 @@ ranked AS
 (
     -- The scorer keeps the top $3 hashes on each of its six measures and scores that union. Each rank breaks a tie the
     -- way the scorer's stable sort over this statement's final order does: more CPU first, then query_hash. A NULL
-    -- measure ranks as 0. A NULL grant stays NULL in the row: the picked row carries none, which is not a grant of zero.
-    SELECT h.*, g.max_grant_kb AS peak_grant_kb,
+    -- measure ranks as 0, and so does a hash with no row in the grant span or a row that carries no grant (the -1 of the array).
+    SELECT h.*,
            ROW_NUMBER() OVER (ORDER BY COALESCE(h.total_worker_time, 0) DESC, h.total_worker_time DESC, h.query_hash) AS cpu_rank,
            ROW_NUMBER() OVER (ORDER BY COALESCE(h.total_elapsed_time, 0) DESC, h.total_worker_time DESC, h.query_hash) AS duration_rank,
            ROW_NUMBER() OVER (ORDER BY COALESCE(h.total_reads, 0) DESC, h.total_worker_time DESC, h.query_hash) AS reads_rank,
            ROW_NUMBER() OVER (ORDER BY COALESCE(h.total_writes, 0) DESC, h.total_worker_time DESC, h.query_hash) AS writes_rank,
-           ROW_NUMBER() OVER (ORDER BY COALESCE(g.max_grant_kb, 0) DESC, h.total_worker_time DESC, h.query_hash) AS memory_rank,
+           ROW_NUMBER() OVER (ORDER BY GREATEST(COALESCE(h.newest[4], 0), 0) DESC, h.total_worker_time DESC, h.query_hash) AS memory_rank,
            ROW_NUMBER() OVER (ORDER BY h.total_executions DESC, h.total_worker_time DESC, h.query_hash) AS executions_rank
     FROM per_hash AS h
-    -- #7166: max_grant_kb is a per-plan high-water mark since that plan was cached, so MAX across a hash's plans is
-    -- the largest grant any plan ever had (the max_dop trap, #3648). The reading is the hash's newest row's, the same
-    -- choice max_dop makes: one probe per hash on idx_query_stats_server_hash_time, newest collection first, newest
-    -- plan first within it. Explicit NULLS LAST: DuckDB and Postgres default DESC null placement differently.
-    LEFT JOIN LATERAL
-    (
-        SELECT qs.max_grant_kb
-        FROM collect.query_stats AS qs
-        WHERE qs.server_id = $1
-        AND   qs.query_hash = h.query_hash
-        AND   qs.collection_time >= $2
-        AND   qs.delta_execution_count > 0
-        AND   {TimescaleSupport.IntervalHonestSourceFilter}
-        ORDER BY qs.collection_time DESC, qs.creation_time DESC NULLS LAST, qs.delta_worker_time DESC NULLS LAST
-        LIMIT 1
-    ) AS g ON true
 )
 SELECT
-    query_hash,
-    database_name,
-    total_executions,
-    total_worker_time / 1000.0 AS total_cpu_ms,
-    total_elapsed_time / 1000.0 AS total_duration_ms,
-    total_reads,
-    total_writes,
-    peak_grant_kb / 1024.0 AS peak_memory_mb,
-    database_count
-FROM ranked
-WHERE cpu_rank <= $3 OR duration_rank <= $3 OR reads_rank <= $3
-OR    writes_rank <= $3 OR memory_rank <= $3 OR executions_rank <= $3
-ORDER BY total_worker_time DESC, query_hash";
+    r.query_hash,
+    r.database_name,
+    r.total_executions,
+    r.total_worker_time / 1000.0 AS total_cpu_ms,
+    r.total_elapsed_time / 1000.0 AS total_duration_ms,
+    r.total_reads,
+    r.total_writes,
+    -- NULL when no grant was read: the picked row carries none (the -1 of the array), or the hash has no row in the grant span and its
+    -- last hour holds none. A grant of zero is a measurement and reads 0.
+    CASE WHEN r.newest IS NOT NULL THEN NULLIF(r.newest[4], -1) ELSE o.max_grant_kb END / 1024.0 AS peak_memory_mb,
+    r.database_count
+FROM ranked AS r
+-- #11262: a KEPT hash with no row in the grant span (a window longer than the span) reads its last hour alone (one chunk, the batches of
+-- one hour), with the same row rule and order as the pass above. At most one probe per kept hash, and none for any other hash.
+LEFT JOIN LATERAL
+(
+    SELECT qs.max_grant_kb
+    FROM collect.query_stats AS qs
+    WHERE qs.server_id = $1
+    AND   qs.query_hash = r.query_hash
+    AND   r.newest IS NULL
+    AND   qs.collection_time >= GREATEST(r.last_hour, $2)
+    AND   qs.collection_time <  r.last_hour + INTERVAL '1 hour'
+    AND   qs.delta_execution_count > 0
+    AND   {TimescaleSupport.IntervalHonestSourceFilter}
+    ORDER BY qs.collection_time DESC, qs.creation_time DESC NULLS LAST, qs.delta_worker_time DESC NULLS LAST
+    LIMIT 1
+) AS o ON true
+WHERE r.cpu_rank <= $3 OR r.duration_rank <= $3 OR r.reads_rank <= $3
+OR    r.writes_rank <= $3 OR r.memory_rank <= $3 OR r.executions_rank <= $3
+ORDER BY r.total_worker_time DESC, r.query_hash";
 
     /// <summary>How many of the window's newest hours the hourly route's grant pass reads from raw (<see cref="HighImpactQueriesSqlFor"/>).</summary>
     public const int GrantSpanHours = 24;
@@ -571,7 +599,7 @@ LEFT JOIN query_plan_dim AS pd ON pd.digest = COALESCE(ps.query_plan_digest, pf.
 
     /// <summary>
     /// <see cref="ReadCandidatesAsync"/> over <paramref name="route"/>: the hourly statement (<see cref="HighImpactQueriesSqlFor"/>) when it is
-    /// given, the raw statement when it is null. <paramref name="nowUtc"/> places the grant span of the hourly statement: its newest
+    /// given, the raw statement when it is null. <paramref name="nowUtc"/> places the grant span of either statement (#11262): its newest
     /// <see cref="GrantSpanHours"/> hours, never earlier than the cutoff.
     /// </summary>
     public static async Task<List<HighImpactQuery>> ReadRoutedCandidatesAsync(
@@ -587,8 +615,10 @@ LEFT JOIN query_plan_dim AS pd ON pd.digest = COALESCE(ps.query_plan_digest, pf.
         {
             command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(route.HourlyStartUtc, DateTimeKind.Unspecified) });
             command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(route.HourlyEndUtc, DateTimeKind.Unspecified) });
-            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(SpanStart(cutoffUtc, nowUtc), DateTimeKind.Unspecified) });
         }
+
+        /* The grant span start: $6 of the hourly statement, $4 of the raw one (#11262). */
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(SpanStart(cutoffUtc, nowUtc), DateTimeKind.Unspecified) });
 
         var rows = new List<HighImpactQuery>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);

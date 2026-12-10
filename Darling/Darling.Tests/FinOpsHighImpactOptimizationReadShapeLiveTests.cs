@@ -273,7 +273,7 @@ LIMIT $3";
         return command;
     }
 
-    private static async Task<string> ExplainAsync(NpgsqlDataSource dataSource, string sql, DateTime cutoff, int? topN = null, string? arrayParameter = null, string? workMem = null, bool sampleLookup = false)
+    private static async Task<string> ExplainAsync(NpgsqlDataSource dataSource, string sql, DateTime cutoff, int? topN = null, string? arrayParameter = null, string? workMem = null, bool sampleLookup = false, bool grantSpan = false)
     {
         /* Serial, so a node's rows are not averaged over parallel workers. */
         await using var connection = await dataSource.OpenConnectionAsync(TestContext.Current.CancellationToken);
@@ -283,6 +283,8 @@ LIMIT $3";
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = ServerId });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(cutoff, DateTimeKind.Unspecified) });
         if (topN is int n) command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = n });
+        /* The raw statement's grant pass start (#11262): the whole window. */
+        if (grantSpan) command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(cutoff, DateTimeKind.Unspecified) });
         if (arrayParameter is not null) command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = arrayParameter.Split(',') });
         if (sampleLookup)
         {
@@ -452,7 +454,7 @@ LIMIT $3";
         var cutoff = Cutoff;
 
         /* The ranking statement carries no correlated subquery at all. Before the fix it evaluated four per hash: 60 hashes, 240 evaluations. */
-        Assert.Equal(0, SubPlanEvaluations(await ExplainAsync(dataSource, DarlingFinOpsHighImpactReader.HighImpactQueriesSql, cutoff, topN: 2)));
+        Assert.Equal(0, SubPlanEvaluations(await ExplainAsync(dataSource, DarlingFinOpsHighImpactReader.HighImpactQueriesSql, cutoff, topN: 2, grantSpan: true)));
 
         /* The kept rows: the lookup then runs once per kept hash, never once per hash in the window. */
         var kept = (await ReadHighImpactAsync(dataSource, ReaderNow, 2, ct)).Select(q => q.QueryHash).ToArray();
