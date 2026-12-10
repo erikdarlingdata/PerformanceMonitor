@@ -271,36 +271,8 @@ public partial class LocalDataService
     /// tests run it beside the statement it replaced.
     /// </summary>
     internal static string RegressionsSql(
-        string dbClause, int baselineParamIndex, string excludeClause, string baseHours, string recentHours, string baseEmpty, string limit, bool structMax = false)
+        string dbClause, int baselineParamIndex, string excludeClause, string baseHours, string recentHours, string baseEmpty, string limit)
     {
-        var latestSource = structMax ? @"
-    SELECT database_name, query_id, plan_id, execution_type_desc,
-        w.collection_id AS collection_id, w.collection_time AS collection_time, w.execution_count AS execution_count,
-        w.avg_duration_us AS avg_duration_us, w.avg_cpu_time_us AS avg_cpu_time_us, w.last_execution_time AS last_execution_time, 1 AS rn
-    FROM
-    (
-        SELECT database_name, query_id, plan_id, execution_type_desc,
-            max({'collection_time': collection_time, 'execution_rank': COALESCE(execution_count, -1), 'collection_id': collection_id,
-                 'execution_count': execution_count, 'avg_duration_us': avg_duration_us, 'avg_cpu_time_us': avg_cpu_time_us,
-                 'last_execution_time': last_execution_time}) AS w
-        FROM v_query_store_stats
-        WHERE server_id = $1
-        AND   collection_time >= $" + baselineParamIndex + @"
-        AND   collection_time <= $3" + dbClause + @"
-        GROUP BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
-    ) AS g" : @"
-    SELECT
-        collection_id, collection_time, database_name, query_id, plan_id, execution_type_desc, execution_count, avg_duration_us,
-        avg_cpu_time_us, last_execution_time,
-        ROW_NUMBER() OVER
-        (
-            PARTITION BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
-            ORDER BY collection_time DESC, execution_count DESC
-        ) AS rn
-    FROM v_query_store_stats
-    WHERE server_id = $1
-    AND   collection_time >= $" + baselineParamIndex + @"
-    AND   collection_time <= $3" + dbClause;
         return @"
 WITH latest AS (
     /* LOAD-BEARING (correctness, not just perf) - #1841. Keep the LATEST cumulative snapshot per
@@ -310,7 +282,26 @@ WITH latest AS (
        collection_time range, kept an interval that has a snapshot on each side of the window start as the latest of the
        baseline AND the latest of the recent window, counting its executions in both. The interval's latest snapshot is
        now assigned to one side by its last_execution_time, the line Darling's read splits on (#6750). */
-" + latestSource + @"
+    SELECT
+        collection_id,
+        collection_time,
+        database_name,
+        query_id,
+        plan_id,
+        execution_type_desc,
+        execution_count,
+        avg_duration_us,
+        avg_cpu_time_us,
+        last_execution_time,
+        ROW_NUMBER() OVER
+        (
+            PARTITION BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role
+            ORDER BY collection_time DESC, execution_count DESC
+        ) AS rn
+    FROM v_query_store_stats
+    WHERE server_id = $1
+    AND   collection_time >= $" + baselineParamIndex + @"
+    AND   collection_time <= $3" + dbClause + @"
 ),
 deduped_baseline AS (
     SELECT
