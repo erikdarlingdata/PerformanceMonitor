@@ -540,6 +540,146 @@ LIMIT $5";
     UNION ALL
 {PlanRiskRankRawArm("s.collection_time >= $7 AND s.collection_time <= $3", byDatabase)}", hoursCte);
 
+    /// <summary>The io daily the day arm reads (alias d), in <see cref="PlanRiskRankStitchedDaysSql"/>.</summary>
+    internal const string PlanRiskDailyPlaceholder = "$DAILY$";
+
+    /* #11206: each day of [$8, $9), the midnights the route found inside the rollup's whole hours and inside the io daily's coverage, that
+       holds a CPU hour, and whether all 24 of its hours hold one. A day with an hour outside `hours` is read from the io hourly, so the hour
+       lacking a sample is not counted. */
+    private const string PlanRiskRankDays = @"
+days AS (
+    SELECT
+        date_trunc('day', h.hour_utc) AS day_utc,
+        count(*) = 24 AS whole
+    FROM hours AS h
+    WHERE h.hour_utc >= $8
+    AND   h.hour_utc < $9
+    GROUP BY date_trunc('day', h.hour_utc)
+),";
+
+    /// <summary>
+    /// #11206: <see cref="PlanRiskRankStitchedSql"/> with the rollup's full days read from the io daily (<see cref="PlanRiskDailyPlaceholder"/>):
+    /// the days of [$8, $9) whose 24 hours all hold a CPU sample come from the io daily, one row a day, and every other hour of [$6, $7) from
+    /// the io hourly. The io hourly reads [$6, $8), [$9, $7) and each day of [$8, $9) that is not full as range scans, so the full days'
+    /// buckets are never decompressed. A day's io daily sums are its 24 io hourly buckets' sums, so the arm sums both sources' worker_time_sum
+    /// before it converts to ms once, and its rows are the stitched form's, ties included. The database pass takes the kept hashes as a
+    /// condition on every scan. $8 is at or below $9, else the two io hourly ranges overlap.
+    /// </summary>
+    internal static readonly string PlanRiskRankStitchedDaysSql = PlanRiskRankStitchedDaysSqlOver(PlanRiskRankHours);
+
+    /// <summary><see cref="PlanRiskRankStitchedDaysSql"/> over the caller's hours in $4 (#11048).</summary>
+    internal static readonly string PlanRiskRankStitchedDaysGivenHoursSql = PlanRiskRankStitchedDaysSqlOver(PlanRiskRankGivenHours);
+
+    private static string PlanRiskRankDayRollupScan(string time, bool byDatabase) => $@"
+        SELECT
+            f.query_hash,{(byDatabase ? @"
+            f.database_name," : "")}
+            f.worker_time_sum
+        FROM {CeilingsRollupPlaceholder}
+        WHERE f.server_id = $1
+        AND   {time}
+        AND   f.bucket IN (SELECT h.hour_utc FROM hours AS h)
+        AND   f.worker_time_sum IS NOT NULL
+        AND   f.query_hash IS NOT NULL{(byDatabase ? $@"
+        AND   f.query_hash = {PlanRiskRankKept}" : "")}";
+
+    /* The hash pass reads the whole days in one range scan. The database pass probes them once per kept hash, as the io daily is compressed
+       by query_hash. */
+    private static string PlanRiskRankDailyScan(bool byDatabase) => byDatabase ? $@"
+        SELECT
+            k.consumer_key AS query_hash,
+            q.database_name,
+            q.worker_time_sum
+        FROM ranked AS k
+        CROSS JOIN LATERAL
+        (
+            SELECT
+                d.database_name,
+                d.worker_time_sum
+            FROM {PlanRiskDailyPlaceholder}
+            WHERE d.server_id = $1
+            AND   d.query_hash = k.consumer_key
+            AND   d.bucket >= $8
+            AND   d.bucket < $9
+            AND   d.bucket IN (SELECT y.day_utc FROM days AS y WHERE y.whole)
+            AND   d.worker_time_sum IS NOT NULL
+            OFFSET 0
+        ) AS q" : $@"
+        SELECT
+            d.query_hash,
+            d.worker_time_sum
+        FROM {PlanRiskDailyPlaceholder}
+        WHERE d.server_id = $1
+        AND   d.bucket >= $8
+        AND   d.bucket < $9
+        AND   d.bucket IN (SELECT y.day_utc FROM days AS y WHERE y.whole)
+        AND   d.worker_time_sum IS NOT NULL
+        AND   d.query_hash IS NOT NULL";
+
+    private static string PlanRiskRankStitchedDaysSqlOver(string hoursCte) => PlanRiskRankSql(byDatabase => $@"
+{PlanRiskRankRawArm("s.collection_time >= $2 AND s.collection_time < $6", byDatabase)}
+    UNION ALL
+    SELECT
+        r.query_hash AS consumer_key,{(byDatabase ? @"
+        r.database_name," : "")}
+        sum(r.worker_time_sum)::double precision / 1000.0 AS cpu_ms
+    FROM
+    ({PlanRiskRankDailyScan(byDatabase)}
+        UNION ALL{PlanRiskRankDayRollupScan("f.bucket >= $6 AND f.bucket < $8", byDatabase)}
+        UNION ALL{PlanRiskRankDayRollupScan("f.bucket >= $9 AND f.bucket < $7", byDatabase)}
+        UNION ALL
+        SELECT
+            p.query_hash,{(byDatabase ? @"
+            p.database_name," : "")}
+            p.worker_time_sum
+        FROM days AS y
+        CROSS JOIN LATERAL
+        ({PlanRiskRankDayRollupScan("f.bucket >= y.day_utc AND f.bucket < y.day_utc + interval '1 day'", byDatabase)}
+            OFFSET 0
+        ) AS p
+        WHERE NOT y.whole
+    ) AS r{(byDatabase ? @"
+    GROUP BY r.query_hash, r.database_name" : @"
+    GROUP BY r.query_hash")}
+    UNION ALL
+{PlanRiskRankRawArm("s.collection_time >= $7 AND s.collection_time <= $3", byDatabase)}", hoursCte + PlanRiskRankDays);
+
+    /// <summary>
+    /// #11206: the full-day range [From, To) the rank reads from the io daily for its rollup's whole hours [<paramref name="rollupFrom"/>,
+    /// <paramref name="rollupTo"/>), or null to read them all from the rollup. Only a rollup read of the io hourly alone (<paramref name="relation"/>)
+    /// has a day range, as the io daily is built from it, and only where the coverage names the io daily for the days
+    /// (<see cref="RollupCoverage.IoDailyFor"/>) with a measured floor and ceiling: the range is the midnights inside the whole hours, at or
+    /// after the io daily's first day and with each day ending at or below its materialization ceiling. Which of those days are full is the
+    /// statement's to decide (<see cref="PlanRiskRankDays"/>), from the hours that hold a CPU sample.
+    /// </summary>
+    internal static (DateTime From, DateTime To)? PlanRiskDayRange(RollupCoverage coverage, string? relation, DateTime rollupFrom, DateTime rollupTo)
+    {
+        ArgumentNullException.ThrowIfNull(coverage);
+        const string daily = TimescaleSupport.QueryStatsIoDailyView;
+        if (!string.Equals(relation, "collect." + TimescaleSupport.QueryStatsIoHourlyView + " AS f", StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var from = CeilingDay(rollupFrom);
+        if (!string.Equals(coverage.IoDailyFor(TimescaleSupport.QueryStatsIntervalDailyView, from), daily, StringComparison.Ordinal)
+            || coverage.FloorOf(daily) is not DateTime floor
+            || coverage.CeilingOf(daily) is not DateTime ceiling)
+        {
+            return null;
+        }
+
+        var floorDay = CeilingDay(floor);
+        from = floorDay > from ? floorDay : from;
+        var to = rollupTo.Date < ceiling.Date ? rollupTo.Date : ceiling.Date;
+        return to > from
+            ? (DateTime.SpecifyKind(from, DateTimeKind.Unspecified), DateTime.SpecifyKind(to, DateTimeKind.Unspecified))
+            : null;
+    }
+
+    /// <summary><paramref name="t"/>'s midnight when it is one, else the next midnight.</summary>
+    private static DateTime CeilingDay(DateTime t) => t == t.Date ? t : t.Date.AddDays(1);
+
     /// <summary>
     /// The <paramref name="limit"/> query hashes with the most query_stats CPU at <paramref name="hoursUtc"/> inside [<paramref name="start"/>,
     /// <paramref name="end"/>) that hold a SQL Server CPU sample, most CPU first, ties to the smaller hash, ranked in one statement on the
@@ -588,14 +728,27 @@ LIMIT $5";
         var coverage = await coverageOf(postgres, cancellationToken);
         var (relation, rollupFrom, rollupTo) = await QueryRouteAsync(
             postgres, coverage, TimescaleSupport.QueryStatsHourlyView, TimescaleSupport.QueryStatsIoHourlyView, start, end, commandTimeoutSeconds, cancellationToken);
+        /* #11206: where the io hourly alone serves the whole hours and the io daily covers some of their days, the full days are read from
+           the io daily, 24 times fewer rows, in $8 and $9. Any other route reads today's statement. */
+        var days = relation is null ? null : PlanRiskDayRange(coverage, relation, rollupFrom, rollupTo);
         var sql = relation is null
             ? (hoursHoldCpu ? PlanRiskRankRawGivenHoursSql : PlanRiskRankRawSql)
-            : (hoursHoldCpu ? PlanRiskRankStitchedGivenHoursSql : PlanRiskRankStitchedSql).Replace(CeilingsRollupPlaceholder, relation, StringComparison.Ordinal);
+            : days is null
+                ? (hoursHoldCpu ? PlanRiskRankStitchedGivenHoursSql : PlanRiskRankStitchedSql).Replace(CeilingsRollupPlaceholder, relation, StringComparison.Ordinal)
+                : (hoursHoldCpu ? PlanRiskRankStitchedDaysGivenHoursSql : PlanRiskRankStitchedDaysSql)
+                    .Replace(CeilingsRollupPlaceholder, relation, StringComparison.Ordinal)
+                    .Replace(PlanRiskDailyPlaceholder, "collect." + TimescaleSupport.QueryStatsIoDailyView + " AS d", StringComparison.Ordinal);
         await using var command = CeilingsCommand(postgres, sql, serverId, start, end, hours, Math.Max(limit, 0), commandTimeoutSeconds);
         if (relation is not null)
         {
             command.Parameters.AddWithValue(DateTime.SpecifyKind(rollupFrom, DateTimeKind.Unspecified));
             command.Parameters.AddWithValue(DateTime.SpecifyKind(rollupTo, DateTimeKind.Unspecified));
+        }
+
+        if (days is { } dayRange)
+        {
+            command.Parameters.AddWithValue(dayRange.From);
+            command.Parameters.AddWithValue(dayRange.To);
         }
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
