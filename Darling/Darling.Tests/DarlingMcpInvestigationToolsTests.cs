@@ -432,6 +432,11 @@ public sealed class DarlingMcpInvestigationToolsTests
         [McpServerTool(Name = "get_investigation_reports"), System.ComponentModel.Description("Test-only: the reports read, masked by the tool.")]
         public static string Reports() => ReportsAnswer;
 
+        internal static string ClaimAnswer { get; set; } = "{}";
+
+        [McpServerTool(Name = "claim_investigation_request"), System.ComponentModel.Description("Test-only: a claim answer, the brief masked by the tool.")]
+        public static string Claim() => ClaimAnswer;
+
         [McpServerTool(Name = "other_tool"), System.ComponentModel.Description("Test-only: a text key outside the investigation tools.")]
         public static string Other() => new JsonObject { ["text"] = "the session's lock" }.ToJsonString();
     }
@@ -463,6 +468,45 @@ public sealed class DarlingMcpInvestigationToolsTests
 
         var other = await host.Client.CallToolAsync("other_tool", cancellationToken: TestContext.Current.CancellationToken);
         Assert.Equal("the session'?'", (string?)JsonNode.Parse(McpInProcessHost.TextOf(other))!["text"]);
+    }
+
+    /* #11269: a claim answer carries person_requests beside the brief. That is a person's own typed text and no tool masks it, so the host
+       filter must mask it by the table (text is a statement key): a quoted value becomes '?' at maskLiterals and the text is withheld at
+       metadataOnly. The brief's prose, which the tool masked as a sentence, is kept. The call goes through the real MCP pipeline with the
+       real host filter. */
+    [Theory]
+    [InlineData(McpDataDetail.MaskLiterals, "'?'")]
+    [InlineData(McpDataDetail.MetadataOnly, McpDataDetailMasker.WithheldText)]
+    public async Task ClaimThroughTheHostFilter_MasksAPersonsRequestText_AndKeepsTheBriefProse(McpDataDetail mode, string expectedRequestText)
+    {
+        var briefProse = mode == McpDataDetail.MaskLiterals ? "the session's lock" : McpDataDetailMasker.WithheldText;
+        ReportsProbeTools.ClaimAnswer = new JsonObject
+        {
+            ["status"] = "claimed",
+            ["brief"] = new JsonObject
+            {
+                ["earlier_reports"] = new JsonArray(new JsonObject { ["verdict"] = "real", ["root_cause"] = briefProse }),
+            },
+            ["person_requests"] = new JsonArray(new JsonObject
+            {
+                ["name"] = "a person",
+                ["grants"] = new JsonArray("view"),
+                ["text"] = "'abc'",
+            }),
+        }.ToJsonString();
+
+        await using var host = await McpInProcessHost.StartAsync(
+            [typeof(ReportsProbeTools)], _ => false, _ => null, installGuard: false, TestContext.Current.CancellationToken,
+            builder =>
+            {
+                builder.Services.AddSingleton(new McpDataDetailSetting(mode));
+                builder.WithRequestFilters(filters => filters.AddCallToolFilter(McpDataDetailFilter.Instance));
+            });
+
+        var claim = await host.Client.CallToolAsync("claim_investigation_request", cancellationToken: TestContext.Current.CancellationToken);
+        var served = JsonNode.Parse(McpInProcessHost.TextOf(claim))!;
+        Assert.Equal(expectedRequestText, (string?)served["person_requests"]![0]!["text"]);
+        Assert.Equal(briefProse, (string?)served["brief"]!["earlier_reports"]![0]!["root_cause"]);
     }
 
     [Fact]
