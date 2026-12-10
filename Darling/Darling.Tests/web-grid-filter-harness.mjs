@@ -92,6 +92,30 @@ const scenarios = {
     open(w2, 1); type(w2, "1,234");
     out.formatted = shown(w2);
   },
+  thousandsTerm() {
+    /* #11288: Contains reads the rendered text, which draws 1000 as 1,000. A number typed with its separators is one
+       term. Split at the comma it would match 100 (holds a 1) and 2,000 (holds a 000) as well. */
+    const nrows = [
+      { name: "k", a: 1000, b: 1, tags: [] },
+      { name: "h", a: 100, b: 1, tags: [] },
+      { name: "t", a: 2000, b: 1, tags: [] },
+      { name: "w", a: 10000, b: 1, tags: [] },
+      { name: "d", a: 5, b: 1, tags: [] },
+    ];
+    const run = (op, text) => {
+      globalThis.location = { hash: "#/server/a/th-" + op };
+      const w = build({}, nrows);
+      open(w, 1);
+      const sel = all(w).find((x) => x.className === "grid-filter-op");
+      sel.value = op; sel.fire("change");
+      type(w, text);
+      return shown(w);
+    };
+    out.contains = run("contains", "1,000");
+    out.notContains = run("notContains", "1,000");
+    out.containsList = run("contains", "1,000, 5");
+    out.containsSplit = run("contains", "1,0");
+  },
   ands() {
     globalThis.location = { hash: "#/server/a/and" };
     const w = build();

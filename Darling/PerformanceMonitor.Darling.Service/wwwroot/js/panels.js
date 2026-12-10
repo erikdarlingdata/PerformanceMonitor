@@ -774,6 +774,15 @@ function filterCellEmpty(c, raw, text) {
   return t === "" || t === "\u2014";
 }
 
+/* The terms of a Contains or Does not contain filter (#11288). A comma separates alternatives, except inside a number
+   written with thousands separators (an optional sign, 1 to 3 digits, one or more ",ddd" groups, an optional decimal
+   part: 1,000 or -12,345.6). Contains reads the rendered cell text and a number column renders 1,000 with its
+   separator, so typing what the cell shows has to stay one term and not split into 1 and 000. */
+const THOUSANDS_TERM = /\s*-?\d{1,3}(?:,\d{3})+(?:\.\d+)?(?=\s*(?:,|$))|[^,]+/g;
+function containsTerms(t) {
+  return (String(t).match(THOUSANDS_TERM) || []).map((x) => x.trim()).filter(Boolean);
+}
+
 /* Whether one cell passes one filter. `kind` is the column's sort kind, `text` the rendered cell text, `raw` the
    value the sort reads. A numeric operator needs a number on both sides; otherwise the row does not match. */
 function filterPasses(op, kind, term, c, raw, text) {
@@ -784,7 +793,7 @@ function filterPasses(op, kind, term, c, raw, text) {
   if (op === "contains" || op === "notContains") {
     /* A comma separates alternatives, as on the desktop (#11288): Contains matches a cell holding any of them, Does
        not contain passes a cell holding none of them. A blank cell holds none, so it passes Does not contain. */
-    const parts = t.split(",").map((x) => x.trim()).filter(Boolean);
+    const parts = containsTerms(t);
     if (!parts.length) return true;
     return op === "contains" ? parts.some((x) => lower.includes(x)) : parts.every((x) => !lower.includes(x));
   }

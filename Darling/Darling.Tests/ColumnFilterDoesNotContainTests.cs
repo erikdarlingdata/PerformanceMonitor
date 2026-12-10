@@ -83,6 +83,51 @@ public sealed class ColumnFilterDoesNotContainTests : IDisposable
         Assert.Equal(11, (int)FilterOperator.DoesNotContain);
     }
 
+    private sealed class NumberRow
+    {
+        public object? Value { get; set; }
+    }
+
+    private static bool PassesNumber(object? cell, FilterOperator op, string typed) =>
+        ColumnFilterMatcher.MatchesFilter(new NumberRow { Value = cell },
+            new ColumnFilterState { ColumnName = nameof(NumberRow.Value), Operator = op, Value = typed });
+
+    [Fact]
+    public void A_number_typed_with_thousands_separators_is_one_term_for_Contains()
+    {
+        // #11288: the desktop cell is the raw number, which has no separators, so 1,000 must match 1000 and 10000
+        // and not split into 1 and 000 (which would match 100 and 2000 too).
+        Assert.True(PassesNumber(1000, FilterOperator.Contains, "1,000"));
+        Assert.True(PassesNumber(10000, FilterOperator.Contains, "1,000"));
+        Assert.False(PassesNumber(100, FilterOperator.Contains, "1,000"));
+        Assert.False(PassesNumber(2000, FilterOperator.Contains, "1,000"));
+        Assert.True(PassesNumber(-12345.6, FilterOperator.Contains, "-12,345.6"));
+    }
+
+    [Fact]
+    public void A_number_typed_with_thousands_separators_is_one_term_for_Does_not_contain()
+    {
+        Assert.False(PassesNumber(1000, FilterOperator.DoesNotContain, "1,000"));
+        Assert.False(PassesNumber(10000, FilterOperator.DoesNotContain, "1,000"));
+        Assert.True(PassesNumber(100, FilterOperator.DoesNotContain, "1,000"));
+        Assert.True(PassesNumber(2000, FilterOperator.DoesNotContain, "1,000"));
+    }
+
+    [Fact]
+    public void A_thousands_number_inside_a_list_stays_whole_and_any_other_comma_still_splits()
+    {
+        Assert.True(PassesNumber(2000, FilterOperator.Contains, "1,000, 2,000"));
+        Assert.False(PassesNumber(100, FilterOperator.Contains, "1,000, 2,000"));
+        // 1,0 and 1,0000 are not thousands numbers: they split as before.
+        Assert.True(PassesNumber(100, FilterOperator.Contains, "1,0"));
+        Assert.True(PassesNumber(100, FilterOperator.Contains, "1,0000"));
+        Assert.False(Passes("db2", "db1, db2"));
+        Assert.True(ColumnFilterMatcher.MatchesFilter(new Row { Text = "db2" },
+            new ColumnFilterState { ColumnName = nameof(Row.Text), Operator = FilterOperator.Contains, Value = "db1, db2" }));
+        Assert.False(ColumnFilterMatcher.MatchesFilter(new Row { Text = "db3" },
+            new ColumnFilterState { ColumnName = nameof(Row.Text), Operator = FilterOperator.Contains, Value = "db1, db2" }));
+    }
+
     private string FilePath => Path.Combine(_directory, "filters.json");
 
     private ColumnFilterStore NewStore() => new(FilePath, debounce: TimeSpan.FromHours(1));

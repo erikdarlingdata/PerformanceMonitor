@@ -83,6 +83,19 @@ public sealed class GridFilterBehaviourTests
     }
 
     [Fact]
+    public void ANumberTypedWithItsSeparators_IsOneTerm_NotAList()
+    {
+        var r = Run("thousandsTerm");
+        // 1,000 keeps the cell that renders 1,000. It does not split into 1 and 000, which would also keep 100 (a 1),
+        // 2,000 (a 000) and 10,000 (both) (#11288).
+        Assert.Equal(new[] { "k" }, Arr(r, "contains"));
+        Assert.Equal(new[] { "h", "t", "w", "d" }, Arr(r, "notContains"));
+        Assert.Equal(new[] { "k", "d" }, Arr(r, "containsList"));
+        // 1,0 is not a thousands number: it still splits into 1 and 0.
+        Assert.Equal(new[] { "k", "h", "t", "w" }, Arr(r, "containsSplit"));
+    }
+
+    [Fact]
     public void SeveralFilters_CombineWithAnd()
     {
         var r = Run("ands");

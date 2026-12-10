@@ -9,6 +9,7 @@
 using System;
 using System.Globalization;
 using System.Linq;
+using System.Text.RegularExpressions;
 
 namespace PerformanceMonitor.Common;
 
@@ -77,8 +78,8 @@ public static class ColumnFilterMatcher
         // contains none of them, so it passes.
         return filter.Operator switch
         {
-            FilterOperator.Contains => terms.Any(t => stringValue.Contains(t, StringComparison.OrdinalIgnoreCase)),
-            FilterOperator.DoesNotContain => terms.All(t => !stringValue.Contains(t, StringComparison.OrdinalIgnoreCase)),
+            FilterOperator.Contains => ContainsTerms(filterValue).Any(t => HoldsTerm(stringValue, t)),
+            FilterOperator.DoesNotContain => ContainsTerms(filterValue).All(t => !HoldsTerm(stringValue, t)),
             FilterOperator.Equals => terms.Any(t => CompareValues(rawValue, t, (a, b) => a == b)),
             FilterOperator.NotEquals => terms.All(t => CompareValues(rawValue, t, (a, b) => a != b)),
             FilterOperator.GreaterThan => CompareNumeric(rawValue, filterValue, (a, b) => a > b),
@@ -89,6 +90,34 @@ public static class ColumnFilterMatcher
             FilterOperator.EndsWith => terms.Any(t => stringValue.EndsWith(t, StringComparison.OrdinalIgnoreCase)),
             _ => true
         };
+    }
+
+    // A number written with thousands separators: optional sign, 1 to 3 digits, one or more ",ddd" groups, optional
+    // decimal part (1,000 or -12,345.6). Only a whole comma-delimited term counts.
+    private static readonly Regex ThousandsTerm = new(
+        @"\s*-?\d{1,3}(?:,\d{3})+(?:\.\d+)?(?=\s*(?:,|$))|[^,]+",
+        RegexOptions.CultureInvariant);
+
+    private static readonly Regex ThousandsShape = new(
+        @"^-?\d{1,3}(?:,\d{3})+(?:\.\d+)?$",
+        RegexOptions.CultureInvariant);
+
+    // Terms of a Contains or Does not contain filter (#11288). A comma separates alternatives, except inside a
+    // number with thousands separators: the web grid shows 1,000 and a user who types it means that one value.
+    private static string[] ContainsTerms(string filterValue) =>
+        ThousandsTerm.Matches(filterValue)
+            .Select(m => m.Value.Trim())
+            .Where(t => t.Length > 0)
+            .ToArray();
+
+    // The cell value here is rawValue.ToString(), which carries no separators, so a thousands term is matched with
+    // them removed: 1,000 matches a raw 1000 (#11288). A raw string that holds the separators matches as typed.
+    private static bool HoldsTerm(string stringValue, string term)
+    {
+        if (stringValue.Contains(term, StringComparison.OrdinalIgnoreCase))
+            return true;
+        return ThousandsShape.IsMatch(term)
+            && stringValue.Contains(term.Replace(",", string.Empty), StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool IsValueEmpty(object? value)
