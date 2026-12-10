@@ -386,7 +386,7 @@ public static partial class TimescaleSupport
     /// read of 168 hours read as many blocks as an all-databases read. Spelled with ", " for the reason
     /// <see cref="CollectionLogSegmentBy"/> gives. The orderby is not set, so it stays what the table already had (<c>collection_time DESC</c>).
     /// </summary>
-    public const string FileIoStatsSegmentBy = CompressionSegmentByColumn + ", database_name";
+    public const string FileIoStatsSegmentBy = CompressionSegmentByColumn;
 
     /// <summary>
     /// How many chunks one run of the attention_events compression policy may compress (#9267): the policy config key
