@@ -92,10 +92,10 @@ public sealed class ViewerQueryStoreRollupSourceTests
     [Theory]
     [InlineData(3, 1, true, "edge margin 3 h, span 1 h, split arms")]
     [InlineData(2.5, 0.5, false, "edge margin 2.5 h, span 0.5 h, one arm, index not built")]
-    [InlineData(26, 1, true, "edge margin fell back to 26 h, span 1 h, split arms")]
-    [InlineData(26, 1, false, "edge margin fell back to 26 h, span 1 h, one arm, index not built")]
+    [InlineData(27.1666666667, 1, true, "edge margin fell back to 27.2 h, span 1 h, split arms")]
+    [InlineData(27.1666666667, 1, false, "edge margin fell back to 27.2 h, span 1 h, one arm, index not built")]
     [InlineData(3, 24, true, "edge margin 3 h, span fell back to 24 h, split arms")]
-    [InlineData(26, 24, false, "edge margin fell back to 26 h, span fell back to 24 h, one arm, index not built")]
+    [InlineData(27.1666666667, 24, false, "edge margin fell back to 27.2 h, span fell back to 24 h, one arm, index not built")]
     public void ASlowLoad_NamesTheEdgeMarginTheSpanAndTheArmsOfTheGridRead(double marginHours, double spanHours, bool splitBuilt, string expected)
     {
         var timer = new ViewerLoadTimer(0);

@@ -197,7 +197,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         var floor = (DateTime)(await QueryStoreIntervalWideBelowFloorLiveTests.ScalarAsync(rig.Connection,
             QueryStoreIntervalLatest.PlainTableFloorSql.Replace("$1", "@server_id", StringComparison.Ordinal), ct))!;
         Assert.Equal(rig.FirstDay.AddDays(-1), floor);
-        Assert.Equal(rig.FirstDay.AddHours(2), floor + QueryStoreIntervalWide.PurgeEdgeMargin);
+        Assert.Equal(rig.FirstDay.AddHours(3).AddMinutes(10), floor + QueryStoreIntervalWide.PurgeEdgeMargin);
     }
 
     private static Task BumpLateSeqAsync(Rig rig, DateTime day, CancellationToken ct) =>
@@ -286,11 +286,11 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         await using var rig = await StartAsync(ct);
         await BumpLateSeqAsync(rig, rig.FirstDay, ct);
         var (_, _, failureStart) = await ProductAsync(rig, ct);
-        var expected = await AllLiveAsync(rig, rig.FirstDay.AddHours(2), failureStart, ct);
+        var expected = await AllLiveAsync(rig, rig.FirstDay.AddHours(3).AddMinutes(10), failureStart, ct);
 
         await DropLatestOldestDaysAsync(rig, ct);
         var (rows, costStart, _) = await ProductAsync(rig, ct);
-        Assert.Equal(rig.FirstDay.AddHours(2), costStart);
+        Assert.Equal(rig.FirstDay.AddHours(3).AddMinutes(10), costStart);
         Assert.DoesNotContain(rows, r => r.QueryId == EarlyQuery && r.BaselineExecCount > 0);
         AssertSameAnswer(expected, rows);
     }
@@ -304,11 +304,11 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         await using var rig = await StartAsync(ct);
         await BumpLateSeqAsync(rig, rig.FirstDay.AddDays(1), ct);
         var (_, _, failureStart) = await ProductAsync(rig, ct);
-        var expected = await AllLiveAsync(rig, rig.FirstDay.AddHours(2), failureStart, ct);
+        var expected = await AllLiveAsync(rig, rig.FirstDay.AddHours(3).AddMinutes(10), failureStart, ct);
 
         await DropLatestOldestDaysAsync(rig, ct);
         var (rows, costStart, _) = await ProductAsync(rig, ct);
-        Assert.Equal(rig.FirstDay.AddHours(2), costStart);
+        Assert.Equal(rig.FirstDay.AddHours(3).AddMinutes(10), costStart);
         AssertSameAnswer(expected, rows);
     }
 

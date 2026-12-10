@@ -443,7 +443,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
         var row = Assert.Single(hit.GetProperty("regressions").EnumerateArray());
         Assert.Equal("timeouts", row.GetProperty("regression_reason").GetString());
         var held = (baselineEnd - failureStart).TotalHours;
-        Assert.InRange(held, 94.5, 95.1);
+        Assert.InRange(held, 93.4, 93.9);
         /* The payload rounds the rate to two decimals. */
         Assert.InRange(row.GetProperty("baseline_aborted_per_hour").GetDouble(), Math.Round(12 / held, 2) - 0.001, Math.Round(12 / held, 2) + 0.001);
         Assert.InRange(row.GetProperty("recent_aborted_per_hour").GetDouble(), (120 / 24.0) - 0.01, (120 / 24.0) + 0.01);
@@ -532,7 +532,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", null, ct);
             Assert.InRange(Math.Abs((failureStart - rig.OwnFailureStart).TotalSeconds), 0, 2);
             Assert.True(Math.Abs((failureStart - rig.OtherFailureStart).TotalHours) > 24, "the other server's older row must not set this server's start");
             held = (rig.Start - failureStart).TotalHours;
-            Assert.InRange(held, 94.5, 95.1);
+            Assert.InRange(held, 93.4, 93.9);
         }
         else
         {

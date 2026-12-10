@@ -419,7 +419,7 @@ ON CONFLICT (server_id) DO UPDATE SET filled_since = EXCLUDED.filled_since, appl
         await using var s = await SeedAsync(30, 360, ct);
         var plan = await ResolveAsync(s, ct);
         AssertTakesThePartialDay(s, plan);
-        Assert.Equal(TimeSpan.FromHours(8), s.Margin);
+        Assert.Equal(TimeSpan.FromHours(9) + TimeSpan.FromMinutes(10), s.Margin);
         Assert.Equal(s.Day0.AddHours(-8), QueryStoreRegressionBaseline.WithMeasuredHighStart(plan, s.Margin).RecentHighStart);
 
         var served = await RowsAsync(s, plan, ct);
