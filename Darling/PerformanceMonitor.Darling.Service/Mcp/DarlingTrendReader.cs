@@ -139,52 +139,37 @@ internal static class DarlingTrendReader
         bool StartOlderThanTier = false, int? TierKeepsDays = null);
 
     /// <summary>
-    /// #11325: the host object one query_hash belongs to and how many distinct query_hash values
-    /// <c>get_top_queries_by_cpu</c> with <c>group_by: "host_object"</c> joins for it over the same window.
+    /// #11325: the host object one query_hash belongs to, read the way <see cref="DarlingDataReader.TopQueriesByHostObjectSql"/>
+    /// reads it. The rollup is forced onto raw <c>query_stats</c> (the hourly rollups keep no host object), so this read uses the
+    /// same table, the same window edges and the same honest-row filter. A window raw no longer holds, or a hash with no host
+    /// object (ad-hoc rows keep host_object_name NULL), answers no row. A hash seen under more than one host object takes its
+    /// newest host object in the window. The hash is found through <c>idx_query_stats_server_hash_time</c>, a read of well under
+    /// a millisecond. The rollup's count of distinct hashes is not read here: no index bounds it, and it cost seconds on every
+    /// get_query_trend call for a proc-hosted hash.
     /// </summary>
-    public sealed record HostObjectMembership(string HostObjectName, int DistinctQueryHashes);
-
-    /// <summary>
-    /// #11325: the host object of one query_hash and the size of its rollup group, read the way
-    /// <see cref="DarlingDataReader.TopQueriesByHostObjectSql"/> reads them. The rollup is forced onto raw
-    /// <c>query_stats</c> (the hourly rollups keep no host object), groups proc-hosted rows by (database, host object)
-    /// and counts <c>COUNT(DISTINCT query_hash)</c> over interval-honest rows. This read uses the same table, the same
-    /// window edges, the same honest-row filter and the same count, so the two cannot disagree. A window raw no longer
-    /// holds, or a hash with no host object (ad-hoc rows keep host_object_name NULL), answers no row. A hash seen under
-    /// more than one host object takes its newest host object in the window. The hash is found through
-    /// <c>idx_query_stats_server_hash_time</c>, and the count reads only the rows of one database and one host object.
-    /// </summary>
-    internal const string HostObjectMembershipSql = $"""
-        WITH mine AS (
-            SELECT host_object_name
-            FROM query_stats
-            WHERE server_id = $1
-            AND   query_hash = $3
-            AND   database_name = $2
-            AND   collection_time > $4
-            AND   collection_time <= $5
-            AND   host_object_name IS NOT NULL
-            AND   {TimescaleSupport.IntervalHonestSourceFilter}
-            ORDER BY collection_time DESC, host_object_name
-            LIMIT 1
-        )
-        SELECT m.host_object_name,
-               (SELECT COUNT(DISTINCT q.query_hash)
-                FROM query_stats AS q
-                WHERE q.server_id = $1
-                AND   q.database_name = $2
-                AND   q.host_object_name = m.host_object_name
-                AND   q.collection_time > $4
-                AND   q.collection_time <= $5
-                AND   q.{TimescaleSupport.IntervalHonestSourceFilter}) AS distinct_query_hashes
-        FROM mine AS m
+    internal const string HostObjectSql = $"""
+        SELECT host_object_name
+        FROM query_stats
+        WHERE server_id = $1
+        AND   query_hash = $3
+        AND   database_name = $2
+        AND   collection_time > $4
+        AND   collection_time <= $5
+        AND   host_object_name IS NOT NULL
+        AND   {TimescaleSupport.IntervalHonestSourceFilter}
+        ORDER BY collection_time DESC, host_object_name
+        LIMIT 1
         """;
 
-    public static async Task<HostObjectMembership?> GetHostObjectMembershipAsync(
+    /// <summary>
+    /// #11325: not wrapped in a try/catch. It is an index read, and a swallowed error would hide a broken read behind an
+    /// answer that just lacks the host_object keys.
+    /// </summary>
+    public static async Task<string?> GetHostObjectAsync(
         NpgsqlDataSource postgres, int serverId, string databaseName, string queryHash, DateTime startUtc, DateTime endUtc,
         CancellationToken cancellationToken = default)
     {
-        await using var command = postgres.CreateCommand(HostObjectMembershipSql);
+        await using var command = postgres.CreateCommand(HostObjectSql);
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         DarlingMcpReadParameters.AddInt(command, serverId);
         DarlingMcpReadParameters.AddText(command, databaseName);
@@ -192,9 +177,7 @@ internal static class DarlingTrendReader
         DarlingMcpReadParameters.AddTimestamp(command, startUtc);
         DarlingMcpReadParameters.AddTimestamp(command, endUtc);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        return await reader.ReadAsync(cancellationToken) && !reader.IsDBNull(0)
-            ? new HostObjectMembership(reader.GetString(0), Convert.ToInt32(reader.GetValue(1)))
-            : null;
+        return await reader.ReadAsync(cancellationToken) && !reader.IsDBNull(0) ? reader.GetString(0) : null;
     }
 
     /// <summary>

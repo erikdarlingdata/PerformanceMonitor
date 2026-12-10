@@ -594,51 +594,36 @@ FULL OUTER JOIN baseline_period b
         }
     }
 
-    /// <summary>#11325: the host object one query_hash belongs to and how many distinct query_hash values share it in the window.</summary>
-    public sealed record HostObjectMembership(string HostObjectName, int DistinctQueryHashes);
-
     /// <summary>
-    /// #11325: the host object of one query_hash and how many distinct query_hash values the store holds for that host object in the
-    /// same window, as Darling's twin reads them (DarlingTrendReader.HostObjectMembershipSql): the same table, the interval-honest rows
-    /// (a stored interval of 0 is a restart row, as <see cref="GetQueryStatsSlicerDataAsync"/> leaves it out), and one database. A hash with no
-    /// host object (ad-hoc rows keep host_object_name NULL) answers null. A hash seen under more than one host object takes its
-    /// newest host object in the window.
+    /// #11325: the host object of one query_hash, as Darling's twin reads it (DarlingTrendReader.HostObjectSql): the same table, the
+    /// interval-honest rows (a stored interval of 0 is a restart row, as <see cref="GetQueryStatsSlicerDataAsync"/> leaves it out), and
+    /// one database. A hash with no host object (ad-hoc rows keep host_object_name NULL) answers null. A hash seen under more than one
+    /// host object takes its newest host object in the window. The count of distinct hashes the host object holds is not read: no
+    /// index bounds it. Not wrapped in a try/catch, so an error in this read is an error and not an answer without the host_object keys.
     /// </summary>
-    public async Task<HostObjectMembership?> GetHostObjectMembershipAsync(
+    public async Task<string?> GetHostObjectAsync(
         int serverId, string databaseName, string queryHash, int hoursBack = 24, DateTime? asOfUtc = null)
     {
         var (startTime, endTime) = GetTimeRange(hoursBack, null, null, asOfUtc);
 
         return await ReadWindowSkippingEmptyArchiveAsync("query_stats", "collection_time", startTime, ReadAsync, CancellationToken.None);
 
-        async Task<HostObjectMembership?> ReadAsync(string relation)
+        async Task<string?> ReadAsync(string relation)
         {
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
         command.CommandText = @"
-WITH mine AS (
-    SELECT host_object_name
-    FROM v_query_stats
-    WHERE server_id = $1
-    AND   database_name = $2
-    AND   query_hash = $3
-    AND   collection_time > $4
-    AND   collection_time <= $5
-    AND   host_object_name IS NOT NULL
-    AND   sample_interval_seconds IS DISTINCT FROM 0
-    ORDER BY collection_time DESC, host_object_name
-    LIMIT 1
-)
-SELECT m.host_object_name,
-       (SELECT COUNT(DISTINCT q.query_hash)
-        FROM v_query_stats AS q
-        WHERE q.server_id = $1
-        AND   q.database_name = $2
-        AND   q.host_object_name = m.host_object_name
-        AND   q.collection_time > $4
-        AND   q.collection_time <= $5
-        AND   q.sample_interval_seconds IS DISTINCT FROM 0) AS distinct_query_hashes
-FROM mine AS m";
+SELECT host_object_name
+FROM v_query_stats
+WHERE server_id = $1
+AND   database_name = $2
+AND   query_hash = $3
+AND   collection_time > $4
+AND   collection_time <= $5
+AND   host_object_name IS NOT NULL
+AND   sample_interval_seconds IS DISTINCT FROM 0
+ORDER BY collection_time DESC, host_object_name
+LIMIT 1";
 
         command.CommandText = SwapArchiveView(command.CommandText, "query_stats", relation);
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
@@ -648,9 +633,7 @@ FROM mine AS m";
         command.Parameters.Add(new DuckDBParameter { Value = endTime });
 
         using var reader = await command.ExecuteReaderAsync();
-        return await reader.ReadAsync() && !reader.IsDBNull(0)
-            ? new HostObjectMembership(reader.GetString(0), Convert.ToInt32(reader.GetValue(1)))
-            : null;
+        return await reader.ReadAsync() && !reader.IsDBNull(0) ? reader.GetString(0) : null;
         }
     }
 

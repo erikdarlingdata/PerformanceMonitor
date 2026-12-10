@@ -24,8 +24,9 @@ namespace PerformanceMonitor.Darling.Tests;
 /// #11325: <c>get_query_trend</c> ties a hash to the host object the <c>group_by: "host_object"</c> rollup joins it into.
 ///
 /// <para><b>The defect.</b> Dynamic SQL with per-value literals splits one statement across many hashes, so one hash's trend is
-/// a small share of the procedure's cost. The rollup shows the procedure and its hash count, but nothing tied the hash a user
-/// brought to that row, and an agent that read both still answered that it could not name the query.</para>
+/// a small share of the procedure's cost. The rollup shows the procedure, but nothing tied the hash a user brought to that row,
+/// and an agent that read both still answered that it could not name the query. The rollup's count of distinct hashes is not
+/// read by get_query_trend: no index bounds it, and it cost seconds per call.</para>
 /// </summary>
 [Collection("live-postgres")]
 public sealed class QueryTrendHostObjectLiveTests
@@ -36,7 +37,7 @@ public sealed class QueryTrendHostObjectLiveTests
     private const string Proc = "API.GetInventoryWithLabsV5";
 
     [Fact]
-    public async Task QueryTrend_NamesTheHostObjectAndTheRollupsHashCount_AndLeavesAnAdHocHashAlone_AgainstDevPostgres()
+    public async Task QueryTrend_NamesTheHostObject_AndLeavesAnAdHocHashAlone_AgainstDevPostgres()
     {
         var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
@@ -63,32 +64,31 @@ public sealed class QueryTrendHostObjectLiveTests
             await PlantAsync(connection, ct, now.AddMinutes(-6), "0xFRAG4", Proc, 100L);
             await PlantAsync(connection, ct, now.AddMinutes(-5), "0xOTHER1", "dbo.SomethingElse", 40L);
             await PlantAsync(connection, ct, now.AddMinutes(-4), "0xADHOC1", null, 250L);
-            /* The same hash text in a different database must not join this database's group. */
-            await PlantAsync(connection, ct, now.AddMinutes(-3), "0xFRAG5", Proc, 100L, database: "otherdb");
+            /* The same hash text in a different database, under a host object of its own and newer than this database's row,
+               must not change the answer for this database. */
+            await PlantAsync(connection, ct, now.AddMinutes(-3), "0xFRAG2", "API.GetInventoryWithLabsV5", 100L, database: "otherdb");
+            await PlantAsync(connection, ct, now.AddMinutes(-2), "0xFRAG2", "dbo.NotTheSameProc", 100L, database: "otherdb");
 
-            /* The rollup's own answer for the same window, to compare the two reads. */
+            /* The rollup's own answer for the same window: the host object it joins this hash into is the one named. */
             var rolled = await DarlingDataReader.GetTopQueriesByCpuAsync(
                 postgres, ServerId, now.AddHours(-24), now.AddMinutes(5), top: 20, databaseName: Db,
                 rollUpByHostObject: true, cancellationToken: ct);
-            var rolledProc = Assert.Single(rolled, r => r.HostObjectName == Proc);
-            Assert.Equal(4, rolledProc.DistinctQueryHashes);
+            Assert.Single(rolled, r => r.HostObjectName == Proc);
 
-            /* A fragment of the procedure: the host object and the rollup's hash count come back, with the pointer. */
+            /* A fragment of the procedure: the host object comes back, with the pointer and without a hash count. */
             var frag = JsonDocument.Parse(await DarlingMcpTrendTools.GetQueryTrend(postgres, "0xFRAG2", Db, ServerName)).RootElement;
             Assert.Equal(Proc, frag.GetProperty("host_object").GetString());
-            Assert.Equal(rolledProc.DistinctQueryHashes, frag.GetProperty("host_object_distinct_query_hashes").GetInt32());
+            Assert.False(frag.TryGetProperty("host_object_distinct_query_hashes", out _), frag.GetRawText());
             var note = frag.GetProperty("host_object_note").GetString()!;
             Assert.Contains("get_top_queries_by_cpu", note, StringComparison.Ordinal);
             Assert.Contains("host_object", note, StringComparison.Ordinal);
             /* Everything else of the answer is the hash's own history. */
             Assert.Equal(1, frag.GetProperty("data_points").GetInt32());
 
-            /* A hash that belongs to a host object alone in its group says so too, with a count of one. */
             var other = JsonDocument.Parse(await DarlingMcpTrendTools.GetQueryTrend(postgres, "0xOTHER1", Db, ServerName)).RootElement;
             Assert.Equal("dbo.SomethingElse", other.GetProperty("host_object").GetString());
-            Assert.Equal(1, other.GetProperty("host_object_distinct_query_hashes").GetInt32());
 
-            /* An ad-hoc hash has no host object: the answer carries none of the three keys, as it did before. */
+            /* An ad-hoc hash has no host object: the answer carries none of the host_object keys, as it did before. */
             var adHoc = JsonDocument.Parse(await DarlingMcpTrendTools.GetQueryTrend(postgres, "0xADHOC1", Db, ServerName)).RootElement;
             Assert.Equal(1, adHoc.GetProperty("data_points").GetInt32());
             Assert.False(adHoc.TryGetProperty("host_object", out _), adHoc.GetRawText());

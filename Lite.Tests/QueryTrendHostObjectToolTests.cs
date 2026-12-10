@@ -20,8 +20,8 @@ using Xunit;
 namespace PerformanceMonitorLite.Tests;
 
 /// <summary>
-/// #11325: Lite's <c>get_query_trend</c> ties a hash to the host object it belongs to, with the number of distinct hashes the
-/// store holds for that host object in the window. Dynamic SQL with per-value literals splits one statement across many hashes,
+/// #11325: Lite's <c>get_query_trend</c> ties a hash to the host object it belongs to. It does not count the hashes the store
+/// holds for that host object: no index bounds that count. Dynamic SQL with per-value literals splits one statement across many hashes,
 /// so one hash's trend is a small share of the procedure's cost. Run through the real tool over a real DuckDB.
 /// </summary>
 public sealed class QueryTrendHostObjectToolTests : IClassFixture<SharedDuckDbFixture>, IDisposable
@@ -65,7 +65,7 @@ public sealed class QueryTrendHostObjectToolTests : IClassFixture<SharedDuckDbFi
     }
 
     [Fact]
-    public async Task AHashOfAHostObject_NamesTheHostObjectAndItsHashCount_AndAnAdHocHashIsAnsweredAsBefore()
+    public async Task AHashOfAHostObject_NamesTheHostObject_AndAnAdHocHashIsAnsweredAsBefore()
     {
         var service = new LocalDataService(_duckDb);
         var asOf = new DateTime(2026, 11, 5, 12, 0, 0, DateTimeKind.Utc);
@@ -78,23 +78,24 @@ public sealed class QueryTrendHostObjectToolTests : IClassFixture<SharedDuckDbFi
         await SeedAsync(at.AddMinutes(4), "0xFRAG4", Proc);
         await SeedAsync(at.AddMinutes(5), "0xOTHER1", "dbo.SomethingElse");
         await SeedAsync(at.AddMinutes(6), "0xADHOC1", null);
-        /* The same host object in another database must not join this database's group. */
-        await SeedAsync(at.AddMinutes(7), "0xFRAG5", Proc, database: "OtherDb");
+        /* The same hash text in another database, under a host object of its own and newer than this database's row, must not
+           change the answer for this database. */
+        await SeedAsync(at.AddMinutes(7), "0xFRAG2", Proc, database: "OtherDb");
+        await SeedAsync(at.AddMinutes(8), "0xFRAG2", "dbo.NotTheSameProc", database: "OtherDb");
 
         var frag = JsonDocument.Parse(await McpQueryTools.GetQueryTrend(
             service, _serverManager, "0xFRAG2", Database, ServerName, 24, asOf.ToString("o"))).RootElement;
         Assert.False(frag.TryGetProperty("status", out _), frag.GetRawText());
         Assert.Equal(Proc, frag.GetProperty("host_object").GetString());
-        Assert.Equal(4, frag.GetProperty("host_object_distinct_query_hashes").GetInt32());
-        Assert.Contains("get_top_queries_by_cpu", frag.GetProperty("host_object_note").GetString()!, StringComparison.Ordinal);
+        Assert.False(frag.TryGetProperty("host_object_distinct_query_hashes", out _), frag.GetRawText());
+        Assert.Contains("get_top_procedures_by_cpu", frag.GetProperty("host_object_note").GetString()!, StringComparison.Ordinal);
         Assert.Equal(1, frag.GetProperty("data_points").GetInt32());
 
         var other = JsonDocument.Parse(await McpQueryTools.GetQueryTrend(
             service, _serverManager, "0xOTHER1", Database, ServerName, 24, asOf.ToString("o"))).RootElement;
         Assert.Equal("dbo.SomethingElse", other.GetProperty("host_object").GetString());
-        Assert.Equal(1, other.GetProperty("host_object_distinct_query_hashes").GetInt32());
 
-        /* An ad-hoc hash has no host object: none of the three keys, as before. */
+        /* An ad-hoc hash has no host object: none of the host_object keys, as before. */
         var adHoc = JsonDocument.Parse(await McpQueryTools.GetQueryTrend(
             service, _serverManager, "0xADHOC1", Database, ServerName, 24, asOf.ToString("o"))).RootElement;
         Assert.Equal(1, adHoc.GetProperty("data_points").GetInt32());
