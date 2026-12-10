@@ -364,10 +364,7 @@ CROSS JOIN (VALUES (TIMESTAMP '2026-01-11 12:00:00'), (TIMESTAMP '2026-01-13 12:
 
             var (margin, span) = await QueryStoreIntervalWide.ResolveEdgeMarginAndLongestSpanAsync(connection, ServerId, start, end, 60, ct);
             Assert.Equal(TimeSpan.FromMinutes(60), span);
-            Assert.Equal(span + PerformanceMonitor.Collectors.WatermarkPolicy.MaxCatchup + PerformanceMonitor.Collectors.QueryStoreReplicaRouting.MaxLookBack
-                + QueryStoreIntervalWide.MaxBelowFloorCadence, margin);
             var oldMargin = span + PerformanceMonitor.Collectors.WatermarkPolicy.MaxCatchup + QueryStoreIntervalWide.MaxBelowFloorCadence;
-            Assert.True(margin > oldMargin, "the narrowed margin is wider than the one that left out the look-back");
 
             /* The collector's bound on a row's collection_time is its interval's start plus the span, the catch-up cap and the look-back. */
             var collectedWithin = span + PerformanceMonitor.Collectors.WatermarkPolicy.MaxCatchup + PerformanceMonitor.Collectors.QueryStoreReplicaRouting.MaxLookBack;

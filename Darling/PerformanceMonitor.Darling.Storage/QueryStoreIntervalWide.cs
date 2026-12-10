@@ -699,7 +699,7 @@ SELECT EXISTS
     /// </summary>
     public static TimeSpan EdgeMarginFor(TimeSpan longestSpan)
     {
-        var margin = longestSpan + WatermarkPolicy.MaxCatchup + QueryStoreReplicaRouting.MaxLookBack + MaxBelowFloorCadence;
+        var margin = longestSpan + MaxBelowFloorCadence + WatermarkPolicy.MaxCatchup;
         return margin > PurgeEdgeMargin ? PurgeEdgeMargin : margin;
     }
 
