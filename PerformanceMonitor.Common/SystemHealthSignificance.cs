@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.RegularExpressions;
 
 namespace PerformanceMonitor.Common;
 
@@ -39,7 +40,7 @@ namespace PerformanceMonitor.Common;
 ///
 /// <para>Pure and dependency-free (over the Common records) so it is unit-testable without a live store.</para>
 /// </summary>
-public static class SystemHealthSignificance
+public static partial class SystemHealthSignificance
 {
     /// <summary>
     /// sp_HealthParser severe-error cutoff under <c>@warnings_only = 1</c>: severity &gt;= 19
@@ -178,6 +179,53 @@ public static class SystemHealthSignificance
         }
 
         return records;
+    }
+
+    /// <summary>
+    /// The record the memory-broker reads count and gate a stored event by (#11244): <see cref="SystemHealthParser.ParseMemoryBroker"/>
+    /// (or <paramref name="shred"/>) for an event that can be a SHRINK, and for any other well-shaped event a record that carries only its
+    /// notification, because a STABLE or GROW event is counted and then dropped by the gate, and nothing of it is shown. A window holds many
+    /// of those for each SHRINK, and shredding them was most of what the read cost. The counts and the significant rows are those of
+    /// shredding every event: the notification is read without shredding only from an event in the one shape SQL Server writes
+    /// (<see cref="PlainBrokerEvent"/>), which is well formed by that shape and spells nothing with a reference, CDATA or markup. Any other
+    /// event, and any with no notification node, is shredded.
+    /// <para>The stub is for counting and the gate only. Never show it: it has no event time or other field.</para>
+    /// </summary>
+    public static MemoryBrokerRecord? ShredBrokerForCounting(string xml, Func<string, MemoryBrokerRecord?>? shred = null)
+    {
+        shred ??= SystemHealthParser.ParseMemoryBroker;
+        if (TryReadPlainNotification(xml, out var notification) && !string.Equals(notification, BrokerShrinkNotification, StringComparison.Ordinal))
+            return new MemoryBrokerRecord { Notification = notification };
+
+        return shred(xml);
+    }
+
+    /// <summary>
+    /// The one shape a stored broker event has: an <c>event</c> element, then <c>data</c> elements (a name, an optional type, a value, an optional text), each
+    /// a flat run of printable ASCII with no ampersand or angle bracket in it (so no reference, CDATA, comment or other markup, no carriage return to fold and no
+    /// character the XML reader could refuse). Whitespace between the elements is allowed. A match is well formed whatever else the event holds.
+    /// </summary>
+    [GeneratedRegex(
+        "\\A<event name=\"[A-Za-z0-9_]+\" package=\"[A-Za-z0-9_]+\" timestamp=\"[0-9TZ:.+-]+\">[ \\t\\r\\n]*"
+        + "(?:<data name=\"[A-Za-z0-9_]+\">(?:<type name=\"[A-Za-z0-9_]+\" package=\"[A-Za-z0-9_]+\"/>)?<value>[\\x20-\\x25\\x27-\\x3B\\x3D\\x3F-\\x7E]*</value>(?:<text>[\\x20-\\x25\\x27-\\x3B\\x3D\\x3F-\\x7E]*</text>)?</data>[ \\t\\r\\n]*)*"
+        + "</event>[ \\t\\r\\n]*\\z",
+        RegexOptions.CultureInvariant)]
+    private static partial Regex PlainBrokerEvent();
+
+    private const string NotificationNode = "<data name=\"notification\">";
+
+    private static bool TryReadPlainNotification(string xml, out string notification)
+    {
+        notification = string.Empty;
+        var node = xml.IndexOf(NotificationNode, StringComparison.Ordinal);
+        if (node < 0 || !PlainBrokerEvent().IsMatch(xml))
+            return false;
+
+        const string open = "<value>";
+        var start = xml.IndexOf(open, node, StringComparison.Ordinal) + open.Length;
+        var end = xml.IndexOf("</value>", start, StringComparison.Ordinal);
+        notification = xml.Substring(start, end - start);
+        return true;
     }
 
     /// <summary>The start of the notification followed by markup, for each place XML can split the word: <c>S&lt;</c>, <c>SH&lt;</c> and so on.</summary>
