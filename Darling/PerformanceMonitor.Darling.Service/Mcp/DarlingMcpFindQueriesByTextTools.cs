@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Globalization;
+using System.Linq;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -203,7 +204,24 @@ public sealed class DarlingMcpFindQueriesByTextTools
     /// <para>The match is the inner statement, on the text table alone, and its cap is applied there. <c>last_seen</c> is the liveness stamp
     /// the fetch probe keeps in <c>query_store_text_seen</c> (<see cref="QueryStoreTextSeen"/>), read by primary key for the at most $4 rows
     /// of the page, or the text row's own stamp where that is the newer one or the text has no row there.</para></summary>
-    internal const string QueryStoreSql = @"
+    internal static readonly string QueryStoreSql = BuildQueryStoreSql(0);
+
+    /// <summary>#11214: <see cref="QueryStoreSql"/> with the trigram index handed only <paramref name="pieces"/> selective pieces of the
+    /// pattern ($5, and $6 when there are two), and the whole pattern tested on the rows they return. The trigram index reads the posting list
+    /// of every trigram a pattern carries, so a long pattern of common words costs the most where it should cost the least. A piece is a
+    /// run of letters and digits of the pattern (<see cref="IndexPieces"/>), so it holds no LIKE metacharacter and is a necessary part of the
+    /// match: the rows it returns hold every match. The whole pattern is then judged as <c>(t.query_sql_text || '') ILIKE</c>, the form
+    /// #7674 uses, which the opclass cannot serve, so the planner cannot fold it back into the index scan and the answer is today's
+    /// <c>ILIKE</c> on the escaped pattern, row for row. Zero pieces is today's statement.</summary>
+    internal static string BuildQueryStoreSql(int pieces)
+    {
+        var index = pieces == 0
+            ? "    AND   t.query_sql_text ILIKE '%' || $3 || '%'"
+            : string.Join(
+                Environment.NewLine,
+                Enumerable.Range(0, pieces).Select(i => $"    AND   t.query_sql_text ILIKE '%' || ${5 + i} || '%'"))
+              + Environment.NewLine + "    AND   (t.query_sql_text || '') ILIKE '%' || $3 || '%'";
+        return @"
 SELECT m.database_name,
        m.query_id,
        m.query_hash,
@@ -220,7 +238,7 @@ FROM
     FROM query_store_text AS t
     WHERE t.server_id = $1
     AND   ($2::text IS NULL OR t.database_name = $2)
-    AND   t.query_sql_text ILIKE '%' || $3 || '%'
+" + index + @"
     ORDER BY t.database_name, t.query_id
     LIMIT $4
 ) AS m
@@ -229,6 +247,124 @@ LEFT JOIN query_store_text_seen AS s
   AND s.database_name = m.database_name
   AND s.query_id = m.query_id
 ORDER BY m.database_name, m.query_id";
+    }
+
+    private static readonly string[] QueryStoreSqlByPieces = [QueryStoreSql, BuildQueryStoreSql(1), BuildQueryStoreSql(2)];
+
+    /// <summary>#11214: the Query Store statement for <paramref name="pattern"/> and the pieces it binds as $5 and $6. Pieces are handed out only
+    /// when <paramref name="indexReady"/> (the Query Store text trigram index is <c>Ready</c>): with no index a piece narrows nothing, but its
+    /// <c>ILIKE</c> lowers the planner's row estimate, and that estimate decides between walking the key in <c>ORDER BY</c> order to the cap and
+    /// reading the whole scope and sorting it. Not Ready is <see cref="QueryStoreSql"/> and no pieces, the statement a store without the index has
+    /// always run.</summary>
+    internal static (string Sql, string[] Pieces) QueryStoreStatementFor(string pattern, bool indexReady)
+    {
+        if (!indexReady)
+        {
+            return (QueryStoreSql, []);
+        }
+
+        var pieces = IndexPieces(pattern);
+        return (QueryStoreSqlByPieces[pieces.Length], pieces);
+    }
+
+    /// <summary>#11214: whether the Query Store text trigram index is <c>Ready</c> (exists and is valid), so the statement may hand it pieces. Asked
+    /// only when the option is on and the pattern has a piece: with the option off, the default, or no piece, the answer is false without a read of
+    /// the store, so the statement is the one a store without the index has always run. A state read that fails is false too.</summary>
+    private static async Task<bool> QueryStoreIndexReadyAsync(
+        NpgsqlDataSource postgres, string pattern, QueryTextTrigramIndexTracker tracker, CancellationToken cancellationToken)
+    {
+        var option = tracker.Read();
+        if (!option.Configured || !option.Enabled || IndexPieces(pattern).Length == 0)
+        {
+            return false;
+        }
+
+        try
+        {
+            await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+            var health = await QueryStoreTextTrigramIndex.ReadHealthAsync(connection, tracker, cancellationToken);
+            return health.Status == TrigramIndexStatus.Ready;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>#11214: a pattern shorter than this keeps <see cref="QueryStoreSql"/> as it is: a short pattern carries few trigrams, so reading
+    /// them all is cheap, and a piece of it can be one common trigram that reads more than the whole pattern does.</summary>
+    internal const int IndexPiecesMinPatternLength = 24;
+
+    /// <summary>#11214: the most pieces handed to the trigram index.</summary>
+    internal const int IndexPiecesMax = 2;
+
+    /// <summary>#11214: the shortest piece handed to the index: six characters. A shorter piece carries one or two trigrams, and those are the
+    /// common ones (a short word such as <c>the</c> or <c>value</c>): the index then returns thousands of candidates and the recheck reads
+    /// every one, which costs more than the pattern's own trigrams did. A pattern with no run of six letters and digits keeps today's
+    /// statement.</summary>
+    private const int IndexPieceMinLength = 6;
+
+    /// <summary>#11214: words that stand in nearly every statement, so a piece that is one of them narrows nothing. A piece this drops is
+    /// never wrong to drop: the whole pattern is still tested on the rows the other pieces return.</summary>
+    private static readonly HashSet<string> CommonSqlWords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "select", "from", "where", "and", "not", "null", "join", "inner", "left", "right", "outer", "cross", "full", "apply", "union", "all",
+        "distinct", "top", "order", "group", "having", "into", "values", "insert", "update", "delete", "set", "case", "when", "then", "else",
+        "end", "exists", "like", "between", "with", "nolock", "option", "recompile", "declare", "exec", "execute", "create", "alter", "drop",
+        "table", "index", "view", "over", "partition", "rows", "asc", "desc", "int", "bigint", "varchar", "nvarchar", "datetime", "bit",
+        "dbo", "sys", "count", "sum", "min", "max", "avg", "isnull", "coalesce", "cast", "convert",
+    };
+
+    /// <summary>#11214: the pieces of <paramref name="pattern"/> to hand the trigram index: its runs of letters and digits that are six
+    /// characters or more (<see cref="IndexPieceMinLength"/>) and not a <see cref="CommonSqlWords"/> word, the longest <see cref="IndexPiecesMax"/> of them (the longer a
+    /// piece, the more trigrams it carries and the rarer they are together), earlier first among equals, each once whatever its case. None
+    /// (today's statement) when the pattern is under <see cref="IndexPiecesMinPatternLength"/> characters, when no piece survives, or when
+    /// the one piece is the whole pattern, which would only add a second test of the same text. The letter and digit test is the one
+    /// <see cref="PatternHasTrigram"/> uses, so a piece is a word pg_trgm reads whole.</summary>
+    internal static string[] IndexPieces(string pattern)
+    {
+        if (pattern.Length < IndexPiecesMinPatternLength)
+        {
+            return [];
+        }
+
+        var found = new List<string>();
+        var word = new StringBuilder();
+        foreach (var rune in pattern.EnumerateRunes())
+        {
+            if (Rune.IsLetterOrDigit(rune) || Rune.GetUnicodeCategory(rune) == UnicodeCategory.LetterNumber)
+            {
+                word.Append(rune.ToString());
+                continue;
+            }
+
+            Keep(word, found);
+        }
+
+        Keep(word, found);
+        var pieces = found
+            .Select((piece, at) => (piece, at))
+            .OrderByDescending(x => x.piece.Length)
+            .ThenBy(x => x.at)
+            .Take(IndexPiecesMax)
+            .Select(x => x.piece)
+            .ToArray();
+        return pieces.Length == 1 && string.Equals(pieces[0], pattern, StringComparison.OrdinalIgnoreCase) ? [] : pieces;
+
+        static void Keep(StringBuilder word, List<string> found)
+        {
+            if (word.Length >= IndexPieceMinLength)
+            {
+                var piece = word.ToString();
+                if (!CommonSqlWords.Contains(piece) && !found.Contains(piece, StringComparer.OrdinalIgnoreCase))
+                {
+                    found.Add(piece);
+                }
+            }
+
+            word.Clear();
+        }
+    }
 
     /// <summary>Plan-cache text of one span of the raw tier. $1 server_id, $2 database or null, $3 the escaped pattern, $4 the rows still wanted
     /// (the page cap + 1 less the rows earlier spans found), $5 and $6 the span's floor and ceiling (naive UTC, floor inclusive), $7 and $8 the
@@ -902,9 +1038,21 @@ ORDER BY kind, last_collected DESC, query_hash, database_name";
             object queryStore;
             try
             {
+                /* #11214: a long pattern hands the trigram index its selective pieces only (IndexPieces) and tests the whole pattern on what they return. */
+                var queryStoreIndexReady = await QueryStoreIndexReadyAsync(postgres, text, queryStoreTextTracker ?? QueryStoreTextTrigramIndex.SharedTracker, cancellationToken);
+                var (queryStoreSql, pieces) = QueryStoreStatementFor(text, queryStoreIndexReady);
                 queryStore = await RunSourceAsync(
-                    postgres, QueryStoreSql, queryStoreBudget, limit, p => BindOneServer(p, resolved.ServerId, database, escaped, limit, null), QueryStoreHorizon,
-                    QueryStoreStoppedAdvice(database, (queryStoreTextTracker ?? QueryStoreTextTrigramIndex.SharedTracker).Read()),
+                    postgres, queryStoreSql, queryStoreBudget, limit,
+                    p =>
+                    {
+                        BindOneServer(p, resolved.ServerId, database, escaped, limit, null);
+                        foreach (var piece in pieces)
+                        {
+                            p.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = piece });
+                        }
+                    },
+                    QueryStoreHorizon,
+                    QueryStoreStoppedAdvice(database, queryStoreIndexReady ? text : "", (queryStoreTextTracker ?? QueryStoreTextTrigramIndex.SharedTracker).Read()),
                     r => (Database: r.GetString(0), QueryId: r.GetInt64(1), Hash: r.IsDBNull(2) ? null : r.GetString(2), LastSeen: r.GetDateTime(3),
                         Stored: r.IsDBNull(4) ? null : r.GetString(4)),
                     raw =>
@@ -1064,7 +1212,7 @@ ORDER BY kind, last_collected DESC, query_hash, database_name";
                     return new SourceStatement(
                         PlanCacheSql, p => BindPlanCacheSpan(p, serverId, database, escaped, wanted, span, collected, judgedDigests, judgedVerdicts));
                 },
-                StoppedAdvice(database),
+                StoppedAdvice(database, text),
                 completedSteps => completedSteps == 0
                     ? $"before the newest span of the {RawTierDays} raw tier had been searched"
                     : $"after the newest {DescribeSearched(completedSteps, floor, now)} of the {RawTierDays} raw tier had been searched, newest first, and the rest had not",
@@ -1446,15 +1594,22 @@ ORDER BY kind, last_collected DESC, query_hash, database_name";
         return lead + state + tail;
     }
 
-    private static string StoppedAdvice(string? database) =>
+    /// <summary>#11214: a pattern this long is not told to be longer: its stop came from the common pieces it carries, so the advice is to lead
+    /// with a rare name.</summary>
+    internal const int LongPatternLength = 30;
+
+    private static string StoppedAdvice(string? database, string pattern) =>
         database is null
             ? "Name a database with database_name to narrow the search; one server and one database is much faster."
-            : "The database named is large; use a longer, more specific pattern.";
+            : pattern.Length < LongPatternLength
+                ? "The database named is large; use a longer, more specific pattern."
+                : "The database named is large, and the pattern is already long, so the stop came from its common pieces (keywords and everyday words match most texts). "
+                  + "Put a rare name, such as a table, column or procedure name, in the pattern in place of the common words.";
 
     /// <summary>#8570: the Query Store source's stopped advice, which also names the Query Store text index: how to turn it on when the option is
     /// off, and where its state is when the option is on (a stopped search with the option on is one the index was not ready for, or a pattern
     /// common enough that the planner walks the key). Reads only this process's tracker, never the store. Pure.</summary>
-    internal static string QueryStoreStoppedAdvice(string? database, QueryTextTrigramIndexTracker.Snapshot snapshot)
+    internal static string QueryStoreStoppedAdvice(string? database, string pattern, QueryTextTrigramIndexTracker.Snapshot snapshot)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         var index = !snapshot.Configured
@@ -1462,7 +1617,7 @@ ORDER BY kind, last_collected DESC, query_hash, database_name";
             : snapshot.Enabled
                 ? " The trigram index on the Query Store text is turned on; get_store_metrics query_store_text_index says whether it is ready."
                 : " The opt-in trigram index on the Query Store text makes this search an index read: update_service_flags query_store_text_trigram_index_enabled, or queryStoreTextTrigramIndexEnabled in darling.json.";
-        return StoppedAdvice(database) + index;
+        return StoppedAdvice(database, pattern) + index;
     }
 
     /// <summary>One plan-cache row as the statement hands it back, before the judge sees its text.</summary>
