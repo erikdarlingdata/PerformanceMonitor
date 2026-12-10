@@ -104,6 +104,47 @@ public sealed class McpToolSearchTests
         Assert.DoesNotContain("call_tool", note, StringComparison.Ordinal);
     }
 
+    private static string[] NamesOf(string answer)
+    {
+        using var document = JsonDocument.Parse(answer);
+        return document.RootElement.GetProperty("tools").EnumerateArray().Select(t => t.GetString()!).ToArray();
+    }
+
+    /// <summary>#11237: punctuation on either end of a query word is not part of it, so a question passed as typed answers the same tools
+    /// in the same order as its bare words, over Lite's real tools. The shared rank rules are tested in Darling.Tests.McpToolSearchTests.</summary>
+    [Theory]
+    [InlineData("(blocking)", "blocking")]
+    [InlineData("blocking?", "blocking")]
+    [InlineData("Deadlock.", "deadlock")]
+    [InlineData("\"get_wait_stats\",", "get_wait_stats")]
+    [InlineData("what is (blocking)?", "what is blocking")]
+    public void AQueryWordWithPunctuationOnIt_AnswersTheSameToolsInTheSameOrderAsTheBareWord(string punctuated, string bare)
+    {
+        var tools = McpToolsListBudgetTests.BuildServedTools().Tools;
+
+        var plain = NamesOf(McpToolSearch.Render(tools, bare, "names", McpToolSearch.MaxLimit));
+        var typed = NamesOf(McpToolSearch.Render(tools, punctuated, "names", McpToolSearch.MaxLimit));
+
+        Assert.NotEmpty(plain);
+        Assert.Equal(plain, typed);
+    }
+
+    /// <summary>#11237: a query with no letter, digit or underscore in it has no words, so it is answered exactly as an empty query.</summary>
+    [Theory]
+    [InlineData("?")]
+    [InlineData("(), ;")]
+    [InlineData("?! ... --")]
+    public void AQueryOfOnlyPunctuation_IsAnsweredAsAnEmptyQuery(string query)
+    {
+        var tools = McpToolsListBudgetTests.BuildServedTools().Tools;
+
+        var answer = McpToolSearch.Render(tools, query, "names", null);
+
+        using var document = JsonDocument.Parse(answer);
+        Assert.Equal("error", document.RootElement.GetProperty("status").GetString());
+        Assert.Equal(McpToolSearch.Render(tools, string.Empty, "names", null), answer);
+    }
+
     [Fact]
     public async Task WithWritesOn_TheWriteToolsAreNamed()
     {
