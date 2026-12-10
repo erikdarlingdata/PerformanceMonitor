@@ -1310,8 +1310,8 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$
     private static JsonElement Parse(string json) => JsonDocument.Parse(json).RootElement.Clone();
 
     /// <summary>What a seeded UTC instant looks like on the payload: the store holds a naive timestamp, and the
-    /// tools emit it with <c>ToString("o")</c> on a <c>Kind = Unspecified</c> value, so no <c>Z</c>.</summary>
-    private static string Stamp(DateTime utc) => DateTime.SpecifyKind(utc, DateTimeKind.Unspecified).ToString("o");
+    /// tools emit it with <c>ToString("o")</c> on a <c>Kind = Unspecified</c> value through <c>McpHelpers.FormatUtcInstant</c> (#11216), so it ends in <c>Z</c>.</summary>
+    private static string Stamp(DateTime utc) => DateTime.SpecifyKind(utc, DateTimeKind.Utc).ToString("o");
 
     /// <summary>Now, truncated to the second. DuckDB's TIMESTAMP is microsecond-precision and a .NET tick is
     /// 100 ns, so an untruncated anchor round-trips with its last digit gone and every stamp equality below
