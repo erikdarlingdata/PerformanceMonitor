@@ -1261,7 +1261,7 @@ public static class QueryStoreRegressionBaseline
                 AND   l.collection_time <= $3
                 AND   l.first_execution_time >= $2 - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}}
                 AND   l.first_execution_time <= $3 + {{QueryStoreIntervalWide.FirstExecUpperSlackSql}}
-                AND   l.last_execution_time < $2
+                AND   l.last_execution_time >= $2
                 AND   ($4::text[] IS NULL OR l.database_name = ANY($4))
                 AND   l.database_name = f.database_name AND l.query_id = f.query_id)
 """;
