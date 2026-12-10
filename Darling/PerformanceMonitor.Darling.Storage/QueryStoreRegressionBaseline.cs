@@ -822,8 +822,9 @@ public static class QueryStoreRegressionBaseline
     public static string Statement(bool wide, bool useDailyTotals, bool regularFromLatest = false, bool recentFromDaily = false)
     {
         var recent = wide && regularFromLatest && recentFromDaily;
+        var suffix = recent ? RecentDaysSuffixSql : wide ? (regularFromLatest ? LatestSuffixSql : WideSuffixSql) : SuffixSql;
         return (wide ? TableArmsSql(regularFromLatest, recent) : RawArmsSql)
-            + "\n" + AggregatesSql(useDailyTotals, recent) + "\n" + (recent ? RecentDaysSuffixSql : SuffixSql);
+            + "\n" + AggregatesSql(useDailyTotals) + "\n" + suffix;
     }
 
     /// <summary>
@@ -864,20 +865,32 @@ public static class QueryStoreRegressionBaseline
             AND   ($4::text[] IS NULL OR database_name = ANY($4))
         ),
         deduped_baseline AS (
-            SELECT database_name, query_id, plan_id, execution_count, avg_duration_us, avg_cpu_time_us, 1 AS rn
+            /* #11220: summed per plan here, so the aggregates after it add partial sums. The products stay numeric inside the
+               sums: a per-row bigint product can pass 2^63. */
+            SELECT database_name, query_id, plan_id,
+                   SUM(CAST(execution_count AS numeric)) AS execs,
+                   SUM(CAST(avg_cpu_time_us AS numeric) * execution_count) AS cpu_us,
+                   SUM(CAST(avg_duration_us AS numeric) * execution_count) AS dur_us
             FROM latest
             WHERE rn = 1
             AND   execution_type_desc = 'Regular'
             AND   last_execution_time >= @@B
             AND   last_execution_time < $2
             AND   NOT (CAST(last_execution_time AS date) = ANY(@@DAYS))
+            GROUP BY database_name, query_id, plan_id
         ),
         deduped_recent AS (
-            SELECT database_name, query_id, plan_id, query_text, execution_count, avg_duration_us, avg_cpu_time_us, last_execution_time, 1 AS rn
+            /* #11220: per plan, with no text: the sample is read after the aggregates, for the rows the statement keeps (flagged_t). */
+            SELECT database_name, query_id, plan_id,
+                   SUM(CAST(execution_count AS numeric)) AS execs,
+                   SUM(CAST(avg_cpu_time_us AS numeric) * execution_count) AS cpu_us,
+                   SUM(CAST(avg_duration_us AS numeric) * execution_count) AS dur_us,
+                   MAX(last_execution_time) AS last_execution_time
             FROM latest
             WHERE rn = 1
             AND   execution_type_desc = 'Regular'
             AND   last_execution_time >= $2
+            GROUP BY database_name, query_id, plan_id
         ),
         nonregular_rows AS (
             /* #5506: the Aborted and Exception rows, the same dedupe, both sides in one set. is_recent splits them at the
@@ -930,8 +943,9 @@ public static class QueryStoreRegressionBaseline
     /// <summary>The recent arm of <see cref="RecentDaysArmsSql"/>: two live ranges and the daily totals of the recent days.</summary>
     private static string RecentFromDailyCte => $$"""
         deduped_recent AS MATERIALIZED (
-            SELECT database_name, query_id, plan_id, query_text, CAST(execution_count AS numeric) AS execs,
-                   CAST(avg_cpu_time_us AS numeric) * execution_count AS cpu_us, CAST(avg_duration_us AS numeric) * execution_count AS dur_us, last_execution_time
+            SELECT database_name, query_id, plan_id, SUM(CAST(execution_count AS numeric)) AS execs,
+                   SUM(CAST(avg_cpu_time_us AS numeric) * execution_count) AS cpu_us, SUM(CAST(avg_duration_us AS numeric) * execution_count) AS dur_us,
+                   MAX(last_execution_time) AS last_execution_time
             FROM {{QueryStoreIntervalLatest.TableName}}
             WHERE server_id = $1
             AND   collection_time >= @@B
@@ -941,11 +955,13 @@ public static class QueryStoreRegressionBaseline
             AND   last_execution_time >= $2
             AND   {{RecentNotInTotalsSql}}
             AND   ($4::text[] IS NULL OR database_name = ANY($4))
+            GROUP BY database_name, query_id, plan_id
 
             UNION ALL
 
-            SELECT database_name, query_id, plan_id, query_text, CAST(execution_count AS numeric) AS execs,
-                   CAST(avg_cpu_time_us AS numeric) * execution_count AS cpu_us, CAST(avg_duration_us AS numeric) * execution_count AS dur_us, last_execution_time
+            SELECT database_name, query_id, plan_id, SUM(CAST(execution_count AS numeric)) AS execs,
+                   SUM(CAST(avg_cpu_time_us AS numeric) * execution_count) AS cpu_us, SUM(CAST(avg_duration_us AS numeric) * execution_count) AS dur_us,
+                   MAX(last_execution_time) AS last_execution_time
             FROM {{QueryStoreIntervalLatest.TableName}}
             WHERE server_id = $1
             AND   collection_time >= @@B
@@ -955,14 +971,17 @@ public static class QueryStoreRegressionBaseline
             AND   last_execution_time >= $2
             AND   {{RecentNotInTotalsSql}}
             AND   ($4::text[] IS NULL OR database_name = ANY($4))
+            GROUP BY database_name, query_id, plan_id
 
             UNION ALL
 
-            SELECT d.database_name, d.query_id, d.plan_id, CAST(NULL AS text) AS query_text, d.execs, d.cpu_us_sum AS cpu_us, d.dur_us_sum AS dur_us, d.last_exec AS last_execution_time
+            SELECT d.database_name, d.query_id, d.plan_id, SUM(d.execs) AS execs, SUM(d.cpu_us_sum) AS cpu_us, SUM(d.dur_us_sum) AS dur_us,
+                   MAX(d.last_exec) AS last_execution_time
             FROM plan_regression_daily AS d
             WHERE d.server_id = $1
             AND   d.day = ANY(@@RDAYS)
             AND   ($4::text[] IS NULL OR d.database_name = ANY($4))
+            GROUP BY d.database_name, d.query_id, d.plan_id
         ),
         """;
 
@@ -982,7 +1001,8 @@ public static class QueryStoreRegressionBaseline
            into a one-time filter and that scan never runs. It holds for every row the arm could keep, so the answer is unchanged. */
         var arms = $$"""
         WITH deduped_baseline AS (
-            SELECT database_name, query_id, plan_id, execution_count, avg_duration_us, avg_cpu_time_us, 1 AS rn
+            SELECT database_name, query_id, plan_id, SUM(CAST(execution_count AS numeric)) AS execs,
+                   SUM(CAST(avg_cpu_time_us AS numeric) * execution_count) AS cpu_us, SUM(CAST(avg_duration_us AS numeric) * execution_count) AS dur_us
             FROM {{regular}}
             WHERE server_id = $1{{onlyRegular}}
             AND   first_execution_time >= @@B - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}}
@@ -992,10 +1012,12 @@ public static class QueryStoreRegressionBaseline
             AND   last_execution_time < $2
             AND   NOT (CAST(last_execution_time AS date) = ANY(@@DAYS))
             AND   ($4::text[] IS NULL OR database_name = ANY($4))
+            GROUP BY database_name, query_id, plan_id
 
             UNION ALL
 
-            SELECT database_name, query_id, plan_id, execution_count, avg_duration_us, avg_cpu_time_us, 1 AS rn
+            SELECT database_name, query_id, plan_id, SUM(CAST(execution_count AS numeric)) AS execs,
+                   SUM(CAST(avg_cpu_time_us AS numeric) * execution_count) AS cpu_us, SUM(CAST(avg_duration_us AS numeric) * execution_count) AS dur_us
             FROM {{regular}}
             WHERE server_id = $1{{onlyRegular}}
             AND   first_execution_time >= @@HIGH
@@ -1004,9 +1026,12 @@ public static class QueryStoreRegressionBaseline
             AND   last_execution_time < $2
             AND   NOT (CAST(last_execution_time AS date) = ANY(@@DAYS))
             AND   ($4::text[] IS NULL OR database_name = ANY($4))
+            GROUP BY database_name, query_id, plan_id
         ),
         {{recentCte}}
-            SELECT database_name, query_id, plan_id, query_text, execution_count, avg_duration_us, avg_cpu_time_us, last_execution_time, 1 AS rn
+            SELECT database_name, query_id, plan_id, SUM(CAST(execution_count AS numeric)) AS execs,
+                   SUM(CAST(avg_cpu_time_us AS numeric) * execution_count) AS cpu_us, SUM(CAST(avg_duration_us AS numeric) * execution_count) AS dur_us,
+                   MAX(last_execution_time) AS last_execution_time
             FROM {{regular}}
             WHERE server_id = $1{{onlyRegular}}
             AND   collection_time >= @@B
@@ -1015,6 +1040,7 @@ public static class QueryStoreRegressionBaseline
             AND   first_execution_time <= $3 + {{QueryStoreIntervalWide.FirstExecUpperSlackSql}}
             AND   last_execution_time >= $2
             AND   ($4::text[] IS NULL OR database_name = ANY($4))
+            GROUP BY database_name, query_id, plan_id
         ),
         nonregular_rows AS (
             /* #5506: the Aborted and Exception rows of the baseline and the recent window, read live in one scan. The predicate
@@ -1057,13 +1083,14 @@ public static class QueryStoreRegressionBaseline
                 d.database_name,
                 d.query_id,
                 d.plan_id,
-                d.execs AS execs,
-                d.cpu_us_sum AS cpu_us,
-                d.dur_us_sum AS dur_us
+                SUM(d.execs) AS execs,
+                SUM(d.cpu_us_sum) AS cpu_us,
+                SUM(d.dur_us_sum) AS dur_us
             FROM plan_regression_daily AS d
             WHERE d.server_id = $1
             AND   d.day = ANY(@@DAYS)
             AND   ($4::text[] IS NULL OR d.database_name = ANY($4))
+            GROUP BY d.database_name, d.query_id, d.plan_id
 
             UNION ALL
 
@@ -1074,11 +1101,10 @@ public static class QueryStoreRegressionBaseline
                 b.database_name,
                 b.query_id,
                 b.plan_id,
-                CAST(b.execution_count AS numeric) AS execs,
-                CAST(b.avg_cpu_time_us AS numeric) * b.execution_count AS cpu_us,
-                CAST(b.avg_duration_us AS numeric) * b.execution_count AS dur_us
+                b.execs,
+                b.cpu_us,
+                b.dur_us
             FROM deduped_baseline AS b
-            WHERE b.rn = 1
 """;
 
     /// <summary>
@@ -1087,97 +1113,20 @@ public static class QueryStoreRegressionBaseline
     /// so a store without it still answers) unioned with the live half's weighted totals; <c>baseline_performance</c> and
     /// <c>recent_performance</c> both divide the sum of cost by the sum of executions, the weighted per-execution average
     /// (before this the baseline was an average of interval averages). Cost is CPU and duration only: logical reads are not
-    /// read.
+    /// read. #11220: each part is already summed per plan (the arms group before they are unioned), so these steps add partial sums,
+    /// and no aggregate carries the query text.
     /// </summary>
-    public static string AggregatesSql(bool useDailyTotals, bool recentPreWeighted = false) =>
+    public static string AggregatesSql(bool useDailyTotals) =>
         "        baseline_parts AS (\n" + (useDailyTotals ? DailyPartSql : "") + LivePartSql + "        ),\n"
-        + (recentPreWeighted ? s_aggregatesTailPreWeightedSql : AggregatesTailSql);
-
-    /// <summary>Today's <c>recent_performance</c>, which weights each interval's averages by its count.</summary>
-    private const string RecentPerformanceSql = """
-        recent_performance AS (
-            /* #9148: per plan first, then per query, as baseline_performance is. */
-            SELECT
-                database_name,
-                query_id,
-                MAX(query_text_sample) AS query_text_sample,
-                CAST(SUM(dur_us) AS double precision) / NULLIF(SUM(execs), 0) / 1000.0 AS avg_duration_ms,
-                CAST(SUM(cpu_us) AS double precision) / NULLIF(SUM(execs), 0) / 1000.0 AS avg_cpu_time_ms,
-                CAST(SUM(execs) AS bigint) AS exec_count,
-                CAST(COUNT(plan_id) AS integer) AS plan_count,
-                MAX(last_execution_time) AS last_execution_time
-            FROM
-            (
-                SELECT
-                    database_name,
-                    query_id,
-                    plan_id,
-                    MAX(query_text) AS query_text_sample,
-                    SUM(CAST(avg_duration_us AS numeric) * execution_count) AS dur_us,
-                    SUM(CAST(avg_cpu_time_us AS numeric) * execution_count) AS cpu_us,
-                    SUM(execution_count) AS execs,
-                    MAX(last_execution_time) AS last_execution_time
-                FROM deduped_recent
-                WHERE rn = 1
-                GROUP BY database_name, query_id, plan_id
-            ) AS recent_plans
-            GROUP BY database_name, query_id
-        ),
-        """;
-
-    /// <summary>
-    /// <c>recent_performance</c> over the recent-days arm (#5506), whose rows are already weighted. The same numeric sums and
-    /// the same casts as <see cref="RecentPerformanceSql"/>: the sum of <c>CAST(avg AS numeric) * execution_count</c> per
-    /// interval and the daily <c>cpu_us_sum</c>, built by that expression, add up exactly, so the output is the same.
-    /// </summary>
-    private const string RecentPerformancePreWeightedSql = """
-        recent_performance AS (
-            /* #9148: per plan first, then per query, as baseline_performance is. */
-            SELECT
-                database_name,
-                query_id,
-                MAX(query_text_sample) AS query_text_sample,
-                CAST(SUM(dur_us) AS double precision) / NULLIF(SUM(execs), 0) / 1000.0 AS avg_duration_ms,
-                CAST(SUM(cpu_us) AS double precision) / NULLIF(SUM(execs), 0) / 1000.0 AS avg_cpu_time_ms,
-                CAST(SUM(execs) AS bigint) AS exec_count,
-                CAST(COUNT(plan_id) AS integer) AS plan_count,
-                MAX(last_execution_time) AS last_execution_time
-            FROM
-            (
-                SELECT
-                    database_name,
-                    query_id,
-                    plan_id,
-                    MAX(query_text) AS query_text_sample,
-                    SUM(dur_us) AS dur_us,
-                    SUM(cpu_us) AS cpu_us,
-                    SUM(execs) AS execs,
-                    MAX(last_execution_time) AS last_execution_time
-                FROM deduped_recent
-                GROUP BY database_name, query_id, plan_id
-            ) AS recent_plans
-            GROUP BY database_name, query_id
-        ),
-        """;
-
-    private static readonly string s_aggregatesTailPreWeightedSql = PreWeightedTail();
-
-    private static string PreWeightedTail()
-    {
-        if (!AggregatesTailSql.Contains(RecentPerformanceSql, StringComparison.Ordinal))
-        {
-            throw new InvalidOperationException("#5506: recent_performance was not found in the aggregates");
-        }
-
-        return AggregatesTailSql.Replace(RecentPerformanceSql, RecentPerformancePreWeightedSql, StringComparison.Ordinal);
-    }
+        + AggregatesTailSql;
 
     private const string AggregatesTailSql = """
         baseline_performance AS (
             /* #9148: summed per plan first, then per query. COUNT(DISTINCT plan_id) over the parts forced a sort of every part
                row (315,000 on a measured store, about 1.3 s of the read); the per-plan step hashes them to one row per plan and
                the second step counts those rows. The sums are exact numeric sums, so they add up to the same totals, and a NULL
-               plan_id is one group that COUNT(plan_id) skips, as COUNT(DISTINCT) did. */
+               plan_id is one group that COUNT(plan_id) skips, as COUNT(DISTINCT) did.
+               #11220: each part is summed per plan before the UNION, and this step sums those partial sums again by plan. */
             SELECT
                 database_name,
                 query_id,
@@ -1194,11 +1143,12 @@ public static class QueryStoreRegressionBaseline
             GROUP BY database_name, query_id
         ),
         recent_performance AS (
-            /* #9148: per plan first, then per query, as baseline_performance is. */
+            /* #9148: per plan first, then per query, as baseline_performance is. #11220: deduped_recent's arms are already summed
+               per plan with their cost weighted per row, so this adds partial sums (a plan in two arms is one row after the
+               first GROUP BY) and carries no text: the sample is read after the aggregates, in flagged_t. */
             SELECT
                 database_name,
                 query_id,
-                MAX(query_text_sample) AS query_text_sample,
                 CAST(SUM(dur_us) AS double precision) / NULLIF(SUM(execs), 0) / 1000.0 AS avg_duration_ms,
                 CAST(SUM(cpu_us) AS double precision) / NULLIF(SUM(execs), 0) / 1000.0 AS avg_cpu_time_ms,
                 CAST(SUM(execs) AS bigint) AS exec_count,
@@ -1210,13 +1160,11 @@ public static class QueryStoreRegressionBaseline
                     database_name,
                     query_id,
                     plan_id,
-                    MAX(query_text) AS query_text_sample,
-                    SUM(CAST(avg_duration_us AS numeric) * execution_count) AS dur_us,
-                    SUM(CAST(avg_cpu_time_us AS numeric) * execution_count) AS cpu_us,
-                    SUM(execution_count) AS execs,
+                    SUM(dur_us) AS dur_us,
+                    SUM(cpu_us) AS cpu_us,
+                    SUM(execs) AS execs,
                     MAX(last_execution_time) AS last_execution_time
                 FROM deduped_recent
-                WHERE rn = 1
                 GROUP BY database_name, query_id, plan_id
             ) AS recent_plans
             GROUP BY database_name, query_id
@@ -1267,7 +1215,86 @@ public static class QueryStoreRegressionBaseline
     /// error rows cannot push the cost rows past the cap, and a store with no cost regression still shows its failures. Cost rows
     /// come first in the output.</para>
     /// </summary>
-    public static readonly string SuffixSql = Suffix("f.query_text_sample", "r.query_text_sample");
+    public static readonly string SuffixSql = Suffix("f.query_text_sample", "r.query_text_sample", RawTextSelect, RawTextJoin);
+
+    /// <summary><see cref="SuffixSql"/> over the interval table (#11220): the recent arm's text sample, read for the flagged keys
+    /// only (<see cref="TableTextProbe"/>).</summary>
+    private static readonly string WideSuffixSql = Suffix("f.query_text_sample", "r.query_text_sample", TableTextProbe(false), "");
+
+    /// <summary><see cref="WideSuffixSql"/> on <c>query_store_interval_latest</c>.</summary>
+    private static readonly string LatestSuffixSql = Suffix("f.query_text_sample", "r.query_text_sample", TableTextProbe(true), "");
+
+    /// <summary>
+    /// #11220: the raw form's text sample. <c>MAX(query_text)</c> over the rows <c>deduped_recent</c> sums (the latest snapshot per
+    /// interval, Regular, from the window start), grouped to the key and joined to the flagged keys only, so the recent aggregate
+    /// carries no text. A NULL key matches nothing, as the old <c>recent_performance</c> join did.
+    /// </summary>
+    private const string RawTextSelect = "t.query_text_sample";
+
+    private const string RawTextJoin = """
+
+            LEFT JOIN
+            (
+                SELECT l.database_name, l.query_id, MAX(l.query_text) AS query_text_sample
+                FROM latest AS l
+                WHERE l.rn = 1
+                AND   l.execution_type_desc = 'Regular'
+                AND   l.last_execution_time >= $2
+                GROUP BY l.database_name, l.query_id
+            ) AS t ON t.database_name = f.database_name AND t.query_id = f.query_id
+""";
+
+    /// <summary>
+    /// #11220: the interval table's text sample for the flagged key <c>f</c>: <c>MAX(query_text)</c> over exactly the rows the recent arm
+    /// of <see cref="TableArms"/> sums (the same predicates, plus the key), a probe of the table's
+    /// <c>(server_id, database_name, query_id, first_execution_time)</c> index. A key with no such row is not in
+    /// <c>recent_performance</c> either, and both give NULL.
+    /// </summary>
+    private static string TableTextProbe(bool regularFromLatest)
+    {
+        var regular = regularFromLatest ? QueryStoreIntervalLatest.TableName : QueryStoreIntervalWide.TableName;
+        var onlyRegular = regularFromLatest ? "" : "\n                AND   l.execution_type_desc = 'Regular'";
+        return $$"""
+(SELECT MAX(l.query_text) FROM {{regular}} AS l
+                WHERE l.server_id = $1{{onlyRegular}}
+                AND   l.collection_time >= @@B
+                AND   l.collection_time <= $3
+                AND   l.first_execution_time >= $2 - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}}
+                AND   l.first_execution_time <= $3 + {{QueryStoreIntervalWide.FirstExecUpperSlackSql}}
+                AND   l.last_execution_time >= $2
+                AND   ($4::text[] IS NULL OR l.database_name = ANY($4))
+                AND   l.database_name = f.database_name AND l.query_id = f.query_id)
+""";
+    }
+
+    /// <summary>
+    /// #11220: the recent-days form's sample of its two live ranges for the flagged key <c>f</c>: <c>GREATEST</c> of the two ranges'
+    /// <c>MAX(query_text)</c>, over the rows each range of <see cref="RecentFromDailyCte"/> sums (the daily totals carry no text).
+    /// <see cref="RecentDaysSuffixSql"/> adds the days' own sample where the text table has none.
+    /// </summary>
+    private static string RecentDaysLiveTextProbe() => $$"""
+GREATEST(
+               (SELECT MAX(l.query_text) FROM {{QueryStoreIntervalLatest.TableName}} AS l
+                WHERE l.server_id = $1
+                AND   l.collection_time >= @@B
+                AND   l.collection_time <= $3
+                AND   l.first_execution_time >= $2 - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}}
+                AND   l.first_execution_time < @@RLOW
+                AND   l.last_execution_time >= $2
+                AND   {{RecentNotInTotalsSql}}
+                AND   ($4::text[] IS NULL OR l.database_name = ANY($4))
+                AND   l.database_name = f.database_name AND l.query_id = f.query_id),
+               (SELECT MAX(l.query_text) FROM {{QueryStoreIntervalLatest.TableName}} AS l
+                WHERE l.server_id = $1
+                AND   l.collection_time >= @@B
+                AND   l.collection_time <= $3
+                AND   l.first_execution_time >= @@RHIGH
+                AND   l.first_execution_time <= $3 + {{QueryStoreIntervalWide.FirstExecUpperSlackSql}}
+                AND   l.last_execution_time >= $2
+                AND   {{RecentNotInTotalsSql}}
+                AND   ($4::text[] IS NULL OR l.database_name = ANY($4))
+                AND   l.database_name = f.database_name AND l.query_id = f.query_id))
+""";
 
     /// <summary>The comments around the self-statement test in <c>qualified</c>, so <see cref="WithSelfKeys"/> finds it in any form of
     /// <see cref="Statement"/>. Both callers apply <see cref="WithSelfKeys"/> BEFORE <see cref="QueryStoreIntervalWide.WithEdgeMargin"/>,
@@ -1288,8 +1315,8 @@ public static class QueryStoreRegressionBaseline
     /// this test hides it. That case does not occur on a store today: under the separate text fetch the inline text is NULL, and the
     /// rows that carried it before the cutover were dropped at collection when they carried the marker. The recent-days form's extra
     /// sample from latest is not read here, for the same reason. <c>f.query_text_sample</c> is hardcoded although <see cref="Suffix"/>
-    /// takes the sample as a parameter: it resolves through <c>flagged AS f</c> to <c>joined</c>'s <c>r.query_text_sample</c>, so it
-    /// exists in every form, the pre-weighted recent-days one included.
+    /// takes the sample as a parameter: it resolves through <c>flagged_t AS f</c> (#11220), where the sample is read for the flagged
+    /// keys after the aggregates, so it exists in every form, the recent-days one included.
     /// </summary>
     private static readonly string SelfKeysTest =
         QueryStoreSelfStatement.NotSelfOfKey("$1", "f.database_name", "f.query_id") + " AND " + QueryStoreSelfStatement.NotSelfOfText("f.query_text_sample");
@@ -1311,13 +1338,13 @@ public static class QueryStoreRegressionBaseline
 
     /// <summary>
     /// <see cref="SuffixSql"/> for the recent-days form (#5506). The daily totals hold no <c>query_text</c>, so the
-    /// <c>MAX(query_text)</c> sample covers only the live ranges. Where the text table has no row for the key (the only
+    /// <c>MAX(query_text)</c> sample (<see cref="RecentDaysLiveTextProbe"/>, read in <c>flagged_t</c> since #11220) covers only the live ranges. Where the text table has no row for the key (the only
     /// place the sample is read: the self-statement test and the projection), the recent days' own <c>MAX(query_text)</c>
     /// is probed from latest and the larger kept. <c>GREATEST</c> and <c>MAX</c> both ignore NULLs, so this is
     /// <c>MAX</c> over the whole recent set, today's sample. <c>COALESCE</c> runs the probe only when the lookup is NULL.
     /// </summary>
     public static readonly string RecentDaysSuffixSql =
-        Suffix($"GREATEST(f.query_text_sample, {RecentDaysTextProbe("f")})", $"GREATEST(r.query_text_sample, {RecentDaysTextProbe("r")})");
+        Suffix($"GREATEST(f.query_text_sample, {RecentDaysTextProbe("f")})", $"GREATEST(r.query_text_sample, {RecentDaysTextProbe("r")})", RecentDaysLiveTextProbe(), "");
 
     /// <summary>The recent days' <c>MAX(query_text)</c> for one key, over exactly the rows today's recent arm keeps on those
     /// days (its own predicates plus the date test): a probe of latest's <c>(server_id, database_name, query_id,
@@ -1341,7 +1368,7 @@ public static class QueryStoreRegressionBaseline
     /// per-hour term divides by that pair, the Regular per-hour terms by <c>base_hours</c> and <c>recent_hours</c>. Where the server's data holds the whole baseline
     /// (<c>@@HELD = @@B</c>) both terms are what they were before, so those reads are unchanged. A baseline that holds no hours (<c>base_hours = 0</c>) counts as empty: its timeout and error counts are not compared, so a row with enough recent runs is listed as it is against an empty baseline (rank 3), and the wire keeps <c>baseline_*_per_hour</c> NULL.
     /// </summary>
-    private static string Suffix(string flaggedSample, string rankedSample) => $$"""
+    private static string Suffix(string flaggedSample, string rankedSample, string sampleSelect, string sampleJoin) => $$"""
         ,
         windows AS (
             SELECT
@@ -1368,7 +1395,6 @@ public static class QueryStoreRegressionBaseline
                 COALESCE(r.exec_count, 0) AS recent_execs,
                 COALESCE(b.plan_count, 0) AS base_plans,
                 COALESCE(r.plan_count, 0) AS recent_plans,
-                r.query_text_sample,
                 COALESCE(r.last_execution_time, f.recent_last_time) AS last_execution_time,
                 COALESCE(f.base_aborted_execs, 0) AS base_aborted_execs,
                 COALESCE(f.recent_aborted_execs, 0) AS recent_aborted_execs,
@@ -1407,6 +1433,16 @@ public static class QueryStoreRegressionBaseline
                          OR (j.recent_exception_execs / NULLIF(j.recent_fail_hours, 0)) >= {{FailureRateMultiple}} * (j.base_exception_execs / NULLIF(j.base_fail_hours, 0))), false) AS is_errors
             FROM joined AS j
         ),
+        flagged_t AS MATERIALIZED (
+            /* #11220: the text sample is read here, after the aggregates, for the keys that pass the flags and not inside
+               recent_performance's grouped passes, where MAX(query_text) carried every row's text through the sort and the hash.
+               The value is the one that MAX gave: the key's rows of deduped_recent (the same predicates), NULL when it has none. */
+            SELECT
+                f.*,
+                {{sampleSelect}} AS query_text_sample
+            FROM flagged AS f{{sampleJoin}}
+            WHERE f.is_cost OR f.is_timeouts OR f.is_errors
+        ),
         qualified AS (
             SELECT
                 f.*,
@@ -1429,7 +1465,7 @@ public static class QueryStoreRegressionBaseline
                               OR (f.recent_exception_execs / NULLIF(f.recent_fail_hours, 0)) >= {{FailureHighMultiple}} * (f.base_exception_execs / NULLIF(f.base_fail_hours, 0)) THEN 3
                          ELSE 2 END) AS failure_rank,
                 (f.recent_dur_ms - f.base_dur_ms) * f.recent_execs AS additional_duration_ms
-            FROM flagged AS f
+            FROM flagged_t AS f
             WHERE (f.is_cost OR f.is_timeouts OR f.is_errors)
             /* #6654: a dropped database's queries are left out here, before the rank and the cap, so they cannot fill the page. */
            {{DatabaseFilter.ExcludeClause("f.database_name", ExcludeToken)}}
