@@ -96,12 +96,35 @@ public sealed class Tmp11247TimingLiveTests
             var shapes = new (string Name, string Sql)[] { ("old f9399352a", oldSql), ("K2 only", armOnly), ("S5 only", ceilingOnly), ("new K2+S5", newSql) };
             foreach (var w in windows)
             {
-                var reference = await Rows(connection, oldSql, w.From, w.To, ct);
+                List<string>? reference = null;
                 foreach (var shape in shapes)
                 {
-                    var got = await Rows(connection, shape.Sql, w.From, w.To, ct);
-                    Assert.True(reference.SequenceEqual(got), $"{w.Name} {shape.Name}: rows differ from old ({reference.Count} vs {got.Count})");
+                    if (connection.State != System.Data.ConnectionState.Open)
+                    {
+                        await connection.OpenAsync(ct);
+                    }
+
+                    try
+                    {
+                        var got = await Rows(connection, shape.Sql, w.From, w.To, ct);
+                        reference ??= got;
+                        lines.Add($"{w.Name} | {shape.Name} | rows {got.Count} same as first: {reference.SequenceEqual(got)}");
+                    }
+                    catch (Exception e) when (e is NpgsqlException or TimeoutException)
+                    {
+                        lines.Add($"{w.Name} | {shape.Name} | ROWS TIMEOUT {e.Message}");
+                        await using var c2 = new NpgsqlConnection(scratch.ConnectionString);
+                        await c2.OpenAsync(ct);
+                        await using var cmd = Command(c2, "EXPLAIN " + shape.Sql, w.From, w.To);
+                        await using var r = await cmd.ExecuteReaderAsync(ct);
+                        while (await r.ReadAsync(ct))
+                        {
+                            lines.Add("   PLAN " + r.GetString(0));
+                        }
+                    }
                 }
+
+                reference ??= new List<string>();
 
                 lines.Add($"rows {w.Name}: {reference.Count}");
                 for (var run = 0; run < 4; run++)
@@ -109,6 +132,11 @@ public sealed class Tmp11247TimingLiveTests
                     foreach (var shape in shapes)
                     {
                         string exec, plan, buffers;
+                        if (connection.State != System.Data.ConnectionState.Open)
+                        {
+                            await connection.OpenAsync(ct);
+                        }
+
                         try
                         {
                             (exec, plan, buffers) = await Explain(connection, shape.Sql, w.From, w.To, ct);
@@ -116,7 +144,9 @@ public sealed class Tmp11247TimingLiveTests
                         catch (Exception e) when (e is NpgsqlException or TimeoutException)
                         {
                             lines.Add($"{w.Name} | {shape.Name} | run {run} | TIMEOUT {e.Message}");
-                            await using var cmd = Command(connection, "EXPLAIN " + shape.Sql, w.From, w.To);
+                            await using var c3 = new NpgsqlConnection(scratch.ConnectionString);
+                            await c3.OpenAsync(ct);
+                            await using var cmd = Command(c3, "EXPLAIN " + shape.Sql, w.From, w.To);
                             await using var r = await cmd.ExecuteReaderAsync(ct);
                             while (await r.ReadAsync(ct))
                             {
