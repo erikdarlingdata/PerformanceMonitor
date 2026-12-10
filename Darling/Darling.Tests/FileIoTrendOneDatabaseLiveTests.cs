@@ -60,18 +60,20 @@ public sealed class FileIoTrendOneDatabaseLiveTests
     {
         var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         var c = new NpgsqlConnection(scratch.ConnectionString);
-        await c.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(c, ct);
-        Assert.SkipUnless(scratch.TimescaleEnabled, "TimescaleDB is not enabled on this cluster.");
-        Assert.SkipUnless(
-            await ScalarAsync<bool>(c, "SELECT to_regclass('timescaledb_information.chunk_compression_settings') IS NOT NULL", ct),
-            "this TimescaleDB has no timescaledb_information.chunk_compression_settings (before 2.14.1).");
-        await ExecAsync(c, "SELECT _timescaledb_functions.stop_background_workers()", ct);
-        await TimescaleSupport.ConvertToHypertablesAsync(c, null, ct);
-        await ExecAsync(c, "ALTER TABLE file_io_stats SET (timescaledb.compress, timescaledb.compress_segmentby = 'server_id')", ct);
-
         var end = LiveClock.AnchoredEnd();
-        await ExecAsync(c, @"
+        try
+        {
+            await c.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(c, ct);
+            Assert.SkipUnless(scratch.TimescaleEnabled, "TimescaleDB is not enabled on this cluster.");
+            Assert.SkipUnless(
+                await ScalarAsync<bool>(c, "SELECT to_regclass('timescaledb_information.chunk_compression_settings') IS NOT NULL", ct),
+                "this TimescaleDB has no timescaledb_information.chunk_compression_settings (before 2.14.1).");
+            await ExecAsync(c, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+            await TimescaleSupport.ConvertToHypertablesAsync(c, null, ct);
+            await ExecAsync(c, "ALTER TABLE file_io_stats SET (timescaledb.compress, timescaledb.compress_segmentby = 'server_id')", ct);
+
+            await ExecAsync(c, @"
 INSERT INTO file_io_stats (collection_id, collection_time, server_id, server_name, database_name, file_name, file_type,
     delta_reads, delta_writes, delta_stall_read_ms, delta_stall_write_ms, sample_interval_seconds)
 SELECT 911_222_000_000_000 + s.k * 1000 + f.d * 10 + f.f, $2::timestamp - interval '1 minute' - s.k * interval '5 minutes', $1, 'scale',
@@ -79,8 +81,17 @@ SELECT 911_222_000_000_000 + s.k * 1000 + f.d * 10 + f.f, $2::timestamp - interv
        (s.k * 7 + f.d + f.f) % 50 + 1, (s.k * 3 + f.f) % 20, ((s.k * 11 + f.d) % 90) + 1, (s.k + f.f) % 15, 300
 FROM generate_series(0, 1151) AS s (k)
 CROSS JOIN (SELECT d, g AS f FROM generate_series(0, 39) AS d, LATERAL generate_series(0, 1 + d % 9) AS g) AS f", ct, ServerId, end);
-        await ExecAsync(c, "SELECT compress_chunk(ch, if_not_compressed => true) FROM show_chunks('file_io_stats', older_than => $1::timestamp) AS ch", ct, end.AddDays(-1));
-        await ExecAsync(c, "ANALYZE file_io_stats", ct);
+            await ExecAsync(c, "SELECT compress_chunk(ch, if_not_compressed => true) FROM show_chunks('file_io_stats', older_than => $1::timestamp) AS ch", ct, end.AddDays(-1));
+            await ExecAsync(c, "ANALYZE file_io_stats", ct);
+        }
+        catch
+        {
+            /* A skip or a failure after the mint never hands the store to the caller, so the helper drops it (the disposal guard). */
+            await c.DisposeAsync();
+            await scratch.DisposeAsync();
+            throw;
+        }
+
         return (scratch, c, end.AddDays(-4), end);
     }
 
