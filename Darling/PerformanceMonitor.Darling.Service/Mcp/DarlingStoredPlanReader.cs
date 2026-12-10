@@ -319,11 +319,13 @@ internal static class DarlingStoredPlanReader
     /// map has no row for that plan_id. A group with no snapshot in the window has no row. $1 server_id, $2 database names (text[]),
     /// $3 query ids (bigint[], the same length, paired by position), $4 window start, $5 window end.
     /// <para>
-    /// The raw pick runs once per wanted group (#11220): a LATERAL top-1 probe per group, so it reads only that group's rows through
-    /// <c>idx_query_store_stats_server_db_query_plan_time</c> (server_id, database_name, query_id, ...) and never the server's whole
-    /// window. A join to <c>wanted</c> let the planner hash-join instead, which read every snapshot of the server in the window and
-    /// kept a few hundred. The order is the old DISTINCT ON's (newest <c>last_execution_time</c>, then the higher plan_id), so the pick
-    /// is the same plan per group.
+    /// The raw pick carries two filters the join to <c>wanted</c> already implies, <c>s.query_id = ANY($3)</c> and
+    /// <c>s.database_name = ANY($2)</c> (#11220). Without them the planner has no condition on the stats table but the server and the
+    /// window, so it reads every snapshot of the server in the window and only then joins to the few wanted groups. With them the
+    /// (server_id, database_name, query_id) index takes the pair as an index condition on an uncompressed chunk, and a compressed chunk
+    /// is filtered in one vectorized pass, so only the wanted groups' rows reach the join. A probe per wanted group (a LATERAL top-1)
+    /// reads fewer rows but walks and decompresses every compressed chunk once per group, which loses at the default page of 30 groups.
+    /// The filters drop no row the join would keep, so the pick is the same plan per group as before.
     /// The raw snapshots answer first. A group with NO raw snapshot in the window (a regression read from the interval tables, for an
     /// <c>as_of</c> older than raw retention or a long window, names groups raw no longer holds) takes the same pick from
     /// <c>query_store_interval_wide</c>, as the regression read falls back to that tier (#10848 review). Without it both fields would
@@ -342,22 +344,20 @@ internal static class DarlingStoredPlanReader
         ),
         picked_raw AS
         (
-            SELECT w.database_name, w.query_id, r.plan_id
-            FROM wanted AS w
-            CROSS JOIN LATERAL
-            (
-                SELECT s.plan_id
-                FROM query_store_stats AS s
-                WHERE s.server_id = $1
-                AND   s.database_name = w.database_name
-                AND   s.query_id = w.query_id
-                AND   s.collection_time >= $4
-                AND   s.collection_time <= $5
-                AND   s.last_execution_time >= $4
-                AND   s.plan_id IS NOT NULL
-                ORDER BY s.last_execution_time DESC, s.plan_id DESC
-                LIMIT 1
-            ) AS r
+            SELECT DISTINCT ON (s.database_name, s.query_id)
+                s.database_name, s.query_id, s.plan_id
+            FROM query_store_stats AS s
+            JOIN wanted AS w
+              ON  w.database_name = s.database_name
+              AND w.query_id = s.query_id
+            WHERE s.server_id = $1
+            AND   s.collection_time >= $4
+            AND   s.collection_time <= $5
+            AND   s.last_execution_time >= $4
+            AND   s.plan_id IS NOT NULL
+            AND   s.query_id = ANY($3::bigint[])
+            AND   s.database_name = ANY($2::text[])
+            ORDER BY s.database_name, s.query_id, s.last_execution_time DESC, s.plan_id DESC
         ),
         picked_interval AS
         (
