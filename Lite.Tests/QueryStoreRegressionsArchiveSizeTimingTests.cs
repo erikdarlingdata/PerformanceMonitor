@@ -153,12 +153,15 @@ FROM ({source}) s";
 
         /* The tool at 168 hours, first call and repeat. This host has no monitored instance, so its live plan fetch waits out the 3 s
            budget: a second pair of calls replaces the fetch with one that answers at once, which leaves the store's own time. */
+        var toolAnswers = new List<string>();
+        var readAnswers = new List<string>();
         foreach (var call in new[] { "first", "repeat" })
         {
             var started = System.Diagnostics.Stopwatch.GetTimestamp();
             var json = await McpQueryTools.GetQueryStoreRegressions(service, serverManager, ServerName, hoursBack);
             var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(started);
             report.AppendLine(string.Create(CultureInfo.InvariantCulture, $"tool {call}: {(long)elapsed.TotalMilliseconds} ms, {json.Length} chars, regression_count {Between(json, "\"regression_count\":", ",")}"));
+            toolAnswers.Add(Answer(json));
         }
 
         LiveQueryStorePlanFetch instant = (_, _, _) => Task.FromResult(new LiveQueryStorePlans(
@@ -170,6 +173,7 @@ FROM ({source}) s";
                 McpDataDetail.Full, instant, TimeSpan.FromSeconds(3));
             var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(started);
             report.AppendLine(string.Create(CultureInfo.InvariantCulture, $"tool without the live fetch {call}: {(long)elapsed.TotalMilliseconds} ms, regression_count {Between(json, "\"regression_count\":", ",")}"));
+            toolAnswers.Add(Answer(json));
         }
 
         /* The phases of that call, each apart. */
@@ -185,7 +189,16 @@ FROM ({source}) s";
             var shown = rows.Take(30).Select(r => (r.DatabaseName, r.QueryId)).Distinct().ToList();
             await phases.TimeAsync("recent plans", () => service.GetQueryStoreRecentPlansAsync(serverId, shown, hoursBack, windowEnd));
             report.AppendLine($"phases {call}: rows {rows.Count}, {phases.Describe(phases.Total)}");
+            readAnswers.Add(AnswerOf(Math.Max(rows[0].TotalCount, rows.Count), rows.Take(30).Select(r => (r.DatabaseName, r.QueryId))));
         }
+
+        /* The answer the timing is of: the seed makes about twenty queries regress, and every timed call of the tool, with the live fetch
+           and without it, answers with the rows and the count the store read answers with, so a wrong answer fails this run instead of
+           reading as a fast one. */
+        Assert.False(readAnswers[0].StartsWith("0|", StringComparison.Ordinal), "the seed produced no regression: " + readAnswers[0]);
+        Assert.Equal(readAnswers[0], readAnswers[1]);
+        foreach (var answer in toolAnswers)
+            Assert.Equal(readAnswers[0], answer);
 
         /* The statement as the read builds it over the archive view, profiled: one line per operator, the slowest first. */
         {
@@ -263,6 +276,17 @@ FROM ({source}) s";
         if (node.TryGetProperty("children", out var children))
             foreach (var child in children.EnumerateArray())
                 CollectOperators(child, into);
+    }
+
+    /// <summary>The count and the shown rows of one answer as one string, so two answers compare in one assert.</summary>
+    private static string AnswerOf(long count, IEnumerable<(string Database, long QueryId)> rows) =>
+        string.Create(CultureInfo.InvariantCulture, $"{count}|{string.Join(",", rows.Select(r => $"{r.Database}:{r.QueryId}"))}");
+
+    private static string Answer(string json)
+    {
+        var root = JsonDocument.Parse(json).RootElement;
+        return AnswerOf(root.GetProperty("regression_count").GetInt64(),
+            root.GetProperty("regressions").EnumerateArray().Select(r => (r.GetProperty("database_name").GetString() ?? "", r.GetProperty("query_id").GetInt64())));
     }
 
     private static string Between(string text, string after, string before)
