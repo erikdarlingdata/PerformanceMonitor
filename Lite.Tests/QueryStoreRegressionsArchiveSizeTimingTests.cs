@@ -28,7 +28,8 @@ namespace PerformanceMonitorLite.Tests;
 /// #11245: <c>get_query_store_regressions</c> was slow right after Lite archived its store and reset it, when the history came from
 /// archive Parquet files. This builds an archive of that size (about a month of Query Store snapshots, written by
 /// <see cref="ArchiveService"/> as daily files) and times the read, its statement under EXPLAIN ANALYZE, and the other Query Store
-/// reads over the same archive. No assertion reads a time. It runs only when <c>PM_TIMING_HARNESS</c> is <c>1</c>.
+/// reads over the same archive. No assertion reads a time. It asserts that every timed call of the tool answers with the count and the rows of the
+/// store read it times, so a wrong answer fails the run. It runs only when <c>PM_TIMING_HARNESS</c> is <c>1</c>.
 /// <c>PM_QS_ROWS</c> is the rows per collection (default 3000), <c>PM_QS_DAYS</c> the days of history (default 10) and
 /// <c>PM_TIMING_OUT</c> a file the report is written to.
 /// </summary>
