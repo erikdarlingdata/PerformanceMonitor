@@ -73,10 +73,12 @@ public static class ColumnFilterMatcher
         if (terms.Length == 0)
             return true;
 
-        // Text operators match ANY term, NotEquals excludes ALL terms
+        // Text operators match ANY term. NotEquals and DoesNotContain (#11288) exclude ALL terms: a blank cell
+        // contains none of them, so it passes.
         return filter.Operator switch
         {
             FilterOperator.Contains => terms.Any(t => stringValue.Contains(t, StringComparison.OrdinalIgnoreCase)),
+            FilterOperator.DoesNotContain => terms.All(t => !stringValue.Contains(t, StringComparison.OrdinalIgnoreCase)),
             FilterOperator.Equals => terms.Any(t => CompareValues(rawValue, t, (a, b) => a == b)),
             FilterOperator.NotEquals => terms.All(t => CompareValues(rawValue, t, (a, b) => a != b)),
             FilterOperator.GreaterThan => CompareNumeric(rawValue, filterValue, (a, b) => a > b),
