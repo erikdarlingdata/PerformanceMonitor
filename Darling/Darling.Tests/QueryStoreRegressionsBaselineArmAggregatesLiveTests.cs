@@ -80,7 +80,18 @@ SET avg_cpu_time_us = 9000000000000000000, avg_duration_us = 9000000000000000000
 WHERE server_id = {ServerId} AND (query_id = 16 OR (query_id = 6 AND last_execution_time >= TIMESTAMP '{s.Start:yyyy-MM-dd HH:mm:ss}'));", ct);
 
         await s.RebuildAsync(ct);
+
+        /* The wide form reads the wide table: it holds the same intervals, Regular, as the latest rows it is copied from. */
+        await ExecAsync(s.Connection, $@"
+INSERT INTO collect.query_store_interval_wide
+(collection_time, server_id, database_name, query_id, plan_id, execution_type_desc, first_execution_time, last_execution_time,
+ query_text, query_hash, execution_count, avg_duration_us, avg_cpu_time_us, runtime_stats_interval_id)
+SELECT collection_time, server_id, database_name, query_id, plan_id, 'Regular', first_execution_time, last_execution_time,
+       query_text, query_hash, execution_count, avg_duration_us, avg_cpu_time_us, runtime_stats_interval_id
+FROM collect.query_store_interval_latest
+WHERE server_id = {ServerId};", ct);
         await ExecAsync(s.Connection, "ANALYZE collect.query_store_interval_latest", ct);
+        await ExecAsync(s.Connection, "ANALYZE collect.query_store_interval_wide", ct);
     }
 
     /// <summary>The statement the read runs for <paramref name="plan"/>, bound the way the read binds it, from the old text or the product's.</summary>
