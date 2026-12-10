@@ -85,7 +85,8 @@ public sealed class QueryStoreRegressionsPerArmStartLiveTests
         Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct), "TimescaleDB must be enabled on the test cluster");
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
-        var now = LiveClock.Now();
+        /* #11272: the reads end at the product's own clock, so the seeds take one NowNotAfterReal() instant, never a test clock ahead of it. */
+        var now = LiveClock.NowNotAfterReal();
         var rig = new Rig { Scratch = scratch, Connection = connection, Postgres = postgres, Now = now };
 
         await QueryStoreIntervalWideBelowFloorLiveTests.ExecAsync(connection, $@"
