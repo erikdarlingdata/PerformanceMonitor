@@ -547,7 +547,7 @@ public sealed class WebTimeRangeTests
         var refilled = c.GetProperty("refilled");
         Assert.Equal("trp-preview trp-ok", refilled.GetProperty("previewClass").GetString());
         Assert.False(refilled.GetProperty("applyDisabled").GetBoolean());
-        Assert.Equal(JsonValueKind.Null, refilled.GetProperty("applyTitle").ValueKind);
+        Assert.Equal(string.Empty, refilled.GetProperty("applyTitle").GetString());
     }
 
     /// <summary>On the server page a range under an hour is fetched as the whole hour that holds it (the reads take integer hours) with

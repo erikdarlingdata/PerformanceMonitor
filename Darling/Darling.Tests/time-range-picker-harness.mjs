@@ -49,9 +49,6 @@ class FakeEl {
   setAttribute(name, value) {
     this.attrs[name] = String(value);
   }
-  removeAttribute(name) {
-    delete this.attrs[name];
-  }
   getAttribute(name) {
     return name in this.attrs ? this.attrs[name] : null;
   }

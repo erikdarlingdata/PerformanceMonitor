@@ -197,8 +197,9 @@ export function timeRangePicker(opts = {}) {
   /* Shows what the text box means, or why it does not mean anything, before Apply. */
   function showPreview() {
     pending = null;
-    /* Only a cleared date box gives Apply a title (see boxReason), so every other read of the text starts without one (#11227). */
-    applyButton.removeAttribute("title");
+    /* Only a cleared date box gives Apply a title (see boxReason), so every other read of the text starts with an empty one, which shows no
+       tooltip (#11227). */
+    applyButton.setAttribute("title", "");
     const text = textBox.value;
     if (text.trim() === "") {
       /* A cleared date box is why Apply is off: say so in the preview, which is announced, and on the button's title, not the generic hint
