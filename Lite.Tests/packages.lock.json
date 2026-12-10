@@ -780,7 +780,8 @@
         "dependencies": {
           "Microsoft.Bcl.Cryptography": "[10.0.16, )",
           "Microsoft.Data.SqlClient": "[8.0.0, )",
-          "PerformanceMonitor.Common": "[3.15.0, )"
+          "PerformanceMonitor.Common": "[3.15.0, )",
+          "System.Security.Cryptography.ProtectedData": "[11.0.1, )"
         }
       },
       "performancemonitor.ui": {
@@ -1009,6 +1010,12 @@
           "ScottPlot": "5.1.59",
           "SkiaSharp.Views.WPF": "3.119.0"
         }
+      },
+      "System.Security.Cryptography.ProtectedData": {
+        "type": "CentralTransitive",
+        "requested": "[11.0.1, )",
+        "resolved": "11.0.1",
+        "contentHash": "+gV7Rrx2fQXRfCxeXqMTOaaWOpvRy6E/6iy2tnNiY3bjoptXHEZMP+PP/+xVdBi8uERH31u4nJk0lhKOh75yyA=="
       },
       "Velopack": {
         "type": "CentralTransitive",

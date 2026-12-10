@@ -138,7 +138,7 @@ public sealed class IoHashBucketCoveringIndexesLiveTests
         {
             await PgMigrations.MigrateAsync(c, ct);
             Assert.Equal(0L, await CountAsync(c, "SELECT count(*) FROM pg_extension WHERE extname = 'timescaledb'", ct));
-            Assert.Equal(RungVersion, (int)await CountAsync(c, "SELECT max(version) FROM darling_schema_version", ct));
+            Assert.Equal(StorageVersion.SchemaVersion, (int)await CountAsync(c, "SELECT max(version) FROM darling_schema_version", ct));
             await RunRungAsync(c, ct);
             Assert.Equal(0L, await CountAsync(c,
                 $"SELECT count(*) FROM pg_class WHERE relkind = 'i' AND relname IN ('{TimescaleSupport.QueryStatsIoHourlyHashBucketCoveringIndexName}', '{TimescaleSupport.QueryStatsIoDailyHashBucketCoveringIndexName}')", ct));

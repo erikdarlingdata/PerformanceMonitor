@@ -144,6 +144,7 @@ query_stats_db_daily,derived,derived,rollup view
 query_stats_db_hourly,derived,derived,rollup view
 query_stats_db_interval_daily,derived,derived,rollup view
 query_stats_db_interval_hourly,derived,derived,rollup view
+query_stats_grant_hourly,derived,derived,hourly newest memory grant per hash kept 3 days
 query_stats_host_hourly,derived,derived,hourly query stats by host object
 query_stats_host_hourly_built,internal,no,which hours are built
 query_stats_hour_ledger,internal,no,hours already folded into the rollup

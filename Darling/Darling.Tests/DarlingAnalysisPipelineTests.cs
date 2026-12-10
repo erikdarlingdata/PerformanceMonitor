@@ -84,8 +84,8 @@ public sealed class DarlingAnalysisPipelineTests
         /* Both AnalyzeAsync shapes: the (serverId, serverName, hoursBack) window builder and
            the explicit-context pipeline entry. */
         Assert.Equal(2, type.GetMethods().Count(m => m.Name == "AnalyzeAsync"));
-        /* #5633 item 13: the Darling pass also takes persistCollectionCaveats (scheduled passes only), optional and defaulted off. */
-        Assert.NotNull(type.GetMethod("AnalyzeAsync", new[] { typeof(AnalysisContext), typeof(bool) }));
+        /* #5633 item 13: the Darling pass also takes persistCollectionCaveats (scheduled passes only), optional and defaulted off, and the caller's own phase split (#11246), optional too. */
+        Assert.NotNull(type.GetMethod("AnalyzeAsync", new[] { typeof(AnalysisContext), typeof(bool), typeof(AnalysisPhaseSplit) }));
 
         /* The twins' run-state surface + completion event. */
         Assert.NotNull(type.GetProperty("IsAnalyzing"));

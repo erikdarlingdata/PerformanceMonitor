@@ -168,6 +168,19 @@ public sealed class KnownPatternSecurityReviewTests
         Assert.Contains(NoteCanary, JsonSerializer.Serialize(fullKept, McpHelpers.JsonOptions), StringComparison.Ordinal);
     }
 
+    /* #11269: a note is prose, so a possessive at maskLiterals does not turn the rest of it into a quoted string. */
+    [Fact]
+    public void AnAlertRow_AtMaskLiterals_KeepsAPossessiveInTheNote_AndStillMasksAQuotedValue()
+    {
+        var entries = new[] { Entry(1, note: "the nightly job's backup holds 'abc' for 45 minutes") };
+        var alert = new DateTime(2026, 3, 4, 2, 5, 0, DateTimeKind.Unspecified);
+
+        var (kept, _) = DarlingMcpKnownPatternTools.ForAlert(entries, 7, "High CPU", alert, McpDataDetailMasker.ForAnswer(McpDataDetail.MaskLiterals));
+
+        var note = JsonDocument.Parse(JsonSerializer.Serialize(kept, McpHelpers.JsonOptions)).RootElement[0].GetProperty("note").GetString();
+        Assert.Equal("the nightly job's backup holds '?' for ? minutes", note);
+    }
+
     [Fact]
     public void TwentyUnscopedEntries_AreCappedPerAlertRow_AndSayTheyWereCut()
     {

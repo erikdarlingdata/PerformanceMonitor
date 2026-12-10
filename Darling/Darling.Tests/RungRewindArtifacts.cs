@@ -1170,6 +1170,9 @@ CREATE OR REPLACE VIEW collect.v_query_snapshots AS SELECT * FROM collect.query_
         // in the materialization's schema), and is a no-op without them, so a re-run of V353 builds them again. The hourly's V331 index stays.
         new(353, "hasIoHashBucketCoveringIndexes",
             @"DO $$ DECLARE v regclass; BEGIN FOR v IN SELECT c.oid::regclass FROM pg_class c WHERE c.relkind = 'i' AND c.relname IN ('ix_query_stats_io_hourly_hash_bucket_cov', 'ix_query_stats_io_daily_hash_bucket_cov') LOOP EXECUTE format('DROP INDEX %s', v); END LOOP; END $$;"),
+        // V354 (#11213): the grant-only hourly rollup, a continuous aggregate, the probe's sentinel. The rewind drops it when it is one (a no-op without it), so a re-run of V354 builds it again.
+        new(354, "hasGrantHourlyRollup",
+            @"DO $$ BEGIN IF to_regclass('timescaledb_information.continuous_aggregates') IS NOT NULL AND EXISTS (SELECT 1 FROM timescaledb_information.continuous_aggregates WHERE view_schema = 'collect' AND view_name = 'query_stats_grant_hourly') THEN DROP MATERIALIZED VIEW collect.query_stats_grant_hourly; END IF; END $$;"),
     ];
 
     /// <summary>

@@ -787,6 +787,9 @@ public sealed class McpQueryTools
         var (resolved, error) = ServerResolver.ResolveOrError(serverManager, server_name);
         if (error != null) return error;
 
+        /* #11245: the call's read lock wait and phases, for the slow-read line the finally block writes, as get_query_store_top keeps them. */
+        using var lockWaits = ReadLockWaitTally.Begin();
+        var phases = new ReadPhaseSplit();
         try
         {
             var validation = McpHelpers.ValidateWindow(hours_back, as_of, out var windowEnd) ?? McpHelpers.ValidateTop(limit);
@@ -803,17 +806,17 @@ public sealed class McpQueryTools
             /* #6654: with no database named, the read leaves out the databases the server DROPPED (named by an earlier database_states
                snapshot, absent from the newest), as get_top_procedures_by_cpu does (#5633 item 4); the names ride the payload. */
             var droppedDatabases = databases is null
-                ? await dataService.GetDroppedDatabasesAsync(resolved.ServerId, asOfUtc: string.IsNullOrWhiteSpace(as_of) ? null : windowEnd, windowStartUtc: baselineStart)
+                ? await phases.TimeAsync("dropped databases", () => dataService.GetDroppedDatabasesAsync(resolved.ServerId, asOfUtc: string.IsNullOrWhiteSpace(as_of) ? null : windowEnd, windowStartUtc: baselineStart))
                 : null;
             var leftOut = DatabasesLeftOut.Distinct(droppedDatabases);
             /* #6750: the store's data start, probed once. The window notice below reports it as effective_start, and the read divides
                each per-hour rate by the hours from it, so the two cannot disagree. */
-            var floor = await dataService.GetQueryWindowFloorAsync(QueryWindowRelation.QueryStoreStats, resolved.ServerId, baselineStart, windowEnd);
+            var floor = await phases.TimeAsync("window floor", () => dataService.GetQueryWindowFloorAsync(QueryWindowRelation.QueryStoreStats, resolved.ServerId, baselineStart, windowEnd));
             /* #9362: the read also answers the coverage facts the empty answer needs (for database_name when one is named), so an
                empty answer makes no second pass over the archive for them. */
-            var (rows, readHasBaseline, readHasRecent) = await dataService.GetQueryStoreRegressionsWithCoverageAsync(
+            var (rows, readHasBaseline, readHasRecent) = await phases.TimeAsync("regressions read", () => dataService.GetQueryStoreRegressionsWithCoverageAsync(
                 resolved.ServerId, hours_back, limit + 1, databases, asOfUtc: windowEnd, excludedDatabases: droppedDatabases?.ToList(),
-                dataStartUtc: EffectiveWindowStart(floor, baselineStart));
+                dataStartUtc: EffectiveWindowStart(floor, baselineStart)));
 
             /* #4966: where this server's query_store_stats start, checked against the EARLIER of the two windows this
                tool compares — the baseline's start, not the recent window's: a store that began inside the baseline
@@ -821,11 +824,11 @@ public sealed class McpQueryTools
                The probe reads v_query_store_stats, the view both sides of the comparison read, and is unfiltered by
                database_name (the floor is a property of the table). Read ahead of the empty answers, which carry it
                too: "no query regressed" over a baseline the store only partly holds is not a true negative. */
-            var notice = await WindowNoticeAsync(
+            var notice = await phases.TimeAsync("window notice", () => WindowNoticeAsync(
                 () => Task.FromResult(floor),
                 baselineStart, windowEnd, "query_store_stats",
                 tailFor: effectiveStart => QueryStoreRegressionRules.TailFor(effectiveStart, windowStart),
-                emptyAnswer: rows.Count == 0);
+                emptyAnswer: rows.Count == 0));
 
             if (rows.Count == 0)
                 return McpHelpers.WithDatabasesLeftOut(
@@ -841,7 +844,7 @@ public sealed class McpQueryTools
             string? compiledParametersNote = null;
             try
             {
-                recentPlans = await (readRecentPlans?.Invoke() ?? dataService.GetQueryStoreRecentPlansAsync(
+                recentPlans = await phases.TimeAsync("recent plans", () => readRecentPlans?.Invoke() ?? dataService.GetQueryStoreRecentPlansAsync(
                     resolved.ServerId, shownRows.Select(r => (r.DatabaseName, r.QueryId)).Distinct().ToList(), hours_back, windowEnd));
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -862,8 +865,8 @@ public sealed class McpQueryTools
                 }
                 else
                 {
-                    compiledParametersNote = await McpQueryStoreLivePlans.FillMissingAsync(
-                        recentPlans, fetch ?? McpQueryStoreLivePlans.ForServer(serverManager, resolved.ServerName), liveBudget);
+                    compiledParametersNote = await phases.TimeAsync("live plan fetch", () => McpQueryStoreLivePlans.FillMissingAsync(
+                        recentPlans, fetch ?? McpQueryStoreLivePlans.ForServer(serverManager, resolved.ServerName), liveBudget));
                 }
             }
 
@@ -901,6 +904,26 @@ public sealed class McpQueryTools
         {
             return McpHelpers.FormatError("get_query_store_regressions", ex);
         }
+        finally
+        {
+            ReportSlowQueryStoreRegressionsRead(resolved.DisplayName, resolved.ServerId, hours_back, phases, lockWaits);
+        }
+    }
+
+    /// <summary>
+    /// #11245: one Information line when a <c>get_query_store_regressions</c> call took over <see cref="ReadLockWaitTally.SlowReadThreshold"/>,
+    /// the way <c>get_query_store_top</c> writes its own: the time of each phase in the order it ran (the dropped-database and window
+    /// floor probes, the regressions read with its per-query compare and text, the window notice, the recent-plan lookup of the page's
+    /// rows and the live plan fetch) and the store's read lock wait added up over the call. "other" is what no phase accounts for.
+    /// </summary>
+    private static void ReportSlowQueryStoreRegressionsRead(string serverName, int serverId, int hoursBack, ReadPhaseSplit phases, ReadLockWaitTally lockWaits)
+    {
+        var total = phases.Total;
+        if (total <= ReadLockWaitTally.SlowReadThreshold) return;
+
+        AppLogger.Info("McpQueryTools",
+            $"Query Store regressions read took {(long)total.TotalMilliseconds} ms for {serverName} (server {serverId}, {hoursBack} hours): " +
+            $"{lockWaits.DescribeLockWait()}, {phases.Describe(total)}");
     }
 
     /// <summary>

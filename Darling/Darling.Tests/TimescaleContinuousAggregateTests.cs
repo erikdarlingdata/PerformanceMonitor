@@ -13,6 +13,7 @@ using System.Linq;
 using System.Text.RegularExpressions;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Darling.Storage.FinOps;
 using Xunit;
 
 namespace Darling.Tests;
@@ -1628,6 +1629,17 @@ public sealed class TimescaleContinuousAggregateTests
                         Assert.True(
                             sourceHorizon > TimescaleSupport.DailyRefreshStartSpan,
                             $"{relation} covers ITSELF; its refresh window is {TimescaleSupport.DailyRefreshStartSpan.TotalDays}d, and it keeps {sourceHorizon.TotalDays}d.");
+                        continue;
+                    }
+
+                    /* #11213: the grant-only hourly rollup is a leaf too, but its only consumer is the high-impact read's grant pass, which reads
+                       the newest GrantSpanHours hours of the window (the span start floors to its hour, so one head bucket more). Its capture
+                       requirement is that span, not the baseline window: the retention must outlive it. */
+                    if (string.Equals(relation, GrantHourlyRollup.View, StringComparison.Ordinal))
+                    {
+                        Assert.True(
+                            sourceHorizon > TimeSpan.FromHours(DarlingFinOpsHighImpactReader.GrantSpanHours) + TimescaleSupport.HourlyBucket,
+                            $"{relation} covers ITSELF; its consumer reads {DarlingFinOpsHighImpactReader.GrantSpanHours} hours (plus the head bucket), and it keeps {sourceHorizon.TotalDays}d.");
                         continue;
                     }
 

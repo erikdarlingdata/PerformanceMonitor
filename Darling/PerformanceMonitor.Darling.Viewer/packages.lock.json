@@ -513,7 +513,8 @@
           "PerformanceMonitor.Common": "[3.15.0, )",
           "PerformanceMonitor.Darling.Storage": "[3.15.0, )",
           "PerformanceMonitor.Notifications": "[3.15.0, )",
-          "PerformanceMonitor.PlanAnalysis": "[3.15.0, )"
+          "PerformanceMonitor.PlanAnalysis": "[3.15.0, )",
+          "System.Security.Cryptography.ProtectedData": "[11.0.1, )"
         }
       },
       "performancemonitor.darling.storage": {
@@ -527,7 +528,8 @@
           "PerformanceMonitor.Collectors": "[3.15.0, )",
           "PerformanceMonitor.Common": "[3.15.0, )",
           "PerformanceMonitor.Notifications": "[3.15.0, )",
-          "PerformanceMonitor.PlanAnalysis": "[3.15.0, )"
+          "PerformanceMonitor.PlanAnalysis": "[3.15.0, )",
+          "System.Security.Cryptography.ProtectedData": "[11.0.1, )"
         }
       },
       "performancemonitor.notifications": {
@@ -542,7 +544,8 @@
         "dependencies": {
           "Microsoft.Bcl.Cryptography": "[10.0.16, )",
           "Microsoft.Data.SqlClient": "[8.0.0, )",
-          "PerformanceMonitor.Common": "[3.15.0, )"
+          "PerformanceMonitor.Common": "[3.15.0, )",
+          "System.Security.Cryptography.ProtectedData": "[11.0.1, )"
         }
       },
       "performancemonitor.ui": {
@@ -640,6 +643,12 @@
           "Microsoft.Extensions.DependencyInjection.Abstractions": "11.0.0",
           "Microsoft.Extensions.Logging.Abstractions": "11.0.0"
         }
+      },
+      "System.Security.Cryptography.ProtectedData": {
+        "type": "CentralTransitive",
+        "requested": "[11.0.1, )",
+        "resolved": "11.0.1",
+        "contentHash": "+gV7Rrx2fQXRfCxeXqMTOaaWOpvRy6E/6iy2tnNiY3bjoptXHEZMP+PP/+xVdBi8uERH31u4nJk0lhKOh75yyA=="
       }
     }
   }
