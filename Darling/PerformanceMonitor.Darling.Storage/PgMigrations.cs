@@ -4279,6 +4279,9 @@ END $$;";
         /* V352 (#10165): config.config_alert_settings.long_running_job_max_minutes, the Long-Running Job alert's absolute limit, NOT NULL DEFAULT 0 (off).
            An older build never names the column, so rolling back past it changes nothing it reads and needs no rollback line. */
         new Migration(LongRunningJobMaxMinutesSetting.Version, "long-running-job-max-minutes", LongRunningJobMaxMinutesSetting.MigrationSql),
+        /* V353 (#11206): the covering index (server_id, query_hash, bucket DESC) INCLUDE (database_name, worker_time_sum) on the io hourly's and io daily's
+           materializations, for the plan_risk rank. V284's block and lock timeout. Additive: an older build reads nothing through it, so no rollback line. */
+        new Migration(IoHashBucketCoveringIndexes.Version, "io-hash-bucket-covering-indexes", IoHashBucketCoveringIndexes.MigrationSql),
     };
 
     /// <summary>

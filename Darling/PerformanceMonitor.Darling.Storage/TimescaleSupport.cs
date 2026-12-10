@@ -4375,9 +4375,10 @@ END $$;";
     /// covering index under a temporary name first, drops the narrow one, and renames the new one, so the narrow index stays available to readers
     /// until the covering one is built and the exclusive lock of the DROP lasts only to the commit. Every build is issued against the aggregate's
     /// view, which TimescaleDB routes to the materialization, so the owner of a database needs no privilege on <c>_timescaledb_internal</c> (#9691).
-    /// A store without TimescaleDB, or without the view, returns before touching anything.
+    /// A store without TimescaleDB, or without the view, returns before touching anything. <paramref name="keyColumns"/> is the key (the hash and
+    /// the bucket by default, #11206 passes a key that leads with the server).
     /// </summary>
-    private static string FleetSummaryCoveringIndexBlock(string view, string indexName, string includeColumns) => $@"
+    private static string FleetSummaryCoveringIndexBlock(string view, string indexName, string includeColumns, string keyColumns = "query_hash, bucket DESC") => $@"
 DO $$
 DECLARE
     v_mat_oid regclass;
@@ -4414,11 +4415,11 @@ BEGIN
     WHERE i.indrelid = v_mat_oid AND c.relname = '{indexName}';
 
     IF v_old IS NULL THEN
-        EXECUTE format('CREATE INDEX IF NOT EXISTS {indexName} ON %I.%I (query_hash, bucket DESC) INCLUDE ({includeColumns})', 'collect', '{view}');
+        EXECUTE format('CREATE INDEX IF NOT EXISTS {indexName} ON %I.%I ({keyColumns}) INCLUDE ({includeColumns})', 'collect', '{view}');
         RETURN;
     END IF;
 
-    EXECUTE format('CREATE INDEX IF NOT EXISTS {indexName}_new ON %I.%I (query_hash, bucket DESC) INCLUDE ({includeColumns})', 'collect', '{view}');
+    EXECUTE format('CREATE INDEX IF NOT EXISTS {indexName}_new ON %I.%I ({keyColumns}) INCLUDE ({includeColumns})', 'collect', '{view}');
     EXECUTE format('DROP INDEX %s', v_old);
 
     SELECT i.indexrelid::regclass INTO v_new
@@ -4479,16 +4480,50 @@ END $$;";
         "SET LOCAL lock_timeout = '" + (PgMigrations.MigrationCommandTimeoutSeconds - 20) + "s';"
         + FleetSummaryCoveringIndexBlock(QueryStatsIoHourlyView, QueryStatsIoHourlyHashCoveringIndexName, PlanCacheFleetSummaryIncludeColumns);
 
+    /// <summary>The name of the covering (server_id, query_hash, bucket DESC) index on <see cref="QueryStatsIoHourlyView"/>'s materialization (#11206).
+    /// <see cref="QueryStatsIoHourlyHashCoveringIndexName"/> stays: it serves the fleet summary, which filters on the hash alone.</summary>
+    public const string QueryStatsIoHourlyHashBucketCoveringIndexName = "ix_query_stats_io_hourly_hash_bucket_cov";
+
+    /// <summary><see cref="QueryStatsIoHourlyHashBucketCoveringIndexName"/>'s twin on <see cref="QueryStatsIoDailyView"/>'s materialization (#11206).</summary>
+    public const string QueryStatsIoDailyHashBucketCoveringIndexName = "ix_query_stats_io_daily_hash_bucket_cov";
+
+    /// <summary>The key of the io rollups' plan_risk rank index (#11206): one server, then each hash's rows newest first.</summary>
+    private const string IoHashBucketKeyColumns = "server_id, query_hash, bucket DESC";
+
+    /// <summary>The columns the plan_risk rank reads besides the key (#11206): the database and the CPU sum it ranks on.</summary>
+    private const string IoHashBucketIncludeColumns = "database_name, worker_time_sum";
+
+    /// <summary>
+    /// #11206 (V353): the covering index under the plan_risk two-pass rank, on the io hourly's and the io daily's materializations. The rank reads one
+    /// server's rows by hash and bucket and sums <c>worker_time_sum</c> per (hash, database). A compressed chunk is read through its own compressed
+    /// layout and is unchanged by this index, but each uncompressed chunk (the newest days, inside the rollups' compress-after window) was read from the
+    /// heap row by row. With the database and the sum in the index the planner answers those chunks from the index. Built the way
+    /// <see cref="CreateQueryStatsIoHourlyHashCoveringIndexSql"/> is: the same block (a catalog read when the index is there, a plain
+    /// <c>CREATE INDEX IF NOT EXISTS</c> issued against the aggregate's view otherwise, never CONCURRENTLY, as TimescaleDB refuses it on a hypertable)
+    /// under the same <c>SET LOCAL lock_timeout</c>, in the rung's own transaction. A store without TimescaleDB, or whose view is not built yet,
+    /// returns before touching anything: the views are created by the ensure sweep, which builds both indexes with them
+    /// (<see cref="QueryStatsHourlyCoveringIndexSql"/>).
+    /// </summary>
+    public static readonly string CreateQueryStatsIoHashBucketCoveringIndexesSql =
+        "SET LOCAL lock_timeout = '" + (PgMigrations.MigrationCommandTimeoutSeconds - 20) + "s';"
+        + FleetSummaryCoveringIndexBlock(QueryStatsIoHourlyView, QueryStatsIoHourlyHashBucketCoveringIndexName, IoHashBucketIncludeColumns, IoHashBucketKeyColumns)
+        + "
+" + FleetSummaryCoveringIndexBlock(QueryStatsIoDailyView, QueryStatsIoDailyHashBucketCoveringIndexName, IoHashBucketIncludeColumns, IoHashBucketKeyColumns);
+
     /// <summary>
     /// #9149: the plan cache hourly rollups' covering hash indexes by view, run right after each view is created (a fresh store) and on every
     /// convergence pass, next to <see cref="QueryStoreRollupKeptIndexesSql"/>. A catalog read when the index is there. The io hourly's entry
-    /// (#10226) is the same block, so a fresh store and an upgraded one end with the same index.
+    /// (#10226) is the same block, so a fresh store and an upgraded one end with the same index. The io hourly and io daily also get the plan_risk rank's
+    /// covering index here (<see cref="CreateQueryStatsIoHashBucketCoveringIndexesSql"/>, #11206), so a fresh store matches a migrated one.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> QueryStatsHourlyCoveringIndexSql = new Dictionary<string, string>(StringComparer.Ordinal)
     {
         [QueryStatsIntervalHourlyView] = FleetSummaryCoveringIndexBlock(QueryStatsIntervalHourlyView, QueryStatsIntervalHourlyHashCoveringIndexName, PlanCacheFleetSummaryIncludeColumns),
         [QueryStatsHourlyView] = FleetSummaryCoveringIndexBlock(QueryStatsHourlyView, QueryStatsHourlyHashCoveringIndexName, PlanCacheFleetSummaryIncludeColumns),
-        [QueryStatsIoHourlyView] = FleetSummaryCoveringIndexBlock(QueryStatsIoHourlyView, QueryStatsIoHourlyHashCoveringIndexName, PlanCacheFleetSummaryIncludeColumns),
+        [QueryStatsIoHourlyView] = FleetSummaryCoveringIndexBlock(QueryStatsIoHourlyView, QueryStatsIoHourlyHashCoveringIndexName, PlanCacheFleetSummaryIncludeColumns)
+            + "
+" + FleetSummaryCoveringIndexBlock(QueryStatsIoHourlyView, QueryStatsIoHourlyHashBucketCoveringIndexName, IoHashBucketIncludeColumns, IoHashBucketKeyColumns),
+        [QueryStatsIoDailyView] = FleetSummaryCoveringIndexBlock(QueryStatsIoDailyView, QueryStatsIoDailyHashBucketCoveringIndexName, IoHashBucketIncludeColumns, IoHashBucketKeyColumns),
     };
 
     /// <summary>
