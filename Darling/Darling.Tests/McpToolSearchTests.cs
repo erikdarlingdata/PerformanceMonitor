@@ -59,8 +59,9 @@ public sealed class McpToolSearchTests
 
         using var answer = Answer(served, "wait stats", "names");
 
-        /* get_wait_stats has both words in its name. get_memory_stats has one in its name and both in its head. The two cpu tools and
-           get_waiting_tasks each have one word in the name and one in the head, so the name decides. list_servers has neither. */
+        /* get_wait_stats has both words in its name. get_memory_stats has one in its name and both in its head. The two cpu tools have
+           one word in the name, a whole part of it, and one in the head, so the name decides between them. get_waiting_tasks has one word
+           in the name only inside waiting, so it comes after them. list_servers has neither. */
         Assert.Equal(new[] { "get_wait_stats", "get_memory_stats", "get_cpu_stats", "get_cpu_stats_b", "get_waiting_tasks" }, NamesOf(answer));
         Assert.Equal(5, answer.RootElement.GetProperty("matched").GetInt32());
     }
@@ -403,24 +404,55 @@ public sealed class McpToolSearchTests
         }
     }
 
-    /// <summary>#11219: the feature names move no other answer. headroom still lists the projection read first, and an unrelated query
-    /// lists the same tools in the same order with and without the feature names, none of them a tool whose head names PerfCast now.</summary>
+    /// <summary>#11219: a query that names a PerfCast read lists that read first. perfcast counts as one word in get_headroom_projection's
+    /// name, and get_saved_perfcast_projections has all four words in its own.</summary>
+    [Fact]
+    public async Task AQueryNamingAPerfCastRead_ListsThatReadFirst()
+    {
+        using var server = await DarlingMcpWritePolicyTests.BuildServer(new McpConfig(), "");
+
+        var found = await FoundAsync(server, null, "get saved perfcast projections");
+
+        Assert.Equal("get_saved_perfcast_projections", found.FirstOrDefault());
+        Assert.Contains("get_headroom_projection", found);
+    }
+
+    /// <summary>#11219: with writes on, a query that names a PerfCast write lists that write first, ahead of get_headroom_projection and
+    /// of the PerfCast tools whose names hold the same words inside longer ones (save inside saved, projection inside projections).</summary>
+    [Theory]
+    [InlineData("save perfcast projection", "save_perfcast_projection")]
+    [InlineData("record perfcast applied change", "record_perfcast_applied_change")]
+    [InlineData("remove perfcast applied change", "remove_perfcast_applied_change")]
+    public async Task WithWritesOn_AQueryNamingAPerfCastWrite_ListsThatWriteFirst(string query, string write)
+    {
+        using var server = await DarlingMcpWritePolicyTests.BuildServer(new McpConfig { AllowWrites = true }, DarlingMcpWritePolicyTests.Token);
+
+        var found = await FoundAsync(server, DarlingMcpWritePolicyTests.Token, query);
+
+        Assert.Equal(write, found.FirstOrDefault());
+        Assert.Contains("get_headroom_projection", found);
+    }
+
+    /// <summary>#11219: the feature names move no answer for a query without a feature word. headroom still lists the projection read
+    /// first. perf, a part of the feature name, ranks nothing by it, and projection, whose answer holds get_headroom_projection, lists the
+    /// same tools in the same order over every registered tool with and without the feature names.</summary>
     [Fact]
     public async Task OtherQueries_AnswerAsWithoutTheFeatureNames()
     {
         using var server = await DarlingMcpWritePolicyTests.BuildServer(new McpConfig(), "");
         Assert.Equal("get_headroom_projection", (await FoundAsync(server, null, "headroom")).FirstOrDefault());
 
-        var blocking = await FoundAsync(server, null, "blocking");
-        Assert.Contains("get_blocking", blocking);
-        Assert.DoesNotContain("get_headroom_projection", blocking);
-        Assert.DoesNotContain("get_change_watches", blocking);
-
         var (tools, _, _) = McpToolsListBudgetTests.BuildServedTools();
-        using var plain = Answer(tools, "blocking", "names", McpToolSearch.MaxLimit);
-        using var named = JsonDocument.Parse(McpToolSearch.Render(tools, "blocking", "names", McpToolSearch.MaxLimit, null, DarlingMcpToolSearchTools.FeatureNames));
-        Assert.NotEmpty(NamesOf(plain));
-        Assert.Equal(NamesOf(plain), NamesOf(named));
+        foreach (var query in new[] { "perf", "projection" })
+        {
+            using var plain = Answer(tools, query, "names", McpToolSearch.MaxLimit);
+            using var named = JsonDocument.Parse(McpToolSearch.Render(tools, query, "names", McpToolSearch.MaxLimit, null, DarlingMcpToolSearchTools.FeatureNames));
+            Assert.NotEmpty(NamesOf(plain));
+            Assert.Equal(NamesOf(plain), NamesOf(named));
+        }
+
+        using var projection = Answer(tools, "projection", "names", McpToolSearch.MaxLimit);
+        Assert.Contains("get_headroom_projection", NamesOf(projection));
     }
 
     [Fact]

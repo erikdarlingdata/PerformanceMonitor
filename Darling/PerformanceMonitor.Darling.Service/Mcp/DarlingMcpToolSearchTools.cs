@@ -50,9 +50,10 @@ public sealed class DarlingMcpToolSearchTools
         return McpToolSearch.Render(served, query, detail, limit, servesCallTool ? LeanReconnectSentence : null, FeatureNames);
     }
 
-    /// <summary>The feature names a Darling tool answers to in <c>find_tools</c> ahead of every name and description match (#11219):
-    /// <c>perfcast</c>, the feature's release name, lists <c>get_headroom_projection</c>, the read that makes the projection, first, ahead
-    /// of the tools with perfcast in their names. Lite serves no PerfCast tool and passes no map.</summary>
+    /// <summary>The feature names a Darling tool answers to in <c>find_tools</c> (#11219): a query word equal to one counts as a word in
+    /// that tool's name and wins a tie for it. <c>perfcast</c>, the feature's release name, alone lists <c>get_headroom_projection</c>, the
+    /// read that makes the projection, first, and a query that names another PerfCast tool, such as <c>save perfcast projection</c>, lists
+    /// that tool first. Lite serves no PerfCast tool and passes no map.</summary>
     internal static readonly IReadOnlyDictionary<string, IReadOnlyList<string>> FeatureNames =
         new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
         {

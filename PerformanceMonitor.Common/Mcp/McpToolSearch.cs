@@ -63,9 +63,12 @@ public static class McpToolSearch
     /// query, an unknown <paramref name="detail"/> and an out-of-range <paramref name="limit"/> are answered in the result.
     /// Every answer with results or with no match ends its notes with <see cref="ReconnectNote"/>, followed by
     /// <paramref name="skuNote"/> when the SKU has a way round a stale client tool list. The empty-query error names no tool and carries no note.
-    /// <paramref name="featureNames"/> maps a tool name to the feature names it answers to (#11219): a query word equal to one of them
-    /// ranks that tool ahead of every name and description match, so a feature's main tool comes first for the feature's own name. A query
-    /// with no such word ranks exactly as without the map.
+    /// Tools rank by how many query words their names hold. <paramref name="featureNames"/> maps a tool name to the feature names it answers
+    /// to (#11219): a query word equal to one of them counts as a word in that tool's name. A tie goes to the tool with more feature-name
+    /// words, then to the one with more words that are a whole part of its name (bounded by underscores or the name's ends, so <c>save</c>
+    /// is whole in <c>save_perfcast_projection</c> and not in <c>get_saved_perfcast_projections</c>), then to more words in the description
+    /// head, then to name order. So the feature's own name alone lists its main tool first, and a tool with more of the query's words in
+    /// its name still comes before it. A query with no feature word ranks exactly as without the map.
     /// </summary>
     public static string Render(
         IEnumerable<McpServerTool>? served,
@@ -118,11 +121,13 @@ public static class McpToolSearch
             .ToList();
         var hasGuideTool = tools.Any(t => string.Equals(t.ProtocolTool.Name, McpToolGuide.ToolName, StringComparison.Ordinal));
 
+        /* Equal sums with equal feature hits have equal name hits, so whole name parts break the next tie. */
         var ranked = tools
             .Select(t => Candidate.Of(t, words, featureNames))
             .Where(c => c.FeatureHits + c.NameHits + c.HeadHits > 0)
-            .OrderByDescending(c => c.FeatureHits)
-            .ThenByDescending(c => c.NameHits)
+            .OrderByDescending(c => c.FeatureHits + c.NameHits)
+            .ThenByDescending(c => c.FeatureHits)
+            .ThenByDescending(c => c.WholeNameHits)
             .ThenByDescending(c => c.HeadHits)
             .ThenBy(c => c.Name, StringComparer.Ordinal)
             .ToList();
@@ -264,7 +269,7 @@ public static class McpToolSearch
     }
 
     /// <summary>One served tool with its search scores.</summary>
-    private sealed record Candidate(McpServerTool Tool, string Name, string Head, bool HasGuide, int FeatureHits, int NameHits, int HeadHits)
+    private sealed record Candidate(McpServerTool Tool, string Name, string Head, bool HasGuide, int FeatureHits, int NameHits, int WholeNameHits, int HeadHits)
     {
         public static Candidate Of(McpServerTool tool, IReadOnlyList<string> words, IReadOnlyDictionary<string, IReadOnlyList<string>>? featureNames)
         {
@@ -275,8 +280,12 @@ public static class McpToolSearch
             var hasGuide = description.EndsWith(McpToolGuide.GuidePointer, StringComparison.Ordinal);
             var head = hasGuide ? description[..^McpToolGuide.GuidePointer.Length] : description;
 
-            /* A feature name counts only as a whole query word, so a part of it ("perf") ranks nothing first. */
+            /* A feature name counts only as a whole query word, so a part of it ("perf") counts for nothing. A counted feature name ranks
+               as one more word in the tool's name. */
             var features = featureNames is not null && featureNames.TryGetValue(name, out var listed) ? listed : Array.Empty<string>();
+
+            /* A word is a whole part of the name when underscores or the name's ends bound it: wait_stats is whole in get_wait_stats. */
+            var bounded = "_" + name + "_";
 
             return new Candidate(
                 tool,
@@ -285,6 +294,7 @@ public static class McpToolSearch
                 hasGuide,
                 words.Count(w => features.Contains(w, StringComparer.OrdinalIgnoreCase)),
                 words.Count(w => name.Contains(w, StringComparison.OrdinalIgnoreCase)),
+                words.Count(w => bounded.Contains("_" + w + "_", StringComparison.OrdinalIgnoreCase)),
                 words.Count(w => head.Contains(w, StringComparison.OrdinalIgnoreCase)));
         }
     }
