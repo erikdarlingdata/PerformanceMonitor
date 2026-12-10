@@ -897,17 +897,25 @@ public sealed class DarlingMcpTrendTools
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         [Description("Limit to one database. Omit for all databases.")] string? database_name = null,
         CancellationToken cancellationToken = default) =>
-        GetQueryStoreDurationTrend(postgres, server_name, hours_back, as_of, DatabaseFilter.One(database_name), cancellationToken, McpResponseBudget.DefaultBytes);
+        GetQueryStoreDurationTrend(postgres, server_name, hours_back, as_of, DatabaseFilter.One(database_name), McpResponseBudget.DefaultBytes, cancellationToken);
 
     /// <summary>
     /// get_query_store_duration_trend over a SET of databases (#5244). The predicate is on the rollup arm and both
     /// raw arms (or both raw-only arms), so the series is the chosen databases' Query Store work and an empty answer
-    /// names them. #11223: the MCP tool passes <see cref="McpResponseBudget.DefaultBytes"/> as <paramref name="responseByteBudget"/> and
-    /// keeps the newest points that fit it, the web viewer's <c>/api/read</c> mirror passes null and keeps every point.
+    /// names them. #11223: this form keeps every point, as the web viewer's <c>/api/read</c> mirror reads it.
+    /// </summary>
+    internal static Task<string> GetQueryStoreDurationTrend(
+        NpgsqlDataSource postgres, string? server_name, int hours_back, string? as_of, DatabaseFilter databases,
+        CancellationToken cancellationToken = default) =>
+        GetQueryStoreDurationTrend(postgres, server_name, hours_back, as_of, databases, null, cancellationToken);
+
+    /// <summary>
+    /// #11223: The form above under an explicit
+    /// <paramref name="responseByteBudget"/>. The MCP tool passes <see cref="McpResponseBudget.DefaultBytes"/> and keeps the newest points that fit it.
     /// </summary>
     internal static async Task<string> GetQueryStoreDurationTrend(
         NpgsqlDataSource postgres, string? server_name, int hours_back, string? as_of, DatabaseFilter databases,
-        CancellationToken cancellationToken = default, int? responseByteBudget = null)
+        int? responseByteBudget, CancellationToken cancellationToken)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
